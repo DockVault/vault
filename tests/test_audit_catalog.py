@@ -282,3 +282,10 @@ def test_the_temporary_administrators_rows_are_catalogued():
     assert (made.category, made.label, made.severity, made.automatic) == (
         "administration", "Temporary administrator made for this run", "warning", False)
     assert ("app/core/run_admins.py", "run_administrator_created") in {(f, n) for f, _, n in LITERAL}
+    # Once its run is closed, the server switches the account off; a switch-off the database refused is the system's
+    # own warning row.
+    failed = catalog.lookup("run_administrator_switch_off_failed")
+    assert failed is not None
+    assert (failed.category, failed.label, failed.severity, failed.automatic) == (
+        "administration", "A temporary administrator could not be switched off in full", "warning", True)
+    assert ("app/core/run_admins.py", "run_administrator_switch_off_failed") in {(f, n) for f, _, n in LITERAL}

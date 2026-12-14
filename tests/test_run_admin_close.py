@@ -280,3 +280,123 @@ def test_a_second_opening_gets_a_fresh_account(linked, capsys):
     with w.factory() as db:
         assert run_admins.switch_off(db, api, _id(w, second), current=True) == run_admins.SWITCHED_OFF
     assert _rows(w, "users", username=second)[0]["is_active"] is False
+
+
+# --------------------------------------------------------------------------- a switch-off that fails
+
+def _refused():
+    from sqlalchemy.exc import OperationalError
+    return OperationalError("SELECT 1", {}, Exception("canceling statement due to lock timeout"))
+
+
+def _fails(monkeypatch, name, user_id, times):
+    """``api.<name>`` refuses ``user_id``'s switch-off ``times`` times, as a database whose lock wait ran out."""
+    real, left = getattr(api, name), [times]
+
+    def refuse(db, user, *args, **kwargs):
+        if left[0] and (getattr(user, "id", user)) == user_id:
+            left[0] -= 1
+            raise _refused()
+        return real(db, user, *args, **kwargs)
+    monkeypatch.setattr(api, name, refuse)
+    return left
+
+
+def _failed_rows(w):
+    return [(r["username"], r["user_id"], r["status"], r["resource_id"], r["details"])
+            for r in _rows(w, "audit_logs", action="run_administrator_switch_off_failed")]
+
+
+def test_one_account_that_cannot_be_switched_off_keeps_no_run_open(linked, capsys, monkeypatch):
+    """Two accounts in one run, the first's switch-off refused once by the database: the record is closed as its
+    closer committed it, the second account is switched off, and the first gets the least that ends its way in, in a
+    transaction of its own: switched off, every session ended, its sign-ins under way spent, its links not used yet
+    deleted, its log-pull tokens disabled, and one warning row as the server's. Its standing is left unsettled (an
+    invitation it made stays, a request it asked for stays held) and nobody is told of it: its deletion settles it.
+    The next run opens and is given an account of its own."""
+    w = linked
+    root = _person(w, "root", role=m.RoleEnum.ADMIN)
+    person = _person(w, "ann")
+    first, waiting = _made(capsys)
+    second, its_link = _made(capsys)
+    a, b = _id(w, first), _id(w, second)
+    _serve_the_administration(w)
+    _session(w, a, "user")
+    assert _use(w, its_link) == (200, {"ok": True})
+    _held_for_the_code(_sign_in(w, second))
+    invitation, change, token = _an_administrators_invitation(w, a), _a_held_change(w, a, first, person), _token(w, a)
+    left = _fails(monkeypatch, "_account_lost_standing", a, 1)
+    _close(w)
+    w.told.clear()
+    assert _switch_off_left(w) == {"switched_off": 1, "switched_off_unsettled": 1, "still_active": 0}
+    assert left == [0]
+    (record,) = _rows(w, "system_settings", key=admin_run.RUN_KEY)
+    assert record["value"]["closed_at"] and not admin_run.is_open(record["value"])
+    assert [_rows(w, "users", id=uid)[0]["is_active"] for uid in (a, b)] == [False, False]
+    assert _live(w, a) == [("user", True, True)]
+    assert _rows(w, "password_reset_tokens", user_id=a) == []
+    assert _rows(w, "log_pull_tokens", id=token)[0]["disabled"] is True
+    assert len(_rows(w, "audit_logs", action="log_token_disabled")) == 1
+    assert [r["consumed_at"] is not None for r in _rows(w, "pending_logins", user_id=b)] == [True]
+    assert _failed_rows(w) == [(None, None, "failure", str(a),
+                                {"run_id": w.run, "target_username": first, "outcome": "switched_off_unsettled"})]
+    assert _rows(w, "account_invitations", id=invitation)[0]["revoked_at"] is None
+    assert _rows(w, "credential_changes", id=change)[0]["status"] == "held"
+    assert w.told == []
+    # A link the first was given finds nothing, while a process still serves the closed run.
+    assert _use(w, waiting) == (404, UNKNOWN)
+    # Switched off, it is not tried again; the next run opens and is given an account of its own.
+    assert _switch_off_left(w) == {"switched_off": 0, "switched_off_unsettled": 0, "still_active": 0}
+    later = admin_run.Run(id=uuid.uuid4().hex, until=admin_run.current().until, boot="c" * 32, run_dir="/nowhere")
+    with w.factory() as db:
+        admin_run.open_run(db, later, port=8081)
+    third, _token_ = _made(capsys)
+    assert _rows(w, "users", username=third)[0]["admin_run_id"] == later.id and third not in (first, second)
+    assert root and len(_failed_rows(w)) == 1
+
+
+def test_when_the_minimum_fails_too_the_sweep_tries_again(linked, capsys, monkeypatch):
+    """The database refuses the first account's switch-off and then the least of it as well: both are rolled back,
+    and a row of its own says the account is still active. Nothing is left half done: its sessions and its link are
+    as they were. The record is closed and the next run opens; the next pass switches it off in full. A row that
+    cannot be written either is let go: the switch-off never raises."""
+    w = linked
+    _person(w, "root", role=m.RoleEnum.ADMIN)
+    first, _token_ = _made(capsys)
+    a = _id(w, first)
+    _serve_the_administration(w)
+    _session(w, a, "user")
+    left = _fails(monkeypatch, "_sessions_turn", a, 2)
+    _close(w)
+    assert _switch_off_left(w) == {"switched_off": 0, "switched_off_unsettled": 0, "still_active": 1}
+    assert left == [0]
+    assert _rows(w, "users", id=a)[0]["is_active"] is True
+    assert _live(w, a) == [("user", False, False)]
+    assert len(_rows(w, "password_reset_tokens", user_id=a, consumed_at=None)) == 1
+    assert _failed_rows(w) == [(None, None, "failure", str(a),
+                                {"run_id": w.run, "target_username": first, "outcome": "still_active"})]
+    (record,) = _rows(w, "system_settings", key=admin_run.RUN_KEY)
+    assert not admin_run.is_open(record["value"])
+    later = admin_run.Run(id=uuid.uuid4().hex, until=admin_run.current().until, boot="c" * 32, run_dir="/nowhere")
+    with w.factory() as db:
+        admin_run.open_run(db, later, port=8081)
+        assert run_admins.left_over_ids(db) == [a]
+    assert _switch_off_left(w) == {"switched_off": 1, "switched_off_unsettled": 0, "still_active": 0}
+    assert _rows(w, "users", id=a)[0]["is_active"] is False and _live(w, a) == [("user", True, True)]
+    assert _rows(w, "password_reset_tokens", user_id=a) == []
+    assert len(_failed_rows(w)) == 1
+    # A database that refuses everything, the row too: still nothing raised, and nothing written.
+    second, _token_ = _made(capsys)
+    later2 = admin_run.Run(id=uuid.uuid4().hex, until=admin_run.current().until, boot="d" * 32, run_dir="/nowhere")
+    with w.factory() as db:
+        admin_run.open_run(db, later2, port=8081)
+    b = _id(w, second)
+    _fails(monkeypatch, "_sessions_turn", b, 2)
+    from app.services.audit_logger import AuditLogger
+
+    def no_row(self, *args, **kwargs):
+        raise _refused()
+    monkeypatch.setattr(AuditLogger, "build_row", no_row)
+    with w.factory() as db:
+        assert run_admins.switch_off(db, api, b) == run_admins.STILL_ACTIVE
+    assert _rows(w, "users", id=b)[0]["is_active"] is True and len(_failed_rows(w)) == 1

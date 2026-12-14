@@ -375,8 +375,7 @@ def _switch_off_in_full(db, api, user_id, *, current: bool):
     from app.core.models import User
     api._sessions_turn(db, user_id)
     user = db.query(User).filter(User.id == user_id).populate_existing().first()
-    if (user is None or not is_one(user) or not user.is_active
-            or (not current and user.admin_run_id == open_run_id(db))):
+    if not _left(db, user, current=current):
         db.rollback()
         return None
     lost = api._account_lost_standing(db, user, actor=None, because="deactivated")
@@ -386,16 +385,83 @@ def _switch_off_in_full(db, api, user_id, *, current: bool):
     return lost
 
 
+def _left(db, user, *, current: bool) -> bool:
+    """Whether ``user``, read under its turn, is still a temporary administrator to switch off."""
+    return (user is not None and is_one(user) and bool(user.is_active)
+            and (current or user.admin_run_id != open_run_id(db)))
+
+
+def _failed_row(db, user_id, username, run_id, outcome) -> None:
+    """The warning row of a switch-off that could not be done in full, as the server's, in the caller's
+    transaction."""
+    from app.services.audit_logger import AuditLogger
+    db.add(AuditLogger(db).build_row(action="run_administrator_switch_off_failed", status="failure", user=None,
+                                     resource_type="user", resource_id=str(user_id),
+                                     details={"run_id": run_id, "target_username": username, "outcome": outcome}))
+
+
+def _switch_off_at_least(db, api, user_id, *, current: bool):
+    """What ends the account's way in, in a new transaction, once its switch-off in full failed: its turn, its row
+    locked as its loss of standing locks it, the account switched off and what it holds ended (_end_what_it_holds),
+    and the warning row. Its standing is left unsettled, and told to nobody: the account's deletion settles it, as
+    every deletion does. Returns UNSETTLED, or None (nothing written) when there is nothing left to do."""
+    from app.core.models import User
+    api._sessions_turn(db, user_id)
+    user = (db.query(User).filter(User.id == user_id).with_for_update(key_share=True).populate_existing().first())
+    if not _left(db, user, current=current):
+        db.rollback()
+        return None
+    user.is_active = False
+    _end_what_it_holds(db, api, user)
+    _failed_row(db, user.id, user.username, user.admin_run_id, UNSETTLED)
+    db.commit()
+    return UNSETTLED
+
+
+def _say_still_active(db, user_id):
+    """Once the least failed too: only the warning row, saying the account is still active, read and written
+    without a lock. Best effort. Returns STILL_ACTIVE, or None when the account is gone or inactive by now."""
+    from app.core.models import User
+    try:
+        user = db.query(User).filter(User.id == user_id).populate_existing().first()
+        if user is None or not user.is_active:
+            db.rollback()
+            return None
+        _failed_row(db, user.id, user.username, user.admin_run_id, STILL_ACTIVE)
+        db.commit()
+    except Exception as e:  # noqa: BLE001 -- the account stays active, and the next pass tries again
+        _rollback(db)
+        print(f"⚠ That a temporary administrator is still active was not recorded ({type(e).__name__})")
+    return STILL_ACTIVE
+
+
+def _rollback(db) -> None:
+    try:
+        db.rollback()
+    except Exception:  # noqa: BLE001 -- a connection that is gone has nothing left to roll back
+        pass
+
+
 def switch_off(db, api, user_id, *, current: bool = False):
     """Switch off the temporary administrator ``user_id`` once its run is no longer open (or, ``current``, when the
     host names one of the open run), in a transaction of its own, and tell what its loss of standing did after that
-    commit. Returns SWITCHED_OFF, or None when there was nothing to do. Never raises: a switch-off that fails is
-    rolled back and returns STILL_ACTIVE, and the next pass tries again."""
+    commit. Returns SWITCHED_OFF, or None when there was nothing to do.
+
+    Never raises, so one account that cannot be switched off keeps no run's record open and stops no other account's
+    switch-off. A switch-off that fails (a lock wait that ran out, the database) is rolled back, and the least that
+    ends the account's way in is tried in a new transaction (UNSETTLED); when that fails too, it is rolled back and a
+    row says the account is still active (STILL_ACTIVE): the next pass tries again. Both are recorded."""
     try:
         lost = _switch_off_in_full(db, api, user_id, current=current)
-    except Exception:  # noqa: BLE001 -- a lock wait that ran out, the database: the next pass tries again
-        db.rollback()
-        return STILL_ACTIVE
+    except Exception as e:  # noqa: BLE001 -- the least is tried next
+        _rollback(db)
+        print(f"⚠ A temporary administrator could not be switched off in full ({type(e).__name__})")
+        try:
+            return _switch_off_at_least(db, api, user_id, current=current)
+        except Exception as again:  # noqa: BLE001 -- recorded below; the next pass tries again
+            _rollback(db)
+            print(f"⚠ A temporary administrator could not be switched off ({type(again).__name__})")
+        return _say_still_active(db, user_id)
     if lost is None:
         return None
     try:

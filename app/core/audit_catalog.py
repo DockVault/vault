@@ -398,6 +398,12 @@ ACTIONS: Tuple[AuditAction, ...] = (
     # account (target_username; its id is the resource), the run and its end, and the id the operator's tooling gave
     # (operator_ref), when it gave one.
     AuditAction("run_administrator_created", "administration", "Temporary administrator made for this run", "warning"),
+    # Once its run is closed, a temporary administrator is switched off by the server (app/core/run_admins.py). When
+    # the database refuses that, the row names the account (target_username; its id is the resource) and its run, and
+    # says what was left (outcome): switched off with its sessions and links ended, what it asked for settled at its
+    # deletion (switched_off_unsettled); or still active, tried again at the next pass (still_active).
+    AuditAction("run_administrator_switch_off_failed", "administration",
+                "A temporary administrator could not be switched off in full", "warning", automatic=True),
     # At the first start that runs another DEPLOYMENT_PROFILE (app/core/deployment_profile.py): the row's details
     # give the old profile and the new.
     AuditAction("deployment_profile_changed", "administration", "Deployment profile changed", "warning",
