@@ -57,7 +57,7 @@ if __name__ == "__main__":
 
 from app.core.database import get_db_context
 from app.core.models import User, ActiveSession, Vault, Folder, File
-from app.services.auth_service import SFTP_CHANNEL, AuthService, SignInThroughProviderError
+from app.services.auth_service import SFTP_CHANNEL, AuthService, InvalidCredentialsError, SignInThroughProviderError
 from app.core.authorization import PermissionService, PermissionDeniedError
 from app.services.vault_service import (
     VaultService,
@@ -86,6 +86,7 @@ from app.core.security import name_blind_index
 from app.core import upload_marker
 from app.core import file_expiry
 from app.core import admin_access
+from app.core import run_admins
 from app.core import tripwire_heartbeat
 from sqlalchemy import or_
 
@@ -2509,6 +2510,11 @@ class SFTPServer(paramiko.ServerInterface):
                 audit_logger = AuditLogger(db)
 
                 try:
+                    # A temporary administrator's drawn name signs in at the administration on demand only, which
+                    # SFTP never is (app/core/run_admins.py): refused as a wrong password is, before any account is
+                    # looked up or its password checked.
+                    if run_admins.looks_like_one(username):
+                        raise InvalidCredentialsError(run_admins.NAME_REFUSED_HERE)
                     # Check if this is a temporary credential (starts with "temp_")
                     if username.startswith("temp_"):
                         # Authenticate as temporary credential
@@ -2600,10 +2606,12 @@ class SFTPServer(paramiko.ServerInterface):
         remember the principal — the ActiveSession is created post-auth in
         handle_sftp_client, because paramiko also calls this in a no-signature
         'query' phase, and a session must not exist until the signature is verified
-        (a real channel opens). Temp credentials do not use keys. Nobody, on a personal deployment.
+        (a real channel opens). Temp credentials do not use keys. Nobody, on a personal deployment. No temporary
+        administrator (app/core/run_admins.py): its drawn name is refused before anything is looked up, and an account
+        of a run whatever its name, since this sign-in asks no may_sign_in.
         """
         from app.core import deployment_profile
-        if deployment_profile.sftp_closed() or username.startswith("temp_"):
+        if deployment_profile.sftp_closed() or username.startswith("temp_") or run_admins.looks_like_one(username):
             return paramiko.AUTH_FAILED
         # Per-(IP, username) throttle: bound a flood of key offers / key-and-username
         # enumeration. Each offer counts; a successful auth clears this principal's counter
@@ -2617,7 +2625,8 @@ class SFTPServer(paramiko.ServerInterface):
                 from app.services.auth_service import account_locked
                 from app.core import sign_in_lockout
                 user = db.query(User).filter(User.username == username).first()
-                if user is None or not user.is_active or account_locked(user) or not user.sftp_enabled:
+                if (user is None or not user.is_active or account_locked(user) or not user.sftp_enabled
+                        or run_admins.is_one(user)):
                     return paramiko.AUTH_FAILED
                 # A key sign-in follows the same automatic locks as a password: refused from an
                 # address its failures paused, and from everywhere when the account-wide lock holds.

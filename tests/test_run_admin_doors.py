@@ -167,3 +167,68 @@ def test_an_account_of_a_run_is_judged_by_its_run_whatever_its_name(linked):
         assert admitted() == {"root": True, "ours": True, "theirs": False}
         _serve_the_web_address()
         assert admitted() == {"root": True, "ours": False, "theirs": False}
+
+
+# --------------------------------------------------------------------------- SFTP
+
+KEY = "AAAAC3NzaC1lZDI1NTE5AAAAIOFfh0bRCDA5xUbMEmGQ4h3gXmHtiVuLb2NlbDqRt9Bm"
+
+
+@pytest.fixture
+def sftp(linked, monkeypatch):
+    """The SFTP server's sign-ins on the world's database: the process serves the web address (no run), key offers
+    are counted in ``key_offers`` (by name) and never throttled, and a key's sign-in clears nothing."""
+    from app.core import database
+    from app.sftp import sftp_server
+    w = linked
+    w.key_offers = []
+    monkeypatch.setattr(sftp_server, "get_db_context", database.get_db_context)
+    monkeypatch.setattr(sftp_server, "_sftp_key_throttled",
+                        lambda ip, username: w.key_offers.append(username) and False)
+    monkeypatch.setattr(sftp_server, "_sftp_key_clear", lambda *a: None)
+    return w
+
+
+def _over_sftp(w, user_id):
+    """``user_id`` able to use SFTP as an account of the deployment may: SFTP on, password sign-in on, and an SSH
+    key of its own."""
+    t = w.md.tables["users"]
+    with w.engine.begin() as c:
+        c.execute(t.update().where(t.c.id == user_id).values(sftp_enabled=True, sftp_password_auth=True))
+    from test_host_accounts import _insert
+    _insert(w, "user_ssh_keys", user_id=user_id, name="laptop", key_type="ssh-ed25519",
+            public_key=f"ssh-ed25519 {KEY} laptop", fingerprint="SHA256:" + uuid.uuid4().hex)
+
+
+def _sftp_sign_ins(name, password=CHOSEN):
+    """(by password, by key) for ``name``, as the SFTP server answers each."""
+    from types import SimpleNamespace
+    from app.sftp import sftp_server
+    return (sftp_server.SFTPServer("203.0.113.9").check_auth_password(name, password),
+            sftp_server.SFTPServer("203.0.113.9").check_auth_publickey(name, SimpleNamespace(get_base64=lambda: KEY)))
+
+
+def test_the_account_is_refused_over_sftp_by_password_and_key(sftp, capsys, monkeypatch):
+    """SFTP is never the administration: a drawn name is refused there by password and by key before its account is
+    looked up or its password checked, and an account of a run is refused whatever its name, by may_sign_in for a
+    password and by its column for a key (which asks no may_sign_in). Each with SFTP turned on for it by hand and a key
+    of its own, so that nothing else refuses it. A person with the same is let in, both ways."""
+    import paramiko
+    w = sftp
+    name = _ready(w, capsys)
+    (account,) = _rows(w, "users", username=name)
+    other = _by_hand(w, w.run, name="support-desk")
+    _password(w, other)
+    person = _person(w, "ann")
+    _password(w, person)
+    for uid in (account["id"], other, person):
+        _over_sftp(w, uid)
+    _serve_the_web_address()
+    asked = _asked_the_service(monkeypatch)
+    no, yes = paramiko.AUTH_FAILED, paramiko.AUTH_SUCCESSFUL
+    assert _sftp_sign_ins(name) == (no, no)
+    assert asked == [] and w.key_offers == [] and _traces(w, account["id"]) == NOTHING
+    assert _sftp_sign_ins("support-desk") == (no, no)
+    assert _rows(w, "active_sessions", user_id=other) == []
+    assert _sftp_sign_ins("ann") == (yes, yes)
+    assert asked == w.key_offers == ["support-desk", "ann"]
