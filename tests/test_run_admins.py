@@ -153,3 +153,37 @@ def test_status_counts_temporary_administrators_apart(running, capsys, monkeypat
     rollback_markers._COLUMNS_FOUND.clear()
     assert counted() == ({"total": 7, "active": 5, "suspended": 2, "invited_pending": 0},
                          {"current": 0, "left_over": 0})
+
+
+# --------------------------------------------------------------------------- the one-time link's row
+
+def test_a_reset_token_is_added_in_the_callers_transaction(running, monkeypatch):
+    """The row of a one-time link, added in the caller's transaction with the end the caller gives, the earlier link
+    not yet used deleted with it: nothing is committed, so a rollback leaves the earlier one. Only its hash is kept;
+    without the reset key nothing is added."""
+    from app.core.password_reset import hash_reset_token
+    w = running
+    uid = _person(w, "ann")
+    ends = datetime.utcnow().replace(microsecond=0) + timedelta(minutes=7)
+    with w.factory() as db:
+        assert api._mint_reset_link(db, db.get(m.User, uid), "https://vault.example", created_by_id=None)
+    (earlier,) = _rows(w, "password_reset_tokens", user_id=uid)
+    with w.factory() as db:
+        assert api._add_reset_token(db, db.get(m.User, uid), created_by_id=None, expires_at=ends,
+                                    made_by_other=False)
+        db.rollback()
+    assert _rows(w, "password_reset_tokens", user_id=uid) == [earlier]
+    with w.factory() as db:
+        token = api._add_reset_token(db, db.get(m.User, uid), created_by_id=None, expires_at=ends,
+                                     made_by_other=False)
+        db.commit()
+    (row,) = _rows(w, "password_reset_tokens", user_id=uid)
+    assert row["id"] != earlier["id"] and token not in str(row)
+    assert row["token_hash"] == hash_reset_token(token, api._reset_pepper()) and token.startswith(row["token_prefix"])
+    assert (row["expires_at"], row["created_by"], row["made_by_other"], row["consumed_at"]) == (ends, None, False, None)
+    monkeypatch.setattr(api, "_reset_pepper", lambda: "short")
+    with w.factory() as db:
+        assert api._add_reset_token(db, db.get(m.User, uid), created_by_id=None, expires_at=ends,
+                                    made_by_other=False) is None
+        db.commit()
+    assert _rows(w, "password_reset_tokens", user_id=uid) == [row]

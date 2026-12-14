@@ -6847,22 +6847,35 @@ def _mint_reset_link(db: Session, user, base_url: str, *, created_by_id,
     token can be minted). The plaintext is returned to the caller and never logged. ``made_by_other``:
     another account (``created_by_id``) made it for this one, so its authority is judged again when the
     link is used (_reset_link_refusal)."""
+    from app.core.password_reset import pepper_ok
+    if not pepper_ok(_reset_pepper()):
+        return None
+    _, ttl = _password_reset_policy(db)
+    plaintext = _add_reset_token(db, user, created_by_id=created_by_id,
+                                 expires_at=datetime.utcnow() + timedelta(minutes=ttl), made_by_other=made_by_other)
+    db.commit()
+    return f"{(base_url or '').rstrip('/')}/?reset={plaintext}"
+
+
+def _add_reset_token(db: Session, user, *, created_by_id, expires_at: datetime,
+                     made_by_other: bool = False) -> Optional[str]:
+    """Add the row of a single-use reset token for ``user`` that ends at ``expires_at`` (naive UTC), in the caller's
+    transaction, deleting any earlier one not yet used, and return the token's plaintext, once; nothing is committed
+    and nothing logged, and only the token's hash is stored. None, with nothing added, when the reset pepper is not
+    configured. ``created_by_id`` and ``made_by_other`` as _mint_reset_link takes them."""
     from app.core.password_reset import mint_reset_token, hash_reset_token, pepper_ok
     from app.core.models import PasswordResetToken
     pepper = _reset_pepper()
     if not pepper_ok(pepper):
         return None
-    _, ttl = _password_reset_policy(db)
     db.query(PasswordResetToken).filter(
         PasswordResetToken.user_id == user.id,
         PasswordResetToken.consumed_at.is_(None)).delete(synchronize_session=False)
     plaintext, prefix = mint_reset_token()
     db.add(PasswordResetToken(
         user_id=user.id, token_prefix=prefix, token_hash=hash_reset_token(plaintext, pepper),
-        expires_at=datetime.utcnow() + timedelta(minutes=ttl), created_by=created_by_id,
-        made_by_other=bool(made_by_other)))
-    db.commit()
-    return f"{(base_url or '').rstrip('/')}/?reset={plaintext}"
+        expires_at=expires_at, created_by=created_by_id, made_by_other=bool(made_by_other)))
+    return plaintext
 
 
 def _mint_and_send_reset(db: Session, user, base_url: str, *, created_by_id, to: Optional[str] = None,
