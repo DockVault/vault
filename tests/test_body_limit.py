@@ -635,6 +635,8 @@ def test_websockets_and_lifespan_pass_through():
     ("POST", "/auth/second-factor/verify", "public"),
     ("POST", "/invites/abc/accept", "public"),
     ("POST", "/reset/abc", "public"),
+    ("POST", "/reset/check", "public"),
+    ("POST", "/reset/use", "public"),
     ("POST", "/note-links/abc/redeem", "public"),
     ("POST", "/public-links/abc/redeem", "public"),
     ("POST", "/receivers/abc/upload-session", "public"),
@@ -729,6 +731,20 @@ def test_every_route_that_takes_a_body_without_a_session_is_public_or_explicit()
             if rule is bl.JSON:
                 missing.append(f"{m} {path}")
     assert not missing, f"a body without a session, but only JSON-limited: {missing}"
+
+
+def test_every_route_that_takes_a_body_without_a_session_is_listed_by_its_own_template():
+    """Such a route's rule is its own: listed under its own template, not only met by another route's pattern (POST
+    /reset/{token} meets /reset/use), which could be taken away while it stays."""
+    listed = {(m, template) for methods, template, _rule, _why in bl.ROUTE_RULES for m in methods}
+    missing = []
+    for path, route in _routes(_app().app):
+        if _dependency_names(route) & _AUTHENTICATES:
+            continue
+        if route.body_field is None and not _reads_a_stream(route):
+            continue
+        missing += [f"{m} {path}" for m in sorted(route.methods - {"HEAD", "OPTIONS"}) if (m, path) not in listed]
+    assert not missing, f"a body without a session, whose rule is only another route's: {missing}"
 
 
 def test_every_route_that_streams_or_takes_a_form_has_an_explicit_rule():
