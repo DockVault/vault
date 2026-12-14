@@ -18,14 +18,19 @@ LAST_ADMIN_DETAIL = ("This would leave no active administrator. Make another acc
 
 
 def can_administer(user) -> bool:
-    """An administrator who can act right now: active, and not locked.
+    """An administrator who can act right now: active, not locked, and not a temporary administrator.
 
     A timed lock on the account row (from before automatic locks moved to their own table) counts
     until its time runs out, exactly as sign-in reads it. An automatic lock in sign_in_lockouts does
-    not: it only pauses new sign-ins, and the administrator's sessions carry on."""
+    not: it only pauses new sign-ins, and the administrator's sessions carry on.
+
+    A temporary administrator (made for a run of the administration on demand, app/core/run_admins.py)
+    ends with its run, so it is never the one that remains: taking the last standing administrator out
+    is refused during a run as it is outside one, and a run's end never leaves a deployment with none."""
     from app.services.auth_service import account_locked
     return (holds_admin_role(user)
             and getattr(user, "is_active", None) is not False
+            and getattr(user, "admin_run_id", None) is None
             and not account_locked(user))
 
 

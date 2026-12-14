@@ -114,18 +114,23 @@ def _pending(query, now: datetime):
 
 def places_taken(db, now: Optional[datetime] = None) -> tuple:
     """(active accounts, invitations not yet used): what PLAN_MAX_USERS counts (:func:`check_a_place`). An account
-    counts while it is active; an invitation while it can still be used. Both in one statement, so both are read in
-    one snapshot: an acceptance (an invitation used, an account made, in one commit) is counted once, never in
-    neither. Each count has an index of its own (:data:`PLACES_INDEXES`)."""
+    counts while it is active, unless it is a temporary administrator (made for a run of the administration on
+    demand, app/core/run_admins.py: no person, so an invitation during a run is judged as it would be outside one);
+    an invitation while it can still be used. All in one statement, so all are read in one snapshot: an acceptance
+    (an invitation used, an account made, in one commit) is counted once, never in neither. Each count has an index
+    of its own (:data:`PLACES_INDEXES`; the temporary administrators', ix_users_admin_run_id): the active accounts are
+    counted from their index alone, and the few temporary administrators among them taken off."""
     from sqlalchemy import func, select
     from app.core.models import AccountInvitation, User
     now = now or datetime.utcnow()
     accounts = select(func.count(User.id)).where(User.is_active == True).scalar_subquery()  # noqa: E712
+    for_a_run = select(func.count(User.id)).where(User.admin_run_id.isnot(None),
+                                                  User.is_active == True).scalar_subquery()  # noqa: E712
     pending = select(func.count(AccountInvitation.id)).where(
         AccountInvitation.revoked_at.is_(None), AccountInvitation.accepted_at.is_(None),
         AccountInvitation.expires_at > now).scalar_subquery()
-    counted = db.execute(select(accounts, pending)).one()
-    return int(counted[0] or 0), int(counted[1] or 0)
+    counted = db.execute(select(accounts, for_a_run, pending)).one()
+    return int(counted[0] or 0) - int(counted[1] or 0), int(counted[2] or 0)
 
 
 # What a path asks a place for (check_a_place's ``own``): an account made or brought back (it takes a place); the
