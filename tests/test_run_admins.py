@@ -294,9 +294,11 @@ def test_list_names_each_temporary_administrator_and_its_state(running, capsys):
     w = running
     run, earlier = _record(w), uuid.uuid4().hex
     t0 = datetime(2026, 12, 20, 10, 0, 5)
-    waiting = _by_hand(w, run, "run-admin-" + "a" * 20)            # its link not used yet
+    waiting = _by_hand(w, run, "run-admin-" + "a" * 20)            # its link not used yet, its code begun, not set up
     _nobody_knows(w, waiting)
     _link(w, waiting)
+    _insert(w, "second_factor_enrollments", user_id=waiting, method="totp", secret_enc="x", status="unconfirmed",
+            last_used_step=0, created_at=t0)
     used = _by_hand(w, run, "run-admin-" + "b" * 20)               # its link used, a password chosen, a code set up
     _link(w, used, used=True)
     _insert(w, "second_factor_enrollments", user_id=used, method="totp", secret_enc="x", status="active",
