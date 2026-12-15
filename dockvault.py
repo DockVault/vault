@@ -12414,6 +12414,9 @@ class DockVault:
         if link_taken and (action != "account-remove" or username is None):
             self._admin_refused("--link-taken goes with admin account remove --username NAME only. Nothing was "
                                 "done.")
+        # The menu: the top menu's (no arguments at all) or this command's own (admin with no action). From there the
+        # name to remove is asked.
+        from_menu = action is None
         if action is None:
             if not interactive:
                 self._fail("say what to do: admin start --minutes N, admin stop, admin status, admin account, admin "
@@ -12444,7 +12447,7 @@ class DockVault:
         elif action == "account-list":
             self._admin_account_list()
         elif action == "account-remove":
-            if args is None:
+            if from_menu and username is None:
                 # From the menu: the name is asked, and none removes those left over.
                 username = ask("A temporary administrator's name to remove it (empty: remove those left over from "
                                "earlier runs)", pal) or None

@@ -90,11 +90,13 @@ class _Tool:
 
     def __init__(self, answers):
         self.calls = []
+        self.options = []        # each call's keyword arguments, beside its arguments in ``calls``
         self.answers = {k: list(v) if isinstance(v, list) else [v] for k, v in answers.items()}
         self.answers.setdefault("status", [STATUS])
 
-    def __call__(self, *tool_args, **_options):
+    def __call__(self, *tool_args, **options):
         self.calls.append(list(tool_args))
+        self.options.append(options)
         key = " ".join(tool_args[:2]) if tool_args[0] in ("admin-surface", "admin-account") else tool_args[0]
         queue = self.answers[key]
         return queue.pop(0) if len(queue) > 1 else queue[0]
@@ -673,14 +675,18 @@ def test_the_name_the_tool_takes_is_the_vaults_drawn_form():
 def test_admin_status_counts_left_over_accounts(tmp_path, monkeypatch, capsys):
     """admin status says how many temporary administrators the run has and how many earlier runs left, when either
     is above 0, running or not; nothing when the deployment cannot count them."""
-    counted = dict(STATUS, temporary_administrators={"current": 1, "left_over": 2})
-    for answer in (_running(30), OFF):
-        app, tool, _ = _app(tmp_path, monkeypatch, ON_DEMAND_ENV, {"admin-surface status": answer, "status": counted})
-        app.admin(_admin("status"))
-        out = " ".join(capsys.readouterr().out.split())
-        assert ("1 temporary administrator(s) for this run; 2 left over from earlier runs (python dockvault.py admin "
-                "account remove)") in out
-        assert tool.calls == [["admin-surface", "status"], ["status"]]
+    for counts, said in (({"current": 1, "left_over": 2}, "1 temporary administrator(s) for this run; 2 left over"),
+                         ({"current": 0, "left_over": 2}, "0 temporary administrator(s) for this run; 2 left over"),
+                         ({"current": 1, "left_over": 0}, "1 temporary administrator(s) for this run; 0 left over")):
+        for answer in (_running(30), OFF):
+            app, tool, _ = _app(tmp_path, monkeypatch, ON_DEMAND_ENV, {
+                "admin-surface status": answer, "status": dict(STATUS, temporary_administrators=counts)})
+            app.admin(_admin("status"))
+            out = " ".join(capsys.readouterr().out.split())
+            assert said + " from earlier runs (python dockvault.py admin account remove)" in out
+            assert tool.calls == [["admin-surface", "status"], ["status"]]
+            # The counts are asked quietly: a host command that fails leaves the line out, not admin status.
+            assert tool.options[1] == {"quiet": True}
     for counts in ({"current": 0, "left_over": 0}, None, "x"):
         app, _tool, _ = _app(tmp_path, monkeypatch, ON_DEMAND_ENV, {
             "admin-surface status": _running(30), "status": dict(STATUS, temporary_administrators=counts)})
@@ -787,17 +793,22 @@ def test_admin_account_list_in_words(tmp_path, monkeypatch, capsys):
 
 
 def test_the_menu_makes_lists_and_removes(tmp_path, monkeypatch, capsys):
-    app, tool, _ = _app(tmp_path, monkeypatch, ON_DEMAND_ENV, {
-        "admin-surface status": _running(30), "admin-account make": _made(), "admin-account list": LISTING,
-        "admin-account remove": _removed(removed=1)})
-    typed = iter(["6", "7", "8", "", "8", DRAWN, DRAWN])
-    monkeypatch.setattr("builtins.input", lambda prompt="": next(typed))
-    for _ in range(4):
-        app.admin(None)
-    assert tool.calls == [["admin-surface", "status"], ["admin-account", "make"], ["admin-account", "list"],
-                          ["admin-account", "remove"],
-                          ["admin-account", "remove", "--username", DRAWN, "--confirm-username", DRAWN]]
-    assert TOKEN not in capsys.readouterr().out and TOKEN in app.shown[0]
+    """The top menu's and the admin command's own menu (python dockvault.py admin, with no action) alike: remove asks
+    for a name, and none removes those left over."""
+    for start in (lambda app: app.admin(None), lambda app: app.admin(_admin())):
+        app, tool, _ = _app(tmp_path, monkeypatch, ON_DEMAND_ENV, {
+            "admin-surface status": _running(30), "admin-account make": _made(), "admin-account list": LISTING,
+            "admin-account remove": _removed(removed=1)})
+        typed = iter(["6", "7", "8", "", "8", DRAWN, DRAWN])
+        asked = []
+        monkeypatch.setattr("builtins.input", lambda prompt="": asked.append(prompt) or next(typed))
+        for _ in range(4):
+            start(app)
+        assert tool.calls == [["admin-surface", "status"], ["admin-account", "make"], ["admin-account", "list"],
+                              ["admin-account", "remove"],
+                              ["admin-account", "remove", "--username", DRAWN, "--confirm-username", DRAWN]]
+        assert len([p for p in asked if "A temporary administrator's name to remove it" in p]) == 2, asked
+        assert TOKEN not in capsys.readouterr().out and TOKEN in app.shown[0]
 
 
 @pytest.mark.parametrize("windows, console, device", [(False, False, "/dev/tty"), (False, True, "/dev/tty"),
