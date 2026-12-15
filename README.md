@@ -505,7 +505,8 @@ python dockvault.py accounts --action reset-password --username alice --confirm-
 The account's username has to be typed twice. A password reset link (or, with `--temporary-password`
 or when reset links are not configured, a temporary password) is shown once on your terminal and
 nowhere else. Each change is recorded and audited as the host operator's (`operator@host`), and the
-user is told.
+user is told. Under `DEPLOYMENT_PROFILE=personal` an administrator's password and second factor are never
+reset from the host: make a temporary administrator instead (`python dockvault.py admin account`).
 
 When a role must hold a passkey (Roles that must have a passkey, under Settings, Sign-in methods) and
 someone's browser cannot make one, `clear-passkey-requirement` lets that account sign in without it:
