@@ -596,3 +596,68 @@ def test_a_temporary_administrator_cannot_change_sign_in_providers(team, monkeyp
         assert answer != {"detail": run_admins.NO_PROVIDERS}, (method, path, answer)
         assert status == 428 or "admin-requests" in path, (method, path, status, answer)
     assert len(asked) >= 9
+
+
+# --------------------------------------------------------------------------- nothing that waits past its run
+
+def _stepping_up(monkeypatch):
+    """The fixed step-up stood in for by a refusal of its own (428), each one asked recorded."""
+    from fastapi import HTTPException
+    from app.core import fixed_step_up
+    asked = []
+
+    def step_up(db, user, request, action):
+        asked.append(action)
+        raise HTTPException(status_code=428, detail="step-up")
+    monkeypatch.setattr(fixed_step_up, "enforce", step_up)
+    return asked
+
+
+def test_a_temporary_administrator_asks_for_nothing_that_waits(team, monkeypatch):
+    """A change that deletes records sooner waits at least a day, and its run at most two hours: asked by a temporary
+    administrator it is refused before anything is written, and a change waiting already is not superseded by it. A
+    change that does not delete sooner still applies at once. An erase and a removal of the values kept under earlier
+    recording levels are refused at their routes, before the step-up, and by the steps themselves. An administrator
+    of its own asks for each."""
+    from fastapi import HTTPException
+    from app.core import audit_privacy, audit_value_removal, person_erase, setting_changes
+    from app.core import settings_registry as registry
+    from app.core.working_records import NOTIFICATION_DAYS_KEY as KEY
+    w = team.w
+    with w.factory() as db:
+        registry.store(db, KEY, 60, by_id=team.root, by_name="root")
+        db.commit()
+    with w.factory() as db:
+        assert setting_changes.request(db, KEY, 40, actor=db.get(m.User, team.root)).status == "pending"
+        db.commit()
+    waiting = _rows(w, "managed_setting_changes")
+    with w.factory() as db:
+        with pytest.raises(HTTPException) as refused:
+            setting_changes.request(db, KEY, 30, actor=db.get(m.User, team.temporary))
+        assert (refused.value.status_code, refused.value.detail) == (403, run_admins.NO_SOONER)
+        db.rollback()
+    assert _rows(w, "managed_setting_changes") == waiting and _rows(w, "managed_settings", key=KEY)[0]["value"] == 60
+    # A change that keeps records longer applies at once.
+    with w.factory() as db:
+        assert setting_changes.request(db, KEY, 90, actor=db.get(m.User, team.temporary)).status == "applied"
+        db.commit()
+    assert _rows(w, "managed_settings", key=KEY)[0]["value"] == 90
+    # An erase, and a removal of recorded values.
+    asked = _stepping_up(monkeypatch)
+    levels = {key: "full" for key in audit_privacy.POLICY_KEYS}
+    for path, body, sentence in (("/settings/erase-requests", {"name": "ann"}, run_admins.NO_ERASE),
+                                 ("/settings/value-removals", {"levels": levels}, run_admins.NO_VALUE_REMOVAL)):
+        assert _call(w, team.temporary, "POST", path, body) == (403, {"detail": sentence})
+        assert asked == []
+    assert _rows(w, "erase_requests") == [] and _rows(w, "audit_value_removals") == []
+    with w.factory() as db:
+        temporary = db.get(m.User, team.temporary)
+        with pytest.raises(person_erase.Refused, match=run_admins.NO_ERASE):
+            person_erase.request(None, "ann", temporary)
+        with pytest.raises(audit_value_removal.Refused, match=run_admins.NO_VALUE_REMOVAL):
+            audit_value_removal.request(None, temporary)
+    # From an administrator of its own: on to the step-up, and a reduction waits.
+    for path, body in (("/settings/erase-requests", {"name": "ann"}), ("/settings/value-removals", {"levels": levels})):
+        assert _call(w, team.root, "POST", path, body) == (428, {"detail": "step-up"})
+    with w.factory() as db:
+        assert setting_changes.request(db, KEY, 30, actor=db.get(m.User, team.root)).status == "pending"

@@ -207,11 +207,16 @@ def request(db, key: str, requested, *, actor, now: Optional[datetime] = None, j
                 "key": key, "change_id": str(change.id), "old": change.old_value, "new": change.new_value,
                 "setting": change.setting, "kept": old_value}))
         return Outcome("kept", superseded=waiting, cancel_rows=rows, **base)
+    sooner = judge.deletes_sooner(requested) if judge is not None else deletes_sooner(spec, old_setting, new_setting)
+    if sooner:
+        # It waits at least a day, and a temporary administrator's run is at most two hours (app/core/run_admins.py):
+        # refused before a change waiting already is superseded.
+        from app.core import run_admins
+        run_admins.refuse_sooner(actor)
     for change in waiting:
         _end(change, SUPERSEDED, by_id=actor.id, by_name=actor.username, now=now,
              reason="a newer change of the same setting")
     superseded = [str(c.id) for c in waiting]
-    sooner = judge.deletes_sooner(requested) if judge is not None else deletes_sooner(spec, old_setting, new_setting)
     if not sooner:
         registry.store(db, key, requested, by_id=actor.id, by_name=actor.username, now=now)
         row = _audit(db, CHANGED, user=actor, key=key, details={**base, "superseded": superseded})

@@ -95,6 +95,14 @@ NO_SSH_KEY_REMOVAL = (f"A temporary administrator cannot remove an SSH key of {M
 NO_SSH_KEY = "A temporary administrator cannot add an SSH key. The person can, under Your account."
 NO_PROVIDERS = ("A temporary administrator cannot change the sign-in providers, the accounts linked to them or the "
                 "administrator requests they raise. An administrator with an account of its own can.")
+# What waits past its run: the wait is at least a day (app/core/setting_changes.py) and a run at most two hours, so its
+# asker is always gone when it applies.
+NO_SOONER = ("A temporary administrator cannot ask for a change that deletes records sooner: it waits past its run. "
+             "An administrator with an account of its own can.")
+NO_ERASE = ("A temporary administrator cannot ask for an erase: it waits past its run. An administrator with an "
+            "account of its own can.")
+NO_VALUE_REMOVAL = ("A temporary administrator cannot ask for a removal of the values kept under earlier recording "
+                    "levels: it waits past its run. An administrator with an account of its own can.")
 
 
 def reaches_a_manager(db, target) -> bool:
@@ -216,6 +224,25 @@ def refuse_temporary(guard):
         guard(db, user, request)
     check.action = getattr(guard, "action", None)
     return check
+
+
+def refuse_sooner(actor) -> None:
+    """Refuse a temporary administrator ``actor`` a change that deletes records sooner, which waits past its run (403,
+    NO_SOONER). Asked by setting_changes.request before a change waiting already is superseded."""
+    if is_one(actor):
+        raise _refused(NO_SOONER)
+
+
+def refuses_erase(actor):
+    """NO_ERASE when ``actor`` is a temporary administrator, else None: person_erase.request raises its own Refused
+    with it, and the erase route a 403 before its step-up."""
+    return NO_ERASE if is_one(actor) else None
+
+
+def refuses_value_removal(actor):
+    """NO_VALUE_REMOVAL when ``actor`` is a temporary administrator, else None: audit_value_removal.request raises its
+    own Refused with it, and the removal route a 403 before its step-up."""
+    return NO_VALUE_REMOVAL if is_one(actor) else None
 
 
 def refuse_turning_back_on(target) -> None:

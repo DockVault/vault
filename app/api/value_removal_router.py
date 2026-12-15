@@ -38,6 +38,7 @@ from app.core import audit_integrity
 from app.core import audit_privacy
 from app.core import audit_value_removal as removal
 from app.core import fixed_step_up
+from app.core import run_admins
 from app.core import settings_registry as registry
 from app.core.database import get_db
 from app.core.models import User
@@ -75,6 +76,9 @@ class RemovalAsk(BaseModel):
 @router.post("/settings/value-removals")
 def request_removal(body: RemovalAsk, request: Request, current_user: User = Depends(require_interactive_admin),
                     db: Session = Depends(get_db)):
+    temporary = run_admins.refuses_value_removal(current_user)     # before the step-up: never for this account
+    if temporary:
+        raise HTTPException(status_code=403, detail=temporary)
     limit_statements(db)
     if set(body.levels) != set(audit_privacy.POLICY_KEYS):
         raise HTTPException(status_code=400, detail="Name a level for each kind, as the preview gives them.")

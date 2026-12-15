@@ -247,9 +247,14 @@ def waiting(view) -> Optional[str]:
 def request(w, actor, *, now: Optional[datetime] = None, expected: Optional[Dict[str, str]] = None) -> dict:
     """Ask for a removal in the chain writer ``w``'s transaction: the row, the request seal and the audit row.
     ``expected``: the levels the preview showed; when the levels in force are others now (another administrator
-    changed one meanwhile) nothing is asked for. Raises Refused (LevelsChanged for that)."""
+    changed one meanwhile) nothing is asked for. Raises Refused (LevelsChanged for that). Never for a temporary
+    administrator: a removal waits past its run (app/core/run_admins.py)."""
+    from app.core import run_admins
     from app.core.models import AuditValueRemoval
     from app.services.audit_logger import AuditLogger
+    why = run_admins.refuses_value_removal(actor)
+    if why:
+        raise Refused(why)
     st, db = w.st, w.db
     view = st.view
     now = now or st.clock()

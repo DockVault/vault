@@ -30,6 +30,7 @@ from app.core import audit_chain_policy_seals as chain_seals
 from app.core import audit_integrity
 from app.core import fixed_step_up
 from app.core import person_erase as pe
+from app.core import run_admins
 from app.core import settings_registry as registry
 from app.core.database import get_db
 from app.core.models import User
@@ -69,6 +70,9 @@ def preview_erase(body: EraseName, current_user: User = Depends(require_interact
 @router.post("/settings/erase-requests")
 def request_erase(body: EraseName, request: Request, current_user: User = Depends(require_interactive_admin),
                   db: Session = Depends(get_db)):
+    temporary = run_admins.refuses_erase(current_user)       # before the step-up: it is never for this account
+    if temporary:
+        raise HTTPException(status_code=403, detail=temporary)
     limit_statements(db)
     why = pe.name_problem(body.name)
     if why:
