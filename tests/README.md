@@ -128,17 +128,19 @@ key-management throttle is hardcoded, not env-driven, so `test_zk_ecc_hardening.
 ## Run
 
 Run the offline lane from the repository root. It does not probe localhost and does not need
-Docker. As CI does, run it across the machine's CPUs with pytest-xdist, which the test lock
-installs: `-n auto` starts one worker per CPU.
+Docker. Run it across several workers with pytest-xdist, which the test lock installs. On a
+developer machine use at most four (`-n 4`): a worker can hold about 2 GB, and twelve workers, one
+for each CPU of a laptop with 15 GB, left it almost no free memory. CI keeps `-n auto`, one worker
+per CPU, which is four on GitHub's runners.
 
 ```powershell
-tests\.venv\Scripts\python -m pytest -m "unit and not docker" --maxfail=1 -n auto
+tests\.venv\Scripts\python -m pytest -m "unit and not docker" --maxfail=1 -n 4
 ```
 
-The serial command still works: without `-n auto` every test runs in one process, as before, and
-the selection and the report are the same. Use it to watch a test's printed output with `-s`, which
-the workers do not pass on; with `--pdb`, xdist runs in one process by itself. To use fewer workers
-than CPUs, give a number (`-n 2`) instead of `auto`.
+The serial command still works: without `-n` every test runs in one process, as before, and the
+selection and the report are the same. Use it to watch a test's printed output with `-s`, which the
+workers do not pass on; with `--pdb`, xdist runs in one process by itself. To use fewer workers,
+give a smaller number (`-n 2`).
 
 The workers load the machine, so a test that times something must not fail only because the machine
 is busy. Give an ordinary operation a limit with room for that (tens of seconds, not a fraction of
