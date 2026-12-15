@@ -15,7 +15,7 @@
 
 # Application packages imported by host-side tests. Keep these exact versions synchronized with
 # requirements.txt; tests/test_supply_chain_contract.py enforces the subset and generated lock.
-fastapi==0.165.2
+fastapi==0.168.0
 starlette==1.10.0
 python-multipart==0.0.34
 pydantic==2.14.4
