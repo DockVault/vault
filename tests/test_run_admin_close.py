@@ -1101,7 +1101,13 @@ def test_remove_without_a_name_goes_on_past_an_account_the_database_refuses(link
     _person(w, "root", role=m.RoleEnum.ADMIN)
     _serve_the_administration(w)
     earlier = uuid.uuid4().hex
-    held, free = _by_hand(w, earlier, active=False), _by_hand(w, earlier, active=False)
+    # The refused one first (the remove goes in id order), and the next one active, so the next one's switch-off
+    # commits: only a rollback of the refused one keeps its removed row out of that commit.
+    held, free = sorted((_by_hand(w, earlier, active=False), _by_hand(w, earlier, active=False)),
+                        key=lambda uid: uuid.UUID(str(uid)).hex)
+    t = w.md.tables["users"]
+    with w.engine.begin() as c:
+        c.execute(t.update().where(t.c.id == free).values(is_active=True))
     real = api._sessions_turn
 
     def turn(db, user_id):
@@ -1211,14 +1217,16 @@ def _link_taken_rows(w):
 def test_a_link_taken_is_recorded_with_its_removal_once(linked, capsys, monkeypatch):
     """The row saying an account's link was used by someone else is written in the removal's own transaction: a remove
     the database refuses (busy) leaves no such row, and tried again it writes one. An account a compliance case keeps
-    gets it with its demotion, and named again with it, once kept, the row is not written twice."""
+    gets it with its demotion, and named again with it, once kept, the row is not written twice; one kept already by
+    an earlier remove gets it when first named with it."""
     from sqlalchemy.exc import OperationalError
     from test_run_admins import _LockWaitRanOut
     w = linked
     _person(w, "root", role=m.RoleEnum.ADMIN)
     first, _token_ = _made(capsys)
     second, _token_ = _made(capsys)
-    a, b = _id(w, first), _id(w, second)
+    third, _token_ = _made(capsys)
+    a, b, c = _id(w, first), _id(w, second), _id(w, third)
     _serve_the_administration(w)
     real, left = api._sessions_turn, [3]
 
@@ -1242,9 +1250,19 @@ def test_a_link_taken_is_recorded_with_its_removal_once(linked, capsys, monkeypa
     for kept, disabled in ((0, 1), (1, 0), (1, 0)):
         answer, code, _err = _remove(capsys, *_named(second), "--link-taken")
         assert (code, answer["disabled"], answer["kept"]) == (0, disabled, kept), answer
-    assert sorted(_link_taken_rows(w)) == sorted([(str(a), "operator@host"), (str(b), "operator@host")])
+        assert sorted(_link_taken_rows(w)) == sorted([(str(a), "operator@host"), (str(b), "operator@host")])
+    # Kept by an earlier remove that did not say so: recorded when first named with it, then once only.
+    (named,) = _rows(w, "compliance_case_people", user_id=b)
+    _insert(w, "compliance_case_people", case_id=named["case_id"], user_id=c, why="named")
+    answer, code, _err = _remove(capsys, *_named(third))
+    assert (code, answer["disabled"], answer["kept"]) == (0, 1, 0), answer
+    assert (str(c), "operator@host") not in _link_taken_rows(w)
+    for _again in range(2):
+        answer, code, _err = _remove(capsys, *_named(third), "--link-taken")
+        assert (code, answer["disabled"], answer["kept"]) == (0, 0, 1), answer
+        assert _link_taken_rows(w).count((str(c), "operator@host")) == 1
     assert [(r["resource_id"], r["details"]["outcome"]) for r in _removed_rows(w)] == [
-        (str(a), "deleted"), (str(b), "disabled")]
+        (str(a), "deleted"), (str(b), "disabled"), (str(c), "disabled")]
 
 
 # --------------------------------------------------------------------------- where it runs
