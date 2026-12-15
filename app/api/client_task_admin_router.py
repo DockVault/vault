@@ -89,8 +89,9 @@ def export_client_tasks(request: Request, current_user: User = Depends(require_i
                         db: Session = Depends(get_db)):
     """The units as CSV, with its audit row."""
     _guarded(db, current_user, request)
-    units = cta.overview(db)["units"]
-    cta.export_audit(db, current_user, units=len(units))
+    answer = cta.overview(db)
+    units = answer["units"]
+    cta.export_audit(db, current_user, units=len(units), unchecked=answer["unchecked"])
     db.commit()
     name = f"client-tasks-{datetime.utcnow():%Y%m%d-%H%M%S}.csv"
     return Response(content=cta.csv_text(units), media_type="text/csv; charset=utf-8",

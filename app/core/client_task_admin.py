@@ -60,8 +60,10 @@ MAX_OVERVIEW_UNITS = 5000
 # (a reported "done" counted as pending, as when a check fails), and the page says how many.
 MAX_DONE_CHECK_SECONDS = 5.0
 
-CSV_COLUMNS = ("task", "version", "scope", "person", "vault", "state", "reported_state", "mode", "items_done",
-               "items_total", "attempts", "last_error_code", "started", "updated", "finished")
+# ``checked``: whether the unit's done check was asked within that time ("yes", "no"); a unit not checked shows the
+# state its app reported in ``state`` too, a reported "done" as pending.
+CSV_COLUMNS = ("task", "version", "scope", "person", "vault", "state", "reported_state", "checked", "mode",
+               "items_done", "items_total", "attempts", "last_error_code", "started", "updated", "finished")
 
 
 class Refused(Exception):
@@ -115,7 +117,8 @@ def _not_checked(row) -> str:
 
 
 def _units(db, clock=None) -> tuple:
-    """(units of known tasks as (task, row, derived state), the number of units of tasks this server does not know,
+    """(units of known tasks as (task, row, derived state, whether its done check was asked), the number of units of
+    tasks this server does not know,
     people by id, vaults by id, whether there were more than MAX_OVERVIEW_UNITS, how many units were not checked
     within MAX_DONE_CHECK_SECONDS). ``clock``: seconds that only go forward (time.monotonic)."""
     clock = clock or time.monotonic
@@ -133,14 +136,14 @@ def _units(db, clock=None) -> tuple:
             unknown += 1
             continue
         if clock() < until:
-            known.append((task, row, derived_state(db, task, row)))
+            known.append((task, row, derived_state(db, task, row), True))
         else:
-            known.append((task, row, _not_checked(row)))
+            known.append((task, row, _not_checked(row), False))
             unchecked += 1
     if unchecked:
         logger.warning("The client tasks overview checked no more units after %g s: %d were not checked",
                        MAX_DONE_CHECK_SECONDS, unchecked)
-    people, vaults = _names(db, [row for _t, row, _s in known])
+    people, vaults = _names(db, [row for _t, row, _s, _c in known])
     return known, unknown, people, vaults, truncated, unchecked
 
 
@@ -148,7 +151,7 @@ def _zero() -> Dict[str, int]:
     return {state: 0 for state in STATES}
 
 
-def _unit_view(task, row, state, people, vaults) -> dict:
+def _unit_view(task, row, state, people, vaults, checked=True) -> dict:
     person = people.get(row.user_id) if row.user_id is not None else None
     vault = vaults.get(row.vault_id) if row.vault_id is not None else None
     return {
@@ -156,7 +159,7 @@ def _unit_view(task, row, state, people, vaults) -> dict:
         "person": {"id": str(row.user_id), "username": person.username if person else None}
         if row.user_id is not None else None,
         "vault": {"id": str(row.vault_id), "name": vault.name if vault else None} if row.vault_id is not None else None,
-        "state": state, "reported_state": row.state, "mode": ct.effective_mode(task, row),
+        "state": state, "reported_state": row.state, "checked": checked, "mode": ct.effective_mode(task, row),
         "items_done": row.items_done, "items_total": row.items_total, "attempts": row.attempts,
         "last_error_code": row.last_error_code, "consented_at": _iso(row.consented_at),
         "started": _iso(row.created_at), "updated": _iso(row.updated_at), "finished": _iso(row.completed_at),
@@ -192,13 +195,13 @@ def overview(db, *, inactive_days: Optional[int] = None, now=None, clock=None) -
     waiting_people: Counter = Counter()
     units = []
     cannot_run = []
-    for task, row, state in known:
+    for task, row, state, checked in known:
         entry = tasks[task.ident]
         entry["units"] += 1
         entry["counts"][state] += 1
         if row.state in entry["reported"]:
             entry["reported"][row.state] += 1
-        view = _unit_view(task, row, state, people, vaults)
+        view = _unit_view(task, row, state, people, vaults, checked)
         code = row.last_error_code
         if code and state not in ct.FINISHED:
             if row.state == "waiting" and code in ct.cannot_meet_codes(task):
@@ -260,7 +263,8 @@ def csv_text(units: Iterable[dict]) -> str:
     writer.writerow(CSV_COLUMNS)
     for u in units:
         values = (u["key"], u["version"], u["scope"], (u["person"] or {}).get("username") or "",
-                 (u["vault"] or {}).get("name") or "", u["state"], u["reported_state"], u["mode"], u["items_done"],
+                 (u["vault"] or {}).get("name") or "", u["state"], u["reported_state"],
+                 "yes" if u.get("checked", True) else "no", u["mode"], u["items_done"],
                  "" if u["items_total"] is None else u["items_total"], u["attempts"], u["last_error_code"] or "",
                  u["started"] or "", u["updated"] or "", u["finished"] or "")
         writer.writerow([formula_safe(c if isinstance(c, str) else str(c)) for c in values])
@@ -447,8 +451,9 @@ def cancel(db, actor, *, key, version, unit_ids, now=None) -> dict:
     return {"cancelled": changed}
 
 
-def export_audit(db, actor, *, units: int) -> None:
-    """The export's audit row: how many units it held."""
+def export_audit(db, actor, *, units: int, unchecked: int = 0) -> None:
+    """The export's audit row: how many units it held, and how many of them its done checks did not reach in time."""
     from app.services.audit_logger import AuditLogger
     db.add(AuditLogger(db).build_row(action="client_task_exported", status="success", user=actor,
-                                     resource_type="client_task", details={"count": units, "format": "csv"}))
+                                     resource_type="client_task",
+                                     details={"count": units, "unchecked": unchecked, "format": "csv"}))

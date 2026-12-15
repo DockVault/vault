@@ -332,6 +332,8 @@ DETAIL_KEYS.update({
     "evidence_refused": COUNT,
     # how many faults the response filter had at a stage since its process started
     "faults": COUNT,
+    # how many units of an export of the Client tasks page its done checks did not reach in time
+    "unchecked": COUNT,
     # how many temporary administrators were made for a run of the administration on demand, said at its close; and
     # how many changes one made to other accounts and to the administration (its security and compliance too), said
     # at its removal

@@ -913,13 +913,15 @@ Changes to stored data made in the browser:
   ids: `client_task_started`, `client_task_mode_changed`, `client_task_deadline_set` and `client_task_cancelled`
   (an administrator's), `client_task_progress_mismatch` (an app reported a change done that the stored data says is
   not, or that the server's check could not confirm), `client_task_dropped_to_background` and `client_task_completed`, and `client_task_exported` (an
-  administrator exported the Client tasks page: the number of rows only). Only `client_task_exported` is
-  written in this release, at each export of that page; the others wait for the first change of this kind.
+  administrator exported the Client tasks page: the number of rows, and of those not checked in time, only). Only
+  `client_task_exported` is written in this release, at each export of that page; the others wait for the first
+  change of this kind.
 - The Client tasks page under Activity shows administrators these rows with each person's name and each vault's
   name, and exports them as CSV (no position the app reads, no lease and no message: a failure is shown by its
   code). Reading, exporting and every change there need the administrator's password each time. The server checks
   each unit's state from the rows it stores within 5 seconds in all; a unit it did not reach in time is shown as its
-  app reported it (a reported "done" as pending), and the page says how many.
+  app reported it (a reported "done" as pending), the page says how many, and the export marks each such row
+  (`checked`: no).
 
 Detection:
 

@@ -408,8 +408,27 @@ def test_the_export_holds_no_position_lease_or_key_material_and_quotes_what_a_sp
     assert set(by_person) == {"'=HYPERLINK(\"http://evil.example\")", "plain"}
     assert by_person["plain"]["last_error_code"] == "wrap.unreadable" and by_person["plain"]["state"] == "failed"
     assert by_person["'=HYPERLINK(\"http://evil.example\")"]["items_done"] == "1"
+    assert {r["checked"] for r in by_person.values()} == {"yes"}
     exported = _audit(world, "client_task_exported")
-    assert len(exported) == 1 and exported[0]["details"] == {"count": 2, "format": "csv"}
+    assert len(exported) == 1 and exported[0]["details"] == {"count": 2, "unchecked": 0, "format": "csv"}
+
+
+def test_the_export_marks_the_units_its_done_checks_did_not_reach_and_counts_them_in_its_audit_row(world, page,
+                                                                                                   tasks,
+                                                                                                   monkeypatch):
+    """With no time left for the done checks, no unit is checked: each row says so (``checked``: no), shown as its
+    app reported it, and the export's audit row counts them."""
+    made, _done = tasks
+    for name, state in (("finn", "done"), ("gail", "running")):
+        _unit(world, made["admin"], user_id=_person(world, name), state=state)
+    monkeypatch.setattr(cta, "MAX_DONE_CHECK_SECONDS", 0.0)
+    status, _data, raw, _headers = _call("GET", "/admin/client-tasks/export", receipt=_receipt(world, page.admin))
+    assert status == 200
+    by_person = {r[3]: dict(zip(cta.CSV_COLUMNS, r)) for r in list(csv.reader(io.StringIO(raw)))[1:]}
+    assert {p: (r["state"], r["reported_state"], r["checked"]) for p, r in by_person.items()} == {
+        "finn": ("pending", "done", "no"), "gail": ("running", "running", "no")}
+    (exported,) = _audit(world, "client_task_exported")
+    assert exported["details"] == {"count": 2, "unchecked": 2, "format": "csv"}
 
 
 # ------------------------------------------------------------------------------------------------ the actions
@@ -651,7 +670,8 @@ def test_the_done_checks_of_the_overview_stop_at_their_time_budget_and_say_how_m
                                                                                                     monkeypatch):
     """The overview asks each unit's done check in turn, within MAX_DONE_CHECK_SECONDS in all: once spent, the units
     left keep the state their apps reported, a reported "done" counted as pending as a check that fails is, and the
-    answer says how many (``unchecked``). The clock is the test's: nothing sleeps."""
+    answer says how many (``unchecked``) and marks each (``checked``), as the export does. The clock is the test's:
+    nothing sleeps."""
     made, _done = tasks
     clock = Ticking(step=2.0)
 
@@ -669,8 +689,11 @@ def test_the_done_checks_of_the_overview_stop_at_their_time_budget_and_say_how_m
         out = cta.overview(s, clock=clock)
     # Checked at 0, 2 and 4 seconds into the budget; the fourth comes at 6, past it.
     assert len(clock.checked) == 3 and out["unchecked"] == 1
-    states = sorted(u["state"] for u in out["units"])
-    assert states == ["done", "done", "done", "pending"]
+    states = sorted((u["state"], u["checked"]) for u in out["units"])
+    assert states == [("done", True), ("done", True), ("done", True), ("pending", False)]
+    rows = [dict(zip(cta.CSV_COLUMNS, r)) for r in list(csv.reader(io.StringIO(cta.csv_text(out["units"]))))[1:]]
+    assert sorted((r["state"], r["reported_state"], r["checked"]) for r in rows) == [
+        ("done", "done", "yes"), ("done", "done", "yes"), ("done", "done", "yes"), ("pending", "done", "no")]
     [entry] = [t for t in out["tasks"] if t["key"] == task.key]
     assert (entry["counts"]["done"], entry["counts"]["pending"]) == (3, 1)
     clock = Ticking(step=0.0)
