@@ -453,3 +453,21 @@ def test_the_signing_step_signs_with_the_secret_and_refuses_without_it(tmp_path)
     signature.unlink()
     done = run(None)
     assert done.returncode != 0 and "never publishes an unsigned list" in done.stdout and not signature.exists()
+
+
+def test_the_documents_say_what_the_release_and_the_check_do():
+    """Who may read the key, what the list says of the image and the pages, and what a check cannot tell."""
+    docs = {name: " ".join((ROOT / "docs" / name).read_text(encoding="utf-8").split())
+            for name in ("supply-chain-controls.md", "guides/hardening.md", "guides/maintenance-releases.md")}
+    signing = [name for name, job in JOBS.items() if "environment" in job]
+    assert signing == ["sign-web-files"]
+    for name in ("supply-chain-controls.md", "guides/maintenance-releases.md"):
+        assert "`sign-web-files`" in docs[name], name
+        assert "publication job" not in docs[name] and "empty one" not in docs[name], name
+    controls = docs["supply-chain-controls.md"]
+    assert "scans that exact local image" not in controls
+    for said in ("`\"documents\": \"listed-only\"`", "`\"sri\": \"required\"`", "`\"sinks\"`"):
+        assert said in controls, said
+    hardening = docs["guides/hardening.md"]
+    assert "an older release's web files with their own signed list" in hardening
+    assert "It checks code, not data" in hardening

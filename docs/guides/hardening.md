@@ -37,11 +37,21 @@ Two things help you check:
 
 - **The DockVault Verify browser extension** (Firefox first) compares every page and script a vault you add to it
   sends with the list of web files DockVault signs for each release, and warns you as soon as anything differs; in
-  Firefox it also holds back a changed file so it does not run. It checks only the addresses you add. It says "Cannot check" when it has no
-  signed list for the release the server runs, which is not a verdict either way.
+  Firefox it also holds back a changed file so it does not run. It checks only the addresses you add. It says
+  "Cannot check" when it has no signed list for the release the server runs, which is not a verdict either way.
 - **The pages carry their scripts' hashes.** Every script and stylesheet a page loads from the vault itself has a
   Subresource Integrity hash, so the browser refuses one whose bytes are not those the page names; the extension
   checks that the page itself, with those hashes, is the release's.
+
+Two things such a check does not tell you:
+
+- **That the release is the newest.** Every release's list stays validly signed, so a changed server can send
+  an older release's web files with their own signed list, with whatever faults that release had, and nothing
+  differs. DockVault does not yet publish a signed status that says which releases should no longer be trusted; until it
+  does, compare the version with the [latest release](https://github.com/DockVault/vault/releases/latest) yourself.
+- **That what the pages show is true.** It checks code, not data: the file lists, names, messages, people's public
+  keys and settings the server sends are not in the list, and nor is what an administrator can change, such as the
+  logo.
 
 The other way is the **DockVault desktop app** (in preview): it carries its own web code, installed on your
 computer, instead of taking it from the server each time you open a vault.
