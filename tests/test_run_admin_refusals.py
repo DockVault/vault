@@ -478,6 +478,37 @@ def test_a_temporary_administrator_cannot_change_a_managers_sign_in_details(team
             assert status == 200 and _rows(w, "users", id=uid)[0][field] is value, (body, answer)
 
 
+# Someone's SFTP access turned back on, and its password sign-in, where both were off.
+SFTP_ON = ({"sftp_enabled": True}, {"sftp_password_auth": True})
+
+
+def test_a_temporary_administrator_cannot_turn_a_managers_sftp_access_on(team):
+    """A manager whose SFTP access an administrator turned off, password sign-in too: the temporary administrator
+    turning either back on is refused with the sentence that names the person, against an administrator, the holders
+    of a management grant, an auditor and another temporary administrator; the flags stay off. A person's are turned
+    on by it, and a manager's by an administrator with an account of its own."""
+    w = team.w
+    t = w.md.tables["users"]
+
+    def off(uid):
+        with w.engine.begin() as c:
+            c.execute(t.update().where(t.c.id == uid).values(sftp_enabled=False, sftp_password_auth=False))
+
+    for kind, uid in team.managers.items():
+        off(uid)
+        for body in SFTP_ON:
+            _refused_and_unchanged(team, team.temporary, "PATCH", f"/users/{uid}", dict(body), uid,
+                                   run_admins.NO_SFTP_ACCESS)
+        row = _rows(w, "users", id=uid)[0]
+        assert (row["sftp_enabled"], row["sftp_password_auth"]) == (False, False), kind
+    for actor, uid in ((team.temporary, _person(w, "ann")), (team.root, team.managers["administrator"])):
+        off(uid)
+        for body in SFTP_ON:
+            status, answer = _call(w, actor, "PATCH", f"/users/{uid}", dict(body))
+            (field, value), = body.items()
+            assert status == 200 and _rows(w, "users", id=uid)[0][field] is value, (body, answer)
+
+
 def test_a_temporary_administrator_may_reset_a_persons_password_and_second_factor(team):
     """A person's password, reset link and second factor, each the first change to that person's sign-in details in
     14 days: made, recorded under its name."""
