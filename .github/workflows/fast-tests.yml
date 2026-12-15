@@ -34,13 +34,20 @@ jobs:
     # statement. A limit of 25 minutes cancelled the Windows lane with no test failing, so Windows has 120,
     # about twice a run there. A Linux run took 29 minutes with installing on 0.37.0's lane (about 17,500
     # tests), and the lane has grown by about a fifth since, so Linux has 60. Those are times of the lane in
-    # one process; it now runs across the runner's CPUs and takes less, and the limits stay as they are
-    # until runs made that way have been timed.
+    # one process, as Windows still runs it; on Linux it now runs across the runner's CPUs and takes less,
+    # and its limit stays as it is until runs made that way have been timed.
     timeout-minutes: ${{ matrix.os == 'windows-latest' && 120 || 60 }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+        # The offline lane's workers (pytest-xdist's -n): one per CPU on Linux, none on Windows. See the
+        # lane's step.
+        include:
+          - os: ubuntu-latest
+            workers: auto
+          - os: windows-latest
+            workers: "0"
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -84,13 +91,15 @@ jobs:
       - name: Compile the management tool
         run: python -m py_compile dockvault.py
 
-      # Across the runner's CPUs, with pytest-xdist: `-n auto` starts one worker per CPU, four on GitHub's
-      # standard Linux and Windows runners, and follows the runner if its size changes. The report holds
-      # the same tests as a run in one process. --maxfail=1 still ends the lane after the first failure,
-      # once each worker has finished the tests already handed to it. Without `-n auto` the same command
-      # runs in one process.
+      # On Linux across the runner's CPUs, with pytest-xdist: `-n auto` starts one worker per CPU, four on
+      # GitHub's standard runner, and follows the runner if its size changes. The report holds the same
+      # tests as a run in one process. --maxfail=1 still ends the lane after the first failure, once each
+      # worker has finished the tests already handed to it. On Windows `-n 0` runs it in one process, as
+      # before: in trial runs with four workers there, tests that time a child process against a limit of a
+      # few seconds (a preview render's process, the admin launcher's start) went past their limits under
+      # the load of the other workers, and the lane ended red with nothing broken.
       - name: Run the offline fast lane
-        run: python -m pytest -m "unit and not docker" --maxfail=1 --junitxml=fast-results.xml -n auto
+        run: python -m pytest -m "unit and not docker" --maxfail=1 --junitxml=fast-results.xml -n ${{ matrix.workers }}
 
       # Kept so that a run can show, by name, that a new or changed test ran on this system
       # (.github/scripts/changed_tests_ran.py reads it in the Tests workflow): the Windows lane is

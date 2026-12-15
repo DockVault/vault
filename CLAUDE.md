@@ -50,7 +50,8 @@ ships inside the built image (`Dockerfile` does `COPY . .`, filtered only by
   `pytest --maxfail=1`, so it reveals only ONE stale pin per run — grep for the old value
   across `tests/` and fix them all at once. Verify locally before pushing with
   `python -m pytest -m "unit and not docker" -q -n auto` (no `--maxfail`; `-n auto` runs it
-  across the CPUs with pytest-xdist, and the command without it still runs it in one process).
+  across the CPUs with pytest-xdist, and the command without it still runs it in one process, as
+  CI's Windows lane does: rerun a timing failure under `-n auto` on its own before trusting it).
 - **Keep config, `.env.example`, and the management tool in sync.** When you add or change an
   env/config field in `app/core/config.py`, update `.env.example` **and** `dockvault.py` (the setup
   flow / any menu that writes it) in the SAME change — a new flag with no `.env.example` entry or
