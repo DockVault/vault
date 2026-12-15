@@ -331,22 +331,32 @@ def test_the_preview_renders_an_ordinary_file_as_before_and_answers_a_slow_one_n
                                 current_user=people.uma, db=db)
     assert json.loads(resp.body)["html"].encode("utf-8") == ordinary["document"].encode("utf-8")
     monkeypatch.setattr(pr, "PREVIEW_RENDER_TIME_LIMIT_SECONDS", 1.0)
-    # The limit the route's render is given, read as it is given: the clock below only catches one held some other
-    # way.
+    # The limits the render's process is given, read as they are given (its own, the last argument of its command;
+    # and the time it is given to answer, the timeout of its first wait): the clock below only catches a render held
+    # some other way.
     limits = []
-    real_render = pr._render_in_a_process_of_its_own
+    real_start = pr._start_render_process
 
-    def render(request, limit, *args):
-        limits.append(limit)
-        return real_render(request, limit, *args)
+    def start(command):
+        process = real_start(command)
+        wait, calls = process.communicate, []
 
-    monkeypatch.setattr(pr, "_render_in_a_process_of_its_own", render)
+        def communicate(input=None, timeout=None):
+            if not calls:
+                limits.append((float(command[-1]), timeout))
+            calls.append(timeout)
+            return wait(input, timeout)
+
+        process.communicate = communicate
+        return process
+
+    monkeypatch.setattr(pr, "_start_render_process", start)
     began = time.monotonic()
     _, err = _call(cr.case_file_preview, case.id, slow.id, _request(), kind=None, x_case_unlock=None,
                    current_user=people.uma, db=db)
     # The file takes the parser minutes; past its one-second limit, its process's start and end on a loaded host.
     assert time.monotonic() - began < 1.0 + RENDER_MARGIN
-    assert limits == [1.0], limits
+    assert limits == [(1.0 + pr._OWN_LIMIT_GRACE_SECONDS, 1.0)], limits
     assert err.status_code == 400 and err.detail == "Rendered preview is not available for this file."
     assert _rows(db, "case_access_refused", "failure") == []
 
