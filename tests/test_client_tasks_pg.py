@@ -7,10 +7,15 @@ container (docker): what SQLite cannot show.
     written by the row's id alone would give the lease to both. For a person's unit, and for a vault's, whose
     statement also compares the vault's team generation and key epoch;
   * a step on a vault that started on an older team generation or key epoch is refused by the same statement;
-  * one row per unit of each scope: the three partial unique indexes, as PostgreSQL builds them.
+  * one row per unit of each scope: the three partial unique indexes, as PostgreSQL builds them;
+  * a task's done check that fails in the database (an error, the statements' time limit) aborts only what it ran:
+    a report of done is set aside as a failure and committed with its audit row, and the administrators' overview
+    answers for the units after it. SQLite never aborts a transaction on an error, so offline a check that raises
+    shows neither.
 
 tests/test_client_tasks_api.py covers the rest offline.
 """
+import dataclasses
 import secrets
 import shutil
 import socket
@@ -29,6 +34,7 @@ from _bare_api_env import set_bare_api_env
 set_bare_api_env()
 
 from _throwaway_pg import reclaim_stale  # noqa: E402
+from app.core import client_task_admin as cta  # noqa: E402
 from app.core import client_tasks as ct  # noqa: E402
 from app.core import models as m  # noqa: E402
 
@@ -232,3 +238,59 @@ def test_one_row_per_unit_of_each_scope(db):
         s.add(m.ClientTaskProgress(task_key="test.any", task_version=2, user_id=user_id))
         s.commit()
         assert s.query(m.ClientTaskProgress).filter(m.ClientTaskProgress.task_key == "test.any").count() == 4
+
+
+def _fails_in_the_database(db, user_id=None, vault_id=None):
+    db.execute(text("SELECT 1/0"))
+    return True
+
+
+def _done_in_the_database(db, user_id=None, vault_id=None):
+    return bool(db.execute(text("SELECT true")).scalar())
+
+
+def test_a_done_check_that_fails_in_the_database_is_set_aside_and_committed(db, monkeypatch):
+    """The report's compare-and-swap is written first; the check then fails in the database. Its failure is undone
+    alone, so the report answers as a set-aside "done" (done.check-failed), and the row and its audit row commit."""
+    engine, factory = db
+    broken = dataclasses.replace(TASKS[ct.SCOPE_USER], key="test.broken", derive_done=_fails_in_the_database)
+    monkeypatch.setattr(ct, "CATALOG", (broken,))
+    user_id, _vault_id = _people_and_vault(factory)
+    with factory() as s:
+        pid = ct.start_unit(s, broken, user_id=user_id).id
+        s.commit()
+    with factory() as s:
+        lease, _ = ct.take_lease(s, s.get(m.ClientTaskProgress, pid))
+        s.commit()
+    with factory() as s:
+        answer = ct.report(s, s.get(m.User, user_id), s.get(m.ClientTaskProgress, pid), lease=lease, state="done",
+                           items_done=3)
+        s.commit()
+    assert answer["mismatch"] is True and answer["task"]["state"] == "failed", answer
+    with factory() as s:
+        row = s.get(m.ClientTaskProgress, pid)
+        assert (row.state, row.last_error_code, row.attempts, row.items_done) == (
+            "failed", ct.DONE_CHECK_FAILED_CODE, 1, 3)
+        assert s.query(m.AuditLog).filter(m.AuditLog.action == "client_task_progress_mismatch",
+                                          m.AuditLog.resource_id == str(pid)).count() == 1
+
+
+def test_the_overview_answers_past_a_done_check_that_fails_in_the_database(db, monkeypatch):
+    """Two units, the first one's check failing in the database: it counts as not done, and the second one's check,
+    the names and the rest of the page are still read."""
+    engine, factory = db
+    broken = dataclasses.replace(TASKS[ct.SCOPE_USER], key="test.broken", derive_done=_fails_in_the_database)
+    fine = dataclasses.replace(TASKS[ct.SCOPE_USER], key="test.fine", derive_done=_done_in_the_database)
+    monkeypatch.setattr(ct, "CATALOG", (broken, fine))
+    user_id, _vault_id = _people_and_vault(factory)
+    with factory() as s:
+        for task in (broken, fine):
+            ct.start_unit(s, task, user_id=user_id)
+        s.commit()
+        name = s.get(m.User, user_id).username
+    with factory() as s:
+        answer = cta.overview(s)
+        s.rollback()
+    mine = {u["key"]: (u["state"], u["person"]["username"]) for u in answer["units"]
+            if u["person"] and u["person"]["id"] == str(user_id)}
+    assert mine == {"test.broken": ("pending", name), "test.fine": ("done", name)}, answer["units"]

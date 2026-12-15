@@ -87,9 +87,11 @@ def _iso(value) -> Optional[str]:
 
 def derived_state(db, task: ct.ClientTask, row) -> str:
     """The unit's state as the server holds it: ``done`` when the stored rows say so; a "done" they do not bear out
-    counts as ``pending``; any other state as the row has it. A check that fails counts as not done."""
+    counts as ``pending``; any other state as the row has it. A check that fails counts as not done. It runs in a
+    savepoint, so one that fails in the database aborts only what it ran, and the checks and reads after it go on."""
     try:
-        done = bool(task.derive_done(db, user_id=row.user_id, vault_id=row.vault_id))
+        with db.begin_nested():
+            done = bool(task.derive_done(db, user_id=row.user_id, vault_id=row.vault_id))
     except Exception:  # noqa: BLE001 -- a check that cannot answer never counts a unit done
         logger.exception("The done check of %s version %s failed", task.key, task.version)
         done = False

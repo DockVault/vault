@@ -714,7 +714,10 @@ def report(db, user, row, *, lease: str, state: str, cursor=None, items_done=Non
     answer = {"mismatch": False, "dropped_to_background": False, "cannot_meet": cannot_meet}
     if state == "done":
         try:
-            borne_out = bool(task.derive_done(db, user_id=row.user_id, vault_id=row.vault_id))
+            # In a savepoint: a check that fails in the database (an error, the statements' time limit) aborts only
+            # what it ran there, not the report written above, which is then set aside and committed.
+            with db.begin_nested():
+                borne_out = bool(task.derive_done(db, user_id=row.user_id, vault_id=row.vault_id))
             set_aside = MISMATCH_CODE
         except Exception:  # noqa: BLE001 -- a check that cannot answer never counts a unit done, nor answers 500
             # As the administrators' overview does (client_task_admin.derived_state).
