@@ -948,7 +948,7 @@ def test_the_moving_tags_come_from_the_gate_just_before_authentication():
     assert ":latest" not in push
     assert 'tag_args=(--tag "${IMAGE}:${TAG}")' in push
     assert 'tag_args+=(--tag "${IMAGE}:${floating}")' in push
-    assert 'docker buildx imagetools create "${tag_args[@]}" "${STAGING_IMAGE}:${TAG}"' in push
+    assert 'docker buildx imagetools create "${tag_args[@]}" "${STAGING_IMAGE}@${INDEX}"' in push
     # Each moving tag is checked against what the registry holds before the copy, and against the
     # staged digest after it.
     assert "refusing to move it backwards" in push
@@ -1010,7 +1010,7 @@ def _bash() -> str | None:
     return shutil.which("bash")
 
 
-def _run_push_step(tmp_path: Path, floating: str, **registry: str):
+def _run_push_step(tmp_path: Path, floating: str, listed: str = "sha256:staged", **registry: str):
     bash = _bash()
     if bash is None:
         if os.environ.get("CI"):
@@ -1025,6 +1025,12 @@ def _run_push_step(tmp_path: Path, floating: str, **registry: str):
     stub_dir.mkdir()
     (stub_dir / "docker").write_text(_DOCKER_STUB, encoding="utf-8", newline="\n")
     (stub_dir / "docker").chmod(0o755)
+    # `python3` is the interpreter running this test, whatever the machine calls its own.
+    (stub_dir / "python3").write_text(
+        f'#!/usr/bin/env bash\nexec "{Path(sys.executable).as_posix()}" "$@"\n',
+        encoding="utf-8", newline="\n")
+    (stub_dir / "python3").chmod(0o755)
+    (tmp_path / "list.json").write_text(json.dumps({"image": {"index_digest": listed}}), encoding="utf-8")
     env = {
         **os.environ,
         "STUB_BIN": str(stub_dir),
@@ -1033,6 +1039,8 @@ def _run_push_step(tmp_path: Path, floating: str, **registry: str):
         "TAG": "v0.34.0",
         "VERSION": "0.34.0",
         "STAGING_IMAGE": "localhost:5000/dockvault/vault",
+        "INDEX": "sha256:staged",
+        "LIST": "list.json",
         "GITHUB_OUTPUT": str(tmp_path / "output"),
         "RUNNER_TEMP": str(tmp_path),
         "FLOATING_TAGS": floating,
@@ -1056,7 +1064,7 @@ def test_a_release_moves_every_tag_the_gate_named_and_checks_each_one(tmp_path):
     assert run.returncode == 0, run.stdout + run.stderr
     assert created == [
         "--tag ghcr.io/dockvault/vault:v0.34.0 --tag ghcr.io/dockvault/vault:latest "
-        "--tag ghcr.io/dockvault/vault:v0.34 localhost:5000/dockvault/vault:v0.34.0"]
+        "--tag ghcr.io/dockvault/vault:v0.34 localhost:5000/dockvault/vault@sha256:staged"]
     assert (tmp_path / "output").read_text(encoding="utf-8") == "digest=sha256:staged\n"
 
 
@@ -1065,7 +1073,7 @@ def test_a_release_the_gate_gave_no_moving_tag_moves_only_its_own(tmp_path):
 
     assert run.returncode == 0, run.stdout + run.stderr
     assert created == [
-        "--tag ghcr.io/dockvault/vault:v0.34.0 localhost:5000/dockvault/vault:v0.34.0"]
+        "--tag ghcr.io/dockvault/vault:v0.34.0 localhost:5000/dockvault/vault@sha256:staged"]
 
 
 @pytest.mark.parametrize("current", ["0.34.0", "0.33.9", "0.9.99"])
@@ -1116,6 +1124,23 @@ def test_a_moving_tag_that_names_another_image_after_the_copy_fails_the_release(
     assert run.returncode != 0
     assert len(created) == 1
     assert "resolves to sha256:elsewhere, not sha256:staged" in run.stdout
+    assert not (tmp_path / "output").exists()
+
+
+def test_a_list_that_names_another_index_stops_the_release_before_the_copy(tmp_path):
+    run, created = _run_push_step(tmp_path, "latest", listed="sha256:elsewhere", LABEL_latest="0.33.2")
+
+    assert run.returncode != 0
+    assert created == []
+    assert "the list of web files names sha256:elsewhere, not the staged sha256:staged" in run.stdout
+
+
+def test_a_published_index_other_than_the_staged_one_fails_the_release(tmp_path):
+    run, created = _run_push_step(tmp_path, "", DIGEST_v0_34_0="sha256:elsewhere")
+
+    assert run.returncode != 0
+    assert len(created) == 1
+    assert "v0.34.0 resolves to sha256:elsewhere, not sha256:staged" in run.stdout
     assert not (tmp_path / "output").exists()
 
 

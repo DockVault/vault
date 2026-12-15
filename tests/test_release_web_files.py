@@ -3,7 +3,9 @@
 The list is built from each platform's own image (its /app/static), the two compared, and signed with the secret
 WEB_FILES_SIGNING_KEY, all before authentication to the registry, so a release whose list cannot be built or signed
 stops before anything is published; it is attested, attached with its signature, and named in the release text.
-The two steps run here as the workflow runs them: the build against a stand-in `docker` that answers what the staging
+The digests of the staged index and of each platform's image are read once, right after the build, and every later
+step names an image by its digest: a tag can be pointed elsewhere between two steps, a digest cannot.
+The steps run here as the workflow runs them: the build against a stand-in `docker` that answers what the staging
 registry and the images would, with the real list builder; the signature with a throwaway key and the real signer.
 """
 import base64
@@ -84,16 +86,31 @@ def test_the_list_and_its_signature_are_attested_attached_and_named_in_the_relea
 
 
 _DOCKER = r'''#!/usr/bin/env bash
-# A stand-in for docker: the staging registry's index and platform digests, and two images whose /app/static is
-# a fixture folder each.
+# A stand-in for docker: the staged index and its platform digests, answered for that index's digest only, and two
+# images whose /app/static is a fixture folder each, created by their platform digest only. An image's id is its
+# platform's name; RETAGGED is a platform whose local tag was pointed at another image.
+echo "docker $*" >> "$STUB_LOG"
 case "$1" in
   buildx)
+    [ "$4" = "${STAGING_IMAGE}@${STAGED}" ] || exit 1
     case "$*" in
-      *"{{json .Manifest.Digest}}"*) [ -n "$NO_INDEX" ] && exit 0; printf '"%s"\n' "$INDEX" ;;
-      *'"amd64"'*) printf '%s\n' "$AMD64" ;;
-      *'"arm64"'*) if [ -z "$NO_ARM64" ]; then printf '%s\n' "$ARM64"; fi ;;
+      *'"amd64"'*) printf '%s\n' "$AMD64_DIGEST" ;;
+      *'"arm64"'*) if [ -z "$NO_ARM64" ]; then printf '%s\n' "$ARM64_DIGEST"; fi ;;
+      *) exit 1 ;;
     esac ;;
-  create) case "$2" in *-amd64) echo c-amd64 ;; *-arm64) echo c-arm64 ;; *) exit 1 ;; esac ;;
+  image)
+    case "${!#}" in
+      "${IMAGE}:${TAG}-${RETAGGED}") echo another-image ;;
+      *-amd64|*"@${AMD64_DIGEST}") echo id-amd64 ;;
+      *-arm64|*"@${ARM64_DIGEST}") echo id-arm64 ;;
+      *) exit 1 ;;
+    esac ;;
+  create)
+    case "$*" in
+      "create --platform linux/amd64 ${STAGING_IMAGE}@${AMD64_DIGEST}") echo c-amd64 ;;
+      "create --platform linux/arm64 ${STAGING_IMAGE}@${ARM64_DIGEST}") echo c-arm64 ;;
+      *) exit 1 ;;
+    esac ;;
   cp) src="${2%%:*}"; [ "${2#*:}" = /app/static ] || exit 1; cp -r "$FIXTURES/${src#c-}" "$3" ;;
   rm) exit 0 ;;
   *) exit 1 ;;
@@ -109,14 +126,17 @@ def _static(folder: Path, app_js=b"var app = 1;\n"):
         (folder / page).write_bytes(b'<!doctype html><script src="/static/js/app.js?v=1"></script>\n')
 
 
-def _run_build(tmp_path, **extra):
+def _run_build(tmp_path, name="Build the list of web files from each platform's image", step_env=None, **extra):
     bash = _bash()
     if bash is None:
         if os.environ.get("CI"):
             pytest.fail("no bash to run the publish step with; this check would silently not run")
         pytest.skip("no bash on this machine")
-    step = _step("Build the list of web files from each platform's image")
-    assert set(step["env"]) == {"IMAGE", "TAG", "VERSION", "SOURCE_REVISION"}
+    step = _step(name)
+    given = {**ENV, "INDEX": INDEX, "AMD64": AMD64, "ARM64": ARM64, **(step_env or {})}
+    # What the step is given, and nothing this run gives it that the workflow would not.
+    assert set(step["env"]) | {"STAGING_IMAGE"} <= set(given), step["env"]
+    given = {k: v for k, v in given.items() if k in step["env"] or k == "STAGING_IMAGE"}
     work = tmp_path / "work"
     (work / ".github" / "scripts").mkdir(parents=True)
     shutil.copy(ROOT / ".github" / "scripts" / "web_manifest.py", work / ".github" / "scripts")
@@ -133,7 +153,9 @@ def _run_build(tmp_path, **extra):
     (tmp_path / "step.sh").write_text(step["run"], encoding="utf-8", newline="\n")
     (tmp_path / "output").write_text("", encoding="utf-8")
     (tmp_path / "temp").mkdir()
-    env = {**os.environ, **ENV, "INDEX": INDEX, "AMD64": AMD64, "ARM64": ARM64, "STUB_BIN": str(stubs),
+    (tmp_path / "docker.log").write_text("", encoding="utf-8")
+    env = {**os.environ, "STAGED": INDEX, "AMD64_DIGEST": AMD64, "ARM64_DIGEST": ARM64, "RETAGGED": "none",
+           **given, "STUB_BIN": str(stubs), "STUB_LOG": str(tmp_path / "docker.log"),
            "FIXTURES": str(fixtures), "RUNNER_TEMP": str(tmp_path / "temp"),
            "GITHUB_OUTPUT": str(tmp_path / "output"), "MSYS_NO_PATHCONV": "1", **extra}
     run = subprocess.run(
@@ -169,11 +191,49 @@ def test_two_platforms_with_different_web_files_stop_the_release(tmp_path):
     assert output == "" and not written.exists()
 
 
-@pytest.mark.parametrize("missing, said", [("NO_INDEX", "cannot read the staged index's digest"),
-                                           ("NO_ARM64", "the staged index has no arm64 manifest")])
-def test_a_staged_index_that_cannot_be_read_stops_the_release(tmp_path, missing, said):
-    run, output, written, _ = _run_build(tmp_path, **{missing: "1"})
-    assert run.returncode != 0 and said in run.stdout and output == "" and not written.exists()
+def test_the_list_is_read_from_the_images_the_digests_name_and_no_tag_is_followed(tmp_path):
+    """Every image the step reads is named by its digest; the two tags it looks at are the scanned ones, compared
+    with those digests."""
+    run, _output, _written, _ = _run_build(tmp_path)
+    assert run.returncode == 0, run.stdout + run.stderr
+    calls = (tmp_path / "docker.log").read_text(encoding="utf-8").splitlines()
+    assert [c for c in calls if " create " in c] == [
+        f"docker create --platform linux/amd64 {ENV['STAGING_IMAGE']}@{AMD64}",
+        f"docker create --platform linux/arm64 {ENV['STAGING_IMAGE']}@{ARM64}"]
+    assert not [c for c in calls if " buildx " in c], "the digests were read once, after the build"
+
+
+@pytest.mark.parametrize("platform", ["amd64", "arm64"])
+def test_a_scanned_tag_pointed_at_another_image_stops_the_release(tmp_path, platform):
+    run, output, written, _ = _run_build(tmp_path, RETAGGED=platform)
+    assert run.returncode != 0 and f"the scanned {platform} image is not the one the build staged" in run.stdout
+    assert output == "" and not written.exists()
+
+
+DIGESTS = "Record the digests every later step names"
+
+
+def test_the_digests_are_recorded_once_from_the_index_the_build_reported(tmp_path):
+    assert _step(DIGESTS)["env"] == {"INDEX": "${{ steps.build.outputs.digest }}"}
+    assert NAMES.index(DIGESTS) == NAMES.index("Build every platform into the staging registry") + 1
+    run, output, _, _ = _run_build(tmp_path, name=DIGESTS)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert output == f"index={INDEX}\namd64={AMD64}\narm64={ARM64}\n"
+
+
+@pytest.mark.parametrize("wrong, said", [
+    ({"step_env": {"INDEX": ""}}, "the build reported no digest for the staged index"),
+    ({"NO_ARM64": "1"}, "the staged index has no arm64 manifest")])
+def test_a_staged_index_that_cannot_be_read_stops_the_release(tmp_path, wrong, said):
+    run, output, _, _ = _run_build(tmp_path, name=DIGESTS, **wrong)
+    assert run.returncode != 0 and said in run.stdout and output == ""
+
+
+def test_no_step_after_the_build_names_the_staged_image_by_its_tag():
+    for step in STEPS[NAMES.index(DIGESTS):]:
+        assert "${STAGING_IMAGE}:" not in step.get("run", ""), step["name"]
+        if "STAGING_IMAGE" in step.get("run", ""):
+            assert "steps.digests.outputs." in json.dumps(step["env"]) or step["name"] == DIGESTS, step["name"]
 
 
 def _run_sign(tmp_path, key_pem):

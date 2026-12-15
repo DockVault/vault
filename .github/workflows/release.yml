@@ -181,14 +181,38 @@ jobs:
             OCI_REVISION=${{ needs.validate.outputs.sha }}
           tags: ${{ env.STAGING_IMAGE }}:${{ steps.publish_gate.outputs.tag }}
 
+      # The index digest is the one the build reported, and each platform's digest is read out of that
+      # index, once. From here on every step names an image by one of these digests: a tag can be
+      # pointed at another image between two steps, a digest cannot.
+      - name: Record the digests every later step names
+        id: digests
+        shell: bash
+        env:
+          INDEX: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$INDEX" =~ ^sha256:[0-9a-f]{64}$ ]] \
+            || { echo "::error::the build reported no digest for the staged index"; exit 1; }
+          found=("index=${INDEX}")
+          for platform in amd64 arm64; do
+            digest="$(docker buildx imagetools inspect "${STAGING_IMAGE}@${INDEX}" \
+              --format "{{range .Manifest.Manifests}}{{if eq .Platform.Architecture \"${platform}\"}}{{.Digest}}{{end}}{{end}}")"
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] \
+              || { echo "::error::the staged index has no ${platform} manifest"; exit 1; }
+            found+=("${platform}=${digest}")
+          done
+          printf '%s\n' "${found[@]}" >> "$GITHUB_OUTPUT"
+
       - name: Load each platform for scanning
         shell: bash
         env:
           IMAGE: ${{ steps.publish_gate.outputs.image }}
           TAG: ${{ steps.publish_gate.outputs.tag }}
+          AMD64: ${{ steps.digests.outputs.amd64 }}
+          ARM64: ${{ steps.digests.outputs.arm64 }}
         run: |
           set -euo pipefail
-          # Resolve each platform's own manifest digest out of the index and pull THAT.
+          # Pull each platform's own manifest by its digest.
           # `docker pull --platform <p> <tag>` is not good enough: against an index, the containerd
           # image store resolves the tag and reports the index, so both iterations land the same
           # host-architecture image — and the arm64 scan would silently be a second amd64 scan.
@@ -199,10 +223,9 @@ jobs:
           # unrelated local name matches nothing in the document: every reviewed exception goes
           # unapplied and the scan fails on findings that were already assessed. These tags are
           # local — publication copies the staged index and never pushes them.
+          declare -A digests=([amd64]="$AMD64" [arm64]="$ARM64")
           for platform in amd64 arm64; do
-            digest="$(docker buildx imagetools inspect "${STAGING_IMAGE}:${TAG}" \
-              --format "{{range .Manifest.Manifests}}{{if eq .Platform.Architecture \"${platform}\"}}{{.Digest}}{{end}}{{end}}")"
-            test -n "$digest" || { echo "::error::the staged index has no ${platform} manifest"; exit 1; }
+            digest="${digests[$platform]}"
             docker pull --quiet "${STAGING_IMAGE}@${digest}"
             docker tag "${STAGING_IMAGE}@${digest}" "${IMAGE}:${TAG}-${platform}"
             got="$(docker image inspect -f '{{.Architecture}}' "${IMAGE}:${TAG}-${platform}")"
@@ -276,8 +299,9 @@ jobs:
       # The list of web files the browser extension checks a vault's pages against: built from each
       # platform's own image (not from the checkout), the two compared, and signed, all before
       # authentication, so a release whose list cannot be built or signed stops before anything is
-      # published. It names the staged index, which is what reaches GHCR: the copy below proves the
-      # published digest equals it.
+      # published. Each platform's files come out of the image its digest names, which must be the one
+      # that was scanned, and the list names the staged index by its digest: the copy to GHCR is made
+      # from that digest, and checked against the list and against the build's own report of it.
       - name: Build the list of web files from each platform's image
         id: web_files
         shell: bash
@@ -286,27 +310,26 @@ jobs:
           TAG: ${{ steps.publish_gate.outputs.tag }}
           VERSION: ${{ steps.publish_gate.outputs.version }}
           SOURCE_REVISION: ${{ needs.validate.outputs.sha }}
+          INDEX: ${{ steps.digests.outputs.index }}
+          AMD64: ${{ steps.digests.outputs.amd64 }}
+          ARM64: ${{ steps.digests.outputs.arm64 }}
         run: |
           set -euo pipefail
-          index="$(docker buildx imagetools inspect "${STAGING_IMAGE}:${TAG}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
-          case "$index" in sha256:*) ;; *) echo "::error::cannot read the staged index's digest"; exit 1;; esac
-          named=()
+          declare -A digests=([amd64]="$AMD64" [arm64]="$ARM64")
           for platform in amd64 arm64; do
-            digest="$(docker buildx imagetools inspect "${STAGING_IMAGE}:${TAG}" \
-              --format "{{range .Manifest.Manifests}}{{if eq .Platform.Architecture \"${platform}\"}}{{.Digest}}{{end}}{{end}}")"
-            test -n "$digest" || { echo "::error::the staged index has no ${platform} manifest"; exit 1; }
-            named+=(--platform "linux/${platform}=${digest}")
-          done
-          for platform in amd64 arm64; do
+            image="${STAGING_IMAGE}@${digests[$platform]}"
+            scanned="$(docker image inspect -f '{{.Id}}' "${IMAGE}:${TAG}-${platform}")"
+            test "$scanned" = "$(docker image inspect -f '{{.Id}}' "$image")" \
+              || { echo "::error::the scanned ${platform} image is not the one the build staged"; exit 1; }
             work="$RUNNER_TEMP/web-files-${platform}"
             rm -rf "$work"
             mkdir -p "$work"
-            container="$(docker create "${IMAGE}:${TAG}-${platform}")"
+            container="$(docker create --platform "linux/${platform}" "$image")"
             docker cp "${container}:/app/static" "$work/static"
             docker rm "$container" >/dev/null
             python3 .github/scripts/web_manifest.py "$work/static" --version "$VERSION" \
-              --source-revision "$SOURCE_REVISION" --image-repository "$IMAGE" --index-digest "$index" \
-              "${named[@]}" --output "$work/list.json"
+              --source-revision "$SOURCE_REVISION" --image-repository "$IMAGE" --index-digest "$INDEX" \
+              --platform "linux/amd64=${AMD64}" --platform "linux/arm64=${ARM64}" --output "$work/list.json"
           done
           cmp -s "$RUNNER_TEMP/web-files-amd64/list.json" "$RUNNER_TEMP/web-files-arm64/list.json" \
             || { echo "::error::the amd64 and arm64 images hold different web files"; exit 1; }
@@ -384,8 +407,16 @@ jobs:
           # From the gate that ran just before authentication, not the one before the build: a
           # release tagged on top of this one in the meantime owns `latest` and the line tag.
           FLOATING_TAGS: ${{ steps.auth_gate.outputs.floating_tags }}
+          INDEX: ${{ steps.digests.outputs.index }}
+          LIST: ${{ steps.web_files.outputs.list }}
         run: |
           set -euo pipefail
+          # One digest all the way: what the build reported, what the list of web files names, what is
+          # copied from staging, and what every tag this run moved resolves to at the end.
+          staged_digest="$INDEX"
+          listed="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["image"]["index_digest"])' "$LIST")"
+          test "$listed" = "$staged_digest" \
+            || { echo "::error::the list of web files names ${listed}, not the staged ${staged_digest}"; exit 1; }
           tag_args=(--tag "${IMAGE}:${TAG}")
           for floating in ${FLOATING_TAGS}; do
             [[ "$floating" =~ ^(latest|v[0-9]+\.[0-9]+)$ ]] \
@@ -409,12 +440,12 @@ jobs:
           # `imagetools create` copies the staged manifests as they are — the same index, the same
           # per-platform digests, the ones the scans just cleared. It does not rebuild, so nothing
           # unscanned can enter the published artifact.
-          docker buildx imagetools create "${tag_args[@]}" "${STAGING_IMAGE}:${TAG}"
+          docker buildx imagetools create "${tag_args[@]}" "${STAGING_IMAGE}@${INDEX}"
 
-          staged_digest="$(docker buildx imagetools inspect "${STAGING_IMAGE}:${TAG}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
           resolved_version="$(docker buildx imagetools inspect "${IMAGE}:${TAG}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
           # What was published is what was staged and scanned, and every tag this run moved names it.
-          test "$resolved_version" = "$staged_digest"
+          test "$resolved_version" = "$staged_digest" \
+            || { echo "::error::${IMAGE}:${TAG} resolves to ${resolved_version}, not ${staged_digest}"; exit 1; }
           for floating in ${FLOATING_TAGS}; do
             resolved_floating="$(docker buildx imagetools inspect "${IMAGE}:${floating}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
             test "$resolved_floating" = "$staged_digest" \
