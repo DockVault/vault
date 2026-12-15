@@ -33,7 +33,9 @@ jobs:
     # their time on file opens, renames and lookups, and SQLite looks on the disk for a journal file at each
     # statement. A limit of 25 minutes cancelled the Windows lane with no test failing, so Windows has 120,
     # about twice a run there. A Linux run took 29 minutes with installing on 0.37.0's lane (about 17,500
-    # tests), and the lane has grown by about a fifth since, so Linux has 60.
+    # tests), and the lane has grown by about a fifth since, so Linux has 60. Those are times of the lane in
+    # one process; it now runs across the runner's CPUs and takes less, and the limits stay as they are
+    # until runs made that way have been timed.
     timeout-minutes: ${{ matrix.os == 'windows-latest' && 120 || 60 }}
     strategy:
       fail-fast: false
@@ -82,8 +84,13 @@ jobs:
       - name: Compile the management tool
         run: python -m py_compile dockvault.py
 
+      # Across the runner's CPUs, with pytest-xdist: `-n auto` starts one worker per CPU, four on GitHub's
+      # standard Linux and Windows runners, and follows the runner if its size changes. The report holds
+      # the same tests as a run in one process. --maxfail=1 still ends the lane after the first failure,
+      # once each worker has finished the tests already handed to it. Without `-n auto` the same command
+      # runs in one process.
       - name: Run the offline fast lane
-        run: python -m pytest -m "unit and not docker" --maxfail=1 --junitxml=fast-results.xml
+        run: python -m pytest -m "unit and not docker" --maxfail=1 --junitxml=fast-results.xml -n auto
 
       # Kept so that a run can show, by name, that a new or changed test ran on this system
       # (.github/scripts/changed_tests_ran.py reads it in the Tests workflow): the Windows lane is

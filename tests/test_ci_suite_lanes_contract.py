@@ -74,8 +74,9 @@ def test_the_shards_select_what_the_offline_lane_leaves_out():
     same expression, negated. Its own files only, read from the file the shard script wrote."""
     assert _step(_OFFLINE_LANE, "Run the offline fast lane")["run"] == (
         f'python -m pytest -m "{_OFFLINE}" --maxfail=1 --junitxml=offline-results.xml')
+    # The Fast lanes run across the runner's CPUs (pytest-xdist), with the same selection and report.
     assert _step(_FAST_LANE, "Run the offline fast lane")["run"] == (
-        f'python -m pytest -m "{_OFFLINE}" --maxfail=1 --junitxml=fast-results.xml')
+        f'python -m pytest -m "{_OFFLINE}" --maxfail=1 --junitxml=fast-results.xml -n auto')
 
     (command,) = _pytest_commands(_SHARD)
     assert _expression(command) == f"not ({_OFFLINE})"
