@@ -312,6 +312,9 @@ recreated without the second file does not publish the port, and `admin status` 
 python dockvault.py admin start --minutes 30   # open it for 30 minutes (1 to ADMIN_ON_DEMAND_MAX_MINUTES)
 python dockvault.py admin status               # off, starting, running or stopping; until when; how to reach it
 python dockvault.py admin stop                 # close it now
+python dockvault.py admin account              # a temporary administrator for this run, with a one-time link
+python dockvault.py admin account list         # the temporary administrators: this run's, and any left over
+python dockvault.py admin account remove       # remove those left over from earlier runs
 python dockvault.py admin access               # where the administration may be reached from
 python dockvault.py admin access clear         # remove the narrowing set in Settings, Security
 ```
@@ -319,8 +322,9 @@ python dockvault.py admin access clear         # remove the narrowing set in Set
 `admin start` without `--minutes` asks how long, 30 minutes by default; a number outside 1 to
 `ADMIN_ON_DEMAND_MAX_MINUTES` is refused before the vault is asked. A start while it runs leaves the run as it
 is. `admin start` waits up to a minute for it to serve and then says how to reach it, as `admin status` does
-while it runs; both give the end in UTC and in the server's local time, with the minutes left. A refusal prints
-the vault's own sentence and exits with status 2. The menu (`python dockvault.py`) has the same entries under
+while it runs; both give the end in UTC and in the server's local time, with the minutes left. `admin status` also
+counts the temporary administrators (below): those of the run, and any an earlier run left. A refusal prints the
+vault's own sentence and exits with status 2. The menu (`python dockvault.py`) has the same entries under
 Administration, and `python dockvault.py status` says whether it runs.
 
 **Reaching it.** The administration uses the web address's certificate, made for the vault's name
@@ -349,20 +353,78 @@ which a tunnel cannot give a browser: give it a host name. `ADMIN_SURFACE_URL` (
 `admin status` prints it.
 
 **Who signs in there.** Administrators, those who hold a management grant (to view or to manage users), auditors
-whose right is in force, and an auditor whose right is suspended, before its end, who may confirm it again; anyone
-else is refused as a wrong password is, and so is a temporary credential. A passkey works only at the address it was
-made at, and a sign-in through a provider returns to the web address, so sign in there with your password and an
-authenticator code (or a recovery code). An administrator whose only second factor is a passkey cannot sign in
-there: add an authenticator app at the web address first, or keep recovery codes at hand.
+whose right is in force, an auditor whose right is suspended, before its end, who may confirm it again, and the
+run's temporary administrators; anyone else is refused as a wrong password is, and so is a temporary credential.
+Sign in there with your password and a code from your authenticator app, or a recovery code, whatever the sign-in
+settings ask at the web address. An account with no authenticator app sets one up at that sign-in. A passkey works
+only at the address it was made at, and a sign-in through a provider returns to the web address, so neither is
+taken there. An account whose only second factor is a passkey adds an authenticator app at the web address first.
+
+**A temporary administrator for one run.** When nobody who can sign in there is at hand (a new server, or its
+administrators away), `python dockvault.py admin account` makes an administrator for the running administration
+alone. Its name is `run-admin-` and 20 random hex characters. The tool prints the name and what to do, and shows
+the account's one-time link on this terminal only: never in its output, which a log may keep, and never in a file.
+The link is built on the address you open the administration at (`ADMIN_SURFACE_URL`, else the name and port
+`admin status` prints). Open it once, within 15 minutes and before the run ends, and choose the password. Anyone
+who has the link before you can use it, and the authenticator app the account sets up at its first sign-in adds
+nothing beyond the link: whoever opens it first sets both. So keep it to yourself. The account signs in only at the
+administration and only until the run ends; the web address and SFTP refuse it, as they refuse every name of that
+form. Type its name in the sign-in field even where people sign in by email address and the field says "Email".
+Every other administrator is told when one is made, and each operator gets an account of their own. When the
+administration closes, its accounts are switched off and deleted; a sweep every five minutes finishes what the
+close could not. One that a legal hold or a compliance case names is kept instead, as a user, switched off and
+locked, and Activity says why. `admin account` refuses, before the vault makes anything, while the administration
+is not running, while the container does not publish it, or with no terminal to show the link on.
+
+`admin account list` shows each one: of this run or an earlier one, active or switched off, whether its link was
+used, whether its authenticator app is set up, and when it was made; after a run, how many changes its accounts made
+to other accounts and to the administration. `admin account remove` with no name removes only those left over from
+earlier runs, never one of the running administration: it says how many of the run it left, and any it could not
+remove now (run it again, or the sweep will). `admin account remove --username NAME` removes that one, of this run
+too, once you type its name again (`--confirm-username NAME` when no one is there to type); its sessions end at
+once. If its link did not work and a password you did not choose was set, or the one you chose does not sign you in,
+someone else used the link first: add `--link-taken`, and Activity records it as a security warning. Then make
+another. While one of them can still sign in, a release before 0.39.0 refuses to start and `dockvault.py update`
+refuses to go back: stop the administration and remove them first.
+
+**What it may do.** What an administrator does, for its run: settings, Activity, people's accounts. It may reset a
+person's password or second factor (the first change in 14 days), unlock them, change their address, limits and
+entitlements, end their sessions or remove their SSH key, suspend or delete a person who holds no administrator
+role, management grant or auditor right, invite a person, and change settings that apply at once. It may not make
+itself or anyone else an administrator, or touch the sign-in or standing of an account the administration admits;
+it may not change the sign-in providers; it asks for nothing that waits past its run (a change that deletes records
+sooner, an erase); and it leaves behind no credential that signs in (no temporary credential, device, SSH key or
+log-pull token). A step it may not take is refused with who can take it: an administrator with an account of their
+own, or you on the host. Every change it makes is recorded under its name.
+
+**What can stand after it.** What it changes in people's accounts and in settings stays after it is gone. None of
+it lets the temporary administrator back in, but look for it after a session:
+- an invitation it made for a person, which outlives it until it is accepted or ends (on a deployment of personal
+  workspaces invitations are off). Any administrator can revoke it;
+- lower recording levels, which apply at once. A row that names an account keeps the name whatever the levels say,
+  so its own rows stay as they were. Any administrator can raise them again;
+- narrower lists of where the administration may be reached from. A list narrowed to one operator's address can
+  keep out a later run from another address. Clear them on the host with `python dockvault.py admin access clear`;
+- the sign-in policy. Switching people to sign in by email address applies at once, and people with no address are
+  told nothing until they cannot sign in. It does not keep out later temporary administrators. Any administrator
+  can change it back.
+
+**Limits to know.** Wrong passwords typed there for one account's name refuse that account to everyone who comes
+through the same gateway (every tunnel does) for the lockout duration; a wrong code locks nothing. A link that
+someone else used first is found only when you say it did not work, as above. An account of a run that the
+database twice refused to switch off stays active until a sweep switches it off (one runs every 300 seconds), and
+signs in nowhere once the run's process has stopped.
 
 **It ends.** At the end of its time, at `admin stop`, or when the container stops or restarts: a run never
 survives a restart. The sessions made there end with it (each sign-in there expires by the run's end), and a
 start ends any session an earlier run left.
 
 **What Activity records.** The start, with its minutes and its port, and the stop, each as `operator@host`; its
-end, when its time is up or its process stopped; the sign-ins there, as anywhere; and each attempt to reach an
+end, when its time is up or its process stopped; the sign-ins there, as anywhere; each attempt to reach an
 administration address from outside `ADMIN_ALLOWED_NETWORKS` or `ADMIN_ALLOWED_HOSTS`, at most once per source
-every five minutes.
+every five minutes; and each temporary administrator made (a warning), removed (by whom, why, and how many changes
+it made), found with its link taken (a security warning), or left active when the database refused to switch it
+off.
 
 **Where it may be reached from**, on every deployment (combined too): `admin access` shows the `.env` lists, the
 narrowing administrators set in Settings, Security (they may narrow the lists there, never widen them), and what
@@ -403,6 +465,8 @@ Where the administration is served on demand, it is opened and closed from the s
 python dockvault.py admin start --minutes 30   # open the administration for 30 minutes, on 127.0.0.1 only
 python dockvault.py admin status               # whether it runs, until when, and how to reach it
 python dockvault.py admin stop                 # close it now; its sessions end with it
+python dockvault.py admin account              # a temporary administrator for this run (its link on the terminal)
+python dockvault.py admin account remove       # remove temporary administrators left over from earlier runs
 python dockvault.py admin access               # where the administration may be reached from (every deployment)
 ```
 

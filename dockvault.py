@@ -14,7 +14,8 @@ Run with NO arguments for the interactive menu:
   Accounts         reset a user's password or second factor, approve a change held for approval,
                    lift or put back a passkey requirement
   Administration   on a deployment that serves it on demand: start it for a set time, stop it, its
-                   status; where it may be reached from, and clearing the narrowing set in Settings
+                   status, a temporary administrator for a run (made, listed, removed); where it may
+                   be reached from, and clearing the narrowing set in Settings
   Crypto           the crypto inventory: stored keys by the suite and kind that wrote them, and the
                    crypto providers in use (crypto inventory, --json for the same as JSON)
 
@@ -59,8 +60,8 @@ MENU = [
     ("logs",    "Logs - enable + pull the authenticated log endpoint"),
     ("accounts", "Accounts - reset a user's password or second factor, unlock, approve a held change, "
                  "release a held encryption key, lift a passkey requirement"),
-    ("admin", "Administration - on demand: start it for a set time, stop it, its status; where it may be "
-              "reached from"),
+    ("admin", "Administration - on demand: start it for a set time, stop it, its status, a temporary "
+              "administrator for a run; where it may be reached from"),
     ("cases", "Cases - compliance access: approve an auditor right or a case when no administrator can"),
     ("audit", "Audit log - retention, verify the integrity chain, unarchive, compact"),
     ("crypto", "Crypto - inventory: stored keys by suite and kind, the crypto providers in use"),
@@ -369,7 +370,15 @@ ADMIN_ACTIONS = (
     ("status", "Whether it runs, until when, and how to reach it"),
     ("access", "Where the administration may be reached from (.env and the narrowing in Settings)"),
     ("access-clear", "Clear the narrowing set in Settings, Security (typed confirmation)"),
+    ("account", "Make a temporary administrator for this run (a one-time link)"),
+    ("account-list", "List the temporary administrators: this run's, and any left over"),
+    ("account-remove", "Remove temporary administrators: those left over, or one by name"),
 )
+# A temporary administrator's name, as the vault draws it and the doors refuse it (app/core/run_admins.py, DRAWN): the
+# prefix and 20 lowercase hexadecimal characters, as typed.
+RUN_ADMIN_NAME = re.compile(r"run-admin-[0-9a-f]{20}")
+# The path of a temporary administrator's one-time link, as the vault answers it.
+RUN_ADMIN_LINK_PATH = re.compile(r"/#reset=[A-Za-z0-9_-]+")
 
 # The passkey settings' deployment values (see .env.example): what Settings -> Sign-in methods starts from, and what
 # SETTINGS_LOCKED_KEYS holds. Setup asks for none of them; each one the current .env sets is kept, as written, across a
@@ -3157,6 +3166,48 @@ def admin_until_words(until, now=None):
     return "until %s UTC (%s here, %s), %s" % (ends.strftime("%Y-%m-%d %H:%M"), here, offset, remaining)
 
 
+def admin_clock_words(until):
+    """A time the vault answers (ISO-8601 UTC) as a clock reads it, in UTC and in this host's local time: "HH:MM UTC
+    (HH:MM here)", with the date where the local day differs. None when it does not read."""
+    import datetime as _dt
+    try:
+        ends = _dt.datetime.strptime(str(until), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=_dt.timezone.utc)
+    except ValueError:
+        return None
+    local = ends.astimezone()
+    return "%s UTC (%s here)" % (ends.strftime("%H:%M"),
+                                 local.strftime("%H:%M" if local.date() == ends.date() else "%Y-%m-%d %H:%M"))
+
+
+def admin_minutes_until(until, now=None):
+    """The whole minutes from now until ``until`` (ISO-8601 UTC as the vault answers it), at least 1; None when it does
+    not read."""
+    import datetime as _dt
+    import time
+    try:
+        ends = _dt.datetime.strptime(str(until), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=_dt.timezone.utc)
+    except ValueError:
+        return None
+    return max(1, int((ends.timestamp() - (time.time() if now is None else now)) / 60.0 + 0.5))
+
+
+def admin_counts_line(answer):
+    """What `admin status` says of the temporary administrators from the host command's status (its
+    temporary_administrators: those of the open run, and those earlier runs left), or None when both are 0 or the
+    deployment did not count them."""
+    counts = answer.get("temporary_administrators") if isinstance(answer, dict) and answer.get("ok") else None
+    if not isinstance(counts, dict):
+        return None
+    try:
+        current, left = int(counts.get("current") or 0), int(counts.get("left_over") or 0)
+    except (TypeError, ValueError):
+        return None
+    if current <= 0 and left <= 0:
+        return None
+    return ("%d temporary administrator(s) for this run; %d left over from earlier runs (python dockvault.py admin "
+            "account remove)" % (current, left))
+
+
 def admin_state_text(answer, now=None):
     """How `admin` and `status` say an answer of the host command: off, starting, running until when (in UTC and here,
     and the minutes left), or stopping."""
@@ -3208,9 +3259,9 @@ def admin_reach_name(env):
 
 
 ADMIN_SIGN_IN_ADVICE = (
-    "Sign in there with your password and an authenticator code (or a recovery code): a passkey works only at the "
-    "address it was made at, so an administrator whose only second factor is a passkey cannot sign in there. Add an "
-    "authenticator app at the web address first, or keep recovery codes at hand.")
+    "Sign in there with your password and a code from your authenticator app (or a recovery code). An account with "
+    "none sets one up at that sign-in. A passkey works only at the web address, so an account whose only second "
+    "factor is a passkey adds an authenticator app there first.")
 ADMIN_CERTIFICATE = (
     "It serves the web address's certificate, made for %s: a browser that trusts that certificate (Let's Encrypt, "
     "your own authority, or setup's self-signed one once it is in that computer's trust store, as for the web "
@@ -11282,25 +11333,33 @@ class DockVault:
             return None
         return None
 
-    def _run_account_tool(self, *tool_args):
+    def _run_account_tool(self, *tool_args, quiet=False):
         """Run `python -m app.core.host_operator ...` inside the running web container and return its
         JSON answer. The one-container layout names the service `vault`, the split one `vault-api`.
+        ``quiet``: None instead of failing when Docker, the container or an answer is missing (a line a
+        command adds, which fails nothing).
 
         Its output travels back through the exec pipe and is parsed here; nothing of it is printed
         as is, so a reset link or temporary password in it reaches the terminal only through
-        _emit_secret."""
+        _emit_secret, and a temporary administrator's link only through _terminal."""
         ok, why = docker_available()
         if not ok:
+            if quiet:
+                return None
             self._fail("Docker is not available: %s" % why)
         for service in ("vault", "vault-api"):
             try:
                 r = self._run_dc("exec", "-T", service, "python", "-m", "app.core.host_operator",
                                  *tool_args, timeout=180)
             except (OSError, subprocess.SubprocessError) as exc:
+                if quiet:
+                    return None
                 self._fail("could not run the account tool: %s" % type(exc).__name__)
             answer = parse_operator_answer(getattr(r, "stdout", ""))
             if answer is not None:
                 return answer
+        if quiet:
+            return None
         self._fail("the account tool did not answer. Is the deployment running? "
                    "(python dockvault.py status)")
 
@@ -12273,29 +12332,45 @@ class DockVault:
 
     def admin(self, args=None):
         """The administration from the host. Where the deployment serves it on demand (ADMIN_SURFACE=on_demand): start
-        it for a set time, stop it, and say whether it runs, until when and how to reach it. On any deployment: show
-        where the administration may be reached from (ADMIN_ALLOWED_NETWORKS, ADMIN_ALLOWED_HOSTS and the narrowing
-        administrators set in Settings, Security), and clear that narrowing, confirmed by typing its name. Each runs
-        the host command in the web container (python -m app.core.host_operator); a refusal, the vault's or this
-        tool's before the vault is asked, prints its sentence and exits with status 2."""
+        it for a set time, stop it, and say whether it runs, until when and how to reach it, and how many temporary
+        administrators it has; make a temporary administrator for the run, with its one-time link, list them, and
+        remove them. On any deployment: show where the administration may be reached from (ADMIN_ALLOWED_NETWORKS,
+        ADMIN_ALLOWED_HOSTS and the narrowing administrators set in Settings, Security), and clear that narrowing,
+        confirmed by typing its name. Each runs the host command in the web container (python -m
+        app.core.host_operator); a refusal, the vault's or this tool's before the vault is asked, prints its sentence
+        and exits with status 2."""
         pal = self.pal
         interactive = not (args and getattr(args, "non_interactive", False))
         action = getattr(args, "admin_action", None) if args else None
         what = getattr(args, "admin_what", None) if args else None
         minutes = getattr(args, "minutes", None) if args else None
         typed = getattr(args, "confirm", None) if args else None
-        if what is not None and action != "access":
-            self._admin_refused("%s goes with admin access only (admin access clear). Nothing was done." % what)
-        if action == "access" and what == "clear":
-            action = "access-clear"
+        username = getattr(args, "username", None) if args else None
+        typed_name = getattr(args, "confirm_username", None) if args else None
+        link_taken = bool(getattr(args, "link_taken", False)) if args else False
+        if what == "clear" and action != "access":
+            self._admin_refused("clear goes with admin access only (admin access clear). Nothing was done.")
+        if what in ("remove", "list") and action != "account":
+            self._admin_refused("%s goes with admin account only (admin account %s). Nothing was done."
+                                % (what, what))
+        if action in ("access", "account") and what is not None:
+            action = "%s-%s" % (action, what)
         if minutes is not None and action != "start":
             self._admin_refused("--minutes goes with admin start only. Nothing was done.")
         if typed is not None and action != "access-clear":
             self._admin_refused("--confirm goes with admin access clear only. Nothing was done.")
+        if username is not None and action != "account-remove":
+            self._admin_refused("--username goes with admin account remove only. Nothing was done.")
+        if typed_name is not None and username is None:
+            self._admin_refused("--confirm-username goes with admin account remove --username NAME only. Nothing "
+                                "was done.")
+        if link_taken and (action != "account-remove" or username is None):
+            self._admin_refused("--link-taken goes with admin account remove --username NAME only. Nothing was "
+                                "done.")
         if action is None:
             if not interactive:
-                self._fail("say what to do: admin start --minutes N, admin stop, admin status, admin access or "
-                           "admin access clear")
+                self._fail("say what to do: admin start --minutes N, admin stop, admin status, admin account, admin "
+                           "account list, admin account remove, admin access or admin access clear")
             print(pal.paint("\n  Administration", "cyan"))
             for i, (_key, label) in enumerate(ADMIN_ACTIONS, 1):
                 print("  %s) %s" % (pal.paint(str(i), "bold"), label))
@@ -12317,6 +12392,16 @@ class DockVault:
             self._show_admin_access(self._admin_ask("admin-access"))
         elif action == "access-clear":
             self._admin_access_clear(typed, interactive)
+        elif action == "account":
+            self._admin_account_make()
+        elif action == "account-list":
+            self._admin_account_list()
+        elif action == "account-remove":
+            if args is None:
+                # From the menu: the name is asked, and none removes those left over.
+                username = ask("A temporary administrator's name to remove it (empty: remove those left over from "
+                               "earlier runs)", pal) or None
+            self._admin_account_remove(username, typed_name, interactive, link_taken)
         else:
             self._fail("unknown action: %s" % action)
 
@@ -12380,6 +12465,157 @@ class DockVault:
     def _admin_status(self):
         env = self._admin_env()
         self._admin_show(self._admin_ask("admin-surface", "status"), env)
+        # The temporary administrators, from the host command's status, which counts them; asked quietly, as a line
+        # added to the answer above.
+        line = admin_counts_line(self._run_account_tool("status", quiet=True))
+        if line:
+            print(self.pal.paint("  %s." % line, "yellow"))
+
+    def _terminal(self):
+        """The controlling terminal (/dev/tty, or CON on Windows), open to write, or None when there is none. A
+        temporary administrator's one-time link goes there only: never to standard output, which a log or a pipe may
+        keep, and never to a file."""
+        try:
+            return open("CON" if os.name == "nt" else "/dev/tty", "w")
+        except OSError:
+            return None
+
+    def _admin_account_make(self):
+        """admin account: a temporary administrator for the running administration, its name and what to do with
+        its one-time link on the output, the link on the terminal alone. Refused, before the vault makes anything,
+        while the administration does not run, while the running container does not publish it, or with no terminal
+        to show the link on."""
+        pal = self.pal
+        env = self._admin_env()
+        state = self._admin_ask("admin-surface", "status")
+        word = admin_state_word(state)
+        if word == "starting":
+            self._admin_refused("The administration is still starting: ask again once python dockvault.py admin "
+                                "status says it runs. Nothing was made.")
+        if word != "running":
+            self._admin_refused("The administration on demand is not running. Start it first: python dockvault.py "
+                                "admin start --minutes N. Nothing was made.")
+        inside = state.get("port")
+        wanted = _port_or(str(env.get("ADMIN_API_PORT") or "").strip() or None, 8001)
+        bound = self._admin_published(inside if isinstance(inside, int) else wanted)
+        loopback = [port for address, port in (bound or []) if address == ADMIN_BIND]
+        if bound is not None and not loopback:
+            self._admin_refused("The running vault container does not publish it on this server's loopback, so "
+                                "nothing reaches it: run python dockvault.py restart, which names "
+                                "deploy/docker-compose.admin-on-demand.yml. Nothing was made.")
+        port = loopback[0] if loopback else admin_host_port(env)
+        url = str(env.get("ADMIN_SURFACE_URL") or "").strip().rstrip("/")
+        if not url:
+            name, _note = admin_reach_name(env)
+            url = "https://%s:%d" % (name or "<the vault's name>", port)
+        terminal = self._terminal()
+        if terminal is None:
+            self._admin_refused("No terminal to show its one-time link on: the link goes to a terminal only, never to "
+                                "this output or to a file. Run it in a terminal on this server. Nothing was made.")
+        try:
+            made = self._admin_ask("admin-account", "make")
+            name, path = made.get("username"), made.get("path")
+            if not (isinstance(name, str) and RUN_ADMIN_NAME.fullmatch(name)
+                    and isinstance(path, str) and RUN_ADMIN_LINK_PATH.fullmatch(path)):
+                self._fail("the vault's answer did not carry a temporary administrator's name and link, so nothing is "
+                           "shown. See what it made with python dockvault.py admin account list, and remove it with "
+                           "python dockvault.py admin account remove --username NAME.")
+            terminal.write("\n  One-time link for %s (shown once, on this terminal only):\n    %s%s\n\n"
+                           % (name, url, path))
+        finally:
+            terminal.close()
+        minutes = admin_minutes_until(made.get("token_expires_at"))
+        ends = admin_clock_words(made.get("run_until"))
+        print(pal.paint("  Made the temporary administrator %s for this run. Its one-time link is on this terminal "
+                        "only, never in this output or a file." % name, "green"))
+        print("  Open it once, within %s, to choose its password. It signs in only at the administration, only "
+              "until %s, asks for an authenticator app at its first sign-in, and is deleted when the administration "
+              "closes. Anyone who has this link before you can use it."
+              % ("%d minute%s" % (minutes, "" if minutes == 1 else "s") if minutes else "15 minutes",
+                 ends or "the run ends"))
+        try:
+            told = int(made.get("told") or 0)
+        except (TypeError, ValueError):
+            told = 0
+        if told:
+            print("  The other administrators were told (%d)." % told)
+
+    def _admin_account_list(self):
+        """admin account list: the temporary administrators in words, what the last run's changed, and how to
+        remove those left over."""
+        pal = self.pal
+        answer = self._admin_ask("admin-account", "list")
+        accounts = [a for a in (answer.get("accounts") or []) if isinstance(a, dict)]
+        current = sum(1 for a in accounts if a.get("current"))
+        left = len(accounts) - current
+        if not accounts:
+            print(pal.paint("  There is no temporary administrator.", "cyan"))
+        else:
+            print(pal.paint("  Temporary administrators: %d of this run, %d left over from earlier runs."
+                            % (current, left), "cyan"))
+            for a in accounts:
+                print("  %s: %s; %s; %s; %s; made %s" % (
+                    server_text(a.get("username")), "this run" if a.get("current") else "an earlier run",
+                    "active" if a.get("active") else "switched off",
+                    "its link was used" if a.get("link_used") else "its link not used yet",
+                    "authenticator app set up" if a.get("set_up") else "no authenticator app yet",
+                    server_text(a.get("made_at")) or "at a time not recorded"))
+        if left:
+            print(pal.paint("  Remove those left over: python dockvault.py admin account remove (Activity says why "
+                            "each was left).", "yellow"))
+        last = answer.get("last_run")
+        if isinstance(last, dict):
+            try:
+                accounts_changed = int(last.get("accounts_changed") or 0)
+                administration_changed = int(last.get("administration_changed") or 0)
+            except (TypeError, ValueError):
+                accounts_changed = administration_changed = 0
+            if accounts_changed or administration_changed:
+                print("  The last run's temporary administrators made %d change(s) to other accounts and %d to the "
+                      "administration, its security or compliance: Activity has each, under their names."
+                      % (accounts_changed, administration_changed))
+
+    def _admin_account_remove(self, username, typed, interactive, link_taken=False):
+        """admin account remove: with a name, that temporary administrator, of this run or an earlier one, once its
+        name is typed again (or given again with --confirm-username), which the vault checks again; ``link_taken``:
+        its one-time link was used by someone else, which Activity records as a security warning. With no name, only
+        those left over from earlier runs, never one of the running administration."""
+        pal = self.pal
+        tool_args = ["admin-account", "remove"]
+        if username is not None:
+            if not RUN_ADMIN_NAME.fullmatch(username):
+                self._admin_refused("%s is not a temporary administrator's name (run-admin- and 20 lowercase hex "
+                                    "characters). Nothing was removed." % server_text(username))
+            if typed is None:
+                if not interactive:
+                    self._admin_refused("Give the name again with --confirm-username to remove it. Nothing was "
+                                        "removed.")
+                typed = ask("Type its name again to remove it", pal)
+            if username_confirmation_problem(username, typed):
+                self._admin_refused("The name typed again does not match. Nothing was removed.")
+            tool_args += ["--username", username, "--confirm-username", typed] + (["--link-taken"] if link_taken
+                                                                                   else [])
+        else:
+            print("  This removes only the temporary administrators left over from earlier runs; one of the running "
+                  "administration is removed by its name (--username).")
+        done = self._admin_ask(*tool_args)
+
+        def count(key):
+            try:
+                return int(done.get(key) or 0)
+            except (TypeError, ValueError):
+                return 0
+        print(pal.paint("  Removed %d temporary administrator(s)." % count("removed"), "green"))
+        if link_taken:
+            print(pal.paint("  Activity records that its link was used by someone else, as a security warning. Make "
+                            "another with python dockvault.py admin account.", "yellow"))
+        if done.get("message"):
+            print(pal.paint("  " + server_text(done.get("message")), "yellow"))
+        left = count("left_over")
+        if left:
+            print(pal.paint("  %d left over from earlier runs %s still there: see Activity for why, and run python "
+                            "dockvault.py admin account remove again later." % (left, "is" if left == 1 else "are"),
+                            "yellow"))
 
     def _admin_show(self, answer, env):
         """The host command's answer in words; while it runs, how to reach it, from where the running container
@@ -12847,17 +13083,27 @@ def build_parser():
     ac.add_argument("--non-interactive", dest="non_interactive", action="store_true", help="use flags, never prompt")
 
     ad = parsers["admin"]
-    ad.add_argument("admin_action", nargs="?", choices=("start", "stop", "status", "access"),
+    ad.add_argument("admin_action", nargs="?", choices=("start", "stop", "status", "account", "access"),
                     help="start: run the administration on demand for --minutes N; stop: end it now; status: whether "
-                         "it runs, until when, and how to reach it; access: where the administration may be reached "
+                         "it runs, until when, and how to reach it; account: make a temporary administrator for this "
+                         "run, its one-time link shown on the terminal only (with list: list them; with remove: remove "
+                         "those left over, or one with --username); access: where the administration may be reached "
                          "from (with clear: remove the narrowing set in Settings, Security)")
-    ad.add_argument("admin_what", nargs="?", choices=("clear",),
-                    help="access clear: remove the narrowing administrators set in Settings, Security")
+    ad.add_argument("admin_what", nargs="?", choices=("clear", "list", "remove"),
+                    help="access clear: remove the narrowing administrators set in Settings, Security; account list: "
+                         "the temporary administrators; account remove: remove them")
     ad.add_argument("--minutes", dest="minutes",
                     help="start: for how long, 1 to ADMIN_ON_DEMAND_MAX_MINUTES as .env says (asked, 30 by default)")
     ad.add_argument("--confirm", dest="confirm",
                     help="access clear: the word %s typed again; nothing is cleared unless it matches"
                          % CLEAR_ADMIN_ACCESS)
+    ad.add_argument("--username", dest="username",
+                    help="account remove: the temporary administrator to remove, of this run or an earlier one")
+    ad.add_argument("--confirm-username", dest="confirm_username",
+                    help="account remove: the name typed again; nothing is removed unless it matches")
+    ad.add_argument("--link-taken", dest="link_taken", action="store_true",
+                    help="account remove --username: its one-time link was used by someone else (it did not work, or "
+                         "set a password you did not choose); recorded as a security warning")
     ad.add_argument("--non-interactive", dest="non_interactive", action="store_true", help="use flags, never prompt")
 
     cs = parsers["cases"]
