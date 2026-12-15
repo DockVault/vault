@@ -207,13 +207,15 @@ def test_default_permissions_are_read_only_and_only_publish_can_write():
     assert "packages: write" not in before_publish
     assert "contents: write" in publish
     assert "packages: write" in publish
-    assert _WORKFLOW.count("actions/checkout@") == 2
-    assert _WORKFLOW.count("persist-credentials: false") == 2
+    # validate, build, sign-web-files and publish, none keeping its token in the checkout
+    assert _WORKFLOW.count("actions/checkout@") == 4
+    assert _WORKFLOW.count("persist-credentials: false") == 4
 
 
 def test_publish_waits_for_both_same_commit_reusable_gates():
     tests = _job("tests", "setup")
-    setup = _job("setup", "publish")
+    setup = _job("setup", "build")
+    build = _job("build", "sign-web-files")
     publish = _job("publish")
 
     assert "needs: validate" in tests
@@ -222,10 +224,12 @@ def test_publish_waits_for_both_same_commit_reusable_gates():
     assert "needs: validate" in setup
     assert "uses: ./.github/workflows/setup-matrix.yml" in setup
     assert "expected_sha: ${{ needs.validate.outputs.sha }}" in setup
-    assert "needs: [validate, tests, setup]" in publish
-    assert "if: ${{ success() }}" in publish
-    assert "ref: ${{ needs.validate.outputs.sha }}" in publish
-    assert 'test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"' in publish
+    assert "needs: [validate, tests, setup]" in build
+    assert "needs: [validate, tests, setup, build, sign-web-files]" in publish
+    for job in (build, publish):
+        assert "if: ${{ success() }}" in job
+        assert "ref: ${{ needs.validate.outputs.sha }}" in job
+        assert 'test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"' in job
 
 
 def test_publication_needs_the_suite_and_the_configuration_scenarios():
@@ -290,7 +294,8 @@ def test_each_reusable_gate_checks_out_and_verifies_the_requested_sha():
 
 def test_publication_is_serial_and_scan_auth_push_release_order_is_fail_closed():
     concurrency = _WORKFLOW.split("concurrency:", 1)[1].split("jobs:", 1)[0]
-    publish = _job("publish")
+    # The three jobs that build, sign and publish, in the order they run: each waits for the one before it.
+    publish = _job("build")
 
     assert "group: release-publication-${{ github.repository }}" in concurrency
     assert "queue: max" in concurrency
@@ -926,7 +931,7 @@ def _step_text(job: str, name: str) -> str:
 def test_every_gate_run_sees_the_maintenance_branches_and_every_release_tag(step):
     """The gate places a tag on main or on release/X.Y and against every other release, so each of
     its runs needs those refs as they are at that moment -- not main and this one tag only."""
-    text = _step_text(_job("publish"), step)
+    text = _step_text(_job("build"), step)
 
     assert "--no-tags --prune origin" in text
     assert '"+refs/heads/main:refs/remotes/origin/main"' in text
@@ -948,7 +953,7 @@ def test_the_moving_tags_come_from_the_gate_just_before_authentication():
     assert ":latest" not in push
     assert 'tag_args=(--tag "${IMAGE}:${TAG}")' in push
     assert 'tag_args+=(--tag "${IMAGE}:${floating}")' in push
-    assert 'docker buildx imagetools create "${tag_args[@]}" "${STAGING_IMAGE}@${INDEX}"' in push
+    assert 'docker buildx imagetools create "${tag_args[@]}" "oci-layout://${LAYOUT}@${INDEX}"' in push
     # Each moving tag is checked against what the registry holds before the copy, and against the
     # staged digest after it.
     assert "refusing to move it backwards" in push
@@ -1038,7 +1043,7 @@ def _run_push_step(tmp_path: Path, floating: str, listed: str = "sha256:staged",
         "IMAGE": "ghcr.io/dockvault/vault",
         "TAG": "v0.34.0",
         "VERSION": "0.34.0",
-        "STAGING_IMAGE": "localhost:5000/dockvault/vault",
+        "LAYOUT": "/layout",
         "INDEX": "sha256:staged",
         "LIST": "list.json",
         "GITHUB_OUTPUT": str(tmp_path / "output"),
@@ -1064,7 +1069,7 @@ def test_a_release_moves_every_tag_the_gate_named_and_checks_each_one(tmp_path):
     assert run.returncode == 0, run.stdout + run.stderr
     assert created == [
         "--tag ghcr.io/dockvault/vault:v0.34.0 --tag ghcr.io/dockvault/vault:latest "
-        "--tag ghcr.io/dockvault/vault:v0.34 localhost:5000/dockvault/vault@sha256:staged"]
+        "--tag ghcr.io/dockvault/vault:v0.34 oci-layout:///layout@sha256:staged"]
     assert (tmp_path / "output").read_text(encoding="utf-8") == "digest=sha256:staged\n"
 
 
@@ -1073,7 +1078,7 @@ def test_a_release_the_gate_gave_no_moving_tag_moves_only_its_own(tmp_path):
 
     assert run.returncode == 0, run.stdout + run.stderr
     assert created == [
-        "--tag ghcr.io/dockvault/vault:v0.34.0 localhost:5000/dockvault/vault@sha256:staged"]
+        "--tag ghcr.io/dockvault/vault:v0.34.0 oci-layout:///layout@sha256:staged"]
 
 
 @pytest.mark.parametrize("current", ["0.34.0", "0.33.9", "0.9.99"])
@@ -1199,7 +1204,7 @@ def test_the_finished_release_check_runs_before_authentication_on_this_releases_
     (step,) = [s for s in steps if s.get("id") == "not_published"]
     assert names.index(step["name"]) == names.index("Revalidate immediately before authentication") + 1
     assert names.index(step["name"]) + 1 == names.index("Log in to GHCR")
-    assert step["env"]["TAG"] == "${{ steps.publish_gate.outputs.tag }}"
+    assert step["env"]["TAG"] == "${{ needs.validate.outputs.tag }}"
     assert step["env"]["GH_TOKEN"] == "${{ github.token }}"
     # Its answer rests on the GitHub Release being the last thing a publication makes.
     assert names[-1] == "Create GitHub Release"
@@ -1335,12 +1340,12 @@ def test_the_release_attaches_exactly_the_files_it_lists():
     assert release["with"]["fail_on_unmatched_files"] is True
     # The VEX line is the render step's answer: its file name, or empty, which the action drops.
     assert release["with"]["files"].splitlines() == [
-        "dockvault-${{ steps.publish_gate.outputs.tag }}-amd64.spdx.json",
-        "dockvault-${{ steps.publish_gate.outputs.tag }}-arm64.spdx.json",
+        "dockvault-${{ needs.validate.outputs.tag }}-amd64.spdx.json",
+        "dockvault-${{ needs.validate.outputs.tag }}-arm64.spdx.json",
         "${{ steps.release_vex.outputs.asset }}",
         "upgrade.json",
-        "${{ steps.web_files.outputs.list }}",
-        "${{ steps.web_files.outputs.list }}.sig",
+        "dockvault-${{ needs.validate.outputs.tag }}-webfiles.json",
+        "dockvault-${{ needs.validate.outputs.tag }}-webfiles.json.sig",
     ]
     names = [s.get("name") for s in steps]
     assert names.index("Bind release VEX to the published registry digest") < names.index(

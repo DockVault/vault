@@ -1,8 +1,12 @@
-"""The release builds, signs and attaches its list of web files (release.yml, the publish job).
+"""The release builds, signs and attaches its list of web files (release.yml, the build, sign-web-files and publish
+jobs).
 
 The list is built from each platform's own image (its /app/static), the two compared, and signed with the secret
 WEB_FILES_SIGNING_KEY, all before authentication to the registry, so a release whose list cannot be built or signed
 stops before anything is published; it is attested, attached with its signature, and named in the release text.
+The key is an environment's secret, and every step of a job can reach its job's secrets, so the list is signed in a
+job of its own, which runs only GitHub's own actions and the signer. The image goes from the job that built and
+scanned it to the one that publishes it as an OCI layout, and is published only if the signed list names it.
 The digests of the staged index and of each platform's image are read once, right after the build, and every later
 step names an image by its digest: a tag can be pointed elsewhere between two steps, a digest cannot.
 The steps run here as the workflow runs them: the build against a stand-in `docker` that answers what the staging
@@ -12,6 +16,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -25,8 +30,11 @@ from test_release_workflow_contract import _WORKFLOW, _bash
 pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parents[1]
-STEPS = yaml.safe_load(_WORKFLOW)["jobs"]["publish"]["steps"]
+JOBS = yaml.safe_load(_WORKFLOW)["jobs"]
+BUILD, SIGN, PUBLISH = (JOBS[name]["steps"] for name in ("build", "sign-web-files", "publish"))
+STEPS = BUILD + SIGN + PUBLISH                     # in the order they run: each job waits for the one before it
 NAMES = [s.get("name") for s in STEPS]
+LISTED = "dockvault-${{ needs.validate.outputs.tag }}-webfiles.json"
 INDEX = "sha256:" + "a" * 64
 AMD64 = "sha256:" + "b" * 64
 ARM64 = "sha256:" + "c" * 64
@@ -43,7 +51,9 @@ def test_the_list_is_built_and_signed_after_the_scans_and_before_authentication(
     order = [NAMES.index(n) for n in (
         "Scan the exact staged image (arm64)",
         "Build the list of web files from each platform's image",
+        "Write the scanned image as an OCI layout",
         "Sign the list of web files",
+        "Refuse an image the signed list does not name",
         "Refresh release refs immediately before authentication",
         "Log in to GHCR",
         "Attest the SBOM (arm64)",
@@ -52,37 +62,76 @@ def test_the_list_is_built_and_signed_after_the_scans_and_before_authentication(
     assert order == sorted(order)
 
 
-def test_the_publication_job_alone_runs_in_the_signing_environment():
-    """The key is a secret of the environment web-files-signing, which GitHub gives only to a job that names it and
-    only on a release tag: the publication job, where the list is signed, and no other job. A job outside it is given
-    an empty key, and the signer then refuses (test_the_signing_step_signs_with_the_secret_and_refuses_without_it)."""
-    jobs = yaml.safe_load(_WORKFLOW)["jobs"]
-    assert jobs["publish"]["environment"] == "web-files-signing"
-    assert {name for name, job in jobs.items() if "environment" in job} == {"publish"}
-    assert any(s.get("name") == "Sign the list of web files" for s in jobs["publish"]["steps"])
+def test_one_job_of_every_workflow_runs_in_the_signing_environment():
+    """The key is a secret of the environment web-files-signing, which GitHub gives to a job that names it, the whole
+    job, and only on a release tag. One job names it, of all the workflows, and one step reads the key."""
+    naming = set()
+    for path in sorted((ROOT / ".github" / "workflows").glob("*.y*ml")):
+        text = path.read_text(encoding="utf-8")
+        naming |= {(path.name, name) for name, job in yaml.safe_load(text)["jobs"].items() if "environment" in job}
+        assert text.count("secrets.WEB_FILES_SIGNING_KEY") == (path.name == "release.yml"), path.name
+        assert "secrets: inherit" not in text and "toJSON(secrets" not in text, path.name
+    assert naming == {("release.yml", "sign-web-files")}
+    assert JOBS["sign-web-files"]["environment"] == "web-files-signing"
+
+
+def test_the_job_that_can_read_the_key_runs_nothing_but_githubs_own_actions_and_the_signer():
+    """Every step of a job can reach the job's secrets, whatever its ``env`` says, so this job holds no action but
+    GitHub's own, pinned, starts no container, installs nothing, and may only read the repository. The list comes
+    from a job that runs other tools: it lands outside the checkout, where it cannot replace the signer."""
+    job = JOBS["sign-web-files"]
+    assert job["permissions"] == {"contents": "read"}
+    assert not {"services", "container", "env", "strategy"} & set(job)
+    uses = [s["uses"] for s in SIGN if "uses" in s]
+    assert [u.split("@")[0] for u in uses] == ["actions/checkout", "actions/download-artifact",
+                                               "actions/upload-artifact"]
+    assert all(len(u.split("@")[1]) == 40 for u in uses)
+    (checkout,) = [s for s in SIGN if s.get("uses", "").startswith("actions/checkout@")]
+    assert checkout["with"] == {"ref": "${{ needs.validate.outputs.sha }}", "persist-credentials": False}
+    fetched = _step("Fetch the list of web files")
+    assert fetched["with"] == {"name": "release-web-files", "path": "${{ runner.temp }}/web-files"}
+    runs = [s["run"] for s in SIGN if "run" in s]
+    assert len(runs) == 3 and not re.search(r"\b(pip|curl|wget|docker|apt|apt-get|npm)\b", "\n".join(runs))
 
 
 def test_only_the_signing_step_is_given_the_key():
     sign = _step("Sign the list of web files")
-    assert sign["env"]["WEB_FILES_SIGNING_KEY"] == "${{ secrets.WEB_FILES_SIGNING_KEY }}"
-    assert sign["env"]["LIST"] == "${{ steps.web_files.outputs.list }}"
+    assert sign["env"] == {"LIST": "${{ runner.temp }}/web-files/" + LISTED,
+                           "WEB_FILES_SIGNING_KEY": "${{ secrets.WEB_FILES_SIGNING_KEY }}"}
     assert sign["run"] == 'python3 .github/scripts/sign_web_manifest.py "$LIST" --output "${LIST}.sig"'
-    assert _WORKFLOW.count("secrets.WEB_FILES_SIGNING_KEY") == 1
-    assert "WEB_FILES_SIGNING_KEY" not in json.dumps(yaml.safe_load(_WORKFLOW)["jobs"]["publish"].get("env", {}))
+    assert sign in SIGN
+
+
+def test_each_job_waits_for_the_one_before_it_and_hands_on_by_name():
+    assert JOBS["build"]["needs"] == ["validate", "tests", "setup"]
+    assert JOBS["sign-web-files"]["needs"] == ["validate", "build"]
+    assert JOBS["publish"]["needs"] == ["validate", "tests", "setup", "build", "sign-web-files"]
+    kept = {s["with"]["name"]: s["with"] for s in BUILD + SIGN if s.get("uses", "").startswith("actions/upload-")}
+    assert set(kept) == {"release-image", "release-sboms", "release-web-files", "release-web-files-signed"}
+    for name, given in kept.items():                          # a re-run of one job finds what the others kept
+        assert given["if-no-files-found"] == "error" and given["overwrite"] is True, name
+        assert given["retention-days"] == 30, name
+    assert kept["release-web-files"] in [s.get("with") for s in BUILD]
+    fetched = {s["with"]["name"]: s["with"]["path"] for s in PUBLISH
+               if s.get("uses", "").startswith("actions/download-artifact@")}
+    # Outside the checkout: what another job wrote cannot replace a script this one runs. The unsigned list is
+    # not fetched: the one published is the one that was signed.
+    assert fetched == {"release-image": "${{ runner.temp }}/release-image",
+                       "release-sboms": "${{ runner.temp }}/release-files",
+                       "release-web-files-signed": "${{ runner.temp }}/release-files"}
+    assert JOBS["build"]["outputs"] == {"index": "${{ steps.digests.outputs.index }}"}
 
 
 def test_the_list_and_its_signature_are_attested_attached_and_named_in_the_release_text():
     attest = _step("Attest the list of web files")
     assert attest["uses"].startswith("actions/attest@") and len(attest["uses"].split("@")[1].split()[0]) == 40
-    assert attest["with"] == {"subject-path": "${{ steps.web_files.outputs.list }}"}
+    assert attest["with"] == {"subject-path": LISTED}
     release = _step("Create GitHub Release")["with"]
-    assert release["files"].splitlines()[-2:] == ["${{ steps.web_files.outputs.list }}",
-                                                  "${{ steps.web_files.outputs.list }}.sig"]
+    assert release["files"].splitlines()[-2:] == [LISTED, LISTED + ".sig"]
     assert release["fail_on_unmatched_files"] is True
     body = release["body"]
     assert body.startswith("${{ steps.auth_gate.outputs.notes_preamble }}\n")
-    assert ("listed with their SHA-384 hashes in `${{ steps.web_files.outputs.list }}`, signed in "
-            "`${{ steps.web_files.outputs.list }}.sig`") in body
+    assert f"listed with their SHA-384 hashes in `{LISTED}`, signed in `{LISTED}.sig`" in body
 
 
 _DOCKER = r'''#!/usr/bin/env bash
@@ -230,10 +279,120 @@ def test_a_staged_index_that_cannot_be_read_stops_the_release(tmp_path, wrong, s
 
 
 def test_no_step_after_the_build_names_the_staged_image_by_its_tag():
-    for step in STEPS[NAMES.index(DIGESTS):]:
+    for step in BUILD[NAMES.index(DIGESTS):]:
         assert "${STAGING_IMAGE}:" not in step.get("run", ""), step["name"]
         if "STAGING_IMAGE" in step.get("run", ""):
             assert "steps.digests.outputs." in json.dumps(step["env"]) or step["name"] == DIGESTS, step["name"]
+
+
+# ---- the image handed from the job that scanned it to the one that publishes it ------------------------------------
+
+_LAYOUT_DOCKER = r'''#!/usr/bin/env bash
+# A stand-in for docker: an OCI layout whose tag names $IN_LAYOUT.
+echo "docker $*" >> "$STUB_LOG"
+case "$1 $2 $3" in
+  "buildx imagetools create") exit 0 ;;
+  "buildx imagetools inspect") [ "$4" = "oci-layout://${LAYOUT}:${TAG}" ] || exit 1; printf '"%s"\n' "$IN_LAYOUT" ;;
+  *) exit 1 ;;
+esac
+'''
+
+
+def _run_with_stubs(tmp_path, step, env, docker=_LAYOUT_DOCKER):
+    """One step run as the workflow runs it, with a stand-in docker and this python as python3."""
+    bash = _bash()
+    if bash is None:
+        if os.environ.get("CI"):
+            pytest.fail("no bash to run the step with; this check would silently not run")
+        pytest.skip("no bash on this machine")
+    stubs = tmp_path / "bin"
+    stubs.mkdir(exist_ok=True)
+    (stubs / "docker").write_text(docker, encoding="utf-8", newline="\n")
+    (stubs / "python3").write_text(f'#!/usr/bin/env bash\nexec "{Path(sys.executable).as_posix()}" "$@"\n',
+                                   encoding="utf-8", newline="\n")
+    for stub in stubs.iterdir():
+        stub.chmod(0o755)
+    (tmp_path / "step.sh").write_text(step["run"], encoding="utf-8", newline="\n")
+    (tmp_path / "docker.log").write_text("", encoding="utf-8")
+    run = subprocess.run(
+        [bash, "-c", 'PATH="$( (cygpath -u "$STUB_BIN") 2>/dev/null || printf %s "$STUB_BIN"):$PATH"; . "$1"',
+         "step", str(tmp_path / "step.sh")],
+        cwd=tmp_path, env={**os.environ, "STUB_BIN": str(stubs), "STUB_LOG": str(tmp_path / "docker.log"),
+                           "MSYS_NO_PATHCONV": "1", **env}, capture_output=True, text=True, timeout=60)
+    return run, (tmp_path / "docker.log").read_text(encoding="utf-8").splitlines()
+
+
+@pytest.mark.parametrize("in_layout, stops", [(INDEX, False), ("sha256:" + "e" * 64, True)])
+def test_the_scanned_index_is_written_as_a_layout_under_the_same_digest(tmp_path, in_layout, stops):
+    step = _step("Write the scanned image as an OCI layout")
+    assert step in BUILD
+    assert step["env"] == {"TAG": "${{ steps.publish_gate.outputs.tag }}", "INDEX": "${{ steps.digests.outputs.index }}",
+                           "LAYOUT": "${{ runner.temp }}/release-image"}
+    layout = (tmp_path / "release-image").as_posix()
+    run, calls = _run_with_stubs(tmp_path, step, {"TAG": "v0.39.0", "INDEX": INDEX, "LAYOUT": layout,
+                                                  "STAGING_IMAGE": ENV["STAGING_IMAGE"], "IN_LAYOUT": in_layout})
+    assert calls[0] == (f"docker buildx imagetools create --tag oci-layout://{layout}:v0.39.0 "
+                        f"{ENV['STAGING_IMAGE']}@{INDEX}")
+    assert (run.returncode != 0) is stops, run.stdout + run.stderr
+
+
+@pytest.mark.parametrize("built, listed, in_layout, said", [
+    (INDEX, INDEX, INDEX, None),
+    (INDEX, AMD64, INDEX, f"the signed list names {AMD64}, not the built {INDEX}"),
+    (AMD64, INDEX, INDEX, f"the signed list names {INDEX}, not the built {AMD64}"),
+    (INDEX, INDEX, AMD64, f"the image handed over is {AMD64}, not the {INDEX} the signed list names")])
+def test_an_image_the_signed_list_does_not_name_is_not_published(tmp_path, built, listed, in_layout, said):
+    step = _step("Refuse an image the signed list does not name")
+    assert step in PUBLISH
+    assert step["env"] == {"TAG": "${{ needs.validate.outputs.tag }}", "INDEX": "${{ needs.build.outputs.index }}",
+                           "LIST": LISTED, "LAYOUT": "${{ runner.temp }}/release-image"}
+    (tmp_path / "list.json").write_text(json.dumps({"image": {"index_digest": listed}}), encoding="utf-8")
+    run, _calls = _run_with_stubs(tmp_path, step, {"TAG": "v0.39.0", "INDEX": built, "LIST": "list.json",
+                                                   "LAYOUT": "/layout", "IN_LAYOUT": in_layout})
+    if said is None:
+        assert run.returncode == 0, run.stdout + run.stderr
+    else:
+        assert run.returncode != 0 and said in run.stdout, run.stdout + run.stderr
+
+
+@pytest.mark.parametrize("wrong", [None, {"tag": "v0.38.2"}, {"version": "0.38.2"}, {"source_revision": "e" * 40},
+                                   {"source_revision": None}, {"image": {"index_digest": AMD64}}])
+def test_only_the_list_of_this_release_is_signed(tmp_path, wrong):
+    """The key signs a list of this release's tag, commit and image, whatever it is handed: never one that names an
+    older release, whose vaults a list signed today would also be checked against."""
+    step = _step("Refuse a list that is not this release's")
+    assert SIGN.index(step) + 1 == SIGN.index(_step("Sign the list of web files"))
+    assert step["env"] == {"LIST": "${{ runner.temp }}/web-files/" + LISTED,
+                           "TAG": "${{ needs.validate.outputs.tag }}", "SOURCE_REVISION": "${{ needs.validate.outputs.sha }}",
+                           "INDEX": "${{ needs.build.outputs.index }}"}
+    doc = {"format": "dockvault-verify/1", "tag": "v0.39.0", "version": "0.39.0", "source_revision": "d" * 40,
+           "image": {"index_digest": INDEX}}
+    (tmp_path / "list.json").write_text(json.dumps({**doc, **(wrong or {})}), encoding="utf-8")
+    run, _calls = _run_with_stubs(tmp_path, step, {"LIST": "list.json", "TAG": "v0.39.0", "SOURCE_REVISION": "d" * 40,
+                                                   "INDEX": INDEX})
+    if wrong is None:
+        assert run.returncode == 0, run.stdout + run.stderr
+    else:
+        assert run.returncode != 0 and f"not this release's {next(iter(wrong))}" in run.stdout, run.stdout + run.stderr
+
+
+def test_the_release_takes_its_files_by_name(tmp_path):
+    """What other jobs wrote reaches the checkout only under the names the release attaches."""
+    step = _step("Take the release's files by name")
+    assert step["env"] == {"TAG": "${{ needs.validate.outputs.tag }}", "FILES": "${{ runner.temp }}/release-files"}
+    files = tmp_path / "files"
+    files.mkdir()
+    names = ["dockvault-v0.39.0-amd64.spdx.json", "dockvault-v0.39.0-arm64.spdx.json",
+             "dockvault-v0.39.0-webfiles.json", "dockvault-v0.39.0-webfiles.json.sig"]
+    for name in [*names, "extra.py"]:
+        (files / name).write_text(name, encoding="utf-8")
+    run, _calls = _run_with_stubs(tmp_path, step, {"TAG": "v0.39.0", "FILES": files.as_posix()})
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert sorted(p.name for p in tmp_path.glob("dockvault-*")) == sorted(names)
+    assert not (tmp_path / "extra.py").exists()
+    (files / names[3]).unlink()
+    run, _calls = _run_with_stubs(tmp_path, step, {"TAG": "v0.39.0", "FILES": files.as_posix()})
+    assert run.returncode != 0
 
 
 def _run_sign(tmp_path, key_pem):
