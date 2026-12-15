@@ -385,7 +385,7 @@ def test_a_link_taken_by_someone_else_is_removed_and_recorded(linked, capsys):
     assert taken == {name: True}
     answer, code, _err = _host(capsys, "admin-account", "remove", "--username", name, "--confirm-username", name,
                                "--link-taken")
-    assert (code, answer) == (0, {"ok": True, "removed": 1, "disabled": 0, "kept": 0, "left_over": 0,
+    assert (code, answer) == (0, {"ok": True, "removed": 1, "disabled": 0, "kept": 0, "not_removed": 0, "left_over": 0,
                                   "kept_current": 0})
     assert _rows(w, "users", username=name) == [] and _link_of(w, uid) == []
     assert [c["session_id"] for c in w.closed].count(str(session)) == 1

@@ -820,8 +820,9 @@ def test_a_refused_deletion_leaves_the_account_demoted_locked_and_counted(linked
     # says so, and writes nothing.
     for argv in ((), _named(first)):
         answer, code, _err = _remove(capsys, *argv)
-        assert (code, answer) == (0, {"ok": True, "removed": 0, "disabled": 0, "kept": 1, "left_over": 1,
-                                      "kept_current": 0, "message": run_admins.KEPT_BY_A_HOLD.format(n=1)}), argv
+        assert (code, answer) == (0, {"ok": True, "removed": 0, "disabled": 0, "kept": 1, "not_removed": 0,
+                                      "left_over": 1, "kept_current": 0,
+                                      "message": run_admins.KEPT_BY_A_HOLD.format(n=1)}), argv
     assert answer["message"] == "1 account(s) kept by a legal hold or a compliance case: not deleted."
     assert len(_rows(w, "audit_logs")) == rows and _rows(w, "users", id=a) == before
     # Still switched off, but its password known again (or its lock given an end): taken again, one row more each.
@@ -1030,7 +1031,8 @@ def test_remove_without_a_name_leaves_the_open_runs_accounts(linked, capsys):
     _serve_the_administration(w)
     session = _session(w, _id(w, first), "admin")
     answer, code, _err = _remove(capsys)
-    assert (code, answer) == (0, {"ok": True, "removed": 2, "disabled": 0, "kept": 0, "left_over": 0, "kept_current": 2,
+    assert (code, answer) == (0, {"ok": True, "removed": 2, "disabled": 0, "kept": 0, "not_removed": 0,
+                                  "left_over": 0, "kept_current": 2,
                                   "message": run_admins.KEPT_CURRENT.format(n=2)}), answer
     assert answer["message"] == ("2 account(s) of the running administration were left: name each to remove it "
                                  "(--username).")
@@ -1050,7 +1052,7 @@ def test_remove_without_a_name_leaves_the_open_runs_accounts(linked, capsys):
             for r in _rows(w, "audit_logs", action="account_invitation_revoked")] == ["deactivated"]
     # By name, an account of the open run: its session ended, its account gone; the other one stays.
     answer, code, _err = _remove(capsys, *_named(first))
-    assert (code, answer) == (0, {"ok": True, "removed": 1, "disabled": 0, "kept": 0, "left_over": 0,
+    assert (code, answer) == (0, {"ok": True, "removed": 1, "disabled": 0, "kept": 0, "not_removed": 0, "left_over": 0,
                                   "kept_current": 0}), answer
     assert _rows(w, "users", username=first) == [] and _rows(w, "users", username=second)[0]["is_active"] is True
     assert [c["session_id"] for c in w.closed].count(str(session)) == 1
@@ -1063,8 +1065,49 @@ def test_remove_without_a_name_leaves_the_open_runs_accounts(linked, capsys):
     assert (deleted["username"], deleted["details"]["by"]) == ("operator@host", "host operator")
     # Nothing left over: nothing to do, and the open run's account is still said.
     answer, code, _err = _remove(capsys)
-    assert (code, answer) == (0, {"ok": True, "removed": 0, "disabled": 0, "kept": 0, "left_over": 0, "kept_current": 1,
+    assert (code, answer) == (0, {"ok": True, "removed": 0, "disabled": 0, "kept": 0, "not_removed": 0,
+                                  "left_over": 0, "kept_current": 1,
                                   "message": run_admins.KEPT_CURRENT.format(n=1)})
+
+
+def test_remove_without_a_name_goes_on_past_an_account_the_database_refuses(linked, capsys, monkeypatch):
+    """With no name, an account whose deletion the database refuses (another change holds its turn longer than the
+    wait) is rolled back and counted as not removed, and the remove goes on to the next one: the answer says what was
+    done and what was not, in a count and in words. Only when nothing at all could be done is the answer busy, for the
+    operator to try again. Once the turn is free, the next remove takes it."""
+    from sqlalchemy.exc import OperationalError
+    from test_run_admins import _LockWaitRanOut
+    w = linked
+    _person(w, "root", role=m.RoleEnum.ADMIN)
+    _serve_the_administration(w)
+    earlier = uuid.uuid4().hex
+    held, free = _by_hand(w, earlier, active=False), _by_hand(w, earlier, active=False)
+    real = api._sessions_turn
+
+    def turn(db, user_id):
+        if user_id == held:
+            raise OperationalError("SELECT 1 FOR UPDATE", {}, _LockWaitRanOut("lock timeout"))
+        return real(db, user_id)
+    monkeypatch.setattr(api, "_sessions_turn", turn)
+    answer, code, _err = _remove(capsys)
+    assert (code, answer) == (0, {"ok": True, "removed": 1, "disabled": 0, "kept": 0, "not_removed": 1,
+                                  "left_over": 1, "kept_current": 0,
+                                  "message": run_admins.NOT_REMOVED_NOW.format(n=1)}), answer
+    assert answer["message"] == "1 account(s) could not be removed now: try again in a moment."
+    assert len(_rows(w, "users", id=held)) == 1 and _rows(w, "users", id=free) == []
+    assert [r["resource_id"] for r in _removed_rows(w)] == [str(free)]
+    # Nothing could be done: busy, and nothing written.
+    rows = len(_rows(w, "audit_logs"))
+    answer, code, err = _remove(capsys)
+    assert (code, answer) == (2, {"ok": False, "busy": True, "error": api.BUSY_TRY_AGAIN})
+    assert "Traceback" not in err
+    assert len(_rows(w, "users", id=held)) == 1 and len(_rows(w, "audit_logs")) == rows
+    # The turn free again, it is removed.
+    monkeypatch.setattr(api, "_sessions_turn", real)
+    answer, code, _err = _remove(capsys)
+    assert (code, answer) == (0, {"ok": True, "removed": 1, "disabled": 0, "kept": 0, "not_removed": 0,
+                                  "left_over": 0, "kept_current": 0}), answer
+    assert _rows(w, "users", id=held) == []
 
 
 def test_remove_refuses_what_is_no_temporary_administrator(linked, capsys):
@@ -1093,7 +1136,7 @@ def test_an_account_of_the_open_run_whose_switch_off_fails_is_still_removed(link
     change = _a_held_change(w, a, first, person)
     left = _fails(monkeypatch, "_account_lost_standing", a, 1)
     answer, code, _err = _remove(capsys, *_named(first))
-    assert (code, answer) == (0, {"ok": True, "removed": 1, "disabled": 0, "kept": 0, "left_over": 0,
+    assert (code, answer) == (0, {"ok": True, "removed": 1, "disabled": 0, "kept": 0, "not_removed": 0, "left_over": 0,
                                   "kept_current": 0})
     assert left == [0]
     assert _failed_rows(w) == [(None, None, "failure", str(a),
@@ -1112,7 +1155,8 @@ def test_remove_kept_by_a_case_says_it_was_disabled(linked, capsys):
     _serve_the_administration(w)
     _kept_by(w, "case", a)
     answer, code, _err = _remove(capsys, *_named(first))
-    assert (code, answer) == (0, {"ok": True, "removed": 0, "disabled": 1, "kept": 0, "left_over": 0, "kept_current": 0,
+    assert (code, answer) == (0, {"ok": True, "removed": 0, "disabled": 1, "kept": 0, "not_removed": 0,
+                                  "left_over": 0, "kept_current": 0,
                                   "message": run_admins.KEPT_BY_A_HOLD.format(n=1)}), answer
     (row,) = _rows(w, "users", id=a)
     assert (row["role"], row["is_active"], row["is_locked"]) == (m.RoleEnum.USER, False, True)

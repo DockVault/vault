@@ -573,6 +573,9 @@ KEPT_CURRENT = "{n} account(s) of the running administration were left: name eac
 # What the host's remove says of the accounts a legal hold or a compliance case keeps from their deletion: demoted,
 # switched off and locked by this remove (disabled), or found so already (kept).
 KEPT_BY_A_HOLD = "{n} account(s) kept by a legal hold or a compliance case: not deleted."
+# What it says of the accounts the database refused it (another change held one longer than the wait): the next remove,
+# or the server's sweep, takes them.
+NOT_REMOVED_NOW = "{n} account(s) could not be removed now: try again in a moment."
 
 
 def _close_reason(db, run_id, made_at):
@@ -719,12 +722,15 @@ def remove(db, api, *, username=None, link_taken: bool = False) -> dict:
     is the removed row's reason. With no name, the accounts of every run that is not the open one (the clean-up, which
     never ends a session of the open run), and how many of the open run were left. One account per transaction.
     Refused (Refused) for a name that is no temporary administrator. What the database refuses is raised (the host
-    answers busy). Returns the answer's counts: ``removed``; ``disabled`` (a legal hold or a compliance case kept it
-    from its deletion: demoted, switched off and locked instead); ``kept`` (found kept so already: nothing written);
+    answers busy): by name, that account's; with no name, only when it refused every account the remove came to
+    (nothing could be done), as an account it refuses is otherwise rolled back, counted, and the remove goes on to the
+    next, as the sweep does. Returns the answer's counts: ``removed``; ``disabled`` (a legal hold or a compliance case
+    kept it from its deletion: demoted, switched off and locked instead); ``kept`` (found kept so already: nothing
+    written); ``not_removed`` (refused by the database: the next remove, or the server's sweep, tries again);
     ``left_over`` (the accounts of no open run still in the database); ``kept_current``; and ``message``, in words,
-    when an account was kept (disabled or kept) or ``kept_current`` is above 0."""
+    when an account was kept (disabled or kept) or not removed, or ``kept_current`` is above 0."""
     from app.core.models import User
-    done = {DELETED: 0, DISABLED: 0, LEFT_KEPT: 0}
+    done = {DELETED: 0, DISABLED: 0, LEFT_KEPT: 0, NOT_REMOVED: 0}
     kept_current = 0
     if username is not None:
         user = db.query(User).filter(User.username == username).first()
@@ -743,17 +749,27 @@ def remove(db, api, *, username=None, link_taken: bool = False) -> dict:
             done[outcome] += 1
     else:
         ids, kept_current = _listed(db, active_only=False)
+        refused = None
         for user_id in ids:
             switch_off(db, api, user_id)
-            outcome = _remove_one(db, api, user_id, reason=REMOVED_BY_OPERATOR, by_operator=True)
+            try:
+                outcome = _remove_one(db, api, user_id, reason=REMOVED_BY_OPERATOR, by_operator=True)
+            except Exception as e:  # noqa: BLE001 -- counted; the next remove, or the sweep, tries again
+                _rollback(db)
+                print(f"⚠ A temporary administrator could not be removed ({type(e).__name__})")
+                refused, outcome = e, NOT_REMOVED
             if outcome in done:
                 done[outcome] += 1
+        if refused is not None and not (done[DELETED] or done[DISABLED] or done[LEFT_KEPT]):
+            raise refused
     answer = {"removed": done[DELETED], "disabled": done[DISABLED], "kept": done[LEFT_KEPT],
-              "left_over": counts(db)["left_over"], "kept_current": kept_current}
+              "not_removed": done[NOT_REMOVED], "left_over": counts(db)["left_over"], "kept_current": kept_current}
     db.rollback()
     said = []
     if done[DISABLED] or done[LEFT_KEPT]:
         said.append(KEPT_BY_A_HOLD.format(n=done[DISABLED] + done[LEFT_KEPT]))
+    if done[NOT_REMOVED]:
+        said.append(NOT_REMOVED_NOW.format(n=done[NOT_REMOVED]))
     if kept_current:
         said.append(KEPT_CURRENT.format(n=kept_current))
     if said:
