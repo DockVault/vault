@@ -74,6 +74,7 @@ _EXPECTED = """{
       "'self'"
     ]
   },
+  "documents": "listed-only",
   "files": {
     "/static/assets/fonts/f.woff2": {
       "kind": "font",
@@ -230,6 +231,11 @@ def test_the_command_writes_the_same_bytes(tmp_path):
                      "--image-repository", "ghcr.io/dockvault/vault", "--index-digest", _DIGEST_INDEX,
                      "--platform", f"linux/amd64={_DIGEST_AMD}", "--output", str(out)]) == 0
     assert out.read_bytes() == _EXPECTED.encode("ascii")
+
+
+def test_the_list_says_the_vault_serves_no_document_but_its_pages():
+    """What the vault's server does (tests/test_documents_listed_only.py), said where a checker reads it."""
+    assert _real()["documents"] == "listed-only"
 
 
 def test_a_file_of_a_type_the_list_cannot_name_is_refused(tmp_path):

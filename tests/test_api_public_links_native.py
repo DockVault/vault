@@ -3,7 +3,7 @@
 The page's Download is an ordinary GET of /public-links/{token}/download/{file_id}?grant=<grant>, which
 the browser saves itself. A prefetch or preview of that address (one that says so) must spend nothing
 and leave the grant to the person's own request; the address and the page it is started from send at
-most the origin in a Referer; a refusal is a page a browser can show; and the X-Download-Grant header
+most the origin in a Referer; a refusal sends the browser back to the link's page; and the X-Download-Grant header
 an API client sends still works as before. The address needs no sign-in, so another page can name it:
 whatever type the file was stored with, the answer is an attachment under a type no browser runs.
 tests/test_ui_public_link_native_download.py and tests/test_ui_public_link_download_types.py check the
@@ -96,11 +96,11 @@ def test_the_query_address_downloads_as_an_attachment_once(admin, base_url, file
     assert got.status_code == 200 and got.content == content
     assert got.headers["Content-Disposition"].startswith("attachment;")
     assert got.headers["Referrer-Policy"] == "strict-origin"
-    again = requests.get(address, timeout=30)
-    assert again.status_code == 404
-    assert again.headers["content-type"].startswith("text/html")
-    assert "<title>This file could not be downloaded</title>" in again.text
-    assert content[:64] not in again.content
+    again = requests.get(address, timeout=30, allow_redirects=False)
+    assert again.status_code == 303 and again.content == b""
+    assert again.headers["Location"] == f"/p/{link['token']}?refused=404"
+    assert "text/html" not in again.headers.get("content-type", "")
+    assert again.headers["Referrer-Policy"] == "strict-origin"
     assert _card(admin, link["id"], downloads=1)["download_count"] == 1
 
 

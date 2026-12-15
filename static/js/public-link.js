@@ -8,7 +8,8 @@
  * so a file of any size never sits in its memory, and in-app browsers that cannot save a script's blob
  * can still save it. The grant is used by that one request and otherwise expires within 60 s, and the
  * page sends no more than its origin in a Referer, so the address it appears in holds nothing worth
- * keeping. A public file link never serves a zero-knowledge file (the server refuses one), so there is
+ * keeping. A refused download comes back here as /p/{token}?refused=<status>, and the page says why above
+ * whatever the link still offers. A public file link never serves a zero-knowledge file (the server refuses one), so there is
  * nothing for the page to decrypt.
  *
  * All names come from the server as data and are written with textContent only (never innerHTML), so a
@@ -90,6 +91,22 @@
     a.remove();
   }
 
+  // Why the download that brought the browser back here was refused (the server's redirect names the
+  // status). Only these are said, and only once: the address then drops it, so a reload shows the link alone.
+  var REFUSED = {
+    "404": "This file could not be downloaded. If the link is still open below, you can try again.",
+    "429": "Too many requests. Wait a minute, then try again.",
+    "503": "The server is busy. Wait a few seconds, then try again."
+  };
+
+  function showRefusal() {
+    var code = new URLSearchParams(window.location.search).get("refused");
+    if (!code || !Object.prototype.hasOwnProperty.call(REFUSED, code)) { return; }
+    $("refused").textContent = REFUSED[code];
+    show("refused");
+    window.history.replaceState(null, "", window.location.pathname);
+  }
+
   function refusedText(status) {
     if (status === 429) { return "Too many attempts. Please wait a minute and try again."; }
     if (status === 503) { return "The service is busy. Please try again shortly."; }
@@ -101,6 +118,7 @@
   function download(fileId, btn) {
     var errBox = $("dl-error");
     errBox.classList.add("hidden");
+    hide("refused");
     btn.disabled = true;
     redeem(false).then(function (resp) {
       if (resp.status !== 200) {
@@ -208,6 +226,7 @@
 
   function start() {
     if (!token) { notice("This link is not available."); return; }
+    showRefusal();
     $("secret-form").addEventListener("submit", submitSecret);
     // First try with no secret: a public link renders immediately; a protected one returns 401 with
     // its secret_kind and we prompt (no use consumed, no failed attempt recorded).
