@@ -210,6 +210,16 @@ def test_a_missing_heartbeat_degrades_health_and_raises_one_alert(beat_env, monk
     assert len(beat_env.alerts) == 2
 
 
+def test_the_readme_says_how_long_after_its_last_beat_a_heartbeat_counts_as_missing():
+    """The key lapses TTL_SECONDS after the last beat, and must then stay absent for GRACE_SECONDS: the README's
+    split-layout paragraph gives both and their sum, not the lapse alone."""
+    readme = " ".join((ROOT / "README.md").read_text(encoding="utf-8").split())
+    assert (hb.TTL_SECONDS, hb.GRACE_SECONDS) == (70 * 60, 70 * 60)
+    assert ("its heartbeat lapses 70 minutes after its last beat and counts as missing once it has stayed absent "
+            "for 70 minutes more, about two hours and twenty minutes after that beat") in readme
+    assert "stopped beating for longer than about 70 minutes" not in readme
+
+
 def _at(t):
     from datetime import datetime, timezone
     return datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")

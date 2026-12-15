@@ -255,7 +255,9 @@ data volumes.
   of two containers that **must share** the storage + keys volume.
 
 In the split layout the web container also watches the SFTP container's leak-detection heartbeat in
-Redis: when the SFTP container is missing or has stopped beating for longer than about 70 minutes,
+Redis: when the SFTP container is missing or has stopped beating, its heartbeat lapses 70 minutes after
+its last beat and counts as missing once it has stayed absent for 70 minutes more, about two hours and
+twenty minutes after that beat. From the next reading on (each `/health` check, and the dashboard),
 `/health` reports `degraded` and the dashboard's System Status card says the SFTP server's heartbeat is
 missing. The shipped compose files tell the web container so by setting `DOCKVAULT_SFTP_CONTAINER=split`
 on `vault-api`; if you run SFTP in its own container from compose files of your own, add
