@@ -49,8 +49,9 @@ def _old_df_parser(stdout):
 
 
 # Recorded on 2026-12-09, each in a throwaway container of its image, with os.statvfs read before and after
-# `df -kP <path>` and the same both times: the image the vault builds on (python:3.14-alpine), and the vault's own
-# image of 0.33.0 (an older image than this tool, which the reads must still be answered by).
+# `df -kP <path>` and the same both times: the image the vault built on then (python:3.14-alpine; it now pins
+# python:3.14-alpine3.24, whose BusyBox df prints the same), and the vault's own image of 0.33.0 (an older image
+# than this tool, which the reads must still be answered by).
 _HEADER = "Filesystem           1024-blocks    Used Available Capacity Mounted on\n"
 RECORDED = [
     pytest.param("/", dict(f_bsize=4096, f_frsize=4096, f_blocks=263940717, f_bfree=257737506, f_bavail=244311638),
