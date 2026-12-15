@@ -337,13 +337,15 @@ ALERTS_SHOWN = 20
 
 def alert_fields(alert) -> Dict[str, Any]:
     """The fields a detection's alert recorded that an entry may match (match_from_alert's values), or none for an alert
-    no detection raised."""
+    no detection raised, or for one that recorded none of IDENTIFYING_FIELDS (a missing heartbeat's, which names only
+    its event): no match drawn from it could be stored (normalize_match), so the card offers nothing to mark."""
     details = alert.details if isinstance(alert.details, Mapping) else {}
     detector_id = details.get("detector")
     if not isinstance(detector_id, str) or alert.event_type != "tripwire_" + detector_id:
         return {}
     found = {key: (alert.ip_address if key == "client_ip" else details.get(key)) for key in MATCH_FIELDS}
-    return {key: value for key, value in found.items() if value is not None}
+    found = {key: value for key, value in found.items() if value is not None}
+    return found if identifies(found) else {}
 
 
 def open_alerts(db, cap: int = ALERTS_SHOWN) -> dict:

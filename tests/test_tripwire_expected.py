@@ -325,6 +325,32 @@ def test_an_alert_no_detection_raised_offers_no_field_to_match(db_factory, monke
         s.close()
 
 
+def test_an_alert_that_recorded_nothing_identifying_offers_no_field_to_match(db_factory, monkeypatch):
+    """A missing heartbeat's alert records only its event, and a match must name a decoy, an account, a vault or an
+    address: nothing to mark it expected with (the card shows "Nothing to match"), as normalize_match would refuse
+    every match drawn from it. An alert that records one of them still offers every field it recorded."""
+    from app.core import tripwire_heartbeat
+    beat = tripwire_heartbeat.DETECTOR
+    monkeypatch.setitem(tripwire.DETECTORS, beat.id, beat)
+    monkeypatch.setitem(tripwire.DETECTORS, DETECTOR.id, DETECTOR)
+    s = db_factory()
+    try:
+        heartbeat = SecurityAlert(id=uuid.uuid4(), event_type="tripwire_" + beat.id, severity="warning", message="m",
+                                  details={"detector": beat.id, "severity": "warning",
+                                           "event": "sftp_heartbeat_missing"})
+        decoy = SecurityAlert(id=uuid.uuid4(), event_type="tripwire_" + DETECTOR.id, severity="warning",
+                              message="m", details={"detector": DETECTOR.id, "decoy_id": "d", "event": "e"})
+        s.add_all([heartbeat, decoy])
+        s.commit()
+        fields = {a["detector"]: a["fields"] for a in expected.open_alerts(s)["alerts"]}
+        assert fields[beat.id] == {}
+        assert fields[DETECTOR.id] == {"decoy_id": "d", "event": "e"}
+        with pytest.raises(expected.Refused):
+            expected.match_from_alert(s, heartbeat.id, ["event"])
+    finally:
+        s.close()
+
+
 def test_the_alerts_route_is_an_administrators_and_the_list_offers_the_detectors(db, monkeypatch):
     import inspect
     from app.api import tripwire_router as routes
