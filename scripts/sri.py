@@ -10,8 +10,9 @@ browser's own load, does not run. A hash goes stale with every edit of its file,
     python scripts/sri.py --check    change nothing; list what is stale or missing and exit 1 if anything is
 
 It touches only the ``integrity`` attribute of a ``<script src="/static/...">`` or a
-``<link rel="stylesheet" href="/static/...">``: it adds one right after the address, or replaces the value of the
-one there. Everything else, the cache-buster (``?v=``) included, stays byte for byte as it was. After a merge that
+``<link rel="stylesheet" href="/static/...">``: it adds one right after the address, or replaces the one there. The
+page is read as a browser reads it (Python's ``html.parser``), so a tag counts however its attributes are quoted,
+spaced or cased, and the text of a comment or a script does not. Everything else, the cache-buster (``?v=``) included, stays byte for byte as it was. After a merge that
 added tags or changed files, run it once and commit what it changed (in a conflict on an ``integrity`` value, take
 either side and run it). tests/test_sri.py fails, naming the page, the file and this command, while a hash is stale.
 """
@@ -22,18 +23,17 @@ import base64
 import hashlib
 import re
 import sys
+from html.parser import HTMLParser
 from pathlib import Path
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parent.parent
 STATIC = ROOT / "static"
 COMMAND = "python scripts/sri.py"
 
-# A tag the page loads code or styles with: a script with a src, or a link whose rel is stylesheet.
-_TAG = re.compile(r"<(script|link)\b[^>]*>", re.IGNORECASE)
-_ADDRESS = re.compile(r'\b(src|href)="([^"]*)"')
-_REL = re.compile(r'\brel="([^"]*)"', re.IGNORECASE)
-_INTEGRITY = re.compile(r'\sintegrity="[^"]*"')
+# One attribute in a tag's own text: its name and the value as written. The values come from the parser; this only
+# says where each attribute stands, and _Tags refuses a tag the two read differently.
+_ATTRIBUTE = re.compile(r"""([^\s/>=]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>"'][^\s>]*))?""")
 
 
 def digest(data: bytes) -> str:
@@ -41,52 +41,65 @@ def digest(data: bytes) -> str:
 
 
 def pages(static: Path = STATIC) -> List[Path]:
-    """The vault's pages: the HTML files at the top of ``static/``."""
-    return sorted(p for p in static.glob("*.html") if p.is_file())
+    """The vault's pages: every HTML file under ``static/``, as the release's list of web files takes them."""
+    return sorted(p for p in static.rglob("*.html") if p.is_file())
 
 
-def _target(tag: str, kind: str):
-    """(the attribute's span end, the address) of a tag that loads the vault's own script or stylesheet, else None."""
-    if kind == "link":
-        rel = _REL.search(tag)
-        if rel is None or "stylesheet" not in rel.group(1).lower().split():
-            return None
-    for found in _ADDRESS.finditer(tag):
-        wanted = "src" if kind == "script" else "href"
-        if found.group(1) != wanted:
-            continue
-        address = found.group(2)
+class _Tags(HTMLParser):
+    """The tags of one page that load the vault's own scripts and stylesheets: for each, the file's address, the
+    integrity it carries (None without one), and where in the text to write the right one."""
+
+    def __init__(self, text: str) -> None:
+        super().__init__(convert_charrefs=True)
+        self.found: List[Tuple[str, Optional[str], int, int]] = []
+        self._text = text
+        self._lines = [0] + [m.end() for m in re.finditer("\n", text)]
+        self.feed(text)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        if tag not in ("script", "link"):
+            return
+        values = {}
+        for name, value in reversed(attrs):     # of two attributes with one name, a browser reads the first
+            values[name] = value or ""
+        if tag == "link" and "stylesheet" not in values.get("rel", "").lower().split():
+            return
+        wanted = "src" if tag == "script" else "href"
+        address = values.get(wanted, "").strip()
         if not address.startswith("/static/"):
-            return None
-        return found.end(), address.split("?", 1)[0].split("#", 1)[0]
-    return None
+            return
+        line, column = self.getpos()
+        start, raw = self._lines[line - 1] + column, self.get_starttag_text()
+        spans = list(_ATTRIBUTE.finditer(raw, 1 + len(tag)))
+        if not self._text.startswith(raw, start) or [m.group(1).lower() for m in spans] != [n for n, _v in attrs]:
+            raise ValueError(f"cannot read this tag: {raw}")
+        names = [name for name, _value in attrs]
+        if "integrity" in names:
+            at = spans[names.index("integrity")]
+            where = (start + at.start(), start + at.end())
+        else:
+            end = start + spans[names.index(wanted)].end()
+            where = (end, end)
+        self.found.append((address.split("?", 1)[0].split("#", 1)[0], values.get("integrity"), *where))
 
 
 def rewrite(text: str, static: Path = STATIC) -> Tuple[str, List[Tuple[str, str]]]:
     """``text`` with every own-origin script and stylesheet tag carrying the integrity of the file it loads, and the
     tags that changed as (address, why): "missing" or "stale". Raises FileNotFoundError for a file that is not there."""
     changed: List[Tuple[str, str]] = []
-
-    def one(match):
-        tag, kind = match.group(0), match.group(1).lower()
-        target = _target(tag, kind)
-        if target is None:
-            return tag
-        end, address = target
+    parts, done = [], 0
+    for address, integrity, start, end in _Tags(text).found:
         path = static / address[len("/static/"):]
         if not path.is_file():
             raise FileNotFoundError(f"{address} is loaded but not under static/")
         value = digest(path.read_bytes())
-        present = _INTEGRITY.search(tag)
-        if present is None:
-            changed.append((address, "missing"))
-            return tag[:end] + f' integrity="{value}"' + tag[end:]
-        if present.group(0) == f' integrity="{value}"':
-            return tag
-        changed.append((address, "stale"))
-        return tag[:present.start()] + f' integrity="{value}"' + tag[present.end():]
-
-    return _TAG.sub(one, text), changed
+        if integrity == value:
+            continue
+        changed.append((address, "missing" if integrity is None else "stale"))
+        parts += [text[done:start], " " if integrity is None else "", f'integrity="{value}"']
+        done = end
+    return "".join(parts) + text[done:], changed
 
 
 def check(static: Path = STATIC) -> List[str]:
@@ -95,7 +108,7 @@ def check(static: Path = STATIC) -> List[str]:
     for page in pages(static):
         _, changed = rewrite(page.read_bytes().decode("utf-8"), static)
         for address, why in changed:
-            problems.append(f"static/{page.name}: {address}: integrity is {why} (run: {COMMAND})")
+            problems.append(f"static/{page.relative_to(static).as_posix()}: {address}: integrity is {why} (run: {COMMAND})")
     return problems
 
 
@@ -107,7 +120,7 @@ def write(static: Path = STATIC) -> List[str]:
         after, changed = rewrite(before, static)
         if changed:
             page.write_bytes(after.encode("utf-8"))
-            written.append(page.name)
+            written.append(page.relative_to(static).as_posix())
     return written
 
 

@@ -116,3 +116,80 @@ def test_the_command_checks_and_writes(tree):
     written = subprocess.run(run, capture_output=True, text=True)
     assert written.returncode == 0 and written.stdout == "static/index.html: integrity updated\n"
     assert subprocess.run(run + ["--check"], capture_output=True, text=True).returncode == 0
+
+
+# Every way HTML lets an attribute be written. The first regex-based reading of the pages saw only the first of these.
+_WRITTEN = [
+    '<script src="/static/js/a.js?v=1"{}></script>',
+    "<script src='/static/js/a.js?v=1'{}></script>",
+    "<script src=/static/js/a.js?v=1{}></script>",
+    "<script defer src = '/static/js/a.js?v=1'{} data-x='>'></script>",
+    '<SCRIPT TYPE=module SRC="/static/js/a.js"{}></SCRIPT>',
+    '<script data-src="/static/js/b.js" title="a > b"\n        src="/static/js/a.js"{}\n        defer></script>',
+    '<script src=" /static/js/a.js"{} src="/static/js/b.js"></script>',
+    '<script src="/static/js/a.js&#63;v=1"{}></script>',
+    '<script src="/static/js/a.js"{}/>',
+]
+_STYLED = [
+    "<link rel=stylesheet href=/static/css/s.css?v=1{}>",
+    "<link href='/static/css/s.css'{} rel='alternate stylesheet'>",
+    "<LINK REL='StyleSheet' HREF='/static/css/s.css'{}/>",
+]
+
+
+@pytest.mark.parametrize("tag, file", [(t, "js/a.js") for t in _WRITTEN] + [(t, "css/s.css") for t in _STYLED])
+def test_a_tag_is_seen_however_its_attributes_are_written(tree, tag, file):
+    page = tree / "index.html"
+    start = "<!doctype html>\r\n<p>é, then the tag</p>\r\n  "
+    page.write_bytes((start + tag.format("") + "\n").encode("utf-8"))
+    assert sri.check(tree) == [f"static/index.html: /static/{file}: integrity is missing (run: python scripts/sri.py)"]
+    sri.write(tree)
+    right = f' integrity="{_hash((tree / file).read_bytes())}"'
+    assert page.read_bytes().decode("utf-8") == start + tag.format(right) + "\n"
+    assert sri.check(tree) == []
+
+
+@pytest.mark.parametrize("stale", ["integrity='sha384-old'", "integrity=sha384-old", 'INTEGRITY = "sha384-old"',
+                                   "integrity", 'integrity=""'])
+def test_a_stale_value_is_replaced_however_it_is_written(tree, stale):
+    page = tree / "index.html"
+    page.write_text(f"<script {stale} src='/static/js/a.js' defer></script>\n", encoding="utf-8", newline="")
+    assert sri.check(tree) == ["static/index.html: /static/js/a.js: integrity is stale (run: python scripts/sri.py)"]
+    sri.write(tree)
+    right = f'integrity="{_hash((tree / "js" / "a.js").read_bytes())}"'
+    assert page.read_text(encoding="utf-8") == f"<script {right} src='/static/js/a.js' defer></script>\n"
+
+
+def test_a_right_value_is_left_as_it_is_written(tree):
+    page = tree / "index.html"
+    text = f"<script src='/static/js/a.js' integrity='{_hash((tree / 'js' / 'a.js').read_bytes())}'></script>\n"
+    page.write_text(text, encoding="utf-8", newline="")
+    assert sri.check(tree) == [] and sri.write(tree) == []
+    assert page.read_text(encoding="utf-8") == text
+
+
+def test_the_browser_reads_the_first_integrity_of_a_tag_and_so_does_the_tool(tree):
+    page = tree / "index.html"
+    right = _hash((tree / "js" / "a.js").read_bytes())
+    page.write_text(f'<script src="/static/js/a.js" integrity="sha384-old" integrity="{right}"></script>\n',
+                    encoding="utf-8")
+    assert len(sri.check(tree)) == 1
+
+
+def test_what_is_not_a_tag_of_the_page_is_not_touched(tree):
+    page = tree / "index.html"
+    text = ('<!-- <script src="/static/js/gone.js"></script> -->\n'
+            '<script>var t = \'<script src="/static/js/gone.js">\';</script>\n'
+            '<link rel="preload" as="script" href="/static/js/gone.js">\n'
+            '<script data-src="/static/js/gone.js"></script>\n')
+    page.write_text(text, encoding="utf-8", newline="")
+    assert sri.check(tree) == [] and sri.write(tree) == []
+    assert page.read_text(encoding="utf-8") == text
+
+
+def test_every_page_in_the_static_tree_is_checked(tree):
+    (tree / "more").mkdir()
+    (tree / "more" / "deep.html").write_text("<script src='/static/js/a.js'></script>\n", encoding="utf-8")
+    sri_lines = sri.check(tree)
+    assert "static/more/deep.html: /static/js/a.js: integrity is missing (run: python scripts/sri.py)" in sri_lines
+    assert "more/deep.html" in sri.write(tree) and sri.check(tree) == []
