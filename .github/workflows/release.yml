@@ -561,9 +561,15 @@ jobs:
 
       # A version is published once. The gate accepts a release with a newer one already tagged on
       # top of it (the older of two releases cut the same day is checked again that way), and a
-      # re-run after a partial failure; a re-run of a finished release would copy this run's new
-      # build over the image its version tag already names. The GitHub Release is the last thing a
-      # run makes, so its existence marks a finished release.
+      # re-run after a partial failure; a finished release is not published over. The GitHub Release
+      # is the last thing a run makes, so its existence marks a finished release.
+      #
+      # A failed run is run again from where it failed, `gh run rerun <run id> --failed`: the jobs
+      # that passed keep what they made, so the same image and the same signed list go out. A failure
+      # after the copy to GHCR below leaves the image published with no list of web files, and a vault
+      # that runs it shows "Cannot check" in the browser extension until the re-run completes. A
+      # published release is never deleted: once releases are immutable, one cannot be made again for
+      # its tag. A draft that a failed run left is not published, and is the one thing to delete.
       - name: Refuse to publish a finished release again
         id: not_published
         shell: bash
@@ -572,9 +578,13 @@ jobs:
           TAG: ${{ needs.validate.outputs.tag }}
         run: |
           set -euo pipefail
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName \
-               >/dev/null 2>"$RUNNER_TEMP/release-view.err"; then
-            echo "::error::the GitHub Release ${TAG} exists, so ${TAG} has already been published and is not published again. If a run failed while creating that release, delete the release (not the tag) and re-run."
+          if draft="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft \
+               2>"$RUNNER_TEMP/release-view.err")"; then
+            if [ "$draft" = true ]; then
+              echo "::error::a failed run left a draft of the GitHub Release ${TAG}. Delete the draft, never the tag, then run the failed job again: gh run rerun ${GITHUB_RUN_ID} --failed"
+            else
+              echo "::error::the GitHub Release ${TAG} exists, so ${TAG} has already been published and is not published again. Never delete it: a published release cannot be made again for its tag. Fix it with the next patch version."
+            fi
             exit 1
           fi
           if ! grep -qi "release not found" "$RUNNER_TEMP/release-view.err"; then

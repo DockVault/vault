@@ -56,7 +56,8 @@ the version the tag holds now and refuses to move it backwards.
 
 Every release attaches `dockvault-vX.Y.Z-webfiles.json`, the vault's web files with their SHA-384
 hashes, built from each platform's image, and its signature `dockvault-vX.Y.Z-webfiles.json.sig`. The
-DockVault Verify browser extension checks a vault's pages against it. The release signs it with
+DockVault Verify browser extension checks a vault's pages against it. The list names the image by its
+digest, and the release publishes no other image. It signs the list with
 `WEB_FILES_SIGNING_KEY`, an ECDSA P-384 private key in PEM, and only with a key whose public part is
 in `security/web-files-keys.json` (the same list the extension's build carries). Without the key,
 with a key of another kind, or with a key that file does not list, the release stops before it logs
@@ -65,9 +66,13 @@ in to the registry: nothing is published, and no release goes out with an unsign
 Who holds which key:
 
 - **Key A** signs every release, with no step by anyone. It is a secret of the repository's GitHub
-  environment `web-files-signing`, which only runs on release tags (`v*`); the publication job is the
-  only job that names that environment, so no other job, and no run of a branch, is given the key (it
-  gets an empty one, and the signer refuses). It was made in memory and never shown.
+  environment `web-files-signing`, which accepts release tags only: a job that names the environment
+  from a branch, or from any other ref, does not start. GitHub gives the key to the whole job that
+  names the environment, so one job of the release names it, `sign-web-files`, which holds nothing but
+  GitHub's own pinned checkout and artifact actions and the signer; the jobs that build, scan and
+  publish the image run apart and cannot read it. A tag runs the workflow files of the commit it
+  names, so whoever may push a release tag may use the key: that is limited by the repository's tag
+  rules, not by these files. The key was made in memory and never shown.
 - **Key B** is the owner's backup key, kept offline by the owner and used only to replace or revoke
   key A. It is listed second in `security/web-files-keys.json`, and the extension carries it from its
   first version (0.1.0), so a list signed with B alone verifies there. An extension version that did
@@ -93,8 +98,7 @@ it logs in to the registry, and refuses to publish unless:
   released from `main`, the version is above every other release of its line, and the branch starts
   at a released X.Y tag on `main`;
 - the upgrade matrix declares this release and every release tagged before it;
-- no GitHub Release exists yet for the tag. To publish a failed release again, fix the cause, delete
-  the GitHub Release if one was created, and re-run the workflow; never move the tag.
+- no GitHub Release exists yet for the tag (see [When a release run fails](#when-a-release-run-fails)).
 
 A release on a line past its support date is published with a warning, not refused: a serious fix
 may still be worth shipping late.
@@ -104,11 +108,30 @@ The gate also decides what the release moves: `:vX.Y` when it is the newest rele
 release its notes compare against. A release from a `release/X.Y` branch says so in the first line
 of its notes.
 
+### When a release run fails
+
+Run the failed jobs again, and only those: `gh run rerun <run id> --failed`. The jobs that passed keep
+what they made for 30 days (the scanned image, its SBOMs, the signed list), so the re-run publishes the
+same image. Never move or delete the tag.
+
+- **It failed before the image was copied to the registry:** nothing is published. Fix the cause when it
+  is outside the repository (a registry or scanner that did not answer) and run it again; a cause in the
+  tagged commit itself needs the next version.
+- **It failed after the copy:** the image is published with no list of web files, SBOM or release page. A
+  vault that already runs it shows "Cannot check" in the browser extension, because there is no signed
+  list for its release, until the re-run completes. So run it again at once.
+- **It failed while the GitHub Release was being made** and left a draft: the re-run stops at the draft
+  and says so. Delete the draft, then run it again; only a draft may be deleted.
+
+Never delete a published release. Where the repository's releases are immutable, its files cannot be
+replaced and no release can be made again for its tag, so a published release that is wrong is followed
+by the next patch version.
+
 ### Two releases the same day, before the older line has a branch
 
 Tag the older release first and wait until its release run has finished publishing: its GitHub
 Release exists, and `:vX.Y` and `:latest` resolve to its digest. Only then tag the newer release.
-If the older release's run fails, fix it and re-run it before tagging the newer one. Tagged the
+If the older release's run fails, [run it again](#when-a-release-run-fails) before tagging the newer one. Tagged the
 other way round, or before the older run finishes, the older release leaves `:latest` on the
 release before it until the newer one publishes.
 

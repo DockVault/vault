@@ -6,6 +6,7 @@ import datetime
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -1155,7 +1156,8 @@ def test_a_published_index_other_than_the_staged_one_fails_the_release(tmp_path)
 _GH_STUB = r"""#!/usr/bin/env bash
 echo "gh $*" >> "$STUB_LOG"
 case "$GH_ANSWER" in
-  exists) echo '{"tagName":"v0.34.0"}' ;;
+  exists) echo false ;;
+  draft) echo true ;;
   missing) echo "release not found" >&2; exit 1 ;;
   broken) echo "HTTP 502: Bad Gateway (https://api.github.com/graphql)" >&2; exit 1 ;;
   no-repo) echo "HTTP 404: Not Found (https://api.github.com/repos/DockVault/vault/releases/tags/v0.34.0)" >&2; exit 1 ;;
@@ -1186,6 +1188,7 @@ def _run_release_check(tmp_path: Path, answer: str):
         "GH_ANSWER": answer,
         "TAG": "v0.34.0",
         "GITHUB_REPOSITORY": "DockVault/vault",
+        "GITHUB_RUN_ID": "4242",
         "RUNNER_TEMP": str(tmp_path),
     }
     run = subprocess.run(
@@ -1214,7 +1217,7 @@ def test_a_first_run_goes_on(tmp_path):
     run, calls = _run_release_check(tmp_path, "missing")
 
     assert run.returncode == 0, run.stdout + run.stderr
-    assert calls == ["gh release view v0.34.0 --repo DockVault/vault --json tagName"]
+    assert calls == ["gh release view v0.34.0 --repo DockVault/vault --json isDraft --jq .isDraft"]
 
 
 def test_a_finished_release_is_not_published_again(tmp_path):
@@ -1223,8 +1226,34 @@ def test_a_finished_release_is_not_published_again(tmp_path):
     assert run.returncode != 0
     assert len(calls) == 1
     assert "the GitHub Release v0.34.0 exists, so v0.34.0 has already been published" in run.stdout
-    assert "delete the release (not the tag) and re-run" in run.stdout
+    # A published release cannot be made again for its tag, so nothing here says to delete one.
+    assert "Never delete it" in run.stdout and "the next patch version" in run.stdout
+    assert "rerun" not in run.stdout
     assert "cannot tell" not in run.stdout, "stopped as finished, not as unknown"
+
+
+def test_a_draft_a_failed_run_left_is_named_as_the_one_thing_to_delete(tmp_path):
+    run, calls = _run_release_check(tmp_path, "draft")
+
+    assert run.returncode != 0
+    assert len(calls) == 1
+    assert "a failed run left a draft of the GitHub Release v0.34.0" in run.stdout
+    assert "Delete the draft, never the tag" in run.stdout
+    assert "gh run rerun 4242 --failed" in run.stdout
+    assert "already been published" not in run.stdout
+
+
+def test_no_text_says_to_delete_a_published_release():
+    """With immutable releases a published release cannot be deleted and made again for its tag: a failed run is run
+    again from where it failed, and only a draft it left may be deleted. A failure after the copy to the registry
+    leaves the image out with no list until then."""
+    guide = " ".join((_ROOT / "docs" / "guides" / "maintenance-releases.md").read_text(encoding="utf-8").split())
+    workflow = " ".join(line.strip().lstrip("# ") for line in _WORKFLOW.splitlines())
+    for text in (guide, workflow):
+        assert not re.search(r"delete the (GitHub )?release\b", text, re.IGNORECASE)
+        assert "gh run rerun" in text and "--failed" in text
+        assert "published with no list of web files" in text and "Cannot check" in text
+    assert "only a draft" in guide and "never delete a published release" in guide.lower()
 
 
 @pytest.mark.parametrize("answer, shown", [
