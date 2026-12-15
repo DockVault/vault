@@ -359,6 +359,10 @@ def test_a_row_the_host_writes_is_the_operators_whatever_its_action(action, stat
     as_the_host_name = ev.row_view(_stored(action, status, username="operator@host", user_id=uuid.uuid4()))
     nobody = ev.row_view(_stored(action, status, username=None, user_id=None))
     assert (person["host_operator"], as_the_host_name["host_operator"], nobody["host_operator"]) == (False,) * 3
+    # A name with an "@" and no account is that name, not the operator's: an account named so before such names were
+    # refused, deleted since, leaves its rows with its name and no account.
+    gone = ev.row_view(_stored(action, status, username="alice@corp", user_id=None))
+    assert gone["host_operator"] is False, action
 
 
 def test_only_a_name_typed_at_sign_in_or_an_unknown_action_is_not_the_operators():
