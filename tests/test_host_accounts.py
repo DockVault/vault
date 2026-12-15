@@ -1003,8 +1003,17 @@ def test_the_wait_ends_a_margin_before_the_callers_alarm(monkeypatch):
     # The wait uses it: an email thread that would take a minute is waited for that long, and no longer.
     started_before = set(threading.enumerate())
     threading.Thread(target=time.sleep, args=(60,), daemon=True, name="a slow email").start()
+    waits = []
+    real_join = threading.Thread.join
+
+    def join(self, timeout=None):
+        if self.name == "a slow email":
+            waits.append(timeout)
+        return real_join(self, timeout)
+    monkeypatch.setattr(threading.Thread, "join", join)
     began = time.monotonic()
     host_operator._wait_for_background_work(started_before)
+    assert len(waits) == 1 and waits[0] <= 2 - host_operator.ALARM_MARGIN_SECONDS, waits
     # It ends before the alarm: the margin is what a loaded host's lateness may use. A wait to the alarm itself, or
     # for the whole email, runs into it.
     assert time.monotonic() - began < 2
@@ -1075,6 +1084,14 @@ def test_status_answers_within_its_limit_when_the_database_does_not(monkeypatch)
         def __call__(self):
             release.wait(60)
             raise RuntimeError("late")
+    joins = []
+    real_join = threading.Thread.join
+
+    def join(self, timeout=None):
+        if self.name == "status-counts":
+            joins.append(timeout)
+        return real_join(self, timeout)
+    monkeypatch.setattr(threading.Thread, "join", join)
     monkeypatch.setattr(database, "SessionLocal", Hangs())
     args, _refused = host_operator._parse(["status"])
     began = time.monotonic()
@@ -1085,6 +1102,7 @@ def test_status_answers_within_its_limit_when_the_database_does_not(monkeypatch)
     assert answer["counts_unavailable"] == host_accounts.COUNTS_LATE.format(seconds=host_accounts.COUNTS_SECONDS)
     # Its limit, and not the database's minute; seconds past the limit only on a host as loaded as a full test run.
     assert host_accounts.COUNTS_SECONDS - 0.5 <= took < host_accounts.COUNTS_SECONDS + 10
+    assert joins == [host_accounts.COUNTS_SECONDS], joins
 
 
 def test_the_counts_statements_are_held_to_their_limit_on_postgres(monkeypatch):

@@ -334,7 +334,7 @@ def test_the_preview_renders_an_ordinary_file_as_before_and_answers_a_slow_one_n
     # The limits the render's process is given, read as they are given (its own, the last argument of its command;
     # and the time it is given to answer, the timeout of its first wait): the clock below only catches a render held
     # some other way.
-    limits = []
+    limits, kills = [], []
     real_start = pr._start_render_process
 
     def start(command):
@@ -348,6 +348,13 @@ def test_the_preview_renders_an_ordinary_file_as_before_and_answers_a_slow_one_n
             return wait(input, timeout)
 
         process.communicate = communicate
+        kill = process.kill
+
+        def killed():
+            kills.append(command[-1])
+            return kill()
+
+        process.kill = killed
         return process
 
     monkeypatch.setattr(pr, "_start_render_process", start)
@@ -357,6 +364,7 @@ def test_the_preview_renders_an_ordinary_file_as_before_and_answers_a_slow_one_n
     # The file takes the parser minutes; past its one-second limit, its process's start and end on a loaded host.
     assert time.monotonic() - began < 1.0 + RENDER_MARGIN
     assert limits == [(1.0 + pr._OWN_LIMIT_GRACE_SECONDS, 1.0)], limits
+    assert len(kills) == 1, "the render's process was not killed at its limit"
     assert err.status_code == 400 and err.detail == "Rendered preview is not available for this file."
     assert _rows(db, "case_access_refused", "failure") == []
 

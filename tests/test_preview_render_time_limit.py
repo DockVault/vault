@@ -49,7 +49,7 @@ def _record_processes(monkeypatch, limits=None):
     """Every render process started from now on, as it is started. With ``limits``, a list: each process's own limit
     (the last argument of its command) and the time limit it is given to answer in (the timeout of its first wait,
     the one that sends it the file; a process killed at its limit is waited for again, without one), as (own limit,
-    time limit), in the order they are given."""
+    time limit), in the order they are given. Each process's ``kills``: when the server killed it, one entry a kill."""
     started = []
     real = pr._start_render_process
 
@@ -67,6 +67,14 @@ def _record_processes(monkeypatch, limits=None):
                 return wait(input, timeout)
 
             process.communicate = communicate
+        kill = process.kill
+        process.kills = []
+
+        def killed():
+            process.kills.append(time.monotonic())
+            return kill()
+
+        process.kill = killed
         return process
 
     monkeypatch.setattr(pr, "_start_render_process", start)
@@ -189,6 +197,7 @@ def test_a_slow_markdown_file_answers_not_available_at_the_limit_and_says_so_onc
             pr.render_preview_document_within_limit(marker + "\n\n" + SLOW, "private-name.md")
         took = time.monotonic() - began
         [process] = started
+        assert len(process.kills) == 1, "the render's process was not killed once at the limit; it ended by its own"
         assert process.returncode is not None and not _still_running(process)
     finally:
         _stop_left_over(started)
@@ -222,6 +231,7 @@ def test_the_render_process_is_killed_at_the_limit_not_left_to_run(monkeypatch):
         assert isinstance(outcome.get("answer"), pr.PreviewNotAvailable)
         assert limits == [_given(1.0)], limits
         [process] = started
+        assert len(process.kills) == 1, "the render's process was not killed once at the limit; it ended by its own"
         assert process.returncode is not None, "the render's process was not ended and waited for"
         assert not _still_running(process), "the render's process still runs"
     finally:
@@ -595,6 +605,7 @@ def test_the_vaults_route_answers_a_slow_file_400_not_available_and_frees_its_sl
     started = _record_processes(monkeypatch, limits)
     try:
         answer, audited, stats, ticks, took = _vault_preview(monkeypatch, SLOW.encode("ascii"), "slow.md")
+        assert [len(process.kills) for process in started] == [1], "its process was not killed at the limit"
     finally:
         _stop_left_over(started)
     assert isinstance(answer, HTTPException), answer
