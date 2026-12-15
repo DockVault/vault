@@ -459,7 +459,9 @@ def test_two_servers_missing_their_heartbeat_within_the_cooldown_are_two_alerts(
 
 
 @pytest.mark.parametrize("fold_on", [("client_ip",), ("not_a_field",), ["decoy_id"]])
-def test_a_detector_folds_repeats_only_on_fields_the_alert_keeps(fold_on):
+def test_a_detector_folds_repeats_only_on_fields_the_alert_keeps(fold_on, monkeypatch):
+    # A copy of the list, so a registration this test lets through stays out of every other test.
+    monkeypatch.setattr(tripwire, "DETECTORS", dict(tripwire.DETECTORS))
     with pytest.raises(ValueError, match="folds repeats"):
         tripwire.register(DETECTOR._replace(id="fold_test", fold_on=fold_on))
     assert "fold_test" not in tripwire.DETECTORS
