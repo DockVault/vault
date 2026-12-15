@@ -211,7 +211,11 @@ def _server(rp: RelyingParty, policy: PasskeyPolicy) -> Fido2Server:
     attestation = AttestationConveyancePreference.DIRECT if direct else AttestationConveyancePreference.NONE
     verifier = _AnchoredVerifier(policy.trust_anchors) if (direct and policy.trust_anchors) else None
     server = Fido2Server(PublicKeyCredentialRpEntity(id=rp.rp_id, name=rp.name), attestation=attestation,
-                         verify_origin=lambda origin: origin == rp.origin, verify_attestation=verifier)
+                         verify_origin=lambda origin: origin == rp.origin, verify_attestation=verifier,
+                         # A second guard for a ceremony made in a frame: the library refuses any top page but the
+                         # vault's own (and a framed answer that names none) before its other checks, with the
+                         # same code as the vault's own step after it (_refuse_a_ceremony_in_a_frame).
+                         verify_top_origin=lambda top: top == rp.origin)
     server.allowed_algorithms = [PublicKeyCredentialParameters(type=PublicKeyCredentialType.PUBLIC_KEY, alg=alg)
                                  for alg in policy.allowed_algs]
     server.timeout = TIMEOUT_MS
@@ -483,6 +487,8 @@ def _refused_for(exc: Exception) -> Refused:
 
 def _reason_of(exc: ValueError) -> str:
     text = str(exc).lower()
+    if "top origin" in text:
+        return "cross_origin"
     if "origin" in text:
         return "origin_mismatch"
     if "rp id" in text:

@@ -16,6 +16,8 @@ def _svc():
 
 
 @pytest.mark.parametrize("text, code", [
+    ("Invalid top origin in CollectedClientData.", "cross_origin"),
+    ("Invalid origin in CollectedClientData.", "origin_mismatch"),
     ("Missing credential data in registration response.", "malformed"),
     ("Credential algorithm was not offered for registration.", "algorithm_not_allowed"),
     ("Error parsing field attestation_object for AuthenticatorAttestationResponse", "malformed"),
@@ -60,3 +62,39 @@ def test_a_registration_refusal_never_records_the_librarys_text(raised, monkeypa
 def _rp():
     import test_webauthn_service as base
     return base._rp()
+
+
+def test_the_library_refuses_a_ceremony_in_a_frame_on_its_own(monkeypatch):
+    """Two guards: with the vault's own frame step taken out, the library still refuses a registration made with a
+    foreign top page, or framed with no top page named, with the same code; the vault's own top page passes."""
+    import json
+    import os
+    from fido2.utils import websafe_decode, websafe_encode
+    import test_webauthn_service as base
+    from _webauthn_softauth import SoftAuthenticator
+    ws = _svc()
+    monkeypatch.setattr(ws, "_refuse_a_ceremony_in_a_frame", lambda rp, credential: None)
+    rp, policy = _rp(), ws.PasskeyPolicy()
+
+    def framed(credential, said):
+        data = json.loads(websafe_decode(credential["response"]["clientDataJSON"]))
+        data.update(said)
+        credential["response"]["clientDataJSON"] = websafe_encode(json.dumps(data).encode())
+        return credential
+
+    for said in ({"crossOrigin": True, "topOrigin": "https://attacker.example"}, {"crossOrigin": True},
+                 {"crossOrigin": False, "topOrigin": "https://attacker.example"}):
+        challenge = os.urandom(32)
+        options = ws.registration_options(rp, policy, challenge=challenge, user_id=base.USER_ID.bytes,
+                                          username="alice", display_name="Alice")
+        credential = framed(SoftAuthenticator(base.ES256).make_credential(options, base.ORIGIN), said)
+        with pytest.raises(ws.Refused) as refused:
+            ws.verify_registration(rp, policy, challenge=challenge, credential=credential)
+        assert (refused.value.code, str(refused.value)) == ("cross_origin", "cross_origin: ValueError"), said
+    # The vault's own top page passes the library.
+    challenge = os.urandom(32)
+    options = ws.registration_options(rp, policy, challenge=challenge, user_id=base.USER_ID.bytes,
+                                      username="alice", display_name="Alice")
+    credential = framed(SoftAuthenticator(base.ES256).make_credential(options, base.ORIGIN),
+                        {"crossOrigin": False, "topOrigin": base.ORIGIN})
+    assert ws.verify_registration(rp, policy, challenge=challenge, credential=credential).credential_id
