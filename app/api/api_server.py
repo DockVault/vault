@@ -15034,15 +15034,19 @@ async def update_user(
         )
     # Only an administrator reaches someone else's account here (the check above); this keeps it that
     # way should that check ever widen (app/core/account_authority.py).
+    from app.core import run_admins
+    sftp_change = False
     if not is_self:
         _refuse_change_above_caller(db, current_user, user, what="update")
         # Someone else's SFTP access turned on or off (off ends their SFTP sessions too, even when it was off), or
         # its password sign-in changed: refused to a temporary administrator for an account the administration
-        # admits, before anything below locks or writes (app/core/run_admins.py). Plain reads.
-        if (user_update.sftp_enabled is False or (user_update.sftp_enabled is True and not user.sftp_enabled)
-                or (user_update.sftp_password_auth is not None
-                    and user_update.sftp_password_auth != user.sftp_password_auth)):
-            from app.core import run_admins
+        # admits, before anything below locks or writes (app/core/run_admins.py). Plain reads; asked again in the
+        # account's turn below.
+        sftp_change = (user_update.sftp_enabled is False
+                       or (user_update.sftp_enabled is True and not user.sftp_enabled)
+                       or (user_update.sftp_password_auth is not None
+                           and user_update.sftp_password_auth != user.sftp_password_auth))
+        if sftp_change:
             run_admins.refuse_sftp_access(db, current_user, user)
 
     # An administrator cannot change their own role, deactivate or lock themselves here, exactly as
@@ -15080,6 +15084,13 @@ async def update_user(
     # here, each of them finds the turn taken. After the vault rows above, which are always locked first.
     if not is_self:
         _sessions_turn(db, user.id)
+        # The SFTP refusal asked again in the turn, as the sign-in details' is (_credential_change): a promotion of
+        # the account committed while this request read it or waited for the turn is seen. Its role is read again
+        # as committed, since a promotion to administrator takes this turn too (_record_admin_grant), and nothing of
+        # the account was changed before here; a grant or an auditor right is read from its table.
+        if sftp_change and run_admins.is_one(current_user):
+            db.refresh(user, attribute_names=["role"])
+            run_admins.refuse_sftp_access(db, current_user, user)
 
     # Nor may any change leave the deployment without an administrator who can act. Checked before
     # anything below touches the row, because the check reloads it under a lock.

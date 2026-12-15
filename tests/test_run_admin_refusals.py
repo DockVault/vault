@@ -509,6 +509,40 @@ def test_a_temporary_administrator_cannot_turn_a_managers_sftp_access_on(team):
             assert status == 200 and _rows(w, "users", id=uid)[0][field] is value, (body, answer)
 
 
+@pytest.mark.parametrize("promotion", ["administrator", "management grant"])
+def test_an_account_promoted_while_its_sftp_change_waits_for_its_turn_is_refused(team, monkeypatch, promotion):
+    """A person whom another administrator promotes after the temporary administrator's request read the account and
+    before that request takes the account's turn at its sessions (committed by another connection, as a promotion to
+    administrator, which takes the same turn, is committed before the turn passes on): the SFTP change is asked again
+    in the turn and refused with the sentence, the flags and the sessions as they were. Without the promotion the same
+    request goes ahead."""
+    from app.core import endpoint_permissions
+    w = team.w
+    t = w.md.tables["users"]
+    ann, bob = _person(w, "ann"), _person(w, "bob")
+    for uid in (ann, bob):
+        _session(w, uid)
+    real, promoted = api._sessions_turn, []
+
+    def turn(db, user_id):
+        if user_id == ann and not promoted:
+            if promotion == "administrator":
+                with w.engine.begin() as c:
+                    c.execute(t.update().where(t.c.id == ann).values(role=m.RoleEnum.ADMIN))
+            else:
+                with w.factory() as other:
+                    endpoint_permissions.grant_endpoint_permission(str(ann), "USER_MANAGE", other, commit=True)
+            promoted.append(user_id)
+        return real(db, user_id)
+    monkeypatch.setattr(api, "_sessions_turn", turn)
+    assert _rows(w, "users", id=ann)[0]["sftp_enabled"] is True
+    answer = _call(w, team.temporary, "PATCH", f"/users/{ann}", {"sftp_enabled": False})
+    assert promoted == [ann] and answer == (403, {"detail": run_admins.NO_SFTP_ACCESS}), answer
+    assert _rows(w, "users", id=ann)[0]["sftp_enabled"] is True and _live(w, ann) == [True]
+    status, answer = _call(w, team.temporary, "PATCH", f"/users/{bob}", {"sftp_enabled": False})
+    assert status == 200 and _rows(w, "users", id=bob)[0]["sftp_enabled"] is False, answer
+
+
 def test_a_temporary_administrator_may_reset_a_persons_password_and_second_factor(team):
     """A person's password, reset link and second factor, each the first change to that person's sign-in details in
     14 days: made, recorded under its name."""
