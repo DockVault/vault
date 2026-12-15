@@ -11,6 +11,7 @@ pytestmark = pytest.mark.unit
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import _regex_bounds as regex_bounds  # noqa: E402
 from app.services import log_pull  # noqa: E402
 
 
@@ -242,6 +243,27 @@ def test_conn_regex_is_linear_on_scheme_dense_line():
     log_pull.redact_log_text(hostile, [])
     elapsed = time.thread_time() - t0
     assert elapsed < 2.0, f"connection-string redaction took {elapsed:.2f}s — ReDoS regression"
+
+
+# The longest runs the two redaction patterns scan (app/services/log_pull.py): what follows a credential keyword, and
+# a connection string's password. The code has no constants for them; these are the literals its patterns use.
+CRED_SUFFIX_WINDOW = 40
+CONN_PASSWORD_WINDOW = 256
+
+
+def test_the_redaction_patterns_scan_bounded_runs_from_a_fixed_start():
+    """The bounds the two tests above rely on, read from the patterns with Python's own regex parser, so that they
+    hold on a host of any load (a window widened tenfold still redacts within those tests' CPU bound). The credential
+    pattern starts at its keyword, with no run before it, and its bounded runs are within CRED_SUFFIX_WINDOW. The
+    connection-string pattern's run that can go over "://a:" again and again (its password) has an upper bound,
+    within CONN_PASSWORD_WINDOW, and so has every other bounded repeat."""
+    cred, conn = log_pull._CRED_RE, log_pull._CONN_RE
+    assert not regex_bounds.leads_with_a_run(cred)
+    assert all(most <= CRED_SUFFIX_WINDOW for most in regex_bounds.bounds(cred) if most is not None)
+    assert not regex_bounds.leads_with_a_run(conn)
+    scans = regex_bounds.scans(conn, "://a:")
+    assert scans and all(most is not None and most <= CONN_PASSWORD_WINDOW for most in scans), scans
+    assert all(most <= CONN_PASSWORD_WINDOW for most in regex_bounds.bounds(conn) if most is not None)
 
 
 def test_redaction_leaves_benign_lines_intact():

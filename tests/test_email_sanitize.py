@@ -9,6 +9,7 @@ leaking.
 
 import pytest
 
+import _regex_bounds as regex_bounds
 from app.core import email_sanitize as es
 
 pytestmark = pytest.mark.unit
@@ -180,12 +181,30 @@ def test_detect_malicious_is_linear_not_quadratic_on_adversarial_input():
     # scan would take minutes at this size; the bounded one takes about a second. Measured in this
     # thread's CPU time: a host as loaded as a full test run across every CPU stretches the clock more than
     # the work. Even the work grows there (a CPU shared with another process's thread took five seconds for
-    # the same scan in trial runs), so the bound is twenty seconds, still far short of a scan gone quadratic.
+    # the same scan in trial runs), so the bound is twenty seconds, still far short of a scan gone quadratic. A window
+    # widened tenfold finishes within it: the window itself is read from the patterns by the test below.
     import time
     payload = "<a" * 120000   # ~240 KB
     start = time.thread_time()
     es.detect_malicious(payload)
     assert time.thread_time() - start < 20.0
+
+
+# The longest run the event-handler pattern scans between a tag's name and its handler (app/core/email_sanitize.py:
+# "300 chars is generous"). The code has no constant for it; this is the literal its pattern uses.
+HANDLER_WINDOW = 300
+
+
+def test_every_pattern_scans_at_most_its_window_on_adversarial_input():
+    """The bound the test above relies on, read from the patterns with Python's own regex parser, so that it holds
+    on a host of any load: a repeat that can run over "<a<a<a…" from every '<' has an upper bound, within
+    HANDLER_WINDOW, and so has every other bounded repeat."""
+    patterns = dict(es._MALICIOUS_PATTERNS)
+    assert regex_bounds.scans(patterns["event_handler"], "<a"), "the event-handler pattern has no scan to bound"
+    for name, pattern in patterns.items():
+        scans = regex_bounds.scans(pattern, "<a")
+        assert all(most is not None and most <= HANDLER_WINDOW for most in scans), (name, scans)
+        assert all(most <= HANDLER_WINDOW for most in regex_bounds.bounds(pattern) if most is not None), name
 
 
 # --------------------------------------------------------------------------------------------------
