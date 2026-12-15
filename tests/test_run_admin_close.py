@@ -17,7 +17,8 @@ set_bare_api_env()
 
 from test_host_accounts import _case, _host, _insert, _person, _rows, _vault, world  # noqa: E402,F401
 from test_run_admin_doors import _held_for_the_code, _sign_in  # noqa: E402
-from test_run_admin_link import UNKNOWN, _made, _serve_the_administration, _use, linked  # noqa: E402,F401
+from test_run_admin_link import (CHOSEN, UNKNOWN, _made, _serve_the_administration, _signs_in_with,  # noqa: E402,F401
+                                 _use, linked)
 from test_run_admins import _by_hand, _marker_rows, _record, running  # noqa: E402,F401
 
 from app.api import api_server as api  # noqa: E402
@@ -727,6 +728,32 @@ def test_an_account_removed_while_its_run_was_open_is_counted_at_the_close(linke
     assert second
 
 
+def test_a_later_runs_close_counts_none_of_an_earlier_runs_removed_accounts(linked, capsys):
+    """The rows that recorded the making of an earlier run's account outlive it once the sweeper deleted it: a later
+    run's close counts only the accounts made for that run, and only what they changed."""
+    w = linked
+    _person(w, "root", role=m.RoleEnum.ADMIN)
+    ann = _person(w, "ann")
+    first, _token_ = _made(capsys)
+    _serve_the_administration(w)
+    _wrote(w, first, "user_updated", about=ann)
+    _wrote(w, first, "settings_updated")
+    _close(w)
+    assert _sweep(w) == _swept(switched_off=1, deleted=1)
+    later = admin_run.Run(id=uuid.uuid4().hex, until=admin_run.current().until, boot="c" * 32, run_dir="/nowhere")
+    with w.factory() as db:
+        admin_run.open_run(db, later, port=8081)
+    _made(capsys)
+    _serve_the_administration(w, run=later.id)
+    _close(w)
+    record = _rows(w, "system_settings", key=admin_run.RUN_KEY)[0]["value"]
+    assert record["run"] == later.id and record["opening_accounts"] == 1
+    assert record["changes_to_others"] == {"accounts_changed": 0, "administration_changed": 0}
+    with w.factory() as db:
+        assert run_admins.opening_accounts(db, w.run) == 1
+        assert run_admins.changes_to_others(db, w.run) == {"accounts_changed": 1, "administration_changed": 1}
+
+
 def _kept_by(w, how, uid):
     """What keeps the account ``uid`` from its deletion: an open compliance case that names it (``case``), or a case
     it is the custodian of that holds a vault (``hold``). Returns what ends it."""
@@ -755,8 +782,8 @@ def test_a_refused_deletion_leaves_the_account_demoted_locked_and_counted(linked
     locked with no end, a password nobody knows, and its run kept, so it is still counted and the next sweep tries
     again. One removed row says so, with the refusal's reason and what the account changed; a hold's refusal is
     recorded under its case once. The rollback marker row no longer holds for it. The next sweep changes nothing and
-    writes nothing; an account turned back on by hand is taken again; once the case no longer keeps it, it is
-    deleted."""
+    writes nothing; an account whose password became known again, or whose lock was given an end, is taken again, and
+    so is one turned back on by hand; once the case no longer keeps it, it is deleted."""
     from app.core import password_origin, rollback_markers
     w = linked
     _person(w, "root", role=m.RoleEnum.ADMIN)
@@ -789,19 +816,61 @@ def test_a_refused_deletion_leaves_the_account_demoted_locked_and_counted(linked
     rows, before = len(_rows(w, "audit_logs")), _rows(w, "users", id=a)
     assert _sweep(w) == _swept(kept=1)
     assert len(_rows(w, "audit_logs")) == rows and _rows(w, "users", id=a) == before
-    # Turned back on by hand: switched off and taken again, one row more.
+    # Still switched off, but its password known again (or its lock given an end): taken again, one row more each.
+    from app.core.security import hash_password
     t = w.md.tables["users"]
+    for change in ({"password_hash": hash_password(CHOSEN)}, {"locked_until": datetime.utcnow() + timedelta(hours=1)}):
+        with w.engine.begin() as c:
+            c.execute(t.update().where(t.c.id == a).values(**change))
+        assert _sweep(w) == _swept(disabled=1), change
+        (row,) = _rows(w, "users", id=a)
+        assert (row["role"], row["is_active"], row["is_locked"], row["locked_until"]) == (
+            m.RoleEnum.USER, False, True, None)
+        assert not _signs_in_with(w, first, CHOSEN)
+    assert [r["details"]["outcome"] for r in _removed_rows(w)] == ["disabled"] * 3
+    # Turned back on by hand: switched off and taken again, one row more.
     with w.engine.begin() as c:
         c.execute(t.update().where(t.c.id == a).values(is_active=True, role=m.RoleEnum.ADMIN, is_locked=False))
     assert _sweep(w) == _swept(switched_off=1, disabled=1)
-    assert [r["details"]["outcome"] for r in _removed_rows(w)] == ["disabled", "disabled"]
+    assert [r["details"]["outcome"] for r in _removed_rows(w)] == ["disabled"] * 4
     assert _rows(w, "users", id=a)[0]["role"] == m.RoleEnum.USER
     # Once nothing keeps it, it is deleted.
     end()
     assert _sweep(w) == _swept(deleted=1)
     assert _rows(w, "users", id=a) == []
-    assert [r["details"]["outcome"] for r in _removed_rows(w)] == ["disabled", "disabled", "deleted"]
+    assert [r["details"]["outcome"] for r in _removed_rows(w)] == ["disabled"] * 4 + ["deleted"]
     assert _removed_rows(w)[-1]["details"]["reason"] == "stopped"
+
+
+def test_an_account_kept_while_still_active_is_switched_off_locked_and_its_password_taken(linked, capsys, monkeypatch):
+    """The database refuses both switch-offs of an account (still active, its password the one set through its
+    link, its lock ending in an hour), and a compliance case keeps it from its deletion: the fallback settles its
+    standing (a request it asked for is withdrawn), switches it off with what it holds ended, takes the lock's end
+    away and makes its password unusable."""
+    w = linked
+    _person(w, "root", role=m.RoleEnum.ADMIN)
+    ann = _person(w, "ann")
+    first, token = _made(capsys)
+    a = _id(w, first)
+    _serve_the_administration(w)
+    assert _use(w, token)[0] == 200 and _signs_in_with(w, first, CHOSEN)
+    session = _session(w, a, "user")
+    change = _a_held_change(w, a, first, ann)
+    t = w.md.tables["users"]
+    with w.engine.begin() as c:
+        c.execute(t.update().where(t.c.id == a).values(locked_until=datetime.utcnow() + timedelta(hours=1)))
+    _kept_by(w, "case", a)
+    _close(w)
+    _fails(monkeypatch, "_sessions_turn", a, 2)
+    assert _sweep(w) == _swept(still_active=1, disabled=1)
+    (row,) = _rows(w, "users", id=a)
+    assert (row["role"], row["is_active"], row["is_locked"], row["locked_until"]) == (
+        m.RoleEnum.USER, False, True, None)
+    assert not _signs_in_with(w, first, CHOSEN)
+    assert _rows(w, "credential_changes", id=change)[0]["status"] == "withdrawn"
+    assert _live(w, a) == [("user", True, True)]
+    assert [c["session_id"] for c in w.closed].count(str(session)) == 1
+    assert [r["details"]["outcome"] for r in _removed_rows(w)] == ["disabled"]
 
 
 def test_an_account_the_sweeper_could_not_remove_is_tried_again(linked, capsys, monkeypatch):
@@ -821,6 +890,40 @@ def test_an_account_the_sweeper_could_not_remove_is_tried_again(linked, capsys, 
     assert [r["details"]["target_username"] for r in _removed_rows(w)] == [second]
     assert _sweep(w) == _swept(deleted=1)
     assert _rows(w, "users", id=a) == []
+
+
+def test_the_sweepers_deletion_names_no_one_in_the_rows_its_standing_writes(linked, capsys, monkeypatch):
+    """An account whose switch-off left its standing unsettled has it settled at its deletion: as the sweeper's, the
+    server's, so the row of the request it withdraws names no one."""
+    w = linked
+    _person(w, "root", role=m.RoleEnum.ADMIN)
+    ann = _person(w, "ann")
+    first, _token_ = _made(capsys)
+    a = _id(w, first)
+    _serve_the_administration(w)
+    change = _a_held_change(w, a, first, ann)
+    _close(w)
+    _fails(monkeypatch, "_account_lost_standing", a, 1)
+    assert _sweep(w) == _swept(switched_off_unsettled=1, deleted=1)
+    assert _rows(w, "credential_changes", id=change)[0]["status"] == "withdrawn"
+    rows = _rows(w, "audit_logs", action="credential_change_withdrawn")
+    assert [(r["username"], r["user_id"], r["details"]["withdrawn_because"]) for r in rows] == [
+        (None, None, "deleted")]
+
+
+def test_the_removed_row_gives_the_reason_its_runs_record_gives(linked, capsys):
+    """Why the run closed is read from its record while the record is still that run's: with the run's ended row
+    gone, an account's removed row gives the reason all the same."""
+    w = linked
+    _person(w, "root", role=m.RoleEnum.ADMIN)
+    _made(capsys)
+    _serve_the_administration(w)
+    _close(w, admin_run.TIME_UP)
+    t = w.md.tables["audit_logs"]
+    with w.engine.begin() as c:
+        c.execute(t.delete().where(t.c.action == admin_run.ENDED))
+    assert _sweep(w) == _swept(switched_off=1, deleted=1)
+    assert [r["details"]["reason"] for r in _removed_rows(w)] == ["time_up"]
 
 
 def test_the_sweeper_leaves_the_open_runs_accounts_and_everyone_else_alone(linked, capsys):
@@ -901,25 +1004,42 @@ def _named(name):
 def test_remove_without_a_name_leaves_the_open_runs_accounts(linked, capsys):
     """With no name, the host's remove takes only the accounts of a run that is not the open one, with no
     confirmation: it is the clean-up, and one operator's never ends another's session in the same run. It says how
-    many of the open run's were left, and how to remove one. By name, an account of the open run is removed too: its
-    switch-off first, then its deletion, each in a transaction of its own, recorded as the host operator's."""
+    many of the open run's were left, and how to remove one. An account of a closed run that is still active is
+    switched off before its deletion, so what it held ends as at any switch-off. By name, an account of the open run
+    is removed too: its switch-off first, then its deletion, each in a transaction of its own, recorded as the host
+    operator's."""
     w = linked
     _person(w, "root", role=m.RoleEnum.ADMIN)
+    ann = _person(w, "ann")
     first, _token_ = _made(capsys)
     second, _token_ = _made(capsys)
     earlier = _by_hand(w, uuid.uuid4().hex, active=False)
+    still_on = _by_hand(w, uuid.uuid4().hex)
+    (still_on_name,) = [r["username"] for r in _rows(w, "users", id=still_on)]
+    its_session = _session(w, still_on, "user")
+    change = _a_held_change(w, still_on, still_on_name, ann)
+    invitation = _an_administrators_invitation(w, still_on)
     _serve_the_administration(w)
     session = _session(w, _id(w, first), "admin")
     answer, code, _err = _remove(capsys)
-    assert (code, answer) == (0, {"ok": True, "removed": 1, "disabled": 0, "left_over": 0, "kept_current": 2,
+    assert (code, answer) == (0, {"ok": True, "removed": 2, "disabled": 0, "left_over": 0, "kept_current": 2,
                                   "message": run_admins.KEPT_CURRENT.format(n=2)}), answer
     assert answer["message"] == ("2 account(s) of the running administration were left: name each to remove it "
                                  "(--username).")
-    assert _rows(w, "users", id=earlier) == []
+    assert _rows(w, "users", id=earlier) == [] and _rows(w, "users", id=still_on) == []
     assert [r["is_active"] for r in _rows(w, "users") if r["admin_run_id"]] == [True, True]
-    (removed,) = _removed_rows(w)
-    assert (removed["username"], removed["details"]["outcome"], removed["details"]["reason"],
-            removed["details"]["by"]) == ("operator@host", "deleted", "removed_by_operator", "host operator")
+    removed = _removed_rows(w)
+    assert sorted(r["resource_id"] for r in removed) == sorted([str(earlier), str(still_on)])
+    assert {(r["username"], r["details"]["outcome"], r["details"]["reason"], r["details"]["by"]) for r in removed} \
+        == {("operator@host", "deleted", "removed_by_operator", "host operator")}
+    # The active one was switched off first: its session ended, and what it asked for ended as a switch-off ends it.
+    assert [c["session_id"] for c in w.closed].count(str(its_session)) == 1
+    assert _rows(w, "credential_changes", id=change)[0]["status"] == "withdrawn"
+    assert _rows(w, "account_invitations", id=invitation)[0]["revoked_at"] is not None
+    assert [r["details"]["withdrawn_because"]
+            for r in _rows(w, "audit_logs", action="credential_change_withdrawn")] == ["deactivated"]
+    assert [r["details"]["revoked_because"]
+            for r in _rows(w, "audit_logs", action="account_invitation_revoked")] == ["deactivated"]
     # By name, an account of the open run: its session ended, its account gone; the other one stays.
     answer, code, _err = _remove(capsys, *_named(first))
     assert (code, answer) == (0, {"ok": True, "removed": 1, "disabled": 0, "left_over": 0, "kept_current": 0}), answer
