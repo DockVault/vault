@@ -167,18 +167,21 @@ account` makes one, named `run-admin-` and 20 random hex characters; its one-tim
 never to the tool's output or to a file. Anyone who has the link first can use it, and the authenticator app the
 account sets up adds nothing beyond the link, so keep it to yourself. It signs in only at the administration and
 only during its run; the web address and SFTP refuse every name of that form, and no new account or invitation may
-take a name that starts with `run-admin-`. It signs in by its name even where people sign in by email address (the field then says "Email"). Every
-other administrator is told when one is made. It is switched off and deleted when the administration closes.
-`admin account remove` with no name removes only those left over from earlier runs; one of the running
+take a name that starts with `run-admin-`. It signs in by its name even where people sign in by email address (the
+field then says "Email"). Every other administrator is told when one is made. It is switched off and deleted when
+the administration closes, or kept as a user, switched off and locked, while a legal hold or a compliance case names
+it. `admin account remove` with no name removes only those left over from earlier runs; one of the running
 administration is removed by its name.
 
 It may reset a person's password or second factor (the first change in 14 days), unlock them, change their address,
 limits and entitlements, end their sessions or remove their SSH key, suspend or delete a person who holds no
 administrator role, management grant or auditor right, invite a person, and change settings that apply at once.
-Each change is recorded under its name. It may not make itself or anyone else an administrator, or reach the
-sign-in or standing of an account the administration admits; it asks for nothing that waits past its run; it
-leaves behind no credential that signs in. A step it may not take is refused with who can take it: an
-administrator with an account of their own, or the server's operator on the host.
+Each change is recorded under its name. It may not make itself or anyone else an administrator, change anyone's role
+or what people may do, or reach the sign-in or standing of an account the administration admits; it may not change
+the sign-in providers, the accounts linked to them or the administrator requests they raise; it asks for nothing
+that waits past its run; it leaves behind no credential that signs in. A step it may not take is refused with a
+sentence that says who can take it: an administrator with an account of their own, the person themselves (under
+Your account), or the server's operator on the host.
 
 ### What can stand after it
 

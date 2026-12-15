@@ -1311,9 +1311,17 @@ def test_the_readme_section_says_what_an_operator_needs():
                   '"Email"', "`admin account remove` with no name removes only those left over from earlier runs, "
                   "never one of the running administration", "`admin account remove --username NAME` removes that "
                   "one, of this run too, once you type its name again", "add `--link-taken`",
-                  "a release before 0.39.0 refuses to start and `dockvault.py update` refuses to go back",
+                  "While a temporary administrator is active or holds the administrator role, a release before "
+                  "0.39.0 refuses to start and `dockvault.py update` refuses to go back",
                   # what it may do, and what can stand after it, with who undoes each
-                  "It may not make itself or anyone else an administrator",
+                  "It may not make itself or anyone else an administrator, change anyone's role or what people may "
+                  "do, or reach the sign-in or standing of an account the administration admits",
+                  "it may not change the sign-in providers, the accounts linked to them or the administrator requests "
+                  "they raise",
+                  "it asks for nothing that waits past its run (a change that deletes records sooner, an erase, a "
+                  "removal of the values kept under earlier recording levels)",
+                  "A step it may not take is refused with a sentence that says who can take it: an administrator with "
+                  "an account of their own, the person themselves (under Your account), or you on the host",
                   "it leaves behind no credential that signs in", "**What can stand after it.**",
                   "Any administrator can revoke it", "Any administrator can raise them again",
                   "Clear them on the host with `python dockvault.py admin access clear`",
@@ -1323,6 +1331,9 @@ def test_the_readme_section_says_what_an_operator_needs():
                   "stays active until a sweep switches it off (one runs every 300 seconds)"):
         assert words in section, words
     assert "you@vault.example.com" not in section
+    # What stops going back is the condition the vault checks (an account active or with the administrator role), not
+    # whether it can sign in: one switched off still holds the role.
+    assert "While one of them can still sign in" not in section
     # The compose command a self-hoster runs by hand names both files, and is written inside a sentence (the
     # profile-transition commands are the only compose lines of that part of the README).
     assert ("`docker compose -f docker-compose.secure.yml -f deploy/docker-compose.admin-on-demand.yml up -d`"

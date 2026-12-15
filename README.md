@@ -384,18 +384,20 @@ remove now (run it again, or the sweep will). `admin account remove --username N
 too, once you type its name again (`--confirm-username NAME` when no one is there to type); its sessions end at
 once. If its link did not work and a password you did not choose was set, or the one you chose does not sign you in,
 someone else used the link first: add `--link-taken`, and Activity records it as a security warning. Then make
-another. While one of them can still sign in, a release before 0.39.0 refuses to start and `dockvault.py update`
-refuses to go back: stop the administration and remove them first.
+another. While a temporary administrator is active or holds the administrator role, a release before 0.39.0
+refuses to start and `dockvault.py update` refuses to go back: stop the administration and remove them first.
 
 **What it may do.** What an administrator does, for its run: settings, Activity, people's accounts. It may reset a
 person's password or second factor (the first change in 14 days), unlock them, change their address, limits and
 entitlements, end their sessions or remove their SSH key, suspend or delete a person who holds no administrator
 role, management grant or auditor right, invite a person, and change settings that apply at once. It may not make
-itself or anyone else an administrator, or touch the sign-in or standing of an account the administration admits;
-it may not change the sign-in providers; it asks for nothing that waits past its run (a change that deletes records
-sooner, an erase); and it leaves behind no credential that signs in (no temporary credential, device, SSH key or
-log-pull token). A step it may not take is refused with who can take it: an administrator with an account of their
-own, or you on the host. Every change it makes is recorded under its name.
+itself or anyone else an administrator, change anyone's role or what people may do, or reach the sign-in or standing
+of an account the administration admits; it may not change the sign-in providers, the accounts linked to them or the
+administrator requests they raise; it asks for nothing that waits past its run (a change that deletes records
+sooner, an erase, a removal of the values kept under earlier recording levels); and it leaves behind no credential
+that signs in (no temporary credential, device, SSH key or log-pull token). A step it may not take is refused with
+a sentence that says who can take it: an administrator with an account of their own, the person themselves (under
+Your account), or you on the host. Every change it makes is recorded under its name.
 
 **What can stand after it.** What it changes in people's accounts and in settings stays after it is gone. None of
 it lets the temporary administrator back in, but look for it after a session:
