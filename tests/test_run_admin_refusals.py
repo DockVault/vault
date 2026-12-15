@@ -456,3 +456,78 @@ def test_no_one_else_changes_a_temporary_administrators_sign_in_details(team, ca
         answer, code, _err = _host(capsys, action, *_named(name))
         assert code == 2 and answer["error"].startswith(run_admins.ITS_PASSWORD), (action, answer)
     assert _state(w, uid) == before
+
+
+# --------------------------------------------------------------------------- sessions and SSH keys
+
+KEY = "AAAAC3NzaC1lZDI1NTE5AAAAIOFfh0bRCDA5xUbMEmGQ4h3gXmHtiVuLb2NlbDqRt9Bm"
+
+
+def _ssh_key(w, uid):
+    return _insert(w, "user_ssh_keys", user_id=uid, name="laptop", key_type="ssh-ed25519",
+                   public_key=f"ssh-ed25519 {KEY} laptop", fingerprint="SHA256:" + uuid.uuid4().hex)
+
+
+def _live(w, uid):
+    return [r["is_active"] and not r["revoked"] for r in _rows(w, "active_sessions", user_id=uid)]
+
+
+def test_a_temporary_administrator_cannot_end_a_managers_sessions(team):
+    """Against an administrator, a holder of a management grant and an auditor: 403 and the sentence, their sessions
+    alive. Against a person: ended. From an administrator of its own: ended."""
+    w = team.w
+    for kind in ("administrator", "viewer", "auditor"):
+        uid = team.managers[kind]
+        _refused_and_unchanged(team, team.temporary, "POST", f"/users/{uid}/terminate-sessions", None, uid,
+                               run_admins.NO_SESSIONS)
+        assert _live(w, uid) == [True]
+    ann = _person(w, "ann")
+    _session(w, ann)
+    assert _call(w, team.temporary, "POST", f"/users/{ann}/terminate-sessions")[0] == 200
+    assert _live(w, ann) == [False]
+    boss = team.managers["administrator"]
+    assert _call(w, team.root, "POST", f"/users/{boss}/terminate-sessions")[0] == 200
+    assert _live(w, boss) == [False]
+
+
+def test_a_temporary_administrator_cannot_remove_a_managers_ssh_key(team):
+    """The same targets: 403 and the sentence, the key kept. A person's key: removed. A manager's key, by an
+    administrator of its own: removed."""
+    w = team.w
+    for kind in ("administrator", "viewer", "auditor"):
+        uid = team.managers[kind]
+        key = _ssh_key(w, uid)
+        _refused_and_unchanged(team, team.temporary, "DELETE", f"/users/{uid}/ssh-keys/{key}", None, uid,
+                               run_admins.NO_SSH_KEY_REMOVAL)
+        assert [r["id"] for r in _rows(w, "user_ssh_keys", user_id=uid)] == [key]
+    ann = _person(w, "ann")
+    key = _ssh_key(w, ann)
+    assert _call(w, team.temporary, "DELETE", f"/users/{ann}/ssh-keys/{key}")[0] == 200
+    assert _rows(w, "user_ssh_keys", user_id=ann) == []
+    boss = team.managers["administrator"]
+    key = _rows(w, "user_ssh_keys", user_id=boss)[0]["id"]
+    assert _call(w, team.root, "DELETE", f"/users/{boss}/ssh-keys/{key}")[0] == 200
+    assert _rows(w, "user_ssh_keys", user_id=boss) == []
+
+
+def test_a_temporary_administrator_cannot_add_an_ssh_key(team, monkeypatch):
+    """A key for a person, for a manager or for itself: 403 and the sentence, on every deployment (under the personal
+    profile too, where SFTP is off and the refusal is still its own), and no key written. The person adds their own,
+    and an administrator of its own adds one for them."""
+    from app.core import deployment_profile
+    w = team.w
+    ann = _person(w, "ann")
+    body = {"name": "laptop", "public_key": f"ssh-ed25519 {KEY} laptop"}
+    for uid in (ann, team.managers["administrator"], team.temporary):
+        _refused_and_unchanged(team, team.temporary, "POST", f"/users/{uid}/ssh-keys", body, uid,
+                               run_admins.NO_SSH_KEY)
+    with monkeypatch.context() as personal:
+        personal.setattr(deployment_profile, "sftp_closed", lambda: True)
+        _refused_and_unchanged(team, team.temporary, "POST", f"/users/{ann}/ssh-keys", body, ann,
+                               run_admins.NO_SSH_KEY)
+    assert _rows(w, "user_ssh_keys") == []
+    status, answer = _call(w, ann, "POST", f"/users/{ann}/ssh-keys", body)
+    assert status == 200 and len(_rows(w, "user_ssh_keys", user_id=ann)) == 1, answer
+    bo = _person(w, "bo")
+    status, answer = _call(w, team.root, "POST", f"/users/{bo}/ssh-keys", body)
+    assert status == 200 and len(_rows(w, "user_ssh_keys", user_id=bo)) == 1, answer

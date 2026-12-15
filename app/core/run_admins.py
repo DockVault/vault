@@ -88,6 +88,11 @@ NO_SECOND_CHANGE = ("A temporary administrator cannot ask for a second change wi
                     "reset-second-factor).")
 SECOND_CHANGE_REASON = "a temporary administrator may not ask for a second change"
 ITS_PASSWORD = "A temporary administrator's password is set by its one-time link only."
+NO_SESSIONS = (f"A temporary administrator cannot end the sessions of {MANAGERS}. An administrator with an account "
+               "of its own can.")
+NO_SSH_KEY_REMOVAL = (f"A temporary administrator cannot remove an SSH key of {MANAGERS}. The person can, under Your "
+                      "account, or an administrator with an account of its own.")
+NO_SSH_KEY = "A temporary administrator cannot add an SSH key. The person can, under Your account."
 
 
 def reaches_a_manager(db, target) -> bool:
@@ -170,6 +175,27 @@ def refuse_sign_in_details(db, actor, target) -> None:
     admits it (403, NO_SIGN_IN_DETAILS)."""
     if is_one(actor) and reaches_a_manager(db, target):
         raise _refused(NO_SIGN_IN_DETAILS)
+
+
+def refuse_ending_sessions(db, actor, target) -> None:
+    """Refuse a temporary administrator ``actor`` the end of the sessions of ``target`` when the administration admits
+    it (403, NO_SESSIONS)."""
+    if is_one(actor) and reaches_a_manager(db, target):
+        raise _refused(NO_SESSIONS)
+
+
+def refuse_ssh_key_removal(db, actor, target) -> None:
+    """Refuse a temporary administrator ``actor`` the removal of an SSH key of ``target`` when the administration
+    admits it (403, NO_SSH_KEY_REMOVAL)."""
+    if is_one(actor) and reaches_a_manager(db, target):
+        raise _refused(NO_SSH_KEY_REMOVAL)
+
+
+def refuse_ssh_key(actor) -> None:
+    """Refuse a temporary administrator ``actor`` an SSH key added to any account, its own included, on every
+    deployment: a key signs in after its run (403, NO_SSH_KEY)."""
+    if is_one(actor):
+        raise _refused(NO_SSH_KEY)
 
 
 def refuse_turning_back_on(target) -> None:

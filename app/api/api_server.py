@@ -15402,8 +15402,10 @@ async def add_ssh_key(
     db: Session = Depends(get_db),
 ):
     """Add an SSH public key authorizing this user's SFTP access (admin or self). Refused on a personal deployment,
-    which offers no SFTP (app/core/deployment_profile.py)."""
-    from app.core import deployment_profile
+    which offers no SFTP (app/core/deployment_profile.py), and to a temporary administrator on every deployment, for
+    any account (app/core/run_admins.py)."""
+    from app.core import deployment_profile, run_admins
+    run_admins.refuse_ssh_key(current_user)
     if deployment_profile.sftp_closed():
         raise HTTPException(status_code=403, detail=deployment_profile.SFTP_OFF)
     from app.core.endpoint_permissions import check_endpoint_permission
@@ -15457,9 +15459,12 @@ async def delete_ssh_key(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Remove an authorized SSH key (admin or self)."""
+    """Remove an authorized SSH key (admin or self). Not a manager's, by a temporary administrator
+    (app/core/run_admins.py)."""
+    from app.core import run_admins
     from app.core.models import UserSSHKey
-    _ssh_key_target_user(user_id, current_user, db, write=True)
+    target = _ssh_key_target_user(user_id, current_user, db, write=True)
+    run_admins.refuse_ssh_key_removal(db, current_user, target)
     key = db.query(UserSSHKey).filter(
         UserSSHKey.id == key_id, UserSSHKey.user_id == user_id
     ).first()
@@ -15908,6 +15913,8 @@ async def terminate_user_sessions(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Cannot terminate your own sessions; use logout instead."
         )
+    from app.core import run_admins
+    run_admins.refuse_ending_sessions(db, current_user, user)     # not a manager's, by a temporary administrator
 
     terminated_count = _revoke_sessions(
         db, user_id=user_id, actor_username=current_user.username, durable=True
