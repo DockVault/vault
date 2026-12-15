@@ -622,12 +622,14 @@ docker exec vault python -m app.core.host_operator limits --username ada
   or one of their vaults, and for the last administrator.
 - `set-limits` gives one person limits of their own: `--storage-gb` (how much they may allocate to vaults;
   with the setting `storage_counts_stored_bytes` on, also how much the vaults they own may store, so a limit
-  lowered below what they allocated stops new uploads into them), `--vaults` (how many vaults they may own)
-  and `--file-size-mb` (the largest file their vaults take, whoever sends it), each a number or `default` to
-  follow the deployment's again; an option left out stays as it is. A file size above `MAX_FILE_SIZE_MB`, or
-  a storage limit above `MAX_STORAGE_GB`, is refused. Lowering a limit below what the person uses keeps
-  everything they have, readable; only what is new is refused. `limits` prints the limits in force, what
-  the person uses (storage allocated, vaults owned, bytes stored), whether the bytes stored are counted
+  lowered below what they allocated stops new uploads into them), `--vaults` (how many vaults they may own;
+  under `DEPLOYMENT_PROFILE=personal` an upload link's vault is not counted among them, while its size is set
+  aside from their storage and the files it receives count toward it) and `--file-size-mb` (the largest file
+  their vaults take, whoever sends it), each a number or `default` to follow the deployment's again; an option
+  left out stays as it is. A file size above `MAX_FILE_SIZE_MB`, or a storage limit above `MAX_STORAGE_GB`, is
+  refused. Lowering a limit below what the person uses keeps everything they have, readable; only what is new
+  is refused. `limits` prints the limits in force, what the person uses (storage allocated, vaults owned as
+  the vault count counts them, bytes stored), whether the bytes stored are counted
   (`stored_bytes_counted`), their extras (`entitlements`, in force; `entitled`, whether or not the
   deployment offers them) and their own values, and changes nothing. The deployment's defaults are the
   settings Settings, Storage and General show, `storage_counts_stored_bytes` (off unless saved on with

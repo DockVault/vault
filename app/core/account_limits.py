@@ -18,7 +18,9 @@ again):
 - ``vault_limit``: NULL follows ``max_vaults_per_user`` (0 there: no limit), -1 no limit, N >= 0 vaults the person
   owns. Asked at every create of a vault the person will own (POST /vaults, an upload link's drop vault) and asked
   again in the insert's transaction, under the person's turn (take_vault_turn), so that two creates at once cannot
-  pass it together.
+  pass it together. Under the personal profile an upload link's drop vault does not count toward it, and its create
+  does not ask it (drop_vaults_counted): what the link receives counts toward the storage limit there, as everything
+  stored in the person's vaults does, and its size is allocated from the person's storage as any vault's is.
 - ``file_size_limit_bytes``: NULL follows the deployment's file size (MAX_FILE_SIZE_MB, lowered by
   ``max_file_size``, MB), N bytes, never above MAX_FILE_SIZE_MB. The vault owner's applies to every file stored in
   their vaults, whoever sends it.
@@ -649,10 +651,25 @@ def entitlements(db, user, *, blob: Optional[dict] = None) -> dict:
     return {"entitlements": {k: bool(mine[k] and offered[k]) for k in mine}, "entitled": mine}
 
 
+def drop_vaults_counted() -> bool:
+    """Whether an upload link's drop vault (the vault a ``receivers`` row wraps, one to one, for its life) counts
+    toward its owner's vault count, and its create asks the count. Under the personal profile it does not: what the
+    link receives counts toward the storage limit, which stored bytes count there (deployment_profile, STORED pinned
+    on). Elsewhere it does, as any vault the person owns."""
+    from app.core import deployment_profile
+    return not deployment_profile.is_personal()
+
+
 def owned_vaults(db, owner_id) -> int:
-    """How many active vaults ``owner_id`` owns."""
-    from app.core.models import Vault
-    return db.query(Vault).filter(Vault.owner_id == owner_id, Vault.is_active == True).count()  # noqa: E712
+    """How many active vaults ``owner_id`` owns that count toward their vault count: every one, but under the
+    personal profile not an upload link's drop vault (drop_vaults_counted). A drop vault whose link row is not yet
+    written (its create commits the vault first) counts until it is."""
+    from sqlalchemy import exists
+    from app.core.models import Receiver, Vault
+    query = db.query(Vault).filter(Vault.owner_id == owner_id, Vault.is_active == True)  # noqa: E712
+    if not drop_vaults_counted():
+        query = query.filter(~exists().where(Receiver.vault_id == Vault.id))
+    return query.count()
 
 
 def allocated(db, user_id) -> int:
@@ -680,7 +697,8 @@ def owned_room(db, owner_id) -> tuple:
 
 def use(db, user) -> dict:
     """What ``user`` uses: ``storage_bytes`` (what they allocated, what the storage limit spends), ``vaults`` (the
-    active vaults they own) and ``stored_bytes`` (what those vaults store)."""
+    active vaults they own that count toward the vault count: owned_vaults) and ``stored_bytes`` (what the active
+    vaults they own store, drop vaults included)."""
     stored, _given = owned_room(db, user.id)
     return {"storage_bytes": allocated(db, user.id), "vaults": owned_vaults(db, user.id), "stored_bytes": stored}
 

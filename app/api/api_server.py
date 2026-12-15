@@ -3948,14 +3948,15 @@ def _enforce_vault_count(db: Session, owner: User) -> None:
                                                  actor=owner))
 
 
-def _create_in_turn(db: Session, owner: User, size: int, vault_type: str = "standard") -> dict:
+def _create_in_turn(db: Session, owner: User, size: int, vault_type: str = "standard", counted: bool = True) -> dict:
     """VaultService.create_vault's hooks for a vault of ``size`` bytes that ``owner`` funds: ``recheck``, in the
     insert's transaction just before the vault is added, takes the owner's turn (app/core/account_limits.py,
     take_vault_turn) and asks the vault count (409, as _enforce_vault_count) and the allocation budget (400, as
     _enforce_vault_size) again under it; ``with_vault`` writes the owner's grant in that same transaction, before its
     commit. So two creates at once cannot together pass the count or the budget: the second counts the first's vault
     and its grant. A refusal rolls the transaction back, letting the turn go. Nothing is read until the service calls
-    them.
+    them. ``counted`` False (an upload link's drop vault under the personal profile: account_limits.
+    drop_vaults_counted): the turn is taken and the budget asked under it, the count not.
 
     For a zero-knowledge vault (``vault_type``) the recheck also reads again, under the turn, whether the owner's
     account still includes zero-knowledge vaults (400, as _resolve_vault_type_for_create): a change of it takes the
@@ -3964,9 +3965,12 @@ def _create_in_turn(db: Session, owner: User, size: int, vault_type: str = "stan
     zero-knowledge vaults again against the plan's cap (400, as _enforce_zk_vault_cap) under the deployment's turn at
     them, held to the commit: two people's creates at once cannot together pass it."""
     def recheck():
-        refusal = account_limits.recheck_vault_count(db, owner, lambda: _vault_count_limits(db, owner))
-        if refusal:
-            raise HTTPException(status_code=409, detail=refusal)
+        if counted:
+            refusal = account_limits.recheck_vault_count(db, owner, lambda: _vault_count_limits(db, owner))
+            if refusal:
+                raise HTTPException(status_code=409, detail=refusal)
+        else:
+            account_limits.take_vault_turn(db, owner.id)
         if vault_type == "zero_knowledge" and not account_limits.recheck_entitled(db, owner,
                                                                                   account_limits.ZERO_KNOWLEDGE):
             db.rollback()
@@ -19466,8 +19470,12 @@ async def create_receiver(
     if _receiver_active_count(db, current_user.id) >= cap:
         raise HTTPException(status_code=409,
                             detail=f"You have reached your limit of {cap} active upload links. Revoke one first.")
-    # The drop vault below is the person's own, and counts toward their vault count as any vault they own does.
-    _enforce_vault_count(db, current_user)
+    # The drop vault below is the person's own, and counts toward their vault count as any vault they own does, but
+    # under the personal profile, where it does not count and its create does not ask the count (what it receives
+    # counts toward the storage limit there): app/core/account_limits.py, drop_vaults_counted.
+    counted = account_limits.drop_vaults_counted()
+    if counted:
+        _enforce_vault_count(db, current_user)
 
     overrides = payload.model_dump(exclude_unset=True)
     for k in ("tag_id", "label", "message"):
@@ -19521,7 +19529,7 @@ async def create_receiver(
             size_limit=int(total_bytes),
             expire_files_after_days=pol["retention_days"],
             # The vault count and the budget asked again in the owner's turn, the grant written with the vault.
-            **_create_in_turn(db, current_user, int(total_bytes)),
+            **_create_in_turn(db, current_user, int(total_bytes), counted=counted),
         )
     except (ValueError, IntegrityError):
         db.rollback()

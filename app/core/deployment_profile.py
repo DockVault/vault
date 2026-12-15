@@ -19,7 +19,10 @@ any endpoint, on either surface:
   (the per-person defaults off: the host command's ``set-entitlements`` gives them);
 - each person's default limits: STORAGE_GB of storage, VAULTS vaults, FILE_SIZE_MB per file (0: no limit of its own,
   so the deployment's MAX_FILE_SIZE_MB), with the storage limit counting what a person's vaults store
-  (``storage_counts_stored_bytes``), so a lowered limit stops new uploads; the host command's ``set-limits ... default`` returns a person to them;
+  (``storage_counts_stored_bytes``), so a lowered limit stops new uploads; the host command's ``set-limits ... default``
+  returns a person to them. An upload link's vault does not count toward a person's vaults
+  (app/core/account_limits.py, drop_vaults_counted): its size is set aside from their storage as any vault's is, and
+  what it receives counts toward the storage limit;
 - no SFTP for anyone: the SFTP server does not start and refuses every sign-in, and the app makes neither a temporary
   credential nor an SSH key; a temporary credential's web session opened before the switch is refused at its next
   request, as an ended one;
