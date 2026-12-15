@@ -72,9 +72,10 @@ def _expression(command: str) -> str:
 def test_the_shards_select_what_the_offline_lane_leaves_out():
     """Preflight and the two Fast lanes run `unit and not docker`. A shard runs exactly the rest: the
     same expression, negated. Its own files only, read from the file the shard script wrote."""
+    # All three offline lanes run across the runner's CPUs (pytest-xdist), with the same selection and
+    # report as one process.
     assert _step(_OFFLINE_LANE, "Run the offline fast lane")["run"] == (
-        f'python -m pytest -m "{_OFFLINE}" --maxfail=1 --junitxml=offline-results.xml')
-    # The Fast lanes run across the runner's CPUs (pytest-xdist), with the same selection and report.
+        f'python -m pytest -m "{_OFFLINE}" --maxfail=1 --junitxml=offline-results.xml -n auto')
     assert _step(_FAST_LANE, "Run the offline fast lane")["run"] == (
         f'python -m pytest -m "{_OFFLINE}" --maxfail=1 --junitxml=fast-results.xml -n auto')
 

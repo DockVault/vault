@@ -165,8 +165,8 @@ CI runs every collected test once, split into lanes. Each lane writes a JUnit re
 
 | Lane | Where | What it runs |
 |------|-------|--------------|
-| Offline | `preflight.yml`, on Linux with the production lock | `-m "unit and not docker"`, stopping at the first failure |
-| Fast | `fast-tests.yml`, on Linux and on Windows with the test lock only | the same expression, across the runner's CPUs (`-n auto`) |
+| Offline | `preflight.yml`, on Linux with the production lock | `-m "unit and not docker"`, stopping at the first failure, across the runner's CPUs (`-n auto`) |
+| Fast | `fast-tests.yml`, on Linux and on Windows with the test lock only | the same command, with a report of its own |
 | Shards | `tests.yml`, job `integration`: six jobs, each on a stack of its own | `-m "not (unit and not docker)"`, which is everything the offline lane leaves out; a shard stops after 25 failures and does not stop the others |
 | Scenarios | `tests.yml`, job `scenarios` | the few files that need a reconfigured stack, a second time |
 | Report | `tests.yml`, job `suite-report` | no tests: it joins the reports and checks them |
