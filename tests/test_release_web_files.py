@@ -171,8 +171,10 @@ def _static(folder: Path, app_js=b"var app = 1;\n"):
     (folder / "js").mkdir(parents=True)
     (folder / "js" / "app.js").write_bytes(app_js)
     (folder / "js" / "download-sw.js").write_bytes(b"self.addEventListener('fetch', () => {});\n")
+    integrity = b"sha384-" + base64.b64encode(hashlib.sha384(app_js).digest())
     for page in ("index.html", "note-link.html", "public-link.html", "upload-link.html", "recording.html"):
-        (folder / page).write_bytes(b'<!doctype html><script src="/static/js/app.js?v=1"></script>\n')
+        (folder / page).write_bytes(b'<!doctype html><script src="/static/js/app.js?v=1" integrity="' + integrity
+                                    + b'"></script>\n')
 
 
 def _run_build(tmp_path, name="Build the list of web files from each platform's image", step_env=None, **extra):

@@ -14,6 +14,7 @@ import json
 import re
 import shutil
 import sys
+from html.parser import HTMLParser
 from pathlib import Path
 
 import pytest
@@ -35,14 +36,20 @@ _DIGEST_AMD = "sha256:" + "2" * 64
 _FIXTURE = {
     "index.html": (
         b'<!doctype html><html><head>\n'
-        b'<link rel="stylesheet" href="/static/css/site.css?v=20270101a">\n'
+        b'<link rel="stylesheet" href="/static/css/site.css?v=20270101a"'
+        b' integrity="sha384-gU6xAndxeAAO3tKBIKYwm+gRxcA8hA2njGRjw4UEWIzPBI/I/8RfbqL8EO04oUAg">\n'
         b'<link rel="preload" as="font" href="/static/assets/fonts/f.woff2" crossorigin>\n'
-        b'<script src="/static/js/boot.js?v=20270101a"></script>\n'
-        b'</head><body><script src="/static/js/app.js"></script></body></html>\n'),
+        b'<script src="/static/js/boot.js?v=20270101a"'
+        b' integrity="sha384-fT7G+m/6npp6qTVeTCpzgdGUDjZluFx8XcelQV3mwa/Y4JqiKmuZ9+3siW794jkq"></script>\n'
+        b'</head><body><script src="/static/js/app.js"'
+        b' integrity="sha384-o672gvzW+uni0rKkAwvXCMQRHXJXcTDB2c/uYpslaVXeEfVcnfiisaHrRCBXiXgt"></script>'
+        b'</body></html>\n'),
     "note-link.html": b"<!doctype html><title>note</title>\n",
     "public-link.html": b"<!doctype html><title>file</title>\n",
     "upload-link.html": b"<!doctype html><title>upload</title>\n",
-    "recording.html": b'<!doctype html><link rel="stylesheet" href="/static/css/site.css"><script>1</script>\n',
+    "recording.html": (
+        b'<!doctype html><link rel="stylesheet" href="/static/css/site.css"'
+        b' integrity="sha384-gU6xAndxeAAO3tKBIKYwm+gRxcA8hA2njGRjw4UEWIzPBI/I/8RfbqL8EO04oUAg"><script>1</script>\n'),
     "js/boot.js": b"var boot = 1;\n",
     "js/app.js": b"var app = 2;\n",
     "js/download-sw.js": b"self.addEventListener('fetch', () => {});\n",
@@ -94,8 +101,8 @@ _EXPECTED = """{
     },
     "/static/index.html": {
       "kind": "page",
-      "sha384": "UylTK19UP7UZW51j5e4pWNw0HunPAmD5/eW5kXgPW92vUSLVcGNizfaxZvMLB3vO",
-      "size": 295
+      "sha384": "1QouH/0QJj7Fy79XhANhMux7b1pmdhqCA/uH/6DwsaWlbgR+A06TwRosJJrn+Ltb",
+      "size": 547
     },
     "/static/js/app.js": {
       "kind": "script",
@@ -124,8 +131,8 @@ _EXPECTED = """{
     },
     "/static/recording.html": {
       "kind": "page",
-      "sha384": "wgeFphmW7j5HxzahWwI6xd6THNDYz/HxWpkoMgs+XPwicLwZuv7BxmH/1pm0n/Ob",
-      "size": 85
+      "sha384": "qbRZvyT7jScZvw+tgnUcG+uNAzQ9d1Yafy1qlyI7c/x+4M8qalVv5MxD+E3lAVXv",
+      "size": 169
     },
     "/static/upload-link.html": {
       "kind": "page",
@@ -187,6 +194,7 @@ _EXPECTED = """{
     "/__dv_sink__/"
   ],
   "source_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "sri": "required",
   "tag": "v0.39.0",
   "version": "0.39.0"
 }
@@ -249,6 +257,64 @@ def test_the_list_names_the_address_the_download_worker_answers():
     (prefix,) = re.findall(r"^const SINK_PREFIX = '([^']+)';$", worker, re.MULTILINE)
     assert _real()["sinks"] == [prefix] == ["/__dv_sink__/"]
     assert worker.count("respondWith(") == 2 and "if (!url.pathname.startsWith(SINK_PREFIX)) return;" in worker
+
+
+class _Elements(HTMLParser):
+    """Every script and stylesheet element of a page as (address, integrity)."""
+
+    def __init__(self, html: str) -> None:
+        super().__init__()
+        self.found = []
+        self.feed(html)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        given = dict(reversed(attrs))
+        if tag == "script" and "src" in given:
+            self.found.append((given["src"], given.get("integrity")))
+        elif tag == "link" and "stylesheet" in (given.get("rel") or "").lower().split():
+            self.found.append((given["href"], given.get("integrity")))
+
+
+def test_every_script_and_stylesheet_of_every_listed_page_carries_the_listed_hash():
+    """What ``"sri": "required"`` tells a checker: each of these elements on each listed page names exactly the hash
+    the list has for its file, and the app's code makes no such element of its own later."""
+    doc = _real()
+    assert doc["sri"] == "required"
+    seen = 0
+    for page in doc["pages"]:
+        for address, integrity in _Elements((_ROOT / page.lstrip("/")).read_text(encoding="utf-8")).found:
+            path = address.split("?")[0]
+            assert integrity == "sha384-" + doc["files"][path]["sha384"], (page, address)
+            seen += 1
+        assert len(doc["pages"][page]["scripts"]) + len(doc["pages"][page]["styles"]) > 0
+    assert seen == sum(len(p["scripts"]) + len(p["styles"]) for p in doc["pages"].values()) >= 60
+    for path in sorted((_STATIC / "js").rglob("*.js")):
+        code = path.read_text(encoding="utf-8")
+        assert not re.search(r"""createElement\(\s*["'`](?:script|link)["'`]""", code), path.name
+
+
+@pytest.mark.parametrize("change, why", [
+    ((b' integrity="sha384-o672', b' data-was="sha384-o672'), "/static/js/app.js"),
+    ((b' integrity="sha384-o672', b' integrity="sha384-o673'), "/static/js/app.js"),
+    ((b' integrity="sha384-gU6x', b' data-was="sha384-gU6x'), "/static/css/site.css"),
+    ((b'<script src="/static/js/app.js" integrity=', b"<script src='/static/js/app.js' data-was="),
+     "/static/js/app.js"),
+])
+def test_the_release_refuses_a_page_whose_own_file_has_no_right_hash(tmp_path, capsys, change, why):
+    """The list says every page carries them, so a list for pages that do not is never written."""
+    page = _FIXTURE["index.html"]
+    assert page.count(change[0]) == 1
+    root = _fixture(tmp_path / "static", {**_FIXTURE, "index.html": page.replace(*change)})
+    out = tmp_path / "list.json"
+    assert _WM.main([str(root), "--version", "0.39.0", "--output", str(out)]) == 1
+    said = capsys.readouterr().err
+    assert f"/static/index.html -> {why}" in said and "integrity" in said and not out.exists()
+
+
+def test_of_two_addresses_on_one_tag_the_list_names_the_first_as_a_browser_does(tmp_path):
+    files = {**_FIXTURE, "note-link.html": b'<script src="/static/js/boot.js" src="/static/js/app.js"></script>'}
+    assert _build(_fixture(tmp_path, files))["pages"]["/static/note-link.html"]["scripts"] == ["/static/js/boot.js"]
 
 
 def test_a_file_of_a_type_the_list_cannot_name_is_refused(tmp_path):

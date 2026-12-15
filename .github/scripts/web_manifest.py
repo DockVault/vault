@@ -20,6 +20,8 @@ JSON document, deterministic for the same input (sorted keys, LF, no time unless
     csp_required    the Content-Security-Policy directives every page must carry, at least this strict
     documents       "listed-only": the vault serves no HTML document but the pages listed here, so any other
                     document from its address is not the vault's
+    sri             "required": every script and stylesheet element of a listed page that loads a listed file
+                    carries integrity="sha384-<that file's hash here>"
     sinks           the address prefixes the page's own service worker answers with bytes to save, never the server
 
 Every file under the directory is listed: a file whose type the list cannot name is refused, so a new kind of
@@ -28,7 +30,8 @@ never listed: uploaded logos and favicons (``/brand-assets/...``) and the ``/bra
 
 The build also refuses a page or stylesheet that names a script, stylesheet, preloaded file or font the list
 does not hold, and a page that names one by a relative or another site's address (the list could not say which
-file a browser would load).
+file a browser would load). The command, which the release runs, also refuses a page whose script or stylesheet
+element does not carry the hash of the file it loads: the list would say something the pages do not do.
 """
 
 from __future__ import annotations
@@ -92,6 +95,9 @@ DOCUMENTS = "listed-only"
 # worker (static/js/download-sw.js) from what the page decrypts. The server has nothing there and answers 404.
 SINKS = ["/__dv_sink__/"]
 
+# The pages carry the hash of each script and stylesheet they load (scripts/sri.py writes them).
+SRI = "required"
+
 _DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}\Z")
 _REVISION_RE = re.compile(r"[0-9a-f]{40}\Z")
 _VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+\Z")
@@ -131,18 +137,22 @@ class _PageReader(HTMLParser):
         self.styles: list[str] = []
         self.preloads: list[str] = []
         self.inline_scripts = 0
+        self.integrity: list[tuple[str, str]] = []      # each script's and stylesheet's address, and its hash
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        values = {name: value or "" for name, value in attrs}
+        # Of two attributes with one name, a browser reads the first.
+        values = {name: value or "" for name, value in reversed(attrs)}
         if tag == "script":
             if "src" in values:
                 self.scripts.append(values["src"])
+                self.integrity.append((values["src"], values.get("integrity", "")))
             else:
                 self.inline_scripts += 1
         elif tag == "link":
             rel = values.get("rel", "").lower().split()
             if "stylesheet" in rel:
                 self.styles.append(values.get("href", ""))
+                self.integrity.append((values.get("href", ""), values.get("integrity", "")))
             elif "preload" in rel or "modulepreload" in rel:
                 self.preloads.append(values.get("href", ""))
 
@@ -179,6 +189,22 @@ def style_references(path: str, css: bytes) -> list[str]:
             raise ManifestError(f"{path}: {ref!r} loads from another site")
         found.append(parts.path)
     return found
+
+
+def refuse_missing_integrity(static_dir: Path, doc: dict) -> None:
+    """Raise unless every script and stylesheet element of every listed page carries the listed hash of its file."""
+    wrong = []
+    for page in doc["pages"]:
+        reader = _PageReader()
+        reader.feed((Path(static_dir) / page[len(STATIC_PREFIX):]).read_text(encoding="utf-8"))
+        reader.close()
+        for ref, integrity in reader.integrity:
+            path = _page_reference(page, ref)
+            if integrity != "sha384-" + doc["files"][path]["sha384"]:
+                wrong.append(f"{page} -> {path}")
+    if wrong:
+        raise ManifestError("loaded without the file's own integrity hash (run: python scripts/sri.py): "
+                            + "; ".join(wrong))
 
 
 def build(static_dir: Path, *, version: str, source_revision: str | None = None,
@@ -224,6 +250,7 @@ def build(static_dir: Path, *, version: str, source_revision: str | None = None,
         "pages": pages,
         "routes": ROUTES,
         "sinks": SINKS,
+        "sri": SRI,
         "tag": "v" + version,
         "version": version,
     }
@@ -283,6 +310,7 @@ def main(argv: list[str] | None = None) -> int:
         doc = build(args.static_dir, version=args.version, source_revision=args.source_revision,
                     image_repository=args.image_repository, index_digest=args.index_digest,
                     platforms=_platform_pairs(args.platform), issued_at=args.issued_at)
+        refuse_missing_integrity(args.static_dir, doc)
     except ManifestError as exc:
         print(f"web_manifest: {exc}", file=sys.stderr)
         return 1
