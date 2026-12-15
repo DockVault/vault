@@ -882,6 +882,37 @@ def test_a_temporary_administrator_cannot_mark_a_detection_expected(team, monkey
     assert asked == [tripwire.MODE_STEP_UP] * 2
 
 
+def test_an_account_it_made_stands_after_it_and_a_link_it_gave_out_stops(team):
+    """What the README and the hardening guide list as standing after a temporary administrator: an account it made
+    with a password it chose signs in with that password once its account is switched off at the end of the run, and
+    any administrator can deactivate it; a reset link it gave out works during the run and stops once it is switched
+    off (its maker may no longer make it), recorded as refused."""
+    from app.core.security import verify_password
+    from test_run_admin_close import _close, _switch_off_left
+    from test_run_admin_link import UNKNOWN, _check
+    w = team.w
+    ann = _person(w, "ann", email="ann@example.com")
+    status, answer = _call(w, team.temporary, "POST", f"/users/{ann}/reset-link")
+    assert status == 200, answer
+    token = answer["reset_link"].split("reset=")[1]
+    assert _check(w, token) == (200, {"username": "ann"})
+    password = "Chosen-By-It-" + uuid.uuid4().hex[:8]
+    status, answer = _call(w, team.temporary, "POST", "/users",
+                           {"username": "bob", "email": "bob@example.com", "password": password, "role": "user"})
+    assert status == 200, answer
+    _close(w)
+    _switch_off_left(w)
+    assert [r["is_active"] for r in _rows(w, "users", id=team.temporary)] == [False]
+    assert _check(w, token) == (404, UNKNOWN)
+    assert [(r["resource_id"], r["details"]["reason"]) for r in _rows(w, "audit_logs",
+                                                                     action="password_reset_link_refused")] == [
+        (str(ann), "maker_inactive")]
+    (bob,) = _rows(w, "users", username="bob")
+    assert bob["is_active"] and verify_password(password, bob["password_hash"])
+    assert _call(w, team.root, "POST", f"{UM}/users/{bob['id']}/toggle-active")[0] == 200
+    assert _rows(w, "users", username="bob")[0]["is_active"] is False
+
+
 def test_a_temporary_administrator_may_unlock_a_person_and_change_their_limits_and_entitlements(team):
     """A locked person unlocked, their storage, vault count and file size limits set and an entitlement given: each
     made, by the routes an administrator uses."""

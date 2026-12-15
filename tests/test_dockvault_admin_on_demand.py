@@ -1322,11 +1322,18 @@ def test_the_readme_section_says_what_an_operator_needs():
                   "removal of the values kept under earlier recording levels)",
                   "A step it may not take is refused with a sentence that says who can take it: an administrator with "
                   "an account of their own, the person themselves (under Your account), or you on the host",
-                  "it leaves behind no credential that signs in", "**What can stand after it.**",
+                  "it leaves behind no credential of its own that signs in", "**What can stand after it.**",
+                  "but an account it made signs in with the password it chose",
                   "Any administrator can revoke it", "Any administrator can raise them again",
                   "Clear them on the host with `python dockvault.py admin access clear`",
                   "Any administrator can change it back",
                   "(under the personal profile, `DEPLOYMENT_PROFILE=personal`, invitations are off)",
+                  "accounts it made, one with a password it chose included", "Any administrator can deactivate the "
+                  "account", "A reset link it gave out stops working once the temporary administrator is switched off",
+                  "security alerts it resolved", "any administrator can check them there",
+                  "value from before a rotation is still looked for for 90 days", "the decoy is looked for at four "
+                  "values at most", "step-up requirements it lowered", "client tasks it started, or whose wait for "
+                  "the person's yes it ended", "Any administrator can cancel those not finished",
                   # the limits
                   "refuse that account to everyone who comes through the same gateway",
                   "stays active until a sweep switches it off (one runs every 300 seconds)",
@@ -1335,8 +1342,13 @@ def test_the_readme_section_says_what_an_operator_needs():
                   "Terminal)"):
         assert words in section, words
     assert "you@vault.example.com" not in section
+    # Its own credentials are what it leaves none of: the accounts it made are listed instead.
+    assert "leaves behind no credential that signs in" not in section
     # The profile by the name the .env takes.
     assert "deployment of personal" not in section
+    # A value from before a rotation is looked for at most this long, and the decoy at most at this many values.
+    from app.core import tripwire_canary, tripwire_decoys
+    assert tripwire_canary.GRACE_SECONDS == 90 * 24 * 3600 and tripwire_decoys.MAX_ARMED == 4
     # What stops going back is the condition the vault checks (an account active or with the administrator role), not
     # whether it can sign in: one switched off still holds the role.
     assert "While one of them can still sign in" not in section

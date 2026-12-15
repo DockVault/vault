@@ -123,7 +123,8 @@ def test_the_guide_says_what_the_administration_on_demand_asks_and_what_a_tempor
             "It may not make itself or anyone else an administrator or an auditor, change anyone's role, auditor right "
             "or what people may do, or reach the sign-in or standing of an account the administration admits",
             "it may not change the sign-in providers, the accounts linked to them or the administrator requests they "
-            "raise", "it asks for nothing that waits past its run", "it leaves behind no credential that signs in",
+            "raise", "it asks for nothing that waits past its run",
+            "it leaves behind no credential of its own that signs in",
             "A step it may not take is refused with a sentence that says who can take it: an administrator with an "
             "account of their own, the person themselves (under Your account), or the server's operator on the host",
             "or kept as a user, switched off and locked, while a legal hold or a compliance case names it",
@@ -131,8 +132,16 @@ def test_the_guide_says_what_the_administration_on_demand_asks_and_what_a_tempor
             # what can stand after it, and who undoes each
             "### What can stand after it", "Any administrator can revoke it", "Any administrator can raise them again",
             "Clear them on the host with `python dockvault.py admin access clear`",
-            "Any administrator can change it back",
+            "Any administrator can change it back", "but an account it made signs in with the password it chose",
             "(under the personal profile, `DEPLOYMENT_PROFILE=personal`, invitations are off)",
+            "**Accounts it made**, one with a password it chose included",
+            "Any administrator can deactivate the account",
+            "A reset link it gave out stops working once the temporary administrator is switched off",
+            "**Security alerts it resolved**", "Any administrator can check them there",
+            "a value from before a rotation is still looked for for 90 days",
+            "the decoy is looked for at four values at most", "**Step-up requirements it lowered**",
+            "**Client tasks it started, or whose wait for the person's yes it ended,**",
+            "Any administrator can cancel those not finished",
             # the limits
             "refuse that account to everyone who comes through the same gateway",
             "found only when the operator says it did not work",
@@ -140,7 +149,10 @@ def test_the_guide_says_what_the_administration_on_demand_asks_and_what_a_tempor
             # going back
             "a release before 0.39.0 refuses to start", "0.38.2 asks there what the sign-in settings ask"):
         assert words in section, words
+    assert "leaves behind no credential that signs in" not in section
     assert "deployment of personal" not in section
+    from app.core import tripwire_canary, tripwire_decoys
+    assert tripwire_canary.GRACE_SECONDS == 90 * 24 * 3600 and tripwire_decoys.MAX_ARMED == 4
     raw = _section(_guide(), "## The administration on demand")
     assert [line for line in raw.splitlines() if len(line) > 120] == []
 

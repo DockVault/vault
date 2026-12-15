@@ -179,17 +179,28 @@ administrator role, management grant or auditor right, invite a person, and chan
 Each change is recorded under its name. It may not make itself or anyone else an administrator or an auditor, change
 anyone's role, auditor right or what people may do, or reach the sign-in or standing of an account the administration
 admits; it may not change the sign-in providers, the accounts linked to them or the administrator requests they
-raise; it asks for nothing that waits past its run; it leaves behind no credential that signs in. A step it may not
-take is refused with a sentence that says who can take it: an administrator with an account of their own, the person
-themselves (under Your account), or the server's operator on the host.
+raise; it asks for nothing that waits past its run; it leaves behind no credential of its own that signs in. A step
+it may not take is refused with a sentence that says who can take it: an administrator with an account of their own,
+the person themselves (under Your account), or the server's operator on the host.
 
 ### What can stand after it
 
-What it changes in people's accounts and in settings stays after it is gone. None of it lets it back in; look for
-it after each support session:
+What it changes in people's accounts and in settings stays after it is gone. None of it lets its own account back
+in, but an account it made signs in with the password it chose. Look for these after each support session:
 
 - **An invitation it made** for a person outlives it until it is accepted or ends (under the personal profile,
   `DEPLOYMENT_PROFILE=personal`, invitations are off). Any administrator can revoke it.
+- **Accounts it made**, one with a password it chose included: the password signs in until the person changes it.
+  Any administrator can deactivate the account. A reset link it gave out stops working once the temporary
+  administrator is switched off, at the end of its run.
+- **Security alerts it resolved** stay listed as resolved, and by whom, and Activity records each resolution under its
+  name. Any administrator can check them there.
+- **The database decoy, if it rotated it:** a value from before a rotation is still looked for for 90 days, and the
+  decoy is looked for at four values at most, so after three rotations within 90 days nobody can rotate it again
+  until the oldest is past them.
+- **Step-up requirements it lowered** apply at once. Any administrator can raise them again.
+- **Client tasks it started, or whose wait for the person's yes it ended,** run at the person's next sign-in. Any
+  administrator can cancel those not finished, on the Client tasks page under Activity.
 - **Lower recording levels** apply at once. A row that names an account keeps the name whatever the levels say, so
   its own rows stay as they were. Any administrator can raise them again.
 - **Narrower lists of where the administration may be reached from** can keep out a later run from another

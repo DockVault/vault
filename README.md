@@ -403,14 +403,26 @@ itself or anyone else an administrator or an auditor, change anyone's role, audi
 reach the sign-in or standing of an account the administration admits; it may not change the sign-in providers, the
 accounts linked to them or the administrator requests they raise; it asks for nothing that waits past its run (a
 change that deletes records sooner, an erase, a removal of the values kept under earlier recording levels); and it
-leaves behind no credential that signs in (no temporary credential, device, SSH key or log-pull token). A step it
-may not take is refused with a sentence that says who can take it: an administrator with an account of their own,
-the person themselves (under Your account), or you on the host. Every change it makes is recorded under its name.
+leaves behind no credential of its own that signs in (no temporary credential, device, SSH key or log-pull token). A
+step it may not take is refused with a sentence that says who can take it: an administrator with an account of their
+own, the person themselves (under Your account), or you on the host. Every change it makes is recorded under its name.
 
 **What can stand after it.** What it changes in people's accounts and in settings stays after it is gone. None of
-it lets the temporary administrator back in, but look for it after a session:
+it lets the temporary administrator's own account back in, but an account it made signs in with the password it
+chose. Look for these after a session:
 - an invitation it made for a person, which outlives it until it is accepted or ends (under the personal profile,
   `DEPLOYMENT_PROFILE=personal`, invitations are off). Any administrator can revoke it;
+- accounts it made, one with a password it chose included: the password signs in until the person changes it. Any
+  administrator can deactivate the account. A reset link it gave out stops working once the temporary administrator
+  is switched off, at the end of its run;
+- security alerts it resolved. They stay listed as resolved, and by whom, and Activity records each resolution under
+  its name: any administrator can check them there;
+- the database decoy, if it rotated it. A value from before a rotation is still looked for for 90 days, and the decoy
+  is looked for at four values at most: after three rotations within 90 days, nobody can rotate it again until the
+  oldest is past them;
+- step-up requirements it lowered, which apply at once. Any administrator can raise them again;
+- client tasks it started, or whose wait for the person's yes it ended: they run at the person's next sign-in. Any
+  administrator can cancel those not finished, on the Client tasks page under Activity;
 - lower recording levels, which apply at once. A row that names an account keeps the name whatever the levels say,
   so its own rows stay as they were. Any administrator can raise them again;
 - narrower lists of where the administration may be reached from. A list narrowed to one operator's address can
