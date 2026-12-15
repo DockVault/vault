@@ -100,6 +100,10 @@ class Detector(NamedTuple):
     status: str = "failure"     # the audit row's status
     # The evidence its self-test sends (self_test): fields the filter keeps whole, with values made for the test.
     self_test: Optional[Mapping[str, Any]] = None
+    # The fields of the evidence (FIELDS) a repeat within the cool-down must share to be counted on an alert already
+    # open: by default the decoy, so a second decoy leaking is an alert of its own while one decoy found in another
+    # place (its event) is the same leak. A detector whose event names what failed sets its own.
+    fold_on: Tuple[str, ...] = ("decoy_id",)
 
 
 DETECTORS: Dict[str, Detector] = {}
@@ -153,6 +157,8 @@ def register(detector: Detector) -> Detector:
             raise ValueError(f"detector {detector.id}: its label and meaning are one plain line each")
     if detector.status not in ("failure", "success"):
         raise ValueError(f"detector {detector.id}: its status is failure or success")
+    if not (isinstance(detector.fold_on, tuple) and set(detector.fold_on) <= set(FIELDS) - {"client_ip"}):
+        raise ValueError(f"detector {detector.id}: it folds repeats on fields of the evidence the alert keeps")
     if detector.self_test is not None:
         problem = self_test_problem(detector.self_test)
         if problem:
@@ -457,10 +463,10 @@ def _write_audit_row(detector: Detector, details: dict, address: Optional[str], 
 
 def _raise_alert(detector: Detector, severity: str, details: dict, address: Optional[str],
                  kind: str = "") -> Tuple[str, bool]:
-    """(the alert's id, whether it is new): a repeat within the cool-down is counted on the alert already open for
-    the same decoy, so a second decoy leaking is an alert of its own, never a repeat of the first. A self-test's
-    alert has an event type of its own (SELF_TEST_EVENT and the detector's id), so it never folds into a detection's
-    alert, nor one into it."""
+    """(the alert's id, whether it is new): a repeat within the cool-down is counted on the alert already open with
+    the same values of the detector's fold_on (by default the decoy), so a second decoy leaking is an alert of its
+    own, never a repeat of the first. A self-test's alert has an event type of its own (SELF_TEST_EVENT and the
+    detector's id), so it never folds into a detection's alert, nor one into it."""
     from app.core.security_records import ADDRESS_TOKEN
     from app.services.security_monitor import SecurityMonitor
     db = _session()
@@ -477,7 +483,7 @@ def _raise_alert(detector: Detector, severity: str, details: dict, address: Opti
             message += f" From {ADDRESS_TOKEN}."
         alert = SecurityMonitor(db)._raise_alert(event_type=event_type, severity=severity,
                                                  message=message, ip_address=address, details=dict(details),
-                                                 fold_on=("decoy_id",))
+                                                 fold_on=detector.fold_on)
         return str(alert.id), "repeat_count" not in dict(alert.details or {})
     except BaseException:
         _quietly(db.rollback)

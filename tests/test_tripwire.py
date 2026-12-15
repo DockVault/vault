@@ -433,6 +433,36 @@ def test_a_different_decoy_within_the_cooldown_is_an_alert_of_its_own(wired):
     one = tripwire.emit(DETECTOR.id, tripwire.WARNING, plain)
     assert tripwire.emit(DETECTOR.id, tripwire.WARNING, plain).alert_id == one.alert_id
     assert one.alert_id not in (first.alert_id, second.alert_id)
+    # One decoy found in another place (its event) is the same leak: a repeat on its alert.
+    assert tripwire.emit(DETECTOR.id, tripwire.WARNING, dict(EVIDENCE, event="request.query")).alert_id == \
+        first.alert_id
+
+
+def test_two_servers_missing_their_heartbeat_within_the_cooldown_are_two_alerts(wired, monkeypatch):
+    """The heartbeat's detections carry no decoy and no address: only their event says which server stopped. The web
+    server's and the SFTP server's found missing at one reading are two alerts, each counting its own repeats; the
+    decoy detectors still fold a decoy found in another place into its alert."""
+    from app.core import response_tripwire, tripwire_heartbeat
+    beat = tripwire_heartbeat.DETECTOR
+    assert beat.fold_on == ("event",)
+    assert response_tripwire.RESPONSE_DETECTOR.fold_on == response_tripwire.PRESENTED_DETECTOR.fold_on == (
+        "decoy_id",)
+    monkeypatch.setitem(tripwire.DETECTORS, beat.id, beat)
+    web = tripwire.emit(beat.id, tripwire.WARNING, {"event": "web_heartbeat_missing"})
+    sftp = tripwire.emit(beat.id, tripwire.WARNING, {"event": "sftp_heartbeat_missing"})
+    assert web.alert_id and sftp.alert_id and sftp.alert_id != web.alert_id
+    assert tripwire.emit(beat.id, tripwire.WARNING, {"event": "web_heartbeat_missing"}).alert_id == web.alert_id
+    alerts = {a.details["event"]: a for a in _rows(wired["db"], SecurityAlert) if a.event_type == "tripwire_heartbeat"}
+    assert set(alerts) == {"web_heartbeat_missing", "sftp_heartbeat_missing"}
+    assert alerts["web_heartbeat_missing"].details["repeat_count"] == 2
+    assert "repeat_count" not in alerts["sftp_heartbeat_missing"].details
+
+
+@pytest.mark.parametrize("fold_on", [("client_ip",), ("not_a_field",), ["decoy_id"]])
+def test_a_detector_folds_repeats_only_on_fields_the_alert_keeps(fold_on):
+    with pytest.raises(ValueError, match="folds repeats"):
+        tripwire.register(DETECTOR._replace(id="fold_test", fold_on=fold_on))
+    assert "fold_test" not in tripwire.DETECTORS
 
 
 def test_the_severities_and_the_cooldown_are_the_alerts():

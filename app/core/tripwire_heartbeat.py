@@ -74,7 +74,10 @@ SPLIT_INSTANCE = SPLIT
 DETECTOR = tripwire.register(tripwire.Detector(
     id="heartbeat", action=tripwire.HEARTBEAT_MISSING, label="A server process stopped beating",
     meaning="a part of the vault stopped, hung or lost its heartbeat, so what its detectors notice may not be seen",
-    self_test={"event": "heartbeat_self_test"}))
+    self_test={"event": "heartbeat_self_test"},
+    # Its event names the server that stopped (web_heartbeat_missing, sftp_heartbeat_missing, see _alert): two servers
+    # stopped are two alerts, not one and a repeat of it.
+    fold_on=("event",)))
 
 
 def key(role: str, instance: str) -> str:
