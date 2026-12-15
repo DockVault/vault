@@ -92,6 +92,8 @@ SECOND_CHANGE_REASON = "a temporary administrator may not ask for a second chang
 ITS_PASSWORD = "A temporary administrator's password is set by its one-time link only."
 NO_SESSIONS = (f"A temporary administrator cannot end the sessions of {MANAGERS}. An administrator with an account "
                "of its own can.")
+NO_SFTP_ACCESS = (f"A temporary administrator cannot change the SFTP access of {MANAGERS}. The person can, under "
+                  "Your account, or an administrator with an account of its own.")
 NO_SSH_KEY_REMOVAL = (f"A temporary administrator cannot remove an SSH key of {MANAGERS}. The person can, under Your "
                       "account, or an administrator with an account of its own.")
 NO_SSH_KEY = "A temporary administrator cannot add an SSH key. The person can, under Your account."
@@ -194,6 +196,14 @@ def refuse_ending_sessions(db, actor, target) -> None:
     it (403, NO_SESSIONS)."""
     if is_one(actor) and reaches_a_manager(db, target):
         raise _refused(NO_SESSIONS)
+
+
+def refuse_sftp_access(db, actor, target) -> None:
+    """Refuse a temporary administrator ``actor`` a change to the SFTP access of ``target`` when the administration
+    admits it (403, NO_SFTP_ACCESS): turning it on or off (off ends the account's SFTP sessions too), or its
+    password sign-in. Asked by PATCH /users/{id} before anything is locked or written."""
+    if is_one(actor) and reaches_a_manager(db, target):
+        raise _refused(NO_SFTP_ACCESS)
 
 
 def refuse_ssh_key_removal(db, actor, target) -> None:

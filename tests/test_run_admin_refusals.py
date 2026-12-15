@@ -430,25 +430,42 @@ RESETS = (("PATCH", "/users/{}", {"password": "Another-Passw0rd!77"}), ("POST", 
           ("POST", "/users/{}/second-factor/reset", None))
 
 
-def _sign_in_requests(w, uid):
+# Someone's SFTP access turned off (which ends their SFTP sessions too), and its password sign-in.
+SFTP = ({"sftp_enabled": False}, {"sftp_password_auth": False})
+
+
+def _sign_in_requests(w, uid, *, sftp=True):
     """Each request that changes someone else's sign-in details: the password, a reset link, the second factor, the
-    address (by PATCH and by PUT), a passkey's removal."""
+    address (by PATCH and by PUT), a passkey's removal; and, with ``sftp``, their SFTP access (SFTP)."""
     return (*((method, path.format(uid), body) for method, path, body in RESETS),
             ("PATCH", f"/users/{uid}", {"email": "changed-" + uuid.uuid4().hex[:6] + "@example.com"}),
             ("PUT", f"{UM}/users/{uid}", {"email": "changed-" + uuid.uuid4().hex[:6] + "@example.com"}),
-            ("DELETE", f"/users/{uid}/passkeys/{_passkey(w, uid)}", None))
+            ("DELETE", f"/users/{uid}/passkeys/{_passkey(w, uid)}", None),
+            *((("PATCH", f"/users/{uid}", dict(body)) for body in SFTP) if sftp else ()))
 
 
 def test_a_temporary_administrator_cannot_change_a_managers_sign_in_details(team):
     """Against an administrator, the holders of a management grant and an auditor: the password, a reset link, the
     second factor, the address and a passkey's removal are each refused with the sentence that names the host, and
-    nothing changed (no change recorded, no link, the passkey kept)."""
+    their SFTP access with the sentence that names the person; nothing changed (no change recorded, no link, the
+    passkey kept, the SFTP flags and the sessions as they were). Against another temporary administrator its SFTP
+    access too (its other details answer that nobody but itself changes them, below). A person's SFTP access is
+    changed by it, and a manager's by an administrator with an account of its own."""
     w = team.w
-    for kind in ("administrator", "viewer", "manager", "auditor"):
-        uid = team.managers[kind]
-        for method, path, body in _sign_in_requests(w, uid):
-            _refused_and_unchanged(team, team.temporary, method, path, body, uid, run_admins.NO_SIGN_IN_DETAILS)
+    for kind, uid in team.managers.items():
+        for method, path, body in _sign_in_requests(w, uid, sftp=True):
+            if body in SFTP:
+                _refused_and_unchanged(team, team.temporary, method, path, body, uid, run_admins.NO_SFTP_ACCESS)
+            elif kind != "temporary":
+                _refused_and_unchanged(team, team.temporary, method, path, body, uid, run_admins.NO_SIGN_IN_DETAILS)
         assert [r["retired_at"] for r in _rows(w, "webauthn_credentials", user_id=uid)] == [None]
+        assert _live(w, uid) == [True]
+    for actor, uid in ((team.temporary, _person(w, "ann")), (team.root, team.managers["administrator"])):
+        _session(w, uid)
+        for body in SFTP:
+            status, answer = _call(w, actor, "PATCH", f"/users/{uid}", body)
+            (field, value), = body.items()
+            assert status == 200 and _rows(w, "users", id=uid)[0][field] is value, (body, answer)
 
 
 def test_a_temporary_administrator_may_reset_a_persons_password_and_second_factor(team):
@@ -500,7 +517,7 @@ def test_no_one_else_changes_a_temporary_administrators_sign_in_details(team, ca
     uid = team.managers["temporary"]
     name = _rows(w, "users", id=uid)[0]["username"]
     for actor in (team.root, team.temporary):
-        for method, path, body in _sign_in_requests(w, uid):
+        for method, path, body in _sign_in_requests(w, uid, sftp=False):
             _refused_and_unchanged(team, actor, method, path, body, uid, run_admins.ITS_PASSWORD)
     before = _state(w, uid)
     for action in ("reset-password", "reset-second-factor"):

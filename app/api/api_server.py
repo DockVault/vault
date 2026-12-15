@@ -15005,6 +15005,14 @@ async def update_user(
     # way should that check ever widen (app/core/account_authority.py).
     if not is_self:
         _refuse_change_above_caller(db, current_user, user, what="update")
+        # Someone else's SFTP access turned on or off (off ends their SFTP sessions too, even when it was off), or
+        # its password sign-in changed: refused to a temporary administrator for an account the administration
+        # admits, before anything below locks or writes (app/core/run_admins.py). Plain reads.
+        if (user_update.sftp_enabled is False or (user_update.sftp_enabled is True and not user.sftp_enabled)
+                or (user_update.sftp_password_auth is not None
+                    and user_update.sftp_password_auth != user.sftp_password_auth)):
+            from app.core import run_admins
+            run_admins.refuse_sftp_access(db, current_user, user)
 
     # An administrator cannot change their own role, deactivate or lock themselves here, exactly as
     # the dedicated role, activate and lock endpoints refuse it, each with the same message. Undoing
