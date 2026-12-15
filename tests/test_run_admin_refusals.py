@@ -664,3 +664,21 @@ def test_a_temporary_administrator_asks_for_nothing_that_waits(team, monkeypatch
         assert _call(w, team.root, "POST", path, body) == (428, {"detail": "step-up"})
     with w.factory() as db:
         assert setting_changes.request(db, KEY, 30, actor=db.get(m.User, team.root)).status == "pending"
+
+
+def test_a_temporary_administrator_may_unlock_a_person_and_change_their_limits_and_entitlements(team):
+    """A locked person unlocked, their storage, vault count and file size limits set and an entitlement given: each
+    made, by the routes an administrator uses."""
+    w = team.w
+    ann = _person(w, "ann")
+    with w.factory() as db:
+        db.get(m.User, ann).is_locked = True
+        db.commit()
+    status, answer = _call(w, team.temporary, "POST", f"{UM}/users/{ann}/toggle-locked")
+    assert status == 200 and _rows(w, "users", id=ann)[0]["is_locked"] is False, answer
+    body = {"storage_quota_gb": 5, "vault_limit": 3, "file_size_limit_mb": 100, "public_links_entitled": True}
+    status, answer = _call(w, team.temporary, "PATCH", f"/users/{ann}", body)
+    assert status == 200, answer
+    row = _rows(w, "users", id=ann)[0]
+    assert (row["storage_quota_bytes"], row["vault_limit"], row["file_size_limit_bytes"],
+            row["public_links_entitled"]) == (5 * 1024 ** 3, 3, 100 * 1024 ** 2, True), row
