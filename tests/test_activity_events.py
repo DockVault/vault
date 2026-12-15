@@ -336,6 +336,22 @@ def test_every_row_the_host_tool_writes_is_known_as_the_operators():
     assert written and written <= ev.HOST_OPERATOR_ACTIONS, written
 
 
+def test_the_temporary_administrators_rows_of_the_host_are_the_operators():
+    """The rows the host's admin-account writes (a temporary administrator made, removed, its link taken by someone
+    else) are the server's operator's; the sweeper's removed row, the server's own, names no one, and stays so."""
+    import re
+    from pathlib import Path
+    src = (Path(__file__).resolve().parents[1] / "app" / "core" / "run_admins.py").read_text(encoding="utf-8")
+    written = set(re.findall(r'action="([a-z_]+)", status="success", user=None,\s+username=HOST_OPERATOR', src))
+    assert written == {"run_administrator_created", "run_administrator_removed", "run_administrator_link_taken"}
+    for action in sorted(written):
+        host = ev.row_view(_stored(action, "success", username="operator@host", user_id=None,
+                                   details={"by": "host operator"}))
+        assert host["host_operator"] is True, action
+    server = ev.row_view(_stored("run_administrator_removed", "success", username=None, user_id=None))
+    assert server["host_operator"] is False
+
+
 @pytest.mark.parametrize("action, label", [
     ("credential_change_held", "Sign-in change held for approval"),
     ("credential_change_approved", "Held change approved"),
