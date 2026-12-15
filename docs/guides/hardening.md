@@ -176,12 +176,12 @@ administration is removed by its name.
 It may reset a person's password or second factor (the first change in 14 days), unlock them, change their address,
 limits and entitlements, end their sessions or remove their SSH key, suspend or delete a person who holds no
 administrator role, management grant or auditor right, invite a person, and change settings that apply at once.
-Each change is recorded under its name. It may not make itself or anyone else an administrator, change anyone's role
-or what people may do, or reach the sign-in or standing of an account the administration admits; it may not change
-the sign-in providers, the accounts linked to them or the administrator requests they raise; it asks for nothing
-that waits past its run; it leaves behind no credential that signs in. A step it may not take is refused with a
-sentence that says who can take it: an administrator with an account of their own, the person themselves (under
-Your account), or the server's operator on the host.
+Each change is recorded under its name. It may not make itself or anyone else an administrator or an auditor, change
+anyone's role, auditor right or what people may do, or reach the sign-in or standing of an account the administration
+admits; it may not change the sign-in providers, the accounts linked to them or the administrator requests they
+raise; it asks for nothing that waits past its run; it leaves behind no credential that signs in. A step it may not
+take is refused with a sentence that says who can take it: an administrator with an account of their own, the person
+themselves (under Your account), or the server's operator on the host.
 
 ### What can stand after it
 

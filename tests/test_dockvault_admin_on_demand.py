@@ -1314,8 +1314,9 @@ def test_the_readme_section_says_what_an_operator_needs():
                   "While a temporary administrator is active or holds the administrator role, a release before "
                   "0.39.0 refuses to start and `dockvault.py update` refuses to go back",
                   # what it may do, and what can stand after it, with who undoes each
-                  "It may not make itself or anyone else an administrator, change anyone's role or what people may "
-                  "do, or reach the sign-in or standing of an account the administration admits",
+                  "It may not make itself or anyone else an administrator or an auditor, change anyone's role, auditor "
+                  "right or what people may do, or reach the sign-in or standing of an account the administration "
+                  "admits",
                   "it may not change the sign-in providers, the accounts linked to them or the administrator requests "
                   "they raise",
                   "it asks for nothing that waits past its run (a change that deletes records sooner, an erase, a "
