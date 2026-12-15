@@ -11258,12 +11258,18 @@ async def restore_device_endpoint(
     issues a new secret carried ONLY in this owner-authenticated response, so the same path is safe
     whether the suspend was a genuine replay, a lost rotation response, or that capture-and-rotate.
     The fresh secret is returned ONCE here. Grants are preserved (no vault re-proof). Atomic under
-    populate_existing().with_for_update() (the device-row lock discipline)."""
+    populate_existing().with_for_update() (the device-row lock discipline).
+
+    Only the device's OWNER restores it: the answer carries a secret that signs the device in, so an
+    administrator (a temporary one included) is answered 404 for another account's device, as for one
+    that does not exist. An administrator may still revoke or delete it."""
     from app.core.models import Device
     from app.core.security import generate_device_secret, hash_device_secret
 
-    _device_for_account_or_404(db, device_id, current_user)  # authz (owner-or-admin) + existence
-    device = (db.query(Device).filter(Device.id == device_id)
+    owned = db.query(Device.user_id).filter(Device.id == device_id).first()  # a plain read: owner + existence
+    if owned is None or owned.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="Device not found")
+    device = (db.query(Device).filter(Device.id == device_id, Device.user_id == current_user.id)
               .populate_existing().with_for_update().first())
     if device is None:
         raise HTTPException(status_code=404, detail="Device not found")

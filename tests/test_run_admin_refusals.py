@@ -614,6 +614,26 @@ def test_a_temporary_administrator_cannot_end_a_managers_sessions(team):
             assert status == 200 and _state(w, uid) != before, (method, path, answer)
 
 
+def test_only_its_owner_restores_a_suspended_device(team):
+    """Restoring a suspended device shows a new secret for it, so only its owner restores it. A suspended device of a
+    person, of an administrator and of another temporary administrator: the temporary administrator and an
+    administrator with an account of its own are each answered as for a device that does not exist, and the device
+    stays suspended with its secret. The owner restores it and is shown the new secret, once."""
+    from app.core.security import hash_device_secret
+    w = team.w
+    for owner in (_person(w, "ann"), team.managers["administrator"], team.managers["temporary"]):
+        device = _device_of(w, owner, suspended=True)
+        for actor in (team.temporary, team.root):
+            before = _state(w, owner)
+            answer = _call(w, actor, "POST", f"/devices/{device}/restore")
+            assert answer == (404, {"detail": "Device not found"}), (owner, actor, answer)
+            assert _state(w, owner) == before
+        status, answer = _call(w, owner, "POST", f"/devices/{device}/restore")
+        assert status == 200 and answer["rotated"] is True and answer["secret"], answer
+        (row,) = _rows(w, "devices", id=device)
+        assert row["suspended"] is False and row["secret_hash"] == hash_device_secret(answer["secret"])
+
+
 def test_a_temporary_administrator_cannot_remove_a_managers_ssh_key(team):
     """The same targets: 403 and the sentence, the key kept. A person's key: removed. A manager's key, by an
     administrator of its own: removed."""
