@@ -476,16 +476,22 @@ def test_parse_subuid_base():
 
 def test_port_free():
     import socket
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    s.bind(("127.0.0.1", 0))
-    s.listen(1)
-    port = s.getsockname()[1]
-    try:
-        assert dv.port_free(port, "127.0.0.1") is False                # bound -> busy
-    finally:
-        s.close()
-    assert dv.port_free(port, "127.0.0.1") is True                     # freed -> free
+    # Another process may take a port in the moment after it is freed (test runs share the machine's ports), so a
+    # port that does not read as free once freed is tried again with another, up to five: one that never does fails.
+    for _attempt in range(5):
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind(("127.0.0.1", 0))
+        s.listen(1)
+        port = s.getsockname()[1]
+        try:
+            assert dv.port_free(port, "127.0.0.1") is False            # bound -> busy
+        finally:
+            s.close()
+        if dv.port_free(port, "127.0.0.1") is True:                     # freed -> free
+            break
+    else:
+        pytest.fail("five ports freed here never read as free")
     assert dv.port_free(99999) is False and dv.port_free(-1) is False  # out-of-range -> not bindable (no crash)
 
 

@@ -345,12 +345,22 @@ def test_a_connection_does_not_inherit_the_listening_sockets_timeout():
     assert issubclass(socket.timeout, OSError)
 
 
-def _free_port():
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
+def _listening_sockets(monkeypatch):
+    """The server module's sockets that listen, as they start to: it binds port 0 (any free port, chosen by the
+    system at the bind, so no other process can take it between a check and the bind), and the test connects to the
+    port it got. Only the module's own name for the socket module is replaced, for the test."""
+    import types
+    listening = []
+
+    class _Recorded(socket.socket):
+        def listen(self, *args):
+            result = super().listen(*args)
+            listening.append(self)
+            return result
+
+    names = {name: getattr(socket, name) for name in dir(socket) if not name.startswith("__")}
+    monkeypatch.setattr(mod, "socket", types.SimpleNamespace(**{**names, "socket": _Recorded}))
+    return listening
 
 
 def test_the_heartbeat_goes_stale_while_the_accept_loop_is_blocked_and_returns_with_it(tmp_path, monkeypatch):
@@ -362,7 +372,7 @@ def test_the_heartbeat_goes_stale_while_the_accept_loop_is_blocked_and_returns_w
     #  stop with nobody connected. mutation: the loop does not say it has turned -> same.
     #  mutation: the timeout is caught after the closed-socket branch -> still turns, so that one
     #  is pinned by the order test below.)
-    port = _free_port()
+    listening = _listening_sockets(monkeypatch)
     hb = tmp_path / "hb"
     live = _Liveness()
     live.SILENT_AFTER_SECONDS = 1.5
@@ -389,7 +399,7 @@ def test_the_heartbeat_goes_stale_while_the_accept_loop_is_blocked_and_returns_w
     monkeypatch.setattr(mod.signal, "signal", lambda signum, handler: handlers.setdefault(signum, handler))
     monkeypatch.setattr(mod._connection_admission, "admit", _admit)
     monkeypatch.setattr(mod.settings, "sftp_host", "127.0.0.1")
-    monkeypatch.setattr(mod.settings, "sftp_port", port)
+    monkeypatch.setattr(mod.settings, "sftp_port", 0)
     monkeypatch.setattr(mod.settings, "sftp_host_key_path", str(tmp_path / "host_key"))
     monkeypatch.setattr(mod.settings, "sftp_write_progress_timeout_seconds", 0)
     # The database work the server keeps up on threads of its own, which nothing stops when the server
@@ -404,6 +414,9 @@ def test_the_heartbeat_goes_stale_while_the_accept_loop_is_blocked_and_returns_w
     threads_before = set(threading.enumerate())
     server = threading.Thread(target=mod.start_sftp_server, daemon=True)
     server.start()
+    _until(lambda: listening, what="the server to listen")
+    port = listening[0].getsockname()[1]
+    assert port != 0
     try:
         # 1. Idle, nobody connecting: the loop still TURNS -- it is not parked in accept() -- and so,
         #    well past the point at which a silent loop would be called dead, the file is still
@@ -558,10 +571,10 @@ def test_a_server_with_the_watchdog_switched_off_stays_healthy(tmp_path):
     #
     # In a fresh interpreter, so an enrolment at import time cannot hide behind the test
     # instance; judged by what the container sees -- the file keeps being beaten and the check
-    # passes -- not by the liveness object's tables.
-    port = _free_port()
+    # passes -- not by the liveness object's tables. Nothing connects to it, so it listens on whatever port the
+    # system gives it at its bind (0).
     hb = tmp_path / "hb"
-    r = subprocess.run([sys.executable, "-c", _DISABLED_WATCHDOG_SERVER, str(port), str(hb),
+    r = subprocess.run([sys.executable, "-c", _DISABLED_WATCHDOG_SERVER, "0", str(hb),
                         str(tmp_path / "host_key")],
                        cwd=str(ROOT), capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, r.stderr[-2000:]
