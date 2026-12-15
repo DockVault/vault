@@ -198,6 +198,17 @@ def refuse_ending_sessions(db, actor, target) -> None:
         raise _refused(NO_SESSIONS)
 
 
+def refuse_ending_sign_ins_of(db, actor, owner_id) -> None:
+    """Refuse a temporary administrator ``actor`` ending a sign-in of the account ``owner_id`` other than its own when
+    the administration admits that account (403, NO_SESSIONS): a device revoked or deleted, or its grant revoked; a
+    temporary credential deactivated or deleted, or its sessions ended. The routes ask it once the row is found and
+    the caller may manage it, before anything is locked or written; a plain read."""
+    if not is_one(actor) or owner_id is None or owner_id == actor.id:
+        return
+    from app.core.models import User
+    refuse_ending_sessions(db, actor, db.get(User, owner_id))
+
+
 def refuse_sftp_access(db, actor, target) -> None:
     """Refuse a temporary administrator ``actor`` a change to the SFTP access of ``target`` when the administration
     admits it (403, NO_SFTP_ACCESS): turning it on or off (off ends the account's SFTP sessions too), or its

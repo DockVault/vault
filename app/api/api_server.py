@@ -10639,6 +10639,14 @@ async def get_temp_credential_password(
     return handle_conditional_response(request, data)
 
 
+def _refuse_ending_a_managers_credential(db, current_user, temp_cred) -> None:
+    """A temporary administrator does not deactivate or delete a temporary credential of an account the
+    administration admits, or end its sessions (app/core/run_admins.py): a plain read, asked by each route that does
+    one of them before it writes anything."""
+    from app.core import run_admins
+    run_admins.refuse_ending_sign_ins_of(db, current_user, temp_cred.user_id)
+
+
 def _guard_temp_session_cred_mutation(current_user, temp_cred, perm: str):
     """For a temp session (scoped OR legacy NULL-scope): limit the target to credentials
     THIS temp cred created — never the main account's or a sibling's. A scoped session
@@ -10882,6 +10890,7 @@ async def deactivate_temp_credential(
     # Users can only deactivate their own, admins can deactivate any
     if not acts_as_admin(current_user) and temp_cred.user_id != current_user.id:
         raise HTTPException(status_code=403, detail="Access denied")
+    _refuse_ending_a_managers_credential(db, current_user, temp_cred)
     _guard_temp_session_cred_mutation(current_user, temp_cred, 'invalidate')
 
     # Deactivate the credential and force-close any live session for it.
@@ -10921,6 +10930,7 @@ async def delete_temp_credential(
     # Users can only delete their own, admins can delete any
     if not acts_as_admin(current_user) and temp_cred.user_id != current_user.id:
         raise HTTPException(status_code=403, detail="Access denied")
+    _refuse_ending_a_managers_credential(db, current_user, temp_cred)
     _guard_temp_session_cred_mutation(current_user, temp_cred, 'clear')
 
     cred_id = temp_cred.id
@@ -11159,6 +11169,10 @@ def _device_for_account_or_404(db, device_id, current_user):
         raise HTTPException(status_code=404, detail="Device not found")
     if not acts_as_admin(current_user) and device.user_id != current_user.id:
         raise HTTPException(status_code=404, detail="Device not found")
+    # A temporary administrator does not end a manager's device (app/core/run_admins.py): a plain read, before the
+    # route locks or writes anything.
+    from app.core import run_admins
+    run_admins.refuse_ending_sign_ins_of(db, current_user, device.user_id)
     return device
 
 
@@ -11520,6 +11534,7 @@ async def terminate_temp_credential_sessions(
     # Users can only terminate sessions for their own credentials, admins can terminate any
     if not acts_as_admin(current_user) and temp_cred.user_id != current_user.id:
         raise HTTPException(status_code=403, detail="Access denied")
+    _refuse_ending_a_managers_credential(db, current_user, temp_cred)
     _guard_temp_session_cred_mutation(current_user, temp_cred, 'invalidate')
 
     # Find and deactivate all active sessions for this credential

@@ -126,12 +126,16 @@ def _state(w, uid):
     sign-in."""
     def rows(table, **where):
         return sorted((sorted((k, repr(v)) for k, v in r.items()) for r in _rows(w, table, **where)), key=repr)
+    devices = [r["id"] for r in _rows(w, "devices", user_id=uid)]
     return {"user": rows("users", id=uid), "keys": rows("vault_member_keys", user_id=uid),
             "sessions": rows("active_sessions", user_id=uid), "grants": rows("auditor_grants", user_id=uid),
             "permissions": rows("user_endpoint_permissions", user_id=uid),
             "admin_grant": rows("admin_grants", user_id=uid), "ssh": rows("user_ssh_keys", user_id=uid),
             "changes": rows("credential_changes", target_user_id=uid),
-            "links": rows("password_reset_tokens", user_id=uid)}
+            "links": rows("password_reset_tokens", user_id=uid),
+            "devices": rows("devices", user_id=uid),
+            "device_grants": sorted((g for d in devices for g in rows("device_grants", device_id=d)), key=repr),
+            "credentials": rows("temporary_credentials", user_id=uid)}
 
 
 def _refused_and_unchanged(t, actor, method, path, body, uid, sentence):
@@ -540,22 +544,74 @@ def _live(w, uid):
     return [r["is_active"] and not r["revoked"] for r in _rows(w, "active_sessions", user_id=uid)]
 
 
+def _device_of(w, uid, vault=None, *, suspended=False):
+    """A device of ``uid``, written by hand as a registration writes one, granted ``vault`` when one is given: its id."""
+    from app.core.security import generate_device_secret, hash_device_secret
+    device = _insert(w, "devices", user_id=uid, label="laptop", secret_hash=hash_device_secret(generate_device_secret()),
+                     epoch=1, is_active=True, suspended=suspended)
+    if vault is not None:
+        _insert(w, "device_grants", device_id=device, vault_id=vault, is_active=True)
+    return device
+
+
+def _credential_of(w, uid):
+    """A temporary credential of ``uid`` with a live session, written by hand as a mint and its sign-in write them:
+    (its id, its name)."""
+    from datetime import datetime
+    from app.core.security import hash_password
+    from app.core.session_hash_utils import hash_session_token
+    name, now = "temp_" + uuid.uuid4().hex[:12], datetime.utcnow()
+    cred = _insert(w, "temporary_credentials", user_id=uid, temp_username=name, credential_hash=hash_password("x"),
+                   created_at=now, expires_at=now + timedelta(hours=1), deactivate_at=now + timedelta(minutes=30),
+                   is_active=True, is_used=True)
+    _insert(w, "active_sessions", session_token=hash_session_token(uuid.uuid4().hex), user_id=uid,
+            temp_credential_id=cred, ip_address="198.51.100.7", is_active=True, revoked=False)
+    return cred, name
+
+
+def _sign_in_ends(w, uid, vault):
+    """Each request that ends a sign-in of ``uid``'s other than its account's sessions, against a device or a temporary
+    credential of its own made for it: a device revoked, deleted, or its grant revoked; a temporary credential
+    deactivated, deleted or its sessions ended, by either route that does it."""
+    device = lambda: _device_of(w, uid, vault)  # noqa: E731
+    cred = lambda: _credential_of(w, uid)  # noqa: E731
+    return (("POST", f"/devices/{device()}/revoke"), ("DELETE", f"/devices/{device()}"),
+            ("POST", f"/devices/{device()}/grants/{vault}/revoke"),
+            ("POST", f"/temp-creds/{cred()[1]}/deactivate"), ("POST", f"/temp-creds/{cred()[1]}/delete"),
+            ("POST", f"/temp-creds/{cred()[1]}/terminate-sessions"),
+            ("POST", f"{UM}/temp-credentials/{cred()[0]}/deactivate"), ("DELETE", f"{UM}/temp-credentials/{cred()[0]}"))
+
+
 def test_a_temporary_administrator_cannot_end_a_managers_sessions(team):
-    """Against an administrator, a holder of a management grant and an auditor: 403 and the sentence, their sessions
-    alive. Against a person: ended. From an administrator of its own: ended."""
+    """Against an administrator, the holders of a management grant, an auditor and another temporary administrator:
+    ending their sessions, and revoking or deleting a device of theirs or its grant, and deactivating or deleting a
+    temporary credential of theirs or ending its sessions, are each refused with the sentence; their sessions,
+    devices, grants and credentials as they were. Against a person: each done. From an administrator of its own,
+    against a manager: each done."""
     w = team.w
-    for kind in ("administrator", "viewer", "auditor"):
-        uid = team.managers[kind]
+    for kind, uid in team.managers.items():
         _refused_and_unchanged(team, team.temporary, "POST", f"/users/{uid}/terminate-sessions", None, uid,
                                run_admins.NO_SESSIONS)
         assert _live(w, uid) == [True]
+        for method, path in _sign_in_ends(w, uid, team.vault):
+            _refused_and_unchanged(team, team.temporary, method, path, None, uid, run_admins.NO_SESSIONS)
+        assert _live(w, uid) == [True] * 6, kind
+        assert [r["is_active"] for r in _rows(w, "devices", user_id=uid)] == [True] * 3, kind
+        assert [r["is_active"] for r in _rows(w, "temporary_credentials", user_id=uid)] == [True] * 5, kind
     ann = _person(w, "ann")
     _session(w, ann)
     assert _call(w, team.temporary, "POST", f"/users/{ann}/terminate-sessions")[0] == 200
     assert _live(w, ann) == [False]
     boss = team.managers["administrator"]
     assert _call(w, team.root, "POST", f"/users/{boss}/terminate-sessions")[0] == 200
-    assert _live(w, boss) == [False]
+    assert _live(w, boss) == [False] * 6
+    # A person's devices and credentials, by the temporary administrator; a manager's, by an administrator of its own:
+    # each request done, and what it ends changed.
+    for actor, uid in ((team.temporary, ann), (team.root, boss)):
+        for method, path in _sign_in_ends(w, uid, team.vault):
+            before = _state(w, uid)
+            status, answer = _call(w, actor, method, path)
+            assert status == 200 and _state(w, uid) != before, (method, path, answer)
 
 
 def test_a_temporary_administrator_cannot_remove_a_managers_ssh_key(team):

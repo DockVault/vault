@@ -1079,7 +1079,9 @@ async def deactivate_temp_credential_by_id(
     # sibling (POST /temp-creds/{u}/deactivate). Without this, a scoped admin delegate
     # could deactivate the main account's or a sibling's credential via this parallel
     # router — the confinement is enforced on one router and absent on the other.
-    from app.api.api_server import _guard_temp_session_cred_mutation, _revoke_sessions
+    from app.api.api_server import (_guard_temp_session_cred_mutation, _refuse_ending_a_managers_credential,
+                                    _revoke_sessions)
+    _refuse_ending_a_managers_credential(db, current_user, temp_cred)
     _guard_temp_session_cred_mutation(current_user, temp_cred, 'invalidate')
 
     temp_cred.is_active = False
@@ -1123,7 +1125,9 @@ async def delete_temp_credential_by_id(
     # Confine a scoped temp session to creds it created, matching the app/api/api_server.py
     # sibling (POST /temp-creds/{u}/delete). Absent here, a scoped admin delegate could
     # destroy the main account's or a sibling's credential via this parallel router.
-    from app.api.api_server import _guard_temp_session_cred_mutation, _revoke_sessions
+    from app.api.api_server import (_guard_temp_session_cred_mutation, _refuse_ending_a_managers_credential,
+                                    _revoke_sessions)
+    _refuse_ending_a_managers_credential(db, current_user, temp_cred)
     _guard_temp_session_cred_mutation(current_user, temp_cred, 'clear')
 
     temp_username = temp_cred.temp_username
