@@ -77,8 +77,10 @@ export, a test, a send or a refusal); it only reads, and answers while the vault
 that account, of the open run or not: switched off, then deleted (or, when a legal hold or a compliance case keeps it,
 demoted, switched off and locked instead); ``--link-taken``, with ``--username`` only, records that its link was used by
 someone else. Without a name it removes only the accounts of runs that are not the open one, and says how many of the
-open run's were left (``kept_current``). It answers ``removed``, ``disabled``, ``left_over`` and ``kept_current``. The
-server removes the accounts of a closed run on its own, too (the sweeper).
+open run's were left (``kept_current``). It answers ``removed``, ``disabled`` (demoted, switched off and locked now,
+as a hold or a case keeps it), ``kept`` (found so already), ``left_over`` and ``kept_current``, and a ``message`` in
+words when an account was kept or left. The server removes the accounts of a closed run on its own, too (the
+sweeper).
 
 ``status`` is the deployment at a glance, for a managing operator's tooling: which surface the web address serves
 (``surface``: ``user`` on demand, ``combined`` otherwise), the image's ``version``, its ``profile`` (``standard`` or ``personal``,

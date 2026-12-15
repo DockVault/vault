@@ -816,6 +816,14 @@ def test_a_refused_deletion_leaves_the_account_demoted_locked_and_counted(linked
     rows, before = len(_rows(w, "audit_logs")), _rows(w, "users", id=a)
     assert _sweep(w) == _swept(kept=1)
     assert len(_rows(w, "audit_logs")) == rows and _rows(w, "users", id=a) == before
+    # The host's remove finds it kept as well, with no name (an account of a closed run, left over) and by name: it
+    # says so, and writes nothing.
+    for argv in ((), _named(first)):
+        answer, code, _err = _remove(capsys, *argv)
+        assert (code, answer) == (0, {"ok": True, "removed": 0, "disabled": 0, "kept": 1, "left_over": 1,
+                                      "kept_current": 0, "message": run_admins.KEPT_BY_A_HOLD.format(n=1)}), argv
+    assert answer["message"] == "1 account(s) kept by a legal hold or a compliance case: not deleted."
+    assert len(_rows(w, "audit_logs")) == rows and _rows(w, "users", id=a) == before
     # Still switched off, but its password known again (or its lock given an end): taken again, one row more each.
     from app.core.security import hash_password
     t = w.md.tables["users"]
@@ -1022,7 +1030,7 @@ def test_remove_without_a_name_leaves_the_open_runs_accounts(linked, capsys):
     _serve_the_administration(w)
     session = _session(w, _id(w, first), "admin")
     answer, code, _err = _remove(capsys)
-    assert (code, answer) == (0, {"ok": True, "removed": 2, "disabled": 0, "left_over": 0, "kept_current": 2,
+    assert (code, answer) == (0, {"ok": True, "removed": 2, "disabled": 0, "kept": 0, "left_over": 0, "kept_current": 2,
                                   "message": run_admins.KEPT_CURRENT.format(n=2)}), answer
     assert answer["message"] == ("2 account(s) of the running administration were left: name each to remove it "
                                  "(--username).")
@@ -1042,7 +1050,8 @@ def test_remove_without_a_name_leaves_the_open_runs_accounts(linked, capsys):
             for r in _rows(w, "audit_logs", action="account_invitation_revoked")] == ["deactivated"]
     # By name, an account of the open run: its session ended, its account gone; the other one stays.
     answer, code, _err = _remove(capsys, *_named(first))
-    assert (code, answer) == (0, {"ok": True, "removed": 1, "disabled": 0, "left_over": 0, "kept_current": 0}), answer
+    assert (code, answer) == (0, {"ok": True, "removed": 1, "disabled": 0, "kept": 0, "left_over": 0,
+                                  "kept_current": 0}), answer
     assert _rows(w, "users", username=first) == [] and _rows(w, "users", username=second)[0]["is_active"] is True
     assert [c["session_id"] for c in w.closed].count(str(session)) == 1
     removed = _removed_rows(w)[-1]
@@ -1054,7 +1063,7 @@ def test_remove_without_a_name_leaves_the_open_runs_accounts(linked, capsys):
     assert (deleted["username"], deleted["details"]["by"]) == ("operator@host", "host operator")
     # Nothing left over: nothing to do, and the open run's account is still said.
     answer, code, _err = _remove(capsys)
-    assert (code, answer) == (0, {"ok": True, "removed": 0, "disabled": 0, "left_over": 0, "kept_current": 1,
+    assert (code, answer) == (0, {"ok": True, "removed": 0, "disabled": 0, "kept": 0, "left_over": 0, "kept_current": 1,
                                   "message": run_admins.KEPT_CURRENT.format(n=1)})
 
 
@@ -1084,7 +1093,8 @@ def test_an_account_of_the_open_run_whose_switch_off_fails_is_still_removed(link
     change = _a_held_change(w, a, first, person)
     left = _fails(monkeypatch, "_account_lost_standing", a, 1)
     answer, code, _err = _remove(capsys, *_named(first))
-    assert (code, answer) == (0, {"ok": True, "removed": 1, "disabled": 0, "left_over": 0, "kept_current": 0})
+    assert (code, answer) == (0, {"ok": True, "removed": 1, "disabled": 0, "kept": 0, "left_over": 0,
+                                  "kept_current": 0})
     assert left == [0]
     assert _failed_rows(w) == [(None, None, "failure", str(a),
                                 {"run_id": w.run, "target_username": first, "outcome": "switched_off_unsettled"})]
@@ -1094,7 +1104,7 @@ def test_an_account_of_the_open_run_whose_switch_off_fails_is_still_removed(link
 
 def test_remove_kept_by_a_case_says_it_was_disabled(linked, capsys):
     """A compliance case keeps the account the host names: it is demoted, switched off and locked instead, and the
-    answer says so."""
+    answer says so, in a count and in words."""
     w = linked
     _person(w, "root", role=m.RoleEnum.ADMIN)
     first, _token_ = _made(capsys)
@@ -1102,7 +1112,8 @@ def test_remove_kept_by_a_case_says_it_was_disabled(linked, capsys):
     _serve_the_administration(w)
     _kept_by(w, "case", a)
     answer, code, _err = _remove(capsys, *_named(first))
-    assert (code, answer) == (0, {"ok": True, "removed": 0, "disabled": 1, "left_over": 0, "kept_current": 0})
+    assert (code, answer) == (0, {"ok": True, "removed": 0, "disabled": 1, "kept": 0, "left_over": 0, "kept_current": 0,
+                                  "message": run_admins.KEPT_BY_A_HOLD.format(n=1)}), answer
     (row,) = _rows(w, "users", id=a)
     assert (row["role"], row["is_active"], row["is_locked"]) == (m.RoleEnum.USER, False, True)
     (removed,) = _removed_rows(w)

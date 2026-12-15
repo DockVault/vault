@@ -570,6 +570,9 @@ REFUSED = "refused"
 
 NOT_ONE = "{name} is not a temporary administrator. Nothing was removed."
 KEPT_CURRENT = "{n} account(s) of the running administration were left: name each to remove it (--username)."
+# What the host's remove says of the accounts a legal hold or a compliance case keeps from their deletion: demoted,
+# switched off and locked by this remove (disabled), or found so already (kept).
+KEPT_BY_A_HOLD = "{n} account(s) kept by a legal hold or a compliance case: not deleted."
 
 
 def _close_reason(db, run_id, made_at):
@@ -716,10 +719,12 @@ def remove(db, api, *, username=None, link_taken: bool = False) -> dict:
     is the removed row's reason. With no name, the accounts of every run that is not the open one (the clean-up, which
     never ends a session of the open run), and how many of the open run were left. One account per transaction.
     Refused (Refused) for a name that is no temporary administrator. What the database refuses is raised (the host
-    answers busy). Returns the answer's counts: ``removed``, ``disabled``, ``left_over`` (the accounts of no open run
-    still in the database) and ``kept_current``, with ``message`` when that is above 0."""
+    answers busy). Returns the answer's counts: ``removed``; ``disabled`` (a legal hold or a compliance case kept it
+    from its deletion: demoted, switched off and locked instead); ``kept`` (found kept so already: nothing written);
+    ``left_over`` (the accounts of no open run still in the database); ``kept_current``; and ``message``, in words,
+    when an account was kept (disabled or kept) or ``kept_current`` is above 0."""
     from app.core.models import User
-    done = {DELETED: 0, DISABLED: 0}
+    done = {DELETED: 0, DISABLED: 0, LEFT_KEPT: 0}
     kept_current = 0
     if username is not None:
         user = db.query(User).filter(User.username == username).first()
@@ -743,11 +748,16 @@ def remove(db, api, *, username=None, link_taken: bool = False) -> dict:
             outcome = _remove_one(db, api, user_id, reason=REMOVED_BY_OPERATOR, by_operator=True)
             if outcome in done:
                 done[outcome] += 1
-    answer = {"removed": done[DELETED], "disabled": done[DISABLED], "left_over": counts(db)["left_over"],
-              "kept_current": kept_current}
+    answer = {"removed": done[DELETED], "disabled": done[DISABLED], "kept": done[LEFT_KEPT],
+              "left_over": counts(db)["left_over"], "kept_current": kept_current}
     db.rollback()
+    said = []
+    if done[DISABLED] or done[LEFT_KEPT]:
+        said.append(KEPT_BY_A_HOLD.format(n=done[DISABLED] + done[LEFT_KEPT]))
     if kept_current:
-        answer["message"] = KEPT_CURRENT.format(n=kept_current)
+        said.append(KEPT_CURRENT.format(n=kept_current))
+    if said:
+        answer["message"] = " ".join(said)
     return answer
 
 
