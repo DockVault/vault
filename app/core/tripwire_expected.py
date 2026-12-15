@@ -191,8 +191,11 @@ def _audit(db, action: str, user, address: Optional[str], entry, extra: Optional
 
 def add(db, *, detector_id, match, reason, days=None, actor, address: Optional[str] = None,
         now: Optional[datetime] = None):
-    """Add an entry and its audit row to ``db``'s transaction (the caller commits); the entry."""
+    """Add an entry and its audit row to ``db``'s transaction (the caller commits); the entry. A temporary
+    administrator of the administration on demand may not (403, app/core/run_admins.py refuse_expected)."""
+    from app.core import run_admins
     from app.core.models import TripwireExpected
+    run_admins.refuse_expected(actor)
     detector = check_detector(detector_id)
     kept = normalize_match(match)
     why = check_reason(reason)

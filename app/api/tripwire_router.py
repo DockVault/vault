@@ -38,6 +38,7 @@ from app.api.activity_viewer import require_activity_viewer
 from app.api.managed_settings_router import limit_statements
 from app.api.user_management_api import require_interactive_admin
 from app.core import fixed_step_up
+from app.core import run_admins
 from app.core import tripwire
 from app.core import tripwire_decoys as decoys
 from app.core import tripwire_expected as expected
@@ -99,6 +100,9 @@ def _precheck(body: ExpectedIn) -> None:
 @router.post("/detection/expected")
 def add_expected(body: ExpectedIn, request: Request, current_user: User = Depends(require_interactive_admin),
                  db: Session = Depends(get_db)):
+    # A temporary administrator may not mark a detection expected (it lasts past its run): refused before anything
+    # is read or the second factor asked (app/core/run_admins.py). Removing one stays its to do.
+    run_admins.refuse_expected(current_user)
     limit_statements(db)
     try:
         _precheck(body)

@@ -110,6 +110,9 @@ NO_VALUE_REMOVAL = ("A temporary administrator cannot ask for a removal of the v
 # A legal hold stands until another person confirms or releases it, or it lapses (app/core/legal_holds.py).
 NO_HOLD = ("A temporary administrator cannot place a legal hold: it stands past its run. An administrator with an "
            "account of its own can, or an auditor.")
+# A detection marked expected is kept from alerts and email for days (app/core/tripwire_expected.py).
+NO_EXPECTED = ("A temporary administrator cannot mark a detection expected: it lasts past its run. An administrator "
+               "with an account of its own can.")
 
 
 def reaches_a_manager(db, target) -> bool:
@@ -250,6 +253,14 @@ def refuse_temporary(guard):
         guard(db, user, request)
     check.action = getattr(guard, "action", None)
     return check
+
+
+def refuse_expected(actor) -> None:
+    """Refuse a temporary administrator ``actor`` marking a detection expected, which lasts past its run (403,
+    NO_EXPECTED). Asked by the route before anything is read or the step-up asked, and by tripwire_expected.add.
+    Removing an entry stays allowed."""
+    if is_one(actor):
+        raise _refused(NO_EXPECTED)
 
 
 def refuse_sooner(actor) -> None:

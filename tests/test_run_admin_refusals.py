@@ -850,6 +850,38 @@ def test_a_temporary_administrator_cannot_place_a_legal_hold(team, monkeypatch):
     assert asked == ["compliance.hold.place"]
 
 
+def test_a_temporary_administrator_cannot_mark_a_detection_expected(team, monkeypatch):
+    """A detection marked expected is kept from alerts and email for days, long past a run, and could keep quiet what
+    the run itself sets off: marked by a temporary administrator it is refused with the sentence, before the step-up,
+    and nothing is written, by the route and by the step itself. Removing an entry stays its to do (on to the
+    step-up). An administrator of its own goes on to the step-up to mark one."""
+    from fastapi import HTTPException
+    from app.core import tripwire, tripwire_expected
+    w = team.w
+    asked = _stepping_up(monkeypatch)
+    detector = next(iter(tripwire.load_detectors()))
+    body = {"detector": detector, "match": {"decoy_id": "env-decoy"}, "reason": "a support visit", "days": 7}
+    audit = len(_rows(w, "audit_logs"))
+    assert _call(w, team.temporary, "POST", "/detection/expected", body) == (403, {"detail": run_admins.NO_EXPECTED})
+    assert asked == [] and _rows(w, "tripwire_expected") == [] and len(_rows(w, "audit_logs")) == audit
+    with w.factory() as db:
+        with pytest.raises(HTTPException) as refused:
+            tripwire_expected.add(db, detector_id=detector, match=body["match"], reason=body["reason"], days=7,
+                                  actor=db.get(m.User, team.temporary))
+        assert (refused.value.status_code, refused.value.detail) == (403, run_admins.NO_EXPECTED)
+        db.rollback()
+    assert _rows(w, "tripwire_expected") == [] and len(_rows(w, "audit_logs")) == audit
+    assert _call(w, team.root, "POST", "/detection/expected", body) == (428, {"detail": "step-up"})
+    assert asked == [tripwire.MODE_STEP_UP]
+    with w.factory() as db:
+        entry = tripwire_expected.add(db, detector_id=detector, match=body["match"], reason=body["reason"], days=7,
+                                      actor=db.get(m.User, team.root))
+        db.commit()
+        entry = entry.id
+    assert _call(w, team.temporary, "DELETE", f"/detection/expected/{entry}") == (428, {"detail": "step-up"})
+    assert asked == [tripwire.MODE_STEP_UP] * 2
+
+
 def test_a_temporary_administrator_may_unlock_a_person_and_change_their_limits_and_entitlements(team):
     """A locked person unlocked, their storage, vault count and file size limits set and an entitlement given: each
     made, by the routes an administrator uses."""
