@@ -5827,8 +5827,11 @@ async def create_log_token(
     db: Session = Depends(get_db),
 ):
     """Mint a log-pull token. Returns the plaintext EXACTLY ONCE (only the hash is stored). The
-    audit row records the name/scope/prefix — NEVER the plaintext."""
+    audit row records the name/scope/prefix — NEVER the plaintext. Never for a temporary administrator: a token
+    outlives its run (app/core/run_admins.py)."""
+    from app.core import run_admins
     from app.core.models import LogPullToken
+    run_admins.refuse_log_token(current_user)
     name = (payload.get("name") or "").strip() if isinstance(payload, dict) else ""
     scope = log_pull.validate_scope(payload.get("scope") if isinstance(payload, dict) else None)
     if not name or len(name) > 100:
@@ -30788,8 +30791,10 @@ async def grant_user_permission(
     db: Session = Depends(get_db)
 ):
     """Atomically grant a functionality group and its dependencies."""
+    from app.core import run_admins
     from app.core.api_catalog import GRANTABLE_API_CATALOG
     from app.core.endpoint_permissions import grant_endpoint_permission
+    run_admins.refuse_permissions(current_user)
 
     target_user = db.query(User).filter(User.id == user_id).first()
     if not target_user:
@@ -30850,8 +30855,10 @@ async def revoke_user_permission(
     db: Session = Depends(get_db)
 ):
     """Atomically revoke a group and every group that depends on it."""
+    from app.core import run_admins
     from app.core.api_catalog import GRANTABLE_API_CATALOG
     from app.core.endpoint_permissions import revoke_endpoint_permission
+    run_admins.refuse_permissions(current_user)
 
     target_user = db.query(User).filter(User.id == user_id).first()
     if not target_user:

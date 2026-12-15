@@ -62,6 +62,7 @@ from app.core import auditor_rights as rights
 from app.core import fixed_step_up
 from app.core import cases as _cases  # noqa: F401 -- registers the host's approve and reject steps
 from app.core import legal_holds  # noqa: F401 -- registers the host's confirm-hold step
+from app.core import run_admins
 from app.core.admin_power import acts_as_admin
 from app.core.database import get_db
 from app.core.models import User
@@ -278,6 +279,7 @@ def propose_auditor_grant(body: Proposal, request: Request,
                           current_user: User = Depends(require_interactive_admin), db: Session = Depends(get_db)):
     """Propose the auditor right for an account. A second, independent administrator approves it."""
     from app.core import credential_changes as cc
+    run_admins.refuse_auditor_rights(current_user)
     limit_statements(db)
     if not rights.access_enabled():
         raise HTTPException(status_code=409, detail=ACCESS_OFF)
@@ -325,6 +327,7 @@ def approve_auditor_grant(grant_id: uuid.UUID, request: Request,
     """Approve a proposal, as the independent second administrator. The grant is bound to the account's
     authenticator as it is now, and lasts COMPLIANCE_AUDITOR_GRANT_DAYS."""
     from app.core import credential_changes as cc
+    run_admins.refuse_auditor_rights(current_user)
     limit_statements(db)
     if not rights.access_enabled():
         raise HTTPException(status_code=409, detail=ACCESS_OFF)
@@ -347,6 +350,7 @@ def reject_auditor_grant(grant_id: uuid.UUID, body: Reason, request: Request,
                          current_user: User = Depends(require_interactive_admin), db: Session = Depends(get_db)):
     """Turn a proposal down, with a reason: an administrator other than the one who proposed it and the
     account it is for."""
+    run_admins.refuse_auditor_rights(current_user)
     limit_statements(db)
 
     def check(g):
@@ -399,6 +403,7 @@ def revoke_auditor_right(user_id: uuid.UUID, body: Optional[OptionalReason] = Bo
                          current_user: User = Depends(require_interactive_admin), db: Session = Depends(get_db)):
     """Take back an account's auditor right, or withdraw its proposal. One administrator is enough: it only
     removes power. Works while compliance access is turned off."""
+    run_admins.refuse_auditor_rights(current_user)
     limit_statements(db)
     grant = rights.open_grant(db, user_id, lock=True)
     if grant is None:

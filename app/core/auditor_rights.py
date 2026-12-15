@@ -470,7 +470,9 @@ def record_refusal(db, *, actor, step: str, reason: str, user=None, grant=None, 
 def propose(db, user, *, proposer, note: Optional[str] = None, now: Optional[datetime] = None):
     """Propose the auditor right for ``user``, by the administrator ``proposer``, in the caller's transaction.
     The caller has checked the preconditions; the one-open-grant index refuses a second open grant."""
+    from app.core import run_admins
     from app.core.models import AuditorGrant
+    run_admins.refuse_auditor_rights(proposer)
     from app.core.security import seal_case_field
     now = now or utcnow()
     grant = AuditorGrant(id=uuid.uuid4(), user_id=user.id, username_at_grant=user.username, status="proposed",
@@ -490,7 +492,9 @@ def propose(db, user, *, proposer, note: Optional[str] = None, now: Optional[dat
 def approve(db, grant, *, approver=None, now: Optional[datetime] = None):
     """Approve ``grant`` (locked by the caller, checked by the caller), by ``approver`` or, with None, the
     server's operator on the host: bind it to the account's TOTP enrollment active now, and start its time."""
+    from app.core import run_admins
     from app.core.models import User
+    run_admins.refuse_auditor_rights(approver)
     now = now or utcnow()
     holder = db.get(User, grant.user_id)
     totp = active_totp(db, grant.user_id)
@@ -527,7 +531,9 @@ def _no_longer_open(db, grant) -> None:
 
 def reject(db, grant, *, rejecter, reason: str, now: Optional[datetime] = None):
     """Turn the proposal ``grant`` down (locked and checked by the caller)."""
+    from app.core import run_admins
     from app.core.security import seal_case_field
+    run_admins.refuse_auditor_rights(rejecter)
     now = now or utcnow()
     grant.status = "rejected"
     _no_longer_open(db, grant)
@@ -545,7 +551,9 @@ def revoke(db, grant, *, actor=None, reason: Optional[str] = None, because: Opti
     """Take back the open ``grant`` (a proposal too), by ``actor`` or, with None, the server's operator.
     ``because``: the proposal is withdrawn because its proposer lost their standing (demoted, deactivated,
     locked or deleted)."""
+    from app.core import run_admins
     from app.core.security import seal_case_field
+    run_admins.refuse_auditor_rights(actor)
     now = now or utcnow()
     before = grant.status
     grant.status = "revoked"

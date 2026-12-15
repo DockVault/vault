@@ -301,3 +301,69 @@ def test_a_temporary_administrator_cannot_make_an_administrator(team, monkeypatc
             api._record_admin_grant(db, db.get(m.User, ann), by=db.get(m.User, team.temporary))
         assert (refused.value.status_code, {"detail": refused.value.detail}) == no
         api._record_admin_grant(db, db.get(m.User, ann), by=db.get(m.User, team.root))
+
+
+# --------------------------------------------------------------------------- what people may do
+
+def test_a_temporary_administrator_cannot_change_what_people_may_do(team):
+    """A grant to a person or to itself, and the revocation of a management grant: 403 and the sentence, the
+    permissions as they were. An administrator with an account of its own makes both."""
+    w = team.w
+    ann, viewer = _person(w, "ann"), team.managers["viewer"]
+    for actor_target, method, path, body in (
+            (ann, "POST", "/permissions/users/{}/grant", {"endpoint_group": "FILE_UPLOAD"}),
+            (team.temporary, "POST", "/permissions/users/{}/grant", {"endpoint_group": "AUDIT_VIEW"}),
+            (viewer, "DELETE", "/permissions/users/{}/revoke/USER_VIEW", None)):
+        _refused_and_unchanged(team, team.temporary, method, path.format(actor_target), body, actor_target,
+                               run_admins.NO_PERMISSIONS)
+    status, answer = _call(w, team.root, "POST", f"/permissions/users/{ann}/grant", {"endpoint_group": "FILE_UPLOAD"})
+    assert status == 200, answer
+    status, answer = _call(w, team.root, "DELETE", f"/permissions/users/{viewer}/revoke/USER_VIEW")
+    assert status == 200, answer
+    assert "USER_VIEW" not in {r["group_name"] for r in _rows(w, "user_endpoint_permissions", user_id=viewer)}
+
+
+# --------------------------------------------------------------------------- auditor rights
+
+def test_a_temporary_administrator_cannot_take_part_in_auditor_rights(team):
+    """Proposing an auditor right, approving, rejecting and revoking one: 403 and the sentence at each route,
+    whatever compliance access says, the grants as they were; and the steps themselves refuse it, whatever route asks.
+    An administrator with an account of its own goes on past the refusal, and revokes."""
+    from fastapi import HTTPException
+    from app.core import auditor_rights
+    w = team.w
+    ann, auditor = _person(w, "ann"), team.managers["auditor"]
+    grant = _rows(w, "auditor_grants", user_id=auditor)[0]["id"]
+    requests = (("POST", "/compliance/auditor-grants", {"user_id": str(ann)}, ann),
+                ("POST", f"/compliance/auditor-grants/{grant}/approve", None, auditor),
+                ("POST", f"/compliance/auditor-grants/{grant}/reject", {"reason": "no"}, auditor),
+                ("DELETE", f"/users/{auditor}/auditor", None, auditor))
+    for method, path, body, uid in requests:
+        _refused_and_unchanged(team, team.temporary, method, path, body, uid, run_admins.NO_AUDITOR_RIGHTS)
+    with w.factory() as db:
+        temporary, row = db.get(m.User, team.temporary), db.get(m.AuditorGrant, grant)
+        for step in (lambda: auditor_rights.propose(db, db.get(m.User, ann), proposer=temporary),
+                     lambda: auditor_rights.approve(db, row, approver=temporary),
+                     lambda: auditor_rights.reject(db, row, rejecter=temporary, reason="no"),
+                     lambda: auditor_rights.revoke(db, row, actor=temporary)):
+            with pytest.raises(HTTPException) as refused:
+                step()
+            assert (refused.value.status_code, refused.value.detail) == (403, run_admins.NO_AUDITOR_RIGHTS)
+        db.rollback()
+    for method, path, body, _uid in requests[:3]:
+        assert _call(w, team.root, method, path, body)[1] != {"detail": run_admins.NO_AUDITOR_RIGHTS}
+    status, answer = _call(w, team.root, "DELETE", f"/users/{auditor}/auditor")
+    assert status == 200 and _rows(w, "auditor_grants", user_id=auditor)[0]["status"] == "revoked", answer
+
+
+# --------------------------------------------------------------------------- a log-pull token
+
+def test_a_temporary_administrator_cannot_mint_a_log_token(team):
+    """A log-pull token signs in to the logs after the run: refused with the sentence, none written. An administrator
+    with an account of its own mints one."""
+    w = team.w
+    body = {"name": "pull", "scope": ["web"]}
+    assert _call(w, team.temporary, "POST", "/settings/logs", body) == (403, {"detail": run_admins.NO_LOG_TOKEN})
+    assert _rows(w, "log_pull_tokens") == []
+    status, answer = _call(w, team.root, "POST", "/settings/logs", body)
+    assert status == 200 and len(_rows(w, "log_pull_tokens")) == 1, answer

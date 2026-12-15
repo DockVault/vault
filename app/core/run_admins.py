@@ -73,6 +73,12 @@ NOT_TURNED_BACK_ON = "A temporary administrator cannot be turned back on. Make a
 NO_ROLE = "A temporary administrator cannot change anyone's role. An administrator with an account of its own can."
 NO_ADMINISTRATOR = ("A temporary administrator cannot make anyone an administrator. An administrator with an account "
                     "of its own can.")
+NO_PERMISSIONS = ("A temporary administrator cannot change what people may do. An administrator with an account of "
+                  "its own can.")
+NO_AUDITOR_RIGHTS = ("A temporary administrator cannot propose, approve, reject or revoke an auditor right. An "
+                     "administrator with an account of its own can.")
+NO_LOG_TOKEN = ("A temporary administrator cannot make a log-pull token. An administrator with an account of its own "
+                "can.")
 
 
 def reaches_a_manager(db, target) -> bool:
@@ -119,6 +125,27 @@ def refuse_promotion(by) -> None:
     made."""
     if is_one(by):
         raise _refused(NO_ADMINISTRATOR)
+
+
+def refuse_permissions(actor) -> None:
+    """Refuse a temporary administrator ``actor`` a grant or a revocation of what anyone may do (403,
+    NO_PERMISSIONS)."""
+    if is_one(actor):
+        raise _refused(NO_PERMISSIONS)
+
+
+def refuse_auditor_rights(actor) -> None:
+    """Refuse a temporary administrator ``actor`` any part in an auditor right: proposing, approving, rejecting or
+    revoking one (403, NO_AUDITOR_RIGHTS). Asked by the routes first and by each step of app/core/auditor_rights.py."""
+    if is_one(actor):
+        raise _refused(NO_AUDITOR_RIGHTS)
+
+
+def refuse_log_token(actor) -> None:
+    """Refuse a temporary administrator ``actor`` a log-pull token, which reads the logs after its run (403,
+    NO_LOG_TOKEN)."""
+    if is_one(actor):
+        raise _refused(NO_LOG_TOKEN)
 
 
 def refuse_turning_back_on(target) -> None:
