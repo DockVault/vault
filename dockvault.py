@@ -107,6 +107,47 @@ def enable_windows_vt():
         pass
 
 
+def on_windows():
+    """Whether this runs on Windows (asked through here, so a test can take the Windows paths on another system)."""
+    return os.name == "nt"
+
+
+# GetStdHandle's STD_INPUT_HANDLE, (DWORD)-10.
+STD_INPUT_HANDLE = 0xFFFFFFF6
+
+
+def stdin_is_a_console():
+    """Whether standard input is a Windows console that someone types at: GetConsoleMode answers for its handle. No for
+    a pipe, a file or no handle at all (Git Bash's own window, mintty, gives a program pipes), on any failure, and
+    anywhere but Windows."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        # A handle of its own on the DLL, so the argument and result types set here change no other caller's.
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetStdHandle.argtypes = [wintypes.DWORD]
+        kernel32.GetStdHandle.restype = wintypes.HANDLE
+        kernel32.GetConsoleMode.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel32.GetConsoleMode.restype = wintypes.BOOL
+        handle = kernel32.GetStdHandle(STD_INPUT_HANDLE)
+        mode = wintypes.DWORD()
+        return bool(handle) and bool(kernel32.GetConsoleMode(handle, ctypes.byref(mode)))
+    except Exception:  # noqa: BLE001 -- no answer is a no: the caller then shows nothing
+        return False
+
+
+def terminal_device():
+    """Where a secret meant for the terminal alone is written: the controlling terminal, /dev/tty. On Windows CON, but
+    only while standard input is a console someone types at (stdin_is_a_console): CON opens, and takes what is
+    written, for a console nobody sees as well (Git Bash's own window; a scheduled task; a program started with no
+    window), so there the answer is None: there is no terminal."""
+    if not on_windows():
+        return "/dev/tty"
+    return "CON" if stdin_is_a_console() else None
+
+
 class Palette:
     """Active colour codes — real ANSI when enabled, empty strings when not. One per run."""
 
@@ -374,6 +415,12 @@ ADMIN_ACTIONS = (
     ("account-list", "List the temporary administrators: this run's, and any left over"),
     ("account-remove", "Remove temporary administrators: those left over, or one by name"),
 )
+# Why `admin account` makes nothing without a terminal, and, on Windows, where it can run: CON is a terminal only while
+# standard input is a console someone types at (terminal_device), which Git Bash's own window is not.
+ADMIN_NO_TERMINAL = ("No terminal to show its one-time link on: the link goes to a terminal only, never to this output "
+                     "or to a file. Run it in a terminal on this server.")
+ADMIN_NO_TERMINAL_WINDOWS = ("On Windows that is a console you type in: in Git Bash, run it with winpty (winpty python "
+                             "dockvault.py admin account), or run it from PowerShell or cmd.")
 # A temporary administrator's name, as the vault draws it and the doors refuse it (app/core/run_admins.py, DRAWN): the
 # prefix and 20 lowercase hexadecimal characters, as typed.
 RUN_ADMIN_NAME = re.compile(r"run-admin-[0-9a-f]{20}")
@@ -12472,11 +12519,14 @@ class DockVault:
             print(self.pal.paint("  %s." % line, "yellow"))
 
     def _terminal(self):
-        """The controlling terminal (/dev/tty, or CON on Windows), open to write, or None when there is none. A
-        temporary administrator's one-time link goes there only: never to standard output, which a log or a pipe may
-        keep, and never to a file."""
+        """The controlling terminal (terminal_device: /dev/tty, or on Windows CON while standard input is a console
+        someone types at), open to write, or None when there is none. A temporary administrator's one-time link goes
+        there only: never to standard output, which a log or a pipe may keep, and never to a file."""
+        device = terminal_device()
+        if device is None:
+            return None
         try:
-            return open("CON" if os.name == "nt" else "/dev/tty", "w")
+            return open(device, "w")
         except OSError:
             return None
 
@@ -12484,35 +12534,35 @@ class DockVault:
         """admin account: a temporary administrator for the running administration, its name and what to do with
         its one-time link on the output, the link on the terminal alone. Refused, before the vault makes anything,
         while the administration does not run, while the running container does not publish it, or with no terminal
-        to show the link on."""
+        to show the link on. The terminal is taken first, so with none the vault is not asked anything."""
         pal = self.pal
         env = self._admin_env()
-        state = self._admin_ask("admin-surface", "status")
-        word = admin_state_word(state)
-        if word == "starting":
-            self._admin_refused("The administration is still starting: ask again once python dockvault.py admin "
-                                "status says it runs. Nothing was made.")
-        if word != "running":
-            self._admin_refused("The administration on demand is not running. Start it first: python dockvault.py "
-                                "admin start --minutes N. Nothing was made.")
-        inside = state.get("port")
-        wanted = _port_or(str(env.get("ADMIN_API_PORT") or "").strip() or None, 8001)
-        bound = self._admin_published(inside if isinstance(inside, int) else wanted)
-        loopback = [port for address, port in (bound or []) if address == ADMIN_BIND]
-        if bound is not None and not loopback:
-            self._admin_refused("The running vault container does not publish it on this server's loopback, so "
-                                "nothing reaches it: run python dockvault.py restart, which names "
-                                "deploy/docker-compose.admin-on-demand.yml. Nothing was made.")
-        port = loopback[0] if loopback else admin_host_port(env)
-        url = str(env.get("ADMIN_SURFACE_URL") or "").strip().rstrip("/")
-        if not url:
-            name, _note = admin_reach_name(env)
-            url = "https://%s:%d" % (name or "<the vault's name>", port)
         terminal = self._terminal()
         if terminal is None:
-            self._admin_refused("No terminal to show its one-time link on: the link goes to a terminal only, never to "
-                                "this output or to a file. Run it in a terminal on this server. Nothing was made.")
+            self._admin_refused(" ".join([ADMIN_NO_TERMINAL] + ([ADMIN_NO_TERMINAL_WINDOWS] if on_windows() else [])
+                                         + ["Nothing was made."]))
         try:
+            state = self._admin_ask("admin-surface", "status")
+            word = admin_state_word(state)
+            if word == "starting":
+                self._admin_refused("The administration is still starting: ask again once python dockvault.py admin "
+                                    "status says it runs. Nothing was made.")
+            if word != "running":
+                self._admin_refused("The administration on demand is not running. Start it first: python "
+                                    "dockvault.py admin start --minutes N. Nothing was made.")
+            inside = state.get("port")
+            wanted = _port_or(str(env.get("ADMIN_API_PORT") or "").strip() or None, 8001)
+            bound = self._admin_published(inside if isinstance(inside, int) else wanted)
+            loopback = [port for address, port in (bound or []) if address == ADMIN_BIND]
+            if bound is not None and not loopback:
+                self._admin_refused("The running vault container does not publish it on this server's loopback, so "
+                                    "nothing reaches it: run python dockvault.py restart, which names "
+                                    "deploy/docker-compose.admin-on-demand.yml. Nothing was made.")
+            port = loopback[0] if loopback else admin_host_port(env)
+            url = str(env.get("ADMIN_SURFACE_URL") or "").strip().rstrip("/")
+            if not url:
+                name, _note = admin_reach_name(env)
+                url = "https://%s:%d" % (name or "<the vault's name>", port)
             made = self._admin_ask("admin-account", "make")
             name, path = made.get("username"), made.get("path")
             if not (isinstance(name, str) and RUN_ADMIN_NAME.fullmatch(name)

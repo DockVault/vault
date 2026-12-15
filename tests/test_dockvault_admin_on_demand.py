@@ -611,28 +611,31 @@ def test_admin_account_refuses_before_asking_when_not_running(tmp_path, monkeypa
     assert stopped.value.code == 2
     out = " ".join(capsys.readouterr().out.split())
     assert said + " Nothing was made." in out
-    assert tool.calls == [["admin-surface", "status"]] and app.shown == []
+    # The terminal was taken first, and closed with nothing written to it.
+    assert tool.calls == [["admin-surface", "status"]] and app.shown == [""]
 
 
 def test_admin_account_refuses_before_asking_without_a_terminal_or_a_publish(tmp_path, monkeypatch, capsys):
-    """The link goes to a terminal only: with none to show it on, nothing is made. Nor while the running container
-    does not publish the administration, which nothing then reaches."""
+    """The link goes to a terminal only: with none to show it on, nothing is made, and the vault is not asked anything.
+    Nor while the running container does not publish the administration, which nothing then reaches."""
     app, tool, _ = _app(tmp_path, monkeypatch, ON_DEMAND_ENV, {"admin-surface status": _running(30)})
     monkeypatch.setattr(app, "_terminal", lambda: None)
+    monkeypatch.setattr(dv, "on_windows", lambda: False)
     with pytest.raises(SystemExit) as stopped:
         app.admin(_admin("account"))
     assert stopped.value.code == 2
     out = " ".join(capsys.readouterr().out.split())
     assert ("No terminal to show its one-time link on: the link goes to a terminal only, never to this output or to a "
             "file. Run it in a terminal on this server. Nothing was made.") in out
-    assert tool.calls == [["admin-surface", "status"]]
+    assert "winpty" not in out
+    assert tool.calls == []
     app, tool, _ = _app(tmp_path, monkeypatch, ON_DEMAND_ENV, {"admin-surface status": _running(30)})
     monkeypatch.setattr(app, "_admin_published", lambda inside: [])
     with pytest.raises(SystemExit) as stopped:
         app.admin(_admin("account"))
     assert stopped.value.code == 2
     assert "does not publish it on this server's loopback" in capsys.readouterr().out
-    assert tool.calls == [["admin-surface", "status"]] and app.shown == []
+    assert tool.calls == [["admin-surface", "status"]] and app.shown == [""]
 
 
 def test_a_refused_make_prints_the_vaults_sentence_and_shows_nothing(tmp_path, monkeypatch, capsys):
@@ -797,8 +800,15 @@ def test_the_menu_makes_lists_and_removes(tmp_path, monkeypatch, capsys):
     assert TOKEN not in capsys.readouterr().out and TOKEN in app.shown[0]
 
 
-def test_the_terminal_is_the_controlling_one_and_never_a_file(monkeypatch):
-    """/dev/tty, or CON on Windows, opened to write; None when there is none (no file stands in)."""
+@pytest.mark.parametrize("windows, console, device", [(False, False, "/dev/tty"), (False, True, "/dev/tty"),
+                                                      (True, True, "CON"), (True, False, None)])
+def test_the_terminal_is_the_controlling_one_and_never_a_file(monkeypatch, windows, console, device):
+    """/dev/tty, or on Windows CON while standard input is a console someone types at, opened to write; None when
+    there is none (no file stands in). CON opens on Windows for a console nobody sees as well (Git Bash's own window,
+    a scheduled task, a program started with no window): there the terminal is None, and nothing is opened."""
+    monkeypatch.setattr(dv, "on_windows", lambda: windows)
+    monkeypatch.setattr(dv, "stdin_is_a_console", lambda: console)
+    assert dv.terminal_device() == device
     opened = []
 
     def fake_open(path, mode="r", **kw):
@@ -807,7 +817,67 @@ def test_the_terminal_is_the_controlling_one_and_never_a_file(monkeypatch):
     monkeypatch.setattr("builtins.open", fake_open)
     app = dv.DockVault(dv.Palette(False), root=".")
     assert app._terminal() is None
-    assert opened == [("CON" if os.name == "nt" else "/dev/tty", "w")]
+    assert opened == ([(device, "w")] if device else [])
+
+
+def test_standard_input_is_a_console_only_on_windows_and_never_raises(monkeypatch):
+    """Asked of Windows itself (GetConsoleMode on the standard input's handle, through ctypes): a yes or a no, never an
+    error; anywhere else, no."""
+    answer = dv.stdin_is_a_console()
+    assert answer is False if os.name != "nt" else isinstance(answer, bool)
+    if os.name == "nt":
+        import ctypes
+        monkeypatch.setattr(ctypes, "WinDLL", lambda *a, **k: (_ for _ in ()).throw(OSError("no kernel32")))
+        assert dv.stdin_is_a_console() is False
+
+
+def _as_on_windows(monkeypatch, app, console):
+    """The tool as on Windows, its standard input a console (``console``) or not: the real _terminal, and CON a
+    stand-in whose text is kept. Returns (what was opened, what was shown)."""
+    import types
+    opened, shown = [], []
+    real_open = open
+
+    def fake_open(path, *a, **k):
+        if path in ("CON", "/dev/tty"):
+            opened.append(path)
+            return _Terminal(shown)
+        return real_open(path, *a, **k)
+    monkeypatch.setattr(dv, "on_windows", lambda: True)
+    monkeypatch.setattr(dv, "stdin_is_a_console", lambda: console)
+    monkeypatch.setattr("builtins.open", fake_open)
+    monkeypatch.setattr(app, "_terminal", types.MethodType(dv.DockVault._terminal, app))
+    return opened, shown
+
+
+def test_on_windows_the_link_goes_to_the_console_standard_input_is(tmp_path, monkeypatch, capsys):
+    app, tool, _ = _app(tmp_path, monkeypatch, ON_DEMAND_ENV, {"admin-surface status": _running(30),
+                                                                "admin-account make": _made()})
+    opened, shown = _as_on_windows(monkeypatch, app, console=True)
+    app.admin(_admin("account"))
+    assert opened == ["CON"]
+    assert shown == ["\n  One-time link for %s (shown once, on this terminal only):\n    "
+                     "https://vault.example.com:8001/#reset=%s\n\n" % (DRAWN, TOKEN)]
+    assert tool.calls == [["admin-surface", "status"], ["admin-account", "make"]]
+    assert TOKEN not in capsys.readouterr().out
+
+
+def test_on_windows_with_no_console_it_refuses_before_asking_anything(tmp_path, monkeypatch, capsys):
+    """Standard input that is no console (Git Bash's own window passes a pipe; a program started with no window, a
+    scheduled task): CON would take the link where nobody sees it, so nothing is made, the vault is not asked, and the
+    refusal says where it can run."""
+    app, tool, _ = _app(tmp_path, monkeypatch, ON_DEMAND_ENV, {"admin-surface status": _running(30),
+                                                                "admin-account make": _made()})
+    opened, shown = _as_on_windows(monkeypatch, app, console=False)
+    with pytest.raises(SystemExit) as stopped:
+        app.admin(_admin("account"))
+    assert stopped.value.code == 2
+    out = " ".join(capsys.readouterr().out.split())
+    assert ("No terminal to show its one-time link on: the link goes to a terminal only, never to this output or to a "
+            "file. Run it in a terminal on this server. On Windows that is a console you type in: in Git Bash, run it "
+            "with winpty (winpty python dockvault.py admin account), or run it from PowerShell or cmd. Nothing was "
+            "made.") in out
+    assert tool.calls == [] and opened == [] and shown == []
 
 
 # --- status ------------------------------------------------------------------------------------------------------
