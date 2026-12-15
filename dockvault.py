@@ -120,7 +120,7 @@ def stdin_is_a_console():
     """Whether standard input is a Windows console that someone types at: GetConsoleMode answers for its handle. No for
     a pipe, a file or no handle at all (Git Bash's own window, mintty, gives a program pipes), on any failure, and
     anywhere but Windows."""
-    if os.name != "nt":
+    if not on_windows():
         return False
     try:
         import ctypes

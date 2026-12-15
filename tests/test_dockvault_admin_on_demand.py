@@ -820,15 +820,66 @@ def test_the_terminal_is_the_controlling_one_and_never_a_file(monkeypatch, windo
     assert opened == ([(device, "w")] if device else [])
 
 
+class _Kernel32:
+    """Stands in for kernel32 as ctypes loads it: the standard input's handle (``handle``), and whether GetConsoleMode
+    answers for it (``console``). Records which handle was asked for and which was asked about."""
+
+    class _Function:
+        """A function of the DLL: called through ``answer``, and takes argtypes and restype as ctypes' do."""
+
+        def __init__(self, answer):
+            self.answer = answer
+
+        def __call__(self, *args):
+            return self.answer(*args)
+
+    def __init__(self, handle, console):
+        self.handle, self.console, self.asked = handle, console, []
+        self.GetStdHandle = self._Function(self._std_handle)
+        self.GetConsoleMode = self._Function(self._console_mode)
+
+    def _std_handle(self, which):
+        self.asked.append(("GetStdHandle", which))
+        return self.handle
+
+    def _console_mode(self, handle, _mode):
+        self.asked.append(("GetConsoleMode", handle))
+        return 1 if self.console else 0
+
+
+@pytest.mark.parametrize("handle, console, answer", [(7, True, True), (7, False, False), (None, True, False)])
+def test_standard_input_is_a_console_when_windows_says_so(monkeypatch, handle, console, answer):
+    """Asked of Windows itself: GetConsoleMode on the standard input's handle (STD_INPUT_HANDLE, (DWORD)-10). No handle
+    is no console. kernel32 is loaded on its own, so the types set on it change no other caller's."""
+    pytest.importorskip("ctypes.wintypes")
+    import ctypes
+    kernel32, loaded = _Kernel32(handle, console), []
+    monkeypatch.setattr(ctypes, "WinDLL", lambda name, **k: loaded.append((name, k)) or kernel32, raising=False)
+    monkeypatch.setattr(dv, "on_windows", lambda: True)
+    assert dv.stdin_is_a_console() is answer
+    assert loaded == [("kernel32", {"use_last_error": True})]
+    assert kernel32.asked[0] == ("GetStdHandle", 0xFFFFFFF6) and dv.STD_INPUT_HANDLE == (-10) & 0xFFFFFFFF
+    assert kernel32.asked[1:] == ([("GetConsoleMode", handle)] if handle else [])
+    # Typed as Windows declares them, so a handle is never cut to 32 bits.
+    from ctypes import wintypes
+    assert kernel32.GetStdHandle.restype is wintypes.HANDLE
+    assert kernel32.GetConsoleMode.argtypes[0] is wintypes.HANDLE
+
+
 def test_standard_input_is_a_console_only_on_windows_and_never_raises(monkeypatch):
-    """Asked of Windows itself (GetConsoleMode on the standard input's handle, through ctypes): a yes or a no, never an
-    error; anywhere else, no."""
-    answer = dv.stdin_is_a_console()
-    assert answer is False if os.name != "nt" else isinstance(answer, bool)
-    if os.name == "nt":
-        import ctypes
-        monkeypatch.setattr(ctypes, "WinDLL", lambda *a, **k: (_ for _ in ()).throw(OSError("no kernel32")))
-        assert dv.stdin_is_a_console() is False
+    """Anywhere but Windows, no, and Windows is not asked; on Windows a failure to ask is a no, never an error."""
+    import ctypes
+
+    def no_kernel32(*_a, **_k):
+        raise OSError("no kernel32")
+    monkeypatch.setattr(ctypes, "WinDLL", no_kernel32, raising=False)
+    monkeypatch.setattr(dv, "on_windows", lambda: False)
+    assert dv.stdin_is_a_console() is False
+    monkeypatch.setattr(dv, "on_windows", lambda: True)
+    assert dv.stdin_is_a_console() is False
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *a, **k: _Kernel32(7, True), raising=False)
+    monkeypatch.setattr(dv, "on_windows", lambda: False)
+    assert dv.stdin_is_a_console() is False
 
 
 def _as_on_windows(monkeypatch, app, console):
