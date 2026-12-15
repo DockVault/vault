@@ -41,9 +41,16 @@ WITH_THE_PREFIX = [DRAWN, "run-admin-sales", "Run-Admin-Sales", DRAWN.upper(), "
 NEAR_IT = ["run-adminx", "runadmin-sales", "my-run-admin-x", "run_admin-x", "admin-run-x"]
 
 
+def _named(names):
+    """``names`` as test parameters. The drawn name is drawn again by every process that imports this file (each
+    worker of pytest-xdist), so its ids are fixed words, never the name: every worker collects the same tests."""
+    fixed = {DRAWN: "drawn", DRAWN.upper(): "drawn-upper"}
+    return [pytest.param(name, id=fixed[name]) if name in fixed else name for name in names]
+
+
 # --------------------------------------------------------------------------- every new name
 
-@pytest.mark.parametrize("name", WITH_THE_PREFIX)
+@pytest.mark.parametrize("name", _named(WITH_THE_PREFIX))
 def test_the_prefix_is_refused_for_every_new_name(name, world, capsys, monkeypatch):
     # The forms of POST /users, an administrator's invitation, an acceptance with a chosen name and sign-up.
     forms = [lambda: api.UserCreate(username=name, email="ada@example.com", password="Long-Enough-Pass-1"),
@@ -110,7 +117,7 @@ def test_create_user_refuses_the_prefix_without_a_run(world):
     assert len(_rows(world, "users")) == 2
 
 
-@pytest.mark.parametrize("name", [DRAWN, "run-admin-sales", "Run-Admin-x"])
+@pytest.mark.parametrize("name", _named([DRAWN, "run-admin-sales", "Run-Admin-x"]))
 def test_the_first_administrators_name_may_not_have_the_prefix(name, world, monkeypatch):
     from app.core import admin_bootstrap
     monkeypatch.setattr(admin_bootstrap.settings, "admin_username", name)
@@ -160,7 +167,7 @@ def test_an_earlier_invitation_for_a_drawn_name_is_refused_at_acceptance(world, 
     assert row["accepted_at"] is None
 
 
-@pytest.mark.parametrize("name", ["run-admin-sales", DRAWN.upper()])
+@pytest.mark.parametrize("name", _named(["run-admin-sales", DRAWN.upper()]))
 def test_an_earlier_invitation_for_a_name_that_only_starts_with_the_prefix_is_accepted(name, world, capsys,
                                                                                        monkeypatch):
     answer = _invitation_named(world, capsys, name)
