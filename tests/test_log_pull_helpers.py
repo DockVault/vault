@@ -219,27 +219,29 @@ def test_redaction_is_linear_on_a_long_hostile_line():
     value — must redact in well under a second (the old `[\\w.\\-]*`-prefixed regex was O(n^2):
     ~5.6s at 8k chars, blocking the async event loop). Bounded by the keyword-anchored regex +
     the per-line truncation cap. Measured in this thread's CPU time: the work is what goes quadratic, and
-    a host as loaded as a full test run across every CPU stretches the clock, not the work."""
+    a host as loaded as a full test run across every CPU stretches the clock more than the work. Even the
+    work grows there (a CPU shared with another process's thread did the same work five times slower in
+    trial runs), so the bound is two seconds: tens of milliseconds linear, many seconds quadratic."""
     import time
     hostile = "[sftp] uploaded " + ("a" * 60000) + "="  # keyword-free run + a trailing separator
     t0 = time.thread_time()
     out = log_pull.redact_log_text(hostile, [])
     elapsed = time.thread_time() - t0
-    assert elapsed < 0.5, f"redaction took {elapsed:.2f}s — possible ReDoS regression"
+    assert elapsed < 2.0, f"redaction took {elapsed:.2f}s — possible ReDoS regression"
     assert out is not None
 
 
 def test_conn_regex_is_linear_on_scheme_dense_line():
     """B (ReDoS #2): a `://X:`-dense line with no '@' must not go quadratic. An unbounded password
     class `[^@\\s]+` overlapped the `://…:` structural chars and was O(n^2) (~11s at 200k / ~7s per
-    truncated line, blocking the event loop). Bounded to {1,256} it is linear. In this thread's CPU time, as
-    above."""
+    truncated line, blocking the event loop). Bounded to {1,256} it is linear. In this thread's CPU time, with
+    the bound of the test above: under a tenth of a second linear, several seconds unbounded."""
     import time
     hostile = "://a:" * 40000  # ~200k of scheme-colon tokens, no '@' anywhere
     t0 = time.thread_time()
     log_pull.redact_log_text(hostile, [])
     elapsed = time.thread_time() - t0
-    assert elapsed < 0.5, f"connection-string redaction took {elapsed:.2f}s — ReDoS regression"
+    assert elapsed < 2.0, f"connection-string redaction took {elapsed:.2f}s — ReDoS regression"
 
 
 def test_redaction_leaves_benign_lines_intact():

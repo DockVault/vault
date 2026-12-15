@@ -177,13 +177,15 @@ def test_render_subject_strips_control_chars_from_substituted_value():
 
 def test_detect_malicious_is_linear_not_quadratic_on_adversarial_input():
     # The bounded event_handler scan must not blow up on "<a<a<a…" (no '>' anchor). A quadratic
-    # scan would take minutes at this size; the bounded one is well under a second. Measured in this
-    # thread's CPU time: a host as loaded as a full test run across every CPU stretches the clock, not the work.
+    # scan would take minutes at this size; the bounded one takes about a second. Measured in this
+    # thread's CPU time: a host as loaded as a full test run across every CPU stretches the clock more than
+    # the work. Even the work grows there (a CPU shared with another process's thread took five seconds for
+    # the same scan in trial runs), so the bound is twenty seconds, still far short of a scan gone quadratic.
     import time
     payload = "<a" * 120000   # ~240 KB
     start = time.thread_time()
     es.detect_malicious(payload)
-    assert time.thread_time() - start < 2.0
+    assert time.thread_time() - start < 20.0
 
 
 # --------------------------------------------------------------------------------------------------
