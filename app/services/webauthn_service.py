@@ -273,7 +273,7 @@ def verify_registration(rp: RelyingParty, policy: PasskeyPolicy, *, challenge: b
     except (UntrustedAttestation, UnsupportedType, InvalidData, InvalidSignature, InvalidAttestation) as exc:
         raise Refused("attestation_refused", type(exc).__name__) from exc
     except ValueError as exc:
-        raise Refused(_reason_of(exc), str(exc)) from exc
+        raise Refused(_reason_of(exc), type(exc).__name__) from exc
     except (KeyError, TypeError, IndexError, AttributeError, AssertionError) as exc:
         # The library asserts the shape it expects (an attestation without the credential flag, for one).
         raise Refused("malformed", type(exc).__name__) from exc
@@ -370,9 +370,9 @@ def verify_authentication(rp: RelyingParty, policy: PasskeyPolicy, *, challenge:
     try:
         server.authenticate_complete(_state(challenge, policy), [stored], credential)
     except ValueError as exc:
-        raise Refused(_reason_of(exc), str(exc)) from exc
+        raise Refused(_reason_of(exc), type(exc).__name__) from exc
     except NotImplementedError as exc:
-        raise Refused("algorithm_not_allowed", str(exc)) from exc
+        raise Refused("algorithm_not_allowed", type(exc).__name__) from exc
     except (KeyError, TypeError, IndexError, AttributeError) as exc:
         raise Refused("malformed", type(exc).__name__) from exc
     except Exception as exc:  # noqa: BLE001 -- see _refused_for
@@ -497,6 +497,14 @@ def _reason_of(exc: ValueError) -> str:
         return "bad_signature"
     if "credential id" in text or "rawid" in text:
         return "credential_mismatch"
+    # fido2 2.3 answers these with a ValueError where 2.2 raised another error the callers already named: an
+    # algorithm the registration did not offer, a registration without its credential data, and the CBOR
+    # decoder's refusals of cut-off, duplicated or trailing data.
+    if "not offered" in text:
+        return "algorithm_not_allowed"
+    if "credential data" in text or "error parsing field" in text or "cbor" in text or "extraneous data" in text \
+            or "unexpected end" in text or "additional information" in text:
+        return "malformed"
     return "refused"
 
 

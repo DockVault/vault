@@ -446,7 +446,7 @@ def _anchored_direct(ws):
 
 @pytest.mark.parametrize("spoil, error", [
     ("nested too deep", "RecursionError"),          # arrays nested until the decoder's stack runs out
-    ("cut off", "error"),                           # a map whose key's length is cut off (struct.error)
+    ("cut off", "ValueError"),                      # a map whose key's length is cut off
 ])
 def test_a_registration_answer_the_decoder_cannot_read_is_refused_not_a_server_error(spoil, error):
     """The attestation object is the caller's bytes. Nested deep enough, or cut off inside a length, it made the
@@ -467,7 +467,7 @@ def test_a_registration_answer_the_decoder_cannot_read_is_refused_not_a_server_e
 
 @pytest.mark.parametrize("spoil, error", [
     ("extensions nested too deep", "RecursionError"),
-    ("extensions cut off", "error"),
+    ("extensions cut off", "ValueError"),
     ("client data nested too deep", "RecursionError"),
 ])
 def test_a_sign_in_answer_the_decoder_cannot_read_is_refused_not_a_server_error(spoil, error):
