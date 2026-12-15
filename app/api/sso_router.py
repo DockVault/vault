@@ -1291,8 +1291,11 @@ async def start_test(
     """Start a test sign-in at a provider whose connection is filled in, whatever its state: the administrator signs
     in at the provider in this browser, and the callback hands what the provider sent to the tab that started it
     (``POST .../test/finish``). Nobody is signed in or linked, and nothing changes but the summary on the provider's
-    row. Asks no step-up: a test is how an administrator finds out, before anything is turned on."""
+    row. Asks no step-up: a test is how an administrator finds out, before anything is turned on. A temporary
+    administrator is refused first, as on every write of the providers (app/core/run_admins.py)."""
+    from app.core import run_admins
     from app.services import sso_providers
+    run_admins.refuse_sign_in_settings(current_user)
     api = _api()
     client_ip = api.get_client_ip(request)
     _limit_start(client_ip)
@@ -1328,7 +1331,10 @@ async def finish_test(
     db: Session = Depends(get_db),
 ):
     """Claim a finished test sign-in: the summary of what the provider sent and what the vault would do is written
-    on the provider's row and answered, for the administrator whose tab and session started the test."""
+    on the provider's row and answered, for the administrator whose tab and session started the test. A temporary
+    administrator is refused first, before the code is used (app/core/run_admins.py)."""
+    from app.core import run_admins
+    run_admins.refuse_sign_in_settings(current_user)
     api = _api()
     client_ip = api.get_client_ip(request)
     record = _claim_handover(db, request, current_user, body, purpose=sso_state.TEST)

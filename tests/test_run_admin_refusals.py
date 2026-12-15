@@ -730,8 +730,11 @@ def test_a_temporary_administrator_cannot_change_sign_in_providers(team, monkeyp
               ("POST", f"/admin/sso/admin-requests/{p.asked}/deny", None),
               ("POST", f"/admin/sso/identities/{p.identity}/clear-refusal", None),
               ("DELETE", f"/admin/sso/identities/{p.identity}", None))
+    # A test sign-in at a provider, started and finished: it asks no step-up, and writes its summary on the provider.
+    tests = (("POST", f"{base}/test/start", {"verifier_hash": "a" * 64}),
+             ("POST", f"{base}/test/finish", {"code": "c" * 43, "verifier": "v" * 43}))
     before = {table: _rows(w, table) for table in SSO_TABLES}
-    for method, path, body in writes:
+    for method, path, body in writes + tests:
         answer = _call(w, team.temporary, method, path, body)
         assert answer == (403, {"detail": run_admins.NO_PROVIDERS}), (method, path, answer)
     assert asked == [] and {table: _rows(w, table) for table in SSO_TABLES} == before
@@ -740,6 +743,14 @@ def test_a_temporary_administrator_cannot_change_sign_in_providers(team, monkeyp
         assert answer != {"detail": run_admins.NO_PROVIDERS}, (method, path, answer)
         assert status == 428 or "admin-requests" in path, (method, path, status, answer)
     assert len(asked) >= 9
+    # The provider holds no connection yet, and no test was started: an administrator of its own is answered so, past
+    # the temporary administrator's refusal (the finish looks for the test's handover, which is not there, or not
+    # reachable offline).
+    status, answer = _call(w, team.root, *tests[0])
+    assert (status, answer["detail"]["reason"]) == (409, "not_configured"), answer
+    status, answer = _call(w, team.root, *tests[1])
+    assert status in (400, 404, 410, 503) and answer != {"detail": run_admins.NO_PROVIDERS}, (status, answer)
+    assert {table: _rows(w, table) for table in SSO_TABLES}["sso_providers"] == before["sso_providers"]
 
 
 # --------------------------------------------------------------------------- nothing that waits past its run
