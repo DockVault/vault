@@ -374,7 +374,8 @@ Every other administrator is told when one is made, and each operator gets an ac
 administration closes, its accounts are switched off and deleted; a sweep every five minutes finishes what the
 close could not. One that a legal hold or a compliance case names is kept instead, as a user, switched off and
 locked, and Activity says why. `admin account` refuses, before the vault makes anything, while the administration
-is not running, while the container does not publish it, or with no terminal to show the link on.
+is not running, while the container does not publish it, or with no terminal to show the link on (on Windows, run it
+from PowerShell, cmd or Windows Terminal).
 
 `admin account list` shows each one: of this run or an earlier one, active or switched off, whether its link was
 used, whether its authenticator app is set up, and when it was made; after a run, how many changes its accounts made

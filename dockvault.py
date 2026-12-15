@@ -117,9 +117,8 @@ STD_INPUT_HANDLE = 0xFFFFFFF6
 
 
 def stdin_is_a_console():
-    """Whether standard input is a Windows console that someone types at: GetConsoleMode answers for its handle. No for
-    a pipe, a file or no handle at all (Git Bash's own window, mintty, gives a program pipes), on any failure, and
-    anywhere but Windows."""
+    """Whether standard input is a Windows console: GetConsoleMode answers for its handle. No for a pipe, a file or no
+    handle at all (Git Bash's own window, mintty, gives a program pipes), on any failure, and anywhere but Windows."""
     if not on_windows():
         return False
     try:
@@ -140,9 +139,11 @@ def stdin_is_a_console():
 
 def terminal_device():
     """Where a secret meant for the terminal alone is written: the controlling terminal, /dev/tty. On Windows CON, but
-    only while standard input is a console someone types at (stdin_is_a_console): CON opens, and takes what is
-    written, for a console nobody sees as well (Git Bash's own window; a scheduled task; a program started with no
-    window), so there the answer is None: there is no terminal."""
+    only while standard input is a console (stdin_is_a_console): CON opens, and takes what is written, for a console
+    nobody sees as well, so standard input that is a pipe or a file (Git Bash's own window gives a program pipes; so
+    does most automation) gets None: there is no terminal. The check asks no more than that: a program started with a
+    console and no window (CREATE_NO_WINDOW, its standard input not redirected) still has a console standard input, and
+    gets CON."""
     if not on_windows():
         return "/dev/tty"
     return "CON" if stdin_is_a_console() else None
@@ -416,11 +417,11 @@ ADMIN_ACTIONS = (
     ("account-remove", "Remove temporary administrators: those left over, or one by name"),
 )
 # Why `admin account` makes nothing without a terminal, and, on Windows, where it can run: CON is a terminal only while
-# standard input is a console someone types at (terminal_device), which Git Bash's own window is not.
+# standard input is a console (terminal_device), which in Git Bash's own window it is not.
 ADMIN_NO_TERMINAL = ("No terminal to show its one-time link on: the link goes to a terminal only, never to this output "
                      "or to a file. Run it in a terminal on this server.")
-ADMIN_NO_TERMINAL_WINDOWS = ("On Windows that is a console you type in: in Git Bash, run it with winpty (winpty python "
-                             "dockvault.py admin account), or run it from PowerShell or cmd.")
+ADMIN_NO_TERMINAL_WINDOWS = ("On Windows that is a console you type in: run it from PowerShell, cmd or Windows "
+                             "Terminal.")
 # A temporary administrator's name, as the vault draws it and the doors refuse it (app/core/run_admins.py, DRAWN): the
 # prefix and 20 lowercase hexadecimal characters, as typed.
 RUN_ADMIN_NAME = re.compile(r"run-admin-[0-9a-f]{20}")

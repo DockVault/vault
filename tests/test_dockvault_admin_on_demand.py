@@ -814,9 +814,9 @@ def test_the_menu_makes_lists_and_removes(tmp_path, monkeypatch, capsys):
 @pytest.mark.parametrize("windows, console, device", [(False, False, "/dev/tty"), (False, True, "/dev/tty"),
                                                       (True, True, "CON"), (True, False, None)])
 def test_the_terminal_is_the_controlling_one_and_never_a_file(monkeypatch, windows, console, device):
-    """/dev/tty, or on Windows CON while standard input is a console someone types at, opened to write; None when
-    there is none (no file stands in). CON opens on Windows for a console nobody sees as well (Git Bash's own window,
-    a scheduled task, a program started with no window): there the terminal is None, and nothing is opened."""
+    """/dev/tty, or on Windows CON while standard input is a console, opened to write; None when there is none (no file
+    stands in). CON opens on Windows for a console nobody sees as well: for standard input that is a pipe or a file
+    (Git Bash's own window gives a program pipes) the terminal is None, and nothing is opened."""
     monkeypatch.setattr(dv, "on_windows", lambda: windows)
     monkeypatch.setattr(dv, "stdin_is_a_console", lambda: console)
     assert dv.terminal_device() == device
@@ -925,9 +925,8 @@ def test_on_windows_the_link_goes_to_the_console_standard_input_is(tmp_path, mon
 
 
 def test_on_windows_with_no_console_it_refuses_before_asking_anything(tmp_path, monkeypatch, capsys):
-    """Standard input that is no console (Git Bash's own window passes a pipe; a program started with no window, a
-    scheduled task): CON would take the link where nobody sees it, so nothing is made, the vault is not asked, and the
-    refusal says where it can run."""
+    """Standard input that is no console (a pipe, as Git Bash's own window gives, or a file): CON would take the link
+    where nobody sees it, so nothing is made, the vault is not asked, and the refusal says where it can run."""
     app, tool, _ = _app(tmp_path, monkeypatch, ON_DEMAND_ENV, {"admin-surface status": _running(30),
                                                                 "admin-account make": _made()})
     opened, shown = _as_on_windows(monkeypatch, app, console=False)
@@ -936,9 +935,9 @@ def test_on_windows_with_no_console_it_refuses_before_asking_anything(tmp_path, 
     assert stopped.value.code == 2
     out = " ".join(capsys.readouterr().out.split())
     assert ("No terminal to show its one-time link on: the link goes to a terminal only, never to this output or to a "
-            "file. Run it in a terminal on this server. On Windows that is a console you type in: in Git Bash, run it "
-            "with winpty (winpty python dockvault.py admin account), or run it from PowerShell or cmd. Nothing was "
-            "made.") in out
+            "file. Run it in a terminal on this server. On Windows that is a console you type in: run it from "
+            "PowerShell, cmd or Windows Terminal. Nothing was made.") in out
+    assert "winpty" not in out and "Git Bash" not in out
     assert tool.calls == [] and opened == [] and shown == []
 
 
@@ -1328,7 +1327,10 @@ def test_the_readme_section_says_what_an_operator_needs():
                   "Any administrator can change it back",
                   # the limits
                   "refuse that account to everyone who comes through the same gateway",
-                  "stays active until a sweep switches it off (one runs every 300 seconds)"):
+                  "stays active until a sweep switches it off (one runs every 300 seconds)",
+                  # where it runs on Windows
+                  "or with no terminal to show the link on (on Windows, run it from PowerShell, cmd or Windows "
+                  "Terminal)"):
         assert words in section, words
     assert "you@vault.example.com" not in section
     # What stops going back is the condition the vault checks (an account active or with the administrator role), not
