@@ -20,6 +20,7 @@ JSON document, deterministic for the same input (sorted keys, LF, no time unless
     csp_required    the Content-Security-Policy directives every page must carry, at least this strict
     documents       "listed-only": the vault serves no HTML document but the pages listed here, so any other
                     document from its address is not the vault's
+    sinks           the address prefixes the page's own service worker answers with bytes to save, never the server
 
 Every file under the directory is listed: a file whose type the list cannot name is refused, so a new kind of
 web file is a decision, not a silent entry. What an administrator can change is not under ``static/`` and is
@@ -86,6 +87,10 @@ CSP_REQUIRED = {
 # The vault's server answers with no HTML document of its own (tests/test_documents_listed_only.py): an error is
 # JSON, and a route with something to say to a person sends the browser to a listed page.
 DOCUMENTS = "listed-only"
+
+# A streamed download is handed to the browser at an address under this prefix, answered by the page's own service
+# worker (static/js/download-sw.js) from what the page decrypts. The server has nothing there and answers 404.
+SINKS = ["/__dv_sink__/"]
 
 _DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}\Z")
 _REVISION_RE = re.compile(r"[0-9a-f]{40}\Z")
@@ -218,6 +223,7 @@ def build(static_dir: Path, *, version: str, source_revision: str | None = None,
         "format": FORMAT,
         "pages": pages,
         "routes": ROUTES,
+        "sinks": SINKS,
         "tag": "v" + version,
         "version": version,
     }

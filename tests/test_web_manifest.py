@@ -11,6 +11,7 @@ import base64
 import hashlib
 import importlib.util
 import json
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -182,6 +183,9 @@ _EXPECTED = """{
     "/recording": "/static/recording.html",
     "/u/*": "/static/upload-link.html"
   },
+  "sinks": [
+    "/__dv_sink__/"
+  ],
   "source_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   "tag": "v0.39.0",
   "version": "0.39.0"
@@ -236,6 +240,15 @@ def test_the_command_writes_the_same_bytes(tmp_path):
 def test_the_list_says_the_vault_serves_no_document_but_its_pages():
     """What the vault's server does (tests/test_documents_listed_only.py), said where a checker reads it."""
     assert _real()["documents"] == "listed-only"
+
+
+def test_the_list_names_the_address_the_download_worker_answers():
+    """The page's service worker answers a download there from the page's own memory, as bytes to save. The address is
+    the worker's own, and the server answers nothing under it (tests/test_documents_listed_only.py)."""
+    worker = (_STATIC / "js" / "download-sw.js").read_text(encoding="utf-8")
+    (prefix,) = re.findall(r"^const SINK_PREFIX = '([^']+)';$", worker, re.MULTILINE)
+    assert _real()["sinks"] == [prefix] == ["/__dv_sink__/"]
+    assert worker.count("respondWith(") == 2 and "if (!url.pathname.startsWith(SINK_PREFIX)) return;" in worker
 
 
 def test_a_file_of_a_type_the_list_cannot_name_is_refused(tmp_path):
