@@ -134,7 +134,8 @@ def test_the_guide_says_what_the_administration_on_demand_asks_and_what_a_tempor
             # what can stand after it, and who undoes each
             "### What can stand after it", "Any administrator can revoke it", "Any administrator can raise them again",
             "Clear them on the host with `python dockvault.py admin access clear`",
-            "Any administrator can change it back",
+            "**The sign-in policy and the passkey settings** (Settings, Sign-in methods) apply at once",
+            "Any administrator can change them back",
             "but a password it chose signs in until the person changes it: an account it made, or a person's password "
             "it reset",
             "(under the personal profile, `DEPLOYMENT_PROFILE=personal`, invitations are off)",

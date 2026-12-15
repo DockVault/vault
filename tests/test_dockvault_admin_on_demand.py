@@ -1328,7 +1328,8 @@ def test_the_readme_section_says_what_an_operator_needs():
                   "person's password it reset",
                   "Any administrator can revoke it", "Any administrator can raise them again",
                   "Clear them on the host with `python dockvault.py admin access clear`",
-                  "Any administrator can change it back",
+                  "the sign-in policy and the passkey settings (Settings, Sign-in methods), which apply at once",
+                  "Any administrator can change them back",
                   "(under the personal profile, `DEPLOYMENT_PROFILE=personal`, invitations are off)",
                   "accounts it made, and passwords it reset: a password it chose signs in until the person changes "
                   "it", "Any administrator can deactivate the account", "A password it reset is that account's change "
