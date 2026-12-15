@@ -19,7 +19,10 @@ loopback (deploy/docker-compose.admin-on-demand.yml), the vault serving the admi
   * a temporary administrator made for a run is gone after the run's time is up, and after a close cut short (its
     process killed), the session cleanup's sweeper and the web start's each remove it, with its row;
   * with an encrypted credential store its process fails at once, in words that name the store;
-  * the host command, run as the container's user under a 7 s alarm, answers before the alarm.
+  * the host command, run as the container's user under a 7 s alarm, answers before the alarm;
+  * the host's making of a temporary administrator, run in a container of its own with a small server's limits (one
+    vCPU, 1 GB), answers within the 14 s a managing operator's tooling waits for it, five times in a row; the worst
+    time is reported.
 
 Run against a candidate image: ADMIN_ON_DEMAND_IMAGE names it (else the image of VAULT_API_CONTAINER). Owns its stack
 end to end, with the isolation of tests/_throwaway_stack.py: its own compose project, volume prefix, container names
@@ -522,7 +525,7 @@ def _tear_down(state, volumes):
     volumes again by name, each step run whatever the one before it did; then what is still there of the project,
     which the caller reports. Never raises."""
     project = state.project
-    names = [f"{project}-vault", f"{project}-db", f"{project}-redis", f"{project}-probe"]
+    names = [f"{project}-vault", f"{project}-db", f"{project}-redis", f"{project}-probe", f"{project}-small"]
     # First the containers by name with their anonymous volumes (-v never reaches a named one), then compose's own
     # teardown, then each by name again.
     steps = [lambda: run(["docker", "rm", "-f", "-v", *names], timeout=120),
@@ -900,6 +903,87 @@ def test_the_host_command_as_the_containers_user_answers_before_a_7_second_alarm
         answer = json.loads(lines[-1])
         assert answer.get("ok") is True and took < 7 + 3, (args, answer, took)
     stack.wait_off()
+
+
+# A small server's limits (a deployment under the personal profile may run on one vCPU and 1 GB), the time a managing
+# operator's tooling waits for the host command's answer, and how many makes are timed.
+SMALL_CPUS, SMALL_MEMORY = "1", "1g"
+ALARM_SECONDS = 14.0
+MAKES = 5
+
+
+def _env_list(*inspect):
+    """The environment ``docker inspect`` (with the arguments ``inspect``) reads, as a dict."""
+    out = run(["docker", *inspect, "--format", "{{json .Config.Env}}"], timeout=60)
+    assert out.returncode == 0, out.stderr[-400:]
+    return dict(entry.split("=", 1) for entry in json.loads(out.stdout) or [] if "=" in entry)
+
+
+def _make_on_a_small_server(stack):
+    """``admin-account make``, as the host's tooling asks it, in a container of its own made from the vault's image
+    with a small server's limits, the vault's environment, its volumes and its network: (seconds until it answered,
+    exit status, its last JSON line or {}). What the stack set in the vault's environment beyond the image's own is
+    handed over by name (docker reads each value from this process), so no secret is written to a file or shown on a
+    command line. The container is removed when it ends, and by its exact name if it outlives the wait; it carries the
+    project's label, so a teardown after an interrupted run finds it too."""
+    image = _env_list("image", "inspect", stack.candidate)
+    handed = {key: value for key, value in _env_list("inspect", stack.vault).items() if image.get(key) != value}
+    names = []
+    for key in sorted(handed):
+        names += ["-e", key]
+    name = f"{stack.project}-small"
+    command = ["docker", "run", "--rm", "--name", name, "--label", f"com.docker.compose.project={stack.project}",
+               "--cpus", SMALL_CPUS, "--memory", SMALL_MEMORY, "--memory-swap", SMALL_MEMORY,
+               "--network", f"container:{stack.vault}", "--volumes-from", stack.vault, *names,
+               stack.candidate, "python", "-m", "app.core.host_operator", "admin-account", "make"]
+    began = time.monotonic()
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=180, env={**compose_environment(), **handed})
+    finally:
+        took = time.monotonic() - began
+        if run(["docker", "ps", "-aq", "--filter", f"name=^{name}$"], timeout=60).stdout.strip():
+            run(["docker", "rm", "-f", name], timeout=60)
+    lines = [line for line in (done.stdout or "").splitlines() if line.strip().startswith("{")]
+    try:
+        answer = json.loads(lines[-1]) if lines else {}
+    except ValueError:
+        answer = {}
+    return took, done.returncode, answer
+
+
+def test_make_answers_within_its_alarm_on_a_small_server(off, record_property):
+    """The host's admin-account make on a small server: a deployment under the personal profile may run on one vCPU
+    and 1 GB, and a managing operator's tooling gives up on the command after ALARM_SECONDS. While a run is open, the
+    command makes an account MAKES times, each in a container of its own with those limits (the time includes that
+    container's start, which the tooling's docker exec does not pay); the worst time is reported, and is within the
+    alarm. Each account is removed and the run stopped, whatever happened."""
+    stack = off
+    stack.start(minutes=10)
+    names, times, removed = [], [], []
+    try:
+        for _ in range(MAKES):
+            took, code, answer = _make_on_a_small_server(stack)
+            made = answer.get("username") if isinstance(answer.get("username"), str) else ""
+            if made:
+                names.append(made)
+            # Judged before the assert, and shown on a failure without the link: its token is the account's way in,
+            # and pytest's account of a failed assert prints what its expression read.
+            good = code == 0 and answer.get("ok") is True and made.startswith("run-admin-")
+            shown = {key: value for key, value in answer.items() if key != "path"}
+            assert good, (code, shown)
+            times.append(took)
+    finally:
+        for made in names:
+            removed.append(stack.host("admin-account", "remove", "--username", made, "--confirm-username", made))
+        stack.stop()
+    assert all(code == 0 and answer.get("removed") == 1 for answer, code in removed), removed
+    assert [_account(stack, made) for made in names] == [None] * MAKES
+    worst = max(times)
+    record_property("worst_seconds", round(worst, 2))
+    print(f"\nadmin-account make on {SMALL_CPUS} vCPU and {SMALL_MEMORY}: " + ", ".join(f"{t:.2f} s" for t in times)
+          + f"; the worst {worst:.2f} s (the tooling waits {ALARM_SECONDS:.0f} s).")
+    assert worst < ALARM_SECONDS, times
 
 
 def test_where_api_use_https_is_false_it_serves_plain_http(stack):

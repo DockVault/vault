@@ -4,7 +4,8 @@ SQLite database holding every table, with the run's record written as the admini
 (app/core/admin_run.py).
 
 Each test runs the whole command, as the tooling does, and reads the answer from the last line of standard output.
-test_run_admins_live.py runs it inside a running stack on PostgreSQL."""
+test_run_admins_live.py runs it on PostgreSQL beside the paths it meets, and test_admin_on_demand_docker.py in a
+running stack, on a small server's limits too."""
 import uuid
 from datetime import datetime, timedelta, timezone
 
