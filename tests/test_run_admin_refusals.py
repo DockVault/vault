@@ -1,0 +1,224 @@
+"""What a temporary administrator of the administration on demand may not do (app/core/run_admins.py), offline on a
+real database: tests/test_run_admins.py's world, a throwaway SQLite database holding every table, each request sent
+through the application as the account it names.
+
+It is a full administrator for its run, but it may not make itself or anyone else an administrator, change anyone's
+role or what people may do, or reach the sign-in details or the standing of an account the administration admits (an
+administrator, an account that may view or manage users, an auditor, another temporary administrator); it asks for
+nothing that waits past its run, and leaves behind nothing that signs in. Each such step is refused with 403 and one
+sentence that says who can take it, before anything is written. The same request from an administrator with an account
+of its own goes ahead, so each refusal is the temporary administrator's own; and what it may do to a person still
+works."""
+import contextlib
+import uuid
+from datetime import timedelta
+from types import SimpleNamespace
+
+import pytest
+
+from _bare_api_env import set_bare_api_env
+
+set_bare_api_env()
+
+from test_host_accounts import _insert, _person, _rows, _session, _vault, world  # noqa: E402,F401
+from test_run_admin_link import _ask, _serve_the_administration, linked  # noqa: E402,F401
+from test_run_admins import _by_hand, running  # noqa: E402,F401
+
+from app.api import api_server as api  # noqa: E402
+from app.core import admin_grants, endpoint_permissions, run_admins  # noqa: E402
+from app.core import models as m  # noqa: E402
+
+pytestmark = pytest.mark.unit
+
+HOST = "operator@host"
+XHR = [("X-Requested-With", "XMLHttpRequest")]
+UM = "/api/user-management"
+
+
+def _admin(w, name, *, made_at=None):
+    """An administrator; with ``made_at``, one an administrator made then (a grant row by the host), without it one of
+    long standing."""
+    uid = _person(w, name, role=m.RoleEnum.ADMIN, email=f"{name}@example.com")
+    if made_at is not None:
+        with w.factory() as db:
+            admin_grants.record(db, uid, granted_by_id=None, granted_by_name=HOST, now=made_at)
+            db.commit()
+    return uid
+
+
+def _temporary(w):
+    """A temporary administrator of the open run, as the host makes one: an administrator carrying the run's id, its
+    grant row written by the server's operator a minute ago."""
+    uid = _by_hand(w, w.run)
+    with w.factory() as db:
+        admin_grants.record(db, uid, granted_by_id=None, granted_by_name=HOST,
+                            now=admin_grants.utcnow() - timedelta(minutes=1))
+        db.commit()
+    return uid
+
+
+def _granted(w, name, group):
+    """A person granted ``group`` by an administrator: a management grant when it is USER_VIEW or USER_MANAGE."""
+    uid = _person(w, name, email=f"{name}@example.com")
+    with w.factory() as db:
+        endpoint_permissions.grant_endpoint_permission(str(uid), group, db, commit=True)
+    return uid
+
+
+def _auditor(w, name, proposer, status="proposed"):
+    """A person holding an auditor right in ``status`` (or a proposal for it)."""
+    uid = _person(w, name, email=f"{name}@example.com")
+    _insert(w, "auditor_grants", user_id=uid, username_at_grant=name, status=status, proposed_by=proposer,
+            proposed_by_username="root", proposed_at=admin_grants.utcnow(), approved_by_operator=False)
+    return uid
+
+
+@contextlib.contextmanager
+def _as(user_id):
+    """Requests through the application signed in as ``user_id`` (a session is taken as given: what is asked here is
+    the route's own answer)."""
+    from fastapi import Depends
+    from app.api import user_management_api as uma
+
+    def user(db=Depends(api.get_db)):
+        return db.get(m.User, user_id)
+    for dep in (api.get_current_user, uma.get_current_user):
+        api.app.dependency_overrides[dep] = user
+    try:
+        yield
+    finally:
+        for dep in (api.get_current_user, uma.get_current_user):
+            api.app.dependency_overrides.pop(dep, None)
+
+
+def _call(w, user_id, method, path, body=None):
+    with _as(user_id):
+        return _ask(w, method, path, body, headers=XHR)
+
+
+@pytest.fixture
+def team(linked, monkeypatch):
+    """The administration on demand serving its open run, with past the endpoint permission and the step-up of the
+    user routes: a standing administrator (root), a temporary administrator, and an account of each kind the
+    administration admits, each with a zero-knowledge key to root's vault and a session; and two people."""
+    w = linked
+    monkeypatch.setattr(endpoint_permissions, "check_endpoint_permission", lambda *a, **k: None)
+    monkeypatch.setattr(api, "_enforce_step_up", lambda *a, **k: None)
+    _serve_the_administration(w)
+    t = SimpleNamespace(w=w)
+    t.root = _admin(w, "root")
+    t.temporary = _temporary(w)
+    t.managers = {"administrator": _admin(w, "boss", made_at=admin_grants.utcnow() - timedelta(days=40)),
+                  "viewer": _granted(w, "viewer", "USER_VIEW"),
+                  "manager": _granted(w, "manager", "USER_MANAGE"),
+                  "auditor": _auditor(w, "auditor", t.root),
+                  "temporary": _temporary(w)}
+    t.vault = _vault(w, t.root, "shared")
+    for uid in t.managers.values():
+        _insert(w, "vault_member_keys", vault_id=t.vault, user_id=uid, encrypted_dek="w", ephemeral_public_key="e",
+                key_version=1, is_active=True)
+        _session(w, uid)
+    return t
+
+
+def _state(w, uid):
+    """What a refused step must leave as it was: the account's row, and every row that goes with its standing and its
+    sign-in."""
+    def rows(table, **where):
+        return sorted((sorted((k, repr(v)) for k, v in r.items()) for r in _rows(w, table, **where)), key=repr)
+    return {"user": rows("users", id=uid), "keys": rows("vault_member_keys", user_id=uid),
+            "sessions": rows("active_sessions", user_id=uid), "grants": rows("auditor_grants", user_id=uid),
+            "permissions": rows("user_endpoint_permissions", user_id=uid),
+            "admin_grant": rows("admin_grants", user_id=uid), "ssh": rows("user_ssh_keys", user_id=uid),
+            "changes": rows("credential_changes", target_user_id=uid),
+            "links": rows("password_reset_tokens", user_id=uid)}
+
+
+def _refused_and_unchanged(t, actor, method, path, body, uid, sentence):
+    """The request from ``actor`` is refused with 403 and ``sentence``, and ``uid``'s rows are as they were."""
+    before = _state(t.w, uid)
+    answer = _call(t.w, actor, method, path, body)
+    assert answer == (403, {"detail": sentence}), (method, path, body, answer)
+    assert _state(t.w, uid) == before, (method, path, body)
+
+
+# --------------------------------------------------------------------------- one test of the target
+
+def test_reaches_a_manager_names_each_account_the_administration_admits(team):
+    """An administrator, a holder of a management grant (to view or to manage users), an auditor whose right is
+    proposed, active or suspended, and another temporary administrator: yes. A person, one granted something else, and
+    one whose auditor right has ended: no."""
+    w = team.w
+    ended = _auditor(w, "former", team.root, status="revoked")
+    other = _granted(w, "uploader", "FILE_UPLOAD")
+    active, suspended = _auditor(w, "active", team.root, "active"), _auditor(w, "suspended", team.root, "suspended")
+    with w.factory() as db:
+        def reaches(uid):
+            return run_admins.reaches_a_manager(db, db.get(m.User, uid))
+        assert {k: reaches(uid) for k, uid in team.managers.items()} == dict.fromkeys(team.managers, True)
+        assert reaches(active) and reaches(suspended) and reaches(team.temporary) and reaches(team.root)
+        assert not reaches(_person(w, "ann")) and not reaches(ended) and not reaches(other)
+        assert not run_admins.reaches_a_manager(db, None)
+
+
+# --------------------------------------------------------------------------- standing
+
+def _standing_requests(admin_target):
+    """Each request that demotes, deactivates, locks or deletes an account (demoting only an administrator)."""
+    out = [("PUT", "/users/{}", {"is_active": False}, UM), ("POST", "/users/{}/toggle-active", None, UM),
+           ("POST", "/users/{}/toggle-locked", None, UM), ("PATCH", "/users/{}", {"is_active": False}, ""),
+           ("PATCH", "/users/{}", {"is_locked": True}, ""), ("POST", "/users/{}/delete", None, "")]
+    if admin_target:
+        out += [("PUT", "/users/{}", {"role": "user"}, UM), ("PATCH", "/users/{}/role", {"new_role": "user"}, UM),
+                ("PATCH", "/users/{}", {"role": "user"}, "")]
+    return [(method, prefix + path, body) for method, path, body, prefix in out]
+
+
+def test_a_temporary_administrator_cannot_demote_deactivate_lock_or_delete_a_manager(team):
+    """Every route that demotes, deactivates, locks or deletes, against an administrator, the holders of a
+    management grant, an auditor and another temporary administrator: 403 and the sentence, and nothing changed (the
+    account, its zero-knowledge keys, its sessions, its grants). The same requests against a person go ahead, and so
+    do they from an administrator with an account of its own."""
+    w = team.w
+    for kind, uid in team.managers.items():
+        admin_target = kind in ("administrator", "temporary")
+        for method, path, body in _standing_requests(admin_target):
+            _refused_and_unchanged(team, team.temporary, method, path.format(uid), body, uid, run_admins.NO_STANDING)
+    # A person: each goes ahead.
+    for method, path, body in _standing_requests(False):
+        ann = _person(w, "ann-" + uuid.uuid4().hex[:6])
+        status, answer = _call(w, team.temporary, method, path.format(ann), body)
+        assert status == 200, (method, path, answer)
+    # The same requests from an administrator of its own, against a fresh account of each kind.
+    for kind in ("administrator", "viewer", "auditor"):
+        for method, path, body in _standing_requests(kind == "administrator"):
+            name = f"{kind}-" + uuid.uuid4().hex[:6]
+            uid = {"administrator": lambda: _admin(w, name), "viewer": lambda: _granted(w, name, "USER_VIEW"),
+                   "auditor": lambda: _auditor(w, name, team.root)}[kind]()
+            status, answer = _call(w, team.root, method, path.format(uid), body)
+            assert status == 200, (kind, method, path, answer)
+
+
+def test_a_temporary_administrator_cannot_be_turned_back_on(team, capsys):
+    """A temporary administrator switched off is turned back on by nobody: an administrator's toggle, the edit routes
+    and the host's reactivate are each refused with the sentence, and it stays off. A person is turned back on as
+    before."""
+    from test_host_accounts import _host, _named
+    w = team.w
+    off = _temporary(w)
+    t = w.md.tables["users"]
+    with w.engine.begin() as c:
+        c.execute(t.update().where(t.c.id == off).values(is_active=False))
+    name = _rows(w, "users", id=off)[0]["username"]
+    for method, path, body in (("POST", f"{UM}/users/{off}/toggle-active", None),
+                               ("PUT", f"{UM}/users/{off}", {"is_active": True}),
+                               ("PATCH", f"/users/{off}", {"is_active": True})):
+        for actor in (team.root, team.temporary):
+            _refused_and_unchanged(team, actor, method, path, body, off, run_admins.NOT_TURNED_BACK_ON)
+    answer, code, _err = _host(capsys, "reactivate", *_named(name))
+    assert code != 0 and run_admins.NOT_TURNED_BACK_ON in answer["error"], answer
+    assert _rows(w, "users", id=off)[0]["is_active"] is False
+    # A person.
+    ann = _person(w, "ann", active=False)
+    status, answer = _call(w, team.root, "POST", f"{UM}/users/{ann}/toggle-active")
+    assert status == 200 and _rows(w, "users", id=ann)[0]["is_active"] is True, answer

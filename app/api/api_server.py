@@ -8359,8 +8359,12 @@ def _account_lost_standing(db, user, *, actor, because) -> _LostStanding:
     keys an administrator added to other people's accounts are reported (_report_keys_added_by), and an
     auditor right they hold is suspended (ended, when the account is deleted) and the auditor rights they
     proposed are withdrawn (app/core/auditor_rights.py, after_lost_standing; told after the commit).
-    Returns what _announce_lost_standing tells after the commit."""
-    from app.core import auditor_rights
+    Returns what _announce_lost_standing tells after the commit.
+
+    Refused first, before any row is locked, when ``actor`` is a temporary administrator and ``user`` an account
+    the administration admits (app/core/run_admins.py refuse_standing)."""
+    from app.core import auditor_rights, run_admins
+    run_admins.refuse_standing(db, actor, user)
     # The account's own row first, then the rows that go with its standing (the order of the locks,
     # app/services/sign_in.py). Every route that calls this holds the account's turn and writes the row in the
     # same transaction (a lock, a deactivation, a demotion, a deletion): taken here, the row comes before the
@@ -15164,6 +15168,9 @@ async def update_user(
             # deactivating a user, creating a replacement (allowed — a place freed up), then
             # reactivating the original to land above the cap. Taken last, before the commit.
             back_on = bool(user_update.is_active) and not user.is_active
+            if back_on:
+                from app.core import run_admins
+                run_admins.refuse_turning_back_on(user)       # a temporary administrator: never, by anyone
             changes['is_active'] = {'old': user.is_active, 'new': user_update.is_active}
             user.is_active = user_update.is_active
         

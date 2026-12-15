@@ -555,6 +555,10 @@ def set_account_active(db: Session, user: User, active: bool, *, actor, request:
     (_notify_account_status_changes)."""
     turning_off = bool(user.is_active) and not active
     turning_on = not user.is_active and bool(active)
+    if turning_on:
+        # A temporary administrator is never turned back on, by anyone: a new one is made for the run.
+        from app.core import run_admins
+        run_admins.refuse_turning_back_on(user)
     # Offboarding: deactivating a user switches off their zero-knowledge vault keys, locking the
     # vaults they belong to before the check below locks the administrator rows (see
     # _blacklist_user_vault_keys). Nothing is committed unless the check passes.

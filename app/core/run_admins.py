@@ -65,6 +65,49 @@ NO_TEMPORARY_CREDENTIAL = ("A temporary administrator cannot make a temporary cr
                            "An account of its own can, for itself or, as an administrator, for others.")
 NO_DEVICE = "A temporary administrator cannot register a device. An account of its own can."
 
+# What it may not do to an account the administration admits (reaches_a_manager), and who can.
+MANAGERS = "an administrator, an account that may view or manage users, or an auditor"
+NO_STANDING = (f"A temporary administrator cannot demote, deactivate, lock or delete {MANAGERS}. An administrator "
+               "with an account of its own can, or the server's operator on the host (suspend, delete-person).")
+NOT_TURNED_BACK_ON = "A temporary administrator cannot be turned back on. Make a new one for this run."
+
+
+def reaches_a_manager(db, target) -> bool:
+    """Whether ``target`` is an account the administration on demand admits (admin_run.may_sign_in): it holds the
+    administrator role, a management grant by its standing (to view or to manage users), or an auditor right that is
+    proposed, active or suspended. Other temporary administrators are among them. A temporary administrator may not
+    reach their sign-in details or their standing. Plain reads, which lock nothing."""
+    from app.core import admin_run, privileged_accounts
+    from app.core.admin_power import holds_admin_role
+    from app.core.endpoint_permissions import holds_groups_by_standing
+    if target is None or getattr(target, "id", None) is None:
+        return False
+    if holds_admin_role(target):
+        return True
+    if any(holds_groups_by_standing(db, target, group) for group in admin_run.MANAGEMENT_GROUPS):
+        return True
+    return privileged_accounts.kind(db, target) == privileged_accounts.AUDITOR_RIGHT
+
+
+def _refused(sentence):
+    """The refusal of a step a temporary administrator may not take: 403, with the sentence that says who can."""
+    from fastapi import HTTPException
+    return HTTPException(status_code=403, detail=sentence)
+
+
+def refuse_standing(db, actor, target) -> None:
+    """Refuse ``actor``, when it is a temporary administrator, a demotion, deactivation, lock or deletion of
+    ``target`` when the administration admits it (403, NO_STANDING). Every route that does one of those asks
+    api_server._account_lost_standing first, which asks this before anything else."""
+    if is_one(actor) and reaches_a_manager(db, target):
+        raise _refused(NO_STANDING)
+
+
+def refuse_turning_back_on(target) -> None:
+    """Refuse anyone turning temporary administrator ``target`` back on (403, NOT_TURNED_BACK_ON)."""
+    if is_one(target):
+        raise _refused(NOT_TURNED_BACK_ON)
+
 
 def may_use(user) -> bool:
     """Whether temporary administrator ``user`` may be used here and now: this process is the administration on
