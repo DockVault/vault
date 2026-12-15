@@ -93,6 +93,8 @@ NO_SESSIONS = (f"A temporary administrator cannot end the sessions of {MANAGERS}
 NO_SSH_KEY_REMOVAL = (f"A temporary administrator cannot remove an SSH key of {MANAGERS}. The person can, under Your "
                       "account, or an administrator with an account of its own.")
 NO_SSH_KEY = "A temporary administrator cannot add an SSH key. The person can, under Your account."
+NO_PROVIDERS = ("A temporary administrator cannot change the sign-in providers, the accounts linked to them or the "
+                "administrator requests they raise. An administrator with an account of its own can.")
 
 
 def reaches_a_manager(db, target) -> bool:
@@ -196,6 +198,24 @@ def refuse_ssh_key(actor) -> None:
     deployment: a key signs in after its run (403, NO_SSH_KEY)."""
     if is_one(actor):
         raise _refused(NO_SSH_KEY)
+
+
+def refuse_sign_in_settings(actor) -> None:
+    """Refuse a temporary administrator ``actor`` any change to the sign-in providers, their group mappings, the
+    accounts linked to them or the administrator requests they raise (403, NO_PROVIDERS)."""
+    if is_one(actor):
+        raise _refused(NO_PROVIDERS)
+
+
+def refuse_temporary(guard):
+    """The step-up ``guard`` (app/core/fixed_step_up.py guard: ``check(db, user, request)``) of the sign-in provider
+    routes, refusing a temporary administrator before the step-up is asked: every write route of those routers calls
+    it before it writes, on every deployment. Keeps the guard's ``action``."""
+    def check(db, user, request) -> None:
+        refuse_sign_in_settings(user)
+        guard(db, user, request)
+    check.action = getattr(guard, "action", None)
+    return check
 
 
 def refuse_turning_back_on(target) -> None:

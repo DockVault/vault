@@ -531,3 +531,68 @@ def test_a_temporary_administrator_cannot_add_an_ssh_key(team, monkeypatch):
     bo = _person(w, "bo")
     status, answer = _call(w, team.root, "POST", f"/users/{bo}/ssh-keys", body)
     assert status == 200 and len(_rows(w, "user_ssh_keys", user_id=bo)) == 1, answer
+
+
+# --------------------------------------------------------------------------- sign-in providers
+
+def _providers(w, ann):
+    """A provider that is on, with a group mapping, an identity a refusal holds and a held administrator request; and
+    a draft. Written by hand."""
+    from datetime import datetime
+    now = datetime.utcnow()
+    on = _insert(w, "sso_providers", state="enabled", kind="oidc", name="contoso", sort_order=0,
+                 show_on_sign_in=True, private_network=False, token_auth="client_secret_basic",
+                 scopes="openid profile email", created_at=now, updated_at=now)
+    draft = _insert(w, "sso_providers", state="draft", kind="oidc", name="draft-one", sort_order=1,
+                    show_on_sign_in=False, private_network=False, token_auth="client_secret_basic",
+                    scopes="openid profile email", created_at=now, updated_at=now)
+    mapping = _insert(w, "sso_group_mappings", provider_id=on, provider_group="staff", role="user")
+    identity = _insert(w, "external_identities", user_id=ann, provider_id=on, issuer="https://idp.example",
+                       subject="s-1", subject_source="oidc:sub", linked_at=now, linked_by="admin",
+                       refused_at=now)
+    asked = _insert(w, "sso_admin_requests", user_id=ann, provider_id=on, provider_group="admins",
+                    requested_at=now, expires_at=now + timedelta(days=7), state="held")
+    return SimpleNamespace(on=on, draft=draft, mapping=mapping, identity=identity, asked=asked)
+
+
+SSO_TABLES = ("sso_providers", "sso_group_mappings", "external_identities", "sso_admin_requests")
+
+
+def test_a_temporary_administrator_cannot_change_sign_in_providers(team, monkeypatch):
+    """Every write route of the provider and administrator-request routers, on a standard deployment: refused with the
+    sentence before the step-up is asked, nothing written. An administrator of its own goes on to the step-up (stood
+    in for here by a refusal of its own), past the temporary administrator's refusal."""
+    from fastapi import HTTPException
+    from app.core import fixed_step_up
+    from app.core.config import settings
+    w = team.w
+    monkeypatch.setattr(settings, "admin_surface", "combined")
+    asked = []
+
+    def step_up(db, user, request, action):
+        asked.append(action)
+        raise HTTPException(status_code=428, detail="step-up")
+    monkeypatch.setattr(fixed_step_up, "enforce", step_up)
+    p = _providers(w, _person(w, "ann"))
+    base, mapped = f"/admin/sso/providers/{p.on}", f"/admin/sso/providers/{p.on}/group-mappings/{p.mapping}"
+    writes = (("POST", "/admin/sso/providers", {"name": "fabrikam"}),
+              ("PATCH", base, {"label": "Sign in with Contoso"}),
+              ("POST", f"{base}/state", {"state": "disabled"}),
+              ("DELETE", f"/admin/sso/providers/{p.draft}", None),
+              ("POST", f"{base}/group-mappings", {"provider_group": "finance", "role": "user"}),
+              ("PATCH", mapped, {"role": "external"}),
+              ("DELETE", mapped, None),
+              ("POST", f"/admin/sso/admin-requests/{p.asked}/approve", None),
+              ("POST", f"/admin/sso/admin-requests/{p.asked}/deny", None),
+              ("POST", f"/admin/sso/identities/{p.identity}/clear-refusal", None),
+              ("DELETE", f"/admin/sso/identities/{p.identity}", None))
+    before = {table: _rows(w, table) for table in SSO_TABLES}
+    for method, path, body in writes:
+        answer = _call(w, team.temporary, method, path, body)
+        assert answer == (403, {"detail": run_admins.NO_PROVIDERS}), (method, path, answer)
+    assert asked == [] and {table: _rows(w, table) for table in SSO_TABLES} == before
+    for method, path, body in writes:
+        status, answer = _call(w, team.root, method, path, body)
+        assert answer != {"detail": run_admins.NO_PROVIDERS}, (method, path, answer)
+        assert status == 428 or "admin-requests" in path, (method, path, status, answer)
+    assert len(asked) >= 9

@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 
 from app.api.user_management_api import require_interactive_admin
-from app.core import fixed_step_up
+from app.core import fixed_step_up, run_admins
 from app.core.database import get_db
 from app.core.models import SsoAdminRequest, SsoProvider, User
 from app.services import sso_groups
@@ -25,7 +25,8 @@ router = APIRouter(tags=["Single sign-on administration"])
 log = logging.getLogger("dockvault.sso")
 
 STEP_UP_ACTION = "admin.auth_policy.write"
-_step_up = fixed_step_up.guard(STEP_UP_ACTION)
+# A temporary administrator decides no request and changes no linked account (app/core/run_admins.py).
+_step_up = run_admins.refuse_temporary(fixed_step_up.guard(STEP_UP_ACTION))
 
 
 def _api():
@@ -95,6 +96,9 @@ def list_admin_requests(current_user: User = Depends(require_interactive_admin),
 
 
 def _decide(db, request_id, current_user, request: Request, *, approve: bool):
+    # A temporary administrator is refused before the request is judged, with the sentence that says who can (the
+    # approver rules alone would refuse it as an administrator of less than 14 days).
+    run_admins.refuse_sign_in_settings(current_user)
     api = _api()
     client_ip = api.get_client_ip(request)
     row = _request_or_404(db, request_id)
