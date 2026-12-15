@@ -67,21 +67,22 @@ loaded, and so within a short alarm.
 ``admin-account make``, ``admin-account remove`` and ``admin-account list`` are the temporary administrators of the
 administration on demand (app/core/run_admins.py): an account made for the open run, for the person who works in it,
 that ends with the run. ``list`` answers each account (``username``, ``run_id``, ``current``: of the open run,
-``active``, ``link_used``: no link left to use and a password somebody chose, ``set_up``: its code set up,
-``made_at``), ``run_id`` (the open run's, or null), ``left_over`` (accounts of earlier runs not yet removed) and
-``last_run`` (the counts the last closed run recorded, or null: ``accounts_changed``, the changes its temporary
-administrators made to other accounts, and ``administration_changed``, the changes they made to the administration and
-its security, such as settings, providers, mail, tags, a detection marked expected or an alert resolved, never an
-export, a test, a send or a refusal); it only reads, and answers while the vault is still starting, when ``make`` and
-``remove`` are refused. ``remove`` with ``--username`` asks for the name again with ``--confirm-username``, and removes
-that account, of the open run or not: switched off, then deleted (or, when a legal hold or a compliance case keeps it,
-demoted, switched off and locked instead); ``--link-taken``, with ``--username`` only, records that its link was used by
-someone else. Without a name it removes only the accounts of runs that are not the open one, and says how many of the
-open run's were left (``kept_current``); an account the database refuses it (another change holds it longer than the
-wait) is counted (``not_removed``) and it goes on to the next, answering busy only when it could do nothing at all. It
-answers ``removed``, ``disabled`` (demoted, switched off and locked now, as a hold or a case keeps it), ``kept``
-(found so already), ``not_removed``, ``left_over`` and ``kept_current``, and a ``message`` in words when an account
-was kept, not removed or left. The server removes the accounts of a closed run on its own, too (the sweeper).
+``active``, ``link_used``: no link left to use and a password somebody chose, ``set_up``: its code set up, ``made_at``),
+``run_id`` (the open run's, or null), ``left_over`` (accounts of earlier runs not yet removed) and ``last_run`` (the
+counts the last closed run recorded, or null: ``accounts_changed``, the changes its temporary administrators made to
+other accounts, and ``administration_changed``, the changes they made to the administration, its security and its
+compliance, such as settings, providers, mail, tags, a detection marked expected, an alert resolved, an auditor's right
+granted or revoked, a case approved or a legal hold released, never an export, a test, a send, a look under compliance
+access or a refusal); it only reads, and answers while the vault is still starting, when ``make`` and ``remove`` are
+refused. ``remove`` with ``--username`` asks for the name again with ``--confirm-username``, and removes that account,
+of the open run or not: switched off, then deleted (or, when a legal hold or a compliance case keeps it, demoted,
+switched off and locked instead); ``--link-taken``, with ``--username`` only, records that its link was used by someone
+else. Without a name it removes only the accounts of runs that are not the open one, and says how many of the open run's
+were left (``kept_current``); an account the database refuses it (another change holds it longer than the wait) is
+counted (``not_removed``) and it goes on to the next, answering busy only when it could do nothing at all. It answers
+``removed``, ``disabled`` (demoted, switched off and locked now, as a hold or a case keeps it), ``kept`` (found so
+already), ``not_removed``, ``left_over`` and ``kept_current``, and a ``message`` in words when an account was kept, not
+removed or left. The server removes the accounts of a closed run on its own, too (the sweeper).
 
 ``status`` is the deployment at a glance, for a managing operator's tooling: which surface the web address serves
 (``surface``: ``user`` on demand, ``combined`` otherwise), the image's ``version``, its ``profile`` (``standard`` or ``personal``,

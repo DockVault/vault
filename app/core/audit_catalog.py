@@ -408,8 +408,8 @@ ACTIONS: Tuple[AuditAction, ...] = (
     # operator from the host (admin-account remove; then the row says so, by). The row names the account and its run,
     # says whether it was deleted or, kept by a legal hold or a compliance case, demoted and locked instead
     # (outcome: deleted, disabled), why (reason: the run's close, removed_by_operator, link_taken, or the deletion's
-    # refusal), and how many changes it made to other accounts and to the administration (accounts_changed,
-    # administration_changed), counted at its removal.
+    # refusal), and how many changes it made to other accounts and to the administration, its security and its
+    # compliance (accounts_changed, administration_changed), counted at its removal.
     AuditAction("run_administrator_removed", "administration", "Temporary administrator removed", "notice",
                 automatic=True),
     # The server's operator found the account's one-time link used by someone else and removed it

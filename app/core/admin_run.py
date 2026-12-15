@@ -332,9 +332,10 @@ def _close(db, row, value: dict, reason: str, now: datetime) -> int:
     transaction; returns how many sessions ended.
 
     The record and its row say how many temporary administrators were made for the run (``opening_accounts``), and the
-    record what they changed (``changes_to_others``: other accounts, and the administration and its security), both
-    read without a lock (app/core/run_admins.py). It works on no account: each is switched off after the caller's
-    commit, in a transaction of its own (run_admins.switch_off_left), so no account keeps a run's record open."""
+    record what they changed (``changes_to_others``: other accounts, and the administration, its security and its
+    compliance), both read without a lock (app/core/run_admins.py). It works on no account: each is switched off
+    after the caller's commit, in a transaction of its own (run_admins.switch_off_left), so no account keeps a run's
+    record open."""
     from app.core import run_admins, settings_store
     ended = _end_admin_sessions(db)
     run_id = value.get("run")

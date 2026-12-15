@@ -333,7 +333,8 @@ DETAIL_KEYS.update({
     # how many faults the response filter had at a stage since its process started
     "faults": COUNT,
     # how many temporary administrators were made for a run of the administration on demand, said at its close; and
-    # how many changes one made to other accounts and to the administration, said at its removal
+    # how many changes one made to other accounts and to the administration (its security and compliance too), said
+    # at its removal
     "opening_accounts": COUNT, "accounts_changed": COUNT, "administration_changed": COUNT,
     # the weekly summary of the detectors: for each detector by its id, its alerts, its detections marked expected,
     # its self-tests, and its entries marked expected in force

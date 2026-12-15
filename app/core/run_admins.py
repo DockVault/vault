@@ -148,10 +148,11 @@ NO_CHANGES = {"accounts_changed": 0, "administration_changed": 0}
 # of the processes that write the rows.
 _CLOCKS = timedelta(minutes=10)
 
-# The kinds of the audit catalogue (app/core/audit_catalog.py) whose rows administration_changed counts, and the
-# actions of those kinds it does not count: what changes nothing for anyone else. tests/test_run_admin_close.py fails
-# when an action of either kind is in neither list there, so a new one is counted or named here on purpose.
-CHANGE_KINDS = ("administration", "security")
+# The kinds of the audit catalogue (app/core/audit_catalog.py) whose rows administration_changed counts (the
+# Compliance kind's too: who may see what under compliance access, and what a legal hold keeps), and the actions of
+# those kinds it does not count: what changes nothing for anyone else. tests/test_run_admin_close.py fails when an
+# action of one of them is in neither list there, or a kind is added, so a new one is counted or named on purpose.
+CHANGE_KINDS = ("administration", "security", "compliance")
 CHANGES_NOTHING = frozenset((
     # Exports, tests and sends: something read out or sent, nothing changed.
     "audit_exported", "client_task_exported", "sso_provider_tested", "test_email_sent", "email_action_test_sent",
@@ -164,12 +165,20 @@ CHANGES_NOTHING = frozenset((
     # What a check or a detector found, and what the server did about it on its own.
     "audit_integrity_failed", "audit_rows_sealed_late", "tripwire_response_hit", "tripwire_decoy_presented",
     "tripwire_heartbeat_missing", "tripwire_expected", "device_secret_reuse_revoke", "device_secret_reuse_suspend",
+    # Under compliance access: what was refused, looked at or read out, the notice to an owner written, sent or seen,
+    # and a held file the server kept from its deletion.
+    "auditor_grant_refused", "case_access_refused", "hold_blocked_delete", "auditor_events_viewed",
+    "case_picker_viewed", "case_folder_listed", "case_file_viewed", "case_search", "case_names_viewed",
+    "case_vault_unlocked", "audit_name_revealed", "owner_access_unlocked", "case_export_started",
+    "case_export_completed", "case_export_aborted", "owner_notice_written", "owner_notice_email_sent",
+    "owner_notice_email_failed", "owner_notice_seen", "held_file_kept",
 ))
 
 
 def administration_changes() -> list:
-    """Every stored name (each spelling) of the actions administration_changed counts: those of the Administration
-    and the Security kinds (CHANGE_KINDS) but the ones that change nothing for anyone else (CHANGES_NOTHING)."""
+    """Every stored name (each spelling) of the actions administration_changed counts: those of the Administration,
+    the Security and the Compliance kinds (CHANGE_KINDS) but the ones that change nothing for anyone else
+    (CHANGES_NOTHING)."""
     from app.core import audit_catalog
     return [name for entry in audit_catalog.ACTIONS
             if entry.category in CHANGE_KINDS and entry.name not in CHANGES_NOTHING
@@ -178,13 +187,15 @@ def administration_changes() -> list:
 
 def changes_to_others(db, run_id, user_id=None) -> dict:
     """What the accounts of the run ``run_id`` (only ``user_id``, when given; removed already or not: _made_for)
-    changed, counted from the audit rows they wrote, by their names, which outlive them: ``accounts_changed``, the changes made to another account (a row of the
-    Accounts kind about an account not its writer's own), and ``administration_changed``, the changes made to the
-    administration and its security (a row of the Administration or the Security kind: settings, providers, mail, tags,
-    a detection marked expected, an alert resolved and the rest), never an export, a test, a send, a refusal or what a
-    detector found (CHANGES_NOTHING). Only what was done: a row that records a refusal or a failure is not counted. The
-    rows the close and the switch-off write are the server's or the server's operator's, never an account's of the run,
-    so they are not counted either. Plain reads, which lock nothing."""
+    changed, counted from the audit rows they wrote, by their names, which outlive them: ``accounts_changed``, the
+    changes made to another account (a row of the Accounts kind about an account not its writer's own), and
+    ``administration_changed``, the changes made to the administration, its security and its compliance (a row of the
+    Administration, the Security or the Compliance kind: settings, providers, mail, tags, a detection marked expected,
+    an alert resolved, an auditor's right granted, revoked or suspended, a case approved or extended, a legal hold
+    placed or released and the rest), never an export, a test, a send, a refusal, a look under compliance access or
+    what a detector found (CHANGES_NOTHING). Only what was done: a row that records a refusal or a failure is not
+    counted. The rows the close and the switch-off write are the server's or the server's operator's, never an
+    account's of the run, so they are not counted either. Plain reads, which lock nothing."""
     from sqlalchemy import and_, func, or_
     from app.core import audit_catalog
     from app.core.models import AuditLog

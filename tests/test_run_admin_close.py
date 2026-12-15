@@ -121,26 +121,31 @@ def test_a_run_with_no_account_closes_as_before(linked):
 
 def test_the_administration_count_is_of_changes(linked, capsys):
     """What a run's accounts changed in the administration counts the changes of the Security kind too (a detection
-    marked expected, an alert resolved, a decoy rotated), and none of what changes nothing for anyone else: an export,
-    a test, a send, or a refusal, even one recorded as done."""
+    marked expected, an alert resolved, a decoy rotated) and of the Compliance kind (who may see what: an auditor's
+    right granted, revoked or suspended, a case approved or extended, a legal hold released), and none of what changes
+    nothing for anyone else: an export, a test, a send, a look under compliance access, or a refusal, even one recorded
+    as done."""
     w = linked
     _person(w, "root", role=m.RoleEnum.ADMIN)
     first, _token_ = _made(capsys)
     _serve_the_administration(w)
     for action in ("settings_updated", "tripwire_expected_added", "tripwire_expected_removed",
-                   "security_alert_resolved", "tripwire_decoy_rotated"):
+                   "security_alert_resolved", "tripwire_decoy_rotated", "auditor_granted", "auditor_revoked",
+                   "auditor_suspended", "hold_released", "case_approved", "case_extended"):
         _wrote(w, first, action)
     for action in ("audit_exported", "client_task_exported", "sso_provider_tested", "test_email_sent",
                    "email_action_test_sent", "email_profile_test_sent", "email_template_sent", "access_denied",
-                   "tripwire_mode_refused", "client_task_progress_mismatch"):
+                   "tripwire_mode_refused", "client_task_progress_mismatch", "case_file_viewed",
+                   "case_export_completed", "audit_name_revealed", "case_access_refused", "hold_blocked_delete"):
         _wrote(w, first, action)
     _close(w)
     record = _rows(w, "system_settings", key=admin_run.RUN_KEY)[0]["value"]
-    assert record["changes_to_others"] == {"accounts_changed": 0, "administration_changed": 5}
+    assert record["changes_to_others"] == {"accounts_changed": 0, "administration_changed": 11}
 
 
-# Every action of the Administration and the Security kinds that the close counts as a change to the administration.
-# The server's own rows and the host's are here too: they change something, and no account of a run writes one.
+# Every action of the kinds the close counts (the Administration, the Security and the Compliance kinds) that it
+# counts as a change to the administration. The server's own rows and the host's are here too: they change something,
+# and no account of a run writes one.
 COUNTED = {
     "administration": (
         "admin_surface_ended", "admin_surface_started", "admin_surface_stopped", "audit_archive_restored",
@@ -162,16 +167,31 @@ COUNTED = {
         "sso_provider_deleted", "sso_provider_updated", "update_settings_updated"),
     "security": ("run_administrator_link_taken", "security_alert_resolved", "tripwire_decoy_rotated",
                  "tripwire_expected_added", "tripwire_expected_removed"),
+    "compliance": (
+        "auditor_grant_expired", "auditor_grant_lapsed", "auditor_grant_proposed", "auditor_grant_rejected",
+        "auditor_granted", "auditor_reconfirmed", "auditor_revoked", "auditor_suspended", "case_access_ended",
+        "case_approved", "case_closed", "case_expired_unapproved", "case_extended", "case_objection_recorded",
+        "case_rejected", "case_requested", "case_resumed", "case_scope_narrowed", "case_suspended", "case_withdrawn",
+        "held_file_purged", "hold_confirmed", "hold_lapsed", "hold_placed", "hold_release_undone", "hold_released",
+        "hold_reviewed"),
 }
+# The kinds the administration count leaves out on purpose: the Accounts kind has a count of its own
+# (accounts_changed), and the rest are a person's own work, not the administration's.
+NOT_COUNTED_KINDS = ("accounts", "devices", "files", "notes", "public_links", "shares", "sign_in", "temp_credentials",
+                     "upload_links", "vaults", "zero_knowledge")
 
 
-def test_every_action_of_the_two_kinds_is_counted_or_named_as_no_change():
-    """Each action of the Administration and the Security kinds is either counted as a change to the administration
-    (COUNTED here) or named in run_admins.CHANGES_NOTHING, never both: an action added to either kind fails here
-    until it is put in one of the two. The count reads every stored spelling of the counted ones."""
+def test_every_action_of_the_counted_kinds_is_counted_or_named_as_no_change():
+    """Each action of the kinds the administration count reads (the Administration, the Security and the Compliance
+    kinds) is either counted as a change to the administration (COUNTED here) or named in run_admins.CHANGES_NOTHING,
+    never both: an action added to one of them fails here until it is put in one of the two. A kind added to the
+    catalogue fails here too, until it is counted or named as left out. The count reads every stored spelling of the
+    counted ones."""
     from app.core import audit_catalog
     kinds = run_admins.CHANGE_KINDS
     assert sorted(kinds) == sorted(COUNTED)
+    assert not set(kinds) & set(NOT_COUNTED_KINDS)
+    assert sorted({a.category for a in audit_catalog.ACTIONS}) == sorted(set(kinds) | set(NOT_COUNTED_KINDS))
     entries = [a for a in audit_catalog.ACTIONS if a.category in kinds]
     named = set(run_admins.CHANGES_NOTHING)
     assert named <= {a.name for a in entries}, sorted(named - {a.name for a in entries})
