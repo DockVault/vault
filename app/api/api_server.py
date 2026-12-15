@@ -7470,18 +7470,26 @@ def _credential_change(db, actor, target, kind, *, summary, payload, request=Non
     recorded. Otherwise the change is applied now and recorded (the first in the window), or held for
     another administrator (a second one), in the caller's transaction; the caller commits. When a second
     change could never be approved (nobody else may, or the one asking is not an administrator), the
-    whole request is refused with 409: this rolls the session back, records the refusal, and raises."""
+    whole request is refused with 409: this rolls the session back, records the refusal, and raises.
+
+    A temporary administrator (app/core/run_admins.py) changes its own details as anyone does; nobody else changes
+    them (403). It changes no details of an account the administration admits (403), and asks for no second change
+    within the window: that would wait for an approval nobody could give before its run ends, so it is refused at
+    once (409, recorded), with the host's actions named."""
     from app.core import credential_changes as cc
+    from app.core import run_admins
     if actor is not None and actor.id == target.id:
         return _CredentialOutcome(None, False, _apply_credential_change(
             db, kind, target, payload, actor_id=actor.id, actor_name=actor.username, request=request,
             for_someone_else=False))
+    run_admins.refuse_its_sign_in_details(target)
     requester_id = actor.id if actor is not None else None
     requester_name = actor.username if actor is not None else cc.HOST_OPERATOR
     now = cc.utcnow()
     # The account's turn at its sessions before its row (cc.decide locks the row): a sign-in writes in that turn
     # and then needs the row, so taken the other way round the two would wait for each other.
     _sessions_turn(db, target.id)
+    run_admins.refuse_sign_in_details(db, actor, target)
     try:
         last = cc.decide(db, requester_id=requester_id, target_id=target.id, now=now)
     except cc.NotAnAdministrator as refused:
@@ -7501,6 +7509,10 @@ def _credential_change(db, actor, target, kind, *, summary, payload, request=Non
         _refuse_credential_change(db, actor, target, kind, detail,
                                   reason="no other administrator can approve a second change",
                                   approver_refusals=sorted({reason for _name, reason in refused.refusals}))
+    if last is not None and run_admins.is_one(actor):
+        detail = (f"{_earlier_changer(last, requester_id)} already changed {target.username}'s sign-in details on "
+                  f"{_cc_date(last.applied_at)}. {run_admins.NO_SECOND_CHANGE}")
+        _refuse_credential_change(db, actor, target, kind, detail, reason=run_admins.SECOND_CHANGE_REASON)
     if last is None:
         change = cc.record_made(db, kind=kind, target_id=target.id, requester_id=requester_id,
                                 requester_name=requester_name, summary=summary, now=now)

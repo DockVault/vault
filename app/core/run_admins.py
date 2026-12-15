@@ -79,6 +79,15 @@ NO_AUDITOR_RIGHTS = ("A temporary administrator cannot propose, approve, reject 
                      "administrator with an account of its own can.")
 NO_LOG_TOKEN = ("A temporary administrator cannot make a log-pull token. An administrator with an account of its own "
                 "can.")
+NO_SIGN_IN_DETAILS = (f"A temporary administrator cannot change the sign-in details of {MANAGERS}. The server's "
+                      "operator can, on the host (reset-password, reset-second-factor).")
+# After "<who> already changed <name>'s sign-in details on <date>. " (api_server._credential_change): refused at once,
+# never held, since nobody could approve it before its run ends.
+NO_SECOND_CHANGE = ("A temporary administrator cannot ask for a second change within 14 days: no one could approve it "
+                    "before its run ends. The server's operator can make it on the host (reset-password, "
+                    "reset-second-factor).")
+SECOND_CHANGE_REASON = "a temporary administrator may not ask for a second change"
+ITS_PASSWORD = "A temporary administrator's password is set by its one-time link only."
 
 
 def reaches_a_manager(db, target) -> bool:
@@ -146,6 +155,21 @@ def refuse_log_token(actor) -> None:
     NO_LOG_TOKEN)."""
     if is_one(actor):
         raise _refused(NO_LOG_TOKEN)
+
+
+def refuse_its_sign_in_details(target) -> None:
+    """Refuse anyone but itself a change to temporary administrator ``target``'s sign-in details (403, ITS_PASSWORD):
+    its password is set by its one-time link only. Asked by api_server._credential_change after its own changes have
+    gone their way."""
+    if is_one(target):
+        raise _refused(ITS_PASSWORD)
+
+
+def refuse_sign_in_details(db, actor, target) -> None:
+    """Refuse a temporary administrator ``actor`` a change to the sign-in details of ``target`` when the administration
+    admits it (403, NO_SIGN_IN_DETAILS)."""
+    if is_one(actor) and reaches_a_manager(db, target):
+        raise _refused(NO_SIGN_IN_DETAILS)
 
 
 def refuse_turning_back_on(target) -> None:

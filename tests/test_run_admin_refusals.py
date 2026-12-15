@@ -367,3 +367,92 @@ def test_a_temporary_administrator_cannot_mint_a_log_token(team):
     assert _rows(w, "log_pull_tokens") == []
     status, answer = _call(w, team.root, "POST", "/settings/logs", body)
     assert status == 200 and len(_rows(w, "log_pull_tokens")) == 1, answer
+
+
+# --------------------------------------------------------------------------- sign-in details
+
+def _passkey(w, uid):
+    import os
+    from datetime import datetime
+    return _insert(w, "webauthn_credentials", user_id=uid, credential_id=os.urandom(16), public_key_cose=b"key",
+                   cose_alg=-7, label="laptop", created_at=datetime.utcnow())
+
+
+RESETS = (("PATCH", "/users/{}", {"password": "Another-Passw0rd!77"}), ("POST", "/users/{}/reset-link", None),
+          ("POST", "/users/{}/second-factor/reset", None))
+
+
+def _sign_in_requests(w, uid):
+    """Each request that changes someone else's sign-in details: the password, a reset link, the second factor, the
+    address (by PATCH and by PUT), a passkey's removal."""
+    return (*((method, path.format(uid), body) for method, path, body in RESETS),
+            ("PATCH", f"/users/{uid}", {"email": "changed-" + uuid.uuid4().hex[:6] + "@example.com"}),
+            ("PUT", f"{UM}/users/{uid}", {"email": "changed-" + uuid.uuid4().hex[:6] + "@example.com"}),
+            ("DELETE", f"/users/{uid}/passkeys/{_passkey(w, uid)}", None))
+
+
+def test_a_temporary_administrator_cannot_change_a_managers_sign_in_details(team):
+    """Against an administrator, the holders of a management grant and an auditor: the password, a reset link, the
+    second factor, the address and a passkey's removal are each refused with the sentence that names the host, and
+    nothing changed (no change recorded, no link, the passkey kept)."""
+    w = team.w
+    for kind in ("administrator", "viewer", "manager", "auditor"):
+        uid = team.managers[kind]
+        for method, path, body in _sign_in_requests(w, uid):
+            _refused_and_unchanged(team, team.temporary, method, path, body, uid, run_admins.NO_SIGN_IN_DETAILS)
+        assert [r["retired_at"] for r in _rows(w, "webauthn_credentials", user_id=uid)] == [None]
+
+
+def test_a_temporary_administrator_may_reset_a_persons_password_and_second_factor(team):
+    """A person's password, reset link and second factor, each the first change to that person's sign-in details in
+    14 days: made, recorded under its name."""
+    w = team.w
+    name = _rows(w, "users", id=team.temporary)[0]["username"]
+    for method, path, body in RESETS:
+        ann = _person(w, "ann-" + uuid.uuid4().hex[:6], email="a-" + uuid.uuid4().hex[:6] + "@example.com")
+        status, answer = _call(w, team.temporary, method, path.format(ann), body)
+        assert status == 200, (path, answer)
+        (change,) = _rows(w, "credential_changes", target_user_id=ann)
+        assert (change["status"], change["requested_by_name"]) == ("made", name), change
+
+
+def test_a_temporary_administrators_second_change_is_refused_at_once(team):
+    """A person's password set by the temporary administrator, then their address: the second change within 14 days
+    is refused at once (409), not held, though another administrator could approve it; its sentence names the host.
+    The same second change from an administrator of its own is held for approval."""
+    w = team.w
+    for actor in (team.temporary, team.root):
+        ann = _person(w, "ann-" + uuid.uuid4().hex[:6], email="a-" + uuid.uuid4().hex[:6] + "@example.com")
+        name = _rows(w, "users", id=ann)[0]["username"]
+        assert _call(w, actor, "PATCH", f"/users/{ann}", {"password": "Another-Passw0rd!77"})[0] == 200
+        before = _state(w, ann)
+        status, answer = _call(w, actor, "PATCH", f"/users/{ann}", {"email": "b-" + uuid.uuid4().hex[:6] + "@x.org"})
+        if actor == team.root:
+            assert status == 202 and len(_rows(w, "credential_changes", target_user_id=ann)) == 2, answer
+            continue
+        assert status == 409, answer
+        assert answer["detail"].endswith(f"already changed {name}'s sign-in details on "
+                                         f"{api._cc_date(_rows(w, 'credential_changes', target_user_id=ann)[0]['applied_at'])}. "
+                                         + run_admins.NO_SECOND_CHANGE), answer
+        assert answer["detail"].startswith("You already changed"), answer
+        assert _state(w, ann) == before
+        refused = [r["details"] for r in _rows(w, "audit_logs", action="credential_change_refused")]
+        assert refused[-1]["reason"] == run_admins.SECOND_CHANGE_REASON
+
+
+def test_no_one_else_changes_a_temporary_administrators_sign_in_details(team, capsys):
+    """Its password is set by its one-time link only: an administrator of its own, another temporary administrator and
+    the host's reset-password and reset-second-factor are each refused, and nothing changed. Its own change of its own
+    details goes on as anyone's does."""
+    from test_host_accounts import _host, _named
+    w = team.w
+    uid = team.managers["temporary"]
+    name = _rows(w, "users", id=uid)[0]["username"]
+    for actor in (team.root, team.temporary):
+        for method, path, body in _sign_in_requests(w, uid):
+            _refused_and_unchanged(team, actor, method, path, body, uid, run_admins.ITS_PASSWORD)
+    before = _state(w, uid)
+    for action in ("reset-password", "reset-second-factor"):
+        answer, code, _err = _host(capsys, action, *_named(name))
+        assert code == 2 and answer["error"].startswith(run_admins.ITS_PASSWORD), (action, answer)
+    assert _state(w, uid) == before
