@@ -123,7 +123,9 @@ def test_the_guide_says_what_the_administration_on_demand_asks_and_what_a_tempor
             "It may not make itself or anyone else an administrator or an auditor, change anyone's role, auditor right "
             "or what people may do, or reach the sign-in or standing of an account the administration admits",
             "it may not change the sign-in providers, the accounts linked to them or the administrator requests they "
-            "raise", "it asks for nothing that waits past its run",
+            "raise", "it asks for nothing that waits past its run (a change that deletes records sooner, an erase, a "
+            "removal of the values kept under earlier recording levels)",
+            "it may not place a legal hold or mark a detection expected, which stand past its run",
             "it leaves behind no credential of its own that signs in",
             "A step it may not take is refused with a sentence that says who can take it: an administrator with an "
             "account of their own, the person themselves (under Your account), or the server's operator on the host",
@@ -155,6 +157,10 @@ def test_the_guide_says_what_the_administration_on_demand_asks_and_what_a_tempor
         assert words in section, words
     assert "leaves behind no credential that signs in" not in section
     assert "but an account it made signs in with the password it chose" not in section
+    # The two steps the list names as standing past a run are the ones the code refuses for that reason.
+    assert run_admins.NO_HOLD.startswith("A temporary administrator cannot place a legal hold: it stands past its run")
+    assert run_admins.NO_EXPECTED.startswith("A temporary administrator cannot mark a detection expected: it lasts past "
+                                             "its run")
     assert "deployment of personal" not in section
     from app.core import tripwire_canary, tripwire_decoys
     assert tripwire_canary.GRACE_SECONDS == 90 * 24 * 3600 and tripwire_decoys.MAX_ARMED == 4

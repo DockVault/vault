@@ -402,10 +402,11 @@ role, management grant or auditor right, invite a person, and change settings th
 itself or anyone else an administrator or an auditor, change anyone's role, auditor right or what people may do, or
 reach the sign-in or standing of an account the administration admits; it may not change the sign-in providers, the
 accounts linked to them or the administrator requests they raise; it asks for nothing that waits past its run (a
-change that deletes records sooner, an erase, a removal of the values kept under earlier recording levels); and it
-leaves behind no credential of its own that signs in (no temporary credential, device, SSH key or log-pull token). A
-step it may not take is refused with a sentence that says who can take it: an administrator with an account of their
-own, the person themselves (under Your account), or you on the host. Every change it makes is recorded under its name.
+change that deletes records sooner, an erase, a removal of the values kept under earlier recording levels); it may
+not place a legal hold or mark a detection expected, which stand past its run; and it leaves behind no credential of
+its own that signs in (no temporary credential, device, SSH key or log-pull token). A step it may not take is refused
+with a sentence that says who can take it: an administrator with an account of their own, the person themselves
+(under Your account), or you on the host. Every change it makes is recorded under its name.
 
 **What can stand after it.** What it changes in people's accounts and in settings stays after it is gone. None of
 it lets the temporary administrator's own account back in, but a password it chose signs in until the person

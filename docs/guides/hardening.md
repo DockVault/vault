@@ -179,9 +179,11 @@ administrator role, management grant or auditor right, invite a person, and chan
 Each change is recorded under its name. It may not make itself or anyone else an administrator or an auditor, change
 anyone's role, auditor right or what people may do, or reach the sign-in or standing of an account the administration
 admits; it may not change the sign-in providers, the accounts linked to them or the administrator requests they
-raise; it asks for nothing that waits past its run; it leaves behind no credential of its own that signs in. A step
-it may not take is refused with a sentence that says who can take it: an administrator with an account of their own,
-the person themselves (under Your account), or the server's operator on the host.
+raise; it asks for nothing that waits past its run (a change that deletes records sooner, an erase, a removal of the
+values kept under earlier recording levels); it may not place a legal hold or mark a detection expected, which stand
+past its run; it leaves behind no credential of its own that signs in. A step it may not take is refused with a
+sentence that says who can take it: an administrator with an account of their own, the person themselves (under Your
+account), or the server's operator on the host.
 
 ### What can stand after it
 
