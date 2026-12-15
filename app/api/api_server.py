@@ -5906,9 +5906,11 @@ async def create_invite(
     """Mint an account invitation (interactive admin only — a temp-cred admin is refused). The
     plaintext invite link is returned ONCE; only its peppered HMAC is stored."""
     from app.core.models import AccountInvitation
-    from app.core import invitations
+    from app.core import invitations, run_admins
     from sqlalchemy.exc import IntegrityError
 
+    if is_admin_role(payload.role):
+        run_admins.refuse_promotion(current_user)    # an administrator's invitation: not from a temporary one
     pol = _account_policy(db)
     if not pol.get("invite_enabled"):
         raise HTTPException(status_code=400, detail="Invitations are disabled for this deployment.")
@@ -7922,8 +7924,11 @@ def _set_role(db, user, new_role, *, actor) -> list:
     other way would leave them to the account after a demotion, and with them password reset links for
     other people's accounts. What the account was granted by another administrator stays, and an
     administrator can grant anything else again."""
+    from app.core import run_admins
     from app.core.endpoint_permissions import reset_to_role_defaults
     old_role = getattr(user.role, "value", user.role)
+    if old_role != getattr(new_role, "value", new_role):
+        run_admins.refuse_role_change(actor)          # a temporary administrator changes nobody's role
     user.role = new_role
     if old_role == getattr(new_role, "value", new_role):
         return []
@@ -7970,8 +7975,11 @@ def _record_admin_grant(db, user, *, by, by_name=None, inherited=None) -> None:
     promoted: the promotion is an administrator's word for the person, which is what such an account lacked.
     Its flag ends here, in the caller's transaction, and its password stays the one nobody knows, marked as set
     by somebody else: _take_back_password_at_promotion, which every caller runs next, ends its sessions and
-    sends the person a link to choose a password."""
-    from app.core import admin_grants, auditor_rights
+    sends the person a link to choose a password.
+
+    Refused (403) first when ``by`` is a temporary administrator (app/core/run_admins.py refuse_promotion)."""
+    from app.core import admin_grants, auditor_rights, run_admins
+    run_admins.refuse_promotion(by)
     from app.core import credential_changes as cc
     # The account's turn at its sessions first, before anything below reads or writes the account (the order of
     # the locks, app/services/sign_in.py). Recording the grant flushes what the caller has already changed on the

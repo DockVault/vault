@@ -222,3 +222,82 @@ def test_a_temporary_administrator_cannot_be_turned_back_on(team, capsys):
     ann = _person(w, "ann", active=False)
     status, answer = _call(w, team.root, "POST", f"{UM}/users/{ann}/toggle-active")
     assert status == 200 and _rows(w, "users", id=ann)[0]["is_active"] is True, answer
+
+
+# --------------------------------------------------------------------------- roles and administrators
+
+ROLE_ROUTES = (("PATCH", "/users/{}", "role"), ("PUT", UM + "/users/{}", "role"), ("PATCH", UM + "/users/{}/role",
+                                                                                     "new_role"))
+
+
+def test_a_temporary_administrator_cannot_change_roles(team):
+    """User to external, external to user, through PATCH, PUT and the role route: 403 and the sentence, the role and
+    the permissions as they were. User to administrator: refused as making an administrator. An administrator with an
+    account of its own changes each."""
+    w = team.w
+    for old, new, sentence in (("user", "external", run_admins.NO_ROLE), ("external", "user", run_admins.NO_ROLE),
+                               ("user", "admin", run_admins.NO_ADMINISTRATOR)):
+        for method, path, field in ROLE_ROUTES:
+            uid = _person(w, "p-" + uuid.uuid4().hex[:6], role=m.RoleEnum(old))
+            _refused_and_unchanged(team, team.temporary, method, path.format(uid), {field: new}, uid, sentence)
+            assert _rows(w, "users", id=uid)[0]["role"] == m.RoleEnum(old)
+            status, answer = _call(w, team.root, method, path.format(uid), {field: new})
+            assert status == 200 and _rows(w, "users", id=uid)[0]["role"] == m.RoleEnum(new), (method, path, answer)
+
+
+def test_a_temporary_administrator_may_edit_a_person_without_changing_the_role(team):
+    """PATCH and PUT with the person's own role and a new address, as the Edit user dialog sends them: done, the
+    address changed and the role kept."""
+    w = team.w
+    for method, path in (("PATCH", "/users/{}"), ("PUT", UM + "/users/{}")):
+        uid = _person(w, "p-" + uuid.uuid4().hex[:6], email="old-" + uuid.uuid4().hex[:6] + "@example.com")
+        new = "new-" + uuid.uuid4().hex[:6] + "@example.com"
+        status, answer = _call(w, team.temporary, method, path.format(uid),
+                               {"role": "user", "email": new, "is_active": True})
+        assert status == 200, (method, answer)
+        row = _rows(w, "users", id=uid)[0]
+        assert (row["email"], row["role"], row["is_active"]) == (new, m.RoleEnum.USER, True)
+
+
+def test_a_temporary_administrator_cannot_make_an_administrator(team, monkeypatch):
+    """A new account with the administrator role, an administrator's invitation, the acceptance of one it made (written
+    by hand, as an older release could have), and any promotion: refused with the sentence, nothing made. The same
+    from an administrator with an account of its own goes ahead; a person's invitation from it still works."""
+    from app.core import invitations
+    from test_host_accounts import PEPPER, _accept
+    from test_run_admin_link import CHOSEN
+    w = team.w
+    no = (403, {"detail": run_admins.NO_ADMINISTRATOR})
+    body = {"username": "newboss", "email": "newboss@example.com", "password": CHOSEN, "role": "admin"}
+    assert _call(w, team.temporary, "POST", "/users", body) == no
+    assert _rows(w, "users", username="newboss") == []
+    status, answer = _call(w, team.root, "POST", "/users", body)
+    assert status == 200 and _rows(w, "users", username="newboss")[0]["role"] == m.RoleEnum.ADMIN, answer
+    # Invitations.
+    monkeypatch.setattr(api, "_account_policy", lambda db: {"invite_enabled": True, "email_requirement": "optional"})
+    monkeypatch.setattr(api, "_fire_action_email", lambda *a, **k: None)
+    assert _call(w, team.temporary, "POST", "/invites", {"username": "invited", "role": "admin"}) == no
+    assert _rows(w, "account_invitations") == []
+    status, answer = _call(w, team.temporary, "POST", "/invites", {"username": "invitee", "role": "user"})
+    assert status == 200 and [r["role"] for r in _rows(w, "account_invitations")] == ["user"], answer
+    status, answer = _call(w, team.root, "POST", "/invites", {"username": "invited", "role": "admin"})
+    assert status == 200, answer
+    # The acceptance of an administrator's invitation it made.
+    from datetime import datetime
+    token, prefix = invitations.mint_invite()
+    now = datetime.utcnow()
+    _insert(w, "account_invitations", username="accepted", email="accepted@example.com", role="admin",
+            token_prefix=prefix, token_hash=invitations.hash_invite_token(token, PEPPER), created_at=now,
+            expires_at=now + timedelta(hours=1), created_by=team.temporary)
+    with pytest.raises(api.HTTPException) as refused:
+        _accept(w, token)
+    assert (refused.value.status_code, {"detail": refused.value.detail}) == no
+    assert _rows(w, "users", username="accepted") == []
+    assert _rows(w, "account_invitations", username="accepted")[0]["accepted_at"] is None
+    # Every promotion passes one place, whoever's route asks for it (a provider's approval among them).
+    ann = _person(w, "ann")
+    with w.factory() as db:
+        with pytest.raises(api.HTTPException) as refused:
+            api._record_admin_grant(db, db.get(m.User, ann), by=db.get(m.User, team.temporary))
+        assert (refused.value.status_code, {"detail": refused.value.detail}) == no
+        api._record_admin_grant(db, db.get(m.User, ann), by=db.get(m.User, team.root))

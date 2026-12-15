@@ -70,6 +70,9 @@ MANAGERS = "an administrator, an account that may view or manage users, or an au
 NO_STANDING = (f"A temporary administrator cannot demote, deactivate, lock or delete {MANAGERS}. An administrator "
                "with an account of its own can, or the server's operator on the host (suspend, delete-person).")
 NOT_TURNED_BACK_ON = "A temporary administrator cannot be turned back on. Make a new one for this run."
+NO_ROLE = "A temporary administrator cannot change anyone's role. An administrator with an account of its own can."
+NO_ADMINISTRATOR = ("A temporary administrator cannot make anyone an administrator. An administrator with an account "
+                    "of its own can.")
 
 
 def reaches_a_manager(db, target) -> bool:
@@ -101,6 +104,21 @@ def refuse_standing(db, actor, target) -> None:
     api_server._account_lost_standing first, which asks this before anything else."""
     if is_one(actor) and reaches_a_manager(db, target):
         raise _refused(NO_STANDING)
+
+
+def refuse_role_change(actor) -> None:
+    """Refuse a temporary administrator ``actor`` a change of anyone's role (403, NO_ROLE). Asked only when the role
+    really changes (api_server._set_role): an edit that sends the account's own role again goes ahead."""
+    if is_one(actor):
+        raise _refused(NO_ROLE)
+
+
+def refuse_promotion(by) -> None:
+    """Refuse a temporary administrator ``by`` making anyone an administrator (403, NO_ADMINISTRATOR): every promotion
+    passes api_server._record_admin_grant, which asks this first, and an administrator's invitation asks it when it is
+    made."""
+    if is_one(by):
+        raise _refused(NO_ADMINISTRATOR)
 
 
 def refuse_turning_back_on(target) -> None:
