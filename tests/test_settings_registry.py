@@ -532,13 +532,13 @@ def test_the_background_refresh_picks_up_another_process_change(clean, db, monke
             reg.store(s, "keep_days", 400)
             s.commit()
             s.close()
-            deadline = time.monotonic() + 5
+            deadline = time.monotonic() + 30           # at once; on a loaded host within seconds
             while reg.resolve("keep_days") != 400 and time.monotonic() < deadline:
                 time.sleep(0.02)
             assert reg.resolve("keep_days") == 400
         finally:
             reg.stop()
-            thread.join(timeout=2)
+            thread.join(timeout=30)
         assert not thread.is_alive()
 
 
@@ -548,7 +548,7 @@ def test_start_warns_about_lock_names_that_match_nothing(clean, db, monkeypatch,
     clean.settings_locked_keys = "nothing_here"
     thread = reg.start(session_factory=db, interval=10)
     reg.stop()
-    thread.join(timeout=2)
+    thread.join(timeout=30)
     assert "SETTINGS_LOCKED_KEYS names no setting or group: nothing_here" in capsys.readouterr().out
 
 
@@ -589,14 +589,14 @@ def test_a_process_that_must_not_wait_leaves_the_first_load_to_the_thread(clean,
         s.close()
         thread = reg.start(session_factory=slow_factory, interval=10, load_now=False)
         try:
-            deadline = time.monotonic() + 5
+            deadline = time.monotonic() + 30           # at once; on a loaded host within seconds
             while reg.resolve("keep_days") != 400 and time.monotonic() < deadline:
                 time.sleep(0.02)
             assert reg.resolve("keep_days") == 400
             assert loads and set(loads) == {"managed-settings-refresh"}
         finally:
             reg.stop()
-            thread.join(timeout=2)
+            thread.join(timeout=30)
 
 
 def test_a_console_that_cannot_print_the_warning_never_stops_a_refresh(clean, monkeypatch):

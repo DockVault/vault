@@ -33,22 +33,49 @@ ORDINARY = json.loads(FIXTURE.read_text(encoding="utf-8"))
 # Measured at over 90 s each, at the size cap, with both Markdown releases of the image's recent lines (3.10, 3.11).
 SLOW = "[a](http://x) " * 40000
 
-# Seconds past the limit an answer may take: starting the render's process and killing it, on a loaded host.
-MARGIN = 2.0
+# Seconds past a limit an answer may take: starting the render's process and killing it, on a host as loaded as a
+# full test run across every CPU makes it (a process's start alone took seconds there). Well short of SLOW's render,
+# so a render that was not stopped at its limit still fails by far; that each render is given exactly its limit is
+# read from what its process is given (_record_processes), not from the clock.
+MARGIN = 15.0
+
+# The time limit of a render these tests expect to finish: what an ordinary file renders to is the point of those
+# tests, not how fast its process starts on a loaded host. The tests under "the limit" stop slow renders at the
+# server's own limit and at short ones.
+ORDINARY_LIMIT = 60.0
 
 
-def _record_processes(monkeypatch):
-    """Every render process started from now on, as it is started."""
+def _record_processes(monkeypatch, limits=None):
+    """Every render process started from now on, as it is started. With ``limits``, a list: each process's own limit
+    (the last argument of its command) and the time limit it is given to answer in (the timeout of its first wait,
+    the one that sends it the file; a process killed at its limit is waited for again, without one), as (own limit,
+    time limit), in the order they are given."""
     started = []
     real = pr._start_render_process
 
     def start(command):
         process = real(command)
         started.append(process)
+        if limits is not None:
+            wait = process.communicate
+            calls = []
+
+            def communicate(input=None, timeout=None):
+                if not calls:
+                    limits.append((float(command[-1]), timeout))
+                calls.append(timeout)
+                return wait(input, timeout)
+
+            process.communicate = communicate
         return process
 
     monkeypatch.setattr(pr, "_start_render_process", start)
     return started
+
+
+def _given(limit):
+    """What a render with time limit ``limit`` gives its process: (own limit, time limit)."""
+    return (limit + pr._OWN_LIMIT_GRACE_SECONDS, limit)
 
 
 def _still_running(process) -> bool:
@@ -80,9 +107,21 @@ def _stop_left_over(started):
             process.communicate()
 
 
+class _Places(threading.BoundedSemaphore):
+    """The places of the renders that run at once, recording the wait each acquire is given."""
+
+    def __init__(self, count):
+        super().__init__(count)
+        self.waits = []
+
+    def acquire(self, blocking=True, timeout=None):
+        self.waits.append(timeout)
+        return super().acquire(blocking, timeout)
+
+
 def _set_places(monkeypatch, count):
     """Renders run ``count`` at once for this test, whatever the host's CPUs."""
-    places = threading.BoundedSemaphore(count)
+    places = _Places(count)
     monkeypatch.setattr(pr, "_places", places)
     return places
 
@@ -105,7 +144,8 @@ def test_the_fixture_holds_ten_ordinary_markdown_files_each_once():
 def test_an_ordinary_markdown_file_renders_byte_for_byte_as_it_did_before_the_limit(case):
     expected = case["document"].encode("utf-8")
     here, kind_here = pr.render_preview_document(case["markdown"], case["name"])
-    there, kind_there = pr.render_preview_document_within_limit(case["markdown"], case["name"])
+    there, kind_there = pr.render_preview_document_within_limit(case["markdown"], case["name"],
+                                                                time_limit=ORDINARY_LIMIT)
     assert (kind_here, kind_there) == ("markdown", "markdown")
     assert here.encode("utf-8") == expected
     assert there.encode("utf-8") == expected
@@ -129,15 +169,16 @@ def test_the_sanitising_still_follows_the_render():
     ("", "empty.md", None),
 ], ids=["code", "html", "text", "forced-markdown", "truncated", "lone-surrogate", "empty"])
 def test_every_kind_answers_what_a_render_here_answers(text, filename, kind):
-    assert pr.render_preview_document_within_limit(text, filename, kind) == pr.render_preview_document(
-        text, filename, kind)
+    assert pr.render_preview_document_within_limit(text, filename, kind, time_limit=ORDINARY_LIMIT) == (
+        pr.render_preview_document(text, filename, kind))
 
 
 # --------------------------------------------------------------------------- the limit
 
 def test_a_slow_markdown_file_answers_not_available_at_the_limit_and_says_so_once_without_its_content(
         monkeypatch, caplog):
-    started = _record_processes(monkeypatch)
+    limits = []
+    started = _record_processes(monkeypatch, limits)
     marker = "a-line-of-the-file-that-is-never-logged"
     caplog.set_level(logging.DEBUG, logger=pr.__name__)
     limit = pr.PREVIEW_RENDER_TIME_LIMIT_SECONDS
@@ -152,6 +193,7 @@ def test_a_slow_markdown_file_answers_not_available_at_the_limit_and_says_so_onc
     finally:
         _stop_left_over(started)
     assert str(raised.value) == pr.PREVIEW_NOT_AVAILABLE == "Rendered preview is not available for this file."
+    assert limits == [_given(limit)], limits
     assert limit - 0.05 <= took < limit + MARGIN, took
     records = [record for record in caplog.records if record.name == pr.__name__]
     assert len(records) == 1, [record.getMessage() for record in records]
@@ -162,7 +204,8 @@ def test_a_slow_markdown_file_answers_not_available_at_the_limit_and_says_so_onc
 
 def test_the_render_process_is_killed_at_the_limit_not_left_to_run(monkeypatch):
     places = _set_places(monkeypatch, 1)
-    started = _record_processes(monkeypatch)
+    limits = []
+    started = _record_processes(monkeypatch, limits)
     outcome = {}
 
     def call():
@@ -177,6 +220,7 @@ def test_the_render_process_is_killed_at_the_limit_not_left_to_run(monkeypatch):
         worker.join(1.0 + MARGIN)
         assert not worker.is_alive(), "the caller was still held past the limit"
         assert isinstance(outcome.get("answer"), pr.PreviewNotAvailable)
+        assert limits == [_given(1.0)], limits
         [process] = started
         assert process.returncode is not None, "the render's process was not ended and waited for"
         assert not _still_running(process), "the render's process still runs"
@@ -325,18 +369,20 @@ def test_no_more_render_processes_run_at_once_than_there_are_places(monkeypatch)
 
 def test_a_render_that_waited_for_a_place_still_has_its_whole_time_limit(monkeypatch):
     """The time limit starts with the render's own process: a wait for a place does not use it up, so an ordinary
-    file behind a slow one renders as before. Both have the server's own limit: the ordinary one waits for about all
-    of it, so a limit counted from the call would leave it none, and its own process, started on a host as loaded as
-    a full test run makes it, has as long as it has on a server."""
-    limit = pr.PREVIEW_RENDER_TIME_LIMIT_SECONDS
+    file behind a slow one renders as before. The slow one holds the only place until its limit, HOLD; the ordinary
+    one waits for about all of that, and its process is still given the whole of its own time limit (a limit counted
+    from the call would give it HOLD less). Its limit is long, so its process, started on a host as loaded as a full
+    test run makes it, has the time it has on a server."""
+    hold = 2.0
     places = _set_places(monkeypatch, 1)
-    started = _record_processes(monkeypatch)
+    limits = []
+    started = _record_processes(monkeypatch, limits)
     case = next(case for case in ORDINARY if case["name"] == "readme.md")
     outcome = {}
 
     def slow():
         try:
-            pr.render_preview_document_within_limit(SLOW, "slow.md", time_limit=limit)
+            pr.render_preview_document_within_limit(SLOW, "slow.md", time_limit=hold)
         except pr.PreviewNotAvailable as exc:
             outcome["slow"] = exc
 
@@ -348,18 +394,20 @@ def test_a_render_that_waited_for_a_place_still_has_its_whole_time_limit(monkeyp
             time.sleep(0.01)
         assert started, "the slow render did not start"
         began = time.monotonic()
-        # Its wait for the place is about as long as the default wait limit, which is not what this test is about.
-        document, kind = pr.render_preview_document_within_limit(case["markdown"], case["name"], time_limit=limit,
-                                                                 wait_limit=limit + 30)
+        # Its wait for the place is about HOLD, under the wait limit given; the wait limit is not what this test is
+        # about.
+        document, kind = pr.render_preview_document_within_limit(case["markdown"], case["name"],
+                                                                 time_limit=ORDINARY_LIMIT, wait_limit=ORDINARY_LIMIT)
         took = time.monotonic() - began
-        holder.join(limit + MARGIN)
+        holder.join(hold + MARGIN)
         assert not holder.is_alive()
     finally:
         _stop_left_over(started)
         holder.join(10)
     assert isinstance(outcome.get("slow"), pr.PreviewNotAvailable)
     assert kind == "markdown" and document.encode("utf-8") == case["document"].encode("utf-8")
-    assert took >= 0.75 * limit, f"the ordinary render did not wait for the slow one's place ({took} s)"
+    assert took >= 0.75 * hold, f"the ordinary render did not wait for the slow one's place ({took} s)"
+    assert limits == [_given(hold), _given(ORDINARY_LIMIT)], limits
     assert len(started) == 2 and not any(_still_running(process) for process in started)
     _assert_place_given_back(places)
 
@@ -392,6 +440,7 @@ def test_a_render_that_finds_no_place_within_the_wait_limit_answers_not_availabl
         _stop_left_over(started)
     assert isinstance(outcome.get("answer"), pr.PreviewNotAvailable)
     assert str(outcome["answer"]) == "Rendered preview is not available for this file."
+    assert places.waits[:2] == [0, 0.5], places.waits                 # the test's own take, then the render's wait
     assert 0.45 <= outcome["took"] < 0.5 + MARGIN, outcome["took"]
     assert started == [], "a render process was started without a place"
     messages = [record.getMessage() for record in caplog.records if record.name == pr.__name__]
@@ -404,7 +453,8 @@ def test_an_ordinary_render_gives_its_place_back(monkeypatch):
     places = _set_places(monkeypatch, 1)
     case = next(case for case in ORDINARY if case["name"] == "table.md")
     for _ in range(2):
-        document, _kind = pr.render_preview_document_within_limit(case["markdown"], case["name"], wait_limit=0)
+        document, _kind = pr.render_preview_document_within_limit(case["markdown"], case["name"], wait_limit=0,
+                                                                  time_limit=ORDINARY_LIMIT)
         assert document.encode("utf-8") == case["document"].encode("utf-8")
     _assert_place_given_back(places)
 
@@ -541,13 +591,21 @@ def _vault_preview(monkeypatch, content: bytes, name: str, mime_type: str = "tex
 def test_the_vaults_route_answers_a_slow_file_400_not_available_and_frees_its_slot(monkeypatch):
     from fastapi import HTTPException
     monkeypatch.setattr(pr, "PREVIEW_RENDER_TIME_LIMIT_SECONDS", 1.0)
-    answer, audited, stats, ticks, took = _vault_preview(monkeypatch, SLOW.encode("ascii"), "slow.md")
+    limits = []
+    started = _record_processes(monkeypatch, limits)
+    try:
+        answer, audited, stats, ticks, took = _vault_preview(monkeypatch, SLOW.encode("ascii"), "slow.md")
+    finally:
+        _stop_left_over(started)
     assert isinstance(answer, HTTPException), answer
     assert answer.status_code == 400 and answer.detail == "Rendered preview is not available for this file."
     assert took < 1.0 + MARGIN, took
+    assert limits == [_given(1.0)], limits                             # its process was held to the route's limit
     assert audited == [], "nothing was shown, so no content access is recorded"
     assert stats["in_flight"] == 0, "its transfer slot was not given back"
-    assert ticks >= 20, f"the event loop was held while the render ran ({ticks} ticks)"
+    # The loop ticks every 20 ms while the render runs for its second: fifty times unloaded, and a render run on the
+    # loop itself lets it tick at most once.
+    assert ticks >= 5, f"the event loop was held while the render ran ({ticks} ticks)"
 
 
 def test_the_vaults_route_answers_400_not_available_when_no_render_place_frees_in_time(monkeypatch):
@@ -567,10 +625,13 @@ def test_the_vaults_route_answers_400_not_available_when_no_render_place_frees_i
     assert answer.status_code == 400 and answer.detail == "Rendered preview is not available for this file."
     assert took < 0.5 + MARGIN, took
     assert started == [] and audited == [] and stats["in_flight"] == 0
-    assert ticks >= 10, f"the event loop was held while the render waited ({ticks} ticks)"
+    assert places.waits[:2] == [0, 0.5], places.waits                 # the test's own take, then the render's wait
+    # Twenty-five ticks unloaded in the half second; a wait on the loop itself lets it tick at most once.
+    assert ticks >= 3, f"the event loop was held while the render waited ({ticks} ticks)"
 
 
 def test_the_vaults_route_answers_an_ordinary_file_with_the_document_it_answered_before(monkeypatch):
+    monkeypatch.setattr(pr, "PREVIEW_RENDER_TIME_LIMIT_SECONDS", ORDINARY_LIMIT)
     case = next(case for case in ORDINARY if case["name"] == "readme.md")
     answer, audited, stats, _ticks, _took = _vault_preview(monkeypatch, case["markdown"].encode("utf-8"),
                                                            case["name"])

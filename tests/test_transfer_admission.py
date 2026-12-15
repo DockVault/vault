@@ -424,13 +424,24 @@ def test_one_holder_filling_its_own_room_leaves_the_deployments_room_to_everyone
 
 
 def test_the_wait_for_its_share_and_for_a_slot_is_one_wait():
-    """Its share frees after most of the wait, and the slot that freed is taken by someone else first: the rest of
-    the one wait runs out, rather than a second whole wait for a slot."""
+    """Its share frees after part of the wait, and the slot that freed is taken by someone else first: the rest of
+    the one wait runs out, rather than a second whole wait for a slot. Which wait the slot is waited for with is read
+    from the wait it is given, not from the clock: the clock of a loaded host runs any wait late."""
     async def _go():
-        gate = TransferAdmission(limit=2, max_waiting=8, wait_seconds=1.0)
+        wait = 2.0
+        gate = TransferAdmission(limit=2, max_waiting=8, wait_seconds=wait)
         loop = asyncio.get_running_loop()
         blocker = await gate.acquire()
         mine = await gate.acquire(holder="a", share=1)
+        slot_waits = []
+        take = gate._take
+
+        async def recorded(semaphore, seconds):
+            if semaphore is gate._semaphore and asyncio.current_task() is late:
+                slot_waits.append(seconds)
+            return await take(semaphore, seconds)
+
+        gate._take = recorded
         started = loop.time()
         late = asyncio.create_task(gate.acquire(holder="a", share=1))
         await asyncio.sleep(0.6)
@@ -439,7 +450,10 @@ def test_the_wait_for_its_share_and_for_a_slot_is_one_wait():
         with pytest.raises(TransferBusy):
             await late
         took = loop.time() - started
-        assert 0.9 < took < 1.3, f"{took:.2f} s: it waited for its share and then a whole wait again for a slot"
+        # Its share came after at least 0.6 s of the wait, so at most the rest of it is left for the slot.
+        assert len(slot_waits) == 1 and slot_waits[0] <= wait - 0.3, (
+            f"it waited for its share and then for a slot with {slot_waits} s of a {wait} s wait")
+        assert 0.9 * wait < took < wait + 15, f"{took:.2f} s"
         gate.release(blocker)
         gate.release(second_blocker)
         assert gate._holders == {} and gate.stats()["in_flight"] == 0

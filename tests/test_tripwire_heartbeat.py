@@ -355,16 +355,29 @@ def test_a_reading_that_runs_long_does_not_hold_health(beat_env, monkeypatch):
 
     class Slow(FakeRedis):
         def pipeline(self, transaction=True):
-            release.wait(5)
+            release.wait(60)
             return super().pipeline(transaction)
 
+    # The reading is held until health has answered (a minute at most): health that waited for it would wait that
+    # long. The wait health gives the reading is read as it gives it; the clock only catches health held some other
+    # way, with seconds to spare on a host as loaded as a full test run.
     monkeypatch.setattr(S, "_HEALTH_HEARTBEAT_TIMEOUT", 0.2)
+    waits = []
+    real_wait_for = S.asyncio.wait_for
+
+    def wait_for(awaitable, timeout):
+        waits.append(timeout)
+        return real_wait_for(awaitable, timeout)
+
+    monkeypatch.setattr(S, "asyncio", SimpleNamespace(**{**vars(S.asyncio), "wait_for": wait_for}))
     started = time.monotonic()
     try:
         assert _health(monkeypatch, Slow(beat_env.clock)) == ALL_WELL
+        took = time.monotonic() - started
     finally:
         release.set()
-    assert time.monotonic() - started < 2.0
+    assert waits == [0.2], waits
+    assert took < 20, took
 
 
 def test_a_process_that_does_not_beat_as_the_web_server_reads_no_heartbeat(beat_env, monkeypatch):
@@ -449,7 +462,7 @@ def test_a_beater_runs_on_a_thread_of_its_own_until_stopped(monkeypatch):
     while beater.beats < 3 and time.monotonic() < deadline:
         time.sleep(0.01)
     beater.stop()
-    beater.thread.join(2)
+    beater.thread.join(30)
     assert beater.beats >= 3 and not beater.thread.is_alive() and beater.thread.daemon
     assert {name for name, _value, _ex in r.writes} == {SFTP_KEY}
 

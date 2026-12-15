@@ -483,14 +483,14 @@ def test_the_web_server_reads_the_epochs_on_a_thread_of_its_own(db):
     thread = D.start_refresh(counted, interval=0.05)
     assert D.start_refresh(counted) is thread                           # one thread a process
     try:
-        assert read.wait(5)
-        deadline = time.monotonic() + 5
+        assert read.wait(30)
+        deadline = time.monotonic() + 30                                 # at once; on a loaded host within seconds
         while D.epoch_of(ROW) != 2 and time.monotonic() < deadline:
             time.sleep(0.01)
         assert D.epoch_of(ROW) == 2
     finally:
         D.stop_refresh()
-        thread.join(5)
+        thread.join(30)
     assert not thread.is_alive()
 
 

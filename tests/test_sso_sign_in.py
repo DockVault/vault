@@ -849,23 +849,32 @@ def test_the_provider_is_called_off_the_event_loop_in_its_own_pool(monkeypatch):
 
 def test_the_loop_answers_other_requests_while_a_provider_is_slow(monkeypatch):
     import asyncio
+    import threading
     alice, p = _user(), _provider()
     h = Harness(monkeypatch, [alice], [p])
-    _slow_fetch(h, monkeypatch, slow="openid-configuration", seconds=1.5)
+    # The provider answers once the other request has been answered (at the latest after 15 s, within the provider
+    # wait): a loop held by the provider's call could not answer the other request until the call ended.
+    release = threading.Event()
+    _slow_fetch(h, monkeypatch, slow="openid-configuration", seconds=15, release=release)
 
     async def both():
         loop = asyncio.get_running_loop()
-        began = loop.time()
         slow = asyncio.ensure_future(_request(h.S, "POST", f"/auth/sso/{p.id}/start", {"verifier_hash": _h("tab")}))
-        await asyncio.sleep(0.1)
+        deadline = loop.time() + 30
+        while not any(name == "openid-configuration" for name, _ in h.fetch_threads) and loop.time() < deadline:
+            await asyncio.sleep(0.01)                   # until the provider is asked
         quick = await _request(h.S, "GET", "/auth/sso/reasons")
+        released = loop.time()
+        release.set()
         slow = await slow
-        return began, quick, slow
-    began, quick, slow = run_coroutine(both(), timeout=30)
+        return released, quick, slow
+    try:
+        released, quick, slow = run_coroutine(both(), timeout=60)
+    finally:
+        release.set()
     assert quick[0] == 200 and slow[0] == 200, (quick[:2], slow[:2])
-    # The other request was answered while the provider was still thinking, not after it. The slow one took the
-    # provider's delay (a sleep may come back a little early on a coarse timer, so the bound sits under it).
-    assert quick[2] < slow[2] and slow[2] - began >= 1.4
+    # The other request was answered while the provider was still thinking, not after it.
+    assert quick[2] <= released <= slow[2], (quick[2], released, slow[2])
 
 
 def test_a_provider_that_does_not_answer_in_time_is_temporarily_unavailable(monkeypatch):
@@ -874,15 +883,29 @@ def test_a_provider_that_does_not_answer_in_time_is_temporarily_unavailable(monk
     alice, p = _user(), _provider()
     h = Harness(monkeypatch, [alice], [p], identities=[_identity(alice, p)])
     monkeypatch.setattr(sso_router, "PROVIDER_WAIT_SECONDS", 0.3)
+    # The waits the router gives the provider's calls, read as it gives them: the clock below only catches a call
+    # held some other way, with seconds to spare on a host as loaded as a full test run.
+    import types
+    waits = []
+    real_wait_for = sso_router.asyncio.wait_for
+
+    def wait_for(awaitable, timeout):
+        waits.append(timeout)
+        return real_wait_for(awaitable, timeout)
+
+    monkeypatch.setattr(sso_router, "asyncio", types.SimpleNamespace(**{**vars(sso_router.asyncio),
+                                                                         "wait_for": wait_for}))
     releases = []
     try:
-        # The start: discovery hangs. A 503 with the reason, in a bounded time, and no state made.
+        # The start: discovery hangs (until the test lets it go, a minute at most). A 503 with the reason, within
+        # the wait of 0.3 s, and no state made.
         releases.append(threading.Event())
-        _slow_fetch(h, monkeypatch, slow="openid-configuration", seconds=5, release=releases[-1])
+        _slow_fetch(h, monkeypatch, slow="openid-configuration", seconds=60, release=releases[-1])
         began = time.monotonic()
         status, out = h.start(p)
         assert status == 503 and out["detail"]["reason"] == "temporarily_unavailable", out
-        assert time.monotonic() - began < 2
+        assert len(waits) == 1 and 0 < waits[0] <= 0.3, waits
+        assert time.monotonic() - began < 20
         assert not any(k.startswith("sso:state:") for k in h.redis.rows)
         # The callback: discovery answers, the token endpoint hangs. A reason in the fragment and a refusal row.
         releases[-1].set()
@@ -891,11 +914,13 @@ def test_a_provider_that_does_not_answer_in_time_is_temporarily_unavailable(monk
         assert status == 200, out
         state, _ = h.state_of(out["authorization_url"])
         releases.append(threading.Event())
-        _slow_fetch(h, monkeypatch, slow="/token", seconds=5, release=releases[-1])
+        _slow_fetch(h, monkeypatch, slow="/token", seconds=60, release=releases[-1])
+        waits.clear()
         began = time.monotonic()
         status, location, _ = h.callback(p, state)
         assert status == 302 and location == "/#sso-error=temporarily_unavailable", location
-        assert time.monotonic() - began < 2
+        assert waits and all(0 < wait <= 0.3 for wait in waits), waits
+        assert time.monotonic() - began < 20
         assert ("sso_sign_in_refused", "failure",
                 {"provider_id": str(p.id), "purpose": "sign_in", "reason": "temporarily_unavailable"}) in h.audits
     finally:
@@ -909,13 +934,29 @@ def test_calls_that_outlive_their_request_never_queue_the_next_ones(monkeypatch)
     alice, p = _user(), _provider()
     h = Harness(monkeypatch, [alice], [p])
     _slow_fetch(h, monkeypatch, slow="nothing", seconds=0)
-    full = threading.BoundedSemaphore(1)
+
+    class _Places(threading.BoundedSemaphore):
+        """Records how each take of a place may wait for one."""
+
+        def __init__(self, value):
+            super().__init__(value)
+            self.asked = []
+
+        def acquire(self, blocking=True, timeout=None):
+            self.asked.append((blocking, timeout))
+            return super().acquire(blocking, timeout)
+
+    full = _Places(1)
     assert full.acquire(blocking=False)
+    full.asked.clear()
     monkeypatch.setattr(sso_router, "_provider_threads", full)
     began = time.monotonic()
     status, out = h.start(p)
     assert status == 503 and out["detail"]["reason"] == "temporarily_unavailable", out
-    assert time.monotonic() - began < 1 and h.fetch_threads == []
+    # At once: the start asked for a place without waiting for one (one that waited would wait out the provider
+    # wait). The clock only catches a start held some other way, with seconds to spare on a loaded host.
+    assert full.asked == [(False, None)], full.asked
+    assert time.monotonic() - began < 10 and h.fetch_threads == []
     # A place freed is a place used, and the call gives it back when it ends.
     full.release()
     status, out = h.start(p)

@@ -626,12 +626,24 @@ def host(tmp_path, monkeypatch):
         box.thread.join(5)
 
 
-def test_a_start_answers_running_until_and_port_and_a_second_start_leaves_the_run_as_it_is(host):
+# How long a start that is to answer running may wait for the stand-in to serve: it answers as soon as it serves (a
+# few of the launcher's 50 ms passes), so this only lets a host as loaded as a full test run make those passes late.
+# The tests that hold a start or a stop to its wait set SETTLE_SECONDS short and never serve or never close.
+SERVES_WITHIN = 30.0
+
+
+def test_a_start_answers_running_until_and_port_and_a_second_start_leaves_the_run_as_it_is(host, monkeypatch):
+    monkeypatch.setattr(host.host_operator, "SETTLE_SECONDS", SERVES_WITHIN)
     host.start_launcher()
+    asked = time.time()
     answer, code = host.ask("admin-surface", "start", "--minutes", "30")
+    answered = time.time()
     assert code == 0 and answer["ok"] and answer["running"] and not answer["starting"] and answer["port"] == 8001
     until = answer["until"]
-    assert until.endswith("Z") and abs(aod._epoch_of(until) - (time.time() + 1800)) < 5
+    # Thirty minutes from the launcher's pass that took the request, which was between the ask and the answer (to
+    # the second, from the time the pass began, a moment before it read the request).
+    assert until.endswith("Z") and asked + 1800 - 2 <= aod._epoch_of(until) <= answered + 1800, (
+        asked, until, answered)
     again, code = host.ask("admin-surface", "start", "--minutes", "5")
     assert code == 0 and again["already_running"] and again["until"] == until and len(host.spawned) == 1
     status, code = host.ask("admin-surface", "status")
@@ -657,7 +669,10 @@ def test_a_start_answers_starting_when_it_does_not_serve_within_the_wait(host, m
                                                     "until": answer["until"]}
 
 
-def test_a_start_whose_process_exits_before_it_serves_is_refused_with_its_exit_status(host):
+def test_a_start_whose_process_exits_before_it_serves_is_refused_with_its_exit_status(host, monkeypatch):
+    # Refused as soon as the launcher records the exit, a pass or two after the start: the wait only lets a loaded
+    # host make those passes late.
+    monkeypatch.setattr(host.host_operator, "SETTLE_SECONDS", SERVES_WITHIN)
     host.serves, host.crashes = False, True
     host.start_launcher()
     answer, code = host.ask("admin-surface", "start", "--minutes", "30")
@@ -671,6 +686,19 @@ def test_a_start_whose_process_exits_before_it_serves_is_refused_with_its_exit_s
 def test_a_process_that_served_and_then_exited_is_no_such_refusal_and_status_says_off(host, monkeypatch):
     monkeypatch.setattr(host.host_operator, "SETTLE_SECONDS", 0.5)
     host.serves, host.crashes = True, True                  # it says it serves, then exits at the launcher's next look
+    # The start reads the launcher's state only once the launcher has recorded the run's exit (its next pass after
+    # the one that started it): so the start's answer is given knowing that the process served and exited, however
+    # late a loaded host makes that pass.
+    real = host.host_operator._launcher_state
+
+    def after_the_exit(run_dir=None):
+        if host.spawned:
+            deadline = time.monotonic() + SERVES_WITHIN
+            while (aod.read_state(host.run_dir) or {}).get("last") is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+        return real(run_dir)
+
+    monkeypatch.setattr(host.host_operator, "_launcher_state", after_the_exit)
     host.start_launcher()
     answer, code = host.ask("admin-surface", "start", "--minutes", "30")
     assert code == 0 and answer["ok"] is True, answer
@@ -680,10 +708,12 @@ def test_a_process_that_served_and_then_exited_is_no_such_refusal_and_status_say
 
 
 def test_a_stop_whose_process_is_still_closing_says_so(host, monkeypatch):
-    monkeypatch.setattr(host.host_operator, "SETTLE_SECONDS", 0.5)
     host.exits_on_stop = False                              # it takes its time to close
+    monkeypatch.setattr(host.host_operator, "SETTLE_SECONDS", SERVES_WITHIN)
     host.start_launcher()
     assert host.ask("admin-surface", "start", "--minutes", "30")[0]["running"]
+    # The stop's wait is short: the stand-in never closes within it.
+    monkeypatch.setattr(host.host_operator, "SETTLE_SECONDS", 0.5)
     stopped, code = host.ask("admin-surface", "stop")
     assert code == 0 and stopped["running"] is True and stopped["stopping"] is True
     status, _code = host.ask("admin-surface", "status")

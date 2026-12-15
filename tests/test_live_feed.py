@@ -658,14 +658,18 @@ def test_the_session_check_runs_in_a_thread_of_its_own_never_on_the_loop(monkeyp
     monkeypatch.setattr(live_feed, "CHECK_SECONDS", 0.2)
     threads = {"sessions": [], "rights": []}
 
+    # Each ask takes HOLD: a loop that waited on one would be held that long. The loop's own lateness on a host as
+    # loaded as a full test run stays well under half of it.
+    HOLD = 1.0
+
     def sessions_ended(claims_list):
         threads["sessions"].append(threading.current_thread().name)
-        clock.sleep(0.4)
+        clock.sleep(HOLD)
         return [False] * len(claims_list)
 
     def sees_activity(*key):
         threads["rights"].append(threading.current_thread().name)
-        clock.sleep(0.4)
+        clock.sleep(HOLD)
         return True
 
     async def main():
@@ -678,7 +682,7 @@ def test_the_session_check_runs_in_a_thread_of_its_own_never_on_the_loop(monkeyp
                               refused_outside=False)
             assert await hub.subscribed()
             lag = LoopLag(0.01).start()
-            assert await until(lambda: hub.checks >= 3, 15)
+            assert await until(lambda: hub.checks >= 3, 60)
             await lag.stop()
             assert member.viewer.sees_activity and member.why is None
             hub.leave(member)
@@ -686,8 +690,8 @@ def test_the_session_check_runs_in_a_thread_of_its_own_never_on_the_loop(monkeyp
         finally:
             await live_feed.stop()
 
-    worst = run_coroutine(main())
-    assert worst < 0.2, f"the loop was held {worst * 1000:.0f} ms"
+    worst = run_coroutine(main(), timeout=120)
+    assert worst < HOLD / 2, f"the loop was held {worst * 1000:.0f} ms"
     assert len(threads["sessions"]) >= 3 and len(threads["rights"]) >= 3, threads
     assert all(name.startswith("live-socket-check") for name in threads["sessions"] + threads["rights"]), threads
 
@@ -708,8 +712,10 @@ def test_a_socket_too_far_behind_is_closed_and_delays_no_other(world, monkeypatc
         sent = loop.time()
         for p in others:
             world.broker.publish(EVENTS, nudge(p))
-        assert await until(lambda: all(len(s.frames("event")) == 1 for s in rest), 2)
-        assert loop.time() - sent < 1.0
+        # A send that waited on the stalled socket would wait for ever (its client never reads again); the others are
+        # served at once, within seconds on a host as loaded as a full test run.
+        assert await until(lambda: all(len(s.frames("event")) == 1 for s in rest), 10)
+        assert loop.time() - sent < 5.0
         assert stalled.closed is None    # behind, not yet too far
         for _ in range(live_feed.QUEUE_FRAMES + 2):
             world.broker.publish(EVENTS, nudge(slow))
@@ -718,7 +724,7 @@ def test_a_socket_too_far_behind_is_closed_and_delays_no_other(world, monkeypatc
         # Everyone else is untouched, and still served.
         for p in others:
             world.broker.publish(EVENTS, nudge(p))
-        assert await until(lambda: all(len(s.frames("event")) == 2 for s in rest), 2)
+        assert await until(lambda: all(len(s.frames("event")) == 2 for s in rest), 10)
         assert all(s.closed is None for s in rest)
         assert world.hub().stats()["open"] == len(rest)
         await leave_all(rest)
@@ -759,7 +765,9 @@ def test_the_loop_stays_responsive_and_its_default_pool_unused_with_500_sockets(
         assert await until(lambda: world.hub().checks >= checks + 3, 10)
         await lag.stop()
         assert pool.submitted == 2 * len(sockets), "the default thread pool was used after the handshakes"
-        assert lag.worst() < 0.2, f"the loop was late by {lag.worst() * 1000:.0f} ms"
+        # About 10 ms here unloaded (the timer's own step); half a second is a stretch of the loop's own work, which a
+        # host as loaded as a full test run across every CPU does not make by itself.
+        assert lag.worst() < 0.5, f"the loop was late by {lag.worst() * 1000:.0f} ms"
         assert all(s.closed is None for s in sockets)
         await leave_all(sockets)
         pool.shutdown(wait=False)

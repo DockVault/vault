@@ -53,9 +53,11 @@ def test_the_host_tool_does_not_wait_out_its_budget_for_the_signal_publisher(mon
     started_before = set(threading.enumerate())
     assert audit_signal.enqueue(str(uuid.uuid4()), "accounts") is True
     assert any(t.name == "audit-signal" and t not in started_before for t in threading.enumerate())
+    # The budget is the tool's own (30 s): a wait for the publisher's end runs all of it out, and the flush of the
+    # one signal takes a fraction of a second, a few on a host as loaded as a full test run.
     began = time.monotonic()
-    _wait_for_background_work(started_before, timeout=3.0)
-    assert time.monotonic() - began < 1.5
+    _wait_for_background_work(started_before, timeout=30.0)
+    assert time.monotonic() - began < 10
 
 
 def test_the_host_tool_sends_its_signals_before_it_exits(monkeypatch):
@@ -75,7 +77,7 @@ def test_the_host_tool_sends_its_signals_before_it_exits(monkeypatch):
     started_before = set(threading.enumerate())
     row_id = str(uuid.uuid4())
     assert audit_signal.enqueue(row_id, "accounts") is True
-    _wait_for_background_work(started_before, timeout=3.0)
+    _wait_for_background_work(started_before, timeout=30.0)
     assert len(published) == 1 and row_id in published[0]
 
 
@@ -142,7 +144,7 @@ def test_the_host_tool_writes_the_recording_alerts_its_rows_raised_before_it_exi
     try:
         started_before = set(threading.enumerate())
         assert ap.raise_alert(ap.FAILED, "PolicyUnavailable", "second_factor_admin_reset") is True
-        _wait_for_background_work(started_before, timeout=3.0)
+        _wait_for_background_work(started_before, timeout=30.0)
         assert ap.pending_alerts() == []
         db = sessionmaker(bind=engine)()
         alerts = db.query(SecurityAlert).all()

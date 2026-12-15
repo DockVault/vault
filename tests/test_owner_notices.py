@@ -464,8 +464,9 @@ def serving(monkeypatch):
     on._wake.clear()
 
 
-def _settled(timeout: float = 5.0) -> bool:
-    """Whether the passes a wake started have ended (within ``timeout``)."""
+def _settled(timeout: float = 30.0) -> bool:
+    """Whether the passes a wake started have ended (within ``timeout``: generous, for a host as loaded as a full
+    test run; a pass that ends returns at once)."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         drainer = on._drainer
@@ -623,7 +624,7 @@ def test_starting_the_loop_where_wakes_are_served_does_not_lock_up(monkeypatch, 
     runner = threading.Thread(target=lambda: (on.start(poll=0.01), done.set()), daemon=True)
     monkeypatch.setattr(on, "threading", SimpleNamespace(Thread=Idle))
     runner.start()
-    assert done.wait(5), "start() and the wake it sends wait on each other"
+    assert done.wait(30), "start() and the wake it sends wait on each other"
     assert isinstance(on._drainer, Idle), "start()'s wake, with no loop alive, went on to start a pass"
 
 
@@ -689,11 +690,11 @@ def test_a_wake_just_as_a_pass_ends_gets_a_pass_of_its_own(monkeypatch, serving)
             return answer
     monkeypatch.setattr(on, "_wake", LateWake())
     on.wake()
-    deadline = time.monotonic() + 5
+    deadline = time.monotonic() + 30
     while not late and time.monotonic() < deadline:
         time.sleep(0.01)
     assert late, "the pass never looked at the event"
-    late[0].join(5)
+    late[0].join(30)
     assert _settled()
     assert len(passes) == 2, passes
 
@@ -736,12 +737,12 @@ def test_a_stop_waits_for_the_pass_under_way_and_starts_no_more(monkeypatch, ser
 
     def slow():
         calls.append(1)
-        release.wait(5)
+        release.wait(60)
         return []
     monkeypatch.setattr(on, "_send_pass", slow)
     on.wake()
     threading.Timer(0.2, release.set).start()
-    assert on.stop_serving_wakes(timeout=5) is True
+    assert on.stop_serving_wakes(timeout=30) is True
     assert on._drainer is None and on._serving_wakes is False
     on.wake()
     assert on._drainer is None and calls == [1]
@@ -749,12 +750,25 @@ def test_a_stop_waits_for_the_pass_under_way_and_starts_no_more(monkeypatch, ser
 
 def test_a_stop_gives_up_on_a_pass_that_outlasts_its_wait(monkeypatch, serving):
     release = threading.Event()
-    monkeypatch.setattr(on, "_send_pass", lambda: release.wait(5) and [])
+    # The pass lasts until the test lets it go (a minute at most): a stop that waited for it would wait that long,
+    # and one held to its 0.2 s returns within seconds on a host as loaded as a full test run.
+    monkeypatch.setattr(on, "_send_pass", lambda: release.wait(60) and [])
     on.wake()
+    # The wait the stop gives the pass, read as it gives it.
+    waits = []
+    real_join = threading.Thread.join
+
+    def join(thread, timeout=None):
+        if thread.name == "owner-notices-wake":
+            waits.append(timeout)
+        return real_join(thread, timeout)
+
+    monkeypatch.setattr(threading.Thread, "join", join)
     try:
         began = time.monotonic()
         assert on.stop_serving_wakes(timeout=0.2) is False
-        assert time.monotonic() - began < 2
+        assert time.monotonic() - began < 20
+        assert waits == [0.2], waits
     finally:
         release.set()
     assert _settled()

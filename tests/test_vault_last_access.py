@@ -218,13 +218,20 @@ def test_the_wait_between_attempts_doubles_up_to_its_longest(world, monkeypatch,
     monkeypatch.setattr(vault_access, "RETRY_SECONDS", 0.05)
     monkeypatch.setattr(vault_access, "MAX_RETRY_SECONDS", 0.4)
     caplog.set_level(logging.WARNING, logger=vault_access.__name__)
+    waits = []
+    real_retry_after = vault_access._retry_after
+    monkeypatch.setattr(vault_access, "_retry_after",
+                        lambda item, cured: waits.append(real_retry_after(item, cured)) or waits[-1])
     at = _attempt_times(world, 6, sa.exc.OperationalError)
     when = _past(3)
     _open(world, when)
     assert len(at) == 6 and _stored(world) == when
+    # The wait the writer set after each failure, and that it kept to it: no attempt before its wait ran out. How
+    # much later than that it came is a loaded host's business (a few seconds at most), not the writer's.
+    assert waits == [0.05, 0.1, 0.2, 0.4, 0.4, 0.4], waits
     gaps = [b - a for a, b in zip(at, at[1:])]
-    for gap, least in zip(gaps, [0.05, 0.1, 0.2, 0.4, 0.4]):
-        assert least * 0.9 <= gap < least + 0.35, (gaps, least)
+    for gap, least in zip(gaps, waits):
+        assert least * 0.9 <= gap < least + 5, (gaps, least)
     assert {r.levelno for r in caplog.records if r.name == vault_access.__name__} == {logging.WARNING}
 
 

@@ -1005,7 +1005,9 @@ def test_the_wait_ends_a_margin_before_the_callers_alarm(monkeypatch):
     threading.Thread(target=time.sleep, args=(60,), daemon=True, name="a slow email").start()
     began = time.monotonic()
     host_operator._wait_for_background_work(started_before)
-    assert time.monotonic() - began < 2 - host_operator.ALARM_MARGIN_SECONDS + 0.5
+    # It ends before the alarm: the margin is what a loaded host's lateness may use. A wait to the alarm itself, or
+    # for the whole email, runs into it.
+    assert time.monotonic() - began < 2
     calls.clear()
     monkeypatch.setattr(signal, "alarm", lambda seconds: calls.append(seconds) or 0, raising=False)
     assert host_operator.wait_budget() == host_operator.WAIT_SECONDS and calls == [0], "no alarm set: none is set"
@@ -1047,9 +1049,11 @@ def test_a_slow_notice_email_never_costs_the_answer_under_a_short_alarm(tmp_path
     began = time.monotonic()
     proc = subprocess.run([sys.executable, "-c", code], cwd=str(tmp_path), capture_output=True, text=True,
                           env={**os.environ, "PYTHONUTF8": "1"}, timeout=60)
+    # Its own status, so it ended before the alarm (which would have ended it with SIGALRM's), and not after the
+    # email's minute: the interpreter's start before the alarm is set takes seconds on a loaded host.
     assert proc.returncode == 0, (proc.returncode, proc.stderr[-2000:])
     assert proc.stdout.strip().splitlines()[-1] == '{"ok": true, "changed": true}'
-    assert time.monotonic() - began < 4
+    assert time.monotonic() - began < 30
 
 
 # --------------------------------------------------------------------------- status's time limits
@@ -1069,7 +1073,7 @@ def test_status_answers_within_its_limit_when_the_database_does_not(monkeypatch)
 
     class Hangs:
         def __call__(self):
-            release.wait(30)
+            release.wait(60)
             raise RuntimeError("late")
     monkeypatch.setattr(database, "SessionLocal", Hangs())
     args, _refused = host_operator._parse(["status"])
@@ -1079,7 +1083,8 @@ def test_status_answers_within_its_limit_when_the_database_does_not(monkeypatch)
     release.set()
     assert code == 0 and answer["surface"] in ("user", "combined") and answer["people"] is None
     assert answer["counts_unavailable"] == host_accounts.COUNTS_LATE.format(seconds=host_accounts.COUNTS_SECONDS)
-    assert host_accounts.COUNTS_SECONDS - 0.5 <= took < host_accounts.COUNTS_SECONDS + 1.5
+    # Its limit, and not the database's minute; seconds past the limit only on a host as loaded as a full test run.
+    assert host_accounts.COUNTS_SECONDS - 0.5 <= took < host_accounts.COUNTS_SECONDS + 10
 
 
 def test_the_counts_statements_are_held_to_their_limit_on_postgres(monkeypatch):

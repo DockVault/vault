@@ -284,8 +284,18 @@ def test_a_byte_range_is_answered_and_adds_no_record(db, people, storage):
     assert err.status_code == 416
 
 
+# A rendered preview's time limit where the render is expected to finish (tests/test_preview_render_time_limit.py
+# says why), and the seconds past a short limit or wait an answer may take on a host as loaded as a full test run
+# across every CPU makes it.
+ORDINARY_RENDER_LIMIT = 60.0
+RENDER_MARGIN = 15.0
+
+
 def test_the_preview_renders_markdown_records_a_view_and_refuses_a_large_file_unrecorded(db, people, storage,
                                                                                        monkeypatch):
+    from app.core import preview_render as pr
+    # What the file renders to is the point here, not how fast its render's process starts on a loaded host.
+    monkeypatch.setattr(pr, "PREVIEW_RENDER_TIME_LIMIT_SECONDS", ORDINARY_RENDER_LIMIT)
     md = _file(db, storage, people.v1, name="notes.md", content=b"# Heading\n\n<script>x</script>")
     case = _case(db, people, _vaults(people.v1))
     resp = cr.case_file_preview(case.id, md.id, _request(), kind=None, x_case_unlock=None,
@@ -316,14 +326,27 @@ def test_the_preview_renders_an_ordinary_file_as_before_and_answers_a_slow_one_n
     plain = _file(db, storage, people.v1, name="table.md", content=ordinary["markdown"].encode("utf-8"))
     slow = _file(db, storage, people.v1, name="links.md", content=b"[a](http://x) " * 40000)
     case = _case(db, people, _vaults(people.v1))
+    monkeypatch.setattr(pr, "PREVIEW_RENDER_TIME_LIMIT_SECONDS", ORDINARY_RENDER_LIMIT)
     resp = cr.case_file_preview(case.id, plain.id, _request(), kind=None, x_case_unlock=None,
                                 current_user=people.uma, db=db)
     assert json.loads(resp.body)["html"].encode("utf-8") == ordinary["document"].encode("utf-8")
     monkeypatch.setattr(pr, "PREVIEW_RENDER_TIME_LIMIT_SECONDS", 1.0)
+    # The limit the route's render is given, read as it is given: the clock below only catches one held some other
+    # way.
+    limits = []
+    real_render = pr._render_in_a_process_of_its_own
+
+    def render(request, limit, *args):
+        limits.append(limit)
+        return real_render(request, limit, *args)
+
+    monkeypatch.setattr(pr, "_render_in_a_process_of_its_own", render)
     began = time.monotonic()
     _, err = _call(cr.case_file_preview, case.id, slow.id, _request(), kind=None, x_case_unlock=None,
                    current_user=people.uma, db=db)
-    assert time.monotonic() - began < 1.0 + 2.0
+    # The file takes the parser minutes; past its one-second limit, its process's start and end on a loaded host.
+    assert time.monotonic() - began < 1.0 + RENDER_MARGIN
+    assert limits == [1.0], limits
     assert err.status_code == 400 and err.detail == "Rendered preview is not available for this file."
     assert _rows(db, "case_access_refused", "failure") == []
 
@@ -335,7 +358,19 @@ def test_the_preview_answers_not_available_when_no_render_place_frees_in_time(db
     import time
 
     from app.core import preview_render as pr
-    places = threading.BoundedSemaphore(1)
+
+    class _Places(threading.BoundedSemaphore):
+        """Records how long each take of a place may wait for one."""
+
+        def __init__(self, value):
+            super().__init__(value)
+            self.waits = []
+
+        def acquire(self, blocking=True, timeout=None):
+            self.waits.append(timeout)
+            return super().acquire(blocking, timeout)
+
+    places = _Places(1)
     monkeypatch.setattr(pr, "_places", places)
     monkeypatch.setattr(pr, "PREVIEW_RENDER_WAIT_LIMIT_SECONDS", 0.5)
     plain = _file(db, storage, people.v1, name="notes.md", content=b"# Notes\n\n*one*\n")
@@ -348,7 +383,8 @@ def test_the_preview_answers_not_available_when_no_render_place_frees_in_time(db
         took = time.monotonic() - began
     finally:
         places.release()
-    assert 0.45 <= took < 0.5 + 2.0, took
+    assert 0.45 <= took < 0.5 + RENDER_MARGIN, took
+    assert places.waits[:2] == [0, 0.5], places.waits             # the test's own take, then the route's wait
     assert err.status_code == 400 and err.detail == "Rendered preview is not available for this file."
     assert _rows(db, "case_access_refused", "failure") == []
 
