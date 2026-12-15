@@ -807,6 +807,38 @@ def test_a_temporary_administrator_asks_for_nothing_that_waits(team, monkeypatch
         assert setting_changes.request(db, KEY, 30, actor=db.get(m.User, team.root)).status == "pending"
 
 
+def test_a_temporary_administrator_cannot_place_a_legal_hold(team, monkeypatch):
+    """A legal hold keeps what is deleted from its vaults until another person confirms or releases it, or it lapses:
+    placed by a temporary administrator it would stand past its run. It is refused with the sentence, before the
+    step-up, and no case or hold is made (the refusal is recorded, as every refused hold step is). An administrator of
+    its own goes on to the step-up."""
+    from app.core import legal_holds as holds
+    w = team.w
+    assert holds.access_enabled()
+    asked = _stepping_up(monkeypatch)
+    body = {"vault_ids": [str(_vault(w, _person(w, "ann"), "ann's"))], "purpose": holds.PURPOSES[0],
+            "legal_basis": "legal_obligation", "justification": "A court asked us to keep these records for now.",
+            "owner_note": "What is deleted from your vault is kept while the hold stands."}
+    answer = _call(w, team.temporary, "POST", "/compliance/holds", body)
+    assert answer == (403, {"detail": {"reason": holds.TEMPORARY, "text": run_admins.NO_HOLD}}), answer
+    assert asked == []
+    assert _rows(w, "compliance_cases") == [] and _rows(w, "legal_hold_vaults") == []
+    assert [(r["status"], r["user_id"], r["details"]["reason"]) for r in _rows(w, "audit_logs", action="hold_placed")
+            ] == [("failure", team.temporary, holds.TEMPORARY)]
+    with w.factory() as db:
+        assert holds.may_place(db, db.get(m.User, team.temporary)) == holds.TEMPORARY
+        assert holds.may_place(db, db.get(m.User, team.root)) is None
+        with pytest.raises(holds.HoldRefused) as refused:
+            holds.place_hold_only(db, db.get(m.User, team.temporary), body["vault_ids"], purpose=body["purpose"],
+                                  legal_basis=body["legal_basis"], justification=body["justification"],
+                                  owner_note=body["owner_note"])
+        assert (refused.value.reason, refused.value.code) == (holds.TEMPORARY, 403)
+        db.rollback()
+    assert _rows(w, "compliance_cases") == [] and _rows(w, "legal_hold_vaults") == []
+    assert _call(w, team.root, "POST", "/compliance/holds", body) == (428, {"detail": "step-up"})
+    assert asked == ["compliance.hold.place"]
+
+
 def test_a_temporary_administrator_may_unlock_a_person_and_change_their_limits_and_entitlements(team):
     """A locked person unlocked, their storage, vault count and file size limits set and an entitlement given: each
     made, by the routes an administrator uses."""

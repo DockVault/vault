@@ -49,6 +49,7 @@ from app.core import after_commit
 from app.core import case_rules
 from app.core import compliance_settings as cs
 from app.core import independence as ind
+from app.core import run_admins
 from app.core.case_context import acting_for
 
 HOST_OPERATOR = "operator@host"
@@ -69,6 +70,7 @@ LEGAL_BASES = case_rules.LEGAL_BASES
 # Why a step is refused.
 ACCESS_OFF = "compliance_disabled"
 NOT_ALLOWED = "not_allowed"
+TEMPORARY = "temporary_administrator"
 NO_VAULTS = "no_vaults"
 TOO_MANY_VAULTS = "too_many_vaults"
 NO_SUCH_VAULT = "no_such_vault"
@@ -96,6 +98,7 @@ DELETION_RUNNING = "deletion_running"
 TEXTS = {
     ACCESS_OFF: "compliance access is turned off on this deployment (COMPLIANCE_ACCESS=disabled)",
     NOT_ALLOWED: "only an auditor whose right is in force, or an administrator, can place a legal hold",
+    TEMPORARY: run_admins.NO_HOLD,
     NO_VAULTS: "name at least one vault",
     TOO_MANY_VAULTS: "that is more vaults than one case may hold (COMPLIANCE_MAX_CASE_VAULTS)",
     NO_SUCH_VAULT: "one of those vaults does not exist",
@@ -592,14 +595,22 @@ def check_case_text(purpose, legal_basis, lia_reference, justification, owner_no
 
 
 def may_place(db, person) -> Optional[str]:
-    """Why ``person`` may not place a hold at all, or None: a live auditor or an active administrator."""
+    """Why ``person`` may not place a hold at all, or None: a live auditor or an active administrator. A temporary
+    administrator of the administration on demand may not (TEMPORARY): the hold would stand past its run."""
     from app.core import auditor_rights
     from app.core import credential_changes as cc
     if not access_enabled():
         return ACCESS_OFF
+    if run_admins.is_one(person):
+        return TEMPORARY
     if acts_as_admin(person) and cc.can_approve(person):
         return None
     return None if auditor_rights.auditor_live(db, person).live else NOT_ALLOWED
+
+
+def placing_refused(why: str) -> HoldRefused:
+    """The refusal of a placing for ``why`` (may_place): 403 when the person may not place one, else 409."""
+    return HoldRefused(why, code=403 if why in (NOT_ALLOWED, TEMPORARY) else 409)
 
 
 def _lock_vaults(db, vault_ids: List[uuid.UUID], *, missing_ok: bool = False) -> list:
@@ -661,7 +672,7 @@ def place_hold_only(db, placer, vault_ids: Iterable, *, purpose: str, legal_basi
     now = now or utcnow()
     why = may_place(db, placer)
     if why is not None:
-        raise HoldRefused(why, code=403 if why == NOT_ALLOWED else 409)
+        raise placing_refused(why)
     check_case_text(purpose, legal_basis, lia_reference, justification, owner_note)
     ids = []
     for value in vault_ids or ():

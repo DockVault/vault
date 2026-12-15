@@ -618,8 +618,7 @@ def place_hold(body: HoldPlacement, request: Request, current_user: User = Depen
     limit_statements(db)
     why = holds.may_place(db, current_user)
     if why is not None:
-        _hold_refused(db, "hold_placed", None, current_user,
-                      holds.HoldRefused(why, code=403 if why == holds.NOT_ALLOWED else 409))
+        _hold_refused(db, "hold_placed", None, current_user, holds.placing_refused(why))
     try:
         holds.check_case_text(body.purpose, body.legal_basis, body.lia_reference, body.justification,
                               body.owner_note)

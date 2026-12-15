@@ -107,6 +107,9 @@ NO_ERASE = ("A temporary administrator cannot ask for an erase: it waits past it
             "account of its own can.")
 NO_VALUE_REMOVAL = ("A temporary administrator cannot ask for a removal of the values kept under earlier recording "
                     "levels: it waits past its run. An administrator with an account of its own can.")
+# A legal hold stands until another person confirms or releases it, or it lapses (app/core/legal_holds.py).
+NO_HOLD = ("A temporary administrator cannot place a legal hold: it stands past its run. An administrator with an "
+           "account of its own can, or an auditor.")
 
 
 def reaches_a_manager(db, target) -> bool:
