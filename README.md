@@ -409,8 +409,8 @@ the person themselves (under Your account), or you on the host. Every change it 
 
 **What can stand after it.** What it changes in people's accounts and in settings stays after it is gone. None of
 it lets the temporary administrator back in, but look for it after a session:
-- an invitation it made for a person, which outlives it until it is accepted or ends (on a deployment of personal
-  workspaces invitations are off). Any administrator can revoke it;
+- an invitation it made for a person, which outlives it until it is accepted or ends (under the personal profile,
+  `DEPLOYMENT_PROFILE=personal`, invitations are off). Any administrator can revoke it;
 - lower recording levels, which apply at once. A row that names an account keeps the name whatever the levels say,
   so its own rows stay as they were. Any administrator can raise them again;
 - narrower lists of where the administration may be reached from. A list narrowed to one operator's address can

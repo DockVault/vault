@@ -188,8 +188,8 @@ themselves (under Your account), or the server's operator on the host.
 What it changes in people's accounts and in settings stays after it is gone. None of it lets it back in; look for
 it after each support session:
 
-- **An invitation it made** for a person outlives it until it is accepted or ends (a deployment of personal
-  workspaces has invitations off). Any administrator can revoke it.
+- **An invitation it made** for a person outlives it until it is accepted or ends (under the personal profile,
+  `DEPLOYMENT_PROFILE=personal`, invitations are off). Any administrator can revoke it.
 - **Lower recording levels** apply at once. A row that names an account keeps the name whatever the levels say, so
   its own rows stay as they were. Any administrator can raise them again.
 - **Narrower lists of where the administration may be reached from** can keep out a later run from another

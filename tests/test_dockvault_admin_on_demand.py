@@ -1326,6 +1326,7 @@ def test_the_readme_section_says_what_an_operator_needs():
                   "Any administrator can revoke it", "Any administrator can raise them again",
                   "Clear them on the host with `python dockvault.py admin access clear`",
                   "Any administrator can change it back",
+                  "(under the personal profile, `DEPLOYMENT_PROFILE=personal`, invitations are off)",
                   # the limits
                   "refuse that account to everyone who comes through the same gateway",
                   "stays active until a sweep switches it off (one runs every 300 seconds)",
@@ -1334,6 +1335,8 @@ def test_the_readme_section_says_what_an_operator_needs():
                   "Terminal)"):
         assert words in section, words
     assert "you@vault.example.com" not in section
+    # The profile by the name the .env takes.
+    assert "deployment of personal" not in section
     # What stops going back is the condition the vault checks (an account active or with the administrator role), not
     # whether it can sign in: one switched off still holds the role.
     assert "While one of them can still sign in" not in section

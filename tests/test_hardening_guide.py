@@ -132,6 +132,7 @@ def test_the_guide_says_what_the_administration_on_demand_asks_and_what_a_tempor
             "### What can stand after it", "Any administrator can revoke it", "Any administrator can raise them again",
             "Clear them on the host with `python dockvault.py admin access clear`",
             "Any administrator can change it back",
+            "(under the personal profile, `DEPLOYMENT_PROFILE=personal`, invitations are off)",
             # the limits
             "refuse that account to everyone who comes through the same gateway",
             "found only when the operator says it did not work",
@@ -139,6 +140,7 @@ def test_the_guide_says_what_the_administration_on_demand_asks_and_what_a_tempor
             # going back
             "a release before 0.39.0 refuses to start", "0.38.2 asks there what the sign-in settings ask"):
         assert words in section, words
+    assert "deployment of personal" not in section
     raw = _section(_guide(), "## The administration on demand")
     assert [line for line in raw.splitlines() if len(line) > 120] == []
 
