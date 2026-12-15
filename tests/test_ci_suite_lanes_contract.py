@@ -328,14 +328,17 @@ def test_the_changed_test_check_reads_the_fast_lanes_whenever_they_ran():
     assert _JOBS["fast"]["if"] == "github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')"
 
 
-def test_each_action_of_the_suites_workflows_is_pinned_to_a_commit_with_its_version():
-    for name in ("tests", "preflight", "fast-tests"):
-        used = [line.split("uses:", 1)[1].strip() for line in _TEXT[name].splitlines()
+def test_each_action_of_every_workflow_is_pinned_to_a_commit_with_its_version():
+    """Every workflow, not only the suite's: a tag or a branch can be moved under a workflow that names it, and a
+    commit without its version cannot be checked against the release it claims to be."""
+    files = sorted(_WORKFLOWS.glob("*.y*ml"))
+    assert len(files) >= 10, files
+    for path in files:
+        used = [line.split("uses:", 1)[1].strip() for line in path.read_text(encoding="utf-8").splitlines()
                 if line.lstrip("- ").startswith("uses:")]
-        assert used, name
         for action in used:
             assert action.startswith("./.github/workflows/") or re.fullmatch(
-                r"[\w.-]+/[\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+", action), (name, action)
+                r"[\w.-]+/[\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+", action), (path.name, action)
 
 
 # --- the report job's two scripts, run -----------------------------------------------------------
