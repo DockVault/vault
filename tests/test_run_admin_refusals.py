@@ -660,8 +660,9 @@ def _sign_in_ends(w, uid, vault):
 
 def test_a_temporary_administrator_cannot_end_a_managers_sessions(team):
     """Against an administrator, the holders of a management grant, an auditor and another temporary administrator:
-    ending their sessions, and revoking or deleting a device of theirs or its grant, and deactivating or deleting a
-    temporary credential of theirs or ending its sessions, are each refused with the sentence; their sessions,
+    ending their sessions is refused with the sentence that names sessions; revoking or deleting a device of theirs or
+    its grant, and deactivating or deleting a temporary credential of theirs or ending its sessions, with the one that
+    names sign-ins (a device signs in with no session of the account); their sessions,
     devices, grants and credentials as they were. Against a person: each done. From an administrator of its own,
     against a manager: each done."""
     w = team.w
@@ -670,7 +671,7 @@ def test_a_temporary_administrator_cannot_end_a_managers_sessions(team):
                                run_admins.NO_SESSIONS)
         assert _live(w, uid) == [True]
         for method, path in _sign_in_ends(w, uid, team.vault):
-            _refused_and_unchanged(team, team.temporary, method, path, None, uid, run_admins.NO_SESSIONS)
+            _refused_and_unchanged(team, team.temporary, method, path, None, uid, run_admins.NO_SIGN_INS)
         assert _live(w, uid) == [True] * 6, kind
         assert [r["is_active"] for r in _rows(w, "devices", user_id=uid)] == [True] * 3, kind
         assert [r["is_active"] for r in _rows(w, "temporary_credentials", user_id=uid)] == [True] * 5, kind

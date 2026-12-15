@@ -92,6 +92,8 @@ SECOND_CHANGE_REASON = "a temporary administrator may not ask for a second chang
 ITS_PASSWORD = "A temporary administrator's password is set by its one-time link only."
 NO_SESSIONS = (f"A temporary administrator cannot end the sessions of {MANAGERS}. An administrator with an account "
                "of its own can.")
+NO_SIGN_INS = (f"A temporary administrator cannot end the sign-ins of {MANAGERS}. An administrator with an account "
+               "of its own can.")
 NO_SFTP_ACCESS = (f"A temporary administrator cannot change the SFTP access of {MANAGERS}. The person can, under "
                   "Your account, or an administrator with an account of its own.")
 NO_SSH_KEY_REMOVAL = (f"A temporary administrator cannot remove an SSH key of {MANAGERS}. The person can, under Your "
@@ -206,13 +208,14 @@ def refuse_ending_sessions(db, actor, target) -> None:
 
 def refuse_ending_sign_ins_of(db, actor, owner_id) -> None:
     """Refuse a temporary administrator ``actor`` ending a sign-in of the account ``owner_id`` other than its own when
-    the administration admits that account (403, NO_SESSIONS): a device revoked or deleted, or its grant revoked; a
+    the administration admits that account (403, NO_SIGN_INS): a device revoked or deleted, or its grant revoked; a
     temporary credential deactivated or deleted, or its sessions ended. The routes ask it once the row is found and
     the caller may manage it, before anything is locked or written; a plain read."""
     if not is_one(actor) or owner_id is None or owner_id == actor.id:
         return
     from app.core.models import User
-    refuse_ending_sessions(db, actor, db.get(User, owner_id))
+    if reaches_a_manager(db, db.get(User, owner_id)):
+        raise _refused(NO_SIGN_INS)
 
 
 def refuse_sftp_access(db, actor, target) -> None:
