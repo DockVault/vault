@@ -990,6 +990,33 @@ def test_an_account_it_made_stands_after_it_and_a_link_it_gave_out_stops(team):
     assert _rows(w, "users", username="bob")[0]["is_active"] is False
 
 
+def test_a_password_it_reset_signs_in_after_it_until_the_person_changes_it(team):
+    """What the README and the hardening guide list beside the accounts it made: a person's password the temporary
+    administrator reset signs in with that password once its account is switched off at the end of the run. It is that
+    account's change for 14 days, so a second one from an administrator of its own is held for another one's approval
+    and the password it chose still signs in; from the host it is made at once."""
+    from app.core import credential_changes as cc
+    from app.core.security import verify_password
+    from test_run_admin_close import _close, _switch_off_left
+    w = team.w
+    carl = _person(w, "carl", email="carl@example.com")
+    password = "Chosen-By-It-" + uuid.uuid4().hex[:8]
+    status, answer = _call(w, team.temporary, "PATCH", f"/users/{carl}", {"password": password})
+    assert status == 200, answer
+    _close(w)
+    _switch_off_left(w)
+    assert [r["is_active"] for r in _rows(w, "users", id=team.temporary)] == [False]
+    (row,) = _rows(w, "users", id=carl)
+    assert row["is_active"] and verify_password(password, row["password_hash"])
+    status, answer = _call(w, team.root, "PATCH", f"/users/{carl}", {"password": "Another-Passw0rd!77"})
+    assert status == 202, answer
+    assert sorted(c["status"] for c in _rows(w, "credential_changes", target_user_id=carl)) == ["held", "made"]
+    assert verify_password(password, _rows(w, "users", id=carl)[0]["password_hash"])
+    with w.factory() as s:
+        assert cc.decide(s, requester_id=None, target_id=carl) is None
+        s.rollback()
+
+
 def test_a_temporary_administrator_may_unlock_a_person_and_change_their_limits_and_entitlements(team):
     """A locked person unlocked, their storage, vault count and file size limits set and an entitlement given: each
     made, by the routes an administrator uses."""

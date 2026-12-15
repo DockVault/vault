@@ -132,10 +132,14 @@ def test_the_guide_says_what_the_administration_on_demand_asks_and_what_a_tempor
             # what can stand after it, and who undoes each
             "### What can stand after it", "Any administrator can revoke it", "Any administrator can raise them again",
             "Clear them on the host with `python dockvault.py admin access clear`",
-            "Any administrator can change it back", "but an account it made signs in with the password it chose",
+            "Any administrator can change it back",
+            "but a password it chose signs in until the person changes it: an account it made, or a person's password "
+            "it reset",
             "(under the personal profile, `DEPLOYMENT_PROFILE=personal`, invitations are off)",
-            "**Accounts it made**, one with a password it chose included",
+            "**Accounts it made, and passwords it reset:** a password it chose signs in until the person changes it",
             "Any administrator can deactivate the account",
+            "A password it reset is that account's change for 14 days: a second one waits for another administrator's "
+            "approval, or the server's operator makes it on the host (`python dockvault.py accounts`)",
             "A reset link it gave out stops working once the temporary administrator is switched off",
             "**Security alerts it resolved**", "Any administrator can check them there",
             "a value from before a rotation is still looked for for 90 days",
@@ -150,6 +154,7 @@ def test_the_guide_says_what_the_administration_on_demand_asks_and_what_a_tempor
             "a release before 0.39.0 refuses to start", "0.38.2 asks there what the sign-in settings ask"):
         assert words in section, words
     assert "leaves behind no credential that signs in" not in section
+    assert "but an account it made signs in with the password it chose" not in section
     assert "deployment of personal" not in section
     from app.core import tripwire_canary, tripwire_decoys
     assert tripwire_canary.GRACE_SECONDS == 90 * 24 * 3600 and tripwire_decoys.MAX_ARMED == 4

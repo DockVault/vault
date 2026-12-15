@@ -186,13 +186,16 @@ the person themselves (under Your account), or the server's operator on the host
 ### What can stand after it
 
 What it changes in people's accounts and in settings stays after it is gone. None of it lets its own account back
-in, but an account it made signs in with the password it chose. Look for these after each support session:
+in, but a password it chose signs in until the person changes it: an account it made, or a person's password it
+reset. Look for these after each support session:
 
 - **An invitation it made** for a person outlives it until it is accepted or ends (under the personal profile,
   `DEPLOYMENT_PROFILE=personal`, invitations are off). Any administrator can revoke it.
-- **Accounts it made**, one with a password it chose included: the password signs in until the person changes it.
-  Any administrator can deactivate the account. A reset link it gave out stops working once the temporary
-  administrator is switched off, at the end of its run.
+- **Accounts it made, and passwords it reset:** a password it chose signs in until the person changes it. Any
+  administrator can deactivate the account. A password it reset is that account's change for 14 days: a second one
+  waits for another administrator's approval, or the server's operator makes it on the host
+  (`python dockvault.py accounts`). A reset link it gave out stops working once the temporary administrator is
+  switched off, at the end of its run.
 - **Security alerts it resolved** stay listed as resolved, and by whom, and Activity records each resolution under its
   name. Any administrator can check them there.
 - **The database decoy, if it rotated it:** a value from before a rotation is still looked for for 90 days, and the

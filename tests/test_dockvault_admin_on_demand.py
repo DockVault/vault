@@ -1323,13 +1323,17 @@ def test_the_readme_section_says_what_an_operator_needs():
                   "A step it may not take is refused with a sentence that says who can take it: an administrator with "
                   "an account of their own, the person themselves (under Your account), or you on the host",
                   "it leaves behind no credential of its own that signs in", "**What can stand after it.**",
-                  "but an account it made signs in with the password it chose",
+                  "but a password it chose signs in until the person changes it: an account it made, or a "
+                  "person's password it reset",
                   "Any administrator can revoke it", "Any administrator can raise them again",
                   "Clear them on the host with `python dockvault.py admin access clear`",
                   "Any administrator can change it back",
                   "(under the personal profile, `DEPLOYMENT_PROFILE=personal`, invitations are off)",
-                  "accounts it made, one with a password it chose included", "Any administrator can deactivate the "
-                  "account", "A reset link it gave out stops working once the temporary administrator is switched off",
+                  "accounts it made, and passwords it reset: a password it chose signs in until the person changes "
+                  "it", "Any administrator can deactivate the account", "A password it reset is that account's change "
+                  "for 14 days: a second one waits for another administrator's approval, or you make it on the host "
+                  "(`python dockvault.py accounts`)",
+                  "A reset link it gave out stops working once the temporary administrator is switched off",
                   "security alerts it resolved", "any administrator can check them there",
                   "value from before a rotation is still looked for for 90 days", "the decoy is looked for at four "
                   "values at most", "step-up requirements it lowered", "client tasks it started, or whose wait for "
@@ -1344,6 +1348,8 @@ def test_the_readme_section_says_what_an_operator_needs():
     assert "you@vault.example.com" not in section
     # Its own credentials are what it leaves none of: the accounts it made are listed instead.
     assert "leaves behind no credential that signs in" not in section
+    # A password it reset signs in after it as one it chose for an account it made does, so neither is the only one.
+    assert "but an account it made signs in with the password it chose" not in section
     # The profile by the name the .env takes.
     assert "deployment of personal" not in section
     # A value from before a rotation is looked for at most this long, and the decoy at most at this many values.
