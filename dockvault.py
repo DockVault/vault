@@ -12523,9 +12523,9 @@ class DockVault:
             print(self.pal.paint("  %s." % line, "yellow"))
 
     def _terminal(self):
-        """The controlling terminal (terminal_device: /dev/tty, or on Windows CON while standard input is a console
-        someone types at), open to write, or None when there is none. A temporary administrator's one-time link goes
-        there only: never to standard output, which a log or a pipe may keep, and never to a file."""
+        """The controlling terminal (terminal_device: /dev/tty, or on Windows CON while standard input is a console),
+        open to write, or None when there is none. A temporary administrator's one-time link goes there only: never to
+        standard output, which a log or a pipe may keep, and never to a file."""
         device = terminal_device()
         if device is None:
             return None
