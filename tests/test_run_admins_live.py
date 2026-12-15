@@ -1,5 +1,5 @@
 """Live: the temporary administrators of the administration on demand (app/core/run_admins.py, app/core/admin_run.py)
-on a real PostgreSQL, and the host's making of one on a running stack.
+on a real PostgreSQL.
 
 On a PostgreSQL in a throwaway container (docker), each path runs in a process of its own, as a web worker, the
 administration's own process or the host command runs it, with the lock-order recorder (tests/_lock_order_recorder.py)
@@ -12,29 +12,32 @@ first is let go. No sleep decides the order.
     deletions, while a run opens and the host makes an account for it. The sweeper waits for the record, and leaves
     the account of the open run as it was made, its link unused; the account an earlier run left is switched off and
     deleted;
+  * a sign-in of an account of the open run, held in the account's turn at its sessions, while the sweeper runs: the
+    sweeper never waits for that turn, and switches off and deletes only what an earlier run left;
   * a sign-in of an account of a run whose process stopped beating, held in the account's turn at its sessions,
     while the session cleanup closes the record and sweeps: the sign-in commits, and the switch-off then ends its
     session before the account is deleted. And the other way round: the switch-off holds the turn, and the sign-in
     waits, then finds the account's sessions ended since it read the account and is refused, with nothing written.
-    No deadlock, and no switch-off that fell back to the least it does;
+    No deadlock, and no switch-off that fell back to the least it does. While the cleanup waits at the account's
+    turn, or holds it, it holds no run's record: the record is free, and a making of an account asked meanwhile
+    answers at once;
   * the close of a run with two accounts: a sign-in of the first held in its turn, the close's switch-off of the first
     waiting for it, and a standing administrator's deactivation of the second (which takes its turn and then every
-    administrator's row) held in that turn while the close goes on to the second. No lock out of the order, no lock
-    wait that ran out, both accounts switched off at the end;
+    administrator's row) held in that turn while the close goes on to the second. The close holds no run's record
+    while it waits at either turn. No lock out of the order, no lock wait that ran out, both accounts switched off
+    at the end;
   * a run left open on a database of 0.38.2 (its tables, and its record written by 0.38.2's own code, with a session
     of the administration): the first start of this release adds the column that marks a temporary administrator,
     closes the record with its row, ends the session, and serves: a run opens again and an account is made for it;
   * an account a compliance case keeps from its deletion: the sweeper's fallback takes the account's turn, then its
     row, and takes no provider's row.
 
-And how long the host's command takes to answer on a small server, on a running stack: a deployment under the
-personal profile may run on one vCPU and 1 GB, and a managing operator's tooling gives up on the command after 14
-seconds. The command runs in a container of its own, made from the web container's image with those limits, the web
-container's mounts and environment, and its network. Until the command that makes an account exists, the measurement
-runs the host's ``invite``, which loads the web app and writes one row in one transaction as that command will; each
-invitation it makes is revoked.
+Each path's lock waits run out after a minute, not after the app's few seconds, so a slow machine fails no order
+here; a making of an account asked while another path waits keeps the app's own wait.
 
-tests/test_run_admins.py, tests/test_run_admin_close.py and tests/test_run_admin_doors.py cover the rest offline.
+tests/test_run_admins.py, tests/test_run_admin_close.py and tests/test_run_admin_doors.py cover the rest offline;
+tests/test_admin_on_demand_docker.py makes accounts in a running stack, and measures the host's making of one on a
+small server's limits.
 """
 import json
 import os
@@ -53,6 +56,7 @@ from pathlib import Path
 
 import pytest
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 
 from _bare_api_env import set_bare_api_env
@@ -62,7 +66,7 @@ set_bare_api_env()
 from _throwaway_pg import reclaim_stale  # noqa: E402
 from app.core import case_numbers  # noqa: E402
 from app.core import models as m  # noqa: E402
-from conftest import API_CONTAINER, HOST_INVITE_HOURS, host_command  # noqa: E402
+from app.core import run_admins  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 _PG_NAME = "dvhx-pg-runadmins-" + secrets.token_hex(4)
@@ -74,6 +78,8 @@ REFUSED = "Invalid username or password"
 EXPIRED = "This login attempt has expired; start again."
 EARLIER_RELEASE = "0.38.2"       # the release whose database the first start of this one meets
 HOLD_SECONDS = 120               # the longest a held path waits for its file before it goes on by itself
+LOCK_WAIT = "60s"                # how long a path's lock wait lasts before it runs out (the app's own: 5 s)
+LOCK_NOT_AVAILABLE = "55P03"     # what PostgreSQL answers a lock asked for with NOWAIT that another holds
 
 
 # --------------------------------------------------------------------------- the throwaway PostgreSQL
@@ -240,11 +246,13 @@ def _swept(**counts) -> dict:
 #   sign_in  a sign-in of ``name`` completed at the administration (sign_in.complete_sign_in);
 #   off      the standing administrator ``by``'s PATCH /users/{id} of ``name`` with is_active false, at the
 #            administration.
-# ``serve``: the run this process serves, as the administration's own process is handed it. ``start``: a file; the
-# process imports the app, writes the file named with ".ready" added, and waits for it before it begins. ``holds``:
-# each {"at": "<module>.<name>", "n": N, "before": bool, "go": file}: at the N-th call of that function (before it,
-# or once it returned), the path writes the file named with ".held" added and waits for the file. ``keep``: the lines
-# the recorder wrote while the sweeper's fallback (run_admins._keep) ran are answered.
+# ``lock_wait``: how long each lock wait of the path lasts before it runs out (LOCK_WAIT unless given; null: the app's
+# own, which it sets on every connection it opens). ``serve``: the run this process serves, as the administration's
+# own process is handed it. ``start``: a file; the process imports the app, writes the file named with ".ready" added,
+# and waits for it before it begins. ``holds``: each {"at": "<module>.<name>", "n": N, "before": bool, "go": file}: at
+# the N-th call of that function (before it, or once it returned), the path writes the file named with ".held" added
+# and waits for the file. ``keep``: the lines the recorder wrote while the sweeper's fallback (run_admins._keep) ran
+# are answered.
 _PATH = textwrap.dedent('''
     import asyncio, json, os, sys, time
     from datetime import datetime, timezone
@@ -254,10 +262,21 @@ _PATH = textwrap.dedent('''
     os.environ["FILE_STORAGE_PATH"] = @STORAGE@
     os.environ["ADMIN_SURFACE"] = "on_demand"
     set_bare_api_env()
-    from app.core.config import initialize_runtime
-    initialize_runtime(interactive=False)
     ask = json.loads(sys.argv[1])
     kind = ask["kind"]
+    if ask.get("lock_wait"):
+        from sqlalchemy import event
+        from sqlalchemy.engine import Engine
+
+        @event.listens_for(Engine, "connect")
+        def waits_longer(connection, _record):
+            # After the app's own setting, for the whole session: set, then committed, so no rollback undoes it.
+            cursor = connection.cursor()
+            cursor.execute("SELECT set_config('lock_timeout', %s, false)", (ask["lock_wait"],))
+            cursor.close()
+            connection.commit()
+    from app.core.config import initialize_runtime
+    initialize_runtime(interactive=False)
     from app.core import surfaces
     surfaces.serve_as(surfaces.USER if kind in ("sweep", "cleanup") else surfaces.ADMIN)
     from types import SimpleNamespace
@@ -389,6 +408,12 @@ _PATH = textwrap.dedent('''
 ''')
 
 
+# Whether the process named :who waits for the account's turn at its sessions (an advisory lock not granted to it).
+_WAITS_FOR_THE_TURN = ("SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid "
+                       "WHERE a.application_name = :who AND l.locktype = 'advisory' AND NOT l.granted "
+                       "AND l.classid = :cls AND l.objid::bigint = (hashtext(:account)::bigint & 4294967295)")
+
+
 class _Paths:
     """The paths of one test, each in a process of its own that names its connections for the database
     (application_name), with the recorder writing under ``tmp``/lock-order. At the end every file a path may wait for
@@ -408,6 +433,7 @@ class _Paths:
     def spawn(self, who, *, gated=True, **ask):
         if gated:
             ask["start"] = self.file(who + "-start")
+        ask.setdefault("lock_wait", LOCK_WAIT)
         code = (_PATH.replace("@ROOT@", repr(str(ROOT))).replace("@TESTS@", repr(str(ROOT / "tests")))
                 .replace("@URL@", repr(self.url)).replace("@STORAGE@", repr(str(self.tmp / "storage")))
                 .replace("@HOLD@", str(HOLD_SECONDS)))
@@ -469,10 +495,23 @@ class _Paths:
 
     def waits_for_the_turn(self, proc, account) -> None:
         """Until ``proc`` waits for ``account``'s turn at its sessions (an advisory lock not granted to it)."""
-        self._waits(proc, "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid "
-                          "WHERE a.application_name = :who AND l.locktype = 'advisory' AND NOT l.granted "
-                          "AND l.classid = :cls AND l.objid::bigint = (hashtext(:account)::bigint & 4294967295)",
-                    {"cls": SESSIONS_CLASS, "account": str(account)}, "the account's turn")
+        self._waits(proc, _WAITS_FOR_THE_TURN, {"cls": SESSIONS_CLASS, "account": str(account)}, "the account's turn")
+
+    def never_waits_for_the_turn(self, proc, account, timeout=120) -> None:
+        """Until ``proc`` has ended, looked at all the while: it never waits for ``account``'s turn at its sessions."""
+        engine = create_engine(self.url)
+        try:
+            deadline = time.monotonic() + timeout
+            while proc.poll() is None:
+                with engine.begin() as c:
+                    waiting = c.execute(text(_WAITS_FOR_THE_TURN), {"who": proc.who, "cls": SESSIONS_CLASS,
+                                                                    "account": str(account)}).scalar()
+                if waiting:
+                    pytest.fail(f"{proc.who} waited for the turn of an account it must leave alone")
+                assert time.monotonic() < deadline, f"{proc.who} never ended"
+                time.sleep(0.02)
+        finally:
+            engine.dispose()
 
     def waits_for_a_row(self, proc) -> None:
         """Until ``proc`` waits for a row another transaction holds."""
@@ -526,6 +565,37 @@ def _made(paths) -> str:
     made = paths.run("maker", kind="make")
     assert made["ok"] is True, made
     return made["username"]
+
+
+def _record_free(url) -> bool:
+    """Whether the run's record is free: locked at once from a connection of the test's own (FOR UPDATE NOWAIT), then
+    let go."""
+    engine = create_engine(url)
+    try:
+        with engine.connect() as c:
+            try:
+                c.execute(text("SELECT 1 FROM system_settings WHERE key = :k FOR UPDATE NOWAIT"), {"k": RUN_KEY})
+                return True
+            except OperationalError as busy:
+                if getattr(busy.orig, "pgcode", None) == LOCK_NOT_AVAILABLE:
+                    return False
+                raise
+            finally:
+                c.rollback()
+    finally:
+        engine.dispose()
+
+
+def _record_let_go(url, paths, maker=None) -> None:
+    """The run's record is free while a path works on an account (it waits at the account's turn, or holds it): no
+    path holds it into an account's turn or row. ``maker``, a making of an account with the app's own lock wait, ready
+    at its start, is begun then and answers at once: the run is closed by then, so it is refused as not running,
+    never left to run out its wait on the record."""
+    assert _record_free(url), "a path holds the run's record while it works on an account"
+    if maker is not None:
+        paths.begin(maker)
+        made = paths.answer(maker)
+        assert made == {"ok": False, "refused": run_admins.NOT_RUNNING}, (made, paths.said)
 
 
 def _serving(url) -> dict:
@@ -596,6 +666,42 @@ def test_the_sweeper_never_takes_an_account_of_the_open_run(url, paths, meanwhil
     paths.order()
 
 
+@pytest.mark.unit
+@pytest.mark.docker
+def test_the_sweeper_never_waits_at_the_turn_of_an_account_of_the_open_run(url, paths):
+    """A sign-in of an account of the open run is held in the account's turn at its sessions while the sweeper runs,
+    with an account an earlier run left. The sweeper lists only the accounts of runs that are not open, so it never
+    waits for that turn: it switches the earlier run's account off and deletes it while the sign-in is still held.
+    The sign-in then commits, and the account of the open run stays an active administrator of its run, signed in."""
+    _person(url, "root", role="ADMIN")
+    earlier = _record(url, closed=True)
+    left = _person(url, "run-admin-" + secrets.token_hex(10), role="ADMIN", run=earlier)
+    run = _record(url)
+    name = _made(paths)
+    account = _account(url, name)
+    turn = paths.file("turn")
+    signer = paths.spawn("signer", kind="sign_in", name=name, serve=_serving(url),
+                         holds=[{"at": "api._sessions_turn", "n": 1, "go": turn}])
+    sweeper = paths.spawn("sweeper", kind="sweep")
+    paths.ready(signer, sweeper)
+    paths.begin(signer)
+    paths.held(turn, signer)
+    paths.begin(sweeper)
+    paths.never_waits_for_the_turn(sweeper, account["id"])
+    swept = paths.answer(sweeper)
+    assert swept == {"ok": True, "done": _swept(switched_off=1, deleted=1)}, (swept, paths.said)
+    assert _gone(url, left)
+    paths.go(turn)
+    signed = paths.answer(signer)
+    assert signed == {"ok": True}, (signed, paths.said)
+    kept = _account(url, name)
+    assert (kept["role"], kept["is_active"], kept["is_locked"], kept["admin_run_id"]) == ("ADMIN", True, False, run), \
+        kept
+    assert _sessions(url, account["id"]) == [False]
+    assert _failed_rows(url) == []
+    paths.order()
+
+
 # --------------------------------------------------------------------------- a sign-in and the close
 
 @pytest.mark.unit
@@ -611,7 +717,9 @@ def test_a_sign_in_and_a_stale_close_keep_the_lock_order(url, paths, first):
       * the switch-off first, held in the turn: the sign-in waits for it, then finds the account's sessions ended
         since it read the account, and is refused as a sign-in from before a change, with nothing written.
 
-    No deadlock, no switch-off that fell back to the least it does, and no lock out of the order."""
+    While the switch-off waits at the turn, or holds it, the run's record is free, and a making of an account asked
+    then answers at once (refused: the run is closed). No deadlock, no switch-off that fell back to the least it does,
+    and no lock out of the order."""
     _person(url, "root", role="ADMIN")
     _record(url)
     name = _made(paths)
@@ -624,11 +732,13 @@ def test_a_sign_in_and_a_stale_close_keep_the_lock_order(url, paths, first):
                              holds=[{"at": "api._sessions_turn", "n": 1, "go": turn}])
         closer = paths.spawn("closer", kind="cleanup", holds=[{"at": "host_accounts.delete_person", "n": 1,
                                                                 "before": True, "go": deleting}])
-        paths.ready(signer, closer)
+        maker = paths.spawn("late-maker", kind="make", lock_wait=None)
+        paths.ready(signer, closer, maker)
         paths.begin(signer)
         paths.held(turn, signer)
         paths.begin(closer)
         paths.waits_for_the_turn(closer, account["id"])
+        _record_let_go(url, paths, maker)
         paths.go(turn)
         signed = paths.answer(signer)
         assert signed == {"ok": True}, (signed, paths.said)
@@ -641,9 +751,11 @@ def test_a_sign_in_and_a_stale_close_keep_the_lock_order(url, paths, first):
         turn = paths.file("turn")
         closer = paths.spawn("closer", kind="cleanup", holds=[{"at": "api._sessions_turn", "n": 1, "go": turn}])
         signer = paths.spawn("signer", kind="sign_in", name=name, serve=serving)
-        paths.ready(signer, closer)
+        maker = paths.spawn("late-maker", kind="make", lock_wait=None)
+        paths.ready(signer, closer, maker)
         paths.begin(closer)
         paths.held(turn, closer)
+        _record_let_go(url, paths, maker)
         paths.begin(signer)
         paths.waits_for_the_turn(signer, account["id"])
         paths.go(turn)
@@ -665,8 +777,9 @@ def test_make_close_and_sign_in_keep_the_lock_order(url, paths):
     first's turn; a standing administrator deactivates the second, which takes its turn and then every
     administrator's row, and is held in that turn. The sign-in commits; the close switches the first off and commits
     before it asks for the second's turn, so it holds no row the deactivation waits for. The deactivation commits;
-    the close finds the second switched off already. No lock out of the order, no lock wait that ran out, both
-    accounts switched off at the end, the first's session ended."""
+    the close finds the second switched off already. While the close waits at either turn the run's record is free,
+    and a making of an account asked at the first answers at once (refused: the run is closed). No lock out of the
+    order, no lock wait that ran out, both accounts switched off at the end, the first's session ended."""
     _person(url, "root", role="ADMIN")
     _record(url)
     names = [_made(paths), _made(paths)]
@@ -678,17 +791,20 @@ def test_make_close_and_sign_in_keep_the_lock_order(url, paths):
     closer = paths.spawn("closer", kind="close", serve=serving)
     root = paths.spawn("root", kind="off", name=second, by="root", serve=serving,
                        holds=[{"at": "api._sessions_turn", "n": 1, "go": deactivating}])
-    paths.ready(signer, closer, root)
+    maker = paths.spawn("late-maker", kind="make", lock_wait=None)
+    paths.ready(signer, closer, root, maker)
     paths.begin(signer)
     paths.held(signing, signer)
     paths.begin(closer)
     paths.waits_for_the_turn(closer, first_id)
+    _record_let_go(url, paths, maker)
     paths.begin(root)
     paths.held(deactivating, root)
     paths.go(signing)
     signed = paths.answer(signer)
     assert signed == {"ok": True}, (signed, paths.said)
     paths.waits_for_the_turn(closer, second_id)
+    _record_let_go(url, paths)
     assert _account(url, first)["is_active"] is False, "the first switched off and committed before the second's turn"
     paths.go(deactivating)
     off = paths.answer(root)
@@ -774,7 +890,7 @@ def _users_columns(url) -> set:
 def test_a_run_left_open_by_the_earlier_release_is_closed_at_the_first_start(pg, tmp_path):
     """A database of the earlier release, with a run of its administration on demand left open (its process never
     closed it: the container was replaced by this release's) and a session signed in there. This release's first
-    start adds the column that marks a temporary administrator, then closes the record, as the system's, ends the
+    start adds the column that marks a temporary administrator and closes the record, as the system's, ends the
     session and writes the ended row; and it serves: a run opens again and the host makes an account for it."""
     url = _empty_database(pg)
     tree = _earlier_tree(tmp_path)
@@ -875,79 +991,3 @@ def test_the_fallback_keeps_the_lock_order(url, paths):
     shapes = [r["kinds"] for r in records]
     assert shapes[0][:2] == ["sessions turn", "account row"], shapes
     assert not any("provider row" in kinds for kinds in shapes), shapes
-
-
-# --------------------------------------------------------------------------- the host's command on a small server
-
-# A small server's limits, and the time the command's caller waits for its answer.
-CPUS, MEMORY = "1", "1g"
-ALARM_SECONDS = 14.0
-RUNS = 5
-
-
-def _docker(*args, timeout=60, env=None):
-    try:
-        return subprocess.run(["docker", *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
-                              timeout=timeout, env=env)
-    except FileNotFoundError as exc:
-        pytest.skip(f"docker unavailable: {exc}")
-
-
-def _web_container():
-    """(the web container's image, its environment as a dict): skipped when there is no such container."""
-    done = _docker("inspect", "--format", "{{json .Config}}", API_CONTAINER)
-    if done.returncode != 0:
-        pytest.skip(f"no {API_CONTAINER} container on this host to measure beside")
-    config = json.loads(done.stdout)
-    env = dict(entry.split("=", 1) for entry in config.get("Env") or [] if "=" in entry)
-    return config["Image"], env
-
-
-def _on_a_small_server(image, env, *command):
-    """Run ``command`` in a container with a small server's limits: (seconds until it answered, exit status, the JSON line
-    it answered or {}). The environment is handed over by name (docker reads each value from this process), so no
-    secret is written to a file or shown on a command line. The container is removed when it ends, and by its exact
-    name if it outlives the wait."""
-    name = f"dv-small-server-{uuid.uuid4().hex[:12]}"
-    passed = dict(os.environ)
-    names = []
-    for key, value in env.items():
-        passed[key] = value
-        names += ["-e", key]
-    started = time.monotonic()
-    try:
-        done = _docker("run", "--rm", "--name", name, "--cpus", CPUS, "--memory", MEMORY, "--memory-swap", MEMORY,
-                       "--network", f"container:{API_CONTAINER}", "--volumes-from", API_CONTAINER, *names,
-                       image, *command, timeout=180, env=passed)
-    finally:
-        took = time.monotonic() - started
-        if _docker("ps", "-aq", "--filter", f"name=^{name}$").stdout.strip():
-            _docker("rm", "-f", name)
-    lines = [line for line in (done.stdout or "").splitlines() if line.strip()]
-    try:
-        answer = json.loads(lines[-1]) if lines else {}
-    except ValueError:
-        answer = {}
-    return took, done.returncode, answer
-
-
-@pytest.mark.integration
-def test_make_answers_within_its_alarm_on_a_small_server(record_property):
-    image, env = _web_container()
-    times, tokens = [], []
-    try:
-        for n in range(RUNS):
-            took, code, answer = _on_a_small_server(
-                image, env, "python", "-m", "app.core.host_operator", "invite",
-                "--email", f"small-server-{uuid.uuid4().hex[:8]}@example.com", "--ttl-hours", HOST_INVITE_HOURS)
-            assert code == 0 and answer.get("ok") is True, (code, answer)
-            tokens.append(answer["token"])
-            times.append(took)
-    finally:
-        for token in tokens:
-            host_command("revoke-invite", "--token", token)
-    worst = max(times)
-    record_property("worst_seconds", round(worst, 2))
-    print(f"\nThe host's command on {CPUS} vCPU and {MEMORY}: " + ", ".join(f"{t:.2f} s" for t in times)
-          + f"; the worst {worst:.2f} s (the caller waits {ALARM_SECONDS:.0f} s).")
-    assert worst < ALARM_SECONDS, times
