@@ -8412,9 +8412,11 @@ def _account_lost_standing(db, user, *, actor, because) -> _LostStanding:
     withdrawn = _withdraw_requests_of(db, user, actor=actor, because=because)
     keys = _report_keys_added_by(db, user, actor=actor, because=because)
     auditor_rights.after_lost_standing(db, user, actor=actor, because=because)
-    if because == "deleted" and actor is not None:
+    if because == "deleted":
         # Detections marked expected for this account go with it: once it is gone, nothing links its id to the
-        # person (app/core/tripwire_expected.py, drop_for_account).
+        # person (app/core/tripwire_expected.py, drop_for_account). Whoever deletes it: an administrator, the
+        # server's operator, or the server itself (``actor`` None, the sweeper of a closed run's accounts), whose
+        # rows name no one.
         from app.core import tripwire_expected
         tripwire_expected.drop_for_account(db, user.id, actor=actor)
     return _LostStanding(withdrawn, keys)

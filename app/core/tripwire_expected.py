@@ -176,11 +176,15 @@ def _live_count(db, detector_id: str, now: datetime) -> int:
 
 
 def _audit(db, action: str, user, address: Optional[str], entry, extra: Optional[dict] = None) -> None:
+    """The audit row of ``entry``, by ``user``: None for the server itself (the sweeper of a closed run's
+    temporary administrators deletes their accounts as no one), whose row names no one."""
     from app.services.audit_logger import AuditLogger
     details = {"entry_id": str(entry.id), "detector": entry.detector}
     details.update(entry.match if isinstance(entry.match, Mapping) else {})
     details.update(extra or {})
-    db.add(AuditLogger(db).build_row(action=action, status="success", user_id=user.id, username=user.username,
+    db.add(AuditLogger(db).build_row(action=action, status="success",
+                                     user_id=user.id if user is not None else None,
+                                     username=user.username if user is not None else None,
                                      resource_type="detector", resource_id=entry.detector, ip_address=address,
                                      details=details))
 
@@ -255,7 +259,8 @@ def exists(db, entry_id) -> bool:
 
 
 def remove(db, entry_id, *, actor, address: Optional[str] = None, now: Optional[datetime] = None) -> bool:
-    """Delete an entry and add its audit row to ``db``'s transaction (the caller commits); False when there is none."""
+    """Delete an entry and add its audit row to ``db``'s transaction (the caller commits); False when there is none.
+    ``actor`` None: the server itself, whose row names no one."""
     from app.core.models import TripwireExpected
     entry = db.get(TripwireExpected, entry_id)
     if entry is None:
@@ -272,7 +277,8 @@ def drop_for_account(db, account_id, *, actor, address: Optional[str] = None) ->
     ``db``'s transaction (the caller commits); how many. Called as the account is deleted: once it is gone nothing
     links the id to the person, so an erase of their name, which comes after the deletion, could not find them.
     The entry's reason, in an administrator's words, may name the person too; it goes with the entry here, and an
-    entry keyed to no account keeps it until the pruner deletes the entry."""
+    entry keyed to no account keeps it until the pruner deletes the entry. ``actor`` is whoever deletes the account:
+    an administrator, the server's operator (host_accounts.HOST), or None for the server itself (the sweeper)."""
     from app.core.models import TripwireExpected
     try:
         wanted = uuid.UUID(str(account_id))

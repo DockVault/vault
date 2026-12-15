@@ -940,6 +940,33 @@ def test_the_sweepers_deletion_names_no_one_in_the_rows_its_standing_writes(link
         (None, None, "deleted")]
 
 
+def test_the_sweepers_deletion_drops_the_detections_marked_expected_for_the_account(linked, capsys):
+    """A detection marked expected for a temporary administrator's account goes with the account when the sweeper
+    deletes it, as with any deletion: its removed row names no one, as the sweeper's other rows do. One marked
+    expected for a person stays."""
+    from app.core import tripwire, tripwire_expected
+    w = linked
+    root = _person(w, "root", role=m.RoleEnum.ADMIN)
+    ann = _person(w, "ann")
+    first, _token_ = _made(capsys)
+    a = _id(w, first)
+    detector = next(iter(tripwire.load_detectors()))
+    now = datetime.utcnow()
+    for uid in (a, ann):
+        _insert(w, "tripwire_expected", detector=detector, match={"user_id": str(uid)}, reason="a support visit",
+                created_by=root, created_at=now, expires_at=now + timedelta(days=1))
+    _serve_the_administration(w)
+    _close(w)
+    assert _sweep(w) == _swept(switched_off=1, deleted=1)
+    assert _rows(w, "users", id=a) == []
+    assert [r["match"] for r in _rows(w, "tripwire_expected")] == [{"user_id": str(ann)}]
+    rows = _rows(w, "audit_logs", action=tripwire_expected.REMOVED)
+    assert [(r["username"], r["user_id"], r["status"], r["details"]["user_id"]) for r in rows] == [
+        (None, None, "success", str(a))]
+    deleted = _rows(w, "audit_logs", action="user_deleted")
+    assert [(r["username"], r["user_id"]) for r in deleted] == [(None, None)]
+
+
 def test_the_removed_row_gives_the_reason_its_runs_record_gives(linked, capsys):
     """Why the run closed is read from its record while the record is still that run's: with the run's ended row
     gone, an account's removed row gives the reason all the same."""
