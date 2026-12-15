@@ -621,15 +621,16 @@ def _kept_as_it_is(user) -> bool:
             and bool(user.is_locked) and user.locked_until is None and password_origin.nobody_knows(user))
 
 
-def _keep(db, api, user_id, reason, *, by_operator: bool):
+def _keep(db, api, user_id, reason, *, by_operator: bool, link_taken: bool = False):
     """A deletion was refused (``reason``: a legal hold or a compliance case keeps the account): take what makes it an
     administrator instead, in a transaction of its own, in the order every demotion keeps: its turn at its sessions,
     the account read again under it, its loss of standing as a demotion (which locks its row), its grant forgotten,
     its role a user's (_set_role: its permissions with it), switched off with what it holds ended (a switch-off that
     failed may have left it active), locked with no end, a password nobody knows. Its run is kept, so it is still
-    counted and the next pass tries its deletion again. One removed row, only when this changed the account. Commits,
-    then tells what its loss of standing did. Returns DISABLED, LEFT_KEPT when it was kept already (nothing written),
-    or None when it is gone or no temporary administrator."""
+    counted and the next pass tries its deletion again. One removed row, only when this changed the account, and,
+    when the host says its link was taken (``link_taken``), that row, in the same transaction. Commits, then tells what
+    its loss of standing did. Returns DISABLED, LEFT_KEPT when it was kept already (nothing written, but the row of
+    the link taken when none says it yet), or None when it is gone or no temporary administrator."""
     import secrets
     from app.core import admin_grants, password_origin
     from app.core.models import RoleEnum, User
@@ -640,7 +641,10 @@ def _keep(db, api, user_id, reason, *, by_operator: bool):
         db.rollback()
         return None
     if _kept_as_it_is(user):
-        db.rollback()
+        if link_taken and _say_link_taken(db, user):
+            db.commit()
+        else:
+            db.rollback()
         return LEFT_KEPT
     lost = api._account_lost_standing(db, user, actor=None, because="demoted")
     admin_grants.forget(db, user.id)
@@ -654,6 +658,8 @@ def _keep(db, api, user_id, reason, *, by_operator: bool):
         password_origin.note_it_was_known(user)
         user.password_hash = hash_password(secrets.token_urlsafe(32))
         password_origin.mark_nobody_knows(user)
+    if link_taken:
+        _say_link_taken(db, user)
     _removed_row(db, user, DISABLED, reason, by_operator=by_operator)
     db.commit()
     try:
@@ -663,13 +669,15 @@ def _keep(db, api, user_id, reason, *, by_operator: bool):
     return DISABLED
 
 
-def _remove_one(db, api, user_id, *, reason, by_operator: bool, current: bool = False):
+def _remove_one(db, api, user_id, *, reason, by_operator: bool, current: bool = False, link_taken: bool = False):
     """Delete the temporary administrator ``user_id`` (switched off first by the caller), in a transaction of its own:
     its removed row, then its deletion (app/core/host_accounts.py delete_person), as the server's or the host
     operator's, which settles its standing; ``reason`` is the row's, or None for its run's close. When a legal hold or
-    a compliance case keeps it, it is kept, demoted and locked instead (_keep). Returns DELETED, DISABLED, LEFT_KEPT,
-    or None when there is nothing to remove: it is gone, no temporary administrator, or of the open run and not named
-    by the host (``current``). What the database refuses is raised, with nothing written."""
+    a compliance case keeps it, it is kept, demoted and locked instead (_keep). When the host says its link was used
+    by someone else (``link_taken``), the row that says so goes in the same transaction as its removal, so a removal
+    the database refuses leaves none behind, and one tried again writes one. Returns DELETED, DISABLED, LEFT_KEPT, or
+    None when there is nothing to remove: it is gone, no temporary administrator, or of the open run and not named by
+    the host (``current``). What the database refuses is raised, with nothing written."""
     from app.core import host_accounts
     from app.core.models import User
     user = db.query(User).filter(User.id == user_id).populate_existing().first()
@@ -679,6 +687,8 @@ def _remove_one(db, api, user_id, *, reason, by_operator: bool, current: bool = 
     if reason is None:
         reason = _close_reason(db, user.admin_run_id, user.created_at)
     kept_already = _kept_as_it_is(user)
+    if link_taken:
+        _say_link_taken(db, user)
     _removed_row(db, user, DELETED, reason, by_operator=by_operator)
     try:
         host_accounts.delete_person(db, api, user, by=host_accounts.HOST if by_operator else host_accounts.SYSTEM,
@@ -686,7 +696,7 @@ def _remove_one(db, api, user_id, *, reason, by_operator: bool, current: bool = 
     except host_accounts.Refused as refused:
         # Kept (or, deleted meanwhile by another removal, found gone by _keep: nothing more to do).
         _rollback(db)
-        return _keep(db, api, user_id, refused.why or REFUSED, by_operator=by_operator)
+        return _keep(db, api, user_id, refused.why or REFUSED, by_operator=by_operator, link_taken=link_taken)
     return DELETED
 
 
@@ -718,17 +728,17 @@ def sweep(db, api) -> dict:
 
 def remove(db, api, *, username=None, link_taken: bool = False) -> dict:
     """The host's ``admin-account remove``. Named (``username``), that one account, of the open run or not: switched
-    off, then removed, as the host operator's; ``link_taken`` records first that its link was used by someone else, and
-    is the removed row's reason. With no name, the accounts of every run that is not the open one (the clean-up, which
-    never ends a session of the open run), and how many of the open run were left. One account per transaction.
-    Refused (Refused) for a name that is no temporary administrator. What the database refuses is raised (the host
-    answers busy): by name, that account's; with no name, only when it refused every account the remove came to
-    (nothing could be done), as an account it refuses is otherwise rolled back, counted, and the remove goes on to the
-    next, as the sweep does. Returns the answer's counts: ``removed``; ``disabled`` (a legal hold or a compliance case
-    kept it from its deletion: demoted, switched off and locked instead); ``kept`` (found kept so already: nothing
-    written); ``not_removed`` (refused by the database: the next remove, or the server's sweep, tries again);
-    ``left_over`` (the accounts of no open run still in the database); ``kept_current``; and ``message``, in words,
-    when an account was kept (disabled or kept) or not removed, or ``kept_current`` is above 0."""
+    off, then removed, as the host operator's; ``link_taken`` records, with its removal, that its link was used by
+    someone else, and is the removed row's reason. With no name, the accounts of every run that is not the open one (the
+    clean-up, which never ends a session of the open run), and how many of the open run were left. One account per
+    transaction. Refused (Refused) for a name that is no temporary administrator. What the database refuses is raised
+    (the host answers busy): by name, that account's; with no name, only when it refused every account the remove came
+    to (nothing could be done), as an account it refuses is otherwise rolled back, counted, and the remove goes on to
+    the next, as the sweep does. Returns the answer's counts: ``removed``; ``disabled`` (a legal hold or a compliance
+    case kept it from its deletion: demoted, switched off and locked instead); ``kept`` (found kept so already: nothing
+    changed); ``not_removed`` (refused by the database: the next remove, or the server's sweep, tries again);
+    ``left_over`` (the accounts of no open run still in the database); ``kept_current``; and ``message``, in words, when
+    an account was kept (disabled or kept) or not removed, or ``kept_current`` is above 0."""
     from app.core.models import User
     done = {DELETED: 0, DISABLED: 0, LEFT_KEPT: 0, NOT_REMOVED: 0}
     kept_current = 0
@@ -738,13 +748,10 @@ def remove(db, api, *, username=None, link_taken: bool = False) -> dict:
             db.rollback()
             raise Refused(NOT_ONE.format(name=username))
         user_id = user.id
-        if link_taken:
-            _link_taken_row(db, user)
-            db.commit()
         db.rollback()
         switch_off(db, api, user_id, current=True)
         reason = LINK_TAKEN if link_taken else REMOVED_BY_OPERATOR
-        outcome = _remove_one(db, api, user_id, reason=reason, by_operator=True, current=True)
+        outcome = _remove_one(db, api, user_id, reason=reason, by_operator=True, current=True, link_taken=link_taken)
         if outcome in done:
             done[outcome] += 1
     else:
@@ -777,12 +784,21 @@ def remove(db, api, *, username=None, link_taken: bool = False) -> dict:
     return answer
 
 
-def _link_taken_row(db, user) -> None:
+LINK_TAKEN_ACTION = "run_administrator_link_taken"
+
+
+def _say_link_taken(db, user) -> bool:
     """The row saying the account's link was used by someone else, as the host operator's, in the caller's
-    transaction."""
+    transaction (its removal's): once per account (an account's id is never used again), so a kept account named
+    again with it writes no second one. Returns whether it was added."""
     from app.core.credential_changes import HOST_OPERATOR
+    from app.core.models import AuditLog
     from app.services.audit_logger import AuditLogger
+    if db.query(AuditLog.id).filter(AuditLog.action == LINK_TAKEN_ACTION,
+                                    AuditLog.resource_id == str(user.id)).first() is not None:
+        return False
     db.add(AuditLogger(db).build_row(action="run_administrator_link_taken", status="success", user=None,
                                      username=HOST_OPERATOR, resource_type="user", resource_id=str(user.id),
                                      details={"run_id": user.admin_run_id, "target_username": user.username,
                                               "by": "host operator"}))
+    return True

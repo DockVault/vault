@@ -1184,6 +1184,49 @@ def test_remove_answers_busy_when_the_account_is_held(linked, capsys, monkeypatc
     assert len(_rows(w, "users", username=first)) == 1 and _removed_rows(w) == []
 
 
+def _link_taken_rows(w):
+    return [(r["resource_id"], r["username"]) for r in _rows(w, "audit_logs", action="run_administrator_link_taken")]
+
+
+def test_a_link_taken_is_recorded_with_its_removal_once(linked, capsys, monkeypatch):
+    """The row saying an account's link was used by someone else is written in the removal's own transaction: a remove
+    the database refuses (busy) leaves no such row, and tried again it writes one. An account a compliance case keeps
+    gets it with its demotion, and named again with it, once kept, the row is not written twice."""
+    from sqlalchemy.exc import OperationalError
+    from test_run_admins import _LockWaitRanOut
+    w = linked
+    _person(w, "root", role=m.RoleEnum.ADMIN)
+    first, _token_ = _made(capsys)
+    second, _token_ = _made(capsys)
+    a, b = _id(w, first), _id(w, second)
+    _serve_the_administration(w)
+    real, left = api._sessions_turn, [3]
+
+    def turn(db, user_id):
+        if user_id == a and left[0]:
+            left[0] -= 1
+            raise OperationalError("SELECT 1 FOR UPDATE", {}, _LockWaitRanOut("lock timeout"))
+        return real(db, user_id)
+    monkeypatch.setattr(api, "_sessions_turn", turn)
+    answer, code, _err = _remove(capsys, *_named(first), "--link-taken")
+    assert (code, answer) == (2, {"ok": False, "busy": True, "error": api.BUSY_TRY_AGAIN}), answer
+    assert left == [0] and len(_rows(w, "users", id=a)) == 1
+    assert _link_taken_rows(w) == [] and _removed_rows(w) == []
+    answer, code, _err = _remove(capsys, *_named(first), "--link-taken")
+    assert (code, answer) == (0, {"ok": True, "removed": 1, "disabled": 0, "kept": 0, "not_removed": 0,
+                                  "left_over": 0, "kept_current": 0}), answer
+    assert _link_taken_rows(w) == [(str(a), "operator@host")] and _rows(w, "users", id=a) == []
+    assert [r["details"]["reason"] for r in _removed_rows(w)] == ["link_taken"]
+    # Kept by a case: recorded with its demotion, then once only.
+    _kept_by(w, "case", b)
+    for kept, disabled in ((0, 1), (1, 0), (1, 0)):
+        answer, code, _err = _remove(capsys, *_named(second), "--link-taken")
+        assert (code, answer["disabled"], answer["kept"]) == (0, disabled, kept), answer
+    assert sorted(_link_taken_rows(w)) == sorted([(str(a), "operator@host"), (str(b), "operator@host")])
+    assert [(r["resource_id"], r["details"]["outcome"]) for r in _removed_rows(w)] == [
+        (str(a), "deleted"), (str(b), "disabled")]
+
+
 # --------------------------------------------------------------------------- where it runs
 
 def test_the_web_start_sweeps_after_its_close(linked, capsys, monkeypatch):
