@@ -75,6 +75,24 @@ def test_an_error_is_never_a_page(method, path, status):
     assert b"<html" not in body.lower()
 
 
+@pytest.mark.parametrize("name, data, kind, saved", [
+    ("logo.0a1b2c3d.svg", b'<svg xmlns="http://www.w3.org/2000/svg"/>', "image/svg+xml", True),
+    ("logo.0a1b2c3d.png", b"\x89PNG\r\n\x1a\n", "image/png", False),
+    ("favicon.0a1b2c3d.ico", b"\x00\x00\x01\x00", "image/x-icon", False),
+])
+def test_an_uploaded_svg_opened_by_itself_is_saved_not_shown(monkeypatch, tmp_path, name, data, kind, saved):
+    """An SVG is a document when it is opened by itself ("Open image in new tab"), and no list can name one an
+    administrator uploaded. So it is sent as a file to save; the pages show it as a picture, where a browser does not
+    look at that header. The other pictures are no documents and open as before."""
+    monkeypatch.setattr(S, "BRAND_ASSET_DIR", str(tmp_path))
+    (tmp_path / name).write_bytes(data)
+    status, headers, body = _call("GET", f"/brand-assets/{name}")
+    headers = dict(headers)
+    assert status == 200 and body == data and _type(headers).startswith(kind)
+    assert headers.get("content-disposition") == ("attachment" if saved else None)
+    assert "sandbox" in headers["content-security-policy"] and headers["x-content-type-options"] == "nosniff"
+
+
 def test_the_api_reference_pages_are_made_only_in_development():
     source = (ROOT / "app" / "api" / "api_server.py").read_text(encoding="utf-8")
     for name, path in (("docs_url", "/docs"), ("redoc_url", "/redoc"), ("openapi_url", "/openapi.json")):

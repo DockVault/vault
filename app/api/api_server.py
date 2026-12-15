@@ -8909,7 +8909,7 @@ async def get_brand_asset(name: str):
     """Serve an admin-uploaded brand asset from the writable brand volume. PUBLIC (a
     logo/favicon is public branding, like /static). Hardened: a strict name allow-list +
     a realpath-containment check block traversal; nosniff + a locked-down CSP/sandbox mean
-    even an uploaded SVG cannot run script if navigated to directly."""
+    even an uploaded SVG cannot run script, and one opened directly is saved, not shown."""
     if not _is_safe_asset_name(name):
         raise HTTPException(status_code=404, detail="Not found")
     base = os.path.realpath(BRAND_ASSET_DIR)
@@ -8917,7 +8917,7 @@ async def get_brand_asset(name: str):
     if not (real == base or real.startswith(base + os.sep)) or not os.path.isfile(real):
         raise HTTPException(status_code=404, detail="Not found")
     ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
-    return FileResponse(
+    response = FileResponse(
         real,
         media_type=_BRAND_ASSET_MEDIA.get(ext, "application/octet-stream"),
         headers={
@@ -8926,6 +8926,11 @@ async def get_brand_asset(name: str):
             "Cache-Control": "public, max-age=300",
         },
     )
+    if ext == "svg":
+        # Opened by itself an SVG is a document, and the vault serves none but its listed pages (DOCUMENTS in
+        # .github/scripts/web_manifest.py): it is saved instead. A page showing it as a picture ignores this header.
+        response.headers["Content-Disposition"] = "attachment"
+    return response
 
 
 @app.post("/settings/brand/asset/{slot}")

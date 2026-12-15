@@ -93,6 +93,7 @@ def test_upload_svg_served_sandboxed(admin, anon):
         csp = a.headers.get("content-security-policy") or ""
         assert "sandbox" in csp and "default-src 'none'" in csp, f"CSP not locked down: {csp!r}"
         assert a.headers.get("x-content-type-options") == "nosniff"
+        assert a.headers.get("content-disposition") == "attachment"      # opened by itself it is saved, not shown
     finally:
         _reset_assets(admin)
 
