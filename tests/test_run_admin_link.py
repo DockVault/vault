@@ -17,7 +17,7 @@ from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
 
-from test_host_accounts import _host, _person, _rows, world  # noqa: E402,F401
+from test_host_accounts import _host, _insert, _person, _rows, world  # noqa: E402,F401
 from test_run_admins import _record, running  # noqa: E402,F401
 
 from app.api import api_server as api  # noqa: E402
@@ -362,6 +362,13 @@ def test_list_says_whether_the_link_was_used(linked, capsys):
     assert by_name == {used: True, waiting: False, refused: False}
 
 
+def _a_session(w, user_id):
+    """A session of ``user_id`` at the administration."""
+    from app.core.session_hash_utils import hash_session_token
+    return _insert(w, "active_sessions", session_token=hash_session_token(uuid.uuid4().hex), user_id=user_id,
+                   ip_address=ADDRESS, is_active=True, revoked=False, surface="admin")
+
+
 def test_a_link_taken_by_someone_else_is_removed_and_recorded(linked, capsys):
     """The operator finds the link used when they come to use it (list says link_used: someone else set the
     password): ``remove --link-taken`` removes the account, whoever holds it now, its session ended, and records it
@@ -373,12 +380,14 @@ def test_a_link_taken_by_someone_else_is_removed_and_recorded(linked, capsys):
     _serve_the_administration(w)
     assert _use(w, token) == (200, {"ok": True})                    # someone else, before the operator
     uid = _account(w, name)["id"]
+    session = _a_session(w, uid)                                      # and signed in with it
     taken = {a["username"]: a["link_used"] for a in _host(capsys, "admin-account", "list")[0]["accounts"]}
     assert taken == {name: True}
     answer, code, _err = _host(capsys, "admin-account", "remove", "--username", name, "--confirm-username", name,
                                "--link-taken")
     assert (code, answer) == (0, {"ok": True, "removed": 1, "disabled": 0, "left_over": 0, "kept_current": 0})
     assert _rows(w, "users", username=name) == [] and _link_of(w, uid) == []
+    assert [c["session_id"] for c in w.closed].count(str(session)) == 1
     (row,) = _rows(w, "audit_logs", action="run_administrator_link_taken")
     assert (row["username"], row["user_id"], row["status"], row["resource_type"], row["resource_id"]) == (
         "operator@host", None, "success", "user", str(uid))
