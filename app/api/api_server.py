@@ -15194,10 +15194,14 @@ async def update_user(
             if back_on:
                 from app.core import run_admins
                 run_admins.refuse_turning_back_on(user)       # a temporary administrator: never, by anyone
+                run_admins.refuse_restoring(db, current_user, user)   # a manager, by a temporary administrator
             changes['is_active'] = {'old': user.is_active, 'new': user_update.is_active}
             user.is_active = user_update.is_active
         
         if user_update.is_locked is not None:
+            if user.is_locked and not user_update.is_locked:
+                from app.core import run_admins
+                run_admins.refuse_restoring(db, current_user, user)   # unlocking a manager
             changes['is_locked'] = {'old': user.is_locked, 'new': user_update.is_locked}
             user.is_locked = user_update.is_locked
 

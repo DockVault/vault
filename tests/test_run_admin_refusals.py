@@ -224,6 +224,54 @@ def test_a_temporary_administrator_cannot_be_turned_back_on(team, capsys):
     assert status == 200 and _rows(w, "users", id=ann)[0]["is_active"] is True, answer
 
 
+def test_a_temporary_administrator_cannot_unlock_or_turn_back_on_a_manager(team):
+    """Standing given back is as much a change as standing taken away: an administrator, the holders of a management
+    grant, an auditor and another temporary administrator, locked or switched off, are neither unlocked nor turned
+    back on by a temporary administrator, through each route; nothing changes. A person is unlocked and turned back
+    on, and an administrator with an account of its own unlocks and turns back on each manager."""
+    w = team.w
+    t = w.md.tables["users"]
+    unlock = (("POST", UM + "/users/{}/toggle-locked", None), ("PATCH", "/users/{}", {"is_locked": False}))
+    turn_on = (("POST", UM + "/users/{}/toggle-active", None), ("PUT", UM + "/users/{}", {"is_active": True}),
+               ("PATCH", "/users/{}", {"is_active": True}))
+
+    def set_(uid, **values):
+        with w.engine.begin() as c:
+            c.execute(t.update().where(t.c.id == uid).values(**values))
+
+    for kind, uid in team.managers.items():
+        set_(uid, is_locked=True)
+        for method, path, body in unlock:
+            _refused_and_unchanged(team, team.temporary, method, path.format(uid), body, uid, run_admins.NO_RESTORING)
+        set_(uid, is_locked=False, is_active=False)
+        # Another temporary administrator is turned back on by nobody, with its own sentence (tested above).
+        for method, path, body in (turn_on if kind != "temporary" else ()):
+            _refused_and_unchanged(team, team.temporary, method, path.format(uid), body, uid, run_admins.NO_RESTORING)
+        set_(uid, is_active=True)
+    # A person: unlocked and turned back on by a temporary administrator.
+    for method, path, body in unlock:
+        ann = _person(w, "ann-" + uuid.uuid4().hex[:6])
+        set_(ann, is_locked=True)
+        status, answer = _call(w, team.temporary, method, path.format(ann), body)
+        assert status == 200 and _rows(w, "users", id=ann)[0]["is_locked"] is False, (method, path, answer)
+    for method, path, body in turn_on:
+        ann = _person(w, "ann-" + uuid.uuid4().hex[:6], active=False)
+        status, answer = _call(w, team.temporary, method, path.format(ann), body)
+        assert status == 200 and _rows(w, "users", id=ann)[0]["is_active"] is True, (method, path, answer)
+    # An administrator with an account of its own, for each manager but the temporary one.
+    for kind, uid in team.managers.items():
+        if kind == "temporary":
+            continue
+        for method, path, body in unlock:
+            set_(uid, is_locked=True)
+            status, answer = _call(w, team.root, method, path.format(uid), body)
+            assert status == 200 and _rows(w, "users", id=uid)[0]["is_locked"] is False, (kind, method, answer)
+        for method, path, body in turn_on:
+            set_(uid, is_active=False)
+            status, answer = _call(w, team.root, method, path.format(uid), body)
+            assert status == 200 and _rows(w, "users", id=uid)[0]["is_active"] is True, (kind, method, answer)
+
+
 # --------------------------------------------------------------------------- roles and administrators
 
 ROLE_ROUTES = (("PATCH", "/users/{}", "role"), ("PUT", UM + "/users/{}", "role"), ("PATCH", UM + "/users/{}/role",

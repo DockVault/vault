@@ -70,6 +70,8 @@ MANAGERS = "an administrator, an account that may view or manage users, or an au
 NO_STANDING = (f"A temporary administrator cannot demote, deactivate, lock or delete {MANAGERS}. An administrator "
                "with an account of its own can, or the server's operator on the host (suspend, delete-person).")
 NOT_TURNED_BACK_ON = "A temporary administrator cannot be turned back on. Make a new one for this run."
+NO_RESTORING = (f"A temporary administrator cannot unlock or turn back on {MANAGERS}. An administrator with an account "
+                "of its own can, or the server's operator on the host (unlock, reactivate).")
 NO_ROLE = "A temporary administrator cannot change anyone's role. An administrator with an account of its own can."
 NO_ADMINISTRATOR = ("A temporary administrator cannot make anyone an administrator. An administrator with an account "
                     "of its own can.")
@@ -243,6 +245,14 @@ def refuses_value_removal(actor):
     """NO_VALUE_REMOVAL when ``actor`` is a temporary administrator, else None: audit_value_removal.request raises its
     own Refused with it, and the removal route a 403 before its step-up."""
     return NO_VALUE_REMOVAL if is_one(actor) else None
+
+
+def refuse_restoring(db, actor, target) -> None:
+    """Refuse ``actor``, when it is a temporary administrator, unlocking or turning back on ``target`` when the
+    administration admits it (403, NO_RESTORING): standing given back is power given back, the same as making an
+    administrator. Plain reads, before anything is written."""
+    if is_one(actor) and reaches_a_manager(db, target):
+        raise _refused(NO_RESTORING)
 
 
 def refuse_turning_back_on(target) -> None:
