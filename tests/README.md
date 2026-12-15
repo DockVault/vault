@@ -128,20 +128,24 @@ key-management throttle is hardcoded, not env-driven, so `test_zk_ecc_hardening.
 ## Run
 
 Run the offline lane from the repository root. It does not probe localhost and does not need
-Docker. To run it across the machine's CPUs, as CI does on Linux, add `-n auto`: pytest-xdist,
-which the test lock installs, starts one worker per CPU.
+Docker. As CI does, run it across the machine's CPUs with pytest-xdist, which the test lock
+installs: `-n auto` starts one worker per CPU.
 
 ```powershell
 tests\.venv\Scripts\python -m pytest -m "unit and not docker" --maxfail=1 -n auto
 ```
 
 The serial command still works: without `-n auto` every test runs in one process, as before, and
-the selection and the report are the same. CI runs the Windows lane that way: with workers, a few
-tests that time a child process against a limit of a few seconds can go past it while the other
-workers load the machine, so run a failure of that kind again on its own before taking it for a
-regression. Use the serial command too to watch a test's printed output with `-s`, which the
-workers do not pass on; with `--pdb`, xdist runs in one process by itself. To use fewer workers
+the selection and the report are the same. Use it to watch a test's printed output with `-s`, which
+the workers do not pass on; with `--pdb`, xdist runs in one process by itself. To use fewer workers
 than CPUs, give a number (`-n 2`) instead of `auto`.
+
+The workers load the machine, so a test that times something must not fail only because the machine
+is busy. Give an ordinary operation a limit with room for that (tens of seconds, not a fraction of
+one), and prove a limit's own claim with an operation held past it (an event the test sets once it
+has measured, or a deliberately slow child process against a small limit), or by recording the
+limit the code passed on. Wait for a thing to happen by polling it with a deadline, not by sleeping
+a fixed time. Take a port from a bind to port 0 rather than a port found free a moment before.
 
 For integration tests, start the stack first (`docker compose up -d`) and install Chromium, then:
 
@@ -169,7 +173,7 @@ CI runs every collected test once, split into lanes. Each lane writes a JUnit re
 | Lane | Where | What it runs |
 |------|-------|--------------|
 | Offline | `preflight.yml`, on Linux with the production lock | `-m "unit and not docker"`, stopping at the first failure, across the runner's CPUs (`-n auto`) |
-| Fast | `fast-tests.yml`, on Linux and on Windows with the test lock only | the same command, with a report of its own; on Windows in one process (`-n 0`) |
+| Fast | `fast-tests.yml`, on Linux and on Windows with the test lock only | the same command, with a report of its own |
 | Shards | `tests.yml`, job `integration`: six jobs, each on a stack of its own | `-m "not (unit and not docker)"`, which is everything the offline lane leaves out; a shard stops after 25 failures and does not stop the others |
 | Scenarios | `tests.yml`, job `scenarios` | the few files that need a reconfigured stack, a second time |
 | Report | `tests.yml`, job `suite-report` | no tests: it joins the reports and checks them |
