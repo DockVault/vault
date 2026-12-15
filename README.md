@@ -419,9 +419,9 @@ changes it: an account it made, or a person's password it reset. Look for these 
   link it gave out stops working once the temporary administrator is switched off, at the end of its run;
 - security alerts it resolved. They stay listed as resolved, and by whom, and Activity records each resolution under
   its name: any administrator can check them there;
-- the database decoy, if it rotated it. A value from before a rotation is still looked for for 90 days, and the decoy
-  is looked for at four values at most: after three rotations within 90 days, nobody can rotate it again until the
-  oldest is past them;
+- the database decoy, if it rotated it. A value from before a rotation is still looked for in the 90 days after it,
+  and the decoy is looked for at four values at most: after three rotations within 90 days, nobody can rotate it
+  again until the oldest is past them;
 - step-up requirements it lowered, which apply at once. Any administrator can raise them again;
 - client tasks it started, or whose wait for the person's yes it ended: they run at the person's next sign-in. Any
   administrator can cancel those not finished, on the Client tasks page under Activity;

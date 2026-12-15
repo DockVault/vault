@@ -1336,7 +1336,7 @@ def test_the_readme_section_says_what_an_operator_needs():
                   "(`python dockvault.py accounts`)",
                   "A reset link it gave out stops working once the temporary administrator is switched off",
                   "security alerts it resolved", "any administrator can check them there",
-                  "value from before a rotation is still looked for for 90 days", "the decoy is looked for at four "
+                  "value from before a rotation is still looked for in the 90 days after it", "the decoy is looked for at four "
                   "values at most", "step-up requirements it lowered", "client tasks it started, or whose wait for "
                   "the person's yes it ended", "Any administrator can cancel those not finished",
                   # the limits

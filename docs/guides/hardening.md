@@ -200,9 +200,9 @@ reset. Look for these after each support session:
   switched off, at the end of its run.
 - **Security alerts it resolved** stay listed as resolved, and by whom, and Activity records each resolution under its
   name. Any administrator can check them there.
-- **The database decoy, if it rotated it:** a value from before a rotation is still looked for for 90 days, and the
-  decoy is looked for at four values at most, so after three rotations within 90 days nobody can rotate it again
-  until the oldest is past them.
+- **The database decoy, if it rotated it:** a value from before a rotation is still looked for in the 90 days after
+  it, and the decoy is looked for at four values at most, so after three rotations within 90 days nobody can rotate
+  it again until the oldest is past them.
 - **Step-up requirements it lowered** apply at once. Any administrator can raise them again.
 - **Client tasks it started, or whose wait for the person's yes it ended,** run at the person's next sign-in. Any
   administrator can cancel those not finished, on the Client tasks page under Activity.

@@ -144,7 +144,7 @@ def test_the_guide_says_what_the_administration_on_demand_asks_and_what_a_tempor
             "approval, or the server's operator makes it on the host (`python dockvault.py accounts`)",
             "A reset link it gave out stops working once the temporary administrator is switched off",
             "**Security alerts it resolved**", "Any administrator can check them there",
-            "a value from before a rotation is still looked for for 90 days",
+            "a value from before a rotation is still looked for in the 90 days after it",
             "the decoy is looked for at four values at most", "**Step-up requirements it lowered**",
             "**Client tasks it started, or whose wait for the person's yes it ended,**",
             "Any administrator can cancel those not finished",
