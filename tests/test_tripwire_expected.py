@@ -557,6 +557,9 @@ def test_an_entry_keyed_to_an_account_goes_when_the_account_is_deleted_and_stays
     db.commit()
     assert [entry.match for entry in db.query(TripwireExpected).all()] == [{"decoy_id": "env-decoy",
                                                                             "client_ip": ADDRESS}]
+    removed = {r.details["user_id"]: r for r in db.query(AuditLog).filter(AuditLog.action == expected.REMOVED)}
+    assert set(removed) == {str(bob.id), str(eve.id)}
+    assert (removed[str(eve.id)].user_id, removed[str(eve.id)].username) == (None, HOST.username)
 
 
 def test_dropping_an_accounts_entries_compares_the_id_not_its_spelling(db):
