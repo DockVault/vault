@@ -327,13 +327,50 @@ def test_the_host_operator_is_told_apart_from_a_name_typed_at_sign_in():
 
 
 def test_every_row_the_host_tool_writes_is_known_as_the_operators():
-    """A row the host tool starts writing later must be added to HOST_OPERATOR_ACTIONS, or the page
-    would show the operator by its internal name."""
+    """A row the host tool writes is in the catalogue and is no name typed at a sign-in, so the page shows it as the
+    server's operator's (a row it starts writing later too)."""
     import re
     from pathlib import Path
     src = (Path(__file__).resolve().parents[1] / "app" / "core" / "host_operator.py").read_text(encoding="utf-8")
-    written = set(re.findall(r'action="([a-z_]+)", status="success", username=cc\.HOST_OPERATOR', src))
-    assert written and written <= ev.HOST_OPERATOR_ACTIONS, written
+    written = set(re.findall(r'action="([A-Za-z_]+)", status="success", username=cc\.HOST_OPERATOR', src))
+    assert {"second_factor_admin_reset", "USER_LOCK_CHANGED"} <= written, written
+    for action in sorted(written):
+        entry = audit_catalog.lookup(action)
+        assert entry is not None and not entry.typed_name, action
+        assert ev.row_view(_stored(action, "success", username="operator@host", user_id=None))["host_operator"]
+
+
+@pytest.mark.parametrize("action, status", [
+    # The host's deletion of a person (app/core/host_accounts.py delete_person, as the host): the person, and each vault.
+    ("user_deleted", "success"), ("vault_deleted", "success"),
+    # The host tool's invitations, and an account switched on or off, locked or unlocked, or changed from the host.
+    ("account_invitation_created", "success"), ("account_invitation_revoked", "success"),
+    ("USER_STATUS_CHANGED", "success"), ("USER_LOCK_CHANGED", "success"), ("USER_UPDATED", "success"),
+    # What an account's loss of standing ends when the host takes it, and a step a legal hold refused the host.
+    ("credential_change_withdrawn", "success"), ("ssh_keys_adder_left", "success"), ("hold_blocked_delete", "failure"),
+])
+def test_a_row_the_host_writes_is_the_operators_whatever_its_action(action, status):
+    """The server's operator writes rows of actions people's accounts write too (a deletion, an invitation, an account
+    switched off). Its rows carry its internal name and no account, so the row's actor decides, not its action: each is
+    shown as the server's operator's, never as a person's name."""
+    host = ev.row_view(_stored(action, status, username="operator@host", user_id=None))
+    assert host["host_operator"] is True, action
+    person = ev.row_view(_stored(action, status, username="ann", user_id=uuid.uuid4()))
+    as_the_host_name = ev.row_view(_stored(action, status, username="operator@host", user_id=uuid.uuid4()))
+    nobody = ev.row_view(_stored(action, status, username=None, user_id=None))
+    assert (person["host_operator"], as_the_host_name["host_operator"], nobody["host_operator"]) == (False,) * 3
+
+
+def test_only_a_name_typed_at_sign_in_or_an_unknown_action_is_not_the_operators():
+    """Across the whole catalogue (and each old spelling), a row with the operator's name and no account is the
+    operator's, but for an action whose name is the one typed at a sign-in (typed_name), which anyone may type. A row of
+    an action the catalogue does not know stays as it is."""
+    for entry in audit_catalog.ACTIONS:
+        for name in (entry.name,) + tuple(entry.aliases):
+            view = ev.row_view(_stored(name, "success", username="operator@host", user_id=None))
+            assert view["host_operator"] is (not entry.typed_name), name
+    assert ev.row_view(_stored("a_row_of_an_old_release", "success", username="operator@host",
+                               user_id=None))["host_operator"] is False
 
 
 def test_the_temporary_administrators_rows_of_the_host_are_the_operators():

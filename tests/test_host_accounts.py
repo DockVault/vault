@@ -671,6 +671,10 @@ def test_delete_person_takes_what_the_person_alone_owns_and_nothing_of_anyone_el
     assert (account["username"], account["resource_id"]) == (HOST, str(p.alice))
     assert account["details"] == {"deleted_username": "alice", "vaults": 2, "file_count": 4, "bytes": 380,
                                   "dirs_left": 0, "by": "host operator"}
+    # The Activity page shows each as the server's operator's, not as a person's name.
+    from app.services import activity_events
+    for row in vaults + [account]:
+        assert activity_events.row_view(SimpleNamespace(**row))["host_operator"] is True, row["action"]
 
 
 def test_a_vault_whose_owner_is_also_listed_among_its_members_goes_too(world, capsys):

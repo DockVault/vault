@@ -429,23 +429,19 @@ def after_cursor(q, AuditLog, cursor: Optional[Tuple[datetime, uuid.UUID]]):
     return q.filter(or_(AuditLog.timestamp < ts, and_(AuditLog.timestamp == ts, AuditLog.id < row_id)))
 
 
-# The rows the host tool (dockvault.py accounts) writes under credential_changes.HOST_OPERATOR, with no
-# account behind them, those of the administration on demand the operator started or stopped from the host
-# (app/core/admin_run.py), and those of its temporary administrators the operator made or removed from the host
-# (app/core/run_admins.py; the sweeper's removed rows name no one). A name typed at a failed sign-in can be the same
-# text, so the action decides.
-HOST_OPERATOR_ACTIONS = frozenset({"user_updated", "password_reset_link_minted", "second_factor_admin_reset",
-                                   "credential_change_approved", "zk_envelope_released", "passkey_requirement_cleared",
-                                   "passkey_requirement_restored", "admin_surface_started", "admin_surface_stopped",
-                                   "run_administrator_created", "run_administrator_removed",
-                                   "run_administrator_link_taken"})
-
-
 def is_host_operator(r) -> bool:
-    """Whether a row is the server's operator acting from the host, not a person with an account."""
+    """Whether a row is the server's operator acting from the host, not a person with an account. Every row the
+    operator writes from the host carries credential_changes.HOST_OPERATOR and no account (the host tool, the host's
+    deletion of a person and its invitations, the administration on demand it starts and stops, its temporary
+    administrators), whatever its action: a deletion or an account switched off is a person's action too, so the row's
+    actor decides, not its action. No account's name holds an "@", so only a name typed at a failed sign-in (the
+    catalogue's typed_name) can be the same text, and stays a typed name; so does a row of an action the catalogue does
+    not know."""
     from app.core.credential_changes import HOST_OPERATOR
-    return (getattr(r, "user_id", None) is None and r.username == HOST_OPERATOR
-            and r.action in HOST_OPERATOR_ACTIONS)
+    if getattr(r, "user_id", None) is not None or r.username != HOST_OPERATOR:
+        return False
+    entry = audit_catalog.lookup(r.action or "")
+    return entry is not None and not entry.typed_name
 
 
 def recorded_by_earlier_release(r) -> bool:

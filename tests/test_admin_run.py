@@ -465,8 +465,12 @@ def test_the_rows_are_in_the_catalogue_and_every_detail_is_kept():
     for key in ("run_id", "window_minutes", "ends_at", "port", "terminated_count", "reason", "by"):
         assert audit_privacy.DETAIL_KEYS.get(key) == audit_privacy.IDENTIFIER, key
     assert audit_privacy.DETAIL_KEYS.get("opening_accounts") == audit_privacy.COUNT
-    assert {"admin_surface_started", "admin_surface_stopped"} <= activity_events.HOST_OPERATOR_ACTIONS
-    assert "admin_surface_ended" not in activity_events.HOST_OPERATOR_ACTIONS
+    # Started and stopped are the server's operator's, from the host; an end on its own is the system's, and names no one.
+    from types import SimpleNamespace
+    for action, by_operator in (("admin_surface_started", True), ("admin_surface_stopped", True),
+                                ("admin_surface_ended", False)):
+        row = SimpleNamespace(user_id=None, username="operator@host" if by_operator else None, action=action)
+        assert activity_events.is_host_operator(row) is by_operator, action
 
 
 # --- the process's start: no start's work, no loop --------------------------------------------------------------
