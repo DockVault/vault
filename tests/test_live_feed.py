@@ -404,15 +404,28 @@ def test_each_ended_session_closes_within_five_seconds_and_one_check(monkeypatch
 
 
 def _window(world, checks):
-    """The statements sent while ``checks`` session checks ran, counted from just after one check to just after the
-    last."""
+    """The statements sent while ``checks`` session checks ran, counted from the start of the first to the end of the
+    last, each read by the check itself: a check that took the whole wait starts the next at once, which on a loaded
+    host can send its statement before the test would have read the count."""
     async def measure():
         hub = world.hub()
-        first = hub.checks
-        assert await until(lambda: hub.checks > first)
-        start, before = hub.checks, len(world.sessions.statements)
-        assert await until(lambda: hub.checks >= start + checks, 30)
-        return hub.checks - start, len(world.sessions.statements) - before
+        real, marks = hub._check_once, []
+
+        async def check_once():
+            marks.append((hub.checks, len(world.sessions.statements)))
+            try:
+                return await real()
+            finally:
+                marks.append((hub.checks, len(world.sessions.statements)))
+
+        # A check under way now ends unmarked; the marks start with the next one's start.
+        hub._check_once = check_once
+        try:
+            assert await until(lambda: len(marks) >= 2 * checks, 30)
+        finally:
+            del hub._check_once
+        (start, before), (end, after) = marks[0], marks[2 * checks - 1]
+        return end - start, after - before
     return measure()
 
 
@@ -451,7 +464,15 @@ def test_a_check_that_cannot_ask_keeps_every_socket_and_the_next_asks_again(worl
         sockets = await world.open(people)
         hub = world.hub()
         real = hub._sessions_ended
-        hub._sessions_ended = lambda claims: (_ for _ in ()).throw(RuntimeError("the database cannot be reached"))
+        failed = threading.Event()
+
+        def cannot_ask(claims):
+            failed.set()
+            raise RuntimeError("the database cannot be reached")
+        hub._sessions_ended = cannot_ask
+        # A check under way as the database went away may end with the answer it had: count from the first check
+        # that could not ask.
+        assert await until(failed.is_set, 30)
         checks = hub.checks
         await asyncio.sleep(live_feed.CHECK_SECONDS * 3)
         assert hub.checks == checks and all(s.closed is None for s in sockets)
@@ -599,17 +620,26 @@ def test_a_session_close_never_waits_for_the_activity_right(world):
             asked.set()
             release.wait(10)
             return real(*key)
-        # Between two checks (the test runs on the loop, so no check starts meanwhile): the session ends and the
-        # Activity right of the next check takes as long as the test likes.
-        checks = hub.checks
-        assert await until(lambda: hub.checks > checks)
+        # Between two checks, the next held at a gate until the session has ended and the Activity right of that
+        # check takes as long as the test likes. (A check that took its whole wait starts the next at once, so
+        # waiting for one to end is not enough: on a loaded host the next may have asked about the sessions already.)
+        real_check, at_gate, go = hub._check_once, asyncio.Event(), asyncio.Event()
+
+        async def gated():
+            at_gate.set()
+            await go.wait()
+            return await real_check()
+        hub._check_once = gated
+        assert await until(at_gate.is_set, 30)
         world.sessions.revoke(user)
         hub._sees_activity = rights
+        go.set()
         try:
             assert await until(lambda: u.closed == 1000, 5), "the session's close waited for the Activity right"
             assert await until(asked.is_set, 5)
         finally:
             release.set()
+            del hub._check_once
         assert a.closed is None
         await a.leave()
 
@@ -619,33 +649,36 @@ def test_a_session_close_never_waits_for_the_activity_right(world):
 def test_each_check_asks_the_denylist_once_for_every_socket_together(world, monkeypatch):
     people = world.sessions.people(50)
     many, one = auth_service.denylisted_tokens, auth_service.is_token_denylisted
-    asked = {"together": [], "alone": 0}
+    # Each question with the hub's count of checks when it was asked: the hub counts a check as it ends, so a question
+    # asked while the count is k is check k + 1's. A check that took the whole wait starts the next at once, which on a
+    # loaded host can ask before the test has read the count; the count tells which check each question was.
+    asked = {"together": [], "alone": [], "hub": None}
 
     def together(tokens):
         tokens = list(tokens)
-        asked["together"].append(tokens)
+        asked["together"].append((asked["hub"].checks, tokens))
         return many(tokens)
 
     def alone(token):
-        asked["alone"] += 1
+        asked["alone"].append(asked["hub"].checks)
         return one(token)
 
     async def scenario():
         sockets = await world.open(people)
         # The handshakes are done: from the end of one check to the end of the third after it, count the questions.
+        hub = asked["hub"] = world.hub()
         monkeypatch.setattr(auth_service, "denylisted_tokens", together)
         monkeypatch.setattr(auth_service, "is_token_denylisted", alone)
-        hub = world.hub()
         first = hub.checks
         assert await until(lambda: hub.checks > first)
         start = hub.checks
-        asked["together"].clear()
-        asked["alone"] = 0
         assert await until(lambda: hub.checks >= start + 3, 30)
-        checks = hub.checks - start
-        assert asked["alone"] == 0, asked["alone"]
-        assert len(asked["together"]) == checks, (len(asked["together"]), checks)
-        assert all(sorted(tokens) == sorted(p.session_token for p in people) for tokens in asked["together"])
+        end = hub.checks
+        assert [k for k in asked["alone"] if k >= start] == [], asked["alone"]
+        # Checks start + 1 to end, each asked once, for every socket together.
+        questions = [(k, tokens) for k, tokens in asked["together"] if start <= k < end]
+        assert [k for k, _ in questions] == list(range(start, end)), ([k for k, _ in asked["together"]], start, end)
+        assert all(sorted(tokens) == sorted(p.session_token for p in people) for _, tokens in questions)
         await leave_all(sockets)
 
     world.run(scenario)
