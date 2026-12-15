@@ -8564,6 +8564,14 @@ async def admin_send_reset_link(user_id: uuid.UUID, request: Request,
     if getattr(user, "sso_only", False):
         raise _no_reset_link_for_a_provider_only_account(db, user)
     _refuse_change_above_caller(db, current_user, user, what="reset_link")
+    if user.id != current_user.id:
+        # Refused before what sending needs is checked, as every other route refuses first: a temporary
+        # administrator's own link is its only way to a password, and a temporary administrator does not change the
+        # sign-in details of an account the administration admits (app/core/run_admins.py). Plain reads;
+        # _credential_change asks both again under the account's turn.
+        from app.core import run_admins
+        run_admins.refuse_its_sign_in_details(user)
+        run_admins.refuse_sign_in_details(db, current_user, user)
     if not (user.email or "").strip():
         raise HTTPException(status_code=400, detail="That user has no email address to send a reset link to.")
     if not _smtp_configured(db):

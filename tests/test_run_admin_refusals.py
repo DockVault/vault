@@ -438,26 +438,32 @@ RESETS = (("PATCH", "/users/{}", {"password": "Another-Passw0rd!77"}), ("POST", 
 SFTP = ({"sftp_enabled": False}, {"sftp_password_auth": False})
 
 
-def _sign_in_requests(w, uid, *, sftp=True):
-    """Each request that changes someone else's sign-in details: the password, a reset link, the second factor, the
-    address (by PATCH and by PUT), a passkey's removal; and, with ``sftp``, their SFTP access (SFTP)."""
+def _sign_in_requests(w, uid, *, sftp=True, confirm=False):
+    """Each request that changes someone else's sign-in details: the password, a reset link (made, or sent by email
+    where no email is set up, so the refusal comes before that is checked), the second factor, the address (by PATCH
+    and by PUT), a passkey's removal; with ``confirm``, a confirmation of the address it holds (only an account that
+    is neither an administrator's nor an auditor's may have one); and, with ``sftp``, their SFTP access (SFTP)."""
+    email = _rows(w, "users", id=uid)[0]["email"]
     return (*((method, path.format(uid), body) for method, path, body in RESETS),
+            ("POST", f"/users/{uid}/send-reset-link", None),
             ("PATCH", f"/users/{uid}", {"email": "changed-" + uuid.uuid4().hex[:6] + "@example.com"}),
             ("PUT", f"{UM}/users/{uid}", {"email": "changed-" + uuid.uuid4().hex[:6] + "@example.com"}),
             ("DELETE", f"/users/{uid}/passkeys/{_passkey(w, uid)}", None),
+            *((("PATCH", f"/users/{uid}", {"confirm_email": email}),) if confirm else ()),
             *((("PATCH", f"/users/{uid}", dict(body)) for body in SFTP) if sftp else ()))
 
 
 def test_a_temporary_administrator_cannot_change_a_managers_sign_in_details(team):
-    """Against an administrator, the holders of a management grant and an auditor: the password, a reset link, the
-    second factor, the address and a passkey's removal are each refused with the sentence that names the host, and
-    their SFTP access with the sentence that names the person; nothing changed (no change recorded, no link, the
-    passkey kept, the SFTP flags and the sessions as they were). Against another temporary administrator its SFTP
-    access too (its other details answer that nobody but itself changes them, below). A person's SFTP access is
-    changed by it, and a manager's by an administrator with an account of its own."""
+    """Against an administrator, the holders of a management grant and an auditor: the password, a reset link (made
+    or sent), the second factor, the address (and its confirmation, for the holders of a grant) and a passkey's
+    removal are each refused with the sentence that names the host, and their SFTP access with the sentence that names
+    the person; nothing changed (no change recorded, no link, the passkey kept, the SFTP flags and the sessions as
+    they were). Against another temporary administrator its SFTP access too (its other details answer that nobody but
+    itself changes them, below). A person's SFTP access is changed by it, and a manager's by an administrator with an
+    account of its own."""
     w = team.w
     for kind, uid in team.managers.items():
-        for method, path, body in _sign_in_requests(w, uid, sftp=True):
+        for method, path, body in _sign_in_requests(w, uid, sftp=True, confirm=kind in ("viewer", "manager")):
             if body in SFTP:
                 _refused_and_unchanged(team, team.temporary, method, path, body, uid, run_admins.NO_SFTP_ACCESS)
             elif kind != "temporary":
@@ -483,6 +489,11 @@ def test_a_temporary_administrator_may_reset_a_persons_password_and_second_facto
         assert status == 200, (path, answer)
         (change,) = _rows(w, "credential_changes", target_user_id=ann)
         assert (change["status"], change["requested_by_name"]) == ("made", name), change
+    # A reset link sent by email goes past the refusal to what sending needs (no email is set up here).
+    ann = _person(w, "ann-" + uuid.uuid4().hex[:6], email="a-" + uuid.uuid4().hex[:6] + "@example.com")
+    status, answer = _call(w, team.temporary, "POST", f"/users/{ann}/send-reset-link")
+    assert (status, answer["detail"]) == (400, "Email is not configured. Add a sending profile in Settings -> Email "
+                                                "first."), answer
 
 
 @pytest.mark.parametrize("profile", ["standard", "personal"])
