@@ -1134,6 +1134,23 @@ def test_remove_without_a_name_goes_on_past_an_account_the_database_refuses(link
     assert (code, answer) == (0, {"ok": True, "removed": 1, "disabled": 0, "kept": 0, "not_removed": 0,
                                   "left_over": 0, "kept_current": 0}), answer
     assert _rows(w, "users", id=held) == []
+    # An account found kept already is something the remove came to: with another refused, the answer is not busy, it
+    # says both.
+    kept = _by_hand(w, earlier, active=False)
+    _kept_by(w, "case", kept)
+    answer, code, _err = _remove(capsys)
+    assert (code, answer["disabled"], answer["not_removed"]) == (0, 1, 0), answer
+    held = _by_hand(w, earlier, active=False)
+    monkeypatch.setattr(api, "_sessions_turn", turn)
+    rows = len(_rows(w, "audit_logs"))
+    answer, code, err = _remove(capsys)
+    assert (code, answer) == (0, {"ok": True, "removed": 0, "disabled": 0, "kept": 1, "not_removed": 1,
+                                  "left_over": 2, "kept_current": 0,
+                                  "message": run_admins.KEPT_BY_A_HOLD.format(n=1) + " "
+                                  + run_admins.NOT_REMOVED_NOW.format(n=1)}), answer
+    assert "Traceback" not in err
+    assert len(_rows(w, "users", id=held)) == 1 and len(_rows(w, "users", id=kept)) == 1
+    assert len(_rows(w, "audit_logs")) == rows
 
 
 def test_remove_refuses_what_is_no_temporary_administrator(linked, capsys):
