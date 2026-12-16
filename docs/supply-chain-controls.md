@@ -19,7 +19,8 @@ proof of a hosted setting.
   with `--require-hashes`, runs `pip check`, and audits it without dependency resolution. The
   Dockerfile installs the same lock with hash enforcement.
 - A release builds the already-tested commit into a throwaway registry on the build machine, before
-  any registry authentication. It reads the digests of the index and of each platform's image once,
+  any registry authentication. The images that build needs, the emulator for arm64, BuildKit and that
+  registry, are named by digest in `release.yml`. It reads the digests of the index and of each platform's image once,
   and names every image after that by digest, never by tag: an SPDX JSON SBOM is made of each
   platform's image and each is scanned. Only a passing image leaves that job, as an OCI layout, and
   the job that may write to the registry pushes exactly that index, and only when its digest is the

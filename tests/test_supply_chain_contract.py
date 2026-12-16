@@ -439,6 +439,34 @@ def test_release_scans_before_auth_and_attests_one_push_bound_registry_digest():
     assert not (_ROOT / ".github" / "scripts" / "release_push_digest.py").exists()
 
 
+def test_every_image_the_release_workflow_runs_is_named_by_digest():
+    """The services, the emulator and the builder. The two set-up actions fall back to a tag when no image is given,
+    so one that gives none counts as not pinned. The images the scans read are the release's own."""
+    import yaml
+
+    own = "${{ steps.publish_gate.outputs.image }}:${{ steps.publish_gate.outputs.tag }}-"
+    workflow = yaml.safe_load(_RELEASE)
+    found = []
+    for name, job in workflow["jobs"].items():
+        assert "container" not in job, name
+        found += [(name, service["image"]) for service in job.get("services", {}).values()]
+        for step in job.get("steps", []):
+            given, action = step.get("with", {}), step.get("uses", "").split("@")[0]
+            if action == "docker/setup-buildx-action":
+                images = [line.strip().removeprefix("image=") for line in given.get("driver-opts", "").splitlines()
+                          if line.strip().startswith("image=")]
+                found.append((name, images[0] if images else "the action's own tag"))
+            elif action == "docker/setup-qemu-action":
+                found.append((name, given.get("image", "the action's own tag")))
+            elif "image" in given and not given["image"].startswith(own):
+                found.append((name, given["image"]))
+            assert not action.startswith("docker://"), (name, action)
+            assert not re.search(r"docker run\b", step.get("run", "")), (name, step.get("name"))
+    assert [image for _job, image in found if not re.fullmatch(r"[a-z0-9./-]+(:[\w.-]+)?@sha256:[0-9a-f]{64}", image)] == []
+    assert sorted(image.split("@")[0].split(":")[0] for _job, image in found) == [
+        "moby/buildkit", "registry", "registry", "tonistiigi/binfmt"]
+
+
 def test_scanner_exceptions_are_code_backed_narrow_and_documented():
     assert "only-fixed" not in _RELEASE
     assert "severity-cutoff: high" in _RELEASE

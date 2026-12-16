@@ -132,6 +132,13 @@ Until an extension version with a new release key is out:
 - **Leave key A where it is**, in the environment and in `security/web-files-keys.json`. What it signs counts for
   nothing, and without it the release workflow stops before it publishes.
 
+### The images that build a release
+
+`release.yml` names the arm64 emulator, BuildKit and the staging registry by digest, with the tag beside it.
+Dependabot does not read those lines. Whoever does a release's dependency refresh moves them too: read the
+project's release notes, take the digest of the newest stable tag (`docker buildx imagetools inspect <image>:<tag>`),
+then practise the release.
+
 ### Practising a release
 
 The release workflow can be started by hand on a branch that holds the release's commit, before anything
