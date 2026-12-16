@@ -105,12 +105,13 @@ another signature. So in the same sitting the maintainer also signs, with key B,
 use, exactly as its release has it. Key B vouches for a list for good, so check each one first, while online:
 
 - download it from its release (`gh release download vX.Y.Z -p 'dockvault-v*-webfiles.json' -D verify/lists`);
-- its `source_revision` is the tag's commit, and that commit is one you released from `main` or a
+- its `source_revision` is the tag's commit (`git rev-parse 'vX.Y.Z^{commit}'`), and that commit is one you released from `main` or a
   `release/X.Y` branch;
 - leave out any release you did not make, and any made after the key could have been taken: whoever holds key A
   could have published one.
 
-Then, on a computer that is offline, in a clone at the tag of the highest release, with those lists in
+Then, on a computer that is offline, in a clone at the tag of the highest release you kept (never one left out: its
+scripts would run beside key B), with those lists in
 `verify/lists` and key B as an unencrypted PEM file:
 
 ```bash
@@ -140,8 +141,8 @@ Until an extension version with a new release key is out:
   above, at its tag, which still revokes key A. The extension no longer reads what key A signs, so without the
   second it does not learn of a release found not secure. One status file for each release: B's files may not
   repeat a number either.
-- **A later release of an older line needs only its list from B.** Never make the status file from that branch: its
-  number is lower, and its matrix may lack what `main`'s says.
+- **A later release of an older line needs only its list from B**: run the `sign_web_manifest.py` line alone, on that
+  list. Never make the status file from that branch: its number is lower, and its matrix may lack what `main`'s says.
 - **Sign and commit them as soon as the release is published.** Until then, vaults that update to it show "Cannot
   check".
 - **Leave key A where it is**, in the environment and in `security/web-files-keys.json`. What it signs counts for

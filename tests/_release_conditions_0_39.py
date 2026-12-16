@@ -96,7 +96,7 @@ SUMMARY = {
         "in total (they were 3 vaults and 2 GB) and no file size limit below MAX_FILE_SIZE_MB (it was 100 MB), from "
         "the first start. Whoever holds more keeps it, but can make no vault and no upload link while over the vault "
         "limit, and can upload and receive nothing while over the storage limit. A vault whose size takes the whole "
-        "1 GB, as one made on 0.38.2 with no size chosen does (2 GB), leaves no room for an upload link until it is "
+        "1 GB, as one made on 0.38.2 with no size chosen does (up to 2 GB), leaves no room for an upload link until it is "
         "made smaller. To keep the old limits for someone, give them their own on the host (python -m "
         "app.core.host_operator set-limits, in the vault's container). The check lists who is over a limit or has no "
         "room left, with the vaults that count, the bytes stored and the bytes given to vaults as size."),
