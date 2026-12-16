@@ -73,11 +73,10 @@ Who holds which key:
   publish the image run apart and cannot read it. A tag runs the workflow files of the commit it
   names, so whoever may push a release tag may use the key: that is limited by the repository's tag
   rules, not by these files. The key was made in memory and never shown.
-- **Key B** is the owner's backup key, kept offline by the owner and used only to replace or revoke
-  key A. It is listed second in `security/web-files-keys.json`, and the extension carries it from its
-  first version (0.1.0), so a list signed with B alone verifies there. An extension version that did
-  not carry B would show "Cannot check" for such a list (not "Changed"); a new backup key must likewise
-  be built into a published extension version before anything is signed with it alone.
+- **Key B** is the maintainer's backup key, kept offline and used only to replace or revoke key A. It is
+  listed second in `security/web-files-keys.json`, and the extension carries it from its first version
+  (0.1.0). The extension takes a list signed with B only once a status file signed with B has revoked
+  key A. A new backup key must be built into a published extension version before anything is signed with it.
 
 To make a key: `openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out key.pem`; its
 entry for the file is `{"keyid": "<hex SHA-256 of the DER public key>", "spki": "<that DER, base64>",
@@ -92,23 +91,46 @@ is nothing to fill in: keep the matrix right, as the release gate asks anyway.
 
 - **A release found not secure later is named by the next release's file**, not by an edited one. So a
   security problem is announced by releasing its fix.
+- **The fix has to be released from `main` too.** The extension does not go back to a lower number, so a
+  patch of an older line (0.38.3 after 0.39.0) tells it nothing, whatever its file names. Where only an older
+  line needs the fix, the next release from `main` is the first whose file names the older releases.
 - **Its number is the release's version** (0.39.1 is 39001), and the extension never goes back to a lower
   one. Running the same release again writes the same bytes: its time is the tagged commit's.
-- **It never revokes a key.** If key A is stolen, the owner writes a status file that names A in
+- **It never revokes a key.** If key A is stolen, the maintainer writes a status file that names A in
   `revoked_keys` and signs it offline with key B. The extension takes B's word over A's, whatever the
   numbers, and for good. No workflow and no repository secret can do that.
 
 **If key A is revoked**, the lists it signed count for nothing, and a published release cannot be given
-another signature. So in the same sitting the owner also signs, with key B, the list of every release in
-use, exactly as its release has it. `.github/scripts/sign_web_manifest.py <file> --output <file>.sig`
-signs either kind of file with the key in `WEB_FILES_SIGNING_KEY`; run it offline. The owner then commits
-to `main`, for the documentation site to serve:
+another signature. So in the same sitting the maintainer also signs, with key B, the list of every release in
+use, exactly as its release has it. On a computer that is offline, in a clone at the newest release:
+
+```bash
+A=$(python3 -c 'import json; print(json.load(open("security/web-files-keys.json"))[0]["keyid"])')
+mkdir -p verify/lists     # and put the releases' lists there
+python3 .github/scripts/status_file.py docs/upgrade-matrix.json --version "$(cat VERSION)" \
+    --issued-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --revoke "$A" --output verify/status.json
+for file in verify/status.json verify/lists/*-webfiles.json; do
+  WEB_FILES_SIGNING_KEY="$(cat /path/to/key-b.pem)" \
+    python3 .github/scripts/sign_web_manifest.py "$file" --output "$file.sig"
+done
+```
+
+The key is read from its file for each signature, so it is neither typed nor left in the shell. The maintainer then
+commits to `main`, for the documentation site to serve:
 
 - `verify/lists/dockvault-vX.Y.Z-webfiles.json` and `.json.sig`, one pair for each release;
 - `verify/status.json` and `verify/status.json.sig`, the status file that revokes key A.
 
-Until an extension version with a new release key is out, every later release needs its list signed the
-same way. A vault whose release has none shows "Cannot check", or "Changed" if it was verified before.
+All of it in one commit, or the lists first: a vault whose release has no list signed with B shows "Cannot
+check", or "Changed" if it was verified before.
+
+Until an extension version with a new release key is out:
+
+- **Every later release needs both files from B**: its list, and a new `verify/status.json` made as above, which
+  still revokes key A. The extension no longer reads what key A signs, so without the second it does not learn
+  of a release found not secure. One status file for each release: B's files may not repeat a number either.
+- **Leave key A where it is**, in the environment and in `security/web-files-keys.json`. What it signs counts for
+  nothing, and without it the release workflow stops before it publishes.
 
 ### Practising a release
 
@@ -155,7 +177,8 @@ may still be worth shipping late.
 The gate also decides what the release moves: `:vX.Y` when it is the newest release of its line,
 `:latest` and GitHub's "latest release" when it is the highest release of all, and which earlier
 release its notes compare against. A release from a `release/X.Y` branch says so in the first line
-of its notes.
+of its notes. The release page's text is `docs/release-notes/X.Y.Z.md` of the tagged commit, or the
+matrix's `notes` for the release where that file is missing; a practice run shows it in its summary.
 
 ### When a release run fails
 

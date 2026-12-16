@@ -3,6 +3,7 @@
 vault's web code.
 
     status_file.py <docs/upgrade-matrix.json> --version X.Y.Z --issued-at YYYY-MM-DDTHH:MM:SSZ --output <status.json>
+                   [--revoke <key id>]
 
     {"format": "dockvault-verify-status/1", "sequence": 39000, "issued_at": "2026-12-16T10:00:00Z",
      "revoked_keys": [], "not_secure": ["0.33.0"]}
@@ -12,8 +13,9 @@ a release may fix one problem while another is open. ``sequence`` is the release
 takes no file with a lower number than the one it has, nor another file with the same number, so the same release must
 always give the same bytes: ``--issued-at`` is the tagged commit's time, not the clock's.
 
-``revoked_keys`` is always empty here: the release key signs this file, and it may not revoke a key. The file that
-revokes the release key is written and signed by the owner, with the backup key.
+``revoked_keys`` is empty in a release's own file: the release key signs it, and it may not revoke a key. ``--revoke``
+writes the other kind, which the maintainer signs offline with the backup key and which revokes the release key. It is
+for that alone: no workflow passes it, and it takes the first key of security/web-files-keys.json only.
 
 sign_web_manifest.py signs the file. It refuses, and the release stops before anything is published, when the matrix
 does not name the release or does not say of every release whether it is secure.
@@ -30,6 +32,7 @@ from pathlib import Path
 FORMAT = "dockvault-verify-status/1"
 _VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 _PART = 1000
+_KEYS = Path(__file__).resolve().parents[2] / "security" / "web-files-keys.json"
 
 
 class StatusError(Exception):
@@ -50,7 +53,7 @@ def sequence(version: str) -> int:
     return number
 
 
-def build(matrix, *, version: str, issued_at: str) -> dict:
+def build(matrix, *, version: str, issued_at: str, revoke: str | None = None) -> dict:
     """The status file of the release `version`, from the upgrade matrix it ships."""
     number = sequence(version)
     try:
@@ -69,8 +72,12 @@ def build(matrix, *, version: str, issued_at: str) -> dict:
             raise StatusError(f"the upgrade matrix does not say whether {name} is secure")
         if not secure:
             not_secure.append(name)
-    return {"format": FORMAT, "sequence": number, "issued_at": issued_at, "revoked_keys": [],
+    return {"format": FORMAT, "sequence": number, "issued_at": issued_at, "revoked_keys": [revoke] if revoke else [],
             "not_secure": sorted(not_secure, key=sequence)}
+
+
+def release_key(path: Path = _KEYS) -> str:
+    return json.loads(path.read_text(encoding="utf-8"))[0]["keyid"]
 
 
 def main(argv=None) -> int:
@@ -79,9 +86,13 @@ def main(argv=None) -> int:
     parser.add_argument("--version", required=True)
     parser.add_argument("--issued-at", required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--revoke", metavar="KEY_ID", help="the release key's id, for a file the backup key signs")
     args = parser.parse_args(argv)
     try:
-        doc = build(json.loads(args.matrix.read_text(encoding="utf-8")), version=args.version, issued_at=args.issued_at)
+        if args.revoke is not None and args.revoke != release_key():
+            raise StatusError("only the release key can be revoked, by its id in security/web-files-keys.json")
+        doc = build(json.loads(args.matrix.read_text(encoding="utf-8")), version=args.version, issued_at=args.issued_at,
+                    revoke=args.revoke)
     except (StatusError, OSError, ValueError) as refused:
         print(f"::error::the status file: {refused}")
         return 1

@@ -4,14 +4,19 @@ The browser extension that checks a vault's web files reads it, and takes no fil
 has, nor another file with the same number. So the number comes from the release's version and the file from the
 tagged commit alone: a release that is run again writes the same bytes.
 """
+import base64
+import hashlib
 import importlib.util
 import json
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+
+from test_release_workflow_contract import _bash
 
 pytestmark = pytest.mark.unit
 
@@ -102,3 +107,74 @@ def test_the_shipped_matrix_gives_a_file():
     doc = SF.build(matrix, version=newest, issued_at=ISSUED)
     assert set(doc["not_secure"]) == {v for v, e in matrix["versions"].items() if not e["support"]["secure"]}
     assert doc["not_secure"] == sorted(doc["not_secure"], key=SF.sequence) and len(doc["not_secure"]) > 20
+
+
+# --- the file that revokes the release key ----------------------------------------------------------------------
+
+
+def _written(tmp_path, *more):
+    matrix, out = tmp_path / "matrix.json", tmp_path / "status.json"
+    matrix.write_text(json.dumps(_matrix(v0_38_2=False, v0_39_0=True)), encoding="utf-8")
+    out.unlink(missing_ok=True)
+    code = SF.main([str(matrix), "--version", "0.39.0", "--issued-at", ISSUED, "--output", str(out), *more])
+    return code, json.loads(out.read_text(encoding="utf-8")) if out.exists() else None
+
+
+def test_the_file_that_revokes_the_release_key_names_it_and_the_releases_as_ever(tmp_path):
+    key_a = json.loads((ROOT / "security" / "web-files-keys.json").read_text(encoding="utf-8"))[0]["keyid"]
+    code, doc = _written(tmp_path, "--revoke", key_a)
+    assert code == 0
+    assert doc == {**_written(tmp_path)[1], "revoked_keys": [key_a]} and doc["not_secure"] == ["0.38.2"]
+
+
+def test_no_other_key_can_be_revoked(tmp_path, capsys):
+    """Not the backup key, which signs the file: the extension would refuse it, and nobody would know until it is needed."""
+    key_b = json.loads((ROOT / "security" / "web-files-keys.json").read_text(encoding="utf-8"))[1]["keyid"]
+    for wrong in (key_b, "", "0" * 64, "A"):
+        assert _written(tmp_path, "--revoke", wrong) == (1, None), wrong
+        assert "only the release key can be revoked" in capsys.readouterr().out
+
+
+def test_no_workflow_revokes_a_key():
+    for path in (ROOT / ".github" / "workflows").glob("*.yml"):
+        assert "--revoke" not in path.read_text(encoding="utf-8"), path.name
+
+
+def test_the_guides_commands_make_files_the_signer_takes(tmp_path):
+    """The commands of "If key A is revoked", as the guide has them, with a key made here as the backup key."""
+    bash = _bash()
+    if bash is None or shutil.which("openssl") is None:
+        pytest.skip("no bash or openssl on this machine")
+    guide = (ROOT / "docs" / "guides" / "maintenance-releases.md").read_text(encoding="utf-8")
+    commands = re.search(r"\*\*If key A is revoked\*\*.*?```bash\n(.*?)```", guide, re.S).group(1)
+    for path in (".github/scripts/status_file.py", ".github/scripts/sign_web_manifest.py", "docs/upgrade-matrix.json", "VERSION",
+                 "security/web-files-keys.json"):
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_bytes((ROOT / path).read_bytes())
+    key = tmp_path / "key-b.pem"
+    made = subprocess.run(["openssl", "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-384"],
+                          capture_output=True, check=True).stdout
+    key.write_bytes(made)
+    spki = subprocess.run(["openssl", "pkey", "-pubout", "-outform", "DER"], input=made, capture_output=True,
+                          check=True).stdout
+    trusted = tmp_path / "security" / "web-files-keys.json"
+    keys = json.loads(trusted.read_text(encoding="utf-8"))
+    keys[1] = {"keyid": hashlib.sha256(spki).hexdigest(), "spki": base64.b64encode(spki).decode(), "note": "test"}
+    trusted.write_text(json.dumps(keys), encoding="utf-8")
+    listed = tmp_path / "verify" / "lists" / "dockvault-v0.39.0-webfiles.json"
+    listed.parent.mkdir(parents=True)
+    listed.write_text("{}\n", encoding="utf-8")
+    script = tmp_path / "commands.sh"
+    python = Path(sys.executable).as_posix()
+    script.write_text("set -euo pipefail\n" + commands.replace("/path/to/key-b.pem", "key-b.pem").replace(
+        "python3", f'"{python}"'), encoding="utf-8", newline="\n")
+    done = subprocess.run([bash, "commands.sh"], cwd=tmp_path, capture_output=True, text=True)
+    assert done.returncode == 0, done.stdout + done.stderr
+    doc = json.loads((tmp_path / "verify" / "status.json").read_text(encoding="utf-8"))
+    assert doc["revoked_keys"] == [keys[0]["keyid"]]
+    for signed in (tmp_path / "verify" / "status.json", listed):
+        assert json.loads(Path(f"{signed}.sig").read_text(encoding="utf-8"))["keyid"] == keys[1]["keyid"], signed.name
+
+
+def test_what_the_site_serves_after_a_revocation_is_not_in_the_image():
+    assert "verify/" in (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()

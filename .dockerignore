@@ -28,6 +28,8 @@ tmp/
 
 # Build hygiene (never needed inside the image)
 tests/
+# What the documentation site serves after a revoked release key (docs/guides/maintenance-releases.md)
+verify/
 CLAUDE.md
 AGENTS.md
 # TypeScript sources / JS build tooling: the served crypto is the hand-maintained
