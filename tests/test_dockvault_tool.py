@@ -234,7 +234,15 @@ def test_an_admin_username_the_app_would_refuse_is_refused_before_it_reaches_env
     assert dv.admin_username_problem(name)
 
 
-@pytest.mark.parametrize("name", ["admin", "boss", "sysadmin", "systems", "ada.lovelace", "x" * 50])
+@pytest.mark.parametrize("name", ["run-admin-0123456789abcdef0123", "run-admin-sales", "Run-Admin-x",
+                                  "ｒｕｎ-ａｄｍｉｎ-x"])
+def test_the_first_administrators_name_may_not_have_the_prefix(name):
+    """The vault keeps names that start with run-admin- for temporary administrators, in any case or width."""
+    assert dv.admin_username_problem(name) == "must not start with 'run-admin-' (kept for temporary administrators)"
+
+
+@pytest.mark.parametrize("name", ["admin", "boss", "sysadmin", "systems", "ada.lovelace", "x" * 50, "run-adminx",
+                                  "my-run-admin-x"])
 def test_an_ordinary_admin_username_is_accepted(name):
     assert dv.admin_username_problem(name) is None
 

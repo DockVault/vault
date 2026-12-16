@@ -6,6 +6,9 @@ The order (app/services/sign_in.py, "The order of the locks"):
 
 1. the account's turn at signing in (a transaction-scoped advisory lock);
 2. a provider's row (``sso_providers``, read under a lock or written);
+2a. the record of the administration on demand's run (the row ``admin_surface_run`` of ``system_settings``, read
+    under a lock or written; app/core/admin_run.py). It belongs to no account; no other row of that table is
+    watched;
 3. the account's turn at its sessions (a transaction-scoped advisory lock);
 4. the account's row (``users``, read under a lock or written);
 5. a row of ``credential_changes`` or of ``auditor_grants`` (read under a lock or written);
@@ -16,8 +19,11 @@ The order (app/services/sign_in.py, "The order of the locks"):
 
 A transaction may skip any of them and may take one it already holds again. It is out of order when it takes
 
-- the turn at signing in of an account whose turn at its sessions or whose row it holds, or after a provider's row;
-- a provider's row after any turn at sessions, any account's row or any row of ``credential_changes`` or
+- the turn at signing in of an account whose turn at its sessions or whose row it holds, or after a provider's row
+  or the run's record;
+- a provider's row after any turn at sessions, any account's row, any row of ``credential_changes`` or
+  ``auditor_grants``, or the run's record;
+- the run's record after any turn at sessions, any account's row or any row of ``credential_changes`` or
   ``auditor_grants``;
 - the turn at its sessions of an account whose row it holds, or after a row of ``credential_changes`` or
   ``auditor_grants``;
@@ -48,9 +54,11 @@ import traceback
 
 SIGN_IN_TURN, PROVIDER_ROW, SESSIONS_TURN, ACCOUNT_ROW, CHANGE_ROW = (
     "sign-in turn", "provider row", "sessions turn", "account row", "change row")
+RUN_RECORD = "run record"
 PLACES_TURN, ZERO_KNOWLEDGE_TURN = "places turn", "zero-knowledge vaults turn"
 ROW_TURN = "a stopping row's turn"
-ORDER = (SIGN_IN_TURN, PROVIDER_ROW, SESSIONS_TURN, ACCOUNT_ROW, CHANGE_ROW, PLACES_TURN, ZERO_KNOWLEDGE_TURN, ROW_TURN)
+ORDER = (SIGN_IN_TURN, PROVIDER_ROW, RUN_RECORD, SESSIONS_TURN, ACCOUNT_ROW, CHANGE_ROW, PLACES_TURN,
+         ZERO_KNOWLEDGE_TURN, ROW_TURN)
 # The deployment's turns: nothing is locked after either, the other of the two included, but a row's turn; and
 # nothing after a row's turn but a row's of a higher key.
 LAST = (PLACES_TURN, ZERO_KNOWLEDGE_TURN, ROW_TURN)
@@ -60,6 +68,9 @@ LAST = (PLACES_TURN, ZERO_KNOWLEDGE_TURN, ROW_TURN)
 ADVISORY = {0x5349: SIGN_IN_TURN, 0x5354: SESSIONS_TURN, 0x6976: PLACES_TURN, 0x7a6b: ZERO_KNOWLEDGE_TURN,
             0x6762: ROW_TURN}
 ANY = "*"                        # a lock whose row the statement does not name: it stands for every row
+# The row of system_settings that holds the administration on demand's run (app/core/admin_run.py RUN_KEY): the
+# only row of that table the order places.
+RUN_KEY = "admin_surface_run"
 
 _LOCKING_READ = re.compile(r"\bFOR\s+(NO\s+KEY\s+UPDATE|UPDATE|SHARE)\b", re.I)
 _TABLES = (("users", ACCOUNT_ROW), ("sso_providers", PROVIDER_ROW), ("credential_changes", CHANGE_ROW),
@@ -103,6 +114,13 @@ def locks_of(statement, parameters) -> list:
         return []
     taken = []
     head = text.lstrip()[:7].upper()
+    if ("system_settings" in text and isinstance(parameters, dict)
+            and any(isinstance(value, str) and value == RUN_KEY for value in parameters.values())):
+        written = re.match(r"\s*UPDATE\s+system_settings\b", text, re.I) is not None
+        locked = (head.startswith("SELECT") and re.search(r"\bFROM\s+system_settings\b", text, re.I) is not None
+                  and _LOCKING_READ.search(text) is not None)
+        if written or locked:
+            taken.append((RUN_RECORD, RUN_KEY))
     for table, kind in _TABLES:
         if table not in text:
             continue
@@ -133,10 +151,10 @@ class Held:
         later = [(k, j) for k, j in self.locks if ORDER.index(k) > ORDER.index(kind) or k in LAST]
         if kind in (SIGN_IN_TURN, SESSIONS_TURN):
             # A turn is one account's: another account's row or turn held before it starts no ring with it. A
-            # provider's row, a row of credential_changes and the deployment's turns belong to no account and
-            # always count.
+            # provider's row, the run's record, a row of credential_changes and the deployment's turns belong to
+            # no account and always count.
             later = [(k, j) for k, j in later
-                     if k in (PROVIDER_ROW, CHANGE_ROW) + LAST or j in (key, ANY) or key == ANY]
+                     if k in (PROVIDER_ROW, RUN_RECORD, CHANGE_ROW) + LAST or j in (key, ANY) or key == ANY]
         return later
 
     def take(self, kind, key) -> list:

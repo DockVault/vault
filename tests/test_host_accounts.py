@@ -190,7 +190,8 @@ def test_status_answers_the_surface_version_profile_and_the_databases_counts(wor
     assert answer == {"ok": True, "surface": "combined", "version": data_requirements.running_version() or None,
                       "profile": "standard",
                       "people": {"total": 3, "active": 2, "suspended": 1, "invited_pending": 2},
-                      "storage": {"used_bytes": 345, "limit_bytes": 2 * 1024 ** 3}, "vaults": 2}
+                      "storage": {"used_bytes": 345, "limit_bytes": 2 * 1024 ** 3}, "vaults": 2,
+                      "temporary_administrators": {"current": 0, "left_over": 0}}
 
 
 def test_status_without_a_storage_limit_says_null(world, monkeypatch):
@@ -207,7 +208,7 @@ def test_status_counts_that_fail_or_come_late_leave_the_rest_of_the_answer(monke
             raise RuntimeError("no database here")
     monkeypatch.setattr(database, "SessionLocal", Refusing())
     failed = host_accounts.counts_from_the_database(seconds=2)
-    assert failed == {"people": None, "storage": None, "vaults": None,
+    assert failed == {"people": None, "storage": None, "vaults": None, "temporary_administrators": None,
                       "counts_unavailable": host_accounts.COUNTS_FAILED}
     import threading
     stop = threading.Event()
@@ -670,6 +671,10 @@ def test_delete_person_takes_what_the_person_alone_owns_and_nothing_of_anyone_el
     assert (account["username"], account["resource_id"]) == (HOST, str(p.alice))
     assert account["details"] == {"deleted_username": "alice", "vaults": 2, "file_count": 4, "bytes": 380,
                                   "dirs_left": 0, "by": "host operator"}
+    # The Activity page shows each as the server's operator's, not as a person's name.
+    from app.services import activity_events
+    for row in vaults + [account]:
+        assert activity_events.row_view(SimpleNamespace(**row))["host_operator"] is True, row["action"]
 
 
 def test_a_vault_whose_owner_is_also_listed_among_its_members_goes_too(world, capsys):
@@ -687,6 +692,27 @@ def test_delete_person_of_someone_with_nothing_answers_zero(world, capsys):
     _person(world, "empty")
     answer, code, _err = _host(capsys, "delete-person", *_named("empty", "--with-data"))
     assert (code, answer["vaults"], answer["files"], answer["bytes"]) == (0, 0, 0, 0)
+
+
+def test_an_account_deleted_meanwhile_is_not_deleted_twice(world, capsys, monkeypatch):
+    """Another deletion of the same account commits while this one waits for the account's turn: in the turn it finds
+    the account gone, and stops with nothing written. The deletion is recorded once, by the one that did it."""
+    _person(world, "root", role=m.RoleEnum.ADMIN)
+    dora = _person(world, "dora")
+    real, other = api._sessions_turn, []
+
+    def turn(db, user_id):
+        if user_id == dora and not other:
+            other.append(1)
+            with world.factory() as s:          # the other deletion, in a session of its own
+                host_accounts.delete_person(s, api, s.get(m.User, dora))
+        return real(db, user_id)
+    monkeypatch.setattr(api, "_sessions_turn", turn)
+    answer, code, _err = _host(capsys, "delete-person", *_named("dora", "--with-data"))
+    assert (code, answer) == (2, {"ok": False, "error": host_accounts.GONE_MEANWHILE.format(name="dora")})
+    assert _rows(world, "users", id=dora) == []
+    (deleted,) = _audit(world, "user_deleted")
+    assert deleted["details"]["deleted_username"] == "dora"
 
 
 def test_a_directory_that_could_not_be_removed_is_said_and_recorded(world, capsys, monkeypatch):
@@ -947,7 +973,7 @@ def test_an_action_that_writes_waits_for_the_start_and_one_that_reads_answers(wo
     refused = {"ok": False, "starting": True, "error": host_operator.STILL_STARTING}
     asked = {"invite": ["--email", "ada2@example.com", "--ttl-hours", "24"], "revoke-invite": ["--token", "t"],
              "delete-person": ["--with-data", *_named("ada")], "clear-admin-access": ["--confirm", "clear-admin-access"],
-             "approve": ["--request-id", str(uuid.uuid4()), "--confirm-username", "ada"]}
+             "approve": ["--request-id", str(uuid.uuid4()), "--confirm-username", "ada"], "admin-account": ["make"]}
     for action in host_operator.WRITING_ACTIONS:
         answer, code, _err = _host(capsys, action, *asked.get(action, _named("ada")))
         assert (answer, code) == (refused, 2), action

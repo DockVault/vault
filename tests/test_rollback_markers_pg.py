@@ -8,7 +8,9 @@ throwaway container (docker; app/core/rollback_markers.py).
   * a transaction that read the settings before it waited for the turn reads them again after it: a narrower
     discovery saved meanwhile keeps the discovery row;
   * a save of where the administration answers from waits for the row's turn another transaction holds, then reads
-    the save and writes the row; the host's clear removes it.
+    the save and writes the row; the host's clear removes it;
+  * the temporary administrators' row asks for 0.39.0 while an account of a run is active or an
+    administrator, with the role read as PostgreSQL stores it, and the other rows still ask for 0.37.0.
 
 tests/test_rollback_markers.py covers the rest offline.
 """
@@ -362,3 +364,89 @@ def test_a_saved_narrowing_of_the_administration_waits_for_the_turn_and_keeps_th
     finally:
         db.close()
     assert rbm.ADMIN_ACCESS not in _rows(engine)
+
+
+# --------------------------------------------------------------------------- temporary administrators
+
+def _run_administrator(make, *, active=True, role=m.RoleEnum.ADMIN):
+    """An account made for a run of the administration on demand, as the host makes one; its id."""
+    db = make()
+    try:
+        user = m.User(id=uuid.uuid4(), username="run-admin-" + uuid.uuid4().hex[:20], password_hash="x", role=role,
+                      is_active=active, admin_run_id=uuid.uuid4().hex)
+        db.add(user)
+        db.commit()
+        return user.id
+    finally:
+        db.close()
+
+
+def _asked(engine) -> dict:
+    with engine.connect() as c:
+        if c.execute(text("SELECT to_regclass('data_requirements')")).scalar() is None:
+            return {}
+        return dict(c.execute(text("SELECT key, requires_at_least FROM data_requirements")).fetchall())
+
+
+def test_the_row_asks_for_0_39_0_while_an_account_is_left(make, engine, monkeypatch):
+    """On PostgreSQL (the role stored by name in its enum type, the column found by the inspector): the account
+    keeps the row, asking for 0.39.0, while it is active or an administrator; kept as a user and inactive it holds
+    none; made active again it holds it again."""
+    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.39.0")
+    kept = _run_administrator(make)
+    assert _asked(engine).get(rbm.RUN_ADMINISTRATORS) == "0.39.0"
+    db = make()
+    try:
+        user = db.get(m.User, kept)
+        user.is_active = False
+        db.commit()
+        assert rbm.RUN_ADMINISTRATORS in _rows(engine), "still an administrator"
+        user.role = m.RoleEnum.USER
+        user.is_locked = True
+        db.commit()
+        assert rbm.RUN_ADMINISTRATORS not in _rows(engine)
+        user.is_active = True
+        db.commit()
+        assert _asked(engine).get(rbm.RUN_ADMINISTRATORS) == "0.39.0"
+    finally:
+        db.close()
+
+
+def test_downgrade_blockers_names_it(make, engine, monkeypatch):
+    """Going back to 0.38.1, the host's answer names the row with 0.39.0 and no row 0.38.1 reads; going back to
+    0.39.0, nothing of it."""
+    from app.core import compliance_marker, host_compliance
+    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.39.0")
+    monkeypatch.setattr(compliance_marker, "sync", lambda db, **kw: False)
+    uid = _admin(make)
+    db = make()
+    try:
+        _mint(db, uid, minted_with_admin_power=False)
+        db.commit()
+    finally:
+        db.close()
+    _run_administrator(make, active=False)
+    for target, expected in (("0.38.1", [(rbm.RUN_ADMINISTRATORS, "0.39.0")]), ("0.39.0", [])):
+        db = make()
+        try:
+            named = [(b["key"], b["requires_at_least"]) for b in host_compliance.downgrade_blockers(db, target)
+                     if b["key"] in rbm.KEYS]
+        finally:
+            db.close()
+        assert named == expected, target
+
+
+def test_the_other_rows_still_ask_for_0_37_0(make, engine, monkeypatch):
+    """Built as 0.39.0, the credential's row beside the temporary administrators' still asks for 0.37.0."""
+    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.39.0")
+    uid = _admin(make)
+    db = make()
+    try:
+        _mint(db, uid, minted_with_admin_power=False)
+        db.commit()
+    finally:
+        db.close()
+    _run_administrator(make, role=m.RoleEnum.USER)
+    asked = _asked(engine)
+    assert asked.get(rbm.CREDENTIALS) == "0.37.0"
+    assert asked.get(rbm.RUN_ADMINISTRATORS) == "0.39.0"

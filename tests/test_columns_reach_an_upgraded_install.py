@@ -110,6 +110,19 @@ def test_the_guard_sees_the_columns_it_is_about():
     assert ("vaults", "a_column_nobody_adds") not in _added_at_start()
 
 
+def test_the_temporary_administrators_index_reaches_an_upgraded_install():
+    """users is a table 0.33.5 had: the partial index the model declares on its admin_run_id (the close of a run and
+    the sweeper look the accounts up through it) reaches an upgraded install only through a statement of the start,
+    as the column does, and that statement builds the index the model declares."""
+    (index,) = [i for i in m.User.__table__.indexes if i.name == "ix_users_admin_run_id"]
+    assert [c.name for c in index.columns] == ["admin_run_id"]
+    assert str(index.dialect_options["postgresql"]["where"]) == "admin_run_id IS NOT NULL"
+    made = [s for s in _start_statements()
+            if re.match(r"\s*CREATE\s+INDEX\s+IF\s+NOT\s+EXISTS\s+ix_users_admin_run_id\b", s, re.IGNORECASE)]
+    assert made == ["CREATE INDEX IF NOT EXISTS ix_users_admin_run_id ON users (admin_run_id) "
+                    "WHERE admin_run_id IS NOT NULL"]
+
+
 @pytest.mark.parametrize("statement, columns", [
     ("ALTER TABLE t ADD COLUMN IF NOT EXISTS a INTEGER", {("t", "a")}),
     ("ALTER TABLE t ADD COLUMN IF NOT EXISTS a BYTEA, ADD COLUMN IF NOT EXISTS b JSONB", {("t", "a"), ("t", "b")}),

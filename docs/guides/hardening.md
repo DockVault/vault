@@ -47,6 +47,10 @@ Treat `.env` and the backups as the most sensitive things you hold.
   or the SMTP settings saved with the general settings). The stored SMTP password goes only to the server it
   was entered for: pointing it at another server, port or username, or turning the certificate check off,
   needs the SMTP password entered again.
+- **Serve the administration on demand** (`ADMIN_SURFACE=on_demand`): the web address then has no administration,
+  and the administration opens only when the server's operator starts it, for a set time, on the server's loopback
+  address, reached through an SSH tunnel. It always asks for the password and a code from an authenticator app (or a
+  recovery code), whatever the sign-in settings say. See [The administration on demand](#the-administration-on-demand).
 - **Keep sign-ins short.** Session Timeout is how long a sign-in lasts before the page asks whether to stay
   signed in; "Stay signed in for at most" (24 hours by default) is how long staying can keep one sign-in going.
 - **Configure email.** Owners are told of access to their vaults in the app always, and by email only when the
@@ -149,6 +153,68 @@ password, SSH keys, temporary credentials and devices back. A passkey or a provi
 factor there, and a role's passkey requirement is not asked for. First disable the accounts of people who left,
 and have each account whose second factor is a passkey or a provider's add an authenticator app. Each of the
 release's upgrade conditions gives a query that finds them.
+
+## The administration on demand
+
+The README's [Administration on its own address](../../README.md#administration-on-its-own-address) says how to set
+it up, start it and reach it. At its sign-in every account gives its password and then a code from an authenticator
+app, or a recovery code, whatever the sign-in settings ask at the web address; an account with no authenticator app
+sets one up at that sign-in. A passkey is not taken there, so an account whose only second factor is a passkey adds
+an authenticator app at the web address first.
+
+**A temporary administrator** is for a run when nobody who can sign in there is at hand. `python dockvault.py admin
+account` makes one, named `run-admin-` and 20 random hex characters; its one-time link goes to the terminal only,
+never to the tool's output or to a file. Anyone who has the link first can use it, and the authenticator app the
+account sets up adds nothing beyond the link, so keep it to yourself. It signs in only at the administration and
+only during its run; the web address and SFTP refuse every name of that form, and no new account or invitation may
+take a name that starts with `run-admin-`. It signs in by its name even where people sign in by email address (the
+field then says "Email"). Every other administrator is told when one is made. It is switched off and deleted when
+the administration closes, or kept as a user, switched off and locked, while a legal hold or a compliance case names
+it. `admin account remove` with no name removes only those left over from earlier runs; one of the running
+administration is removed by its name.
+
+It may reset a person's password or second factor (the first change in 14 days), unlock them, change their address,
+limits and entitlements, end their sessions or remove their SSH key, suspend or delete a person who holds no
+administrator role, management grant or auditor right, invite a person, and change settings that apply at once.
+Each change is recorded under its name. It may not make itself or anyone else an administrator, change anyone's role
+or what people may do, or reach the sign-in or standing of an account the administration admits; it may not change
+the sign-in providers, the accounts linked to them or the administrator requests they raise; it asks for nothing
+that waits past its run; it leaves behind no credential that signs in. A step it may not take is refused with a
+sentence that says who can take it: an administrator with an account of their own, the person themselves (under
+Your account), or the server's operator on the host.
+
+### What can stand after it
+
+What it changes in people's accounts and in settings stays after it is gone. None of it lets it back in; look for
+it after each support session:
+
+- **An invitation it made** for a person outlives it until it is accepted or ends (a deployment of personal
+  workspaces has invitations off). Any administrator can revoke it.
+- **Lower recording levels** apply at once. A row that names an account keeps the name whatever the levels say, so
+  its own rows stay as they were. Any administrator can raise them again.
+- **Narrower lists of where the administration may be reached from** can keep out a later run from another
+  address. Clear them on the host with `python dockvault.py admin access clear`.
+- **The sign-in policy:** switching people to sign in by email address applies at once, and people with no address
+  are told nothing until they cannot sign in. It does not keep out later temporary administrators. Any
+  administrator can change it back.
+
+### Limits
+
+- Wrong passwords typed at the administration for one account's name refuse that account to everyone who comes
+  through the same gateway (every tunnel does) for the lockout duration. A wrong code locks nothing.
+- A link that someone else used first is found only when the operator says it did not work, or that the password
+  set is not theirs or does not sign them in: `admin account remove --username NAME --link-taken` records it.
+- An account of a run that the database twice refused to switch off stays active until a sweep switches it off
+  (one runs every 300 seconds), and signs in nowhere once the run's process has stopped.
+
+### Going back below 0.39.0
+
+While a temporary administrator is active or holds the administrator role, a release before 0.39.0 refuses to
+start and `dockvault.py update` refuses the rollback: stop the administration and remove them first
+(`python dockvault.py admin account remove`), or wait for the vault to delete them. 0.38.2 asks there what the
+sign-in settings ask, so an account without an authenticator app gets in there with what the web address asks of
+it, the password alone where no second factor is asked. Each of the release's upgrade conditions gives a query that
+finds the accounts concerned.
 
 ## Compliance access
 

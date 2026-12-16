@@ -81,6 +81,9 @@ def test_a_route_only_an_administrator_an_auditor_or_a_manager_may_use_is_admini
     ("GET /vaults", "user"), ("POST /vaults", "user"), ("WS /ws/monitor", "user"), ("GET /me/compliance-access", "user"),
     ("PUT /settings", "admin"), ("GET /activity/events", "admin"), ("POST /invites", "admin"),
     ("GET /compliance/cases", "admin"),
+    # A reset link's token in the body: on both surfaces, where the path's routes are the user surface's.
+    ("POST /reset/check", "both"), ("POST /reset/use", "both"), ("GET /reset/{token}", "user"),
+    ("POST /reset/{token}", "user"),
 ])
 def test_the_table_reads_as_intended_for_routes_a_rule_alone_could_get_wrong(key, cls):
     assert surfaces.surface_of(*key.split(" ", 1)) == cls

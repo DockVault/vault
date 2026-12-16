@@ -350,6 +350,19 @@ def limit_statements(db) -> None:
         db.execute(text(f"SET LOCAL statement_timeout = {STATEMENT_TIMEOUT_MS}"))
 
 
+def _limit_again(session, transaction, connection) -> None:
+    if connection.dialect.name == "postgresql":
+        connection.exec_driver_sql(f"SET LOCAL statement_timeout = {STATEMENT_TIMEOUT_MS}")
+
+
+def limit_every_transaction(db) -> None:
+    """limit_statements for a session that commits as it goes: the transaction under way now, and each one the session
+    begins after a commit (SET LOCAL ends with its transaction, so it is set again as each begins)."""
+    from sqlalchemy import event
+    limit_statements(db)
+    event.listen(db, "after_begin", _limit_again)
+
+
 # --------------------------------------------------------------------------- the jobs
 
 def _settings():
@@ -625,6 +638,24 @@ def run_rollback_markers(p: Pass) -> JobResult:
     return JobResult()
 
 
+def sweep_run_administrators(p: Pass) -> JobResult:
+    """The temporary administrators of the administration on demand whose run is no longer open, switched off and
+    removed (app/core/run_admins.py sweep), each in a transaction of its own; each deletion asks the legal holds and
+    the compliance cases itself, and one they keep is demoted and locked instead, so the hold switch does not stop it.
+    A deployment with none is answered from one read. Its rows say what it removed; returns how many were deleted.
+    The sweeper commits after each account, so every transaction of its session is bounded."""
+    from app.api import api_server
+    from app.core import run_admins
+    db = p.session_factory()
+    try:
+        limit_every_transaction(db)
+        done = run_admins.sweep(db, api_server)
+    finally:
+        db.rollback()
+        db.close()
+    return JobResult(deleted=done[run_admins.DELETED])
+
+
 def archive_audit_rows(p: Pass) -> JobResult:
     """Audit days older than the row window, moved whole into compressed daily blocks once checked against
     their seals (app/core/audit_archive.py). Deletes nothing, so the hold does not stop it."""
@@ -658,6 +689,8 @@ JOBS: list[Job] = [
     # First: cheap, and a pass whose time runs out on a long job later never leaves it out.
     Job("rollback_markers", "The rows that stop an earlier release while this one holds state it would open again",
         run_rollback_markers),
+    # Right after it: the marker follows each deletion through its listener anyway.
+    Job("run_administrators", "Temporary administrators of a run that is no longer open", sweep_run_administrators),
     Job("audit_seals", "Sealing of audit rows", seal_audit_rows),
     Job("setting_changes", "Waiting settings changes that are due", apply_waiting_changes),
     Job("sessions", "Finished sessions and sign-ins", prune_sessions),

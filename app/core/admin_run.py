@@ -10,7 +10,8 @@ app/core/admin_on_demand.py). Here:
 - Who signs in there: administrators, holders of a management grant (to view or to manage users) by their standing,
   auditors whose right is in force, and the holder of a suspended right before its end who may confirm it again (the
   administration is the only place that is served), now or once they have set a password of their own. Anyone else,
-  a temporary credential among them, is refused as a wrong password is (``may_sign_in``).
+  a temporary credential among them, is refused as a wrong password is (``may_sign_in``). A temporary administrator
+  (app/core/run_admins.py) signs in there during the run it was made for, and nowhere else.
 - A beat that finds the record closed (a backstop closed it while the process served) stops the process at once, and
   it takes no token from then on: a run never serves after its record is closed. A stop said before the record is
   opened opens nothing.
@@ -207,6 +208,14 @@ def signs_in_managers_only() -> bool:
     return binds_tokens()
 
 
+def code_always_asked() -> bool:
+    """On the administration on demand, every account that may sign in gives its password and then a code of the
+    vault's own (an authenticator app's, or a recovery code), whatever the sign-in settings say: the login switch,
+    the policy, a provider's trusted MFA. A passkey does not stand in for the code there. The rule is the code's: no
+    setting turns it off (app/services/sign_in.py finish and second_factor_due)."""
+    return signs_in_managers_only()
+
+
 def may_sign_in(db, user) -> bool:
     """Whether ``user`` may sign in here: anywhere but the administration on demand, yes; there, an administrator, the
     holder of a management grant (to view or to manage users) by their standing, an auditor whose right is in force
@@ -218,7 +227,13 @@ def may_sign_in(db, user) -> bool:
     decides for itself. The Activity log, holds, the vault picker, a new case and a case's files, search and exports
     ask whether the right is in force, and a suspended right is not; the list of the holder's own cases, a case's
     record, narrowing or withdrawing one, and closing one no hold stands on answer the case's own auditor whatever
-    the right's standing, here as there."""
+    the right's standing, here as there.
+
+    A temporary administrator (app/core/run_admins.py) is asked first, here and everywhere else: it signs in only at
+    the administration serving the run it was made for, while that run's record is open (run_admins.may_use)."""
+    from app.core import run_admins
+    if run_admins.is_one(user):
+        return run_admins.may_use(user)
     if not signs_in_managers_only():
         return True
     if user is None or getattr(user, "_is_temp_session", False):
@@ -314,11 +329,21 @@ def _add_row(db, action: str, details: dict, *, by_operator: bool) -> None:
 
 def _close(db, row, value: dict, reason: str, now: datetime) -> int:
     """Close the record ``value`` with ``reason``, end the admin surface's sessions and add the row. In the caller's
-    transaction; returns how many sessions ended."""
-    from app.core import settings_store
+    transaction; returns how many sessions ended.
+
+    The record and its row say how many temporary administrators were made for the run (``opening_accounts``), and the
+    record what they changed (``changes_to_others``: other accounts, and the administration, its security and its
+    compliance), both read without a lock (app/core/run_admins.py). It works on no account: each is switched off
+    after the caller's commit, in a transaction of its own (run_admins.switch_off_left), so no account keeps a run's
+    record open."""
+    from app.core import run_admins, settings_store
     ended = _end_admin_sessions(db)
-    settings_store.write(db, RUN_KEY, {**value, "closed_at": _iso(now), "reason": reason})
-    details = {"run_id": value.get("run"), "reason": reason, "terminated_count": ended}
+    run_id = value.get("run")
+    opening = run_admins.opening_accounts(db, run_id)
+    changes = run_admins.changes_to_others(db, run_id)
+    settings_store.write(db, RUN_KEY, {**value, "closed_at": _iso(now), "reason": reason,
+                                       "opening_accounts": opening, "changes_to_others": changes})
+    details = {"run_id": run_id, "reason": reason, "terminated_count": ended, "opening_accounts": opening}
     if reason == STOPPED_REASON:
         _add_row(db, STOPPED, details, by_operator=True)       # the server's operator stopped it
     else:

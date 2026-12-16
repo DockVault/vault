@@ -326,13 +326,19 @@ def _order_kept(tmp_path) -> set:
 PLACES_LAST, ROW_TURN = "places turn", "a stopping row's turn"
 
 
-def _ends_at_the_places_turn(shape: str) -> bool:
-    """Whether a recorded shape ends with the places turn, a run of stopping rows' turns after it allowed (they are
-    taken at the commit, after every other lock), and nothing else."""
+def _without_the_row_turns(shape: str) -> str:
+    """A recorded shape without the run of stopping rows' turns that ends it: what the path itself took, in order. Any
+    change that moves a stopping row adds them, at the commit, after every other lock."""
     kinds = shape.split(" > ")
     while kinds and kinds[-1] == ROW_TURN:
         kinds.pop()
-    return bool(kinds) and kinds[-1] == PLACES_LAST
+    return " > ".join(kinds)
+
+
+def _ends_at_the_places_turn(shape: str) -> bool:
+    """Whether a recorded shape ends with the places turn, a run of stopping rows' turns after it allowed, and nothing
+    else."""
+    return _without_the_row_turns(shape).split(" > ")[-1] == PLACES_LAST
 
 
 def test_a_shape_may_end_with_stopping_rows_turns_after_the_places_turn_and_nothing_else():
@@ -345,6 +351,13 @@ def test_a_shape_may_end_with_stopping_rows_turns_after_the_places_turn_and_noth
     assert not _ends_at_the_places_turn("places turn > account row")
     assert not _ends_at_the_places_turn("account row > a stopping row's turn")
     assert not _ends_at_the_places_turn("a stopping row's turn")
+    # A shape is compared with the stopping rows' turns that end it taken off, and only those.
+    assert _without_the_row_turns("sessions turn > account row > places turn > a stopping row's turn > "
+                                  "a stopping row's turn") == "sessions turn > account row > places turn"
+    assert _without_the_row_turns("sessions turn > account row > places turn") == (
+        "sessions turn > account row > places turn")
+    assert _without_the_row_turns("a stopping row's turn > account row > places turn") == (
+        "a stopping row's turn > account row > places turn")
 
 
 def _answer(p):
@@ -491,7 +504,7 @@ def test_a_reactivation_by_patch_and_one_by_the_host_both_finish(url, tmp_path):
     engine.dispose()
     assert counted == (2, 0) and sum(counted) <= 2
     shapes = _order_kept(tmp_path)
-    assert "sessions turn > account row > places turn" in shapes, shapes
+    assert "sessions turn > account row > places turn" in {_without_the_row_turns(shape) for shape in shapes}, shapes
     assert all(_ends_at_the_places_turn(shape) for shape in shapes), shapes
 
 
@@ -581,7 +594,7 @@ def test_the_hosts_reactivation_waits_for_the_places_turn_as_long_as_its_connect
     engine.dispose()
     assert _places(url) == (3, 0)
     shapes = _order_kept(tmp_path)
-    assert "sessions turn > account row > places turn" in shapes, shapes
+    assert "sessions turn > account row > places turn" in {_without_the_row_turns(shape) for shape in shapes}, shapes
     assert all(_ends_at_the_places_turn(shape) for shape in shapes), shapes
 
 

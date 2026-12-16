@@ -1,0 +1,815 @@
+"""Temporary administrators: an account the host makes for one run of the administration on demand, for the person
+who works in it, and that ends with the run (app/core/admin_run.py has the run).
+
+Such an account is marked by ``users.admin_run_id``, the id of the run it was made for, set once when it is made and
+never changed. Whether an account is one is read from that column, never from its name.
+
+Its name is drawn: ``run-admin-`` and 20 lowercase hexadecimal characters. So that no person's name is ever taken for
+one, or one for a person's:
+  * no new account, invitation or provider's name may start with ``run-admin-`` (has_prefix, NFKC and casefold, as
+    every new name is judged against a look-alike), unless the account is made for a run;
+  * the places that meet a name before any account is found (an invitation's fixed name at its acceptance, the erase
+    of a person's records by name) refuse exactly the drawn form, as typed (looks_like_one): a name that only starts
+    with the prefix, which an earlier release let an account take, is a person's name as any other.
+"""
+import re
+import unicodedata
+from datetime import timedelta
+
+PREFIX = "run-admin-"
+DRAWN = re.compile(r"run-admin-[0-9a-f]{20}")
+# A run's id, as app/core/admin_run.py reads one: 32 lowercase hexadecimal characters.
+RUN_ID = re.compile(r"[0-9a-f]{32}")
+
+# Why a new name with the prefix is refused, said where a name is judged.
+KEPT = f"usernames that start with '{PREFIX}' are kept for temporary administrators"
+
+
+def has_prefix(name) -> bool:
+    """Whether ``name`` starts with the prefix, in any case or width (NFKC, then casefold): refused for every new
+    name but a temporary administrator's own."""
+    if not isinstance(name, str):
+        return False
+    return unicodedata.normalize("NFKC", name).casefold().startswith(PREFIX)
+
+
+def looks_like_one(name) -> bool:
+    """Whether ``name`` is of the drawn form, exactly as typed: the prefix and 20 lowercase hexadecimal
+    characters."""
+    return isinstance(name, str) and DRAWN.fullmatch(name) is not None
+
+
+def is_run_id(value) -> bool:
+    """Whether ``value`` is a run's id, which a temporary administrator's account carries."""
+    return isinstance(value, str) and RUN_ID.fullmatch(value) is not None
+
+
+def is_one(user) -> bool:
+    """Whether ``user`` is a temporary administrator: an account made for a run (users.admin_run_id set)."""
+    return getattr(user, "admin_run_id", None) is not None
+
+
+# Why a temporary administrator's link is refused where or when its run is not served (the reason its
+# password_reset_link_refused row gives).
+OUTSIDE_ITS_RUN = "outside_its_run"
+
+# What the record of a refused sign-in says (the answer is the one a wrong password gets): a drawn name anywhere but the
+# administration on demand, refused before any account is looked up; and an account of a run, refused by may_use.
+NAME_REFUSED_HERE = "A temporary administrator's name: it signs in only at the administration on demand"
+NOT_ITS_RUN = "A temporary administrator signs in only at the administration, while the run it was made for is served"
+
+# It leaves behind nothing that signs in: what the routes that would make one answer it (403, before anything is
+# written). A credential or device written for one by other means signs in nowhere either (the temporary credential's
+# sign-in, and the device routes' owner check).
+NO_TEMPORARY_CREDENTIAL = ("A temporary administrator cannot make a temporary credential. "
+                           "An account of its own can, for itself or, as an administrator, for others.")
+NO_DEVICE = "A temporary administrator cannot register a device. An account of its own can."
+
+
+def may_use(user) -> bool:
+    """Whether temporary administrator ``user`` may be used here and now: this process is the administration on
+    demand's, serving the run the account was made for, whose record is not closed, and the account is active. Its
+    one-time link is judged by it (a link presented anywhere else, or after its run, is refused, revoked and
+    recorded). Reads memory and the account only: no lock and no query."""
+    from app.core import admin_run
+    if not is_one(user) or not admin_run.signs_in_managers_only():
+        return False
+    run = admin_run.current()
+    if run is None or admin_run._record_closed:
+        return False
+    return bool(getattr(user, "is_active", False)) and user.admin_run_id == run.id
+
+
+def column_present(db) -> bool:
+    """Whether ``db``'s users table has the column that marks a temporary administrator. What answers before the app
+    (the host's status) may run before the first start of the release that adds it, and a database built with only
+    the tables a test needs may have no users table; remembered once found."""
+    from app.core.rollback_markers import _has_column
+    from app.core.table_presence import has_table
+    return has_table(db, "users") and _has_column(db, "users", "admin_run_id")
+
+
+def open_run_id(db):
+    """The id of the run the record shows open, or None: read without a lock (admin_run.recorded)."""
+    from app.core import admin_run
+    value = admin_run.recorded(db)
+    return value.get("run") if admin_run.is_open(value) else None
+
+
+def counts(db) -> dict:
+    """``{"current": n, "left_over": k}``: the temporary administrators of the open run, and those of every other
+    run, still in the database (active or not) until they are removed. Both 0 on a database without the column."""
+    from sqlalchemy import func
+    from app.core.models import User
+    if not column_present(db):
+        return {"current": 0, "left_over": 0}
+    run = open_run_id(db)
+    every = db.query(func.count(User.id)).filter(User.admin_run_id.isnot(None)).scalar() or 0
+    current = (db.query(func.count(User.id)).filter(User.admin_run_id == run).scalar() or 0) if run else 0
+    return {"current": int(current), "left_over": int(every) - int(current)}
+
+
+def opening_accounts(db, run_id) -> int:
+    """How many accounts were made for the run ``run_id``, active or not, removed already or not: what its record and
+    its stopped or ended row say at its close. Plain reads, which lock nothing."""
+    if not run_id or not column_present(db):
+        return 0
+    return len(_made_for(db, run_id))
+
+
+CREATED = "run_administrator_created"
+
+
+def _made_for(db, run_id, user_id=None) -> list:
+    """The accounts made for the run ``run_id`` (only ``user_id``, when given), [(id, name, made at)]: those still in
+    the database, and those removed already, from the rows that recorded their making (the host may remove an account
+    while its run is open; what it wrote outlives it, by its name). Plain reads, which lock nothing."""
+    from app.core.models import AuditLog, User
+    from app.core.table_presence import has_table
+    accounts = db.query(User.id, User.username, User.created_at).filter(User.admin_run_id == run_id)
+    if user_id is not None:
+        accounts = accounts.filter(User.id == user_id)
+    found = {str(uid): (uid, name, at) for uid, name, at in accounts.all()}
+    if not has_table(db, AuditLog.__tablename__):
+        return list(found.values())
+    rows = db.query(AuditLog.resource_id, AuditLog.details, AuditLog.timestamp).filter(
+        AuditLog.action == CREATED, AuditLog.status == "success")
+    if user_id is not None:
+        rows = rows.filter(AuditLog.resource_id == str(user_id))
+    for resource_id, details, at in rows.all():
+        name = details.get("target_username") if isinstance(details, dict) else None
+        if resource_id and isinstance(name, str) and details.get("run_id") == run_id and resource_id not in found:
+            found[resource_id] = (resource_id, name, at)
+    return list(found.values())
+
+
+NO_CHANGES = {"accounts_changed": 0, "administration_changed": 0}
+# A row its account wrote is written after the account was made; read from that moment, with a margin for the clocks
+# of the processes that write the rows.
+_CLOCKS = timedelta(minutes=10)
+
+# The kinds of the audit catalogue (app/core/audit_catalog.py) whose rows administration_changed counts (the
+# Compliance kind's too: who may see what under compliance access, and what a legal hold keeps), and the actions of
+# those kinds it does not count: what changes nothing for anyone else. tests/test_run_admin_close.py fails when an
+# action of one of them is in neither list there, or a kind is added, so a new one is counted or named on purpose.
+CHANGE_KINDS = ("administration", "security", "compliance")
+CHANGES_NOTHING = frozenset((
+    # Exports, tests and sends: something read out or sent, nothing changed.
+    "audit_exported", "client_task_exported", "sso_provider_tested", "test_email_sent", "email_action_test_sent",
+    "email_profile_test_sent", "email_template_sent", "tripwire_self_test", "tripwire_digest",
+    # Refusals: what was asked and not done, whatever status its row was written with.
+    "access_denied", "account_change_refused_role", "admin_access_refused_outside", "admin_access_denied",
+    "device_access_denied", "endpoint_permission_denied", "id_scope_denied", "mail_relay_change_refused",
+    "password_reset_link_refused", "vault_cap_denied", "vault_scope_denied", "vault_self_access_refused",
+    "tripwire_mode_refused", "client_task_progress_mismatch",
+    # What a check or a detector found, and what the server did about it on its own.
+    "audit_integrity_failed", "audit_rows_sealed_late", "tripwire_response_hit", "tripwire_decoy_presented",
+    "tripwire_heartbeat_missing", "tripwire_expected", "device_secret_reuse_revoke", "device_secret_reuse_suspend",
+    # Under compliance access: what was refused, looked at or read out, the notice to an owner written, sent or seen,
+    # and a held file the server kept from its deletion.
+    "auditor_grant_refused", "case_access_refused", "hold_blocked_delete", "auditor_events_viewed",
+    "case_picker_viewed", "case_folder_listed", "case_file_viewed", "case_search", "case_names_viewed",
+    "case_vault_unlocked", "audit_name_revealed", "owner_access_unlocked", "case_export_started",
+    "case_export_completed", "case_export_aborted", "owner_notice_written", "owner_notice_email_sent",
+    "owner_notice_email_failed", "owner_notice_seen", "held_file_kept",
+))
+
+
+def administration_changes() -> list:
+    """Every stored name (each spelling) of the actions administration_changed counts: those of the Administration,
+    the Security and the Compliance kinds (CHANGE_KINDS) but the ones that change nothing for anyone else
+    (CHANGES_NOTHING)."""
+    from app.core import audit_catalog
+    return [name for entry in audit_catalog.ACTIONS
+            if entry.category in CHANGE_KINDS and entry.name not in CHANGES_NOTHING
+            for name in (entry.name,) + entry.aliases]
+
+
+def changes_to_others(db, run_id, user_id=None) -> dict:
+    """What the accounts of the run ``run_id`` (only ``user_id``, when given; removed already or not: _made_for)
+    changed, counted from the audit rows they wrote, by their names, which outlive them: ``accounts_changed``, the
+    changes made to another account (a row of the Accounts kind about an account not its writer's own), and
+    ``administration_changed``, the changes made to the administration, its security and its compliance (a row of the
+    Administration, the Security or the Compliance kind: settings, providers, mail, tags, a detection marked expected,
+    an alert resolved, an auditor's right granted, revoked or suspended, a case approved or extended, a legal hold
+    placed or released and the rest), never an export, a test, a send, a refusal, a look under compliance access or
+    what a detector found (CHANGES_NOTHING). Only what was done: a row that records a refusal or a failure is not
+    counted. The rows the close and the switch-off write are the server's or the server's operator's, never an
+    account's of the run, so they are not counted either. Plain reads, which lock nothing."""
+    from sqlalchemy import and_, func, or_
+    from app.core import audit_catalog
+    from app.core.models import AuditLog
+    from app.core.table_presence import has_table
+    if not run_id or not column_present(db) or not has_table(db, AuditLog.__tablename__):
+        return dict(NO_CHANGES)
+    accounts = _made_for(db, run_id, user_id)
+    if not accounts:
+        return dict(NO_CHANGES)
+    theirs = db.query(func.count(AuditLog.id)).filter(AuditLog.username.in_([name for _id, name, _at in accounts]),
+                                                      AuditLog.status == "success")
+    made = [at for _id, _name, at in accounts if at is not None]
+    if len(made) == len(accounts):
+        theirs = theirs.filter(AuditLog.timestamp >= min(made) - _CLOCKS)
+    about_another = or_(*(and_(AuditLog.username == name, AuditLog.resource_id != str(uid))
+                          for uid, name, _at in accounts))
+    accounts_changed = theirs.filter(AuditLog.action.in_(audit_catalog.stored_names(["accounts"])),
+                                     AuditLog.resource_type == "user", about_another).scalar()
+    administration_changed = theirs.filter(AuditLog.action.in_(administration_changes())).scalar()
+    return {"accounts_changed": int(accounts_changed or 0), "administration_changed": int(administration_changed or 0)}
+
+
+def _iso(when) -> str:
+    return when.strftime("%Y-%m-%dT%H:%M:%SZ") if when is not None else None
+
+
+def listing(db) -> dict:
+    """What the host's ``admin-account list`` answers: ``run_id``, the open run's (or None); ``accounts``, every
+    temporary administrator, oldest first, each with ``username``, ``run_id``, ``current`` (of the open run),
+    ``active``, ``link_used`` (no link of its own left to use, and a password somebody chose: the operator's, or
+    someone else's), ``set_up`` (its code set up) and ``made_at``; ``left_over``, how many are of no open run (removed
+    by the close and the sweeper); ``last_run``, the counts the last closed run recorded of what its accounts changed
+    (``accounts_changed``, ``administration_changed``: what each counts is said at changes_to_others), or None while a
+    run is open or none recorded them. It only reads, and reads no account on a database without the column."""
+    from app.core import admin_run, password_origin
+    from app.core.models import PasswordResetToken, SecondFactorEnrollment, User
+    value = admin_run.recorded(db)
+    run = value.get("run") if admin_run.is_open(value) else None
+    counted = value.get("changes_to_others") if isinstance(value, dict) and run is None else None
+    last_run = ({"accounts_changed": int(counted.get("accounts_changed") or 0),
+                 "administration_changed": int(counted.get("administration_changed") or 0)}
+                if isinstance(counted, dict) else None)
+    accounts = []
+    if column_present(db):
+        users = (db.query(User).filter(User.admin_run_id.isnot(None))
+                 .order_by(User.created_at, User.username).all())
+        ids = [u.id for u in users]
+        waiting, set_up = set(), set()
+        if ids:
+            waiting = {uid for (uid,) in db.query(PasswordResetToken.user_id).filter(
+                PasswordResetToken.user_id.in_(ids), PasswordResetToken.consumed_at.is_(None)).distinct()}
+            set_up = {uid for (uid,) in db.query(SecondFactorEnrollment.user_id).filter(
+                SecondFactorEnrollment.user_id.in_(ids), SecondFactorEnrollment.method == "totp",
+                SecondFactorEnrollment.status == "active")}
+        for user in users:
+            accounts.append({"username": user.username, "run_id": user.admin_run_id,
+                             "current": run is not None and user.admin_run_id == run, "active": bool(user.is_active),
+                             "link_used": user.id not in waiting and not password_origin.nobody_knows(user),
+                             "set_up": user.id in set_up, "made_at": _iso(user.created_at)})
+    return {"run_id": run, "left_over": sum(1 for a in accounts if not a["current"]), "last_run": last_run,
+            "accounts": accounts}
+
+
+# --- made from the host (python -m app.core.host_operator admin-account make) ----------------------------------------
+
+# The one-time link of a new account stands this long, and never past the run's end.
+LINK_MINUTES = 15
+# A run that ends sooner than this makes no account: there would be no time to use it.
+SHORTEST_RUN_LEFT_SECONDS = 120
+# --operator: an id the operator's tooling gives, kept in the account's audit row; never a name or an address.
+OPERATOR_REF = re.compile(r"[A-Za-z0-9._:-]{1,64}")
+
+NOT_ON_DEMAND = ("This deployment serves the administration at its web address (ADMIN_SURFACE=combined), so no "
+                 "temporary administrator is made.")
+NOT_RUNNING = ("The administration on demand is not running. Start it (admin-surface start --minutes N), wait until it "
+               "answers running, then ask again.")
+STOPPED_BEATING = ("The administration stopped answering. Stop it (admin-surface stop) and start it again. Nothing was "
+                   "made.")
+TOO_SHORT = "The administration ends in under two minutes. Stop it and start it again for longer."
+NO_RESET_KEY = ("The vault cannot make one-time links: its reset key is not set. Set it, restart the vault, then ask "
+                "again. Nothing was made.")
+BAD_OPERATOR = ("--operator takes an id for the operator: 1 to 64 letters, digits, '.', '_', ':' or '-', never a name. "
+                "Nothing was made.")
+
+
+class Refused(Exception):
+    """A temporary administrator is not made (or removed): ``message`` says why, and nothing was written."""
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.message = message
+
+
+def draw_name() -> str:
+    """A new temporary administrator's name: the prefix and 20 random lowercase hexadecimal characters."""
+    import secrets
+    return PREFIX + secrets.token_hex(10)
+
+
+def make(db, api, *, operator_ref=None, now=None) -> dict:
+    """Make a temporary administrator for the open run of the administration on demand, for the operator
+    ``operator_ref`` names (an id, kept in the audit row), and its one-time link: an administrator's account of a
+    drawn name, with no address and no SFTP, whose password nobody knows until the link is used, made an
+    administrator by the server's operator, its link standing LINK_MINUTES and never past the run's end. It takes no
+    place, and every other active administrator is told of it.
+
+    Under the run's record, held to the commit: a close or a start waits for it, and the account is made only while
+    the run is open, beating and has SHORTEST_RUN_LEFT_SECONDS left. Refused (Refused, nothing written) otherwise.
+
+    Returns ``username``, ``path`` (where the link is opened: ``/#reset=<token>``, the only place the token is
+    given), ``token_expires_at``, ``run_id``, ``run_until`` and ``told`` (the administrators told in the app)."""
+    import secrets
+    from datetime import datetime, timedelta, timezone
+    from app.core import admin_grants, admin_run, password_origin
+    from app.core.credential_changes import HOST_OPERATOR
+    from app.core.models import RoleEnum
+    from app.core.password_reset import pepper_ok
+    from app.core.username_identity import username_holder
+    from app.services.audit_logger import AuditLogger
+    from app.services.auth_service import AuthService
+    if operator_ref is not None and (not isinstance(operator_ref, str) or OPERATOR_REF.fullmatch(operator_ref) is None):
+        raise Refused(BAD_OPERATOR)
+    if not admin_run.on_demand():
+        raise Refused(NOT_ON_DEMAND)
+    if not pepper_ok(api._reset_pepper()):
+        raise Refused(NO_RESET_KEY)
+    now = (now or datetime.now(timezone.utc)).replace(microsecond=0)
+    _row, value = admin_run._held(db)
+    problem = None
+    if not admin_run.is_open(value):
+        problem = NOT_RUNNING
+    else:
+        beat_at = admin_run._at(value.get("beat")) or admin_run._at(value.get("opened_at"))
+        until = admin_run._at(value.get("until"))
+        if beat_at is None or (now - beat_at).total_seconds() > admin_run.STALE_SECONDS:
+            problem = STOPPED_BEATING
+        elif until is None or (until - now).total_seconds() < SHORTEST_RUN_LEFT_SECONDS:
+            problem = TOO_SHORT
+    if problem is not None:
+        db.rollback()
+        raise Refused(problem)
+    run_id = value["run"]
+    ends = min(now + timedelta(minutes=LINK_MINUTES), until).astimezone(timezone.utc).replace(tzinfo=None)
+    made = {}
+
+    def with_it(user):
+        # In the account's own transaction, before its commit: its row, how it is known, the link and the audit row
+        # are all written, or none is.
+        user.sftp_enabled = False
+        password_origin.mark_nobody_knows(user)
+        admin_grants.record(db, user.id, granted_by_id=None, granted_by_name=HOST_OPERATOR)
+        made["token"] = api._add_reset_token(db, user, created_by_id=None, expires_at=ends, made_by_other=False)
+        details = {"run_id": run_id, "target_username": user.username, "ends_at": value.get("until"),
+                   **({"operator_ref": operator_ref} if operator_ref else {}), "by": "host operator"}
+        db.add(AuditLogger(db).build_row(action="run_administrator_created", status="success", user=None,
+                                         username=HOST_OPERATOR, resource_type="user", resource_id=str(user.id),
+                                         details=details))
+
+    # A drawn name some account holds already is drawn again, under the same lock, before anything is written. Nothing
+    # else is tried again: whatever refuses the account once it is written ends the making, all of it rolled back, so
+    # no second account is ever added in the same transaction. (A name every draw found taken is refused by
+    # create_user's own check.)
+    for _ in range(3):
+        name = draw_name()
+        if username_holder(db, name) is None:
+            break
+    try:
+        user = AuthService(db).create_user(name, None, secrets.token_urlsafe(48), role=RoleEnum.ADMIN,
+                                           before_commit=with_it, takes_a_place=False, admin_run_id=run_id)
+    except Exception:
+        db.rollback()
+        raise
+    told = api._announce_admin_granted(db, user, by_name=HOST_OPERATOR, how="run")
+    return {"username": user.username, "path": f"/#reset={made['token']}",
+            "token_expires_at": ends.strftime("%Y-%m-%dT%H:%M:%SZ"), "run_id": run_id,
+            "run_until": value.get("until"), "told": int(told or 0)}
+
+
+# --- switched off once its run is closed (app/core/admin_run.py, the closers) -----------------------------------------
+
+# What a switch-off came to (switch_off).
+SWITCHED_OFF = "switched_off"
+UNSETTLED = "switched_off_unsettled"
+STILL_ACTIVE = "still_active"
+OUTCOMES = (SWITCHED_OFF, UNSETTLED, STILL_ACTIVE)
+
+
+def left_over_ids(db) -> list:
+    """The ids of the active temporary administrators of every run that is not the open one, in id order: what the
+    closers switch off after their commit. It writes nothing and locks no account, and ends its transaction.
+
+    The run's record is held across its two reads, which run is open and which accounts are left, then let go. A run
+    is opened, and an account made for it, under the record, and a run's id is never used again: so every account
+    listed is of a run that will not be open again. The switch-off would be right without the hold, as it reads the
+    open run again for each account (_left); the hold keeps the accounts of a run opened between the two reads out of
+    the list, so the pass never waits at their turns (a sign-in under way holds one) only to leave them alone."""
+    return _listed(db, active_only=True)[0]
+
+
+def _listed(db, *, active_only: bool) -> tuple:
+    """(the ids of the temporary administrators of every run that is not the open one, active only or not, in id order;
+    how many the open run has), read as left_over_ids says. A deployment with no temporary administrator at all is
+    answered from one read, without the record's lock."""
+    from sqlalchemy import func
+    from app.core import admin_run
+    from app.core.models import User
+    try:
+        if not column_present(db) or db.query(User.id).filter(User.admin_run_id.isnot(None)).first() is None:
+            return [], 0
+        _row, value = admin_run._held(db)
+        open_run = value.get("run") if admin_run.is_open(value) else None
+        listed = db.query(User.id).filter(User.admin_run_id.isnot(None))
+        if active_only:
+            listed = listed.filter(User.is_active.is_(True))
+        current = 0
+        if open_run is not None:
+            listed = listed.filter(User.admin_run_id != open_run)
+            current = db.query(func.count(User.id)).filter(User.admin_run_id == open_run).scalar() or 0
+        return [uid for (uid,) in listed.order_by(User.id).all()], int(current)
+    finally:
+        db.rollback()
+
+
+def _end_what_it_holds(db, api, user) -> None:
+    """In the caller's transaction, under the account's turn: every session of ``user`` on every surface, durably;
+    its sign-ins under way; its links not used yet (so a link that reaches a process still serving its run finds no
+    row to claim); and its log-pull tokens, disabled, one row each as the server's (deleting the account would leave
+    them in force: their maker is only set to none)."""
+    from app.core.models import LogPullToken, PasswordResetToken
+    from app.core.table_presence import has_table
+    from app.services import sign_in
+    from app.services.audit_logger import AuditLogger
+    api._revoke_sessions(db, user_id=user.id, actor_username="system", durable=True)
+    sign_in.spend_sign_ins_under_way(db, user.id)
+    db.query(PasswordResetToken).filter(PasswordResetToken.user_id == user.id,
+                                        PasswordResetToken.consumed_at.is_(None)).delete(synchronize_session=False)
+    if not has_table(db, LogPullToken.__tablename__):
+        return
+    for token in (db.query(LogPullToken).filter(LogPullToken.created_by == user.id, LogPullToken.disabled.is_(False))
+                  .order_by(LogPullToken.created_at).all()):
+        token.disabled = True
+        db.add(AuditLogger(db).build_row(action="log_token_disabled", status="success", user=None,
+                                         details={"name": token.name, "token_prefix": token.token_prefix}))
+
+
+def _switch_off_in_full(db, api, user_id, *, current: bool):
+    """One account switched off, in its own transaction: its turn at its sessions, then the account read again under
+    it, then its loss of standing (which locks its row, then the rows of its requests and auditor right), then the
+    account itself and what it holds. Commits, and returns what its loss of standing tells after the commit; None,
+    with nothing written, when the account is gone, already inactive, no temporary administrator, or of the run the
+    record shows open (another closer, or the host, came first) and not named by the host (``current``)."""
+    from app.core.models import User
+    api._sessions_turn(db, user_id)
+    user = db.query(User).filter(User.id == user_id).populate_existing().first()
+    if not _left(db, user, current=current):
+        db.rollback()
+        return None
+    lost = api._account_lost_standing(db, user, actor=None, because="deactivated")
+    user.is_active = False
+    _end_what_it_holds(db, api, user)
+    db.commit()
+    return lost
+
+
+def _left(db, user, *, current: bool) -> bool:
+    """Whether ``user``, read again (under its turn, but for the warning row of _say_still_active), is still a
+    temporary administrator to switch off: active, and of a run that is not open unless the host names it
+    (``current``). Never a person's account, or a standing administrator's."""
+    return (user is not None and is_one(user) and bool(user.is_active)
+            and (current or user.admin_run_id != open_run_id(db)))
+
+
+def _failed_row(db, user_id, username, run_id, outcome) -> None:
+    """The warning row of a switch-off that could not be done in full, as the server's, in the caller's
+    transaction."""
+    from app.services.audit_logger import AuditLogger
+    db.add(AuditLogger(db).build_row(action="run_administrator_switch_off_failed", status="failure", user=None,
+                                     resource_type="user", resource_id=str(user_id),
+                                     details={"run_id": run_id, "target_username": username, "outcome": outcome}))
+
+
+def _switch_off_at_least(db, api, user_id, *, current: bool):
+    """What ends the account's way in, in a new transaction, once its switch-off in full failed: its turn, its row
+    locked as its loss of standing locks it, the account switched off and what it holds ended (_end_what_it_holds),
+    and the warning row. Its standing is left unsettled, and told to nobody: the account's deletion settles it, as
+    every deletion does. Returns UNSETTLED, or None (nothing written) when there is nothing left to do."""
+    from app.core.models import User
+    api._sessions_turn(db, user_id)
+    user = (db.query(User).filter(User.id == user_id).with_for_update(key_share=True).populate_existing().first())
+    if not _left(db, user, current=current):
+        db.rollback()
+        return None
+    user.is_active = False
+    _end_what_it_holds(db, api, user)
+    _failed_row(db, user.id, user.username, user.admin_run_id, UNSETTLED)
+    db.commit()
+    return UNSETTLED
+
+
+def _say_still_active(db, user_id, *, current: bool):
+    """Once the least failed too: only the warning row, saying the account is still active, read and written
+    without a lock. Best effort. Returns STILL_ACTIVE, or None when, read again, it is no temporary administrator left
+    to switch off (_left: gone, inactive by now, someone else's account, or of the open run and not named)."""
+    from app.core.models import User
+    try:
+        user = db.query(User).filter(User.id == user_id).populate_existing().first()
+        if not _left(db, user, current=current):
+            db.rollback()
+            return None
+        _failed_row(db, user.id, user.username, user.admin_run_id, STILL_ACTIVE)
+        db.commit()
+    except Exception as e:  # noqa: BLE001 -- the account stays active, and the next pass tries again
+        _rollback(db)
+        print(f"⚠ That a temporary administrator is still active was not recorded ({type(e).__name__})")
+    return STILL_ACTIVE
+
+
+def _rollback(db) -> None:
+    try:
+        db.rollback()
+    except Exception:  # noqa: BLE001 -- a connection that is gone has nothing left to roll back
+        pass
+
+
+def switch_off(db, api, user_id, *, current: bool = False):
+    """Switch off the temporary administrator ``user_id`` once its run is no longer open (or, ``current``, when the
+    host names one of the open run), in a transaction of its own, and tell what its loss of standing did after that
+    commit. Returns SWITCHED_OFF, or None when there was nothing to do.
+
+    Never raises, so one account that cannot be switched off keeps no run's record open and stops no other account's
+    switch-off. A switch-off that fails (a lock wait that ran out, the database) is rolled back, and the least that
+    ends the account's way in is tried in a new transaction (UNSETTLED); when that fails too, it is rolled back and a
+    row says the account is still active (STILL_ACTIVE): the next pass tries again. Both are recorded."""
+    try:
+        lost = _switch_off_in_full(db, api, user_id, current=current)
+    except Exception as e:  # noqa: BLE001 -- the least is tried next
+        _rollback(db)
+        print(f"⚠ A temporary administrator could not be switched off in full ({type(e).__name__})")
+        try:
+            return _switch_off_at_least(db, api, user_id, current=current)
+        except Exception as again:  # noqa: BLE001 -- recorded below; the next pass tries again
+            _rollback(db)
+            print(f"⚠ A temporary administrator could not be switched off ({type(again).__name__})")
+        return _say_still_active(db, user_id, current=current)
+    if lost is None:
+        return None
+    try:
+        api._announce_lost_standing(db, lost)
+    except Exception as e:  # noqa: BLE001 -- told after the commit, best effort
+        print(f"⚠ What a temporary administrator's switch-off did was not told ({type(e).__name__})")
+    return SWITCHED_OFF
+
+
+def switch_off_left(db, api) -> dict:
+    """Switch off, one at a time, each active temporary administrator of a run that is not the open one
+    (left_over_ids): what a closer runs after its commit. Nothing is held across two accounts. Returns how many came
+    to each outcome."""
+    done = {outcome: 0 for outcome in OUTCOMES}
+    for user_id in left_over_ids(db):
+        outcome = switch_off(db, api, user_id)
+        if outcome in done:
+            done[outcome] += 1
+    return done
+
+
+# --- removed: the sweeper once its run is closed, and the host's remove ------------------------------------------------
+
+# What a removal came to (sweep, remove), beside what its switch-off came to (OUTCOMES): deleted; demoted and locked
+# instead, a legal hold or a compliance case keeping it from its deletion (written in a removed row only when that
+# changed the account); found kept already as an earlier removal left it (nothing written); or not removed, the
+# database refusing it (the next pass tries again).
+DELETED = "deleted"
+DISABLED = "disabled"
+LEFT_KEPT = "kept"
+NOT_REMOVED = "not_removed"
+REMOVALS = (DELETED, DISABLED, LEFT_KEPT, NOT_REMOVED)
+
+# Why an account was removed, in its removed row: its run's close (admin_run.REASONS), or the host's.
+REMOVED_BY_OPERATOR = "removed_by_operator"
+LINK_TAKEN = "link_taken"
+# Why a deletion was refused, when the refusal named none.
+REFUSED = "refused"
+
+NOT_ONE = "{name} is not a temporary administrator. Nothing was removed."
+KEPT_CURRENT = "{n} account(s) of the running administration were left: name each to remove it (--username)."
+# What the host's remove says of the accounts a legal hold or a compliance case keeps from their deletion: demoted,
+# switched off and locked by this remove (disabled), or found so already (kept).
+KEPT_BY_A_HOLD = "{n} account(s) kept by a legal hold or a compliance case: not deleted."
+# What it says of the accounts the database refused it (another change held one longer than the wait): the next remove,
+# or the server's sweep, takes them.
+NOT_REMOVED_NOW = "{n} account(s) could not be removed now: try again in a moment."
+
+
+def _close_reason(db, run_id, made_at):
+    """Why the run ``run_id`` closed (admin_run.REASONS): its record's reason while the record is still its own, else
+    its stopped or ended row's, read from when its first account was made. None when neither says. Plain reads."""
+    from app.core import admin_run
+    from app.core.models import AuditLog
+    value = admin_run.recorded(db)
+    if isinstance(value, dict) and value.get("run") == run_id and value.get("closed_at"):
+        return value.get("reason")
+    rows = db.query(AuditLog.details).filter(AuditLog.action.in_((admin_run.STOPPED, admin_run.ENDED)))
+    if made_at is not None:
+        rows = rows.filter(AuditLog.timestamp >= made_at - _CLOCKS)
+    for (details,) in rows.order_by(AuditLog.timestamp).all():
+        if isinstance(details, dict) and details.get("run_id") == run_id and details.get("reason") in admin_run.REASONS:
+            return details["reason"]
+    return None
+
+
+def _removed_row(db, user, outcome: str, reason, *, by_operator: bool) -> None:
+    """The account's removed row, in the caller's transaction: its run, whether it was deleted or kept and demoted
+    (``outcome``), why (``reason``), and what it changed, counted now (changes_to_others), so a change written after its
+    run's close is counted too. As the host operator's when ``by_operator``, else as the server's."""
+    from app.core.credential_changes import HOST_OPERATOR
+    from app.services.audit_logger import AuditLogger
+    changed = changes_to_others(db, user.admin_run_id, user.id)
+    details = {"run_id": user.admin_run_id, "target_username": user.username, "outcome": outcome,
+               **({"reason": reason} if reason else {}),
+               "accounts_changed": changed["accounts_changed"],
+               "administration_changed": changed["administration_changed"],
+               **({"by": "host operator"} if by_operator else {})}
+    db.add(AuditLogger(db).build_row(action="run_administrator_removed", status="success", user=None,
+                                     username=HOST_OPERATOR if by_operator else None, resource_type="user",
+                                     resource_id=str(user.id), details=details))
+
+
+def _kept_as_it_is(user) -> bool:
+    """Whether ``user`` is as a refused deletion leaves it (_keep): no administrator, switched off, locked with no
+    end, a password nobody knows."""
+    from app.core import password_origin
+    from app.core.models import RoleEnum
+    return (getattr(user.role, "value", user.role) == RoleEnum.USER.value and not user.is_active
+            and bool(user.is_locked) and user.locked_until is None and password_origin.nobody_knows(user))
+
+
+def _keep(db, api, user_id, reason, *, by_operator: bool, link_taken: bool = False):
+    """A deletion was refused (``reason``: a legal hold or a compliance case keeps the account): take what makes it an
+    administrator instead, in a transaction of its own, in the order every demotion keeps: its turn at its sessions,
+    the account read again under it, its loss of standing as a demotion (which locks its row), its grant forgotten,
+    its role a user's (_set_role: its permissions with it), switched off with what it holds ended (a switch-off that
+    failed may have left it active), locked with no end, a password nobody knows. Its run is kept, so it is still
+    counted and the next pass tries its deletion again. One removed row, only when this changed the account, and,
+    when the host says its link was taken (``link_taken``), that row, in the same transaction. Commits, then tells what
+    its loss of standing did. Returns DISABLED, LEFT_KEPT when it was kept already (nothing written, but the row of
+    the link taken when none says it yet), or None when it is gone or no temporary administrator."""
+    import secrets
+    from app.core import admin_grants, password_origin
+    from app.core.models import RoleEnum, User
+    from app.core.security import hash_password
+    api._sessions_turn(db, user_id)
+    user = db.query(User).filter(User.id == user_id).populate_existing().first()
+    if user is None or not is_one(user):
+        db.rollback()
+        return None
+    if _kept_as_it_is(user):
+        if link_taken and _say_link_taken(db, user):
+            db.commit()
+        else:
+            db.rollback()
+        return LEFT_KEPT
+    lost = api._account_lost_standing(db, user, actor=None, because="demoted")
+    admin_grants.forget(db, user.id)
+    api._set_role(db, user, RoleEnum.USER, actor=None)
+    if user.is_active:
+        user.is_active = False
+        _end_what_it_holds(db, api, user)
+    user.is_locked = True
+    user.locked_until = None
+    if not password_origin.nobody_knows(user):
+        password_origin.note_it_was_known(user)
+        user.password_hash = hash_password(secrets.token_urlsafe(32))
+        password_origin.mark_nobody_knows(user)
+    if link_taken:
+        _say_link_taken(db, user)
+    _removed_row(db, user, DISABLED, reason, by_operator=by_operator)
+    db.commit()
+    try:
+        api._announce_lost_standing(db, lost)
+    except Exception as e:  # noqa: BLE001 -- told after the commit, best effort
+        print(f"⚠ What a temporary administrator's demotion did was not told ({type(e).__name__})")
+    return DISABLED
+
+
+def _remove_one(db, api, user_id, *, reason, by_operator: bool, current: bool = False, link_taken: bool = False):
+    """Delete the temporary administrator ``user_id`` (switched off first by the caller), in a transaction of its own:
+    its removed row, then its deletion (app/core/host_accounts.py delete_person), as the server's or the host
+    operator's, which settles its standing; ``reason`` is the row's, or None for its run's close. When a legal hold or
+    a compliance case keeps it, it is kept, demoted and locked instead (_keep). When the host says its link was used
+    by someone else (``link_taken``), the row that says so goes in the same transaction as its removal, so a removal
+    the database refuses leaves none behind, and one tried again writes one. Returns DELETED, DISABLED, LEFT_KEPT, or
+    None when there is nothing to remove: it is gone, no temporary administrator, or of the open run and not named by
+    the host (``current``). What the database refuses is raised, with nothing written."""
+    from app.core import host_accounts
+    from app.core.models import User
+    user = db.query(User).filter(User.id == user_id).populate_existing().first()
+    if user is None or not is_one(user) or (not current and user.admin_run_id == open_run_id(db)):
+        db.rollback()
+        return None
+    if reason is None:
+        reason = _close_reason(db, user.admin_run_id, user.created_at)
+    kept_already = _kept_as_it_is(user)
+    if link_taken:
+        _say_link_taken(db, user)
+    _removed_row(db, user, DELETED, reason, by_operator=by_operator)
+    try:
+        host_accounts.delete_person(db, api, user, by=host_accounts.HOST if by_operator else host_accounts.SYSTEM,
+                                    record_refusals=not kept_already)
+    except host_accounts.Refused as refused:
+        # Kept (or, deleted meanwhile by another removal, found gone by _keep: nothing more to do).
+        _rollback(db)
+        return _keep(db, api, user_id, refused.why or REFUSED, by_operator=by_operator, link_taken=link_taken)
+    return DELETED
+
+
+def sweep(db, api) -> dict:
+    """The sweeper: what the web process's start, the session cleanup and the pruner run (never the administration's
+    own process, which only switches off). Each active temporary administrator of a run that is not the open one
+    switched off (switch_off_left), then each of them, active or not, removed (_remove_one), one account per
+    transaction, nothing held across two accounts. Never raises: an account the database refuses is said in the
+    counts, and the next pass tries again. Returns how many came to each outcome (OUTCOMES, REMOVALS)."""
+    done = {outcome: 0 for outcome in OUTCOMES + REMOVALS}
+    try:
+        done.update(switch_off_left(db, api))
+        ids = _listed(db, active_only=False)[0]
+    except Exception as e:  # noqa: BLE001 -- the next pass tries again
+        _rollback(db)
+        print(f"⚠ The temporary administrators of a closed run could not be listed ({type(e).__name__})")
+        return done
+    for user_id in ids:
+        try:
+            outcome = _remove_one(db, api, user_id, reason=None, by_operator=False)
+        except Exception as e:  # noqa: BLE001 -- the next pass tries again
+            _rollback(db)
+            print(f"⚠ A temporary administrator of a closed run could not be removed ({type(e).__name__})")
+            outcome = NOT_REMOVED
+        if outcome in done:
+            done[outcome] += 1
+    return done
+
+
+def remove(db, api, *, username=None, link_taken: bool = False) -> dict:
+    """The host's ``admin-account remove``. Named (``username``), that one account, of the open run or not: switched
+    off, then removed, as the host operator's; ``link_taken`` records, with its removal, that its link was used by
+    someone else, and is the removed row's reason. With no name, the accounts of every run that is not the open one (the
+    clean-up, which never ends a session of the open run), and how many of the open run were left. One account per
+    transaction. Refused (Refused) for a name that is no temporary administrator. What the database refuses is raised
+    (the host answers busy): by name, that account's; with no name, only when it refused every account the remove came
+    to (nothing could be done), as an account it refuses is otherwise rolled back, counted, and the remove goes on to
+    the next, as the sweep does. Returns the answer's counts: ``removed``; ``disabled`` (a legal hold or a compliance
+    case kept it from its deletion: demoted, switched off and locked instead); ``kept`` (found kept so already: nothing
+    changed); ``not_removed`` (refused by the database: the next remove, or the server's sweep, tries again);
+    ``left_over`` (the accounts of no open run still in the database); ``kept_current``; and ``message``, in words, when
+    an account was kept (disabled or kept) or not removed, or ``kept_current`` is above 0."""
+    from app.core.models import User
+    done = {DELETED: 0, DISABLED: 0, LEFT_KEPT: 0, NOT_REMOVED: 0}
+    kept_current = 0
+    if username is not None:
+        user = db.query(User).filter(User.username == username).first()
+        if user is None or not is_one(user):
+            db.rollback()
+            raise Refused(NOT_ONE.format(name=username))
+        user_id = user.id
+        db.rollback()
+        switch_off(db, api, user_id, current=True)
+        reason = LINK_TAKEN if link_taken else REMOVED_BY_OPERATOR
+        outcome = _remove_one(db, api, user_id, reason=reason, by_operator=True, current=True, link_taken=link_taken)
+        if outcome in done:
+            done[outcome] += 1
+    else:
+        ids, kept_current = _listed(db, active_only=False)
+        refused = None
+        for user_id in ids:
+            switch_off(db, api, user_id)
+            try:
+                outcome = _remove_one(db, api, user_id, reason=REMOVED_BY_OPERATOR, by_operator=True)
+            except Exception as e:  # noqa: BLE001 -- counted; the next remove, or the sweep, tries again
+                _rollback(db)
+                print(f"⚠ A temporary administrator could not be removed ({type(e).__name__})")
+                refused, outcome = e, NOT_REMOVED
+            if outcome in done:
+                done[outcome] += 1
+        if refused is not None and not (done[DELETED] or done[DISABLED] or done[LEFT_KEPT]):
+            raise refused
+    answer = {"removed": done[DELETED], "disabled": done[DISABLED], "kept": done[LEFT_KEPT],
+              "not_removed": done[NOT_REMOVED], "left_over": counts(db)["left_over"], "kept_current": kept_current}
+    db.rollback()
+    said = []
+    if done[DISABLED] or done[LEFT_KEPT]:
+        said.append(KEPT_BY_A_HOLD.format(n=done[DISABLED] + done[LEFT_KEPT]))
+    if done[NOT_REMOVED]:
+        said.append(NOT_REMOVED_NOW.format(n=done[NOT_REMOVED]))
+    if kept_current:
+        said.append(KEPT_CURRENT.format(n=kept_current))
+    if said:
+        answer["message"] = " ".join(said)
+    return answer
+
+
+LINK_TAKEN_ACTION = "run_administrator_link_taken"
+
+
+def _say_link_taken(db, user) -> bool:
+    """The row saying the account's link was used by someone else, as the host operator's, in the caller's
+    transaction (its removal's): once per account (an account's id is never used again), so a kept account named
+    again with it writes no second one. Returns whether it was added."""
+    from app.core.credential_changes import HOST_OPERATOR
+    from app.core.models import AuditLog
+    from app.services.audit_logger import AuditLogger
+    if db.query(AuditLog.id).filter(AuditLog.action == LINK_TAKEN_ACTION,
+                                    AuditLog.resource_id == str(user.id)).first() is not None:
+        return False
+    db.add(AuditLogger(db).build_row(action="run_administrator_link_taken", status="success", user=None,
+                                     username=HOST_OPERATOR, resource_type="user", resource_id=str(user.id),
+                                     details={"run_id": user.admin_run_id, "target_username": user.username,
+                                              "by": "host operator"}))
+    return True

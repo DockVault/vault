@@ -16,8 +16,13 @@ loopback (deploy/docker-compose.admin-on-demand.yml), the vault serving the admi
   * a request from another container on the stack's network is answered as a path that does not exist, with its
     Activity row;
   * `docker restart` while it runs closes its record: status says it does not run;
+  * a temporary administrator made for a run is gone after the run's time is up, and after a close cut short (its
+    process killed), the session cleanup's sweeper and the web start's each remove it, with its row;
   * with an encrypted credential store its process fails at once, in words that name the store;
-  * the host command, run as the container's user under a 7 s alarm, answers before the alarm.
+  * the host command, run as the container's user under a 7 s alarm, answers before the alarm;
+  * the host's making of a temporary administrator, run in a container of its own with a small server's limits (one
+    vCPU, 1 GB), answers within the 14 s a managing operator's tooling waits for it, five times in a row; the worst
+    time is reported.
 
 Run against a candidate image: ADMIN_ON_DEMAND_IMAGE names it (else the image of VAULT_API_CONTAINER). Owns its stack
 end to end, with the isolation of tests/_throwaway_stack.py: its own compose project, volume prefix, container names
@@ -63,6 +68,11 @@ APP_UID = "10001"
 # How long a start may take to serve, and a stop to end the process (the launcher's graces are 15 s and 10 s).
 SERVE_WITHIN = 90
 OFF_WITHIN = 60
+# The session cleanup passes every 300 s (app/api/api_server.py cleanup_expired_sessions), and closes a record whose
+# heartbeat stopped more than 120 s before (app/core/admin_run.py STALE_SECONDS): its sweeper's work is seen within one
+# pass, or two when the first came too early for the heartbeat, with a margin.
+SWEPT_WITHIN = 300 + 60
+STALE_AND_SWEPT_WITHIN = 120 + 300 + 60
 
 
 def _candidate_image():
@@ -333,7 +343,24 @@ class Stack:
             return None, repr(exc)
 
     def sign_in(self, port, extra=None):
+        """A token for the first administrator at the administration's ``port``. The password alone signs no one in
+        there: the sign-in is held, with no token, for the set-up of an authenticator app (the administrator holds
+        none on this stack), which finishes it, as the page does. Every request carries ``extra``."""
+        from _sf_helpers import totp
         status, body = self.ask(port, "POST", "/auth/login", {"username": "admin", "password": self.admin_password},
+                                extra=extra)
+        assert status == 200, (status, body)
+        held = json.loads(body)
+        assert held["access_token"] is None and held["second_factor_required"] is True, held
+        assert held["enrollment_required"] is True and held["enrollment_methods"] == ["totp"], held
+        pending = held["pre_auth_token"]
+        status, body = self.ask(port, "POST", "/users/me/second-factor/totp/enroll",
+                                {"current_password": self.admin_password}, token=pending, extra=extra)
+        assert status == 200, (status, body)
+        status, body = self.ask(port, "POST", "/users/me/second-factor/totp/confirm",
+                                {"code": totp(json.loads(body)["secret"])}, token=pending, extra=extra)
+        assert status == 200, (status, body)
+        status, body = self.ask(port, "POST", "/users/me/second-factor/recovery/acknowledge", token=pending,
                                 extra=extra)
         assert status == 200, (status, body)
         return json.loads(body)["access_token"]
@@ -498,7 +525,7 @@ def _tear_down(state, volumes):
     volumes again by name, each step run whatever the one before it did; then what is still there of the project,
     which the caller reports. Never raises."""
     project = state.project
-    names = [f"{project}-vault", f"{project}-db", f"{project}-redis", f"{project}-probe"]
+    names = [f"{project}-vault", f"{project}-db", f"{project}-redis", f"{project}-probe", f"{project}-small"]
     # First the containers by name with their anonymous volumes (-v never reaches a named one), then compose's own
     # teardown, then each by name again.
     steps = [lambda: run(["docker", "rm", "-f", "-v", *names], timeout=120),
@@ -626,7 +653,8 @@ def test_a_stop_lets_a_request_in_flight_finish(off):
                 raise
     head, _, rest = reply.partition(b"\r\n\r\n")
     assert head.startswith(b"HTTP/1.1 200"), reply[:300]
-    assert b"access_token" in rest, rest[:300]
+    # The sign-in's answer, held for its second step: the password alone signs no one in there.
+    assert b'"second_factor_required":true' in rest and b'"access_token":null' in rest, rest[:300]
     said = [line for line in out.decode("utf-8", "replace").splitlines() if line.startswith("{")]
     assert stopper.returncode == 0 and said and json.loads(said[-1]).get("ok") is True, (out[-300:], err[-300:])
     stack.wait_off()
@@ -731,6 +759,86 @@ def test_docker_restart_while_it_runs_closes_its_record(off):
     assert stack.serving_file() is None
 
 
+def _make_account(stack):
+    """A temporary administrator made for the open run by the host: (its name, its run)."""
+    answer, code = stack.host("admin-account", "make")
+    assert code == 0 and answer.get("ok") and answer["username"].startswith("run-admin-"), answer
+    return answer["username"], answer["run_id"]
+
+
+def _account(stack, name):
+    """The account named ``name`` as the database holds it ({"active", "run", "role"}), or None when it is gone. The
+    name is one the vault drew (run-admin- and hex), never a caller's text."""
+    assert name.startswith("run-admin-") and name[len("run-admin-"):].isalnum(), name
+    out = stack.psql("SELECT json_build_object('active', is_active, 'run', admin_run_id, 'role', role) FROM users "
+                     f"WHERE username = '{name}'")
+    return json.loads(out) if out else None
+
+
+def _removed(stack, name):
+    """The details of the removed rows of the account named ``name``, oldest first."""
+    return [row["details"] for row in stack.rows("run_administrator_removed")
+            if row["details"].get("target_username") == name]
+
+
+@pytest.mark.timeout(900, method="signal", func_only=True)
+def test_the_account_is_gone_after_the_timer(off):
+    """The run's time runs out: its process switches the account off as it closes, and the session cleanup's sweeper
+    deletes it within its next pass, with its row."""
+    stack = off
+    stack.start(minutes=3)      # an account is made only while two minutes or more are left
+    name, run_id = _make_account(stack)
+    assert _account(stack, name) == {"active": True, "run": run_id, "role": "ADMIN"}
+    stack.wait_off(timeout=180 + OFF_WITHIN)
+    record = stack.until("the record was not closed", lambda: (lambda r: r if r and r["closed_at"] else None)(
+        stack.record()), timeout=OFF_WITHIN)
+    assert record["run"] == run_id and record["reason"] == "time_up", record
+    # Switched off by the administration's own process as it closed (or deleted already, when a pass came first).
+    assert _account(stack, name) in (None, {"active": False, "run": run_id, "role": "ADMIN"})
+    stack.until("the account was still there", lambda: _account(stack, name) is None, timeout=SWEPT_WITHIN)
+    assert _removed(stack, name) == [{"run_id": run_id, "target_username": name, "outcome": "deleted",
+                                      "reason": "time_up", "accounts_changed": 0, "administration_changed": 0}]
+
+
+@pytest.mark.timeout(900, method="signal", func_only=True)
+@pytest.mark.parametrize("finisher", ["session_cleanup", "web_start"])
+def test_a_close_cut_short_is_finished_by_the_sweeper(off, finisher):
+    """The administration's process is killed (SIGKILL): it closes nothing and switches nothing off, so its record is
+    left open and its account active. The session cleanup closes the record once its heartbeat is stale and its
+    sweeper removes the account; a restart's web start closes it at once and its sweep removes the account before
+    the vault serves."""
+    stack = off
+    stack.start()
+    name, run_id = _make_account(stack)
+    pids = stack.admin_ports()["pids"]
+    assert pids, "the administration's process was not found"
+    # As the container's user, whose process it is: the container's root holds no right to signal another user's.
+    killed = stack.inside("kill", "-KILL", *[str(pid) for pid in pids], user=APP_UID, timeout=30)
+    assert killed.returncode == 0, killed.stderr[-400:]
+    stack.until("the administration's process was still there", lambda: stack.admin_ports()["pids"] == [],
+                timeout=OFF_WITHIN)
+    stack.wait_off()
+    # Cut short: the record still open, the account still active.
+    record = stack.record()
+    assert record["run"] == run_id and not record["closed_at"], record
+    assert _account(stack, name) == {"active": True, "run": run_id, "role": "ADMIN"}
+    if finisher == "session_cleanup":
+        stack.until("the account was still there", lambda: _account(stack, name) is None,
+                    timeout=STALE_AND_SWEPT_WITHIN)
+    else:
+        removed = "[OK] 1 temporary administrator(s) of a closed run removed"
+        before = stack.logs().count(removed)
+        restarted = stack.docker("restart", stack.vault, timeout=180)
+        assert restarted.returncode == 0, restarted.stderr[-400:]
+        stack.wait_serving("after docker restart")
+        stack.until("the account was still there", lambda: _account(stack, name) is None, timeout=30)
+        assert stack.logs().count(removed) == before + 1, stack.logs()[-3000:]
+    record = stack.record()
+    assert record["run"] == run_id and record["closed_at"] and record["reason"] == "exited", record
+    assert _removed(stack, name) == [{"run_id": run_id, "target_username": name, "outcome": "deleted",
+                                      "reason": "exited", "accounts_changed": 0, "administration_changed": 0}]
+
+
 def test_an_encrypted_credential_store_fails_its_start_at_once_in_words_that_name_it(off):
     stack = off
     run_dir = "/tmp/odk-encrypted-run"
@@ -795,6 +903,87 @@ def test_the_host_command_as_the_containers_user_answers_before_a_7_second_alarm
         answer = json.loads(lines[-1])
         assert answer.get("ok") is True and took < 7 + 3, (args, answer, took)
     stack.wait_off()
+
+
+# A small server's limits (a deployment under the personal profile may run on one vCPU and 1 GB), the time a managing
+# operator's tooling waits for the host command's answer, and how many makes are timed.
+SMALL_CPUS, SMALL_MEMORY = "1", "1g"
+ALARM_SECONDS = 14.0
+MAKES = 5
+
+
+def _env_list(*inspect):
+    """The environment ``docker inspect`` (with the arguments ``inspect``) reads, as a dict."""
+    out = run(["docker", *inspect, "--format", "{{json .Config.Env}}"], timeout=60)
+    assert out.returncode == 0, out.stderr[-400:]
+    return dict(entry.split("=", 1) for entry in json.loads(out.stdout) or [] if "=" in entry)
+
+
+def _make_on_a_small_server(stack):
+    """``admin-account make``, as the host's tooling asks it, in a container of its own made from the vault's image
+    with a small server's limits, the vault's environment, its volumes and its network: (seconds until it answered,
+    exit status, its last JSON line or {}). What the stack set in the vault's environment beyond the image's own is
+    handed over by name (docker reads each value from this process), so no secret is written to a file or shown on a
+    command line. The container is removed when it ends, and by its exact name if it outlives the wait; it carries the
+    project's label, so a teardown after an interrupted run finds it too."""
+    image = _env_list("image", "inspect", stack.candidate)
+    handed = {key: value for key, value in _env_list("inspect", stack.vault).items() if image.get(key) != value}
+    names = []
+    for key in sorted(handed):
+        names += ["-e", key]
+    name = f"{stack.project}-small"
+    command = ["docker", "run", "--rm", "--name", name, "--label", f"com.docker.compose.project={stack.project}",
+               "--cpus", SMALL_CPUS, "--memory", SMALL_MEMORY, "--memory-swap", SMALL_MEMORY,
+               "--network", f"container:{stack.vault}", "--volumes-from", stack.vault, *names,
+               stack.candidate, "python", "-m", "app.core.host_operator", "admin-account", "make"]
+    began = time.monotonic()
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=180, env={**compose_environment(), **handed})
+    finally:
+        took = time.monotonic() - began
+        if run(["docker", "ps", "-aq", "--filter", f"name=^{name}$"], timeout=60).stdout.strip():
+            run(["docker", "rm", "-f", name], timeout=60)
+    lines = [line for line in (done.stdout or "").splitlines() if line.strip().startswith("{")]
+    try:
+        answer = json.loads(lines[-1]) if lines else {}
+    except ValueError:
+        answer = {}
+    return took, done.returncode, answer
+
+
+def test_make_answers_within_its_alarm_on_a_small_server(off, record_property):
+    """The host's admin-account make on a small server: a deployment under the personal profile may run on one vCPU
+    and 1 GB, and a managing operator's tooling gives up on the command after ALARM_SECONDS. While a run is open, the
+    command makes an account MAKES times, each in a container of its own with those limits (the time includes that
+    container's start, which the tooling's docker exec does not pay); the worst time is reported, and is within the
+    alarm. Each account is removed and the run stopped, whatever happened."""
+    stack = off
+    stack.start(minutes=10)
+    names, times, removed = [], [], []
+    try:
+        for _ in range(MAKES):
+            took, code, answer = _make_on_a_small_server(stack)
+            made = answer.get("username") if isinstance(answer.get("username"), str) else ""
+            if made:
+                names.append(made)
+            # Judged before the assert, and shown on a failure without the link: its token is the account's way in,
+            # and pytest's account of a failed assert prints what its expression read.
+            good = code == 0 and answer.get("ok") is True and made.startswith("run-admin-")
+            shown = {key: value for key, value in answer.items() if key != "path"}
+            assert good, (code, shown)
+            times.append(took)
+    finally:
+        for made in names:
+            removed.append(stack.host("admin-account", "remove", "--username", made, "--confirm-username", made))
+        stack.stop()
+    assert all(code == 0 and answer.get("removed") == 1 for answer, code in removed), removed
+    assert [_account(stack, made) for made in names] == [None] * MAKES
+    worst = max(times)
+    record_property("worst_seconds", round(worst, 2))
+    print(f"\nadmin-account make on {SMALL_CPUS} vCPU and {SMALL_MEMORY}: " + ", ".join(f"{t:.2f} s" for t in times)
+          + f"; the worst {worst:.2f} s (the tooling waits {ALARM_SECONDS:.0f} s).")
+    assert worst < ALARM_SECONDS, times
 
 
 def test_where_api_use_https_is_false_it_serves_plain_http(stack):

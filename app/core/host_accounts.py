@@ -40,6 +40,9 @@ from app.core.credential_changes import HOST_OPERATOR
 # Who the records and the notices name for a change made here: no account (its id is None), the server's operator.
 HOST = types.SimpleNamespace(id=None, username=HOST_OPERATOR)
 BY = "host operator"
+# The server itself, as the actor of what it does on its own (the sweeper's deletion of a temporary administrator,
+# app/core/run_admins.py): its rows name no one.
+SYSTEM = None
 
 # The turn every invitation made here takes before it counts the places (PostgreSQL's advisory locks: a class of its
 # own, app/core/one_at_a_time.py lists the others).
@@ -82,14 +85,23 @@ IN_AN_OPEN_CASE = ("{name} or a vault {name} owns is in an open compliance case:
                    "the case is open." + NOTHING_DELETED)
 # The case named in AN_AUDITOR for an administrator who may not read it.
 SOME_CASE = "a compliance case"
+# The account was deleted by another deletion while this one waited for its turn.
+GONE_MEANWHILE = "The account {name!r} was deleted meanwhile, by another deletion." + NOTHING_DELETED
+
+# Why delete_person refused, in a word a caller can act on (Refused.why): a legal hold keeps the person or a vault of
+# theirs, a compliance case keeps them (an open case, or one they are the auditor of), the last administrator who can
+# act, or another deletion came first.
+HELD, IN_CASE, LAST_ADMINISTRATOR, GONE = "legal_hold", "compliance_case", "last_administrator", "gone"
 
 
 class Refused(Exception):
     """A refusal, with the answer the host command gives for it (exit status 2): the sentence that says why, and
-    anything a tool reads beside it (``full`` when the deployment has no place left)."""
+    anything a tool reads beside it (``full`` when the deployment has no place left). ``why``, when given, says why in
+    a word (GONE, ...), for a caller that acts on it; it is not part of the answer."""
 
-    def __init__(self, message: str, **extra):
+    def __init__(self, message: str, *, why: Optional[str] = None, **extra):
         super().__init__(message)
+        self.why = why
         self.answer = {"ok": False, "error": message, **extra}
 
 
@@ -114,18 +126,23 @@ def _pending(query, now: datetime):
 
 def places_taken(db, now: Optional[datetime] = None) -> tuple:
     """(active accounts, invitations not yet used): what PLAN_MAX_USERS counts (:func:`check_a_place`). An account
-    counts while it is active; an invitation while it can still be used. Both in one statement, so both are read in
-    one snapshot: an acceptance (an invitation used, an account made, in one commit) is counted once, never in
-    neither. Each count has an index of its own (:data:`PLACES_INDEXES`)."""
+    counts while it is active, unless it is a temporary administrator (made for a run of the administration on
+    demand, app/core/run_admins.py: no person, so an invitation during a run is judged as it would be outside one);
+    an invitation while it can still be used. All in one statement, so all are read in one snapshot: an acceptance
+    (an invitation used, an account made, in one commit) is counted once, never in neither. Each count has an index
+    of its own (:data:`PLACES_INDEXES`; the temporary administrators', ix_users_admin_run_id): the active accounts are
+    counted from their index alone, and the few temporary administrators among them taken off."""
     from sqlalchemy import func, select
     from app.core.models import AccountInvitation, User
     now = now or datetime.utcnow()
     accounts = select(func.count(User.id)).where(User.is_active == True).scalar_subquery()  # noqa: E712
+    for_a_run = select(func.count(User.id)).where(User.admin_run_id.isnot(None),
+                                                  User.is_active == True).scalar_subquery()  # noqa: E712
     pending = select(func.count(AccountInvitation.id)).where(
         AccountInvitation.revoked_at.is_(None), AccountInvitation.accepted_at.is_(None),
         AccountInvitation.expires_at > now).scalar_subquery()
-    counted = db.execute(select(accounts, pending)).one()
-    return int(counted[0] or 0), int(counted[1] or 0)
+    counted = db.execute(select(accounts, for_a_run, pending)).one()
+    return int(counted[0] or 0) - int(counted[1] or 0), int(counted[2] or 0)
 
 
 # What a path asks a place for (check_a_place's ``own``): an account made or brought back (it takes a place); the
@@ -672,74 +689,93 @@ def suspend_instead(db, user) -> dict:
     return {"instead": SUSPEND}
 
 
-def delete_person(db, api, user) -> dict:
+def delete_person(db, api, user, *, by=HOST, record_refusals: bool = True) -> dict:
     """``delete-person --with-data``: see the module's text. The refusals come first, each before anything is
     changed and in the order of the locks an administrator's deletion takes (the turn of holds and deletions, then
     the vault rows, then the account's turn at its sessions, then the administrators' rows: app/services/sign_in.py,
-    "The order of the locks"); a hold refusal is recorded under its case. Then, in one transaction, as when an
-    administrator deletes an account: the zero-knowledge vaults of other people where it held the current key marked
-    as owing a rotation, its standing lost, then each vault it owns with its rows, and the account, each with its
-    record. Once that has committed, each vault's directory is removed, the account's deletion is recorded with what
-    went, and what the lost standing tells is told. Returns the counts of what went: ``vaults``, ``files`` and
+    "The order of the locks"); a hold refusal is recorded under its case (unless ``record_refusals`` is false: a
+    caller that tries again on every pass records it once). Each refusal is a Refused whose ``why`` says it in a word.
+    Then, in one transaction, as when an administrator deletes an account: the zero-knowledge vaults of other people
+    where it held the current key marked as owing a rotation, its standing lost, then each vault it owns with its
+    rows, and the account, each with its record. Whatever the caller added to the session before goes in the same
+    transaction. Once that has committed, each vault's directory is removed, the account's deletion is recorded with
+    what went, and what the lost standing tells is told. Returns the counts of what went: ``vaults``, ``files`` and
     ``bytes`` (the files' sizes as the database holds them), and ``dirs_left``: the vaults' directories still on the
-    disk (a removal that failed; the pruner removes them later, app/core/deleted_vault_dirs.py)."""
+    disk (a removal that failed; the pruner removes them later, app/core/deleted_vault_dirs.py).
+
+    ``by`` is who deletes: the server's operator on the host (HOST, the default), whose rows say so, or the server
+    itself (SYSTEM)."""
     from sqlalchemy import func
     from app.api.ecc_router import record_rotations_owed_by
     from app.core import hold_refusals
     from app.core.admin_power import holds_admin_role
     from app.core.authorization import PermissionService
     from app.core.last_admin import LAST_ADMIN_DETAIL, removes_last_admin
-    from app.core.models import File, Vault
+    from app.core.models import File, User, Vault
     from app.services.audit_logger import AuditLogger
     from app.services.vault_service import VaultService
     name, user_id = user.username, user.id
+    signed = {"by": BY} if by is HOST else {}
+
+    def refused_under_a_hold(kind, keeping, **about):
+        if record_refusals:
+            hold_refusals.record(db, by, kind, keeping, **about)
+        else:
+            db.rollback()
+
     # A held case about the person (its custodian) keeps the account; asked in the turn of holds and deletions,
     # before any vault row is locked, as the administrators' deletion asks it.
     keeping = hold_refusals.custodian_keeping(db, user.id)
     if keeping is not None:
-        hold_refusals.record(db, HOST, hold_refusals.ACCOUNT, keeping, target=user)
-        raise Refused(hold_refusals.account_text(keeping) + NOTHING_DELETED, **suspend_instead(db, user))
+        refused_under_a_hold(hold_refusals.ACCOUNT, keeping, target=user)
+        raise Refused(hold_refusals.account_text(keeping) + NOTHING_DELETED, why=HELD, **suspend_instead(db, user))
     owned = [vid for (vid,) in db.query(Vault.id).filter(Vault.owner_id == user.id).order_by(Vault.id).all()]
     for vault_id in owned:
         keeping = hold_refusals.vault_keeping(db, vault_id)
         if keeping is not None:
-            hold_refusals.record(db, HOST, hold_refusals.VAULT, keeping, vault_id=vault_id)
+            refused_under_a_hold(hold_refusals.VAULT, keeping, vault_id=vault_id)
             raise Refused(hold_refusals.vault_text(keeping).replace(" Your administrator can tell you more.", "")
-                          + NOTHING_DELETED, **suspend_instead(db, user))
-    why = case_refusal(db, user, owned)
-    if why is not None:
+                          + NOTHING_DELETED, why=HELD, **suspend_instead(db, user))
+    in_the_way = case_refusal(db, user, owned)
+    if in_the_way is not None:
         db.rollback()
-        raise Refused(why, **suspend_instead(db, user))
+        raise Refused(in_the_way, why=IN_CASE, **suspend_instead(db, user))
 
     # Vault rows first (a rotation holding one goes on to write key rows, which lock the users they name), then the
     # account's turn at its sessions, then the last-administrator check, which locks every administrator's row.
     record_rotations_owed_by(db, user.id)
     api._sessions_turn(db, user.id)
+    # Read again in the account's turn: another deletion of it that ended meanwhile leaves nothing to delete, and
+    # its record is not written twice.
+    if db.query(User.id).filter(User.id == user_id).first() is None:
+        db.rollback()
+        raise Refused(GONE_MEANWHILE.format(name=name), why=GONE)
     if holds_admin_role(user) and removes_last_admin(db, user):
         db.rollback()
-        raise Refused(LAST_ADMIN_DETAIL + NOTHING_DELETED)
+        raise Refused(LAST_ADMIN_DETAIL + NOTHING_DELETED, why=LAST_ADMINISTRATOR)
 
     files, size = (db.query(func.count(File.id), func.coalesce(func.sum(File.size_bytes), 0))
                    .filter(File.vault_id.in_(owned)).one()) if owned else (0, 0)
-    lost = api._account_lost_standing(db, user, actor=HOST, because="deleted")
+    lost = api._account_lost_standing(db, user, actor=by, because="deleted")
     service = VaultService(db, PermissionService(db))
     logger = AuditLogger(db)
     vaults = db.query(Vault).filter(Vault.id.in_(owned)).order_by(Vault.id).all() if owned else []
     for vault in vaults:
         # None for a zero-knowledge vault without a label: its name is sealed in the browser (as delete_vault says).
         vault_name = str(vault.name) if vault.name else None
-        db.add(logger.build_row(action="vault_deleted", status="success", user=HOST, resource_type="vault",
-                                resource_id=str(vault.id), details={"vault_name": vault_name, "by": BY}))
+        db.add(logger.build_row(action="vault_deleted", status="success", user=by, resource_type="vault",
+                                resource_id=str(vault.id), details={"vault_name": vault_name, **signed}))
     try:
         # In a few statements, not a file at a time: a person within the free limits may hold tens of thousands of
         # files. The vaults trigger refuses a held vault's deletion as its statement runs.
-        service.delete_vaults_rows_at_once(owned, HOST_OPERATOR)
+        service.delete_vaults_rows_at_once(owned, getattr(by, "username", None))
         db.delete(user)
         db.commit()
     except Exception as exc:
         db.rollback()
         if hold_refusals.is_trigger_refusal(exc):
-            raise Refused(_held_meanwhile(db, owned) + NOTHING_DELETED, **suspend_instead(db, user))
+            raise Refused(_held_meanwhile(db, owned, by, record=record_refusals) + NOTHING_DELETED, why=HELD,
+                          **suspend_instead(db, user))
         raise
     # The directories once the rows are gone, never before (as a vault's own deletion removes it). What could not be
     # removed is said, in the answer and in the account's record; the pruner's pass removes it later, an hour after
@@ -749,10 +785,10 @@ def delete_person(db, api, user) -> dict:
         service.remove_vault_dir(vault_id)
         if service._get_vault_path(vault_id).exists():
             dirs_left += 1
-    logger.log_action(action="user_deleted", status="success", user=HOST, resource_type="user",
+    logger.log_action(action="user_deleted", status="success", user=by, resource_type="user",
                       resource_id=str(user_id),
                       details={"deleted_username": name, "vaults": len(owned), "file_count": int(files),
-                               "bytes": int(size), "dirs_left": dirs_left, "by": BY})
+                               "bytes": int(size), "dirs_left": dirs_left, **signed})
     api._announce_lost_standing(db, lost)
     return {"vaults": len(owned), "files": int(files), "bytes": int(size), "dirs_left": dirs_left}
 
@@ -760,10 +796,10 @@ def delete_person(db, api, user) -> dict:
 HELD_MEANWHILE = "A legal hold was placed on a vault of this person's while it was being deleted."
 
 
-def _held_meanwhile(db, owned) -> str:
+def _held_meanwhile(db, owned, by=HOST, *, record: bool = True) -> str:
     """The database refused to delete a vault (the vaults trigger: a hold placed after the checks above): the
-    refusal recorded under the case that holds the vault, as a vault's own deletion records it
-    (app/api/api_server.py delete_vault), and its sentence. Never raises."""
+    refusal recorded under the case that holds the vault as ``by``'s (unless ``record`` is false), as a vault's own
+    deletion records it (app/api/api_server.py delete_vault), and its sentence. Never raises."""
     from app.core import hold_refusals
     held, keeping = None, None
     try:
@@ -775,7 +811,8 @@ def _held_meanwhile(db, owned) -> str:
     except Exception:  # noqa: BLE001 -- the refusal stands without naming its case
         db.rollback()
         keeping = None
-    hold_refusals.record(db, HOST, hold_refusals.VAULT, keeping or hold_refusals.Keeping(), vault_id=held)
+    if record:
+        hold_refusals.record(db, by, hold_refusals.VAULT, keeping or hold_refusals.Keeping(), vault_id=held)
     if keeping is None:
         return HELD_MEANWHILE
     return hold_refusals.vault_text(keeping).replace(" Your administrator can tell you more.", "")
@@ -787,20 +824,28 @@ def status_counts(db, now: Optional[datetime] = None) -> dict:
     """What status says of the deployment from the database's own totals, counts only (never a walk over files):
     ``people`` (``total`` accounts, ``active``, ``suspended``, and ``invited_pending``: invitations not yet used),
     ``storage`` (``used_bytes``, what the deployment's storage limit counts; ``limit_bytes``, that limit or None),
-    and ``vaults`` (the active vaults)."""
+    ``vaults`` (the active vaults), and ``temporary_administrators`` (``current``: those of the open run of the
+    administration on demand; ``left_over``: those of earlier runs not yet removed, app/core/run_admins.py), who are
+    no people and are left out of ``people``. On a database the first start of this release has not brought up to
+    date yet (status is answered before the app), none is counted apart and every account is a person, as before."""
     from sqlalchemy import func
+    from app.core import run_admins
     from app.core.models import AccountInvitation, User, Vault
     from app.services import vault_service
     now = now or datetime.utcnow()
-    total = db.query(func.count(User.id)).scalar() or 0
-    active = db.query(func.count(User.id)).filter(User.is_active == True).scalar() or 0  # noqa: E712
+    people = db.query(func.count(User.id))
+    if run_admins.column_present(db):
+        people = people.filter(User.admin_run_id.is_(None))
+    total = people.scalar() or 0
+    active = people.filter(User.is_active == True).scalar() or 0  # noqa: E712
     pending = _pending(db.query(func.count(AccountInvitation.id)), now).scalar() or 0
     vaults = db.query(func.count(Vault.id)).filter(Vault.is_active == True).scalar() or 0  # noqa: E712
     return {"people": {"total": int(total), "active": int(active), "suspended": int(total) - int(active),
                        "invited_pending": int(pending)},
             "storage": {"used_bytes": int(vault_service.deployment_storage_used(db)),
                         "limit_bytes": vault_service.deployment_storage_limit_bytes(db)},
-            "vaults": int(vaults)}
+            "vaults": int(vaults),
+            "temporary_administrators": run_admins.counts(db)}
 
 
 COUNTS_FAILED = ("The database could not be read, so people, storage and vaults are not given; the rest of the "
@@ -820,7 +865,8 @@ def counts_from_the_database(seconds: float = COUNTS_SECONDS) -> dict:
     import traceback
 
     def unavailable(why):
-        return {"people": None, "storage": None, "vaults": None, "counts_unavailable": why}
+        return {"people": None, "storage": None, "vaults": None, "temporary_administrators": None,
+                "counts_unavailable": why}
     try:
         from app.core import database
         database.initialize_consumers()

@@ -101,6 +101,48 @@ def test_the_guide_and_the_readme_say_how_sftp_agrees_its_keys():
     assert "in the one-container shape the whole vault stops with it" in guide
 
 
+def test_the_guide_says_what_the_administration_on_demand_asks_and_what_a_temporary_administrator_leaves():
+    """Where the administration is served on demand it always asks a code from an authenticator app
+    (app/core/admin_run.py code_always_asked), and its temporary administrators (app/core/run_admins.py) are named by
+    the drawn form, removed with no name only when left over, and leave behind what they changed, each undone by
+    someone the guide names."""
+    from app.core import admin_run, credential_changes, run_admins
+    checklist = _flat(_section(_guide(), "## The checklist"))
+    assert "**Serve the administration on demand** (`ADMIN_SURFACE=on_demand`)" in checklist
+    assert ("It always asks for the password and a code from an authenticator app (or a recovery code), whatever the "
+            "sign-in settings say") in checklist
+    assert "whatever the sign-in settings say" in " ".join(admin_run.code_always_asked.__doc__.split())
+    section = _flat(_section(_guide(), "## The administration on demand"))
+    assert "[Administration on its own address](../../README.md#administration-on-its-own-address)" in section
+    assert run_admins.PREFIX == "run-admin-" and run_admins.DRAWN.pattern == "run-admin-[0-9a-f]{20}"
+    assert credential_changes.WINDOW.days == 14
+    for words in (
+            "`python dockvault.py admin account`", "named `run-admin-` and 20 random hex characters",
+            "its one-time link goes to the terminal only", "signs in by its name even where people sign in by email "
+            "address", "`admin account remove` with no name removes only those left over from earlier runs",
+            "It may not make itself or anyone else an administrator, change anyone's role or what people may do, or "
+            "reach the sign-in or standing of an account the administration admits",
+            "it may not change the sign-in providers, the accounts linked to them or the administrator requests they "
+            "raise", "it asks for nothing that waits past its run", "it leaves behind no credential that signs in",
+            "A step it may not take is refused with a sentence that says who can take it: an administrator with an "
+            "account of their own, the person themselves (under Your account), or the server's operator on the host",
+            "or kept as a user, switched off and locked, while a legal hold or a compliance case names it",
+            "the first change in 14 days",
+            # what can stand after it, and who undoes each
+            "### What can stand after it", "Any administrator can revoke it", "Any administrator can raise them again",
+            "Clear them on the host with `python dockvault.py admin access clear`",
+            "Any administrator can change it back",
+            # the limits
+            "refuse that account to everyone who comes through the same gateway",
+            "found only when the operator says it did not work",
+            "stays active until a sweep switches it off",
+            # going back
+            "a release before 0.39.0 refuses to start", "0.38.2 asks there what the sign-in settings ask"):
+        assert words in section, words
+    raw = _section(_guide(), "## The administration on demand")
+    assert [line for line in raw.splitlines() if len(line) > 120] == []
+
+
 def test_the_guide_and_the_readme_keep_from_a_providers_hold_only_an_auditor_right_in_force(monkeypatch):
     """A provider's hold reaches every account but an administrator and the holder of an auditor right in force
     (app/services/sso_freshness.py may_be_held): a right that is only proposed, or is suspended, is held like any

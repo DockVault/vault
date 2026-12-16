@@ -394,6 +394,28 @@ ACTIONS: Tuple[AuditAction, ...] = (
     AuditAction("admin_surface_stopped", "administration", "Administration on demand closed", "notice"),
     AuditAction("admin_surface_ended", "administration", "Administration on demand ended (time up, or it stopped)",
                 "notice", automatic=True),
+    # A temporary administrator made from the host for the open run (app/core/run_admins.py): the row names the
+    # account (target_username; its id is the resource), the run and its end, and the id the operator's tooling gave
+    # (operator_ref), when it gave one.
+    AuditAction("run_administrator_created", "administration", "Temporary administrator made for this run", "warning"),
+    # Once its run is closed, a temporary administrator is switched off by the server (app/core/run_admins.py). When
+    # the database refuses that, the row names the account (target_username; its id is the resource) and its run, and
+    # says what was left (outcome): switched off with its sessions and links ended, what it asked for settled at its
+    # deletion (switched_off_unsettled); or still active, tried again at the next pass (still_active).
+    AuditAction("run_administrator_switch_off_failed", "administration",
+                "A temporary administrator could not be switched off in full", "warning", automatic=True),
+    # Then it is removed (app/core/run_admins.py): by the server's sweeper once its run is closed, or by the server's
+    # operator from the host (admin-account remove; then the row says so, by). The row names the account and its run,
+    # says whether it was deleted or, kept by a legal hold or a compliance case, demoted and locked instead
+    # (outcome: deleted, disabled), why (reason: the run's close, removed_by_operator, link_taken, or the deletion's
+    # refusal), and how many changes it made to other accounts and to the administration, its security and its
+    # compliance (accounts_changed, administration_changed), counted at its removal.
+    AuditAction("run_administrator_removed", "administration", "Temporary administrator removed", "notice",
+                automatic=True),
+    # The server's operator found the account's one-time link used by someone else and removed it
+    # (admin-account remove --link-taken): the account and its run.
+    AuditAction("run_administrator_link_taken", "security", "A temporary administrator's link was used by someone else",
+                "warning"),
     # At the first start that runs another DEPLOYMENT_PROFILE (app/core/deployment_profile.py): the row's details
     # give the old profile and the new.
     AuditAction("deployment_profile_changed", "administration", "Deployment profile changed", "warning",
@@ -434,11 +456,12 @@ ACTIONS: Tuple[AuditAction, ...] = (
     # check turned off, without carrying the password: refused, nothing saved or sent (app/core/mail_relay.py).
     AuditAction("mail_relay_change_refused", "security", "Mail server change without its password refused",
                 "warning"),
-    # A reset link someone made for another account, used when its maker could no longer make it (demoted,
-    # deactivated, locked, deleted, the permission taken away, or the account made an administrator):
-    # refused like an unknown link, and revoked (app/core/account_authority.py, link_refusal).
-    AuditAction("password_reset_link_refused", "security", "Reset link refused: its maker may no longer make it",
-                "warning"),
+    # A reset link that may not be used, refused like an unknown link and revoked; ``reason`` says why: one someone
+    # made for another account, used when its maker could no longer make it (demoted, deactivated, locked, deleted,
+    # the permission taken away, or the account made an administrator: app/core/account_authority.py,
+    # link_refusal); one for an account that signs in only through its provider (sso_only); a temporary
+    # administrator's, presented where or when its run is not served (outside_its_run: app/core/run_admins.py).
+    AuditAction("password_reset_link_refused", "security", "Reset link refused and revoked", "warning"),
     AuditAction("security_alert_resolved", "security", "Security alert resolved", "notice"),
     AuditAction("vault_cap_denied", "security", "Vault action outside the credential's rights refused", "warning"),
     AuditAction("vault_scope_denied", "security", "Vault outside the granted scope refused", "warning"),

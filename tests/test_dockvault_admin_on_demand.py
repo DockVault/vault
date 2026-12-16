@@ -1,7 +1,8 @@
 """dockvault.py and the administration on demand (ADMIN_SURFACE=on_demand): the compose file that publishes its port on
 this host's loopback, named only while .env serves it on demand; `admin start | stop | status`, which run the host
-command in the web container; `admin access` and `admin access clear`; what setup writes for it; and the README's
-section on it, whose commands the tool takes.
+command in the web container; `admin account`, `admin account list` and `admin account remove`, its temporary
+administrators; `admin access` and `admin access clear`; what setup writes for it; and the README's section on it,
+whose commands the tool takes.
 
 Offline: the container is a stand-in that records what it was asked and answers as the host command does
 (app/core/host_operator.py, before_the_app); a clock that moves only when the tool sleeps stands in for time. The
@@ -11,8 +12,10 @@ test here that renders the compose files with Docker is marked docker.
 import argparse
 import datetime
 import importlib.util
+import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -76,19 +79,39 @@ ACCESS = {"ok": True, "deployment": {"networks": ["gateway"], "hosts": []},
           "warnings": ["ADMIN_ALLOWED_NETWORKS lists the container's gateway (172.18.0.1): it is safe only so."]}
 
 
+# The host command's status when a test scripts none: it counts no temporary administrator.
+STATUS = {"ok": True, "surface": "user"}
+
+
 class _Tool:
     """Stands in for the host command in the container: records each call, answers from a script (a list is
-    answered in turn, its last answer again once the others are used)."""
+    answered in turn, its last answer again once the others are used). The host command's status, which admin status
+    asks for its counts, answers STATUS unless the script names it."""
 
     def __init__(self, answers):
         self.calls = []
+        self.options = []        # each call's keyword arguments, beside its arguments in ``calls``
         self.answers = {k: list(v) if isinstance(v, list) else [v] for k, v in answers.items()}
+        self.answers.setdefault("status", [STATUS])
 
-    def __call__(self, *tool_args):
+    def __call__(self, *tool_args, **options):
         self.calls.append(list(tool_args))
-        key = " ".join(tool_args[:2]) if tool_args[0] == "admin-surface" else tool_args[0]
+        self.options.append(options)
+        key = " ".join(tool_args[:2]) if tool_args[0] in ("admin-surface", "admin-account") else tool_args[0]
         queue = self.answers[key]
         return queue.pop(0) if len(queue) > 1 else queue[0]
+
+
+class _Terminal(io.StringIO):
+    """Stands in for the controlling terminal: what was written to it is kept in ``shown`` once it is closed."""
+
+    def __init__(self, shown):
+        super().__init__()
+        self.shown = shown
+
+    def close(self):
+        self.shown.append(self.getvalue())
+        super().close()
 
 
 def _refusing_tool(*_a):
@@ -116,6 +139,10 @@ def _app(tmp_path, monkeypatch, env_text, answers=None):
     monkeypatch.setattr(app, "_run_account_tool", tool if answers is not None else _refusing_tool)
     clock = _Clock()
     app._admin_clock, app._admin_sleep = clock, clock.sleep
+    # The terminal a one-time link is shown on: what it was given is in app.shown. A file is never written.
+    app.shown = []
+    monkeypatch.setattr(app, "_terminal", lambda: _Terminal(app.shown))
+    monkeypatch.setattr(app, "_write_secret_file", lambda *a: pytest.fail("a file was written"))
     return app, tool, clock
 
 
@@ -245,7 +272,8 @@ def test_compose_renders_the_publish_on_the_loopback_only_on_demand(tmp_path):
 def test_the_menu_has_an_administration_group_and_the_command_exists():
     assert "admin" in {k for k, _ in dv.MENU}
     assert all(ord(ch) < 128 for ch in dict(dv.MENU)["admin"] + "".join(label for _k, label in dv.ADMIN_ACTIONS))
-    assert [k for k, _ in dv.ADMIN_ACTIONS] == ["start", "stop", "status", "access", "access-clear"]
+    assert [k for k, _ in dv.ADMIN_ACTIONS] == ["start", "stop", "status", "access", "access-clear", "account",
+                                                "account-list", "account-remove"]
     assert "Administration" in dv.__doc__
 
 
@@ -253,11 +281,12 @@ def test_status_while_it_runs_says_until_when_and_how_to_reach_it(tmp_path, monk
     app, tool, _ = _app(tmp_path, monkeypatch, ON_DEMAND_ENV, {"admin-surface status": _running(30)})
     app.admin(_admin("status"))
     out = capsys.readouterr().out
-    assert tool.calls == [["admin-surface", "status"]]
+    assert tool.calls == [["admin-surface", "status"], ["status"]]
     assert "The administration is running until " in out and " UTC (" in out and "30 minutes left" in out
     assert "published on this server's loopback only (127.0.0.1:8001)" in out
     assert "127.0.0.1 vault.example.com" in out and "https://vault.example.com:8001" in out
-    assert "Do not accept that warning" in out and "password and an authenticator code" in out
+    assert "Do not accept that warning" in out and "password and a code from your authenticator app" in out
+    assert "temporary administrator" not in out
 
 
 def test_the_tunnel_goes_to_the_servers_ssh_address_not_the_name_the_hosts_line_maps_here():
@@ -335,10 +364,22 @@ def test_minutes_outside_the_limit_are_refused_before_the_vault_is_asked(tmp_pat
     assert "Nothing was started." in out
 
 
-@pytest.mark.parametrize("argv, said", [(("stop", "--minutes", "5"), "--minutes goes with admin start only"),
-                                        (("status", "clear"), "clear goes with admin access only"),
-                                        (("start", "--confirm", "clear-admin-access"),
-                                         "--confirm goes with admin access clear only")])
+@pytest.mark.parametrize("argv, said", [
+    (("stop", "--minutes", "5"), "--minutes goes with admin start only"),
+    (("status", "clear"), "clear goes with admin access only"),
+    (("account", "clear"), "clear goes with admin access only"),
+    (("start", "--confirm", "clear-admin-access"), "--confirm goes with admin access clear only"),
+    (("status", "remove"), "remove goes with admin account only"),
+    (("access", "list"), "list goes with admin account only"),
+    (("account", "--username", "run-admin-0123456789abcdef0123"), "--username goes with admin account remove only"),
+    (("account", "list", "--username", "run-admin-0123456789abcdef0123"),
+     "--username goes with admin account remove only"),
+    (("status", "--username", "run-admin-0123456789abcdef0123"), "--username goes with admin account remove only"),
+    (("account", "remove", "--confirm-username", "run-admin-0123456789abcdef0123"),
+     "--confirm-username goes with admin account remove --username NAME only"),
+    (("account", "remove", "--minutes", "5"), "--minutes goes with admin start only"),
+    (("account", "remove", "--link-taken"), "--link-taken goes with admin account remove --username NAME only"),
+    (("account", "--link-taken"), "--link-taken goes with admin account remove --username NAME only")])
 def test_arguments_that_do_not_go_together_are_refused_before_the_vault_is_asked(tmp_path, monkeypatch, capsys,
                                                                                  argv, said):
     app, _tool, _ = _app(tmp_path, monkeypatch, ON_DEMAND_ENV)
@@ -454,7 +495,7 @@ def test_the_menu_entries_run_the_same(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr("builtins.input", lambda prompt="": next(typed))
     app.admin(None)
     app.admin(None)
-    assert tool.calls == [["admin-surface", "stop"], ["admin-surface", "status"]]
+    assert tool.calls == [["admin-surface", "stop"], ["admin-surface", "status"], ["status"]]
     assert "Administration" in capsys.readouterr().out
     assert app.handler("admin") == app.admin
 
@@ -462,10 +503,21 @@ def test_the_menu_entries_run_the_same(tmp_path, monkeypatch, capsys):
 def test_the_command_line_reaches_the_handler(tmp_path, monkeypatch):
     seen = []
     monkeypatch.setattr(dv.DockVault, "admin", lambda self, args=None: seen.append(
-        (args.admin_action, args.admin_what, args.minutes, args.confirm)))
+        (args.admin_action, args.admin_what, args.minutes, args.confirm, args.username, args.confirm_username,
+         args.link_taken)))
     assert dv.main(["admin", "start", "--minutes", "30"]) == 0
     assert dv.main(["admin", "access", "clear", "--confirm", "clear-admin-access"]) == 0
-    assert seen == [("start", None, "30", None), ("access", "clear", None, "clear-admin-access")]
+    assert dv.main(["admin", "account"]) == 0
+    assert dv.main(["admin", "account", "list"]) == 0
+    assert dv.main(["admin", "account", "remove", "--username", "run-admin-0123456789abcdef0123",
+                    "--confirm-username", "run-admin-0123456789abcdef0123"]) == 0
+    name = "run-admin-0123456789abcdef0123"
+    assert seen == [("start", None, "30", None, None, None, False),
+                    ("access", "clear", None, "clear-admin-access", None, None, False),
+                    ("account", None, None, None, None, None, False), ("account", "list", None, None, None, None, False),
+                    ("account", "remove", None, None, name, name, False)]
+    assert dv.build_parser().parse_args(["admin", "account", "remove", "--username", name, "--confirm-username", name,
+                                         "--link-taken"]).link_taken is True
     with pytest.raises(SystemExit):
         dv.build_parser().parse_args(["admin", "restart"])
 
@@ -481,7 +533,412 @@ def test_the_tool_runs_the_host_command_in_the_web_container(tmp_path, monkeypat
         return type("R", (), {"returncode": 0, "stdout": json.dumps(OFF) + "\n", "stderr": ""})()
     monkeypatch.setattr(app, "_run_dc", run_dc)
     app.admin(_admin("status"))
-    assert seen == [("exec", "-T", "vault", "python", "-m", "app.core.host_operator", "admin-surface", "status")]
+    assert seen == [("exec", "-T", "vault", "python", "-m", "app.core.host_operator", "admin-surface", "status"),
+                    ("exec", "-T", "vault", "python", "-m", "app.core.host_operator", "status")]
+
+
+# --- admin account: the temporary administrators -----------------------------------------------------------------
+
+DRAWN = "run-admin-0123456789abcdef0123"
+TOKEN = "q7Lm2-Xw_9zR4tY8uP0aB3cD6eF1gH5iJ"
+
+
+def _made(minutes=15, **extra):
+    return {"ok": True, "username": DRAWN, "path": "/#reset=" + TOKEN, "token_expires_at": _until(minutes),
+            "run_id": "0" * 32, "run_until": _until(30), "told": 2, **extra}
+
+
+def _removed(**counts):
+    return {"ok": True, **{"removed": 0, "disabled": 0, "kept": 0, "not_removed": 0, "left_over": 0,
+                           "kept_current": 0, **counts}}
+
+
+LISTING = {"ok": True, "run_id": "1" * 32, "left_over": 1, "last_run": None, "accounts": [
+    {"username": "run-admin-ffffffffffffffffffff", "run_id": "2" * 32, "current": False, "active": False,
+     "link_used": True, "set_up": True, "made_at": "2026-12-14T09:00:00Z"},
+    {"username": DRAWN, "run_id": "1" * 32, "current": True, "active": True, "link_used": False, "set_up": False,
+     "made_at": "2026-12-15T10:00:00Z"}]}
+
+
+def _clock_words(until):
+    ends = datetime.datetime.strptime(until, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+    return "%s UTC (%s here)" % (ends.strftime("%H:%M"), ends.astimezone().strftime("%H:%M"))
+
+
+def test_admin_account_prints_the_name_link_and_end(tmp_path, monkeypatch, capsys):
+    """The name and what to do with the link go to the output; the link, whole, goes to the terminal alone, built on
+    the address the operator opens the administration at, and never to a file."""
+    made = _made()
+    app, tool, _ = _app(tmp_path, monkeypatch, ON_DEMAND_ENV, {"admin-surface status": _running(30),
+                                                                "admin-account make": made})
+    app.admin(_admin("account"))
+    out = " ".join(capsys.readouterr().out.split())
+    assert tool.calls == [["admin-surface", "status"], ["admin-account", "make"]]
+    assert app.shown == ["\n  One-time link for %s (shown once, on this terminal only):\n    "
+                         "https://vault.example.com:8001/#reset=%s\n\n" % (DRAWN, TOKEN)]
+    assert TOKEN not in out and "#reset=" not in out
+    assert "Made the temporary administrator %s for this run." % DRAWN in out
+    assert ("Open it once, within 15 minutes, to choose its password. It signs in only at the administration, only "
+            "until %s, asks for an authenticator app at its first sign-in, and is deleted when the administration "
+            "closes. Anyone who has this link before you can use it." % _clock_words(made["run_until"])) in out
+    assert "The other administrators were told (2)." in out
+
+
+@pytest.mark.parametrize("env_extra, published, link", [
+    ("ADMIN_HOST_PORT=9443\n", None, "https://vault.example.com:9443/#reset="),
+    ("", [("127.0.0.1", 9600)], "https://vault.example.com:9600/#reset="),
+    ("ADMIN_SURFACE_URL='https://admin.example.com:9443/'\n", None, "https://admin.example.com:9443/#reset="),
+    ("ADMIN_ALLOWED_HOSTS='admin.example.com'\n", None, "https://admin.example.com:8001/#reset=")])
+def test_the_link_is_built_on_the_address_the_administration_is_opened_at(tmp_path, monkeypatch, capsys, env_extra,
+                                                                          published, link):
+    app, _tool, _ = _app(tmp_path, monkeypatch, ON_DEMAND_ENV + env_extra, {"admin-surface status": _running(30),
+                                                                             "admin-account make": _made(minutes=4)})
+    if published is not None:
+        monkeypatch.setattr(app, "_admin_published", lambda inside: published)
+    app.admin(_admin("account"))
+    assert link + TOKEN + "\n" in app.shown[0]
+    assert "Open it once, within 4 minutes, to choose its password." in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("answer, said", [
+    (OFF, "The administration on demand is not running. Start it first: python dockvault.py admin start --minutes N."),
+    (STOPPING, "The administration on demand is not running. Start it first: python dockvault.py admin start "
+               "--minutes N."),
+    (_starting(), "The administration is still starting: ask again once python dockvault.py admin status says it "
+                  "runs.")])
+def test_admin_account_refuses_before_asking_when_not_running(tmp_path, monkeypatch, capsys, answer, said):
+    app, tool, _ = _app(tmp_path, monkeypatch, ON_DEMAND_ENV, {"admin-surface status": answer})
+    with pytest.raises(SystemExit) as stopped:
+        app.admin(_admin("account"))
+    assert stopped.value.code == 2
+    out = " ".join(capsys.readouterr().out.split())
+    assert said + " Nothing was made." in out
+    # The terminal was taken first, and closed with nothing written to it.
+    assert tool.calls == [["admin-surface", "status"]] and app.shown == [""]
+
+
+def test_admin_account_refuses_before_asking_without_a_terminal_or_a_publish(tmp_path, monkeypatch, capsys):
+    """The link goes to a terminal only: with none to show it on, nothing is made, and the vault is not asked anything.
+    Nor while the running container does not publish the administration, which nothing then reaches."""
+    app, tool, _ = _app(tmp_path, monkeypatch, ON_DEMAND_ENV, {"admin-surface status": _running(30)})
+    monkeypatch.setattr(app, "_terminal", lambda: None)
+    monkeypatch.setattr(dv, "on_windows", lambda: False)
+    with pytest.raises(SystemExit) as stopped:
+        app.admin(_admin("account"))
+    assert stopped.value.code == 2
+    out = " ".join(capsys.readouterr().out.split())
+    assert ("No terminal to show its one-time link on: the link goes to a terminal only, never to this output or to a "
+            "file. Run it in a terminal on this server. Nothing was made.") in out
+    assert "winpty" not in out
+    assert tool.calls == []
+    app, tool, _ = _app(tmp_path, monkeypatch, ON_DEMAND_ENV, {"admin-surface status": _running(30)})
+    monkeypatch.setattr(app, "_admin_published", lambda inside: [])
+    with pytest.raises(SystemExit) as stopped:
+        app.admin(_admin("account"))
+    assert stopped.value.code == 2
+    assert "does not publish it on this server's loopback" in capsys.readouterr().out
+    assert tool.calls == [["admin-surface", "status"]] and app.shown == [""]
+
+
+def test_a_refused_make_prints_the_vaults_sentence_and_shows_nothing(tmp_path, monkeypatch, capsys):
+    said = "The administration ends in under two minutes. Stop it and start it again for longer."
+    app, tool, _ = _app(tmp_path, monkeypatch, ON_DEMAND_ENV, {
+        "admin-surface status": _running(1), "admin-account make": {"ok": False, "error": said + ESC + "[31m"}})
+    with pytest.raises(SystemExit) as stopped:
+        app.admin(_admin("account"))
+    assert stopped.value.code == 2
+    out = capsys.readouterr().out
+    assert said in out and ESC not in out
+    assert tool.calls == [["admin-surface", "status"], ["admin-account", "make"]] and app.shown == [""]
+
+
+@pytest.mark.parametrize("change", [{"path": "/#reset=" + TOKEN + "\n" + ESC + "]0;x"}, {"path": "https://x/#reset=a"},
+                                    {"path": None}, {"username": "admin"}, {"username": DRAWN.upper()}])
+def test_an_answer_without_a_name_and_a_link_of_their_form_stops_and_shows_nothing(tmp_path, monkeypatch, capsys,
+                                                                                   change):
+    app, _tool, _ = _app(tmp_path, monkeypatch, ON_DEMAND_ENV, {"admin-surface status": _running(30),
+                                                                 "admin-account make": _made(**change)})
+    with pytest.raises(SystemExit) as stopped:
+        app.admin(_admin("account"))
+    assert stopped.value.code == 1
+    out = capsys.readouterr().out
+    assert "python dockvault.py admin account list" in out and TOKEN not in out and ESC not in out
+    assert app.shown == [""]
+
+
+def test_the_name_the_tool_takes_is_the_vaults_drawn_form():
+    source = (ROOT / "app" / "core" / "run_admins.py").read_text(encoding="utf-8")
+    assert 'DRAWN = re.compile(r"%s")' % dv.RUN_ADMIN_NAME.pattern in source
+    assert dv.RUN_ADMIN_NAME.fullmatch(DRAWN) and not dv.RUN_ADMIN_NAME.fullmatch(DRAWN.upper())
+
+
+def test_admin_status_counts_left_over_accounts(tmp_path, monkeypatch, capsys):
+    """admin status says how many temporary administrators the run has and how many earlier runs left, when either
+    is above 0, running or not; nothing when the deployment cannot count them."""
+    for counts, said in (({"current": 1, "left_over": 2}, "1 temporary administrator(s) for this run; 2 left over"),
+                         ({"current": 0, "left_over": 2}, "0 temporary administrator(s) for this run; 2 left over"),
+                         ({"current": 1, "left_over": 0}, "1 temporary administrator(s) for this run; 0 left over")):
+        for answer in (_running(30), OFF):
+            app, tool, _ = _app(tmp_path, monkeypatch, ON_DEMAND_ENV, {
+                "admin-surface status": answer, "status": dict(STATUS, temporary_administrators=counts)})
+            app.admin(_admin("status"))
+            out = " ".join(capsys.readouterr().out.split())
+            assert said + " from earlier runs (python dockvault.py admin account remove)" in out
+            assert tool.calls == [["admin-surface", "status"], ["status"]]
+            # The counts are asked quietly: a host command that fails leaves the line out, not admin status.
+            assert tool.options[1] == {"quiet": True}
+    for counts in ({"current": 0, "left_over": 0}, None, "x"):
+        app, _tool, _ = _app(tmp_path, monkeypatch, ON_DEMAND_ENV, {
+            "admin-surface status": _running(30), "status": dict(STATUS, temporary_administrators=counts)})
+        app.admin(_admin("status"))
+        assert "temporary administrator" not in capsys.readouterr().out
+    # A status the host command does not answer leaves the line out and fails nothing.
+    app, _tool, _ = _app(tmp_path, monkeypatch, ON_DEMAND_ENV, {"admin-surface status": _running(30),
+                                                                 "status": None})
+    app.admin(_admin("status"))
+    out = capsys.readouterr().out
+    assert "temporary administrator" not in out and "ERROR" not in out
+
+
+def test_the_counts_are_asked_quietly(tmp_path, monkeypatch, capsys):
+    """The host command's status is asked without failing admin status: no Docker, or no answer, leaves the line
+    out."""
+    app = _tool_at(tmp_path, ON_DEMAND_ENV)
+    monkeypatch.setattr(dv, "docker_available", lambda: (False, "not here"))
+    assert app._run_account_tool("status", quiet=True) is None
+    monkeypatch.setattr(dv, "docker_available", lambda: (True, ""))
+    monkeypatch.setattr(app, "_run_dc", lambda *a, **k: type("R", (), {"stdout": "no answer"})())
+    assert app._run_account_tool("status", quiet=True) is None
+    assert "ERROR" not in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        app._run_account_tool("status")
+
+
+def test_admin_account_remove_asks_the_name_again(tmp_path, monkeypatch, capsys):
+    """By name, the name is typed again (or given again with --confirm-username) and passed on so; the vault checks
+    it again. A name that differs, or none given unattended, removes nothing and the vault is not asked."""
+    app, tool, _ = _app(tmp_path, monkeypatch, ON_DEMAND_ENV, {"admin-account remove": _removed(removed=1)})
+    asked = []
+    monkeypatch.setattr("builtins.input", lambda prompt="": asked.append(prompt) or DRAWN)
+    app.admin(_admin("account", "remove", "--username", DRAWN))
+    assert "Type its name again to remove it" in asked[0]
+    assert tool.calls == [["admin-account", "remove", "--username", DRAWN, "--confirm-username", DRAWN]]
+    assert "Removed 1 temporary administrator(s)." in capsys.readouterr().out
+    app, tool, _ = _app(tmp_path, monkeypatch, ON_DEMAND_ENV, {"admin-account remove": _removed(removed=1)})
+    monkeypatch.setattr("builtins.input", lambda *a: pytest.fail("asked"))
+    app.admin(_admin("account", "remove", "--username", DRAWN, "--confirm-username", DRAWN, "--non-interactive"))
+    assert tool.calls == [["admin-account", "remove", "--username", DRAWN, "--confirm-username", DRAWN]]
+    app, tool, _ = _app(tmp_path, monkeypatch, ON_DEMAND_ENV, {"admin-account remove": _removed(removed=1)})
+    app.admin(_admin("account", "remove", "--username", DRAWN, "--confirm-username", DRAWN, "--link-taken"))
+    assert tool.calls == [["admin-account", "remove", "--username", DRAWN, "--confirm-username", DRAWN,
+                           "--link-taken"]]
+    assert "Activity records that its link was used by someone else" in capsys.readouterr().out
+    for argv, typed, said in (
+            (("--username", DRAWN), DRAWN[:-1], "The name typed again does not match. Nothing was removed."),
+            (("--username", DRAWN, "--non-interactive"), None,
+             "Give the name again with --confirm-username to remove it. Nothing was removed."),
+            (("--username", "admin"), "admin",
+             "admin is not a temporary administrator's name (run-admin- and 20 lowercase hex characters). Nothing was "
+             "removed.")):
+        app, _tool, _ = _app(tmp_path, monkeypatch, ON_DEMAND_ENV)       # the vault is never asked
+        monkeypatch.setattr("builtins.input", lambda prompt="", typed=typed: typed if typed is not None
+                            else pytest.fail("asked"))
+        with pytest.raises(SystemExit) as stopped:
+            app.admin(_admin("account", "remove", *argv))
+        assert stopped.value.code == 2
+        assert said in " ".join(capsys.readouterr().out.split())
+
+
+def test_admin_account_remove_with_no_name_removes_only_those_left_over(tmp_path, monkeypatch, capsys):
+    kept = ("1 account(s) of the running administration were left: name each to remove it (--username). 1 account(s) "
+            "kept by a legal hold or a compliance case: not deleted.")
+    app, tool, _ = _app(tmp_path, monkeypatch, ON_DEMAND_ENV, {"admin-account remove": _removed(
+        removed=2, disabled=1, left_over=1, kept_current=1, message=kept + ESC + "]0;x" + chr(7))})
+    monkeypatch.setattr("builtins.input", lambda *a: pytest.fail("asked"))
+    app.admin(_admin("account", "remove"))
+    out = " ".join(capsys.readouterr().out.split())
+    assert tool.calls == [["admin-account", "remove"]]
+    assert out.index("This removes only the temporary administrators left over from earlier runs") < out.index(
+        "Removed 2 temporary administrator(s).")
+    assert kept in out and ESC not in out and chr(7) not in out
+    assert ("1 left over from earlier runs is still there: see Activity for why, and run python dockvault.py admin "
+            "account remove again later.") in out
+    app, _tool, _ = _app(tmp_path, monkeypatch, ON_DEMAND_ENV, {"admin-account remove": _removed()})
+    app.admin(_admin("account", "remove"))
+    out = capsys.readouterr().out
+    assert "Removed 0 temporary administrator(s)." in out and "see Activity" not in out
+
+
+def test_admin_account_list_in_words(tmp_path, monkeypatch, capsys):
+    hostile = dict(LISTING["accounts"][1], username=DRAWN + ESC + "]0;x")
+    app, tool, _ = _app(tmp_path, monkeypatch, ON_DEMAND_ENV, {"admin-account list": dict(
+        LISTING, accounts=[LISTING["accounts"][0], hostile])})
+    app.admin(_admin("account", "list"))
+    out = " ".join(capsys.readouterr().out.split())
+    assert tool.calls == [["admin-account", "list"]]
+    assert "Temporary administrators: 1 of this run, 1 left over from earlier runs." in out
+    assert ("run-admin-ffffffffffffffffffff: an earlier run; switched off; its link was used; authenticator app set "
+            "up; made 2026-12-14T09:00:00Z") in out
+    assert (DRAWN + ": this run; active; its link not used yet; no authenticator app yet; made "
+            "2026-12-15T10:00:00Z") in out and ESC not in out
+    assert "Remove those left over: python dockvault.py admin account remove (Activity says why each was left)." in out
+    app, _tool, _ = _app(tmp_path, monkeypatch, ON_DEMAND_ENV, {"admin-account list": {
+        "ok": True, "run_id": None, "left_over": 0, "accounts": [],
+        "last_run": {"accounts_changed": 3, "administration_changed": 1}}})
+    app.admin(_admin("account", "list"))
+    out = " ".join(capsys.readouterr().out.split())
+    assert "There is no temporary administrator." in out and "Remove those left over" not in out
+    assert ("The last run's temporary administrators made 3 change(s) to other accounts and 1 to the administration, "
+            "its security or compliance: Activity has each, under their names.") in out
+
+
+def test_the_menu_makes_lists_and_removes(tmp_path, monkeypatch, capsys):
+    """The top menu's and the admin command's own menu (python dockvault.py admin, with no action) alike: remove asks
+    for a name, and none removes those left over."""
+    for start in (lambda app: app.admin(None), lambda app: app.admin(_admin())):
+        app, tool, _ = _app(tmp_path, monkeypatch, ON_DEMAND_ENV, {
+            "admin-surface status": _running(30), "admin-account make": _made(), "admin-account list": LISTING,
+            "admin-account remove": _removed(removed=1)})
+        typed = iter(["6", "7", "8", "", "8", DRAWN, DRAWN])
+        asked = []
+        monkeypatch.setattr("builtins.input", lambda prompt="": asked.append(prompt) or next(typed))
+        for _ in range(4):
+            start(app)
+        assert tool.calls == [["admin-surface", "status"], ["admin-account", "make"], ["admin-account", "list"],
+                              ["admin-account", "remove"],
+                              ["admin-account", "remove", "--username", DRAWN, "--confirm-username", DRAWN]]
+        assert len([p for p in asked if "A temporary administrator's name to remove it" in p]) == 2, asked
+        assert TOKEN not in capsys.readouterr().out and TOKEN in app.shown[0]
+
+
+@pytest.mark.parametrize("windows, console, device", [(False, False, "/dev/tty"), (False, True, "/dev/tty"),
+                                                      (True, True, "CON"), (True, False, None)])
+def test_the_terminal_is_the_controlling_one_and_never_a_file(monkeypatch, windows, console, device):
+    """/dev/tty, or on Windows CON while standard input is a console, opened to write; None when there is none (no file
+    stands in). CON opens on Windows for a console nobody sees as well: for standard input that is a pipe or a file
+    (Git Bash's own window gives a program pipes) the terminal is None, and nothing is opened."""
+    monkeypatch.setattr(dv, "on_windows", lambda: windows)
+    monkeypatch.setattr(dv, "stdin_is_a_console", lambda: console)
+    assert dv.terminal_device() == device
+    opened = []
+
+    def fake_open(path, mode="r", **kw):
+        opened.append((path, mode))
+        raise OSError("no terminal")
+    monkeypatch.setattr("builtins.open", fake_open)
+    app = dv.DockVault(dv.Palette(False), root=".")
+    assert app._terminal() is None
+    assert opened == ([(device, "w")] if device else [])
+
+
+class _Kernel32:
+    """Stands in for kernel32 as ctypes loads it: the standard input's handle (``handle``), and whether GetConsoleMode
+    answers for it (``console``). Records which handle was asked for and which was asked about."""
+
+    class _Function:
+        """A function of the DLL: called through ``answer``, and takes argtypes and restype as ctypes' do."""
+
+        def __init__(self, answer):
+            self.answer = answer
+
+        def __call__(self, *args):
+            return self.answer(*args)
+
+    def __init__(self, handle, console):
+        self.handle, self.console, self.asked = handle, console, []
+        self.GetStdHandle = self._Function(self._std_handle)
+        self.GetConsoleMode = self._Function(self._console_mode)
+
+    def _std_handle(self, which):
+        self.asked.append(("GetStdHandle", which))
+        return self.handle
+
+    def _console_mode(self, handle, _mode):
+        self.asked.append(("GetConsoleMode", handle))
+        return 1 if self.console else 0
+
+
+@pytest.mark.parametrize("handle, console, answer", [(7, True, True), (7, False, False), (None, True, False)])
+def test_standard_input_is_a_console_when_windows_says_so(monkeypatch, handle, console, answer):
+    """Asked of Windows itself: GetConsoleMode on the standard input's handle (STD_INPUT_HANDLE, (DWORD)-10). No handle
+    is no console. kernel32 is loaded on its own, so the types set on it change no other caller's."""
+    pytest.importorskip("ctypes.wintypes")
+    import ctypes
+    kernel32, loaded = _Kernel32(handle, console), []
+    monkeypatch.setattr(ctypes, "WinDLL", lambda name, **k: loaded.append((name, k)) or kernel32, raising=False)
+    monkeypatch.setattr(dv, "on_windows", lambda: True)
+    assert dv.stdin_is_a_console() is answer
+    assert loaded == [("kernel32", {"use_last_error": True})]
+    assert kernel32.asked[0] == ("GetStdHandle", 0xFFFFFFF6) and dv.STD_INPUT_HANDLE == (-10) & 0xFFFFFFFF
+    assert kernel32.asked[1:] == ([("GetConsoleMode", handle)] if handle else [])
+    # Typed as Windows declares them, so a handle is never cut to 32 bits.
+    from ctypes import wintypes
+    assert kernel32.GetStdHandle.restype is wintypes.HANDLE
+    assert kernel32.GetConsoleMode.argtypes[0] is wintypes.HANDLE
+
+
+def test_standard_input_is_a_console_only_on_windows_and_never_raises(monkeypatch):
+    """Anywhere but Windows, no, and Windows is not asked; on Windows a failure to ask is a no, never an error."""
+    import ctypes
+
+    def no_kernel32(*_a, **_k):
+        raise OSError("no kernel32")
+    monkeypatch.setattr(ctypes, "WinDLL", no_kernel32, raising=False)
+    monkeypatch.setattr(dv, "on_windows", lambda: False)
+    assert dv.stdin_is_a_console() is False
+    monkeypatch.setattr(dv, "on_windows", lambda: True)
+    assert dv.stdin_is_a_console() is False
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *a, **k: _Kernel32(7, True), raising=False)
+    monkeypatch.setattr(dv, "on_windows", lambda: False)
+    assert dv.stdin_is_a_console() is False
+
+
+def _as_on_windows(monkeypatch, app, console):
+    """The tool as on Windows, its standard input a console (``console``) or not: the real _terminal, and CON a
+    stand-in whose text is kept. Returns (what was opened, what was shown)."""
+    import types
+    opened, shown = [], []
+    real_open = open
+
+    def fake_open(path, *a, **k):
+        if path in ("CON", "/dev/tty"):
+            opened.append(path)
+            return _Terminal(shown)
+        return real_open(path, *a, **k)
+    monkeypatch.setattr(dv, "on_windows", lambda: True)
+    monkeypatch.setattr(dv, "stdin_is_a_console", lambda: console)
+    monkeypatch.setattr("builtins.open", fake_open)
+    monkeypatch.setattr(app, "_terminal", types.MethodType(dv.DockVault._terminal, app))
+    return opened, shown
+
+
+def test_on_windows_the_link_goes_to_the_console_standard_input_is(tmp_path, monkeypatch, capsys):
+    app, tool, _ = _app(tmp_path, monkeypatch, ON_DEMAND_ENV, {"admin-surface status": _running(30),
+                                                                "admin-account make": _made()})
+    opened, shown = _as_on_windows(monkeypatch, app, console=True)
+    app.admin(_admin("account"))
+    assert opened == ["CON"]
+    assert shown == ["\n  One-time link for %s (shown once, on this terminal only):\n    "
+                     "https://vault.example.com:8001/#reset=%s\n\n" % (DRAWN, TOKEN)]
+    assert tool.calls == [["admin-surface", "status"], ["admin-account", "make"]]
+    assert TOKEN not in capsys.readouterr().out
+
+
+def test_on_windows_with_no_console_it_refuses_before_asking_anything(tmp_path, monkeypatch, capsys):
+    """Standard input that is no console (a pipe, as Git Bash's own window gives, or a file): CON would take the link
+    where nobody sees it, so nothing is made, the vault is not asked, and the refusal says where it can run."""
+    app, tool, _ = _app(tmp_path, monkeypatch, ON_DEMAND_ENV, {"admin-surface status": _running(30),
+                                                                "admin-account make": _made()})
+    opened, shown = _as_on_windows(monkeypatch, app, console=False)
+    with pytest.raises(SystemExit) as stopped:
+        app.admin(_admin("account"))
+    assert stopped.value.code == 2
+    out = " ".join(capsys.readouterr().out.split())
+    assert ("No terminal to show its one-time link on: the link goes to a terminal only, never to this output or to a "
+            "file. Run it in a terminal on this server. On Windows that is a console you type in: run it from "
+            "PowerShell, cmd or Windows Terminal. Nothing was made.") in out
+    assert "winpty" not in out and "Git Bash" not in out
+    assert tool.calls == [] and opened == [] and shown == []
 
 
 # --- status ------------------------------------------------------------------------------------------------------
@@ -800,13 +1257,17 @@ def test_the_readmes_commands_are_ones_the_tool_takes(tmp_path, monkeypatch):
         assert args.command == "admin"
         app, tool, _ = _app(tmp_path, monkeypatch, ON_DEMAND_ENV, {
             "admin-surface start": _running(30), "admin-surface status": _running(30), "admin-surface stop": OFF,
-            "admin-access": ACCESS, "clear-admin-access": dict(ACCESS, cleared=["networks"])})
+            "admin-access": ACCESS, "clear-admin-access": dict(ACCESS, cleared=["networks"]),
+            "admin-account make": _made(), "admin-account list": LISTING, "admin-account remove": _removed()})
         monkeypatch.setattr("builtins.input", lambda prompt="": "clear-admin-access")
         app.admin(args)
         assert tool.calls, argv
         if args.admin_action == "start":
             assert tool.calls[0] == ["admin-surface", "start", "--minutes", args.minutes]
-    assert _named(_admin_commands(_section(_readme()))) == {"start", "stop", "status", "access", "access clear"}
+        if args.admin_action == "account":
+            assert tool.calls[-1][:2] == ["admin-account", args.admin_what or "make"]
+    assert _named(_admin_commands(_section(_readme()))) == {"start", "stop", "status", "access", "access clear",
+                                                             "account", "account list", "account remove"}
 
 
 def test_the_readme_section_says_what_an_operator_needs():
@@ -834,13 +1295,47 @@ def test_the_readme_section_says_what_an_operator_needs():
                   "with a self-signed certificate it does not trust yet, it warns here as it does at the web address",
                   # the tunnel's own address
                   "Use the server's SSH address there", "so a tunnel opened again to that name would go nowhere",
-                  # passkeys alone
-                  "An administrator whose only second factor is a passkey cannot sign in there: add an authenticator "
-                  "app at the web address first, or keep recovery codes at hand",
+                  # the sign-in there
+                  "with your password and a code from your authenticator app, or a recovery code, whatever the "
+                  "sign-in settings ask at the web address", "An account with no authenticator app sets one up at that "
+                  "sign-in", "An account whose only second factor is a passkey adds an authenticator app at the web "
+                  "address first",
                   "a container recreated without the second file does not publish the port, and `admin status` says "
-                  "so"):
+                  "so",
+                  # a temporary administrator for one run
+                  "shows the account's one-time link on this terminal only: never in its output, which a log may keep, "
+                  "and never in a file", "Open it once, within 15 minutes and before the run ends",
+                  "Anyone who has the link before you can use it",
+                  "Type its name in the sign-in field even where people sign in by email address and the field says "
+                  '"Email"', "`admin account remove` with no name removes only those left over from earlier runs, "
+                  "never one of the running administration", "`admin account remove --username NAME` removes that "
+                  "one, of this run too, once you type its name again", "add `--link-taken`",
+                  "While a temporary administrator is active or holds the administrator role, a release before "
+                  "0.39.0 refuses to start and `dockvault.py update` refuses to go back",
+                  # what it may do, and what can stand after it, with who undoes each
+                  "It may not make itself or anyone else an administrator, change anyone's role or what people may "
+                  "do, or reach the sign-in or standing of an account the administration admits",
+                  "it may not change the sign-in providers, the accounts linked to them or the administrator requests "
+                  "they raise",
+                  "it asks for nothing that waits past its run (a change that deletes records sooner, an erase, a "
+                  "removal of the values kept under earlier recording levels)",
+                  "A step it may not take is refused with a sentence that says who can take it: an administrator with "
+                  "an account of their own, the person themselves (under Your account), or you on the host",
+                  "it leaves behind no credential that signs in", "**What can stand after it.**",
+                  "Any administrator can revoke it", "Any administrator can raise them again",
+                  "Clear them on the host with `python dockvault.py admin access clear`",
+                  "Any administrator can change it back",
+                  # the limits
+                  "refuse that account to everyone who comes through the same gateway",
+                  "stays active until a sweep switches it off (one runs every 300 seconds)",
+                  # where it runs on Windows
+                  "or with no terminal to show the link on (on Windows, run it from PowerShell, cmd or Windows "
+                  "Terminal)"):
         assert words in section, words
     assert "you@vault.example.com" not in section
+    # What stops going back is the condition the vault checks (an account active or with the administrator role), not
+    # whether it can sign in: one switched off still holds the role.
+    assert "While one of them can still sign in" not in section
     # The compose command a self-hoster runs by hand names both files, and is written inside a sentence (the
     # profile-transition commands are the only compose lines of that part of the README).
     assert ("`docker compose -f docker-compose.secure.yml -f deploy/docker-compose.admin-on-demand.yml up -d`"
@@ -1175,8 +1670,12 @@ def test_status_says_starting_while_it_starts(view, said):
     assert ("admin start" in text) is (said == "off ")
 
 
-def test_the_sign_in_advice_names_the_administrator_whose_only_factor_is_a_passkey():
+def test_the_sign_in_advice_says_a_code_is_always_asked_and_set_up_there():
+    """At the administration a code from an authenticator app (or a recovery code) is asked after the password
+    whatever the sign-in settings say; an account with none sets one up at that sign-in; a passkey is not taken
+    there."""
     lines = dv.admin_reach_lines({"SERVER_NAME": "vault.example.com"}, 8001)
-    assert lines[-1] == dv.ADMIN_SIGN_IN_ADVICE
-    assert ("an administrator whose only second factor is a passkey cannot sign in there. Add an authenticator app at "
-            "the web address first, or keep recovery codes at hand") in dv.ADMIN_SIGN_IN_ADVICE
+    assert lines[-1] == dv.ADMIN_SIGN_IN_ADVICE == (
+        "Sign in there with your password and a code from your authenticator app (or a recovery code). An account "
+        "with none sets one up at that sign-in. A passkey works only at the web address, so an account whose only "
+        "second factor is a passkey adds an authenticator app there first.")

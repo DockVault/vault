@@ -35,6 +35,16 @@ The rows (ROWS), each with the question that says whether its state holds now (h
   app/core/admin_access_settings.py). An earlier release knows none of them and answers the administration from
   every network that reaches the web address. A saved list the lock sets aside counts too, the safe side. The
   administration on demand needs ADMIN_ALLOWED_NETWORKS, so it holds this row as well as admin-surface-on-demand.
+- ``run-administrators``: an account made for a run of the administration on demand (``users.admin_run_id`` set,
+  app/core/run_admins.py) is active or holds the administrator role. A release before 0.39.0 does not know such an
+  account: it would let it sign in at the administration with the password alone, and at the web address as a user,
+  and would never delete it. An account its run's close switched off is inactive but still an administrator, which
+  any administrator there could make active again: it holds the row until it is deleted. One the deletion could not
+  reach, kept as a user and inactive, signs in nowhere there either, so it holds no row.
+
+Each row asks for the release that introduced it (Row.introduced): 0.37.0 for every row but the last, 0.39.0 for
+``run-administrators``. A build made before that release asks for its own version instead, so it starts on its own
+data (required_version).
 
 How a row keeps in step with its state. sync(db, key) answers the question in the caller's transaction and writes
 the row (recording_marker.write_row, the shared upsert) or removes it. It first takes a lock of its own for the row
@@ -80,6 +90,7 @@ PRIVACY = "people-privacy-choices"
 LINKS = "public-links-withheld-with-live-links"
 INVITATIONS = "host-invitations-with-limits"
 ADMIN_ACCESS = "admin-access-narrowed"
+RUN_ADMINISTRATORS = "run-administrators"
 
 # Where the session keeps the rows its transaction must bring in line before it commits.
 _MARKED = "rollback_markers.marked"
@@ -222,6 +233,19 @@ def _admin_access(db, now) -> bool:
     return any(isinstance(value, list) and len(value) > 0 for value in values)
 
 
+# An account made for a run of the administration on demand that an earlier release would let sign in: active, or
+# holding the administrator role (stored as ADMIN), as a switched-off account does until it is deleted. One kept as
+# a user and inactive signs in nowhere there.
+RUN_ADMINISTRATORS_SQL = ("SELECT 1 FROM users WHERE admin_run_id IS NOT NULL "
+                          "AND (is_active = true OR role = 'ADMIN') LIMIT 1")
+
+
+def _run_administrators(db, now) -> bool:
+    if not _has_column(db, "users", "admin_run_id"):
+        return False
+    return db.execute(text(RUN_ADMINISTRATORS_SQL)).first() is not None
+
+
 # --------------------------------------------------------------------------- the rows
 
 @dataclass(frozen=True)
@@ -232,6 +256,8 @@ class Row:
     holds: Callable
     # The tables the question reads: a database without one of them holds nothing of the row.
     tables: tuple = ()
+    # The release that introduced the row: the oldest that can be gone back to while its state holds.
+    introduced: str = INTRODUCED
 
 
 _THEN_START = "then start DockVault {version} or later once so it removes this marker."
@@ -298,25 +324,33 @@ ROWS = (
         "the earlier release answers the administration from every network: ALLOW_START_ON_NEWER_DATA=true "
         "starts it.",
         _admin_access),
+    Row(RUN_ADMINISTRATORS,
+        "Temporary administrators made for a run of the administration on demand still exist. A release before "
+        "{introduced} does not know them: it would let them sign in at the administration with the password alone, "
+        "and at the web address as users, and would never delete them.",
+        "Stop the administration (python dockvault.py admin stop) and remove them (python dockvault.py admin "
+        "account remove), or wait for the vault to delete them; " + _THEN_START + " Or accept that the earlier "
+        "release keeps them: ALLOW_START_ON_NEWER_DATA=true starts it.",
+        _run_administrators, ("users",), "0.39.0"),
 )
 BY_KEY = {row.key: row for row in ROWS}
 KEYS = tuple(row.key for row in ROWS)
 
 
-def required_version() -> str:
-    """The version the rows ask for: the release that introduced them, or this build's own version when it is an
-    earlier one (a build made before the release must still start on its own data)."""
+def required_version(key: str) -> str:
+    """The version the row ``key`` asks for: the release that introduced it, or this build's own version when it is
+    an earlier one (a build made before the release must still start on its own data)."""
     from app.core import recording_marker
+    introduced = BY_KEY[key].introduced
     running = recording_marker.running_version()
     have = recording_marker._parse(running)
-    return running if have is not None and have < recording_marker._parse(INTRODUCED) else INTRODUCED
+    return running if have is not None and have < recording_marker._parse(introduced) else introduced
 
 
 def texts(key: str) -> tuple:
     """(reason, undo) of the row ``key``, as written."""
     row = BY_KEY[key]
-    version = required_version()
-    return row.reason.format(introduced=INTRODUCED), row.undo.format(version=version)
+    return row.reason.format(introduced=row.introduced), row.undo.format(version=required_version(key))
 
 
 _FOUND: dict = {}
@@ -333,6 +367,25 @@ def _has_table(db, table: str) -> bool:
     if engine is not None and engine in found:
         return True
     if not sa_inspect(db.connection()).has_table(table):
+        return False
+    if engine is not None:
+        found.add(engine)
+    return True
+
+
+_COLUMNS_FOUND: dict = {}
+
+
+def _has_column(db, table: str, column: str) -> bool:
+    """Whether ``table`` of ``db``'s database has ``column``, asked as _has_table asks; remembered per engine once
+    found."""
+    import weakref
+    from sqlalchemy import inspect as sa_inspect
+    engine = getattr(db.get_bind(), "engine", None)
+    found = _COLUMNS_FOUND.setdefault((table, column), weakref.WeakSet())
+    if engine is not None and engine in found:
+        return True
+    if column not in {c["name"] for c in sa_inspect(db.connection()).get_columns(table)}:
         return False
     if engine is not None:
         found.add(engine)
@@ -369,7 +422,7 @@ def sync(db, key: str, *, now: Optional[datetime] = None) -> bool:
         db.execute(text(f"DELETE FROM {TABLE} WHERE key = :key"), {"key": key})
         return False
     reason, undo = texts(key)
-    recording_marker.write_row(db, key, required_version(), reason, undo, when)
+    recording_marker.write_row(db, key, required_version(key), reason, undo, when)
     return True
 
 
@@ -459,9 +512,10 @@ _CHANGES = {
                               {column: (CREDENTIALS,) for column in (
                                   "is_active", "slot_released_at", "deactivate_at", "expires_at",
                                   "minted_with_admin_power", "user_id")}),
-    "users": ((), (CREDENTIALS, PRIVACY, LINKS),
-              {"role": (CREDENTIALS,), "findable_by": (PRIVACY,), "reachable_by": (PRIVACY,),
-               "public_links_entitled": (LINKS,)}),
+    "users": ((), (CREDENTIALS, PRIVACY, LINKS, RUN_ADMINISTRATORS),
+              {"role": (CREDENTIALS, RUN_ADMINISTRATORS), "findable_by": (PRIVACY,), "reachable_by": (PRIVACY,),
+               "public_links_entitled": (LINKS,), "is_active": (RUN_ADMINISTRATORS,),
+               "admin_run_id": (RUN_ADMINISTRATORS,)}),
     **{table: ((LINKS,), (LINKS,), {column: (LINKS,) for column in ("revoked", "expires_at", "owner_id",
                                                                     _USES[table][1])})
        for table in LINK_TABLES},
@@ -492,9 +546,11 @@ def _moved(obj, which: int) -> tuple:
     if rule is None:
         return ()
     if table == "users" and which == 0:
-        # A new account moves a row only when it is made with a choice of its own (none is today).
+        # A new account moves a row only when it is made with a choice of its own (none is today), or for a run of
+        # the administration on demand.
         chose = getattr(obj, "findable_by", None) is not None or getattr(obj, "reachable_by", None) is not None
-        return (PRIVACY,) if chose else ()
+        made_for_a_run = getattr(obj, "admin_run_id", None) is not None
+        return ((PRIVACY,) if chose else ()) + ((RUN_ADMINISTRATORS,) if made_for_a_run else ())
     if which < 2:
         return rule[which]
     state = sa_inspect(obj)
@@ -555,7 +611,8 @@ def _on_execute(state) -> None:
     if rule is None:
         return
     if state.is_insert:
-        moved = rule[0] or ((PRIVACY,) if table == "users" else ())
+        # An account inserted by a statement may carry a choice of its own or a run's id: counted, the safe side.
+        moved = rule[0] or ((PRIVACY, RUN_ADMINISTRATORS) if table == "users" else ())
     elif state.is_delete:
         moved = rule[1]
     else:
@@ -601,7 +658,7 @@ def _write_without_asking(session, key: str, now, exc) -> None:
           "the next check")
     recording_marker._ensure_table(session)
     reason, undo = texts(key)
-    recording_marker.write_row(session, key, required_version(), reason, undo, now)
+    recording_marker.write_row(session, key, required_version(key), reason, undo, now)
 
 
 # Set on the Session class once install() has added the listeners to it.

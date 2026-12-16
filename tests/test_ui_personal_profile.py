@@ -242,7 +242,7 @@ def test_a_request_by_exact_username_is_answered_alike_and_accepted_by_its_targe
 ADMIN_URL = os.environ.get("VAULT_ADMIN_SURFACE_URL")      # the administration's address while it runs on demand
 
 
-def test_on_the_administration_limits_are_left_to_the_host_and_no_account_is_made(page: Page, admin_creds, person):
+def test_on_the_administration_limits_are_left_to_the_host_and_no_account_is_made(page: Page, admin, person):
     """Runs only with VAULT_ADMIN_SURFACE_URL, the administration's address while it runs on demand. To give it one
     on a stack (the one-container layout, ADMIN_SURFACE=on_demand, ADMIN_ALLOWED_NETWORKS naming ``gateway``):
 
@@ -255,15 +255,35 @@ def test_on_the_administration_limits_are_left_to_the_host_and_no_account_is_mad
       ``admin status`` says when it runs;
     * then set VAULT_ADMIN_SURFACE_URL=https://127.0.0.1:8001 (http:// when API_USE_HTTPS is off), the host port
       above.
+
+    The administration asks for the password and a code from an authenticator app: an administrator made for the
+    test, who holds none, is asked on the page to set one up after the password, and does. Deleted after.
     """
     if not ADMIN_URL:
         pytest.skip("set VAULT_ADMIN_SURFACE_URL to the administration's address, started with admin-surface start")
+    from _sf_helpers import totp
     name, _password = person("lim")
+    manager = admin.create_user(role="admin")
+    try:
+        _on_the_administration_limits_are_left_to_the_host(page, manager, name, totp)
+    finally:
+        admin.delete_user(manager["id"])
+
+
+def _on_the_administration_limits_are_left_to_the_host(page, manager, name, totp):
     page.goto(ADMIN_URL)
     expect(page.locator("#login-screen")).to_be_visible(timeout=15000)
-    page.fill("#username", admin_creds["username"])
-    page.fill("#password", admin_creds["password"])
+    page.fill("#username", manager["_username"])
+    page.fill("#password", manager["_password"])
     page.click("#login-form button[type=submit]")
+    # The password alone signs no one in there: the set-up of an authenticator app comes first.
+    expect(page.locator("#sf-enroll-secret")).to_be_visible(timeout=15000)
+    expect(page.locator("#dashboard-screen")).to_be_hidden()
+    page.fill("#sf-enroll-code", totp(page.locator("#sf-enroll-secret").inner_text().strip()))
+    page.get_by_role("button", name="Continue").click()
+    expect(page.locator("#sf-ack-cb")).to_be_visible(timeout=10000)
+    page.check("#sf-ack-cb")
+    page.get_by_role("button", name="Finish and sign in").click()
     expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
     page.click('.sidebar-item[data-section="users"]')
     search_users(page, name)                                # 50 accounts a page: the one made here, alone

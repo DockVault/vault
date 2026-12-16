@@ -296,6 +296,11 @@ class User(Base):
     # ignores them (anyone finds anyone, as before).
     findable_by = Column(String(16), nullable=True)
     reachable_by = Column(String(16), nullable=True)
+    # The run of the administration on demand this account was made for (app/core/admin_run.py): a temporary
+    # administrator (app/core/run_admins.py). Set once, when the account is made, and never changed; NULL for every
+    # other account. Added to existing deployments by the lightweight migrations, with its index; a release that does
+    # not know it ignores it.
+    admin_run_id = Column(String(32), nullable=True)
 
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -336,6 +341,9 @@ class User(Base):
         # The active accounts, which the plan's places count (app/core/host_accounts.py, PLACES_INDEXES).
         Index('idx_user_active', 'id', postgresql_where=text('is_active = true'),
               sqlite_where=text('is_active = true')),
+        # The temporary administrators, which the close of a run and the sweeper look for (app/core/run_admins.py).
+        Index('ix_users_admin_run_id', 'admin_run_id', postgresql_where=text('admin_run_id IS NOT NULL'),
+              sqlite_where=text('admin_run_id IS NOT NULL')),
     )
 
 

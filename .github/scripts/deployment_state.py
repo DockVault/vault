@@ -23,16 +23,24 @@ mode, so a deployment that cannot answer /health still fails here.
 
 ``--admin-base=<url>`` reads the usernames from the administration's own address instead (the same
 certificate, a sign-in of its own there): a deployment that serves the administration only on demand never
-serves /users at the web address, so the list is read where the administration runs while it runs.
+serves /users at the web address, so the list is read where the administration runs while it runs. The
+administration asks every sign-in for the password and a code from an authenticator app: an administrator that
+holds none sets one up there after the password, as the page does, finishes the sign-in with it, and turns it off
+again with one of its recovery codes, so the account is left as it was (sign_in_at_the_administration).
 
 Usage:  deployment_state.py [--identity-only] [--admin-base=<url>] <base-url> <admin-user> <admin-password>
         [cert-path]
 Exits non-zero (with the reason on stderr) if the deployment cannot be read.
 """
+import base64
+import hashlib
+import hmac
 import json
 import os
 import ssl
+import struct
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -49,14 +57,50 @@ def build_context(cert_path):
     return ctx
 
 
-def call(base, path, ctx, payload=None, token=None):
-    req = urllib.request.Request(base + path, method="POST" if payload is not None else "GET")
+def call(base, path, ctx, payload=None, token=None, method=None, headers=None):
+    req = urllib.request.Request(base + path, method=method or ("POST" if payload is not None else "GET"))
     req.add_header("Content-Type", "application/json")
     if token:
         req.add_header("Authorization", "Bearer " + token)
+    for name, value in (headers or {}).items():
+        req.add_header(name, value)
     body = json.dumps(payload).encode() if payload is not None else None
     with urllib.request.urlopen(req, body, timeout=30, context=ctx) as resp:
         return json.load(resp)
+
+
+def totp(secret, at=None):
+    """An authenticator app's code for ``secret`` at ``at`` (now by default): RFC 6238, HMAC-SHA1, 6 digits, 30
+    seconds, as the vault checks it."""
+    key = base64.b32decode(secret.upper() + "=" * (-len(secret) % 8))
+    step = int((time.time() if at is None else at) // 30)
+    digest = hmac.new(key, struct.pack(">Q", step), hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    return str((struct.unpack(">I", digest[offset:offset + 4])[0] & 0x7FFFFFFF) % 10 ** 6).zfill(6)
+
+
+def sign_in_at_the_administration(admin_base, ctx, user, password):
+    """A token for ``user`` at the administration's own address. The administration holds the sign-in after the
+    password: an account that holds no authenticator sets one up there (the set-up's three requests, as the page
+    sends them), which finishes the sign-in, and then turns it off again (its step-up answered with one of the
+    set-up's recovery codes), so the account holds none afterwards, as before. One that holds an authenticator is
+    asked for its code, which this script does not have: that is a failure (KeyError)."""
+    held = call(admin_base, "/auth/login", ctx, {"username": user, "password": password})
+    if held.get("access_token"):
+        return held["access_token"]
+    if not held.get("enrollment_required"):
+        raise KeyError("the administration asks for a code of an authenticator the account holds")
+    pending = held["pre_auth_token"]
+    secret = call(admin_base, "/users/me/second-factor/totp/enroll", ctx, {"current_password": password},
+                  token=pending)["secret"]
+    codes = call(admin_base, "/users/me/second-factor/totp/confirm", ctx, {"code": totp(secret)},
+                 token=pending)["recovery_codes"]
+    token = call(admin_base, "/users/me/second-factor/recovery/acknowledge", ctx, {}, token=pending)["access_token"]
+    receipt = call(admin_base, "/auth/second-factor/step-up", ctx,
+                   {"action": "account.second_factor", "method": "recovery", "code": codes[0]}, token=token)["receipt"]
+    call(admin_base, "/users/me/second-factor", ctx, token=token, method="DELETE",
+         headers={"X-Second-Factor": receipt})
+    return token
 
 
 def main(argv):
@@ -80,7 +124,7 @@ def main(argv):
         token = call(base, "/auth/login", ctx, {"username": user, "password": password})["access_token"]
         vaults = sorted(v["id"] for v in call(base, "/vaults", ctx, token=token))
         if admin_base:
-            admin_token = call(admin_base, "/auth/login", ctx, {"username": user, "password": password})["access_token"]
+            admin_token = sign_in_at_the_administration(admin_base, ctx, user, password)
             users = sorted(u["username"] for u in call(admin_base, "/users", ctx, token=admin_token))
         else:
             users = sorted(u["username"] for u in call(base, "/users", ctx, token=token))

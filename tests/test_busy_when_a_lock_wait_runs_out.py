@@ -66,10 +66,13 @@ def test_the_busy_line_never_holds_a_token_that_rides_the_path(capsys, path, pat
 
 def test_the_routes_whose_path_is_a_secret_have_a_pattern_that_names_no_value():
     """The real routes: what the framework notes on a request for a reset link or an invitation is the pattern,
-    with the parameter's name where the token was."""
+    with the parameter's name where the token was. The two reset routes that take the token in the body carry none
+    in their path."""
     S = _api()
     patterns = {route.path for route in S.app.routes if hasattr(route, "path")}
-    secret = [p for p in patterns if p.startswith(("/reset/", "/invites/"))]
+    in_the_body = {"/reset/check", "/reset/use"}
+    assert in_the_body <= patterns
+    secret = [p for p in patterns if p.startswith(("/reset/", "/invites/")) and p not in in_the_body]
     assert secret and all("{" in p.split("/")[2] for p in secret), sorted(secret)
     for pattern in secret:
         assert S._route_for_a_log(_request("/reset/" + TOKEN, pattern)) == pattern

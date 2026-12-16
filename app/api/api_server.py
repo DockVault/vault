@@ -1053,14 +1053,19 @@ def _validate_new_username(v):
     NOT applied to LoginRequest, where an email is a legitimate identifier in email/either mode.
     Rejects a name that starts with "erased-", in any case: a per-person erase writes such placeholders into
     the audit log (app/core/person_erase.py), and an account named like one would read as their owner.
+    Rejects a name that starts with "run-admin-", in any case or width: the host draws such names for temporary
+    administrators (app/core/run_admins.py), and makes those accounts through AuthService.create_user alone.
     Rejects a name the server writes into the records for itself ("system", "server configuration", ...), in any
     case and spacing (person_erase.is_server_name): the server's own rows would read as the account's, and once
     the account is gone its records could not be erased."""
     import unicodedata
+    from app.core import run_admins
     from app.core.person_erase import is_reserved_name, is_server_name
     v = _reject_markup_chars(v, 'username')
     if v is not None and is_reserved_name(v):
         raise ValueError("usernames that start with 'erased-' are kept for erased records")
+    if v is not None and run_admins.has_prefix(v):
+        raise ValueError(run_admins.KEPT)
     if v is not None and is_server_name(v):
         raise ValueError("this username is a name the server writes into the records for itself")
     if v is not None and '@' in v:
@@ -1899,9 +1904,12 @@ async def get_current_device_principal(
     # this (predicate 3), but enforcing it in the resolver means EVERY device route inherits it,
     # mirroring on the server side the desktop's lock-state purge. An automatic lock after wrong
     # passwords never freezes a device: it is about signing in with the password, not about this.
+    # A temporary administrator's device is inert the same way (app/core/run_admins.py): none can be
+    # registered for one, and one written by hand reaches nothing.
     from app.services.auth_service import admin_locked
+    from app.core import run_admins
     owner = db.query(User).filter(User.id == device.user_id).first()
-    if owner is None or not owner.is_active or admin_locked(owner):
+    if owner is None or not owner.is_active or admin_locked(owner) or run_admins.is_one(owner):
         raise _device_auth_401("account-inactive")
 
     return DevicePrincipal(device, in_grace=in_grace)
@@ -4346,8 +4354,14 @@ def _active_admins(db: Session):
 def _admins_without_email(db: Session):
     """Usernames of every active ADMIN who could NOT sign in under email-only login — no email, or an
     email that doesn't resolve uniquely to them (a case-insensitive duplicate). The complete list for
-    the warning, and the basis for the total-lockout check."""
-    return [a.username for a in _active_admins(db) if not _admin_can_email_login(db, a)]
+    the warning, and the basis for the total-lockout check.
+
+    A temporary administrator is left out (app/core/run_admins.py): it has no address and needs none, since it
+    signs in at the administration by its name whatever the method, and there it is offered the authenticator app
+    and recovery codes only. Counted, it would refuse an email-only second factor for the length of every run."""
+    from app.core import run_admins
+    return [a.username for a in _active_admins(db)
+            if not run_admins.is_one(a) and not _admin_can_email_login(db, a)]
 
 
 def _active_admin_with_email_exists(db: Session) -> bool:
@@ -6277,9 +6291,11 @@ def _invitation_inviter_can_act(db: Session, inv, *, lock: bool = False) -> bool
 
 def _username_kept(name) -> bool:
     """Whether ``name`` is kept from accounts: an erase's placeholder form, or a name the server writes for itself
-    (app/core/person_erase.py). An invitation made for such a name by an older release cannot be accepted."""
+    (app/core/person_erase.py), or a temporary administrator's drawn name, exactly as the host draws it
+    (app/core/run_admins.py). An invitation made for such a name by an older release cannot be accepted."""
+    from app.core import run_admins
     from app.core.person_erase import is_reserved_name, is_server_name
-    return is_reserved_name(name) or is_server_name(name)
+    return is_reserved_name(name) or is_server_name(name) or run_admins.looks_like_one(name)
 
 
 def _audit_accept_failure(db: Session, prefix: str, ip: str, reason: str) -> None:
@@ -6814,6 +6830,17 @@ class ResetPasswordRequest(BaseModel):
     new_password: str = Field(..., min_length=8, max_length=1024)
 
 
+class ResetLinkRequest(BaseModel):
+    """A reset link's token, in the body (POST /reset/check), never in an address."""
+    token: str
+
+
+class ResetLinkUseRequest(ResetPasswordRequest):
+    """A reset link's token and the new password, in the body (POST /reset/use): POST /reset/{token}'s body and the
+    token beside it."""
+    token: str
+
+
 def _password_reset_policy(db: Session):
     """(enabled, ttl_minutes) — self-service switch + link lifetime, from effective account policy."""
     pol = _account_policy(db)
@@ -6853,22 +6880,35 @@ def _mint_reset_link(db: Session, user, base_url: str, *, created_by_id,
     token can be minted). The plaintext is returned to the caller and never logged. ``made_by_other``:
     another account (``created_by_id``) made it for this one, so its authority is judged again when the
     link is used (_reset_link_refusal)."""
+    from app.core.password_reset import pepper_ok
+    if not pepper_ok(_reset_pepper()):
+        return None
+    _, ttl = _password_reset_policy(db)
+    plaintext = _add_reset_token(db, user, created_by_id=created_by_id,
+                                 expires_at=datetime.utcnow() + timedelta(minutes=ttl), made_by_other=made_by_other)
+    db.commit()
+    return f"{(base_url or '').rstrip('/')}/?reset={plaintext}"
+
+
+def _add_reset_token(db: Session, user, *, created_by_id, expires_at: datetime,
+                     made_by_other: bool = False) -> Optional[str]:
+    """Add the row of a single-use reset token for ``user`` that ends at ``expires_at`` (naive UTC), in the caller's
+    transaction, deleting any earlier one not yet used, and return the token's plaintext, once; nothing is committed
+    and nothing logged, and only the token's hash is stored. None, with nothing added, when the reset pepper is not
+    configured. ``created_by_id`` and ``made_by_other`` as _mint_reset_link takes them."""
     from app.core.password_reset import mint_reset_token, hash_reset_token, pepper_ok
     from app.core.models import PasswordResetToken
     pepper = _reset_pepper()
     if not pepper_ok(pepper):
         return None
-    _, ttl = _password_reset_policy(db)
     db.query(PasswordResetToken).filter(
         PasswordResetToken.user_id == user.id,
         PasswordResetToken.consumed_at.is_(None)).delete(synchronize_session=False)
     plaintext, prefix = mint_reset_token()
     db.add(PasswordResetToken(
         user_id=user.id, token_prefix=prefix, token_hash=hash_reset_token(plaintext, pepper),
-        expires_at=datetime.utcnow() + timedelta(minutes=ttl), created_by=created_by_id,
-        made_by_other=bool(made_by_other)))
-    db.commit()
-    return f"{(base_url or '').rstrip('/')}/?reset={plaintext}"
+        expires_at=expires_at, created_by=created_by_id, made_by_other=bool(made_by_other)))
+    return plaintext
 
 
 def _mint_and_send_reset(db: Session, user, base_url: str, *, created_by_id, to: Optional[str] = None,
@@ -6996,9 +7036,16 @@ def _reset_link_refusal(db: Session, r, target, *, lock: bool = False) -> Option
 
     With ``lock``, the maker's and the account's rows are read under a share lock, in id order (as the
     last-administrator guard locks administrators): a promotion or demotion in progress finishes before
-    they are read, and one that starts later waits until the link has been used."""
-    from app.core import account_authority
+    they are read, and one that starts later waits until the link has been used.
+
+    A temporary administrator's link is used only at the administration on demand, during the run the account was
+    made for (run_admins.may_use): presented at the web address, or after its run, it is refused like a link whose
+    maker may no longer make it, so it is revoked and recorded, and the holder cannot try it again where it would
+    work."""
+    from app.core import account_authority, run_admins
     from app.core.endpoint_permissions import holds_groups_by_standing
+    if run_admins.is_one(target) and not run_admins.may_use(target):
+        return run_admins.OUTSIDE_ITS_RUN
     if not _reset_link_made_by_other(r):
         return None
     if lock:
@@ -8069,9 +8116,11 @@ def _hand_over_promotion_reset(db, taken, *, by, request=None) -> Optional[dict]
     return {"emailed": False, "reset_link": link, "expires_in_minutes": ttl if link else None}
 
 
-def _announce_admin_granted(db, user, *, by_name, how) -> None:
+def _announce_admin_granted(db, user, *, by_name, how) -> int:
     """Tell every other administrator, in the app and by email, that ``user`` became an administrator.
-    ``how`` is "created", "promoted" or "invited". After the commit; best-effort.
+    ``how`` is "created", "promoted", "invited" or "run" (a temporary administrator, made from the host for a
+    run of the administration on demand). After the commit; best-effort. Returns how many were told in the
+    app (0 when the notice failed).
 
     An administrator can change other people's accounts and approve changes to them, so a new one must
     never appear unnoticed: this is how the others see an account made to approve its maker's changes."""
@@ -8079,21 +8128,26 @@ def _announce_admin_granted(db, user, *, by_name, how) -> None:
         by = _actor_text(by_name)
         what = {"created": f"{by} created the administrator account {user.username}.",
                 "invited": f"{user.username} accepted an invitation from {by} and is now an administrator.",
+                # Only the server's operator makes one, from the host; the sentence opens the notice.
+                "run": (f"The server's operator, on the host, made the temporary administrator {user.username} for "
+                        "this run of the administration. It is switched off and deleted when the run ends."),
                 }.get(how, f"{by} made {user.username} an administrator.")
         when = _change_time_text()
         others = [a for a in db.query(User).filter(User.role == RoleEnum.ADMIN, User.is_active.is_(True)).all()
                   if a.id != user.id]
         # No time in the text: the notice's own time is shown beside it, in the reader's zone, and a
         # second one in UTC read as a different time. The email has no other, so it keeps its own.
-        _notify_users([str(a.id) for a in others], "administrator_added", title="A new administrator",
-                      body=(f"{what} An administrator can change other people's accounts, and after 14 "
-                            "days can approve other administrators' changes to people's sign-in details. "
-                            "If you did not expect this, check the Users page at once."),
-                      target="#users")
+        told = _notify_users([str(a.id) for a in others], "administrator_added", title="A new administrator",
+                             body=(f"{what} An administrator can change other people's accounts, and after 14 "
+                                   "days can approve other administrators' changes to people's sign-in details. "
+                                   "If you did not expect this, check the Users page at once."),
+                             target="#users")
         _fire_action_email_bulk(db, "administrator_added", [(a.email, a.username) for a in others],
                                 {"change": what, "by": by, "when": when})
+        return len(told or [])
     except Exception as e:  # noqa: BLE001 - a notice never undoes the change
         print(f"⚠ new-administrator notice skipped: {type(e).__name__}")
+        return 0
 
 
 def _announce_held_change(db, change, target) -> None:
@@ -8561,6 +8615,24 @@ async def admin_mint_reset_link(user_id: uuid.UUID, request: Request,
     if user.id != current_user.id:
         _notify_credential_change(db, "reset_link", user, outcome.result, by_name=current_user.username)
     return {"reset_link": link, "expires_in_minutes": ttl, "username": user.username}
+
+
+# The two routes that take a reset link's token in the body, declared before the routes that take it in the path so
+# that their own paths are theirs. A link the server's operator gives on the host for a temporary administrator is
+# opened as /#reset=<token>: a fragment, which the browser sends to no server, proxy or access gate. The page sends the
+# token to these, in the body, and the token is in no address and no request line. Each is the path route it stands
+# beside, called with the same token: the same checks, refusals, answers and throttles, under the same names, so the
+# two forms of a route share one budget. Served on every surface (app/core/surfaces.py).
+@app.post("/reset/check")
+async def check_reset_link(body: ResetLinkRequest, request: Request, db: Session = Depends(get_db)):
+    """Public: GET /reset/{token}, with the token in the body."""
+    return await get_reset(body.token, request, db)
+
+
+@app.post("/reset/use")
+async def use_reset_link(body: ResetLinkUseRequest, request: Request, db: Session = Depends(get_db)):
+    """Public: POST /reset/{token}, with the token in the body beside ``new_password``."""
+    return await do_reset(body.token, body, request, db)
 
 
 @app.get("/reset/{token}")
@@ -9510,7 +9582,13 @@ def _login_second_factor_in_effect(db, user) -> bool:
     One exception: after an administrator reset the account's second factor, the next sign-in takes
     the user through setting it up again whatever the switch or the policy says. They sign in with their
     own password and enroll a factor of their own; nobody else chose it. The same holds for an account whose
-    only factor can no longer be used (_second_factor_to_set_up_again)."""
+    only factor can no longer be used (_second_factor_to_set_up_again).
+
+    On the administration on demand the factor is always presented, and the switch is never read there
+    (app/core/admin_run.py code_always_asked)."""
+    from app.core import admin_run
+    if admin_run.code_always_asked():
+        return True
     if _second_factor_to_set_up_again(db, user):
         return True
     login_otp, _ = _sf_action_toggles(db, "login")
@@ -9521,8 +9599,12 @@ def _login_second_factor_in_effect(db, user) -> bool:
 
 def _sf_login_methods(db, user) -> list:
     """The second factors the sign-in's second step offers: the account's code and a recovery code in its
-    place, and a passkey when the account holds one."""
+    place, and a passkey when the account holds one. On the administration on demand, an authenticator's code and
+    a recovery code, always, and nothing else (app/core/admin_run.py code_always_asked)."""
+    from app.core import admin_run
     from app.core.active_factors import active_factors
+    if admin_run.code_always_asked():
+        return [sign_in.TOTP, sign_in.RECOVERY]
     factors = active_factors(db, user.id)
     methods = [factors.code_method, "recovery"] if factors.code else []
     if factors.passkeys > 0:
@@ -9965,6 +10047,12 @@ async def login(
     try:
         pending = sign_in.read_password_stage(
             verify_access_token(credentials.credentials) if credentials is not None else None, db)
+        # A temporary administrator's drawn name signs in at the administration on demand only (app/core/run_admins.py):
+        # anywhere else it is refused like a wrong password, before any account is looked up or its password checked,
+        # so nothing is counted against the account and no lock is armed on it from outside.
+        from app.core import admin_run as _admin_run, run_admins as _run_admins
+        if _run_admins.looks_like_one(login_request.username) and not _admin_run.signs_in_managers_only():
+            raise InvalidCredentialsError(_run_admins.NAME_REFUSED_HERE)
         # Check if this is a temporary credential (starts with "temp_")
         if login_request.username.startswith("temp_"):
             if pending is not None:
@@ -9972,7 +10060,6 @@ async def login(
             # The administration on demand takes sign-ins only from the accounts app/core/admin_run.py may_sign_in
             # admits, never a temporary credential: one is refused like a wrong one, before it is checked, so a
             # single-use credential is not spent here.
-            from app.core import admin_run as _admin_run
             if _admin_run.signs_in_managers_only():
                 raise InvalidCredentialsError("Invalid username or password")
             # Nor does a deployment that offers no temporary credential, whose ones made before sign in nowhere
@@ -10006,6 +10093,11 @@ async def login(
                 # resolved as a username, an email, or either — the temp_ branch above stays first and
                 # policy-independent (temp usernames are their own namespace, never an email).
                 login_identifier = _login_identifier(db)
+                # A temporary administrator has no address, and signs in at the administration by its drawn name
+                # whatever the method says (app/core/run_admins.py). No username holds '@', so a drawn name is no
+                # one's address, and every other name is resolved as the method says.
+                if _admin_run.signs_in_managers_only() and _run_admins.looks_like_one(login_request.username):
+                    login_identifier = "username"
             user, session_token = await run_offloaded(
                 auth_service.authenticate_user,
                 login_request.username,
@@ -10243,6 +10335,10 @@ async def create_temp_credentials(
     from app.core import deployment_profile
     if not deployment_profile.temporary_credentials_offered():
         raise HTTPException(status_code=403, detail=deployment_profile.NO_TEMPORARY_CREDENTIALS)
+    # A temporary administrator leaves behind nothing that signs in (app/core/run_admins.py).
+    from app.core import run_admins
+    if run_admins.is_one(current_user):
+        raise HTTPException(status_code=403, detail=run_admins.NO_TEMPORARY_CREDENTIAL)
     auth_service = AuthService(db)
     audit_logger = AuditLogger(db)
     client_ip = get_client_ip(request)
@@ -11209,6 +11305,10 @@ async def register_device_endpoint(
     so a freshly-registered device can reach no vault until the account grants it one."""
     from app.core.models import Device
     from app.core.security import generate_device_secret, hash_device_secret
+    # A temporary administrator leaves behind nothing that signs in (app/core/run_admins.py).
+    from app.core import run_admins
+    if run_admins.is_one(current_user):
+        raise HTTPException(status_code=403, detail=run_admins.NO_DEVICE)
 
     # Per-account device cap (mirrors max_temp_creds_per_user): count ACTIVE devices; an admin
     # account is exempt; 0 = unlimited. 409 (well-formed request, conflicts with current state) at
@@ -13455,6 +13555,7 @@ async def passkey_register_options(
     from app.services import webauthn_service as ws
     current_user, pending = principal
     _passkey_refuse_temp(current_user)
+    sign_in.refuse_a_passkey_at_the_administrations_hold(pending)
     if not _passkeys_enabled(db):
         raise HTTPException(status_code=409, detail="Passkeys are turned off on this deployment.")
     user = db.query(User).filter(User.id == current_user.id).first()
@@ -13527,6 +13628,7 @@ async def passkey_register_verify(
     from app.services import webauthn_service as ws
     current_user, pending = principal
     _passkey_refuse_temp(current_user)
+    sign_in.refuse_a_passkey_at_the_administrations_hold(pending)
     if not _passkeys_enabled(db):
         raise HTTPException(status_code=409, detail="Passkeys are turned off on this deployment.")
     user = db.query(User).filter(User.id == current_user.id).first()
@@ -30054,7 +30156,8 @@ def _renewal_terms(db, user, old: dict, now: datetime = None):
     at sign-in is refused when its token shows none (in amr, or by mfa_at: two kinds of factor were present,
     as when an identity provider's own second factor is trusted). The new token's life is the session
     timeout, cut at the limit. Raises HTTPException(403) with the sentence to show when the renewal is refused; nothing
-    has changed by then."""
+    has changed by then. On the administration on demand only a code of the vault's own shows the factor (an
+    authenticator's or a recovery code in amr): a passkey, or mfa_at, does not count there."""
     now = now or datetime.now(timezone.utc)
     try:
         auth_time = int(old.get("auth_time") or old.get("iat"))
@@ -30064,12 +30167,16 @@ def _renewal_terms(db, user, old: dict, now: datetime = None):
     if now >= limit_end - timedelta(seconds=5):
         raise HTTPException(status_code=403, detail=(
             "You have been signed in for as long as this vault allows at a stretch; sign in again."))
-    shown = _amr_has_second_factor(old.get("amr")) or bool(old.get("mfa_at"))
+    from app.core import admin_run
+    if admin_run.code_always_asked():
+        amr = old.get("amr")
+        shown = isinstance(amr, (list, tuple)) and any(str(m) in sign_in.CODES for m in amr)
+    else:
+        shown = _amr_has_second_factor(old.get("amr")) or bool(old.get("mfa_at"))
     if _login_second_factor_in_effect(db, user) and not shown:
         raise HTTPException(status_code=403, detail="Signing in now needs your second factor; sign in again.")
     timeout = timedelta(minutes=_setting_int(db, "session_timeout", settings.jwt_access_token_expire_minutes))
     # On the administration on demand a renewal ends no later than the run (app/core/admin_run.py).
-    from app.core import admin_run
     return auth_time, admin_run.cap(min(now + timeout, limit_end))
 
 
@@ -30907,6 +31014,15 @@ async def cleanup_expired_sessions():
                 except Exception as e:
                     db.rollback()
                     print(f"⚠ the administration's record could not be checked: {type(e).__name__}")
+                # After that check's commit, the sweeper: the temporary administrators of a run no longer open
+                # switched off and removed, in a session and a thread of their own (one account per transaction), so
+                # what a failed switch-off or deletion left is tried again every pass. Never raises.
+                try:
+                    from app.core import admin_run
+                    if admin_run.on_demand():
+                        await asyncio.to_thread(_sweep_temporary_administrators)
+                except Exception as e:
+                    print(f"⚠ the temporary administrators of a closed run were not checked: {type(e).__name__}")
 
                 # Backstop for the connection-close slot release: a SIGKILLed sync connection leaves
                 # its credential's slot unreleased. Release the slots of credentials past their
@@ -31820,6 +31936,10 @@ END $$;""",
             # deployment's defaults; app/core/contacts.py). Nullable, for the same reason.
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS findable_by VARCHAR(16)",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS reachable_by VARCHAR(16)",
+            # The run a temporary administrator was made for (app/core/run_admins.py), and the index its readers
+            # use. Nullable, so an earlier release writes its rows without naming it.
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_run_id VARCHAR(32)",
+            "CREATE INDEX IF NOT EXISTS ix_users_admin_run_id ON users (admin_run_id) WHERE admin_run_id IS NOT NULL",
             # Email becomes optional. This ALTER is what makes an UPGRADED install match a fresh
             # one: create_all() only ever creates tables, so without this line the model would say
             # nullable while every existing deployment kept NOT NULL -- and creating an email-less
@@ -32310,6 +32430,63 @@ def _close_an_administration_left_open():
             print(f"[OK] The administration on demand left open by an earlier start was closed ({reason})")
     except Exception as e:  # noqa: BLE001
         print(f"⚠ A run of the administration left open by an earlier start was not closed ({type(e).__name__})")
+    # After that commit: the accounts of that run, and of any run an earlier pass left behind.
+    _sweep_temporary_administrators()
+
+
+def _switch_off_temporary_administrators_left():
+    """After the administration's process opens its run and as it closes it: each active temporary administrator of a
+    run that is no longer open switched off, one account per transaction, in a session of its own
+    (app/core/run_admins.py switch_off_left). Never a deletion here: a deletion in this process could be cut short as
+    it is stopped; the sweeper deletes them (_sweep_temporary_administrators). Never raises: what was not done is said,
+    and the next pass tries again."""
+    import sys
+    try:
+        from app.core import run_admins
+        from app.core.database import get_db_context
+        with get_db_context() as db:
+            done = run_admins.switch_off_left(db, sys.modules[__name__])
+    except Exception as e:  # noqa: BLE001 -- the next pass tries again
+        print(f"⚠ The temporary administrators of a closed run were not switched off ({type(e).__name__})")
+        return
+    _say_what_the_switch_off_did(done)
+
+
+def _sweep_temporary_administrators():
+    """After a closer's commit at the web process's start, and in the session cleanup: the sweeper, in a session of its
+    own (app/core/run_admins.py sweep): each temporary administrator of a run that is no longer open switched off,
+    then deleted, or demoted and locked when a legal hold or a compliance case keeps it, one account per transaction.
+    Never raises: what was not done is said, and the next pass tries again. A pass with nothing to do says nothing."""
+    import sys
+    try:
+        from app.core import run_admins
+        from app.core.database import get_db_context
+        with get_db_context() as db:
+            done = run_admins.sweep(db, sys.modules[__name__])
+    except Exception as e:  # noqa: BLE001 -- the next pass tries again
+        print(f"⚠ The temporary administrators of a closed run were not swept ({type(e).__name__})")
+        return
+    _say_what_the_switch_off_did(done)
+    if done[run_admins.DELETED]:
+        print(f"[OK] {done[run_admins.DELETED]} temporary administrator(s) of a closed run removed")
+    if done[run_admins.DISABLED]:
+        print(f"⚠ {done[run_admins.DISABLED]} temporary administrator(s) of a closed run could not be deleted, a "
+              "compliance case or a legal hold keeps them: demoted, switched off and locked instead")
+    if done[run_admins.NOT_REMOVED]:
+        print(f"⚠ {done[run_admins.NOT_REMOVED]} temporary administrator(s) of a closed run could not be removed; the "
+              "next pass tries again")
+
+
+def _say_what_the_switch_off_did(done) -> None:
+    from app.core import run_admins
+    if done[run_admins.SWITCHED_OFF]:
+        print(f"[OK] {done[run_admins.SWITCHED_OFF]} temporary administrator(s) of a closed run switched off")
+    if done[run_admins.UNSETTLED]:
+        print(f"⚠ {done[run_admins.UNSETTLED]} temporary administrator(s) of a closed run switched off, what they "
+              "asked for left to their deletion")
+    if done[run_admins.STILL_ACTIVE]:
+        print(f"⚠ {done[run_admins.STILL_ACTIVE]} temporary administrator(s) of a closed run could not be switched "
+              "off; the next pass tries again")
 
 
 def _confirm_invited_addresses():
@@ -32678,8 +32855,10 @@ async def _on_demand_administration_lifespan(app: FastAPI):
     at the web process's next poll. It makes the checks every process makes for itself, and keeps the settings and the
     recording levels fresh as every process does. Then, before its port is bound, it opens its run's record in one
     transaction with the "started" row and the end of every earlier session of the admin surface; if that fails, it
-    never serves. As it stops it closes the record with its reason, in one transaction with the end of its sessions and
-    the matching row (app/core/admin_run.py), then waits a few seconds for a notices' pass under way."""
+    never serves. Once it is open its heartbeat starts, and then an earlier run's temporary administrators still active
+    are switched off (app/core/run_admins.py). As it stops it closes the record with its reason, in one transaction
+    with the end of its sessions and the matching row (app/core/admin_run.py), then switches off the run's temporary
+    administrators, then waits a few seconds for a notices' pass under way."""
     from app.core import admin_run, one_at_a_time
     run = admin_run.current()
     if run is None:
@@ -32722,9 +32901,13 @@ async def _on_demand_administration_lifespan(app: FastAPI):
     ended = await asyncio.to_thread(admin_run.open_unless_stopped, run, port=settings.admin_api_port)
     print(f"[OK] The administration on demand opened until {run.until.strftime('%Y-%m-%dT%H:%M:%SZ')}: "
           f"{ended} earlier session(s) ended")
-    # The heartbeat: a beat that finds the record closed stops the process (app/core/admin_run.py, beat_forever).
+    # The heartbeat: a beat that finds the record closed stops the process (app/core/admin_run.py, beat_forever). It
+    # starts first, so the switch-off below, however long it takes, never leaves the record without a beat long enough
+    # for a cleanup to take it for a stopped run's and close it.
     beat_task = asyncio.create_task(admin_run.beat_forever(run))
     try:
+        # After that commit, an earlier run's temporary administrators still active are switched off. Never raises.
+        await asyncio.to_thread(_switch_off_temporary_administrators_left)
         yield
     finally:
         beat_task.cancel()
@@ -32738,6 +32921,8 @@ async def _on_demand_administration_lifespan(app: FastAPI):
                   "The administration's record was already closed")
         except Exception as e:  # noqa: BLE001 -- its tokens end with the run; the backstops close the record
             print(f"⚠ The administration's record was not closed ({type(e).__name__})")
+        # After the close's commit, the run's temporary administrators, each in a transaction of its own. Never raises.
+        await asyncio.to_thread(_switch_off_temporary_administrators_left)
         # A pass sending owners' notices: a few seconds to finish, so a stop seldom sends a message twice.
         if not await asyncio.to_thread(owner_notices.stop_serving_wakes):
             print("⚠ A pass sending owners' notices was still running at the stop; the web process sends what is left")

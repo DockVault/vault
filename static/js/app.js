@@ -1962,10 +1962,29 @@ function _inviteAccepted(username) {
     setTimeout(_reloadToSignIn, 2500);
 }
 
-// Reached via /?reset=<token>. Bare fetch only; DOM built with _el/textContent; every failure shows
-// ONE generic message so the page can't probe which tokens are valid; success does NOT sign the
-// visitor in — it routes to login.
+// Reached via /?reset=<token>, or /#reset=<token> (_takeResetLink). Bare fetch only, with the token in the request's
+// body (POST /reset/check, POST /reset/use), never in an address; DOM built with _el/textContent; every refusal shows
+// ONE generic message so the page can't probe which tokens are valid; success does NOT sign the visitor in — it
+// routes to login.
 const _RESET_GENERIC_ERROR = 'This reset link is invalid or has expired.';
+// Setting the password got no answer at all: it may have been set before the answer was lost.
+const _RESET_NO_ANSWER = 'The vault did not answer. Your password may be set already: try signing in with it before '
+    + 'you use this link again.';
+// A temporary administrator's name, as the host draws it (app/core/run_admins.py, looks_like_one): exactly this form.
+const _RUN_ADMIN_NAME = /^run-admin-[0-9a-f]{20}$/;
+
+// The reset link this page was loaded with: /?reset=<token> (a link an administrator made or a person asked for), or
+// /#reset=<token> (the link the server's operator gets on the host for a temporary administrator: a fragment, which
+// the browser sends to no server, proxy or access gate). Read once, as the page loads, and taken out of the address
+// at once, before anything is fetched, so the single-use token is kept in memory only: never in a Referer, the history
+// or a bookmark. A #reset= that reaches the page later is never used (_dropAHashThisPageDidNotWrite). '' for none.
+function _takeResetLink() {
+    const fromQuery = new URLSearchParams(location.search).get('reset');
+    const hash = location.hash || '';
+    if (!fromQuery && !hash.startsWith('#reset=')) return '';
+    try { history.replaceState(null, '', location.pathname); } catch (_) {}
+    return fromQuery || hash.slice('#reset='.length);
+}
 
 function _resetCard() { return document.getElementById('reset-card-body'); }
 
@@ -1978,7 +1997,9 @@ async function initResetFlow(token) {
     showScreen('reset-screen');
     let info;
     try {
-        const res = await fetch(`${API_BASE}/reset/${encodeURIComponent(token)}`, { headers: { Accept: 'application/json' } });
+        const res = await fetch(`${API_BASE}/reset/check`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({ token }) });
         if (!res.ok) { _resetMessage(_RESET_GENERIC_ERROR); return; }
         info = await res.json();
     } catch (_) { _resetMessage(_RESET_GENERIC_ERROR); return; }
@@ -2005,40 +2026,59 @@ function _renderResetForm(token, info) {
     pg.appendChild(pw); form.appendChild(pg);
     const err = _el('div', 'alert alert-error mt-md'); err.style.display = 'none'; form.appendChild(err);
     const btn = _el('button', 'btn btn-primary btn-block', 'Set password'); btn.type = 'submit'; form.appendChild(btn);
+    const refused = (text) => {
+        err.textContent = text; err.style.display = 'block';
+        btn.disabled = false; btn.textContent = 'Set password';
+    };
     form.addEventListener('submit', async (e) => {
         e.preventDefault(); err.style.display = 'none'; btn.disabled = true; btn.textContent = 'Saving…';
+        let res;
         try {
-            const res = await fetch(`${API_BASE}/reset/${encodeURIComponent(token)}`, {
+            res = await fetch(`${API_BASE}/reset/use`, {
                 method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-                body: JSON.stringify({ new_password: pw.value }) });
-            if (!res.ok) {
-                const data = await res.json().catch(() => ({}));
-                err.textContent = data.detail || _RESET_GENERIC_ERROR; err.style.display = 'block';
-                btn.disabled = false; btn.textContent = 'Set password'; return;
-            }
-            _resetDone();
+                body: JSON.stringify({ token, new_password: pw.value }) });
         } catch (_) {
-            err.textContent = _RESET_GENERIC_ERROR; err.style.display = 'block';
-            btn.disabled = false; btn.textContent = 'Set password';
+            // No answer was read at all: the vault may have set the password before the answer was lost, and the
+            // link is then spent. Said so, so that the person tries the password before the link.
+            refused(_RESET_NO_ANSWER); return;
         }
+        if (!res.ok) {
+            const data = await res.json().catch(() => ({}));
+            refused(typeof data.detail === 'string' && data.detail ? data.detail : _RESET_GENERIC_ERROR); return;
+        }
+        _resetDone(info && info.username);
     });
     body.appendChild(form); pw.focus();
 }
 
-function _resetDone() {
+// The password is set. A temporary administrator's account (its name drawn by the host, in the form the look
+// answered with) is named, since nobody types such a name from memory and the sign-in that follows asks for a code
+// too; that screen stays until its button is pressed. Any other account sees the screen it always saw, which goes to
+// the sign-in by itself after a moment.
+function _resetDone(username) {
     try { history.replaceState(null, '', location.pathname); } catch (_) {}
     document.documentElement.removeAttribute('data-reset');
+    const named = typeof username === 'string' && _RUN_ADMIN_NAME.test(username);
     const body = _resetCard();
     if (body) {
         body.replaceChildren();
-        body.appendChild(_el('h2', 'text-xl font-bold mb-sm', 'Password updated'));
-        body.appendChild(_el('p', 'text-secondary mb-lg',
-            'Your password has been changed. Sign in with your new password to continue.'));
+        if (named) {
+            body.appendChild(_el('h2', 'text-xl font-bold mb-sm', 'Password set'));
+            const p = _el('p', 'text-secondary mb-lg');
+            p.appendChild(document.createTextNode('Sign in as '));
+            p.appendChild(_el('strong', null, username));
+            p.appendChild(document.createTextNode(', with this password, then a code.'));
+            body.appendChild(p);
+        } else {
+            body.appendChild(_el('h2', 'text-xl font-bold mb-sm', 'Password updated'));
+            body.appendChild(_el('p', 'text-secondary mb-lg',
+                'Your password has been changed. Sign in with your new password to continue.'));
+        }
         const go = _el('button', 'btn btn-primary btn-block', 'Go to sign in');
         go.addEventListener('click', _reloadToSignIn);
         body.appendChild(go);
     }
-    setTimeout(_reloadToSignIn, 2500);
+    if (!named) setTimeout(_reloadToSignIn, 2500);
 }
 
 // A hash the page was loaded with on the sign-in screen, kept out of the address until the sign-in opens it.
@@ -2087,11 +2127,28 @@ try {
     }
 } catch (_) { /* no Navigation API: every step to an unmarked entry is treated as one through history */ }
 
+// What the page says where the person is (the sign-in screen's note, a toast in the app) when a link reaches it that
+// it may use only as it loads.
+function _sayToOpenInANewTab() {
+    const text = 'Open the link in a new tab.';
+    const active = document.querySelector('.screen.active');
+    if (active && active.id === 'login-screen') _showReasonNote(text);
+    else showToast(text, 'warning', 10000);
+}
+
 function _dropAHashThisPageDidNotWrite() {
     const last = _lastNavigation;
     _lastNavigation = null;
     const how = last && last.to === location.href ? last.how : '';
     if (!location.hash) return;
+    // A reset link is used only as the page loads (_takeResetLink). One that reaches a page already loaded (pasted into
+    // the tab, followed in it, or reached by Back or Forward) leaves the address at once and is never used, kept for
+    // the sign-in or marked as this page's own: opened in a new tab, it loads, and is read there.
+    if (location.hash.startsWith('#reset=')) {
+        try { history.replaceState(null, '', location.pathname + location.search); } catch (_) {}
+        _sayToOpenInANewTab();
+        return;
+    }
     const st = history.state;
     if (st && typeof st === 'object' && st.dvDoc === _DOC_MARK) return;
     // A link the person followed or pasted into this tab (not a step through history) is theirs: kept and marked as
@@ -27426,11 +27483,12 @@ document.addEventListener('DOMContentLoaded', () => {
         return;
     }
 
-    // A /?reset=<token> link is the password-reset flow: set a new password, then route to login. Like
-    // invite, it takes precedence over any cached session and strips the token from the URL first.
-    const resetToken = new URLSearchParams(location.search).get('reset');
+    // A /?reset=<token> or /#reset=<token> link is the password-reset flow: set a new password, then route to login.
+    // Like invite, it takes precedence over any cached session and strips the token from the URL first
+    // (_takeResetLink). Read here only, as the page loads, after a hash Back, Forward or a signed-out page brought
+    // was dropped above.
+    const resetToken = _takeResetLink();
     if (resetToken) {
-        try { history.replaceState(null, '', location.pathname); } catch (_) {}
         document.documentElement.removeAttribute('data-auth');
         initResetFlow(resetToken);
         return;

@@ -388,7 +388,8 @@ def test_the_text_on_older_images_names_every_record_kept_in_data_requirements()
             rbm.LINKS: "live links of people whose public links were taken away",
             rbm.INVITATIONS: "open invitations from the host that set a limit or withhold an extra",
             rbm.ADMIN_ACCESS: "where the administration answers from narrowed"}
-    assert sorted(rows) == sorted(rbm.KEYS)
+    # The rows 0.37.0 introduced: a row a later release adds is named by that release's text.
+    assert sorted(rows) == sorted(key for key in rbm.KEYS if rbm.BY_KEY[key].introduced == rbm.INTRODUCED)
     text = rc037.SUMMARY["older-releases-refuse-0-37-data"]
     for key, words in rows.items():
         assert text.count(words) == 1, key

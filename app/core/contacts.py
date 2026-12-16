@@ -371,9 +371,11 @@ def same_department(me_id):
 
 
 def visible(me_id, pol: Policy, *, strangers=None, through_contacts: bool = True):
-    """The condition on ``users`` for the accounts ``me_id`` may find under ``pol``: active, not external, and a
-    contact that did not choose nobody, or findable by anyone (and ``strangers``, the department scope, when given).
-    ``through_contacts=False`` leaves the contacts out (a temporary credential's search). Under ``off``, none."""
+    """The condition on ``users`` for the accounts ``me_id`` may find under ``pol``: active, not external, not a
+    temporary administrator (made for a run of the administration on demand, app/core/run_admins.py: nobody finds,
+    shares with or asks it), and a contact that did not choose nobody, or findable by anyone (and ``strangers``, the
+    department scope, when given). ``through_contacts=False`` leaves the contacts out (a temporary credential's
+    search). Under ``off``, none."""
     from sqlalchemy import and_, false, func, or_
     from app.core.models import RoleEnum, User
     if pol.discovery == OFF:
@@ -385,7 +387,8 @@ def visible(me_id, pol: Policy, *, strangers=None, through_contacts: bool = True
     ways = [stranger]
     if through_contacts:
         ways.append(and_(findable.in_((ANYONE, CONTACTS)), contact_exists(me_id, User.id)))
-    return and_(User.is_active == True, User.role != RoleEnum.EXTERNAL, or_(*ways))  # noqa: E712
+    return and_(User.is_active == True, User.role != RoleEnum.EXTERNAL, User.admin_run_id.is_(None),  # noqa: E712
+                or_(*ways))
 
 
 def in_my_department(me_id, group_id):

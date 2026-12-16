@@ -158,7 +158,7 @@ def downgrade_blockers(db, target) -> list:
     for key in holding or ():
         if not any(r.key == key for r in rows):
             reason, undo = rollback_markers.texts(key)
-            rows += dr.unmet([dr.Requirement(key=key, requires_at_least=rollback_markers.required_version(),
+            rows += dr.unmet([dr.Requirement(key=key, requires_at_least=rollback_markers.required_version(key),
                                              reason=reason, undo=undo, since=None)], target)
     return [{"key": r.key, "requires_at_least": r.requires_at_least, "reason": r.reason, "undo": r.undo}
             for r in rows]

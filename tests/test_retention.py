@@ -237,7 +237,7 @@ def test_the_retention_settings_are_configured_documented_and_kept_by_the_tool(m
 
 def test_the_jobs_and_which_the_hold_switch_stops():
     assert [(j.name, j.held) for j in retention.JOBS] == [
-        ("rollback_markers", False),
+        ("rollback_markers", False), ("run_administrators", False),
         ("audit_seals", False), ("setting_changes", False), ("sessions", False), ("key_proof_challenges", False),
         ("possession_challenges", False), ("credential_changes", False), ("auditor_grants", False), ("compliance_cases", False),
         ("legal_holds", False), ("sso_freshness", False), ("owner_notices", True),

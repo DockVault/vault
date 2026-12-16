@@ -272,3 +272,33 @@ def test_every_label_fits_a_phones_row():
     assert not too_long, too_long
     assert catalog.label_for("email_confirmed") == "Email address confirmed"
     assert catalog.label_for("sso_password_sign_in_restored") == "Password allowed again for a privileged account"
+
+
+def test_the_temporary_administrators_rows_are_catalogued():
+    # The host's admin-account make (app/core/run_admins.py) writes its row, as the server's operator's: an
+    # administration row and a warning, never one the system writes on its own.
+    made = catalog.lookup("run_administrator_created")
+    assert made is not None
+    assert (made.category, made.label, made.severity, made.automatic) == (
+        "administration", "Temporary administrator made for this run", "warning", False)
+    assert ("app/core/run_admins.py", "run_administrator_created") in {(f, n) for f, _, n in LITERAL}
+    # Once its run is closed, the server switches the account off; a switch-off the database refused is the system's
+    # own warning row.
+    failed = catalog.lookup("run_administrator_switch_off_failed")
+    assert failed is not None
+    assert (failed.category, failed.label, failed.severity, failed.automatic) == (
+        "administration", "A temporary administrator could not be switched off in full", "warning", True)
+    assert ("app/core/run_admins.py", "run_administrator_switch_off_failed") in {(f, n) for f, _, n in LITERAL}
+    # Then the sweeper removes it, or the host does: the system's or the host operator's row, which says whether it was
+    # deleted or (kept by a hold or a case) disabled. A link the operator found used by someone else has its own row.
+    removed = catalog.lookup("run_administrator_removed")
+    assert removed is not None
+    assert (removed.category, removed.label, removed.severity, removed.automatic) == (
+        "administration", "Temporary administrator removed", "notice", True)
+    taken = catalog.lookup("run_administrator_link_taken")
+    assert taken is not None
+    assert (taken.category, taken.label, taken.severity, taken.automatic) == (
+        "security", "A temporary administrator's link was used by someone else", "warning", False)
+    written = {(f, n) for f, _, n in LITERAL}
+    assert {("app/core/run_admins.py", "run_administrator_removed"),
+            ("app/core/run_admins.py", "run_administrator_link_taken")} <= written

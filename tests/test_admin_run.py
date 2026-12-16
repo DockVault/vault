@@ -386,7 +386,8 @@ def test_closing_a_run_ends_its_sessions_and_says_who_stopped_it(db):
     record = admin_run.recorded(db)
     assert (record["closed_at"], record["reason"]) == ("2026-12-01T12:05:00Z", "stopped")
     assert _rows(db)[-1] == ("admin_surface_stopped", "operator@host",
-                             {"run_id": run.id, "reason": "stopped", "terminated_count": 1, "by": "host operator"})
+                             {"run_id": run.id, "reason": "stopped", "terminated_count": 1, "opening_accounts": 0,
+                              "by": "host operator"})
     assert admin_run.close_run(db, run, admin_run.STOPPED_REASON, now=later) is False, "closed once"
     assert len(_rows(db)) == 2
 
@@ -397,7 +398,7 @@ def test_a_run_that_ends_on_its_own_is_the_systems(db, reason):
     admin_run.open_run(db, run, port=8001, now=NOW)
     admin_run.close_run(db, run, reason, now=NOW + timedelta(minutes=30))
     assert _rows(db)[-1] == ("admin_surface_ended", None, {"run_id": run.id, "reason": reason,
-                                                           "terminated_count": 0})
+                                                           "terminated_count": 0, "opening_accounts": 0})
 
 
 def test_a_failed_close_leaves_the_record_open_for_a_backstop(db, monkeypatch):
@@ -431,7 +432,7 @@ def test_the_web_processs_start_closes_a_run_another_start_left_open(db):
     assert admin_run.close_left_open(db, boot="2" * 32, now=NOW + timedelta(minutes=1)) == admin_run.EXITED
     assert not admin_run.is_open(admin_run.recorded(db)) and _taken(db, "admin") == 0
     assert _rows(db)[-1] == ("admin_surface_ended", None, {"run_id": run.id, "reason": "exited",
-                                                           "terminated_count": 1})
+                                                           "terminated_count": 1, "opening_accounts": 0})
     assert admin_run.close_left_open(db, boot="2" * 32, now=NOW) is None, "nothing left to close"
 
 
@@ -463,8 +464,13 @@ def test_the_rows_are_in_the_catalogue_and_every_detail_is_kept():
         assert entry is not None and entry.category == "administration" and entry.automatic is automatic
     for key in ("run_id", "window_minutes", "ends_at", "port", "terminated_count", "reason", "by"):
         assert audit_privacy.DETAIL_KEYS.get(key) == audit_privacy.IDENTIFIER, key
-    assert {"admin_surface_started", "admin_surface_stopped"} <= activity_events.HOST_OPERATOR_ACTIONS
-    assert "admin_surface_ended" not in activity_events.HOST_OPERATOR_ACTIONS
+    assert audit_privacy.DETAIL_KEYS.get("opening_accounts") == audit_privacy.COUNT
+    # Started and stopped are the server's operator's, from the host; an end on its own is the system's, and names no one.
+    from types import SimpleNamespace
+    for action, by_operator in (("admin_surface_started", True), ("admin_surface_stopped", True),
+                                ("admin_surface_ended", False)):
+        row = SimpleNamespace(user_id=None, username="operator@host" if by_operator else None, action=action)
+        assert activity_events.is_host_operator(row) is by_operator, action
 
 
 # --- the process's start: no start's work, no loop --------------------------------------------------------------

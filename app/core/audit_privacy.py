@@ -267,8 +267,9 @@ _IDENTIFIER_KEYS = (
     # provider's group a held administrator request came from (a group name as the provider's token carries it)
     "from_role", "to_role", "demoted", "provider_group",
     # the administration on demand: its run's id (random, made by the vault's launcher) and the port it listens on
-    # inside the container
-    "run_id", "port",
+    # inside the container; the id the host operator's tooling gives for the operator a temporary administrator is
+    # made for (letters, digits and . _ : -, never a name)
+    "run_id", "port", "operator_ref",
     # the Client tasks page: the units an administrator's action changed (their ids) and the deadline it set
     "unit_ids", "deadline",
     # a detection (app/core/tripwire.py): the detector and how severe, and the evidence its filter lets through (a
@@ -331,6 +332,10 @@ DETAIL_KEYS.update({
     "evidence_refused": COUNT,
     # how many faults the response filter had at a stage since its process started
     "faults": COUNT,
+    # how many temporary administrators were made for a run of the administration on demand, said at its close; and
+    # how many changes one made to other accounts and to the administration (its security and compliance too), said
+    # at its removal
+    "opening_accounts": COUNT, "accounts_changed": COUNT, "administration_changed": COUNT,
     # the weekly summary of the detectors: for each detector by its id, its alerts, its detections marked expected,
     # its self-tests, and its entries marked expected in force
     "detections": NESTED, "detections.*": COUNT,

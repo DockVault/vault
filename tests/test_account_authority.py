@@ -336,6 +336,8 @@ OWN_UNLESS_ADMINISTRATOR = {
 # no session, so none of the lists above fits them.
 LINK_USE = {
     ("POST", "/reset/{token}"): "sets the password of the account a reset link was made for",
+    ("POST", "/reset/use"): "sets the password of the account a reset link was made for, its token in the body",
+    ("POST", "/reset/check"): "looks a reset link up, its token in the body, and revokes one that may not be used",
     ("POST", "/invites/{token}/accept"): "makes the account an invitation was made for",
     ("POST", "/auth/finish"): ("makes the account an invitation was made for, where it is accepted through an "
                                "identity provider: for the tab that redeems the sign-in's one-time code with its "

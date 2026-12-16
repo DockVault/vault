@@ -992,7 +992,11 @@ async def create_temp_credential_for_user(
 ):
     """Interactive admin creates a temp credential for a user (a temp session must not mint
     further unrestricted credentials). Password NOT shown to admin."""
-    
+    # A temporary administrator leaves behind nothing that signs in, for anyone (app/core/run_admins.py).
+    from app.core import run_admins
+    if run_admins.is_one(current_user):
+        raise HTTPException(status_code=403, detail=run_admins.NO_TEMPORARY_CREDENTIAL)
+
     # Verify user exists
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
