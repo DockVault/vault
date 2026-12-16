@@ -18,13 +18,28 @@ in seven.
 """
 import asyncio
 import ctypes
+import sys
 import threading
+import traceback
+import warnings
 
 DEFAULT_TIMEOUT = 60.0
 
 # How long each step of stopping an overdue thread waits for it to end (see _stop_overdue).
 CANCEL_GRACE = 5.0
 STOP_GRACE = 2.0
+
+# Making an event loop takes milliseconds. On Windows there is a way for it to wait forever: the loop's
+# self-pipe is a socket.socketpair(), which Windows lacks, so the standard library makes one from a loopback
+# TCP connection (socket._fallback_socketpair): a non-blocking connect to a listener of its own, then accept()
+# with no timeout. A connect that fails after it returned (Windows reports some connect errors late) never
+# reaches the listener, and accept() waits in C, where nothing can stop it. Whether that is what stopped the
+# Windows lane in CI is not confirmed; the error an overdue thread gives now says where it waits, so the next
+# one will tell. So the loop is made before the body's clock starts, within MAKE_GRACE seconds; a thread still
+# making one is left (a daemon, waiting on its own sockets) and the loop is made in a fresh thread, up to
+# MAKE_ATTEMPTS times. Each attempt given up is reported as a warning that says where it waits.
+MAKE_GRACE = 10.0
+MAKE_ATTEMPTS = 3
 
 
 class Abandoned(BaseException):
@@ -80,8 +95,19 @@ def _stop_overdue(thread, loop=None, task=None):
     return RUNNING if thread.is_alive() else FORCED
 
 
-def _overdue(what, timeout, how):
-    """The ``TimeoutError`` for an overdue worker, saying how its thread ended, or that it did not."""
+def _where(thread):
+    """Where ``thread`` is now: its innermost Python frames, as a traceback prints them; '' when it has ended.
+
+    A thread blocked outside Python (a lock wait, a socket call) shows the line that made the call."""
+    frame = sys._current_frames().get(thread.ident) if thread.ident is not None else None
+    if frame is None:
+        return ""
+    return "".join(traceback.format_stack(frame)[-6:]).rstrip()
+
+
+def _overdue(what, timeout, how, where=""):
+    """The ``TimeoutError`` for an overdue worker, saying how its thread ended, or that it did not, and, when
+    it is still running, where it waits."""
     said = f"{what} did not finish within {timeout} s"
     if how == FORCED:
         return TimeoutError(said + ", and its thread was stopped by an exception raised at an arbitrary point "
@@ -89,8 +115,62 @@ def _overdue(what, timeout, how):
                             "may come from this test")
     if how == RUNNING:
         return TimeoutError(said + ", and its thread could not be stopped (it is blocked outside Python, or it "
-                            "caught the exception) and is still running")
+                            "caught the exception) and is still running"
+                            + (f"; it waits here:\n{where}" if where else ""))
     return TimeoutError(said)
+
+
+def _thread_with_a_loop(name, run):
+    """Start a daemon thread that makes an event loop and calls ``run(loop)`` with it; return the thread once
+    the loop is made.
+
+    The loop is made within MAKE_GRACE seconds or in another thread (see MAKE_GRACE). A thread that makes its
+    loop after it was given up closes it and returns without calling ``run``, so ``run`` is called once at most.
+    ``TimeoutError`` names where the last attempt waits when no attempt made a loop."""
+    lock = threading.Lock()                             # one decision, under it, per attempt: made or given up
+    current = [0]
+    failed = []
+    last = None
+    for attempt in range(1, MAKE_ATTEMPTS + 1):
+        made = threading.Event()
+
+        def go(mine=attempt, made=made):
+            try:
+                loop = asyncio.new_event_loop()
+            except BaseException as e:  # noqa: BLE001 -- the caller's, if this attempt is still the one
+                with lock:
+                    if current[0] == mine:
+                        failed.append(e)
+                        made.set()
+                return
+            with lock:
+                kept = current[0] == mine
+                if kept:
+                    made.set()
+            if not kept:
+                loop.close()
+                return
+            run(loop)
+
+        with lock:
+            current[0] = attempt
+        last = threading.Thread(target=go, name=name, daemon=True)
+        last.start()
+        made.wait(MAKE_GRACE)
+        with lock:
+            if failed:
+                raise failed[0]
+            if made.is_set():
+                return last
+            current[0] = 0                              # given up: if it makes its loop later, it closes it
+        # Said even when a later attempt makes its loop: the run then passes, and this is the only trace of
+        # the lost seconds and the thread left waiting, and of where it waits.
+        warnings.warn(f"making an event loop: attempt {attempt} of {MAKE_ATTEMPTS} did not finish within "
+                      f"{MAKE_GRACE} s and was given up (its daemon thread is left); it waits here:\n{_where(last)}",
+                      RuntimeWarning, stacklevel=3)
+    raise TimeoutError(f"no event loop could be made in {MAKE_ATTEMPTS} attempts of {MAKE_GRACE} s each "
+                       f"(on Windows, the loop's self-pipe waits in accept()); the last attempt waits here:\n"
+                       f"{_where(last)}")
 
 
 def run_coroutine(coro, timeout=DEFAULT_TIMEOUT):
@@ -107,8 +187,7 @@ def run_coroutine(coro, timeout=DEFAULT_TIMEOUT):
     box = {}
     started = threading.Event()
 
-    def go():
-        loop = asyncio.new_event_loop()
+    def go(loop):
         box["loop"] = loop
         try:
             task = loop.create_task(coro)
@@ -123,12 +202,16 @@ def run_coroutine(coro, timeout=DEFAULT_TIMEOUT):
             finally:
                 loop.close()
 
-    t = threading.Thread(target=go, name="test-coroutine", daemon=True)
-    t.start()
+    try:
+        t = _thread_with_a_loop("test-coroutine", go)
+    except BaseException:
+        coro.close()                                    # never started: no "never awaited" warning later
+        raise
     t.join(timeout)
     if t.is_alive():
         started.wait(1)
-        raise _overdue("the async body", timeout, _stop_overdue(t, box.get("loop"), box.get("task")))
+        how = _stop_overdue(t, box.get("loop"), box.get("task"))
+        raise _overdue("the async body", timeout, how, _where(t))
     if "error" in box:
         raise box["error"]
     return box["value"]
@@ -145,8 +228,7 @@ def call_with_a_running_loop_in_a_worker(fn, timeout=DEFAULT_TIMEOUT):
     """
     box = {}
 
-    def go():
-        loop = asyncio.new_event_loop()
+    def go(loop):
         asyncio.events._set_running_loop(loop)          # THIS thread's slot only
         try:
             box["value"] = fn()
@@ -156,11 +238,11 @@ def call_with_a_running_loop_in_a_worker(fn, timeout=DEFAULT_TIMEOUT):
             asyncio.events._set_running_loop(None)
             loop.close()
 
-    t = threading.Thread(target=go, name="test-running-loop-worker", daemon=True)
-    t.start()
+    t = _thread_with_a_loop("test-running-loop-worker", go)
     t.join(timeout)
     if t.is_alive():
-        raise _overdue("the worker", timeout, _stop_overdue(t))
+        how = _stop_overdue(t)
+        raise _overdue("the worker", timeout, how, _where(t))
     if "error" in box:
         raise box["error"]
     return box["value"]

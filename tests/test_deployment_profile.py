@@ -1696,7 +1696,12 @@ def _send(method, path, body=b"", query=b"", content_type=b"application/json"):
         async def send(message):
             sent.append(message)
         await api.app(scope, receive, send)
-    run_coroutine(drive(), timeout=30)
+    try:
+        run_coroutine(drive(), timeout=30)
+    except TimeoutError as overdue:
+        # Which request: the walk sends thousands, and the harness's error names only where its thread waits.
+        shown = body if len(body) <= 300 else body[:300] + b"..."
+        raise TimeoutError(f"{method} {path} (query {query!r}, body {shown!r}): {overdue}") from overdue
     start = next(x for x in sent if x["type"] == "http.response.start")
     return start["status"], b"".join(x.get("body", b"") for x in sent if x["type"] == "http.response.body")
 
@@ -1757,6 +1762,25 @@ def walk(deployment, town, monkeypatch):
     yield w
     for dep in overrides:
         api.app.dependency_overrides.pop(dep, None)
+
+
+def test_a_request_of_the_walk_that_times_out_is_named_with_its_body(monkeypatch):
+    """The walk sends thousands of requests; one that does not finish says which, with its body, beside where the
+    harness's thread waits."""
+    import sys
+
+    def overdue(coro, timeout):
+        coro.close()
+        raise TimeoutError("the async body did not finish within 30 s; it waits here: <frames>")
+    monkeypatch.setattr(sys.modules[__name__], "run_coroutine", overdue)
+    with pytest.raises(TimeoutError) as refused:
+        _send("POST", "/ecc/vaults/v1/retire-version", b'{"value": 3}')
+    said = str(refused.value)
+    assert said.startswith("POST /ecc/vaults/v1/retire-version (query b'', body b'{\"value\": 3}'): "), said
+    assert said.endswith("it waits here: <frames>"), said
+    with pytest.raises(TimeoutError) as long_body:
+        _send("PUT", "/settings", b"x" * 1000)
+    assert "b'" + "x" * 300 + "...'" in str(long_body.value)
 
 
 @pytest.mark.parametrize("surface", [surfaces.ADMIN, surfaces.USER])

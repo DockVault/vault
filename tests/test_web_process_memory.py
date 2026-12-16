@@ -22,6 +22,11 @@ pytestmark = pytest.mark.unit
 SH = shutil.which("sh")
 needs_sh = pytest.mark.skipif(SH is None, reason="needs a POSIX shell")
 
+# The made-up processes' pids: above any a system gives (Linux stops at 2**22, Windows and MSYS fit in 32 bits).
+# The loop leaves out its own pid, and Git's sh on Windows numbers its processes from a few hundred up, so a
+# made-up 401 once was the loop's own pid: it was left out and the loop said "nopid".
+FAKE = 10 ** 10
+
 
 def _process(proc, pid, argv, rss_anon_kib):
     d = proc / str(pid)
@@ -42,11 +47,11 @@ def _run(proc, seconds=1, before=""):
 def test_only_the_web_process_is_counted(tmp_path):
     proc = tmp_path / "proc"
     text = _web_process_memory.script(proc=proc.as_posix(), seconds=1)
-    _process(proc, 101, ["python", "-m", "app.api.api_server"], 2048)
-    _process(proc, 102, ["python", "-m", "app.sftp.sftp_server"], 9000)
-    _process(proc, 103, ["python", "-B", "-m", "app.core.healthcheck"], 30000)
-    _process(proc, 104, ["sh", "-c", text], 500)          # the loop itself, as docker exec starts it
-    _process(proc, 105, ["python", "run_combined.py"], 700)
+    _process(proc, FAKE + 101, ["python", "-m", "app.api.api_server"], 2048)
+    _process(proc, FAKE + 102, ["python", "-m", "app.sftp.sftp_server"], 9000)
+    _process(proc, FAKE + 103, ["python", "-B", "-m", "app.core.healthcheck"], 30000)
+    _process(proc, FAKE + 104, ["sh", "-c", text], 500)          # the loop itself, as docker exec starts it
+    _process(proc, FAKE + 105, ["python", "run_combined.py"], 700)
     (proc / "self").mkdir()
     _text, lines = _run(proc)
     assert lines[0].startswith("pid:")
@@ -58,8 +63,8 @@ def test_only_the_web_process_is_counted(tmp_path):
 @needs_sh
 def test_every_web_process_is_counted(tmp_path):
     proc = tmp_path / "proc"
-    _process(proc, 201, ["python", "-m", "app.api.api_server"], 1000)
-    _process(proc, 202, ["/usr/local/bin/python", "-m", "app.api.api_server", "--extra"], 24)
+    _process(proc, FAKE + 201, ["python", "-m", "app.api.api_server"], 1000)
+    _process(proc, FAKE + 202, ["/usr/local/bin/python", "-m", "app.api.api_server", "--extra"], 24)
     _text, lines = _run(proc)
     assert set(lines[1:]) == {str(1024 * 1024)}, lines
 
@@ -67,7 +72,7 @@ def test_every_web_process_is_counted(tmp_path):
 @needs_sh
 def test_no_web_process_is_said_not_read_as_no_memory(tmp_path):
     proc = tmp_path / "proc"
-    _process(proc, 301, ["python", "-m", "app.sftp.sftp_server"], 9000)
+    _process(proc, FAKE + 301, ["python", "-m", "app.sftp.sftp_server"], 9000)
     _text, lines = _run(proc)
     assert lines[1:] == ["nopid"], lines
 
@@ -77,7 +82,7 @@ def test_the_loops_own_shell_is_left_out_by_its_pid(tmp_path):
     """Its own pid is skipped even when its command line names the server (it does not: there the name after
     "-m " stands in a variable)."""
     proc = tmp_path / "proc"
-    _process(proc, 501, ["python", "-m", "app.api.api_server"], 1000)
+    _process(proc, FAKE + 501, ["python", "-m", "app.api.api_server"], 1000)
     own = (f"mkdir -p {proc.as_posix()}/$$ && printf 'sh\\0-c\\0python -m app.api.api_server\\0' "
            f"> {proc.as_posix()}/$$/cmdline && printf 'RssAnon:\\t 77777 kB\\n' > {proc.as_posix()}/$$/status; ")
     _text, lines = _run(proc, before=own)
@@ -89,7 +94,7 @@ def test_the_loop_takes_one_sample_even_when_its_time_is_already_up(tmp_path):
     """A loop whose deadline passed while it looked for the web process (its clock crossed a second) still
     samples once: the test that reads it would otherwise find no sample at all."""
     proc = tmp_path / "proc"
-    _process(proc, 601, ["python", "-m", "app.api.api_server"], 1000)
+    _process(proc, FAKE + 601, ["python", "-m", "app.api.api_server"], 1000)
     _text, lines = _run(proc, seconds=-5)
     assert lines[1:] == [str(1000 * 1024)], lines
 
@@ -97,7 +102,27 @@ def test_the_loop_takes_one_sample_even_when_its_time_is_already_up(tmp_path):
 @needs_sh
 def test_a_web_process_that_ends_is_said(tmp_path):
     proc = tmp_path / "proc"
-    _process(proc, 401, ["python", "-m", "app.api.api_server"], 1000)
-    (proc / "401" / "status").unlink()               # ended after the loop found it
+    _process(proc, FAKE + 401, ["python", "-m", "app.api.api_server"], 1000)
+    (proc / str(FAKE + 401) / "status").unlink()     # ended after the loop found it
     _text, lines = _run(proc)
-    assert lines[1:] == ["gone:401"], lines
+    assert lines[1:] == [f"gone:{FAKE + 401}"], lines
+
+
+def test_no_made_up_pid_is_one_a_system_gives():
+    """The made-up process table's pids can never be the loop's own, which it leaves out."""
+    import ast
+    from pathlib import Path
+    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+    pids = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "_process":
+            given = [k.value for k in node.keywords if k.arg == "pid"]
+            assert len(node.args) >= 2 or given, ast.unparse(node)       # every call gives a pid
+            pids.append(node.args[1] if len(node.args) >= 2 else given[0])
+
+    def made_up(pid):   # FAKE + <a whole number>, nothing else
+        return (isinstance(pid, ast.BinOp) and isinstance(pid.op, ast.Add)
+                and isinstance(pid.left, ast.Name) and pid.left.id == "FAKE"
+                and isinstance(pid.right, ast.Constant) and type(pid.right.value) is int)
+    assert pids and all(made_up(p) for p in pids), [ast.unparse(p) for p in pids if not made_up(p)]
+    assert FAKE > 2 ** 32
