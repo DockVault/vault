@@ -58,8 +58,8 @@ def test_the_settings_menu_is_drawn_from_the_pages_own_list_without_markup():
 
 def test_index_loads_the_settings_menu_after_app_js():
     html = _read("index.html")
-    menu = re.search(r'<script src="/static/js/settings-menu\.js\?v=\d{8}[a-z]"></script>', html)
-    app = re.search(r'<script src="/static/js/app\.js\?v=\d{8}[a-z]"></script>', html)
+    menu = re.search(r'<script src="/static/js/settings-menu\.js\?v=\d{8}[a-z]" integrity="sha384-[A-Za-z0-9+/]+={0,2}"></script>', html)
+    app = re.search(r'<script src="/static/js/app\.js\?v=\d{8}[a-z]" integrity="sha384-[A-Za-z0-9+/]+={0,2}"></script>', html)
     assert menu and app
     assert app.start() < menu.start()
 

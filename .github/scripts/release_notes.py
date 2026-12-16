@@ -14,6 +14,10 @@ Both are read from the tagged commit's tree (`git cat-file blob <sha>:<path>`), 
 or the working tree, so the page says what the tag holds. A maintenance release's first line (the gate's
 preamble) comes first, and a link comparing with the previous release last. A release with neither
 file nor notes is still published, with the first line and the link: this never refuses a release.
+
+With `--web-files` (the release workflow passes it), a paragraph naming the signed list of web files and
+the signed status file comes after the notes and before the link, so every release page says which of its
+files the DockVault Verify browser extension reads.
 """
 
 from __future__ import annotations
@@ -33,6 +37,11 @@ NOTES_DIR = "docs/release-notes"
 # The matrix's notes end with this when the release page holds more; on that page it would point at itself.
 SELF_REFERENCE = " The release page on GitHub has the full notes."
 MATRIX = "docs/upgrade-matrix.json"
+WEB_FILES = ("The web files this release serves are listed with their SHA-384 hashes in "
+             "`dockvault-v{version}-webfiles.json`, signed in `dockvault-v{version}-webfiles.json.sig`. "
+             "The DockVault Verify browser extension checks a vault's pages against that list. "
+             "`dockvault-verify-status.json` (signed in `dockvault-verify-status.json.sig`) names the "
+             "releases that are not secure.")
 
 
 class ReleaseNotesError(RuntimeError):
@@ -62,7 +71,8 @@ def _at_commit(repository: Path, sha: str, path: str) -> str | None:
 
 
 def release_body(repository: Path, *, sha: str, version: str, preamble: str = "",
-                 previous_tag: str = "", repository_slug: str = "") -> tuple[str, str]:
+                 previous_tag: str = "", repository_slug: str = "",
+                 web_files: bool = False) -> tuple[str, str]:
     """The page's text for `version` tagged at `sha`, and where its middle came from: "file",
     "matrix" or "none"."""
     if not _SHA_RE.fullmatch(sha):
@@ -88,6 +98,8 @@ def release_body(repository: Path, *, sha: str, version: str, preamble: str = ""
     parts = [preamble.strip()] if preamble.strip() else []
     if source != "none":
         parts.append(middle.strip())
+    if web_files:
+        parts.append(WEB_FILES.format(version=version))
     if previous_tag and repository_slug:
         parts.append(f"**Full changelog**: https://github.com/{repository_slug}/compare/"
                      f"{previous_tag}...v{version}")
@@ -104,6 +116,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--preamble", default="")
     parser.add_argument("--previous-tag", default="")
     parser.add_argument("--repository-slug", default="")
+    parser.add_argument("--web-files", action="store_true")
     parser.add_argument("--out", type=Path, required=True)
     return parser
 
@@ -112,7 +125,7 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     body, source = release_body(args.repository, sha=args.sha, version=args.version,
                                 preamble=args.preamble, previous_tag=args.previous_tag,
-                                repository_slug=args.repository_slug)
+                                repository_slug=args.repository_slug, web_files=args.web_files)
     args.out.write_text(body, encoding="utf-8", newline="\n")
     print(f"release text for v{args.version}: from the "
           + {"file": f"{NOTES_DIR}/{args.version}.md", "matrix": "upgrade matrix's notes",

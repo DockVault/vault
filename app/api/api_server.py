@@ -631,6 +631,9 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
             csp_directives = [
                 "default-src 'self'",  # Only load resources from same origin
                 "script-src 'self'",  # Self-hosted scripts only (vendored under /static/js); NO inline scripts, no external CDN
+                # Workers only from the vault's own files: the one it starts is the download sink's service worker
+                # (/download-sw.js); none from a blob, a data address or another site (tests/test_csp_workers.py).
+                "worker-src 'self'",
                 "style-src 'self' 'unsafe-inline'",  # Allow inline styles
                 "img-src 'self' data: blob:",  # Allow images from same origin, data URIs, blob
                 "media-src 'self' blob:",  # Audio/video previews from in-memory blobs
@@ -9040,7 +9043,7 @@ async def get_brand_asset(name: str):
     """Serve an admin-uploaded brand asset from the writable brand volume. PUBLIC (a
     logo/favicon is public branding, like /static). Hardened: a strict name allow-list +
     a realpath-containment check block traversal; nosniff + a locked-down CSP/sandbox mean
-    even an uploaded SVG cannot run script if navigated to directly."""
+    even an uploaded SVG cannot run script, and one opened directly is saved, not shown."""
     if not _is_safe_asset_name(name):
         raise HTTPException(status_code=404, detail="Not found")
     base = os.path.realpath(BRAND_ASSET_DIR)
@@ -9048,7 +9051,7 @@ async def get_brand_asset(name: str):
     if not (real == base or real.startswith(base + os.sep)) or not os.path.isfile(real):
         raise HTTPException(status_code=404, detail="Not found")
     ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
-    return FileResponse(
+    response = FileResponse(
         real,
         media_type=_BRAND_ASSET_MEDIA.get(ext, "application/octet-stream"),
         headers={
@@ -9057,6 +9060,11 @@ async def get_brand_asset(name: str):
             "Cache-Control": "public, max-age=300",
         },
     )
+    if ext == "svg":
+        # Opened by itself an SVG is a document, and the vault serves none but its listed pages (DOCUMENTS in
+        # .github/scripts/web_manifest.py): it is saved instead. A page showing it as a picture ignores this header.
+        response.headers["Content-Disposition"] = "attachment"
+    return response
 
 
 @app.post("/settings/brand/asset/{slot}")
@@ -18898,28 +18906,21 @@ def _publiclink_is_speculative(request) -> bool:
     return False
 
 
-# What a browser shows when the link page's own download (an ordinary request the browser saves itself)
-# is refused, in place of an error document the person would otherwise see as raw JSON. Fixed text only.
-_PUBLIC_DOWNLOAD_REFUSALS = {
-    404: ("This file could not be downloaded",
-          "Go back to the link page to see whether the link can still be used."),
-    429: ("Too many requests", "Wait a minute, then go back to the link page and try again."),
-    503: ("The server is busy", "Wait a few seconds, then go back to the link page and try again."),
-}
+# The refusals the link's page has words for (static/js/public-link.js); any other reads as a 404.
+_PUBLIC_DOWNLOAD_REFUSALS = (404, 429, 503)
 
 
-def _public_download_refusal_page(refused: HTTPException):
-    from fastapi.responses import HTMLResponse
-    title, text = _PUBLIC_DOWNLOAD_REFUSALS.get(refused.status_code, _PUBLIC_DOWNLOAD_REFUSALS[404])
-    page = ('<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'
-            '<meta name="viewport" content="width=device-width, initial-scale=1">'
-            '<meta name="robots" content="noindex, nofollow">'
-            f'<title>{title}</title></head>'
-            '<body style="font-family: system-ui, sans-serif; max-width: 36rem; margin: 3rem auto; padding: 0 1rem;">'
-            f'<h1 style="font-size: 1.3rem;">{title}</h1><p>{text}</p></body></html>')
-    headers = dict(refused.headers or {})
-    headers.update({"Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow"})
-    return HTMLResponse(page, status_code=refused.status_code, headers=headers)
+def _public_download_refused(token: str, refused: HTTPException):
+    """Where the browser goes when the link page's own download, a request it makes as it would open a page,
+    is refused: back to the link's page, which says why. No page is made here: the vault serves no HTML
+    document but the pages its signed list of web files names, so a browser that checks the list can trust
+    that any other document is not the vault's. The wait a limit names (Retry-After) is left out, as on a
+    redirect it would mean the redirect itself."""
+    from urllib.parse import quote
+    code = refused.status_code if refused.status_code in _PUBLIC_DOWNLOAD_REFUSALS else 404
+    return Response(status_code=303, headers={
+        "Location": f"/p/{quote(token, safe='')}?refused={code}",
+        "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow"})
 
 
 @app.get("/public-links/{token}/download/{file_id}")
@@ -18939,8 +18940,9 @@ async def download_public_link(
     which is harmless: it is used by the request that carries it and otherwise expires within 60 s.
     The access line keeps only the parameter's name, and the link's token in the path is masked; the
     page and this response send at most the origin in a Referer (_referrer_policy). A refusal of the
-    query form is a small page the browser can show; the header form keeps the JSON body. The redeem
-    that minted the grant spent the link's use (see _serve_public_link_download). The file is an
+    query form sends the browser back to the link's page, which says why; the header form keeps the JSON
+    body, and so does a request made ahead of the person, whose answer a browser may keep for the
+    person's own. The redeem that minted the grant spent the link's use (see _serve_public_link_download). The file is an
     attachment, never under a type a browser runs: another page can name this address, but only to
     have the file saved."""
     if x_download_grant is not None or grant is None:
@@ -18948,7 +18950,9 @@ async def download_public_link(
     try:
         return await _serve_public_link_download(token, file_id, request, db, grant)
     except HTTPException as refused:
-        return _public_download_refusal_page(refused)
+        if _publiclink_is_speculative(request):
+            raise
+        return _public_download_refused(token, refused)
 
 
 async def _serve_public_link_download(token, file_id, request, db, presented_grant):

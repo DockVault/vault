@@ -44,7 +44,8 @@ _REDIS_DIGEST = (
 
 
 def _publish_job() -> str:
-    return _RELEASE.split("  publish:", 1)[1]
+    """The jobs that build, sign and publish a release, in the order they run."""
+    return _RELEASE.split("\n  practice:\n", 1)[0].split("  build:", 1)[1]
 
 
 def _direct_pins(path: Path) -> dict[str, str]:
@@ -339,7 +340,9 @@ def test_release_scans_before_auth_and_attests_one_push_bound_registry_digest():
     # A ghcr.io-shaped LOCAL TAG before then is not a publication — see the scan identity below.
     assert publish.count("push: true") == 1
     assert "docker push" not in publish
-    assert publish.index("docker buildx imagetools create") > publish.index("Log in to GHCR")
+    copies = re.findall(r'docker buildx imagetools create (--tag "oci-layout://|"\$\{tag_args\[@\]\}")', publish)
+    assert copies == ['--tag "oci-layout://', '"${tag_args[@]}"'] and publish.count("imagetools create ") == 2
+    assert publish.index('docker buildx imagetools create "${tag_args[@]}"') > publish.index("Log in to GHCR")
     # Buildx's own attestation manifests would ride along into the published index and duplicate
     # the signed attestations below.
     assert "provenance: false" in publish
@@ -365,7 +368,7 @@ def test_release_scans_before_auth_and_attests_one_push_bound_registry_digest():
             in publish
         )
         assert (
-            f"sbom-path: dockvault-${{{{ steps.publish_gate.outputs.tag }}}}-{platform}.spdx.json"
+            f"sbom-path: dockvault-${{{{ needs.validate.outputs.tag }}}}-{platform}.spdx.json"
             in publish
         )
     assert '--image-reference "${IMAGE}:${TAG}-${platform}"' in publish

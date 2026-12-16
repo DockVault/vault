@@ -151,9 +151,8 @@ def test_a_small_capped_file_arrives_through_the_browsers_own_download(page: Pag
     assert (card["use_count"], card["download_count"], card["status"]) == (1, 1, "exhausted"), card
 
     # The grant cannot be used again, by the browser or by anyone holding the address.
-    again = requests.get(fetched.url, timeout=30)
-    assert again.status_code == 404 and "text/html" in again.headers["content-type"]
-    assert content[:64] not in again.content
+    again = requests.get(fetched.url, timeout=30, allow_redirects=False)
+    assert again.status_code == 303 and again.content == b""
     assert requests.get(f"{base_url}/public-links/{link['token']}/download/{file_id}",
                         headers={"X-Download-Grant": grant}, timeout=30).status_code == 404
     assert _card(admin, link["id"])["download_count"] == 1
@@ -169,8 +168,13 @@ def test_a_small_capped_file_arrives_through_the_browsers_own_download(page: Pag
                  f"OR coalesce(endpoint, '') || coalesce(details::text, '') LIKE '%{link['token']}%'")
     assert held == "0"
 
-    # A reload shows the used-up notice.
+    # Opened in the browser, the used address comes back to the link's page, which says why and is shown under its
+    # own address; a reload shows the used-up notice alone.
+    page.goto(fetched.url)
+    expect(page.locator("#refused")).to_contain_text("This file could not be downloaded.", timeout=15000)
+    assert urlparse(page.url).path == f"/p/{link['token']}" and not urlparse(page.url).query
     page.reload()
+    expect(page.locator("#refused")).to_be_hidden()
     expect(page.locator("#notice")).to_have_text(
         "This link is not available. It may have expired, been used up, or been revoked.", timeout=15000)
 

@@ -6,8 +6,8 @@ says, never a fetch into the page and a blob (which held the whole file in the p
 in-app browsers often cannot save). What that rests on, pinned here:
 
 - the route takes the grant from the query as well as from the X-Download-Grant header, and serves
-  both the same way; a refusal of the query form is a small page the browser can show, the header
-  form keeps its JSON body;
+  both the same way; a refusal of the query form sends the browser back to the link's page, which says
+  why in its own words, and the header form keeps its JSON body;
 - a prefetch, prerender or preview is refused before the grant is looked at;
 - an address that holds a secret is served with a referrer policy that sends the origin alone, so the
   page's own requests (its redeem, the download) never repeat its token in a Referer;
@@ -15,7 +15,10 @@ in-app browsers often cannot save). What that rests on, pinned here:
 
 tests/test_ui_public_link_native_download.py checks it in a browser against a running deployment.
 """
+import json
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -71,23 +74,100 @@ def test_no_grant_at_all_is_served_as_the_header_form(served):
     assert refused.value.status_code == 404
 
 
-@pytest.mark.parametrize("status, headers, title", [
-    (404, None, "This file could not be downloaded"),
-    (429, {"Retry-After": "17"}, "Too many requests"),
-    (503, {"Retry-After": "5"}, "The server is busy"),
-])
-def test_a_refused_query_download_is_a_page_the_browser_can_show(served, status, headers, title):
-    page, calls = served(query="g", refuse=HTTPException(status_code=status, detail="x", headers=headers))
+@pytest.mark.parametrize("status, code", [(404, 404), (429, 429), (503, 503), (400, 404), (500, 404)])
+def test_a_refused_query_download_goes_back_to_the_links_page_which_says_why(served, status, code):
+    """The browser is on its way to a document, and the vault's only documents are its listed pages: no page is
+    made here. The wait a limit names is not repeated: on a redirect it would hold the redirect itself back."""
+    answer, calls = served(query="g", refuse=HTTPException(status_code=status, detail="x",
+                                                           headers={"Retry-After": "17"}))
     assert calls == ["g"]
-    assert page.status_code == status
-    assert page.media_type == "text/html"
-    body = page.body.decode()
-    assert f"<title>{title}</title>" in body and "<h1 " in body and "go back to the link page" in body.lower()
-    assert "<script" not in body.lower() and "href=" not in body.lower()
-    assert page.headers["Cache-Control"] == "no-store"
-    assert page.headers["X-Robots-Tag"] == "noindex, nofollow"
-    for name, value in (headers or {}).items():
-        assert page.headers[name] == value
+    assert answer.status_code == 303
+    assert answer.headers["Location"] == f"/p/tok?refused={code}"
+    assert answer.body == b"" and "content-type" not in answer.headers and "retry-after" not in answer.headers
+    assert answer.headers["Cache-Control"] == "no-store"
+    assert answer.headers["X-Robots-Tag"] == "noindex, nofollow"
+
+
+def test_a_refused_prefetch_is_not_sent_anywhere(monkeypatch):
+    """A browser may keep the answer to a request it made ahead of the person and use it for the person's own."""
+    async def refuse(token, file_id, request, db, presented_grant):
+        raise HTTPException(status_code=404, detail="This file is not available.")
+    monkeypatch.setattr(S, "_serve_public_link_download", refuse)
+    with pytest.raises(HTTPException) as refused:
+        run_coroutine(S.download_public_link("tok", "fid", _Request(sec_purpose="prefetch"), None,
+                                             x_download_grant=None, grant="g"))
+    assert refused.value.status_code == 404
+
+
+@pytest.mark.parametrize("token, path", [
+    ("//evil.example", "/p/%2F%2Fevil.example?refused=404"),
+    ("a?b#c&refused=503", "/p/a%3Fb%23c%26refused%3D503?refused=404"),
+    ("x\r\nSet-Cookie: a=b", "/p/x%0D%0ASet-Cookie%3A%20a%3Db?refused=404")])
+def test_the_way_back_is_this_vaults_link_page_whatever_the_token_holds(token, path):
+    answer = S._public_download_refused(token, HTTPException(status_code=404, detail="x"))
+    assert answer.headers["Location"] == path and "set-cookie" not in answer.headers
+
+
+# The page's own script run in a page made of stand-ins: what it shows when it is opened as the way back.
+_PAGE_HARNESS = r"""
+const fs = require('fs'); const vm = require('vm');
+const [file, search, status] = process.argv.slice(2);
+const made = {};
+const element = () => { const held = new Set(['hidden']); return { textContent: '', value: '', disabled: false,
+    classList: { add: (c) => held.add(c), remove: (c) => held.delete(c), contains: (c) => held.has(c) },
+    addEventListener(type, fn) { this['on' + type] = fn; }, appendChild() {}, setAttribute() {}, focus() {} }; };
+const asked = []; const replaced = [];
+const document = { readyState: 'complete', getElementById: (id) => (made[id] = made[id] || element()),
+    createElement: element, querySelector: () => null, addEventListener() {}, body: element() };
+const window = { location: { pathname: '/p/tok', search },
+    history: { replaceState: (state, title, url) => replaced.push(url) } };
+const fetch = async (url, init) => { asked.push([url, init.body]);
+    return { status: Number(status), json: async () => ({ kind: 'file', name: 'a.txt', size: 1, file_id: 'f' }) }; };
+new vm.Script(fs.readFileSync(file, 'utf8')).runInNewContext({ document, window, fetch, URLSearchParams, setTimeout });
+setTimeout(() => process.stdout.write(JSON.stringify({ asked, replaced,
+    refused: made.refused && !made.refused.classList.contains('hidden') ? made.refused.textContent : null,
+    content: !made.content.classList.contains('hidden'),
+    notice: made.notice && !made.notice.classList.contains('hidden') ? made.notice.textContent : null })), 20);
+"""
+
+
+def _open_page(search, status=200):
+    node = shutil.which("node")
+    assert node, "Node is required: the page's own code must not be skipped"
+    done = subprocess.run([node, "-", str(ROOT / "static" / "js" / "public-link.js"), search, str(status)],
+                          input=_PAGE_HARNESS, capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert done.returncode == 0, done.stdout + done.stderr
+    return json.loads(done.stdout)
+
+
+@pytest.mark.parametrize("code, said", [
+    ("404", "This file could not be downloaded. If the link is still open below, you can try again."),
+    ("429", "Too many requests. Wait a minute, then try again."),
+    ("503", "The server is busy. Wait a few seconds, then try again.")])
+def test_the_page_says_why_a_download_was_refused_and_still_opens_the_link(code, said):
+    shown = _open_page("?refused=" + code)
+    assert shown["refused"] == said and shown["content"] is True and shown["notice"] is None
+    assert shown["asked"] == [["/public-links/tok/redeem", '{"peek":true}']]      # it spends nothing
+    assert shown["replaced"] == ["/p/tok"], "a reload must not say it again"
+
+
+def test_the_page_says_why_beside_the_notice_when_the_link_is_used_up():
+    shown = _open_page("?refused=404", status=404)
+    assert shown["refused"].startswith("This file could not be downloaded.")
+    assert shown["content"] is False and shown["notice"].startswith("This link is not available.")
+
+
+@pytest.mark.parametrize("search", ["", "?refused=", "?refused=500", "?refused=constructor",
+                                    "?refused=%3Cb%3Ehello%3C%2Fb%3E"])
+def test_any_other_address_of_the_page_says_nothing_of_a_refusal(search):
+    shown = _open_page(search)
+    assert shown["refused"] is None and shown["content"] is True and shown["replaced"] == []
+
+
+def test_the_page_has_the_place_the_refusal_is_shown_in():
+    html = (ROOT / "static" / "public-link.html").read_text(encoding="utf-8")
+    assert html.count('<div id="refused" class="msg error hidden" role="alert"></div>') == 1
+    assert html.index('id="refused"') < html.index('id="loading"')
 
 
 def test_a_refused_header_download_keeps_its_json_body(served):

@@ -1,0 +1,12 @@
+[
+  {
+    "keyid": "1434e9b470fd5c16b851721e78a05174aa2b19d16f63c5bb2cc6ed716353ab4a",
+    "note": "Release key A: signs every release list from the GitHub environment web-files-signing (release tags only). Created 2026-12-14.",
+    "spki": "MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEmImFM9nfl9t1Byw36rTGd5b0zYotuFq83S+WuXFQ9c0KeYK+5N275M5ks5kD3w53paH08eFnw1NbQC1fcgLzG1O7f4s5AZF0yK5KraQ1fTNtlqYNaUXXRJKBb2sCa3qx"
+  },
+  {
+    "keyid": "5f6363c39100024b7317c85588c36ac73d80a764d0eaaf1bf36868f5c6996c33",
+    "note": "Backup key B: kept offline by the owner; used only to replace or revoke release key A. Created 2026-12-14.",
+    "spki": "MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAENmg/uynffl7s9rY9TL0l3UxS+hoTTPuSvyD3yfnul/TH3DrBegnLD2BwHrlJrjHqDJU7Rz1kbDiXZS3C6qvWb1Fwd3ocyM3+tiK0fUjU8sGCh73m6txNr2k8qoNDJuRv"
+  }
+]

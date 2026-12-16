@@ -307,7 +307,10 @@ added later must bite on the next request just as it would for a share recipient
 account active and not locked by an administrator (a lock with no end time) and the owner **still
 holds READ** on the vault (a live check — an owner
 removed from a shared vault takes their public links with them, the way `stamp_share_scope` re-checks
-a department audience). Any failure is the uniform 404.
+a department audience). Any failure is the uniform 404. The link page's own download, whose grant rides the
+address and which the browser opens itself, is sent back to the link's page on a refusal
+(`/p/{token}?refused=404`, `429` or `503`), which says why: the vault serves no HTML document but its listed
+pages. A request with the grant in a header, or one made ahead of the person, gets the refusal itself.
 
 ### 2.4 Revoke, kill switch, oversight
 

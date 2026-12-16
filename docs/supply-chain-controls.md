@@ -18,15 +18,46 @@ proof of a hosted setting.
   hashes. CI removes the existing output before regenerating it, rejects byte drift, installs it
   with `--require-hashes`, runs `pip check`, and audits it without dependency resolution. The
   Dockerfile installs the same lock with hash enforcement.
-- A release builds the already-tested commit into a local image before registry authentication.
-  It generates an SPDX JSON SBOM and scans that exact local image before login. Only a passing
-  image is pushed. The release tag `:vX.Y.Z` and each moving tag the release gate names must
+- A release builds the already-tested commit into a throwaway registry on the build machine, before
+  any registry authentication. It reads the digests of the index and of each platform's image once,
+  and names every image after that by digest, never by tag: an SPDX JSON SBOM is made of each
+  platform's image and each is scanned. Only a passing image leaves that job, as an OCI layout, and
+  the job that may write to the registry pushes exactly that index, and only when its digest is the
+  one the signed list of web files names. The release tag `:vX.Y.Z` and each moving tag the release gate names must
   resolve to the scanned digest: `:vX.Y` for the newest release of a line, and `:latest` only for
   the highest version released, so a patch release of an older line never moves it. A moving tag is
   refused if what it holds now is a higher version. GitHub attestations bind build provenance and
   the SBOM to that digest. The live refs of `main`, every `release/X.Y` branch and every version
   tag are force-fetched and the gate is run again immediately before registry authentication; a
   release whose GitHub Release already exists is not published again.
+- The web pages carry their own code's hashes. Every script and stylesheet a page loads from the
+  vault's own `/static/` has a Subresource Integrity attribute (`integrity="sha384-..."`), so the
+  browser runs or applies it only when its bytes match, and the pages' Content-Security-Policy says
+  workers come from the vault's own files only (`worker-src 'self'`; the one worker is the download
+  sink's service worker). `scripts/sri.py` writes the hashes; `tests/test_sri.py` fails while one is
+  stale or missing, and `tests/test_csp_workers.py` lists every worker the app starts.
+- A release lists its web files. Before it authenticates to the registry it builds
+  `dockvault-vX.Y.Z-webfiles.json` (every file under `/static/` with its SHA-384, each page's scripts and
+  stylesheets, and the Content-Security-Policy the pages must carry) from each platform's own image, not
+  from the checkout, refuses the release if the two platforms differ, and signs it with
+  `WEB_FILES_SIGNING_KEY` (ECDSA P-384, SHA-384), a secret of the GitHub environment `web-files-signing`,
+  which accepts release tags only. GitHub gives such a secret to the whole job that names the
+  environment, so signing is a job of its own, `sign-web-files`: no other job names the environment, and
+  it runs nothing but GitHub's pinned checkout and artifact actions, a check that the list is this
+  release's, the writer of the status file, and the signer, which refuses a key `security/web-files-keys.json` does not list. That file
+  lists release key A and the owner's offline backup key B, which only replaces or revokes A. The release
+  attests the list, attaches it with its signature, and names both in the release text.
+  `.github/scripts/web_manifest.py` builds it and `.github/scripts/sign_web_manifest.py` signs it.
+- A release states which releases are not secure. The signing job writes `dockvault-verify-status.json`
+  (`.github/scripts/status_file.py`) from the tagged commit's upgrade matrix, after the download of the list, so
+  that nothing another job wrote can take its place, and signs it with the same key. The release attests it and
+  attaches it with its signature. The release key cannot revoke a key with it: the extension takes a
+  revocation only from backup key B (`tests/test_status_file.py`, `tests/test_release_web_files.py`).
+- The list also states three things a checker may hold the vault to. `"documents": "listed-only"`: the
+  server sends no HTML document but the listed pages (`tests/test_documents_listed_only.py`).
+  `"sri": "required"`: each script and stylesheet element of a listed page carries the listed hash of its
+  file, and the release refuses to write the list otherwise. `"sinks"`: the address prefix that only the
+  page's own service worker answers, with a download's bytes; the server answers 404 there.
 - Release OCI metadata includes the public source URL, semantic version, tested revision, and
   `AGPL-3.0-only` license identifier.
 - Dependabot covers the production and test Python manifests, the Dockerfile, both Compose

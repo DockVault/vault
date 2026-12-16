@@ -6,6 +6,7 @@ import datetime
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -31,7 +32,8 @@ _SPEC.loader.exec_module(_GATE)
 
 
 def _job(name: str, next_name: str | None = None) -> str:
-    body = _WORKFLOW.split(f"  {name}:", 1)[1]
+    """The text of a job, up to `next_name` or to the end of the jobs that publish (`practice` comes after them)."""
+    body = _WORKFLOW.split("\n  practice:\n", 1)[0].split(f"  {name}:", 1)[1]
     return body if next_name is None else body.split(f"  {next_name}:", 1)[0]
 
 
@@ -188,11 +190,10 @@ def _new_repository(path: Path) -> str:
 
 
 def test_only_tag_pushes_can_enter_release_and_manual_test_runs_remain():
-    triggers = _WORKFLOW.split("on:", 1)[1].split("permissions:", 1)[0]
+    import yaml
 
-    assert "push:" in triggers and 'tags: ["v*.*.*"]' in triggers
-    assert "workflow_dispatch:" not in triggers
-    assert "branches:" not in triggers
+    # Started by hand it is a practice run, which publishes nothing (tests/test_release_practice.py).
+    assert yaml.safe_load(_WORKFLOW)[True] == {"push": {"tags": ["v*.*.*"]}, "workflow_dispatch": None}
     assert "workflow_dispatch:" in _TESTS
     assert "workflow_dispatch:" in _SETUP
 
@@ -207,13 +208,15 @@ def test_default_permissions_are_read_only_and_only_publish_can_write():
     assert "packages: write" not in before_publish
     assert "contents: write" in publish
     assert "packages: write" in publish
-    assert _WORKFLOW.count("actions/checkout@") == 2
-    assert _WORKFLOW.count("persist-credentials: false") == 2
+    # validate, build, sign-web-files, publish and practice, none keeping its token in the checkout
+    assert _WORKFLOW.count("actions/checkout@") == 5
+    assert _WORKFLOW.count("persist-credentials: false") == 5
 
 
 def test_publish_waits_for_both_same_commit_reusable_gates():
     tests = _job("tests", "setup")
-    setup = _job("setup", "publish")
+    setup = _job("setup", "build")
+    build = _job("build", "sign-web-files")
     publish = _job("publish")
 
     assert "needs: validate" in tests
@@ -222,10 +225,12 @@ def test_publish_waits_for_both_same_commit_reusable_gates():
     assert "needs: validate" in setup
     assert "uses: ./.github/workflows/setup-matrix.yml" in setup
     assert "expected_sha: ${{ needs.validate.outputs.sha }}" in setup
-    assert "needs: [validate, tests, setup]" in publish
-    assert "if: ${{ success() }}" in publish
-    assert "ref: ${{ needs.validate.outputs.sha }}" in publish
-    assert 'test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"' in publish
+    assert "needs: [validate, tests, setup]" in build
+    assert "needs: [validate, tests, setup, build, sign-web-files]" in publish
+    for job in (build, publish):
+        assert "github.event_name == 'push' && success()" in job
+        assert "ref: ${{ needs.validate.outputs.sha }}" in job
+        assert 'test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"' in job
 
 
 def test_publication_needs_the_suite_and_the_configuration_scenarios():
@@ -296,7 +301,8 @@ def test_each_reusable_gate_checks_out_and_verifies_the_requested_sha():
 
 def test_publication_is_serial_and_scan_auth_push_release_order_is_fail_closed():
     concurrency = _WORKFLOW.split("concurrency:", 1)[1].split("jobs:", 1)[0]
-    publish = _job("publish")
+    # The three jobs that build, sign and publish, in the order they run: each waits for the one before it.
+    publish = _job("build")
 
     assert "group: release-publication-${{ github.repository }}" in concurrency
     assert "queue: max" in concurrency
@@ -950,7 +956,7 @@ def _step_text(job: str, name: str) -> str:
 def test_every_gate_run_sees_the_maintenance_branches_and_every_release_tag(step):
     """The gate places a tag on main or on release/X.Y and against every other release, so each of
     its runs needs those refs as they are at that moment -- not main and this one tag only."""
-    text = _step_text(_job("publish"), step)
+    text = _step_text(_job("build"), step)
 
     assert "--no-tags --prune origin" in text
     assert '"+refs/heads/main:refs/remotes/origin/main"' in text
@@ -972,7 +978,7 @@ def test_the_moving_tags_come_from_the_gate_just_before_authentication():
     assert ":latest" not in push
     assert 'tag_args=(--tag "${IMAGE}:${TAG}")' in push
     assert 'tag_args+=(--tag "${IMAGE}:${floating}")' in push
-    assert 'docker buildx imagetools create "${tag_args[@]}" "${STAGING_IMAGE}:${TAG}"' in push
+    assert 'docker buildx imagetools create "${tag_args[@]}" "oci-layout://${LAYOUT}@${INDEX}"' in push
     # Each moving tag is checked against what the registry holds before the copy, and against the
     # staged digest after it.
     assert "refusing to move it backwards" in push
@@ -1005,7 +1011,7 @@ def test_github_is_told_which_release_is_latest_and_given_the_releases_own_text(
                  "python3 .github/scripts/release_notes.py", '--sha "$RELEASE_SHA"',
                  '--version "$RELEASE_VERSION"', '--preamble "$NOTES_PREAMBLE"',
                  '--previous-tag "$PREVIOUS_TAG"', '--repository-slug "$GITHUB_REPOSITORY"',
-                 '--out "$RUNNER_TEMP/release-body.md"'):
+                 '--web-files', '--out "$RUNNER_TEMP/release-body.md"'):
         assert line in text, line
     # The values reach the script through the environment, never pasted into the shell.
     assert "${{" not in text.split("run: |", 1)[1]
@@ -1191,6 +1197,31 @@ def test_the_script_takes_only_well_formed_values(tmp_path, bad):
         _NOTES.release_body(tmp_path, **args)
 
 
+_WEB_FILES_080 = ("The web files this release serves are listed with their SHA-384 hashes in "
+                  "`dockvault-v0.8.0-webfiles.json`, signed in `dockvault-v0.8.0-webfiles.json.sig`. "
+                  "The DockVault Verify browser extension checks a vault's pages against that list. "
+                  "`dockvault-verify-status.json` (signed in `dockvault-verify-status.json.sig`) names the "
+                  "releases that are not secure.")
+
+
+def test_with_web_files_the_text_names_the_signed_files_after_the_notes_and_before_the_link(tmp_path):
+    history = _History(tmp_path / "repo")
+    history.commit("0.7.0")
+    _with_notes_file(history, "0.8.0", _FULL)
+    history.commit("0.8.0")
+    link = "**Full changelog**: https://github.com/DockVault/vault/compare/v0.7.0...v0.8.0\n"
+    assert _body(history, "0.8.0", previous_tag="v0.7.0", web_files=True) == (
+        _FULL.strip() + "\n\n" + _WEB_FILES_080 + "\n\n" + link, "file")
+    # Without it the text is as before, and a maintenance release's first line still comes first.
+    assert _body(history, "0.8.0", previous_tag="v0.7.0") == (_FULL.strip() + "\n\n" + link, "file")
+    first, _ = _body(history, "0.8.0", preamble="Maintenance release of the 0.8 line.", web_files=True)
+    assert first == "Maintenance release of the 0.8 line.\n\n" + _FULL.strip() + "\n\n" + _WEB_FILES_080 + "\n"
+    out = tmp_path / "release-body.md"
+    sha = _git(history.path, "rev-parse", "v0.8.0^{commit}")
+    assert _NOTES.main(["--repository", str(history.path), "--sha", sha, "--version", "0.8.0",
+                        "--web-files", "--out", str(out)]) == 0
+    assert out.read_text(encoding="utf-8") == _FULL.strip() + "\n\n" + _WEB_FILES_080 + "\n"
+
 def test_the_script_writes_the_text_where_the_workflow_reads_it(tmp_path):
     history = _History(tmp_path / "repo")
     history.commit("0.7.0")
@@ -1242,7 +1273,7 @@ def _bash() -> str | None:
     return shutil.which("bash")
 
 
-def _run_push_step(tmp_path: Path, floating: str, **registry: str):
+def _run_push_step(tmp_path: Path, floating: str, listed: str = "sha256:staged", **registry: str):
     bash = _bash()
     if bash is None:
         if os.environ.get("CI"):
@@ -1257,6 +1288,12 @@ def _run_push_step(tmp_path: Path, floating: str, **registry: str):
     stub_dir.mkdir()
     (stub_dir / "docker").write_text(_DOCKER_STUB, encoding="utf-8", newline="\n")
     (stub_dir / "docker").chmod(0o755)
+    # `python3` is the interpreter running this test, whatever the machine calls its own.
+    (stub_dir / "python3").write_text(
+        f'#!/usr/bin/env bash\nexec "{Path(sys.executable).as_posix()}" "$@"\n',
+        encoding="utf-8", newline="\n")
+    (stub_dir / "python3").chmod(0o755)
+    (tmp_path / "list.json").write_text(json.dumps({"image": {"index_digest": listed}}), encoding="utf-8")
     env = {
         **os.environ,
         "STUB_BIN": str(stub_dir),
@@ -1264,7 +1301,9 @@ def _run_push_step(tmp_path: Path, floating: str, **registry: str):
         "IMAGE": "ghcr.io/dockvault/vault",
         "TAG": "v0.34.0",
         "VERSION": "0.34.0",
-        "STAGING_IMAGE": "localhost:5000/dockvault/vault",
+        "LAYOUT": "/layout",
+        "INDEX": "sha256:staged",
+        "LIST": "list.json",
         "GITHUB_OUTPUT": str(tmp_path / "output"),
         "RUNNER_TEMP": str(tmp_path),
         "FLOATING_TAGS": floating,
@@ -1288,7 +1327,7 @@ def test_a_release_moves_every_tag_the_gate_named_and_checks_each_one(tmp_path):
     assert run.returncode == 0, run.stdout + run.stderr
     assert created == [
         "--tag ghcr.io/dockvault/vault:v0.34.0 --tag ghcr.io/dockvault/vault:latest "
-        "--tag ghcr.io/dockvault/vault:v0.34 localhost:5000/dockvault/vault:v0.34.0"]
+        "--tag ghcr.io/dockvault/vault:v0.34 oci-layout:///layout@sha256:staged"]
     assert (tmp_path / "output").read_text(encoding="utf-8") == "digest=sha256:staged\n"
 
 
@@ -1297,7 +1336,7 @@ def test_a_release_the_gate_gave_no_moving_tag_moves_only_its_own(tmp_path):
 
     assert run.returncode == 0, run.stdout + run.stderr
     assert created == [
-        "--tag ghcr.io/dockvault/vault:v0.34.0 localhost:5000/dockvault/vault:v0.34.0"]
+        "--tag ghcr.io/dockvault/vault:v0.34.0 oci-layout:///layout@sha256:staged"]
 
 
 @pytest.mark.parametrize("current", ["0.34.0", "0.33.9", "0.9.99"])
@@ -1351,13 +1390,31 @@ def test_a_moving_tag_that_names_another_image_after_the_copy_fails_the_release(
     assert not (tmp_path / "output").exists()
 
 
+def test_a_list_that_names_another_index_stops_the_release_before_the_copy(tmp_path):
+    run, created = _run_push_step(tmp_path, "latest", listed="sha256:elsewhere", LABEL_latest="0.33.2")
+
+    assert run.returncode != 0
+    assert created == []
+    assert "the list of web files names sha256:elsewhere, not the staged sha256:staged" in run.stdout
+
+
+def test_a_published_index_other_than_the_staged_one_fails_the_release(tmp_path):
+    run, created = _run_push_step(tmp_path, "", DIGEST_v0_34_0="sha256:elsewhere")
+
+    assert run.returncode != 0
+    assert len(created) == 1
+    assert "v0.34.0 resolves to sha256:elsewhere, not sha256:staged" in run.stdout
+    assert not (tmp_path / "output").exists()
+
+
 # The GitHub Release is the last thing a publication makes, so the step before authentication reads
 # it to tell a finished release from one that is running for the first time or after a failure. The
 # step runs here against a stand-in `gh` that answers what GitHub would.
 _GH_STUB = r"""#!/usr/bin/env bash
 echo "gh $*" >> "$STUB_LOG"
 case "$GH_ANSWER" in
-  exists) echo '{"tagName":"v0.34.0"}' ;;
+  exists) echo false ;;
+  draft) echo true ;;
   missing) echo "release not found" >&2; exit 1 ;;
   broken) echo "HTTP 502: Bad Gateway (https://api.github.com/graphql)" >&2; exit 1 ;;
   no-repo) echo "HTTP 404: Not Found (https://api.github.com/repos/DockVault/vault/releases/tags/v0.34.0)" >&2; exit 1 ;;
@@ -1388,6 +1445,7 @@ def _run_release_check(tmp_path: Path, answer: str):
         "GH_ANSWER": answer,
         "TAG": "v0.34.0",
         "GITHUB_REPOSITORY": "DockVault/vault",
+        "GITHUB_RUN_ID": "4242",
         "RUNNER_TEMP": str(tmp_path),
     }
     run = subprocess.run(
@@ -1409,7 +1467,7 @@ def test_the_finished_release_check_runs_before_authentication_on_this_releases_
     assert names.index("Revalidate immediately before authentication") + 1 == names.index("Write the release text")
     assert names.index("Write the release text") + 1 == names.index(step["name"])
     assert names.index(step["name"]) + 1 == names.index("Log in to GHCR")
-    assert step["env"]["TAG"] == "${{ steps.publish_gate.outputs.tag }}"
+    assert step["env"]["TAG"] == "${{ needs.validate.outputs.tag }}"
     assert step["env"]["GH_TOKEN"] == "${{ github.token }}"
     # Its answer rests on the GitHub Release being the last thing a publication makes.
     assert names[-1] == "Create GitHub Release"
@@ -1419,7 +1477,7 @@ def test_a_first_run_goes_on(tmp_path):
     run, calls = _run_release_check(tmp_path, "missing")
 
     assert run.returncode == 0, run.stdout + run.stderr
-    assert calls == ["gh release view v0.34.0 --repo DockVault/vault --json tagName"]
+    assert calls == ["gh release view v0.34.0 --repo DockVault/vault --json isDraft --jq .isDraft"]
 
 
 def test_a_finished_release_is_not_published_again(tmp_path):
@@ -1428,8 +1486,34 @@ def test_a_finished_release_is_not_published_again(tmp_path):
     assert run.returncode != 0
     assert len(calls) == 1
     assert "the GitHub Release v0.34.0 exists, so v0.34.0 has already been published" in run.stdout
-    assert "delete the release (not the tag) and re-run" in run.stdout
+    # A published release cannot be made again for its tag, so nothing here says to delete one.
+    assert "Never delete it" in run.stdout and "the next patch version" in run.stdout
+    assert "rerun" not in run.stdout
     assert "cannot tell" not in run.stdout, "stopped as finished, not as unknown"
+
+
+def test_a_draft_a_failed_run_left_is_named_as_the_one_thing_to_delete(tmp_path):
+    run, calls = _run_release_check(tmp_path, "draft")
+
+    assert run.returncode != 0
+    assert len(calls) == 1
+    assert "a failed run left a draft of the GitHub Release v0.34.0" in run.stdout
+    assert "Delete the draft, never the tag" in run.stdout
+    assert "gh run rerun 4242 --failed" in run.stdout
+    assert "already been published" not in run.stdout
+
+
+def test_no_text_says_to_delete_a_published_release():
+    """With immutable releases a published release cannot be deleted and made again for its tag: a failed run is run
+    again from where it failed, and only a draft it left may be deleted. A failure after the copy to the registry
+    leaves the image out with no list until then."""
+    guide = " ".join((_ROOT / "docs" / "guides" / "maintenance-releases.md").read_text(encoding="utf-8").split())
+    workflow = " ".join(line.strip().lstrip("# ") for line in _WORKFLOW.splitlines())
+    for text in (guide, workflow):
+        assert not re.search(r"delete the (GitHub )?release\b", text, re.IGNORECASE)
+        assert "gh run rerun" in text and "--failed" in text
+        assert "published with no list of web files" in text and "Cannot check" in text
+    assert "only a draft" in guide and "never delete a published release" in guide.lower()
 
 
 @pytest.mark.parametrize("answer, shown", [
@@ -1545,10 +1629,14 @@ def test_the_release_attaches_exactly_the_files_it_lists():
     assert release["with"]["fail_on_unmatched_files"] is True
     # The VEX line is the render step's answer: its file name, or empty, which the action drops.
     assert release["with"]["files"].splitlines() == [
-        "dockvault-${{ steps.publish_gate.outputs.tag }}-amd64.spdx.json",
-        "dockvault-${{ steps.publish_gate.outputs.tag }}-arm64.spdx.json",
+        "dockvault-${{ needs.validate.outputs.tag }}-amd64.spdx.json",
+        "dockvault-${{ needs.validate.outputs.tag }}-arm64.spdx.json",
         "${{ steps.release_vex.outputs.asset }}",
         "upgrade.json",
+        "dockvault-${{ needs.validate.outputs.tag }}-webfiles.json",
+        "dockvault-${{ needs.validate.outputs.tag }}-webfiles.json.sig",
+        "dockvault-verify-status.json",
+        "dockvault-verify-status.json.sig",
     ]
     names = [s.get("name") for s in steps]
     assert names.index("Bind release VEX to the published registry digest") < names.index(

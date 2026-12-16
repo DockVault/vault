@@ -319,9 +319,11 @@ def test_when_the_audit_row_cannot_be_written_it_is_not_marked_read(factory, mon
 def test_the_page_has_nothing_inline():
     page = (ROOT / "static" / "recording.html").read_text(encoding="utf-8")
     # Its own script, and the shared theme and brand scripts of the public pages: files only, none inline.
-    scripts = [re.sub(r"\?v=\d{8}[a-z]", "?v=", tag) for tag in re.findall(r"<script\b[^>]*>", page)]
-    assert scripts == ['<script src="/static/js/public-theme.js?v=">', '<script src="/static/js/brand.js?v=">',
-                       '<script src="/static/js/recording.js?v=" defer>']
+    scripts = [re.sub(r'integrity="sha384-[A-Za-z0-9+/]+={0,2}"', 'integrity="sha384-"',
+                      re.sub(r"\?v=\d{8}[a-z]", "?v=", tag)) for tag in re.findall(r"<script\b[^>]*>", page)]
+    assert scripts == ['<script src="/static/js/public-theme.js?v=" integrity="sha384-">',
+                       '<script src="/static/js/brand.js?v=" integrity="sha384-">',
+                       '<script src="/static/js/recording.js?v=" integrity="sha384-" defer>']
     assert "<style" not in page and " style=" not in page and "javascript:" not in page
     assert re.search(r' on[a-z]+=', page) is None
     assert page.count('<link rel="stylesheet" href="/static/css/recording.css?v=') == 1
