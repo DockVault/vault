@@ -699,7 +699,9 @@ def owned_vaults(db, owner_id) -> int:
     """How many active vaults ``owner_id`` owns that count toward their vault count: every one, but under the
     personal profile not the drop vault of a live upload link (drop_vaults_counted, live_link). The vault of a link
     revoked, expired or used up counts again; so does a drop vault whose link row is not yet written (its create
-    commits the vault first), until it is."""
+    commits the vault first), until it is. So the vaults left out are about the cap on active links: two creates at
+    once can pass it together (it is asked before the owner's turn, and the link's row is written after its vault's
+    commit)."""
     from sqlalchemy import exists
     from app.core.models import Receiver, Vault
     query = db.query(Vault).filter(Vault.owner_id == owner_id, Vault.is_active == True)  # noqa: E712

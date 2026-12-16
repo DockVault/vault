@@ -596,19 +596,32 @@ def test_under_the_personal_profile_live_links_get_no_storage_past_the_1_gib(peo
 
 
 def test_the_readme_and_the_env_example_say_a_live_links_vault_is_beside_the_one_and_an_ended_ones_counts():
+    """What the README's --vaults and .env.example's DEPLOYMENT_PROFILE say of an upload link's vault under the
+    personal profile: beside the vaults counted (--vaults takes any number), counted again once the link ends, and a
+    person past their limit makes no link until they delete enough of their vaults to be back at it (one is not
+    enough when two links ended). --vaults 0 does not stop links at once: taking public links away does. The vaults
+    left out are about the cap on active links, which two creates at once can pass together."""
     def words(text):
         return " ".join(line.lstrip("# ").strip() for line in text.splitlines())
     readme = words((ROOT / "README.md").read_text(encoding="utf-8"))
     example = words((ROOT / ".env.example").read_text(encoding="utf-8"))
     assert ("under `DEPLOYMENT_PROFILE=personal` the vault of a live upload link is not counted among them, so it "
-            "exists beside the one vault") in readme
+            "exists beside the vaults counted") in readme
     assert ("it counts again once the link is revoked, expires or is used up, and a person whose vaults then count "
-            "past their limit makes no new link until they delete one") in readme
+            "past their limit makes no new link until they delete enough of them to be back at their limit") in readme
+    assert ("there `--vaults 0` stops ordinary vaults at once, and upload links only once one has ended: to stop "
+            "those, take public links away with `set-entitlements`)") in readme
     assert ("the vault of a live upload link not counted as one of their vaults, so it exists beside their one vault "
             "(its size is set aside from the 1 GB, and the files it receives count toward it), and counted again once "
-            "the link is revoked, expires or is used up") in example
+            "the link is revoked, expires or is used up (a person whose vaults then count past their limit makes no "
+            "new link until they delete enough of them to be back at their limit)") in example
     assert "an upload link's vault is not counted among them" not in readme
     assert "an upload link's vault not counted as one of their vaults" not in example
+    for said in (readme, example):
+        assert "makes no new link until they delete one" not in said
+    assert "exists beside the one vault" not in readme
+    assert ("about the cap on active links: two creates at once can pass it together"
+            in " ".join(al.owned_vaults.__doc__.split()))
 
 
 @pytest.mark.parametrize("how", [None, "revoked", "expired"])
