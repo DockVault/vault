@@ -29,7 +29,7 @@ from sqlalchemy.orm import Session
 
 from app.api.user_management_api import require_interactive_admin
 from app.core.admin_power import is_admin_role
-from app.core import fixed_step_up, sso_presets, sso_settings
+from app.core import fixed_step_up, run_admins, sso_presets, sso_settings
 from app.core.database import get_db
 from app.core.models import SsoProvider, User
 from app.services import sso_group_mappings as mappings
@@ -40,7 +40,8 @@ router = APIRouter(tags=["Single sign-on administration"])
 log = logging.getLogger("dockvault.sso")
 
 STEP_UP_ACTION = "admin.auth_policy.write"
-_step_up = fixed_step_up.guard(STEP_UP_ACTION)
+# A temporary administrator changes no provider and no mapping (app/core/run_admins.py).
+_step_up = run_admins.refuse_temporary(fixed_step_up.guard(STEP_UP_ACTION))
 
 
 class ProviderCreate(BaseModel):

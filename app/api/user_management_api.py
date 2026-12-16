@@ -555,6 +555,11 @@ def set_account_active(db: Session, user: User, active: bool, *, actor, request:
     (_notify_account_status_changes)."""
     turning_off = bool(user.is_active) and not active
     turning_on = not user.is_active and bool(active)
+    if turning_on:
+        # A temporary administrator is never turned back on, by anyone: a new one is made for the run.
+        from app.core import run_admins
+        run_admins.refuse_turning_back_on(user)
+        run_admins.refuse_restoring(db, actor, user)      # a manager, by a temporary administrator
     # Offboarding: deactivating a user switches off their zero-knowledge vault keys, locking the
     # vaults they belong to before the check below locks the administrator rows (see
     # _blacklist_user_vault_keys). Nothing is committed unless the check passes.
@@ -844,6 +849,10 @@ async def toggle_user_locked(
     # Prevent self-locking
     if user.id == current_user.id:
         raise HTTPException(status_code=400, detail="Cannot lock your own account")
+    if user.is_locked:
+        # Unlocking a manager gives its standing back: not by a temporary administrator.
+        from app.core import run_admins
+        run_admins.refuse_restoring(db, current_user, user)
 
     # The account's turn at its sessions, once, before anything below locks a row that names the account (the
     # order of the locks, app/services/sign_in.py). Where the account loses its standing its auditor right and

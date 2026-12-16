@@ -5840,8 +5840,11 @@ async def create_log_token(
     db: Session = Depends(get_db),
 ):
     """Mint a log-pull token. Returns the plaintext EXACTLY ONCE (only the hash is stored). The
-    audit row records the name/scope/prefix — NEVER the plaintext."""
+    audit row records the name/scope/prefix — NEVER the plaintext. Never for a temporary administrator: a token
+    outlives its run (app/core/run_admins.py)."""
+    from app.core import run_admins
     from app.core.models import LogPullToken
+    run_admins.refuse_log_token(current_user)
     name = (payload.get("name") or "").strip() if isinstance(payload, dict) else ""
     scope = log_pull.validate_scope(payload.get("scope") if isinstance(payload, dict) else None)
     if not name or len(name) > 100:
@@ -5919,9 +5922,11 @@ async def create_invite(
     """Mint an account invitation (interactive admin only — a temp-cred admin is refused). The
     plaintext invite link is returned ONCE; only its peppered HMAC is stored."""
     from app.core.models import AccountInvitation
-    from app.core import invitations
+    from app.core import invitations, run_admins
     from sqlalchemy.exc import IntegrityError
 
+    if is_admin_role(payload.role):
+        run_admins.refuse_promotion(current_user)    # an administrator's invitation: not from a temporary one
     pol = _account_policy(db)
     if not pol.get("invite_enabled"):
         raise HTTPException(status_code=400, detail="Invitations are disabled for this deployment.")
@@ -7478,18 +7483,26 @@ def _credential_change(db, actor, target, kind, *, summary, payload, request=Non
     recorded. Otherwise the change is applied now and recorded (the first in the window), or held for
     another administrator (a second one), in the caller's transaction; the caller commits. When a second
     change could never be approved (nobody else may, or the one asking is not an administrator), the
-    whole request is refused with 409: this rolls the session back, records the refusal, and raises."""
+    whole request is refused with 409: this rolls the session back, records the refusal, and raises.
+
+    A temporary administrator (app/core/run_admins.py) changes its own details as anyone does; nobody else changes
+    them (403). It changes no details of an account the administration admits (403), and asks for no second change
+    within the window: that would wait for an approval nobody could give before its run ends, so it is refused at
+    once (409, recorded), with the host's actions named."""
     from app.core import credential_changes as cc
+    from app.core import run_admins
     if actor is not None and actor.id == target.id:
         return _CredentialOutcome(None, False, _apply_credential_change(
             db, kind, target, payload, actor_id=actor.id, actor_name=actor.username, request=request,
             for_someone_else=False))
+    run_admins.refuse_its_sign_in_details(target)
     requester_id = actor.id if actor is not None else None
     requester_name = actor.username if actor is not None else cc.HOST_OPERATOR
     now = cc.utcnow()
     # The account's turn at its sessions before its row (cc.decide locks the row): a sign-in writes in that turn
     # and then needs the row, so taken the other way round the two would wait for each other.
     _sessions_turn(db, target.id)
+    run_admins.refuse_sign_in_details(db, actor, target)
     try:
         last = cc.decide(db, requester_id=requester_id, target_id=target.id, now=now)
     except cc.NotAnAdministrator as refused:
@@ -7509,6 +7522,10 @@ def _credential_change(db, actor, target, kind, *, summary, payload, request=Non
         _refuse_credential_change(db, actor, target, kind, detail,
                                   reason="no other administrator can approve a second change",
                                   approver_refusals=sorted({reason for _name, reason in refused.refusals}))
+    if last is not None and run_admins.is_one(actor):
+        detail = (f"{_earlier_changer(last, requester_id)} already changed {target.username}'s sign-in details on "
+                  f"{_cc_date(last.applied_at)}. {run_admins.NO_SECOND_CHANGE}")
+        _refuse_credential_change(db, actor, target, kind, detail, reason=run_admins.SECOND_CHANGE_REASON)
     if last is None:
         change = cc.record_made(db, kind=kind, target_id=target.id, requester_id=requester_id,
                                 requester_name=requester_name, summary=summary, now=now)
@@ -7935,8 +7952,11 @@ def _set_role(db, user, new_role, *, actor) -> list:
     other way would leave them to the account after a demotion, and with them password reset links for
     other people's accounts. What the account was granted by another administrator stays, and an
     administrator can grant anything else again."""
+    from app.core import run_admins
     from app.core.endpoint_permissions import reset_to_role_defaults
     old_role = getattr(user.role, "value", user.role)
+    if old_role != getattr(new_role, "value", new_role):
+        run_admins.refuse_role_change(actor)          # a temporary administrator changes nobody's role
     user.role = new_role
     if old_role == getattr(new_role, "value", new_role):
         return []
@@ -7983,8 +8003,11 @@ def _record_admin_grant(db, user, *, by, by_name=None, inherited=None) -> None:
     promoted: the promotion is an administrator's word for the person, which is what such an account lacked.
     Its flag ends here, in the caller's transaction, and its password stays the one nobody knows, marked as set
     by somebody else: _take_back_password_at_promotion, which every caller runs next, ends its sessions and
-    sends the person a link to choose a password."""
-    from app.core import admin_grants, auditor_rights
+    sends the person a link to choose a password.
+
+    Refused (403) first when ``by`` is a temporary administrator (app/core/run_admins.py refuse_promotion)."""
+    from app.core import admin_grants, auditor_rights, run_admins
+    run_admins.refuse_promotion(by)
     from app.core import credential_changes as cc
     # The account's turn at its sessions first, before anything below reads or writes the account (the order of
     # the locks, app/services/sign_in.py). Recording the grant flushes what the caller has already changed on the
@@ -8373,8 +8396,12 @@ def _account_lost_standing(db, user, *, actor, because) -> _LostStanding:
     auditor right they hold is suspended (ended, when the account is deleted) and the auditor rights they
     proposed are withdrawn (app/core/auditor_rights.py, after_lost_standing; told after the commit), and, when the
     account is deleted, the detections marked expected for it are deleted with their audit rows.
-    Returns what _announce_lost_standing tells after the commit."""
-    from app.core import auditor_rights
+    Returns what _announce_lost_standing tells after the commit.
+
+    Refused first, before any row is locked, when ``actor`` is a temporary administrator and ``user`` an account
+    the administration admits (app/core/run_admins.py refuse_standing)."""
+    from app.core import auditor_rights, run_admins
+    run_admins.refuse_standing(db, actor, user)
     # The account's own row first, then the rows that go with its standing (the order of the locks,
     # app/services/sign_in.py). Every route that calls this holds the account's turn and writes the row in the
     # same transaction (a lock, a deactivation, a demotion, a deletion): taken here, the row comes before the
@@ -15183,10 +15210,17 @@ async def update_user(
             # deactivating a user, creating a replacement (allowed — a place freed up), then
             # reactivating the original to land above the cap. Taken last, before the commit.
             back_on = bool(user_update.is_active) and not user.is_active
+            if back_on:
+                from app.core import run_admins
+                run_admins.refuse_turning_back_on(user)       # a temporary administrator: never, by anyone
+                run_admins.refuse_restoring(db, current_user, user)   # a manager, by a temporary administrator
             changes['is_active'] = {'old': user.is_active, 'new': user_update.is_active}
             user.is_active = user_update.is_active
         
         if user_update.is_locked is not None:
+            if user.is_locked and not user_update.is_locked:
+                from app.core import run_admins
+                run_admins.refuse_restoring(db, current_user, user)   # unlocking a manager
             changes['is_locked'] = {'old': user.is_locked, 'new': user_update.is_locked}
             user.is_locked = user_update.is_locked
 
@@ -15391,8 +15425,10 @@ async def add_ssh_key(
     db: Session = Depends(get_db),
 ):
     """Add an SSH public key authorizing this user's SFTP access (admin or self). Refused on a personal deployment,
-    which offers no SFTP (app/core/deployment_profile.py)."""
-    from app.core import deployment_profile
+    which offers no SFTP (app/core/deployment_profile.py), and to a temporary administrator on every deployment, for
+    any account (app/core/run_admins.py)."""
+    from app.core import deployment_profile, run_admins
+    run_admins.refuse_ssh_key(current_user)
     if deployment_profile.sftp_closed():
         raise HTTPException(status_code=403, detail=deployment_profile.SFTP_OFF)
     from app.core.endpoint_permissions import check_endpoint_permission
@@ -15446,9 +15482,12 @@ async def delete_ssh_key(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Remove an authorized SSH key (admin or self)."""
+    """Remove an authorized SSH key (admin or self). Not a manager's, by a temporary administrator
+    (app/core/run_admins.py)."""
+    from app.core import run_admins
     from app.core.models import UserSSHKey
-    _ssh_key_target_user(user_id, current_user, db, write=True)
+    target = _ssh_key_target_user(user_id, current_user, db, write=True)
+    run_admins.refuse_ssh_key_removal(db, current_user, target)
     key = db.query(UserSSHKey).filter(
         UserSSHKey.id == key_id, UserSSHKey.user_id == user_id
     ).first()
@@ -15897,6 +15936,8 @@ async def terminate_user_sessions(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Cannot terminate your own sessions; use logout instead."
         )
+    from app.core import run_admins
+    run_admins.refuse_ending_sessions(db, current_user, user)     # not a manager's, by a temporary administrator
 
     terminated_count = _revoke_sessions(
         db, user_id=user_id, actor_username=current_user.username, durable=True
@@ -30799,8 +30840,10 @@ async def grant_user_permission(
     db: Session = Depends(get_db)
 ):
     """Atomically grant a functionality group and its dependencies."""
+    from app.core import run_admins
     from app.core.api_catalog import GRANTABLE_API_CATALOG
     from app.core.endpoint_permissions import grant_endpoint_permission
+    run_admins.refuse_permissions(current_user)
 
     target_user = db.query(User).filter(User.id == user_id).first()
     if not target_user:
@@ -30861,8 +30904,10 @@ async def revoke_user_permission(
     db: Session = Depends(get_db)
 ):
     """Atomically revoke a group and every group that depends on it."""
+    from app.core import run_admins
     from app.core.api_catalog import GRANTABLE_API_CATALOG
     from app.core.endpoint_permissions import revoke_endpoint_permission
+    run_admins.refuse_permissions(current_user)
 
     target_user = db.query(User).filter(User.id == user_id).first()
     if not target_user:

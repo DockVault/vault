@@ -65,6 +65,201 @@ NO_TEMPORARY_CREDENTIAL = ("A temporary administrator cannot make a temporary cr
                            "An account of its own can, for itself or, as an administrator, for others.")
 NO_DEVICE = "A temporary administrator cannot register a device. An account of its own can."
 
+# What it may not do to an account the administration admits (reaches_a_manager), and who can.
+MANAGERS = "an administrator, an account that may view or manage users, or an auditor"
+NO_STANDING = (f"A temporary administrator cannot demote, deactivate, lock or delete {MANAGERS}. An administrator "
+               "with an account of its own can, or the server's operator on the host (suspend, delete-person).")
+NOT_TURNED_BACK_ON = "A temporary administrator cannot be turned back on. Make a new one for this run."
+NO_RESTORING = (f"A temporary administrator cannot unlock or turn back on {MANAGERS}. An administrator with an account "
+                "of its own can, or the server's operator on the host (unlock, reactivate).")
+NO_ROLE = "A temporary administrator cannot change anyone's role. An administrator with an account of its own can."
+NO_ADMINISTRATOR = ("A temporary administrator cannot make anyone an administrator. An administrator with an account "
+                    "of its own can.")
+NO_PERMISSIONS = ("A temporary administrator cannot change what people may do. An administrator with an account of "
+                  "its own can.")
+NO_AUDITOR_RIGHTS = ("A temporary administrator cannot propose, approve, reject or revoke an auditor right. An "
+                     "administrator with an account of its own can.")
+NO_LOG_TOKEN = ("A temporary administrator cannot make a log-pull token. An administrator with an account of its own "
+                "can.")
+NO_SIGN_IN_DETAILS = (f"A temporary administrator cannot change the sign-in details of {MANAGERS}. The server's "
+                      "operator can, on the host (reset-password, reset-second-factor).")
+# After "<who> already changed <name>'s sign-in details on <date>. " (api_server._credential_change): refused at once,
+# never held, since nobody could approve it before its run ends.
+NO_SECOND_CHANGE = ("A temporary administrator cannot ask for a second change within 14 days: no one could approve it "
+                    "before its run ends. The server's operator can make it on the host (reset-password, "
+                    "reset-second-factor).")
+SECOND_CHANGE_REASON = "a temporary administrator may not ask for a second change"
+ITS_PASSWORD = "A temporary administrator's password is set by its one-time link only."
+NO_SESSIONS = (f"A temporary administrator cannot end the sessions of {MANAGERS}. An administrator with an account "
+               "of its own can.")
+NO_SSH_KEY_REMOVAL = (f"A temporary administrator cannot remove an SSH key of {MANAGERS}. The person can, under Your "
+                      "account, or an administrator with an account of its own.")
+NO_SSH_KEY = "A temporary administrator cannot add an SSH key. The person can, under Your account."
+NO_PROVIDERS = ("A temporary administrator cannot change the sign-in providers, the accounts linked to them or the "
+                "administrator requests they raise. An administrator with an account of its own can.")
+# What waits past its run: the wait is at least a day (app/core/setting_changes.py) and a run at most two hours, so its
+# asker is always gone when it applies.
+NO_SOONER = ("A temporary administrator cannot ask for a change that deletes records sooner: it waits past its run. "
+             "An administrator with an account of its own can.")
+NO_ERASE = ("A temporary administrator cannot ask for an erase: it waits past its run. An administrator with an "
+            "account of its own can.")
+NO_VALUE_REMOVAL = ("A temporary administrator cannot ask for a removal of the values kept under earlier recording "
+                    "levels: it waits past its run. An administrator with an account of its own can.")
+
+
+def reaches_a_manager(db, target) -> bool:
+    """Whether ``target`` is an account the administration on demand admits (admin_run.may_sign_in): it holds the
+    administrator role, a management grant by its standing (to view or to manage users), or an auditor right that is
+    proposed, active or suspended. Other temporary administrators are among them. A temporary administrator may not
+    reach their sign-in details or their standing. Plain reads, which lock nothing."""
+    from app.core import admin_run, privileged_accounts
+    from app.core.admin_power import holds_admin_role
+    from app.core.endpoint_permissions import holds_groups_by_standing
+    if target is None or getattr(target, "id", None) is None:
+        return False
+    if holds_admin_role(target):
+        return True
+    if any(holds_groups_by_standing(db, target, group) for group in admin_run.MANAGEMENT_GROUPS):
+        return True
+    return privileged_accounts.kind(db, target) == privileged_accounts.AUDITOR_RIGHT
+
+
+def _refused(sentence):
+    """The refusal of a step a temporary administrator may not take: 403, with the sentence that says who can."""
+    from fastapi import HTTPException
+    return HTTPException(status_code=403, detail=sentence)
+
+
+def refuse_standing(db, actor, target) -> None:
+    """Refuse ``actor``, when it is a temporary administrator, a demotion, deactivation, lock or deletion of
+    ``target`` when the administration admits it (403, NO_STANDING). Every route that does one of those asks
+    api_server._account_lost_standing first, which asks this before anything else."""
+    if is_one(actor) and reaches_a_manager(db, target):
+        raise _refused(NO_STANDING)
+
+
+def refuse_role_change(actor) -> None:
+    """Refuse a temporary administrator ``actor`` a change of anyone's role (403, NO_ROLE). Asked only when the role
+    really changes (api_server._set_role): an edit that sends the account's own role again goes ahead."""
+    if is_one(actor):
+        raise _refused(NO_ROLE)
+
+
+def refuse_promotion(by) -> None:
+    """Refuse a temporary administrator ``by`` making anyone an administrator (403, NO_ADMINISTRATOR): every promotion
+    passes api_server._record_admin_grant, which asks this first, and an administrator's invitation asks it when it is
+    made."""
+    if is_one(by):
+        raise _refused(NO_ADMINISTRATOR)
+
+
+def refuse_permissions(actor) -> None:
+    """Refuse a temporary administrator ``actor`` a grant or a revocation of what anyone may do (403,
+    NO_PERMISSIONS)."""
+    if is_one(actor):
+        raise _refused(NO_PERMISSIONS)
+
+
+def refuse_auditor_rights(actor) -> None:
+    """Refuse a temporary administrator ``actor`` any part in an auditor right: proposing, approving, rejecting or
+    revoking one (403, NO_AUDITOR_RIGHTS). Asked by the routes first and by each step of app/core/auditor_rights.py."""
+    if is_one(actor):
+        raise _refused(NO_AUDITOR_RIGHTS)
+
+
+def refuse_log_token(actor) -> None:
+    """Refuse a temporary administrator ``actor`` a log-pull token, which reads the logs after its run (403,
+    NO_LOG_TOKEN)."""
+    if is_one(actor):
+        raise _refused(NO_LOG_TOKEN)
+
+
+def refuse_its_sign_in_details(target) -> None:
+    """Refuse anyone but itself a change to temporary administrator ``target``'s sign-in details (403, ITS_PASSWORD):
+    its password is set by its one-time link only. Asked by api_server._credential_change after its own changes have
+    gone their way."""
+    if is_one(target):
+        raise _refused(ITS_PASSWORD)
+
+
+def refuse_sign_in_details(db, actor, target) -> None:
+    """Refuse a temporary administrator ``actor`` a change to the sign-in details of ``target`` when the administration
+    admits it (403, NO_SIGN_IN_DETAILS)."""
+    if is_one(actor) and reaches_a_manager(db, target):
+        raise _refused(NO_SIGN_IN_DETAILS)
+
+
+def refuse_ending_sessions(db, actor, target) -> None:
+    """Refuse a temporary administrator ``actor`` the end of the sessions of ``target`` when the administration admits
+    it (403, NO_SESSIONS)."""
+    if is_one(actor) and reaches_a_manager(db, target):
+        raise _refused(NO_SESSIONS)
+
+
+def refuse_ssh_key_removal(db, actor, target) -> None:
+    """Refuse a temporary administrator ``actor`` the removal of an SSH key of ``target`` when the administration
+    admits it (403, NO_SSH_KEY_REMOVAL)."""
+    if is_one(actor) and reaches_a_manager(db, target):
+        raise _refused(NO_SSH_KEY_REMOVAL)
+
+
+def refuse_ssh_key(actor) -> None:
+    """Refuse a temporary administrator ``actor`` an SSH key added to any account, its own included, on every
+    deployment: a key signs in after its run (403, NO_SSH_KEY)."""
+    if is_one(actor):
+        raise _refused(NO_SSH_KEY)
+
+
+def refuse_sign_in_settings(actor) -> None:
+    """Refuse a temporary administrator ``actor`` any change to the sign-in providers, their group mappings, the
+    accounts linked to them or the administrator requests they raise (403, NO_PROVIDERS)."""
+    if is_one(actor):
+        raise _refused(NO_PROVIDERS)
+
+
+def refuse_temporary(guard):
+    """The step-up ``guard`` (app/core/fixed_step_up.py guard: ``check(db, user, request)``) of the sign-in provider
+    routes, refusing a temporary administrator before the step-up is asked: every write route of those routers calls
+    it before it writes, on every deployment. Keeps the guard's ``action``."""
+    def check(db, user, request) -> None:
+        refuse_sign_in_settings(user)
+        guard(db, user, request)
+    check.action = getattr(guard, "action", None)
+    return check
+
+
+def refuse_sooner(actor) -> None:
+    """Refuse a temporary administrator ``actor`` a change that deletes records sooner, which waits past its run (403,
+    NO_SOONER). Asked by setting_changes.request before a change waiting already is superseded."""
+    if is_one(actor):
+        raise _refused(NO_SOONER)
+
+
+def refuses_erase(actor):
+    """NO_ERASE when ``actor`` is a temporary administrator, else None: person_erase.request raises its own Refused
+    with it, and the erase route a 403 before its step-up."""
+    return NO_ERASE if is_one(actor) else None
+
+
+def refuses_value_removal(actor):
+    """NO_VALUE_REMOVAL when ``actor`` is a temporary administrator, else None: audit_value_removal.request raises its
+    own Refused with it, and the removal route a 403 before its step-up."""
+    return NO_VALUE_REMOVAL if is_one(actor) else None
+
+
+def refuse_restoring(db, actor, target) -> None:
+    """Refuse ``actor``, when it is a temporary administrator, unlocking or turning back on ``target`` when the
+    administration admits it (403, NO_RESTORING): standing given back is power given back, the same as making an
+    administrator. Plain reads, before anything is written."""
+    if is_one(actor) and reaches_a_manager(db, target):
+        raise _refused(NO_RESTORING)
+
+
+def refuse_turning_back_on(target) -> None:
+    """Refuse anyone turning temporary administrator ``target`` back on (403, NOT_TURNED_BACK_ON)."""
+    if is_one(target):
+        raise _refused(NOT_TURNED_BACK_ON)
+
 
 def may_use(user) -> bool:
     """Whether temporary administrator ``user`` may be used here and now: this process is the administration on

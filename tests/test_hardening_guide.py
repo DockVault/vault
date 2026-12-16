@@ -120,8 +120,8 @@ def test_the_guide_says_what_the_administration_on_demand_asks_and_what_a_tempor
             "`python dockvault.py admin account`", "named `run-admin-` and 20 random hex characters",
             "its one-time link goes to the terminal only", "signs in by its name even where people sign in by email "
             "address", "`admin account remove` with no name removes only those left over from earlier runs",
-            "It may not make itself or anyone else an administrator, change anyone's role or what people may do, or "
-            "reach the sign-in or standing of an account the administration admits",
+            "It may not make itself or anyone else an administrator or an auditor, change anyone's role, auditor right "
+            "or what people may do, or reach the sign-in or standing of an account the administration admits",
             "it may not change the sign-in providers, the accounts linked to them or the administrator requests they "
             "raise", "it asks for nothing that waits past its run", "it leaves behind no credential that signs in",
             "A step it may not take is refused with a sentence that says who can take it: an administrator with an "

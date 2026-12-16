@@ -44,7 +44,9 @@ It is the way round the rule that a second change to someone's sign-in details w
 second administrator (app/core/credential_changes.py): on a deployment with one administrator, or
 none who can sign in, the server's operator acts here. ``unlock`` clears an account's locks (those
 failed sign-ins armed, and an administrator's), for when no administrator can sign in to do it. Each change is recorded, audited and notified
-exactly as an administrator's would be, under the name ``operator@host``.
+exactly as an administrator's would be, under the name ``operator@host``. Under the personal profile
+``reset-password`` and ``reset-second-factor`` refuse an account with the administrator role (NOT_FROM_THE_HOST):
+there a temporary administrator is made instead (``admin-account make``). People's are reset as anywhere.
 
 ``zk-status`` is for a managing operator's tooling: the deployment's zero-knowledge state in counts and
 switches, read without an account or a password and without changing anything (see zk_status).
@@ -361,6 +363,12 @@ def _describe(db, user):
 PROVIDER_ONLY = ("{name} signs in only through its organisation's provider and holds no password: a reset link "
                  "would be refused when it is used, and no temporary password is set for it. An administrator can "
                  "{remedy} (Settings, Sign-in); until then the account signs in through its provider.")
+
+# reset-password and reset-second-factor under the personal profile (app/core/deployment_profile.py), for an account
+# with the administrator role: there the administration is run by a temporary administrator, made for its run
+# (app/core/run_admins.py), never by an account whose password the host could hand out.
+NOT_FROM_THE_HOST = ("On this deployment an administrator's sign-in details are never set from the host. Make a "
+                     "temporary administrator instead (admin-account make).")
 
 
 def linked_providers(db, user) -> list:
@@ -1101,6 +1109,12 @@ def _run(args, api) -> int:
                 return _answer({"ok": True, "account": _describe(db, user), "changed": changed})
             except host_accounts.Refused as refused:
                 return _answer(refused.answer, 2)
+
+        if args.action in ("reset-password", "reset-second-factor"):
+            from app.core import deployment_profile
+            from app.core.admin_power import holds_admin_role
+            if deployment_profile.is_personal() and holds_admin_role(user):
+                return _refuse(NOT_FROM_THE_HOST)
 
         if args.action == "reset-password":
             from fastapi import HTTPException

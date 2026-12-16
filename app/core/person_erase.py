@@ -889,10 +889,12 @@ def _pending_names(db, cfg) -> Dict[str, str]:
 
 def request(w, name: str, actor, *, now: Optional[datetime] = None) -> dict:
     """Ask for an erase of ``name`` in the chain writer ``w``'s transaction: the erase_requests row, the request
-    seal and the audit row. Raises Refused."""
+    seal and the audit row. Raises Refused. Never for a temporary administrator: an erase waits past its run
+    (app/core/run_admins.py)."""
+    from app.core import run_admins
     from app.core.models import EraseRequest
     from app.services.audit_logger import AuditLogger
-    why = name_problem(name)
+    why = run_admins.refuses_erase(actor) or name_problem(name)
     if why:
         raise Refused(why)
     st = w.st
