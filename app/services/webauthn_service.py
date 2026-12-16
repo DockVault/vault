@@ -211,7 +211,11 @@ def _server(rp: RelyingParty, policy: PasskeyPolicy) -> Fido2Server:
     attestation = AttestationConveyancePreference.DIRECT if direct else AttestationConveyancePreference.NONE
     verifier = _AnchoredVerifier(policy.trust_anchors) if (direct and policy.trust_anchors) else None
     server = Fido2Server(PublicKeyCredentialRpEntity(id=rp.rp_id, name=rp.name), attestation=attestation,
-                         verify_origin=lambda origin: origin == rp.origin, verify_attestation=verifier)
+                         verify_origin=lambda origin: origin == rp.origin, verify_attestation=verifier,
+                         # A second guard for a ceremony made in a frame: the library refuses any top page but the
+                         # vault's own (and a framed answer that names none) before its other checks, with the
+                         # same code as the vault's own step after it (_refuse_a_ceremony_in_a_frame).
+                         verify_top_origin=lambda top: top == rp.origin)
     server.allowed_algorithms = [PublicKeyCredentialParameters(type=PublicKeyCredentialType.PUBLIC_KEY, alg=alg)
                                  for alg in policy.allowed_algs]
     server.timeout = TIMEOUT_MS
@@ -273,7 +277,7 @@ def verify_registration(rp: RelyingParty, policy: PasskeyPolicy, *, challenge: b
     except (UntrustedAttestation, UnsupportedType, InvalidData, InvalidSignature, InvalidAttestation) as exc:
         raise Refused("attestation_refused", type(exc).__name__) from exc
     except ValueError as exc:
-        raise Refused(_reason_of(exc), str(exc)) from exc
+        raise Refused(_reason_of(exc), type(exc).__name__) from exc
     except (KeyError, TypeError, IndexError, AttributeError, AssertionError) as exc:
         # The library asserts the shape it expects (an attestation without the credential flag, for one).
         raise Refused("malformed", type(exc).__name__) from exc
@@ -370,9 +374,9 @@ def verify_authentication(rp: RelyingParty, policy: PasskeyPolicy, *, challenge:
     try:
         server.authenticate_complete(_state(challenge, policy), [stored], credential)
     except ValueError as exc:
-        raise Refused(_reason_of(exc), str(exc)) from exc
+        raise Refused(_reason_of(exc), type(exc).__name__) from exc
     except NotImplementedError as exc:
-        raise Refused("algorithm_not_allowed", str(exc)) from exc
+        raise Refused("algorithm_not_allowed", type(exc).__name__) from exc
     except (KeyError, TypeError, IndexError, AttributeError) as exc:
         raise Refused("malformed", type(exc).__name__) from exc
     except Exception as exc:  # noqa: BLE001 -- see _refused_for
@@ -483,6 +487,8 @@ def _refused_for(exc: Exception) -> Refused:
 
 def _reason_of(exc: ValueError) -> str:
     text = str(exc).lower()
+    if "top origin" in text:
+        return "cross_origin"
     if "origin" in text:
         return "origin_mismatch"
     if "rp id" in text:
@@ -497,6 +503,14 @@ def _reason_of(exc: ValueError) -> str:
         return "bad_signature"
     if "credential id" in text or "rawid" in text:
         return "credential_mismatch"
+    # fido2 2.3 answers these with a ValueError where 2.2 raised another error the callers already named: an
+    # algorithm the registration did not offer, a registration without its credential data, and the CBOR
+    # decoder's refusals of cut-off, duplicated or trailing data.
+    if "not offered" in text:
+        return "algorithm_not_allowed"
+    if "credential data" in text or "error parsing field" in text or "cbor" in text or "extraneous data" in text \
+            or "unexpected end" in text or "additional information" in text:
+        return "malformed"
     return "refused"
 
 

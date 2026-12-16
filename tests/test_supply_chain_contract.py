@@ -30,8 +30,8 @@ sys.modules[_RENDERER_SPEC.name] = _RENDERER
 _RENDERER_SPEC.loader.exec_module(_RENDERER)
 
 _PYTHON_DIGEST = (
-    "python:3.14-alpine@"
-    "sha256:eb2c62658b8d51bff0acc408504b76521d02030de56a8a3c1e830083e89b89d2"
+    "python:3.14-alpine3.24@"
+    "sha256:648478d95d4e8bc6962522ad90027fbef3ffce2cfe17f964138dfab8f2c5b6c7"
 )
 _POSTGRES_DIGEST = (
     "postgres:15-alpine@"
@@ -440,44 +440,23 @@ def test_scanner_exceptions_are_code_backed_narrow_and_documented():
     vex = json.loads(
         (_ROOT / "security" / "vex.openvex.json").read_text(encoding="utf-8")
     )
-    # One reviewed exception. An exception is a deliberate, reviewed addition: its statement, its
-    # entry here and its paragraph in the evidence document, together. Any OTHER statement fails here.
-    python_cve = "CVE-2026-119170"
-    by_name = {s["vulnerability"]["name"]: s for s in vex["statements"]}
-    assert set(by_name) == {python_cve}
-    assert len(vex["statements"]) == 1
+    # No reviewed exception: the scan applies the document and it suppresses nothing. The last statement,
+    # for CVE-2026-119170, was bound to Python 3.14.10 and ended when the base image moved to 3.14.11, which
+    # fixes it; check_vex_sbom.py fails the image scan on such a pin. An exception is a deliberate, reviewed
+    # addition: its statement, its entry here and its paragraph in the evidence document, together.
+    assert vex["statements"] == []
     assert vex["@id"].endswith("/__SOURCE_REVISION__")
-
-    # CVE-2026-119170 is a regression in Python 3.14.10's hashlib FIPS enforcement, reached only
-    # when OpenSSL runs in FIPS mode; the image ships no FIPS provider and enables no FIPS mode.
-    # Bound to the exact Python version, so a base image with a fixed Python ends the exception
-    # (check_vex_sbom.py fails the image scan on the stale pin) instead of inheriting it.
-    python = by_name[python_cve]
-    assert python["status"] == "not_affected"
-    assert python["justification"] == "vulnerable_code_not_in_execute_path"
-    python_subs = [{"@id": "pkg:generic/python@3.14.10"}]
-    assert python["products"] == [
-        {
-            "@id": (
-                "pkg:oci/vault@__IMAGE_DIGEST__"
-                "?repository_url=ghcr.io/dockvault/vault"
-            ),
-            "subcomponents": python_subs,
-        },
-        {"@id": "__IMAGE_REFERENCE__", "subcomponents": python_subs},
-    ]
-    assert python["timestamp"] == "__GENERATED_AT__"
-    assert "__SOURCE_REVISION__" in python["impact_statement"]
-    for fact in ("FIPS mode", "no FIPS provider", "legacy.so", "OPENSSL_CONF",
-                 "_hashlib.get_fips_mode() returns 0", "bound to Python 3.14.10"):
-        assert fact in python["impact_statement"], fact
 
     evidence = (_ROOT / "docs" / "supply-chain-controls.md").read_text(encoding="utf-8")
     assert "There is no blanket `only-fixed` bypass" in evidence
     assert "fails for every unexcepted vulnerability" in evidence
-    assert "It holds no statements now." not in evidence
+    assert "It holds no statements now." in evidence
     flat = " ".join(evidence.split())
-    assert "It holds one statement now, for `CVE-2026-119170` in Python 3.14.10" in flat
+    assert "It holds one statement now" not in flat
+    # The record of every statement that was removed, the Python one included.
+    assert ("one for `CVE-2026-119170`, a regression in Python 3.14.10 in how the `hashlib` module enforces the "
+            "algorithms OpenSSL allows in FIPS mode, which could not run in the image (it ships no FIPS provider and "
+            "nothing enables FIPS mode), removed when the base image moved to Python 3.14.11, which fixes it;") in flat
     # The five OpenSSL statements of 0.35.1, and the five of 0.36.0, ended when the build's apk upgrade moved
     # to the patched package; the document keeps the record of every statement that was removed.
     assert ("the five findings of OpenSSL's advisory of 10 November 2026 (`CVE-2026-88822`, "
@@ -492,10 +471,9 @@ def test_scanner_exceptions_are_code_backed_narrow_and_documented():
             "`apk upgrade` replaces with OpenSSL 3.5.10 (3.5.10-r0), the release that fixes all seven. The other "
             "two, `CVE-2026-35190` and `CVE-2026-84785` (also rated Low by OpenSSL), never had a statement") in flat
     assert "the five findings of OpenSSL's advisories of 17 and 24 November" not in flat
-    assert "Fourteen earlier statements were removed" in flat
-    assert "vulnerable_code_not_in_execute_path" in flat
-    assert "`pkg:generic/python@3.14.10` subcomponent" in flat
-    assert "While the template holds the statement below, a release attaches its VEX." in flat
+    assert "Fifteen statements were removed" in flat
+    assert "`pkg:generic/python@3.14.10` subcomponent" not in flat
+    assert "While the template holds the statement below" not in flat
     assert ("The GitHub Release publishes the rendered VEX beside the SBOMs only when the template "
             "holds at least one statement.") in flat
     assert "OpenVEX requires a document to hold at least one" in flat
@@ -552,27 +530,20 @@ def _template_without_statements(tmp_path) -> Path:
     return path
 
 
-def test_the_committed_vex_renders_bound_to_the_scanned_image(tmp_path):
-    """For a scan, the committed template renders to a document bound to the source revision, whose
-    statement names the scanned image under both its digest and its reference."""
+def test_the_committed_vex_renders_with_no_statements(tmp_path):
+    """No reviewed exception today: for a scan, the committed template renders to a document bound to the
+    source revision, with an empty statement list, which the scan applies and which suppresses nothing."""
     output = tmp_path / "scan.openvex.json"
     revision = "b" * 40
-    digest = f"sha256:{'a' * 64}"
-    reference = "ghcr.io/dockvault/vault:v0.33.4-amd64"
     document = _RENDERER.render(
         _ROOT / "security" / "vex.openvex.json",
         output,
-        image_digest=digest,
-        image_reference=reference,
+        image_digest=f"sha256:{'a' * 64}",
+        image_reference="ghcr.io/dockvault/vault:v0.33.4-amd64",
         source_revision=revision,
         generated_at="2026-10-16T00:00:00Z",
     )
-    assert [s["vulnerability"]["name"] for s in document["statements"]] == ["CVE-2026-119170"]
-    (statement,) = document["statements"]
-    assert {p["@id"] for p in statement["products"]} == {
-        f"pkg:oci/vault@{digest}?repository_url=ghcr.io/dockvault/vault", reference}
-    assert revision in statement["impact_statement"]
-    assert statement["timestamp"] == "2026-10-16T00:00:00Z"
+    assert document["statements"] == []
     assert document["@id"] == f"https://github.com/DockVault/vault/security/vex/{revision}"
     assert document["timestamp"] == "2026-10-16T00:00:00Z"
     assert "__" not in output.read_text(encoding="utf-8")
@@ -611,26 +582,20 @@ def test_a_release_publishes_no_vex_without_a_statement(tmp_path):
     assert not output.exists(), "a file left at the output path would be attached as the release VEX"
 
 
-def test_a_release_publishes_the_committed_vex(tmp_path):
-    """The committed template holds a statement, so the release renders its VEX for the published
-    digest and attaches it."""
+def test_a_release_publishes_no_vex_from_the_committed_template(tmp_path):
+    """The committed template holds no statement, so a release renders no VEX for the published digest and
+    attaches none."""
     output = tmp_path / "dockvault-v0.33.4.openvex.json"
-    digest = f"sha256:{'c' * 64}"
-    document = _RENDERER.render(
+    _RENDERER.render(
         _ROOT / "security" / "vex.openvex.json",
         output,
-        image_digest=digest,
+        image_digest=f"sha256:{'c' * 64}",
         image_reference="ghcr.io/dockvault/vault:v0.33.4",
         source_revision="b" * 40,
         generated_at="2026-10-16T00:00:00Z",
         publish=True,
     )
-    written = json.loads(output.read_text(encoding="utf-8"))
-    assert written == document
-    assert [s["vulnerability"]["name"] for s in written["statements"]] == ["CVE-2026-119170"]
-    assert {p["@id"] for p in written["statements"][0]["products"]} == {
-        f"pkg:oci/vault@{digest}?repository_url=ghcr.io/dockvault/vault",
-        "ghcr.io/dockvault/vault:v0.33.4"}
+    assert not output.exists()
 
 
 def test_a_release_publishes_the_vex_when_it_holds_a_statement(tmp_path):
