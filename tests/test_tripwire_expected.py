@@ -304,6 +304,7 @@ def test_the_open_alerts_are_the_detections_not_resolved_newest_first_capped_wit
         first = out["alerts"][0]
         assert first["detector"] == DETECTOR.id and first["label"] == DETECTOR.label
         assert first["fields"] == expected._match_shown({"decoy_id": "d3", "route": "/r", "client_ip": ADDRESS})
+        assert first["markable"] is True
         everything = expected.open_alerts(s)
         assert len(everything["alerts"]) == 4 and everything["more"] == 0 and everything["cap"] == expected.ALERTS_SHOWN
     finally:
@@ -320,33 +321,39 @@ def test_an_alert_no_detection_raised_offers_no_field_to_match(db_factory, monke
                             details={"detector": "someone_else", "decoy_id": "d"}))
         s.commit()
         (only,) = expected.open_alerts(s)["alerts"]
-        assert only["fields"] == {}
+        assert only["fields"] == {} and only["markable"] is False
     finally:
         s.close()
 
 
-def test_an_alert_that_recorded_nothing_identifying_offers_no_field_to_match(db_factory, monkeypatch):
+def test_an_alert_that_recorded_nothing_identifying_shows_what_it_recorded_and_offers_nothing_to_mark(db_factory,
+                                                                                                      monkeypatch):
     """A missing heartbeat's alert records only its event, and a match must name a decoy, an account, a vault or an
-    address: nothing to mark it expected with (the card shows "Nothing to match"), as normalize_match would refuse
-    every match drawn from it. An alert that records one of them still offers every field it recorded."""
+    address: nothing to mark it expected with (``markable`` false: the card shows "Nothing to match"), as
+    normalize_match would refuse every match drawn from it. It still shows what it recorded, so the web server's
+    missing heartbeat and the SFTP server's, two alerts, read apart. An alert that records one of them offers every
+    field it recorded, to mark."""
     from app.core import tripwire_heartbeat
     beat = tripwire_heartbeat.DETECTOR
     monkeypatch.setitem(tripwire.DETECTORS, beat.id, beat)
     monkeypatch.setitem(tripwire.DETECTORS, DETECTOR.id, DETECTOR)
     s = db_factory()
     try:
-        heartbeat = SecurityAlert(id=uuid.uuid4(), event_type="tripwire_" + beat.id, severity="warning", message="m",
-                                  details={"detector": beat.id, "severity": "warning",
-                                           "event": "sftp_heartbeat_missing"})
+        beats = [SecurityAlert(id=uuid.uuid4(), event_type="tripwire_" + beat.id, severity="warning", message="m",
+                               details={"detector": beat.id, "severity": "warning",
+                                        "event": f"{role}_heartbeat_missing"})
+                 for role in ("web", "sftp")]
         decoy = SecurityAlert(id=uuid.uuid4(), event_type="tripwire_" + DETECTOR.id, severity="warning",
                               message="m", details={"detector": DETECTOR.id, "decoy_id": "d", "event": "e"})
-        s.add_all([heartbeat, decoy])
+        s.add_all([*beats, decoy])
         s.commit()
-        fields = {a["detector"]: a["fields"] for a in expected.open_alerts(s)["alerts"]}
-        assert fields[beat.id] == {}
-        assert fields[DETECTOR.id] == {"decoy_id": "d", "event": "e"}
-        with pytest.raises(expected.Refused):
-            expected.match_from_alert(s, heartbeat.id, ["event"])
+        shown = {a["id"]: (a["fields"], a["markable"]) for a in expected.open_alerts(s)["alerts"]}
+        assert shown[str(beats[0].id)] == ({"event": "web_heartbeat_missing"}, False)
+        assert shown[str(beats[1].id)] == ({"event": "sftp_heartbeat_missing"}, False)
+        assert shown[str(decoy.id)] == ({"decoy_id": "d", "event": "e"}, True)
+        for heartbeat in beats:
+            with pytest.raises(expected.Refused):
+                expected.match_from_alert(s, heartbeat.id, ["event"])
     finally:
         s.close()
 

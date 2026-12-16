@@ -379,8 +379,10 @@
     }
 
     // The detections' alerts not resolved (GET /detection/alerts), newest first, in a box of their own after the
-    // decoys' list, each with "Mark expected" when it recorded a field an entry may match. Absent for an administrator
-    // whom the list refuses: they could not mark one either.
+    // decoys' list, each with what it recorded and "Mark expected" when the server says a match can be drawn from it
+    // (markable: it recorded a decoy, an account, a vault or an address; a missing heartbeat's alert records only its
+    // event, which says whose heartbeat, and offers nothing to mark). Absent for an administrator whom the list
+    // refuses: they could not mark one either.
     function renderAlerts(after) {
         let box = byId('decoys-alerts');
         if (S.alerts == null) {
@@ -412,7 +414,7 @@
             tr.appendChild(el('td', null, when(a.at)));
             tr.appendChild(el('td', null, matchText(a.fields)));
             const action = el('td');
-            if (Object.keys(a.fields || {}).length) {
+            if (a.markable === true) {
                 const mark = el('button', 'btn btn-outline btn-sm', 'Mark expected');
                 mark.type = 'button';
                 mark.disabled = S.busy;

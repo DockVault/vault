@@ -337,20 +337,21 @@ ALERTS_SHOWN = 20
 
 def alert_fields(alert) -> Dict[str, Any]:
     """The fields a detection's alert recorded that an entry may match (match_from_alert's values), or none for an alert
-    no detection raised, or for one that recorded none of IDENTIFYING_FIELDS (a missing heartbeat's, which names only
-    its event): no match drawn from it could be stored (normalize_match), so the card offers nothing to mark."""
+    no detection raised."""
     details = alert.details if isinstance(alert.details, Mapping) else {}
     detector_id = details.get("detector")
     if not isinstance(detector_id, str) or alert.event_type != "tripwire_" + detector_id:
         return {}
     found = {key: (alert.ip_address if key == "client_ip" else details.get(key)) for key in MATCH_FIELDS}
-    found = {key: value for key, value in found.items() if value is not None}
-    return found if identifies(found) else {}
+    return {key: value for key, value in found.items() if value is not None}
 
 
 def open_alerts(db, cap: int = ALERTS_SHOWN) -> dict:
     """The detections' alerts not resolved, newest first, at most ``cap`` (a self-test's left out): each with its
-    detector and the fields it recorded that an entry may match, shown as the list shows a match; and how many more
+    detector, the fields it recorded that an entry may match, shown as the list shows a match, and ``markable``,
+    whether a match could be drawn from them: false for an alert that recorded none of IDENTIFYING_FIELDS (a missing
+    heartbeat's, which names only its event, and so whose heartbeat), as normalize_match would refuse every match drawn
+    from it, and for one no detection raised; the card shows its fields and offers nothing to mark. And how many more
     there are."""
     from sqlalchemy import not_
     from app.core.models import SecurityAlert as A
@@ -365,9 +366,10 @@ def open_alerts(db, cap: int = ALERTS_SHOWN) -> dict:
     for alert in rows:
         detector_id = (alert.details or {}).get("detector") if isinstance(alert.details, Mapping) else None
         detector = detectors.get(detector_id) if isinstance(detector_id, str) else None
+        fields = alert_fields(alert)
         out.append({"id": str(alert.id), "detector": detector_id if isinstance(detector_id, str) else None,
                     "label": detector.label if detector is not None else None, "severity": alert.severity,
-                    "at": _iso(alert.timestamp), "fields": _match_shown(alert_fields(alert))})
+                    "at": _iso(alert.timestamp), "fields": _match_shown(fields), "markable": identifies(fields)})
     return {"alerts": out, "more": max(total - len(out), 0), "cap": cap}
 
 

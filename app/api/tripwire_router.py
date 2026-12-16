@@ -7,7 +7,8 @@ decoys (app/core/tripwire_decoys.py): what each is, and rotating one.
                                              fewer are given)
     DELETE /detection/expected/{entry_id}    remove an entry
     GET    /detection/alerts                 the detections' alerts not resolved, newest first, at most 20, with the
-                                             fields each recorded that an entry may match, and how many more
+                                             fields each recorded that an entry may match, whether a match can be
+                                             drawn from them (markable), and how many more
     GET    /detection/decoys                 whether the response filter runs, what its detectors do, and each decoy:
                                              its id, what it is, whether it is in place, its epoch, the epochs it is
                                              armed at and the last detection that named it; never a value

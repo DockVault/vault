@@ -53,9 +53,13 @@ FUNCTIONS = ("el", "byId", "when", "matchText", "canWrite", "renderWriting", "fi
              "manualBody", "renderForm", "renderAlerts", "renderExpected", "addExpected", "removeExpected")
 
 ALERT = {"id": "a1", "detector": "decoy_read", "label": "A decoy was read", "severity": "warning",
-         "at": "2026-12-01T08:03:00+00:00", "fields": {"decoy_id": "env-decoy", "route": "/r"}}
+         "at": "2026-12-01T08:03:00+00:00", "fields": {"decoy_id": "env-decoy", "route": "/r"}, "markable": True}
 BARE = {"id": "a2", "detector": None, "label": None, "severity": "warning", "at": "2026-12-01T08:02:00+00:00",
-        "fields": {}}
+        "fields": {}, "markable": False}
+# A missing heartbeat's alert: what it recorded (its event, which says whose heartbeat) is shown, and nothing can be
+# drawn from it to match (the server sends markable false).
+BEAT = {"id": "a3", "detector": "heartbeat", "label": "A server process stopped beating", "severity": "warning",
+        "at": "2026-12-01T08:01:00+00:00", "fields": {"event": "sftp_heartbeat_missing"}, "markable": False}
 ENTRY = {"id": "e 1/x", "detector": "decoy_read", "label": "A decoy was read", "match": {"decoy_id": "env-decoy"},
          "reason": "r", "created_by": "ada", "created_at": "2026-12-01T08:00:00+00:00",
          "expires_at": "2026-12-31T08:00:00+00:00", "expired": False}
@@ -89,7 +93,7 @@ def _run(state: dict, script: str, extra: str = "", stand_in: tuple = ()):
 
 
 def test_the_recent_detections_list_shows_each_with_mark_expected_and_counts_the_rest():
-    out = _run({"alerts": {"alerts": [ALERT, BARE], "more": 3, "cap": 20}}, """
+    out = _run({"alerts": {"alerts": [ALERT, BARE, BEAT], "more": 3, "cap": 20}}, """
         const list = node('div');
         const box = renderAlerts(list);
         const marks = buttons(box).filter((b) => b.textContent === 'Mark expected');
@@ -98,11 +102,15 @@ def test_the_recent_detections_list_shows_each_with_mark_expected_and_counts_the
             rows: rows(box, []), text: text(box), marks: marks.length, form: S.form, rendered}));
     """)
     assert out["id"] == "decoys-alerts" and out["same"] and out["heading"] == "Recent detections"
-    head, first, second = out["rows"]
+    head, first, second, third = out["rows"]
     assert head == ["Detector", "When", "What it recorded", ""]
     assert first[0] == "A decoy was read" and "decoy_id env-decoy" in first[2] and first[3] == "Mark expected"
     # An alert with nothing to match offers no button, and a detector no longer known is said.
-    assert second[0] == "A detector no longer known" and second[3] == "Nothing to match" and out["marks"] == 1
+    assert second[0] == "A detector no longer known" and second[3] == "Nothing to match"
+    # A missing heartbeat's alert says whose heartbeat it is, and offers nothing to mark: the server's flag decides,
+    # not whether it recorded a field.
+    assert third[0] == "A server process stopped beating" and third[2] == "event sftp_heartbeat_missing"
+    assert third[3] == "Nothing to match" and out["marks"] == 1
     assert "and 3 more (the 20 newest are shown; resolve some to see the rest)." in out["text"]
     assert out["form"] == {"mode": "alert", "alert": ALERT} and out["rendered"] == 1
 
