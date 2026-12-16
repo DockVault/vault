@@ -46,8 +46,8 @@ def _element(html: str, start: int) -> str:
 def _page() -> str:
     head = INDEX[:INDEX.index("</head>")]
     sheets = re.findall(r'<link rel="stylesheet"[^>]*>', head)
-    boot = re.search(r'<script src="/static/js/ui-boot\.js[^"]*"></script>', head).group(0)
-    dialogs = re.search(r'<script src="/static/js/dialogs\.js[^"]*"></script>', INDEX).group(0)
+    boot = re.search(r'<script src="/static/js/ui-boot\.js[^"]*"[^>]*></script>', head).group(0)
+    dialogs = re.search(r'<script src="/static/js/dialogs\.js[^"]*"[^>]*></script>', INDEX).group(0)
     dialog = _element(INDEX, INDEX.index('<div id="edit-user-modal"'))
     functions = "".join(_function(name) for name in (
         "limitsFromHost", "limitsSetHere", "accountsMadeHere", "settingsKnown", "showEditUserModal",
