@@ -102,21 +102,31 @@ is nothing to fill in: keep the matrix right, as the release gate asks anyway.
 
 **If key A is revoked**, the lists it signed count for nothing, and a published release cannot be given
 another signature. So in the same sitting the maintainer also signs, with key B, the list of every release in
-use, exactly as its release has it. On a computer that is offline, in a clone at the newest release:
+use, exactly as its release has it. Key B vouches for a list for good, so check each one first, while online:
+
+- download it from its release (`gh release download vX.Y.Z -p 'dockvault-v*-webfiles.json' -D verify/lists`);
+- its `source_revision` is the tag's commit, and that commit is one you released from `main` or a
+  `release/X.Y` branch;
+- leave out any release you did not make, and any made after the key could have been taken: whoever holds key A
+  could have published one.
+
+Then, on a computer that is offline, in a clone at the tag of the highest release, with those lists in
+`verify/lists` and key B as an unencrypted PEM file:
 
 ```bash
+set -euo pipefail
+ls verify/lists/*-webfiles.json     # stops here while there is no list
 A=$(python3 -c 'import json; print(json.load(open("security/web-files-keys.json"))[0]["keyid"])')
-mkdir -p verify/lists     # and put the releases' lists there
 python3 .github/scripts/status_file.py docs/upgrade-matrix.json --version "$(cat VERSION)" \
     --issued-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --revoke "$A" --output verify/status.json
-for file in verify/status.json verify/lists/*-webfiles.json; do
+for file in verify/lists/*-webfiles.json verify/status.json; do
   WEB_FILES_SIGNING_KEY="$(cat /path/to/key-b.pem)" \
     python3 .github/scripts/sign_web_manifest.py "$file" --output "$file.sig"
 done
 ```
 
 The key is read from its file for each signature, so it is neither typed nor left in the shell. The maintainer then
-commits to `main`, for the documentation site to serve:
+carries `verify/` to a clone of `main` and commits it there, for the documentation site to serve:
 
 - `verify/lists/dockvault-vX.Y.Z-webfiles.json` and `.json.sig`, one pair for each release;
 - `verify/status.json` and `verify/status.json.sig`, the status file that revokes key A.
@@ -126,9 +136,14 @@ check", or "Changed" if it was verified before.
 
 Until an extension version with a new release key is out:
 
-- **Every later release needs both files from B**: its list, and a new `verify/status.json` made as above, which
-  still revokes key A. The extension no longer reads what key A signs, so without the second it does not learn
-  of a release found not secure. One status file for each release: B's files may not repeat a number either.
+- **Every later release from `main` needs both files from B**: its list, and a new `verify/status.json` made as
+  above, at its tag, which still revokes key A. The extension no longer reads what key A signs, so without the
+  second it does not learn of a release found not secure. One status file for each release: B's files may not
+  repeat a number either.
+- **A later release of an older line needs only its list from B.** Never make the status file from that branch: its
+  number is lower, and its matrix may lack what `main`'s says.
+- **Sign and commit them as soon as the release is published.** Until then, vaults that update to it show "Cannot
+  check".
 - **Leave key A where it is**, in the environment and in `security/web-files-keys.json`. What it signs counts for
   nothing, and without it the release workflow stops before it publishes.
 
@@ -239,7 +254,8 @@ release before it until the newer one publishes.
    python3 .github/scripts/matrix_sync.py check /tmp/main.json docs/upgrade-matrix.json
    ```
 
-A fix that only an older line needs is followed, within the hour, by a commit to `main` that
+A fix that only an older line needs (and that the browser extension therefore learns of only from the next release of
+`main`: see [the status file](#the-status-file)) is followed, within the hour, by a commit to `main` that
 changes nothing but the matrix: the documentation site, the in-app check and `dockvault.py` read
 `main`'s matrix, so the release is not described anywhere until it lands there.
 

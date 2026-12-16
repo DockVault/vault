@@ -127,7 +127,7 @@ _ADVISORY_KEYS = {"title", "description", "impact", "remediation", "mitigation",
 _ADVISORY_OPTIONAL_KEYS = {"fixed_in_lines"}
 _SEVERITIES = ("low", "medium", "high", "critical")
 # The secure/vulnerabilities consistency below is enforced only from this version on. Releases before
-# it predate the vulnerability-list feature; the owner's decision is to leave their (end-of-life)
+# it predate the vulnerability-list feature; the maintainers' decision is to leave their (end-of-life)
 # status as a bare secure:false without itemising it.
 _VULN_LISTED_FROM = "0.28.0"
 _EDGE_KEYS = {"from", "to", "kind", "reversible", "requires_backup", "reason", "conditions"}

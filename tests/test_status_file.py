@@ -8,6 +8,7 @@ import base64
 import hashlib
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -144,6 +145,7 @@ def test_the_guides_commands_make_files_the_signer_takes(tmp_path):
     """The commands of "If key A is revoked", as the guide has them, with a key made here as the backup key."""
     bash = _bash()
     if bash is None or shutil.which("openssl") is None:
+        assert not os.environ.get("CI"), "no bash or openssl in CI: this check would silently not run"
         pytest.skip("no bash or openssl on this machine")
     guide = (ROOT / "docs" / "guides" / "maintenance-releases.md").read_text(encoding="utf-8")
     commands = re.search(r"\*\*If key A is revoked\*\*.*?```bash\n(.*?)```", guide, re.S).group(1)
@@ -163,11 +165,14 @@ def test_the_guides_commands_make_files_the_signer_takes(tmp_path):
     trusted.write_text(json.dumps(keys), encoding="utf-8")
     listed = tmp_path / "verify" / "lists" / "dockvault-v0.39.0-webfiles.json"
     listed.parent.mkdir(parents=True)
-    listed.write_text("{}\n", encoding="utf-8")
     script = tmp_path / "commands.sh"
     python = Path(sys.executable).as_posix()
-    script.write_text("set -euo pipefail\n" + commands.replace("/path/to/key-b.pem", "key-b.pem").replace(
+    script.write_text(commands.replace("/path/to/key-b.pem", "key-b.pem").replace(
         "python3", f'"{python}"'), encoding="utf-8", newline="\n")
+    # With no list, nothing is made: a status file that revokes the key, published alone, leaves every vault unchecked.
+    stopped = subprocess.run([bash, "commands.sh"], cwd=tmp_path, capture_output=True, text=True)
+    assert stopped.returncode != 0 and not (tmp_path / "verify" / "status.json").exists()
+    listed.write_text("{}\n", encoding="utf-8")
     done = subprocess.run([bash, "commands.sh"], cwd=tmp_path, capture_output=True, text=True)
     assert done.returncode == 0, done.stdout + done.stderr
     doc = json.loads((tmp_path / "verify" / "status.json").read_text(encoding="utf-8"))
