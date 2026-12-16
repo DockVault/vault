@@ -60,6 +60,25 @@ INVITATIONS = (
     ("run-admin-" + "aaaaaaaaaaaaaaaaaaa3", -1, False, False),
     ("run-admin-support", 24, False, False),
 )
+# Who holds vaults: (name, own vault limit, own storage limit, each vault as (bytes stored, active, upload link)), where an
+# upload link is None or what its row says.
+GIB = 1024 ** 3
+_LIVE = {}
+HOLDERS = (
+    ("one-full", None, None, ((GIB, True, None),)),
+    ("one-over", None, None, ((GIB + 1, True, None),)),
+    ("two", None, None, ((0, True, None), (0, True, None))),
+    ("two-own-limit", 5, None, ((0, True, None), (0, True, None))),
+    ("over-own-storage", None, 5 * GIB, ((2 * GIB, True, None),)),
+    ("own-vaults-but-over", 5, None, ((GIB, True, None), (1, True, None))),
+    ("one-and-a-closed", None, None, ((0, True, None), (GIB, False, None))),
+    ("one-and-a-live-link", None, None, ((0, True, None), (0, True, _LIVE))),
+    ("live-link-over", None, None, ((GIB, True, None), (1, True, _LIVE))),
+    ("revoked-link", None, None, ((0, True, None), (0, True, {"revoked": True}))),
+    ("expired-link", None, None, ((0, True, None), (0, True, {"hours": -1}))),
+    ("used-up-link", None, None, ((0, True, None), (0, True, {"max_uploads": 2, "upload_count": 2}))),
+    ("link-with-room", None, None, ((0, True, None), (0, True, {"hours": 1, "max_uploads": 2, "upload_count": 1}))),
+)
 # Run with the tables and models of the tag, from the tag's own tree: builds every table, then writes the rows above.
 _BUILD = r'''
 import json, os, sys, uuid
@@ -81,6 +100,20 @@ for name, role, active, groups, factor in seed["people"]:
         db.add(m.UserEndpointPermission(user_id=user.id, endpoint_group=group))
     if factor:
         db.add(m.SecondFactorEnrollment(user_id=user.id, method=factor[0], status=factor[1], secret_enc="x"))
+for name, vault_limit, storage, vaults in seed["holders"]:
+    user = m.User(id=uuid.uuid4(), username=name, password_hash="x", role=m.RoleEnum.USER, is_active=True,
+                  vault_limit=vault_limit, storage_quota_bytes=storage)
+    db.add(user)
+    db.flush()
+    for number, (stored, active, link) in enumerate(vaults):
+        vault = m.Vault(id=uuid.uuid4(), name="%s-%d" % (name, number), owner_id=user.id, is_active=active,
+                        total_size_bytes=stored)
+        db.add(vault)
+        db.flush()
+        if link is not None:
+            hours = link.pop("hours", None)
+            db.add(m.Receiver(owner_id=user.id, vault_id=vault.id, token_hash=uuid.uuid4().hex, token_len=32,
+                              expires_at=None if hours is None else now + timedelta(hours=hours), **link))
 for name, hours, accepted, revoked in seed["invitations"]:
     db.add(m.AccountInvitation(username=name, role="user", token_prefix=uuid.uuid4().hex[:12],
                                token_hash=uuid.uuid4().hex, expires_at=now + timedelta(hours=hours),
@@ -141,7 +174,7 @@ def engine(tmp_path_factory):
         else:
             pytest.skip("throwaway postgres never accepted a connection: %r" % last)
         seed = where / "seed.json"
-        seed.write_text(json.dumps({"people": PEOPLE, "invitations": INVITATIONS}), encoding="utf-8")
+        seed.write_text(json.dumps({"people": PEOPLE, "invitations": INVITATIONS, "holders": HOLDERS}), encoding="utf-8")
         script = where / "build.py"
         script.write_text(_BUILD, encoding="utf-8")
         done = subprocess.run([sys.executable, "-I", str(script), str(seed)], cwd=tree, capture_output=True,
@@ -188,6 +221,7 @@ def test_each_detect_query_finds_what_it_is_about_and_only_that(engine):
     # administration on demand, though administrators without an authenticator app exist.
     assert before["older-releases-refuse-run-administrators"] == []
     assert before["administration-on-demand-asks-a-code"] == []
+    assert before["personal-profile-default-limits"] == []
     # The drawn form, as typed, of an account and of an open invitation; not one that only starts with the prefix, in
     # capitals, of another length, or an invitation accepted, revoked or expired.
     assert sorted((r["kind"], r["username"]) for r in before["names-kept-for-temporary-administrators"]) == [
@@ -200,6 +234,14 @@ def test_each_detect_query_finds_what_it_is_about_and_only_that(engine):
     # The administrators and the holder of a management grant, active, with no active authenticator app.
     assert [r["username"] for r in after["administration-on-demand-asks-a-code"]] == [
         "adm-email", "adm-none", "adm-unconfirmed", "viewer-none"]
+
+    assert after["personal-profile-default-limits"] == []
+    _requirement(engine, "deployment-profile-personal", "0.38.0")
+    over = {r["username"]: (r["counted"], r["stored"]) for r in _run(engine)["personal-profile-default-limits"]}
+    assert over == {
+        "one-over": ("1", str(GIB + 1)), "two": ("2", "0"), "own-vaults-but-over": ("2", str(GIB + 1)),
+        "live-link-over": ("1", str(GIB + 1)), "revoked-link": ("2", "0"), "expired-link": ("2", "0"),
+        "used-up-link": ("2", "0")}
 
     _requirement(engine, "run-administrators", "0.39.0")
     rows = _run(engine)["older-releases-refuse-run-administrators"]

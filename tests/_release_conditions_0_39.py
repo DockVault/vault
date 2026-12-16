@@ -12,7 +12,9 @@ refuses to start on it and dockvault.py update refuses the rollback, which the f
 The second is a note on going back: 0.38.2 asks at the administration on demand what the deployment's sign-in settings
 ask, not always a code. Both are checked on the upgraded database (ON_UPGRADED). The third is about going forward: a
 name 0.39.0 keeps for temporary administrators, which an account or an open invitation may hold before the upgrade;
-it is checked on the database about to be upgraded. Every query reads only what 0.38.2's tables have too.
+it is checked on the database about to be upgraded. So is the fourth: under the personal profile the limits of people on
+the defaults are lower at the first start. The fifth has no query, as nothing in the database shows it: the host's own
+files, which an update by image leaves at 0.38.2. Every query reads only what 0.38.2's tables have too.
 
 The release keeps the matrix's schema_version (SCHEMA_VERSION). The documentation site reads the file from main each
 time it is asked for it and refuses a schema_version it does not know, so a new one reaches the site first and never
@@ -54,6 +56,19 @@ DETECT = {
         f"SELECT 'account' AS kind, username FROM users WHERE username ~ {_DRAWN} UNION ALL SELECT 'invitation' AS "
         f"kind, username FROM account_invitations WHERE username ~ {_DRAWN} AND accepted_at IS NULL AND revoked_at "
         "IS NULL AND expires_at > (now() AT TIME ZONE 'utc')"),
+    # The people on a default of the personal profile who hold more than its new one: vaults counted as 0.39.0 counts
+    # them (account_limits.owned_vaults: not a live upload link's), and what their active vaults store. Only where
+    # the last start ran the profile.
+    "personal-profile-default-limits": (
+        "SELECT u.username, count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM receivers l WHERE l.vault_id = v.id AND "
+        "NOT l.revoked AND (l.expires_at IS NULL OR l.expires_at > (now() AT TIME ZONE 'utc')) AND (l.max_uploads IS "
+        "NULL OR l.upload_count < l.max_uploads))) AS counted, coalesce(sum(v.total_size_bytes), 0) AS stored FROM "
+        "users u JOIN vaults v ON v.owner_id = u.id AND v.is_active WHERE EXISTS (SELECT 1 FROM data_requirements r "
+        "WHERE r.key = 'deployment-profile-personal') GROUP BY u.id HAVING (u.vault_limit IS NULL AND count(*) "
+        "FILTER (WHERE NOT EXISTS (SELECT 1 FROM receivers l WHERE l.vault_id = v.id AND NOT l.revoked AND "
+        "(l.expires_at IS NULL OR l.expires_at > (now() AT TIME ZONE 'utc')) AND (l.max_uploads IS NULL OR "
+        "l.upload_count < l.max_uploads))) > 1) OR (u.storage_quota_bytes IS NULL AND "
+        "coalesce(sum(v.total_size_bytes), 0) > 1073741824) ORDER BY u.username"),
 }
 
 SUMMARY = {
@@ -75,6 +90,19 @@ SUMMARY = {
         "accepted. No route renames an account: give the person a new account under another name and delete this "
         "one (any administrator, or the server's operator on the host with delete-person), and revoke such an "
         "invitation, before upgrading. The check lists them."),
+    "personal-profile-default-limits": (
+        "Only with DEPLOYMENT_PROFILE=personal: from 0.39.0 a person with no limits of their own has 1 vault and 1 GB "
+        "in total (they were 3 vaults and 2 GB) and no file size limit below MAX_FILE_SIZE_MB (it was 100 MB), from "
+        "the first start. Whoever holds more keeps it, but can make no vault and no upload link while over the vault "
+        "limit, and can upload and receive nothing while over the storage limit. A vault whose size takes the whole "
+        "1 GB leaves no room for an upload link until it is made smaller. To keep the old limits for someone, give "
+        "them their own on the host (python -m app.core.host_operator set-limits, in the vault's container). The "
+        "check lists who is over, with the vaults that count and the bytes stored."),
+    "host-tools-need-the-new-checkout": (
+        "An update by image changes the image only. Two things need this checkout at v0.39.0: the command python "
+        "dockvault.py admin account (make, list and remove a temporary administrator), and, with the SFTP server in "
+        "its own container, the watch over it. Run git fetch --tags && git checkout v0.39.0, then python dockvault.py update. An update with --source "
+        "checks out v0.39.0 itself."),
 }
 
 # Every condition of 0.39.0, in the order the release commit writes them on the edge.
@@ -82,6 +110,8 @@ CONDITIONS = (
     "older-releases-refuse-run-administrators",
     "administration-on-demand-asks-a-code",
     "names-kept-for-temporary-administrators",
+    "personal-profile-default-limits",
+    "host-tools-need-the-new-checkout",
 )
 # The condition whose rows stop the upgraded deployment going back across the edge.
 BLOCKS_ROLLBACK = {"older-releases-refuse-run-administrators"}
@@ -98,6 +128,11 @@ READS = {
     "names-kept-for-temporary-administrators": {
         "users": {"username"},
         "account_invitations": {"username", "accepted_at", "revoked_at", "expires_at"}},
+    "personal-profile-default-limits": {
+        "users": {"id", "username", "vault_limit", "storage_quota_bytes"},
+        "vaults": {"id", "owner_id", "is_active", "total_size_bytes"},
+        "receivers": {"vault_id", "revoked", "expires_at", "max_uploads", "upload_count"},
+        "data_requirements": {"key"}},
 }
 
 
@@ -106,9 +141,11 @@ def _version_key(version: str) -> tuple:
 
 
 def condition(cid: str) -> dict:
-    """The condition ``cid`` as the release commit writes it on the edge: the text kept here, the query and the
-    rollback flag."""
-    out = {"id": cid, "summary": SUMMARY[cid], "detect": DETECT[cid]}
+    """The condition ``cid`` as the release commit writes it on the edge: the text kept here, the query where it has
+    one, and the rollback flag."""
+    out = {"id": cid, "summary": SUMMARY[cid]}
+    if cid in DETECT:
+        out["detect"] = DETECT[cid]
     if cid in BLOCKS_ROLLBACK:
         out["blocks_rollback"] = True
     return out

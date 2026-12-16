@@ -31,7 +31,7 @@ MATRIX = ROOT / "docs" / "upgrade-matrix.json"
 _WRITES = re.compile(r"\b(insert|update|delete|drop|alter|create|truncate|grant|revoke|copy|vacuum|lock|set|call|do)\b",
                      re.IGNORECASE)
 # The queries write SQL's keywords in capitals; these are the lower-case words they use that name no table or column.
-_SQL_WORDS = {"now"}
+_SQL_WORDS = {"now", "count", "sum", "coalesce"}
 
 
 def _script(name):
@@ -204,6 +204,33 @@ def test_the_names_query_is_the_drawn_form_as_the_doors_refuse_it():
     assert not run_admins.looks_like_one("run-admin-" + "A" * 20) and not run_admins.looks_like_one("run-admin-sales")
 
 
+def test_the_personal_limits_text_and_query_are_the_profiles_own_numbers():
+    """The new defaults as the profile has them, the old ones as 0.38.2 had them, and the query counting vaults as the
+    vault does: a live upload link's left out. Mutation: a default changed in the code and not here: caught."""
+    from app.core import deployment_profile as now
+    from app.core import rollback_markers as rbm
+    old = _at_source_floor("app/core/deployment_profile.py")
+    had = {name: int(re.search(rf"(?m)^{name} = (\d+)$", old).group(1)) for name in ("STORAGE_GB", "VAULTS", "FILE_SIZE_MB")}
+    text = rc.SUMMARY["personal-profile-default-limits"]
+    assert f"has {now.VAULTS} vault and {now.STORAGE_GB} GB in total (they were {had['VAULTS']} vaults and " \
+           f"{had['STORAGE_GB']} GB)" in text
+    assert now.FILE_SIZE_MB == 0 and f"no file size limit below MAX_FILE_SIZE_MB (it was {had['FILE_SIZE_MB']} MB)" in text
+    sql = rc.DETECT["personal-profile-default-limits"]
+    assert f"> {now.STORAGE_GB * 1024 ** 3})" in sql and f"> {now.VAULTS})" in sql
+    assert f"r.key = '{rbm.PERSONAL_PROFILE}'" in sql and f'PERSONAL_PROFILE = "{rbm.PERSONAL_PROFILE}"' in (
+        _at_source_floor("app/core/rollback_markers.py"))
+
+
+def test_the_checkout_condition_names_what_the_hosts_files_bring():
+    text = rc.SUMMARY["host-tools-need-the-new-checkout"]
+    assert f"git checkout v{rc.INTO}" in text and "python dockvault.py admin account" in text
+    assert '"account"' not in re.search(r'"admin_action", nargs.*?\n', _at_source_floor("dockvault.py")).group(0)
+    assert '"account"' in re.search(r'"admin_action", nargs.*?\n', (ROOT / "dockvault.py").read_text(encoding="utf-8")).group(0)
+    for compose in ("deploy/docker-compose.yml", "deploy/docker-compose.secure.yml"):
+        assert "DOCKVAULT_SFTP_CONTAINER" not in _at_source_floor(compose), compose
+        assert "DOCKVAULT_SFTP_CONTAINER" in (ROOT / compose).read_text(encoding="utf-8"), compose
+
+
 def test_the_texts_name_the_release_gone_back_to_and_say_how_to_act():
     for cid in ("older-releases-refuse-run-administrators", "administration-on-demand-asks-a-code"):
         assert rc.SOURCE_FLOOR in rc.SUMMARY[cid], cid
@@ -219,7 +246,10 @@ def test_the_texts_name_the_release_gone_back_to_and_say_how_to_act():
 
 def test_every_condition_is_listed_once_and_each_set_is_drawn_from_them():
     assert len(set(rc.CONDITIONS)) == len(rc.CONDITIONS)
-    assert set(rc.SUMMARY) == set(rc.CONDITIONS) == set(rc.DETECT)
+    assert set(rc.SUMMARY) == set(rc.CONDITIONS)
+    # The host's files are not in the database, so that condition has no query; every other has one.
+    assert set(rc.CONDITIONS) - set(rc.DETECT) == {"host-tools-need-the-new-checkout"}
+    assert set(rc.DETECT) < set(rc.CONDITIONS)
     assert rc.BLOCKS_ROLLBACK <= set(rc.DETECT) and rc.ON_UPGRADED <= set(rc.DETECT)
     assert rc.ON_UPGRADED == {"older-releases-refuse-run-administrators", "administration-on-demand-asks-a-code"}
     assert [c["id"] for c in rc.KEPT] == list(rc.CONDITIONS)
@@ -233,7 +263,7 @@ def test_the_ids_texts_and_keys_are_ones_the_matrix_takes():
 
 
 def test_a_release_made_from_this_file_passes_the_matrix_check_and_this_one():
-    """The edge is the one the release asks for: from 0.38.2, direct, reversible, no backup, with the three
+    """The edge is the one the release asks for: from 0.38.2, direct, reversible, no backup, with the
     conditions. Mutation: reversible or requires_backup flipped in EDGE: caught by the literal."""
     data = rc.with_the_release(_matrix())
     _script("upgrade_matrix").validate_matrix(data, released_ceiling=rc.INTO)
