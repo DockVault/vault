@@ -528,3 +528,4 @@ def test_the_documents_say_what_the_release_and_the_check_do():
     hardening = docs["guides/hardening.md"]
     assert "an older release's web files with their own signed list" in hardening
     assert "It checks code, not data" in hardening
+    assert "does not yet publish" not in hardening and "names the releases known not to be secure" in hardening

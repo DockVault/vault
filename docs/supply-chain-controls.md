@@ -45,8 +45,10 @@ proof of a hosted setting.
   environment, so signing is a job of its own, `sign-web-files`: no other job names the environment, and
   it runs nothing but GitHub's pinned checkout and artifact actions, a check that the list is this
   release's, the writer of the status file, and the signer, which refuses a key `security/web-files-keys.json` does not list. That file
-  lists release key A and the owner's offline backup key B, which only replaces or revokes A. The release
-  attests the list, attaches it with its signature, and names both in the release text.
+  lists release key A and the maintainer's offline backup key B, which only replaces or revokes A. The release
+  attests the list, attaches it with its signature, and names both in the release text. The signature says which
+  bytes a release has, not that they are good: a build made to put other code in the image gets a list of that
+  code, validly signed.
   `.github/scripts/web_manifest.py` builds it and `.github/scripts/sign_web_manifest.py` signs it.
 - A release states which releases are not secure. The signing job writes `dockvault-verify-status.json`
   (`.github/scripts/status_file.py`) from the tagged commit's upgrade matrix, after the download of the list, so

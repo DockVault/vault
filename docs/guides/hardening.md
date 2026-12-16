@@ -47,8 +47,9 @@ Two things such a check does not tell you:
 
 - **That the release is the newest.** Every release's list stays validly signed, so a changed server can send
   an older release's web files with their own signed list, with whatever faults that release had, and nothing
-  differs. DockVault does not yet publish a signed status that says which releases should no longer be trusted; until it
-  does, compare the version with the [latest release](https://github.com/DockVault/vault/releases/latest) yourself.
+  differs. Each release publishes a signed status file that names the releases known not to be secure, and the
+  extension warns about a vault that runs one. It cannot say that a release with no known problem is the newest, so
+  compare the version with the [latest release](https://github.com/DockVault/vault/releases/latest) yourself.
 - **That what the pages show is true.** It checks code, not data: the file lists, names, messages, people's public
   keys and settings the server sends are not in the list, and nor is what an administrator can change, such as the
   logo.

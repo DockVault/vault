@@ -304,7 +304,7 @@ In memory only with the shipped compose files. Every key below expires on its ow
 | `sso:logout_jti:<hash>` | That a provider's back-channel logout token was taken: a hash of the provider and the token's id. | The token's remaining life. |
 | `sso:logged-out:<hash>` | When a provider logged out a session or a person: a time, under a hash of the provider and the session id or subject. A sign-in under way that began before that time is refused. | 20 minutes. |
 | `sso:logged-out-since` | From when the notes above are whole: one time, written when the cache is first used for single sign-on after it was emptied. Nothing about a person. | No expiry. It goes when the cache is emptied (a restart of the Redis container). |
-| `tripwire:heartbeat:<role>:<process>` **New in 0.38.1** | That a server process of the vault (role `web` or `sftp`) still runs its detection: the time of its last heartbeat, under a random id of the process or of its container's start. Nothing about a person. | 70 minutes after its last write; each process writes it every hour. |
+| `tripwire:heartbeat:<role>:<process>` **New in 0.38.1** | That a server process of the vault (role `web` or `sftp`) still runs its detection: the time of its last heartbeat, under a random id of the process or of its container's start, or under the fixed name `split` for an SFTP server in its own container (from 0.39.0). Nothing about a person. | 70 minutes after its last write; each process writes it every hour. |
 
 Messages published between processes (the Activity page's live signal, which carries only an event's
 id and category, and security alerts) are not stored.
