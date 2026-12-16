@@ -83,6 +83,21 @@ To make a key: `openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -
 entry for the file is `{"keyid": "<hex SHA-256 of the DER public key>", "spki": "<that DER, base64>",
 "note": "..."}` (`openssl pkey -in key.pem -pubout -outform DER` gives the DER).
 
+### The status file
+
+Every release also attaches `dockvault-verify-status.json` and its signature
+`dockvault-verify-status.json.sig`, made by the same job with the same key. It names every release the
+upgrade matrix marks `"secure": false`, so that the extension can warn about a vault that runs one. There
+is nothing to fill in: keep the matrix right, as the release gate asks anyway.
+
+- **A release found not secure later is named by the next release's file**, not by an edited one. So a
+  security problem is announced by releasing its fix.
+- **Its number is the release's version** (0.39.1 is 39001), and the extension never goes back to a lower
+  one. Running the same release again writes the same bytes: its time is the tagged commit's.
+- **It never revokes a key.** If key A is stolen, the owner writes a status file that names A in
+  `revoked_keys` and signs it offline with key B. The extension takes B's word over A's, whatever the
+  numbers, and for good. No workflow and no repository secret can do that.
+
 ### What the release gate accepts
 
 The release workflow runs `.github/scripts/release_gate.py` on the tagged commit, again just before

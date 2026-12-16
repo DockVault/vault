@@ -9,6 +9,7 @@ job of its own, which runs only GitHub's own actions and the signer. The image g
 scanned it to the one that publishes it as an OCI layout, and is published only if the signed list names it.
 The digests of the staged index and of each platform's image are read once, right after the build, and every later
 step names an image by its digest: a tag can be pointed elsewhere between two steps, a digest cannot.
+The same job signs the status file (status_file.py), which it makes itself from the tested commit's upgrade matrix.
 The steps run here as the workflow runs them: the build against a stand-in `docker` that answers what the staging
 registry and the images would, with the real list builder; the signature with a throwaway key and the real signer.
 """
@@ -35,6 +36,7 @@ BUILD, SIGN, PUBLISH = (JOBS[name]["steps"] for name in ("build", "sign-web-file
 STEPS = BUILD + SIGN + PUBLISH                     # in the order they run: each job waits for the one before it
 NAMES = [s.get("name") for s in STEPS]
 LISTED = "dockvault-${{ needs.validate.outputs.tag }}-webfiles.json"
+STATUS = "dockvault-verify-status.json"
 INDEX = "sha256:" + "a" * 64
 AMD64 = "sha256:" + "b" * 64
 ARM64 = "sha256:" + "c" * 64
@@ -91,14 +93,18 @@ def test_the_job_that_can_read_the_key_runs_nothing_but_githubs_own_actions_and_
     fetched = _step("Fetch the list of web files")
     assert fetched["with"] == {"name": "release-web-files", "path": "${{ runner.temp }}/web-files"}
     runs = [s["run"] for s in SIGN if "run" in s]
-    assert len(runs) == 3 and not re.search(r"\b(pip|curl|wget|docker|apt|apt-get|npm)\b", "\n".join(runs))
+    assert len(runs) == 4 and not re.search(r"\b(pip|curl|wget|docker|apt|apt-get|npm)\b", "\n".join(runs))
 
 
 def test_only_the_signing_step_is_given_the_key():
     sign = _step("Sign the list of web files")
     assert sign["env"] == {"LIST": "${{ runner.temp }}/web-files/" + LISTED,
+                           "STATUS": "${{ runner.temp }}/web-files/" + STATUS,
                            "WEB_FILES_SIGNING_KEY": "${{ secrets.WEB_FILES_SIGNING_KEY }}"}
-    assert sign["run"] == 'python3 .github/scripts/sign_web_manifest.py "$LIST" --output "${LIST}.sig"'
+    assert sign["run"].splitlines() == [
+        "set -euo pipefail",
+        'python3 .github/scripts/sign_web_manifest.py "$LIST" --output "${LIST}.sig"',
+        'python3 .github/scripts/sign_web_manifest.py "$STATUS" --output "${STATUS}.sig"']
     assert sign in SIGN
 
 
@@ -125,13 +131,14 @@ def test_each_job_waits_for_the_one_before_it_and_hands_on_by_name():
 def test_the_list_and_its_signature_are_attested_attached_and_named_in_the_release_text():
     attest = _step("Attest the list of web files")
     assert attest["uses"].startswith("actions/attest@") and len(attest["uses"].split("@")[1].split()[0]) == 40
-    assert attest["with"] == {"subject-path": LISTED}
+    assert attest["with"]["subject-path"].splitlines() == [LISTED, STATUS]
     release = _step("Create GitHub Release")["with"]
-    assert release["files"].splitlines()[-2:] == [LISTED, LISTED + ".sig"]
+    assert release["files"].splitlines()[-4:] == [LISTED, LISTED + ".sig", STATUS, STATUS + ".sig"]
     assert release["fail_on_unmatched_files"] is True
     body = release["body"]
     assert body.startswith("${{ steps.auth_gate.outputs.notes_preamble }}\n")
     assert f"listed with their SHA-384 hashes in `{LISTED}`, signed in `{LISTED}.sig`" in body
+    assert f"`{STATUS}` (signed in `{STATUS}.sig`) names the releases that are not secure" in body
 
 
 _DOCKER = r'''#!/usr/bin/env bash
@@ -385,16 +392,53 @@ def test_the_release_takes_its_files_by_name(tmp_path):
     files = tmp_path / "files"
     files.mkdir()
     names = ["dockvault-v0.39.0-amd64.spdx.json", "dockvault-v0.39.0-arm64.spdx.json",
-             "dockvault-v0.39.0-webfiles.json", "dockvault-v0.39.0-webfiles.json.sig"]
+             "dockvault-v0.39.0-webfiles.json", "dockvault-v0.39.0-webfiles.json.sig", STATUS, STATUS + ".sig"]
     for name in [*names, "extra.py"]:
         (files / name).write_text(name, encoding="utf-8")
     run, _calls = _run_with_stubs(tmp_path, step, {"TAG": "v0.39.0", "FILES": files.as_posix()})
     assert run.returncode == 0, run.stdout + run.stderr
     assert sorted(p.name for p in tmp_path.glob("dockvault-*")) == sorted(names)
     assert not (tmp_path / "extra.py").exists()
-    (files / names[3]).unlink()
-    run, _calls = _run_with_stubs(tmp_path, step, {"TAG": "v0.39.0", "FILES": files.as_posix()})
-    assert run.returncode != 0
+    for name in (names[3], names[5]):
+        (files / name).rename(tmp_path / "away")
+        run, _calls = _run_with_stubs(tmp_path, step, {"TAG": "v0.39.0", "FILES": files.as_posix()})
+        assert run.returncode != 0, name
+        (tmp_path / "away").rename(files / name)
+
+
+def test_the_signing_job_makes_the_status_file_from_the_tested_commit_alone(tmp_path):
+    """Its releases and its time come from the checked-out commit, so a run of the same tag on another day writes the
+    same bytes: the extension refuses a second file of the same number that says something else."""
+    step = _step("Write the status file")
+    # After the download into the same folder, so that nothing the build job hands over can take its place.
+    assert SIGN.index(_step("Fetch the list of web files")) < SIGN.index(step) < SIGN.index(_step("Sign the list of web files"))
+    assert step["env"] == {"VERSION": "${{ needs.validate.outputs.version }}",
+                           "STATUS": "${{ runner.temp }}/web-files/" + STATUS}
+    assert "date " not in step["run"] and "github." not in step["run"]
+    work = tmp_path / "work"
+    for name in (".github/scripts/status_file.py", "docs/upgrade-matrix.json"):
+        (work / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / name, work / name)
+    git = ["git", "-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "core.autocrlf=false", "-C", str(work)]
+    when = {**os.environ, "GIT_COMMITTER_DATE": "2026-12-16T01:30:00+02:00", "GIT_AUTHOR_DATE": "2026-01-01T00:00:00Z"}
+    for args in (["init", "-q"], ["add", "."], ["commit", "-q", "--no-verify", "-m", "release"]):
+        subprocess.run([*git, *args], check=True, env=when, capture_output=True)
+    matrix = json.loads((ROOT / "docs" / "upgrade-matrix.json").read_text(encoding="utf-8"))
+    version = [v for v, entry in matrix["versions"].items() if entry["support"]["secure"]][-1]
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / STATUS).write_text("from the build job", encoding="utf-8")
+    run, _calls = _run_with_stubs(work, step, {"VERSION": version, "STATUS": (out / STATUS).as_posix()})
+    assert run.returncode == 0, run.stdout + run.stderr
+    doc = json.loads((out / STATUS).read_text(encoding="ascii"))
+    assert doc["issued_at"] == "2026-12-15T23:30:00Z"
+    assert doc["revoked_keys"] == [] and "0.33.0" in doc["not_secure"] and version not in doc["not_secure"]
+
+
+def test_both_signed_files_are_kept_with_their_signatures():
+    (kept,) = [s["with"] for s in SIGN if s.get("uses", "").startswith("actions/upload-artifact@")]
+    folder = "${{ runner.temp }}/web-files/"
+    assert kept["path"].splitlines() == [folder + name for name in (LISTED, LISTED + ".sig", STATUS, STATUS + ".sig")]
 
 
 def _run_sign(tmp_path, key_pem):
@@ -406,6 +450,7 @@ def _run_sign(tmp_path, key_pem):
     shutil.copy(ROOT / ".github" / "scripts" / "sign_web_manifest.py", work / ".github" / "scripts")
     listed = work / "dockvault-v0.39.0-webfiles.json"
     listed.write_bytes(b'{"format": "dockvault-verify/1"}\n')
+    (work / STATUS).write_bytes(b'{"format": "dockvault-verify-status/1"}\n')
     return work, listed, step
 
 
@@ -437,7 +482,7 @@ def test_the_signing_step_signs_with_the_secret_and_refuses_without_it(tmp_path)
 
     def run(key):
         env = {k: v for k, v in os.environ.items() if k != "WEB_FILES_SIGNING_KEY"}
-        env.update(LIST=listed.name, STUB_BIN=str(stubs), MSYS_NO_PATHCONV="1")
+        env.update(LIST=listed.name, STATUS=STATUS, STUB_BIN=str(stubs), MSYS_NO_PATHCONV="1")
         if key is not None:
             env["WEB_FILES_SIGNING_KEY"] = key
         return subprocess.run([bash, "-c", 'PATH="$( (cygpath -u "$STUB_BIN") 2>/dev/null || printf %s "$STUB_BIN")'
@@ -445,14 +490,17 @@ def test_the_signing_step_signs_with_the_secret_and_refuses_without_it(tmp_path)
                               cwd=work, env=env, capture_output=True, text=True, timeout=60)
     # The signer reads the trusted keys beside itself (security/ at the root of the checkout).
     done = run(pem)
-    signature = work / (listed.name + ".sig")
     assert done.returncode == 0, done.stdout + done.stderr
-    raw = base64.b64decode(json.loads(signature.read_text())["sig"])
-    private.public_key().verify(encode_dss_signature(int.from_bytes(raw[:48], "big"), int.from_bytes(raw[48:], "big")),
-                                listed.read_bytes(), ec.ECDSA(hashes.SHA384()))
-    signature.unlink()
+    for signed in (listed, work / STATUS):
+        signature = work / (signed.name + ".sig")
+        raw = base64.b64decode(json.loads(signature.read_text())["sig"])
+        private.public_key().verify(
+            encode_dss_signature(int.from_bytes(raw[:48], "big"), int.from_bytes(raw[48:], "big")),
+            signed.read_bytes(), ec.ECDSA(hashes.SHA384()))
+        signature.unlink()
     done = run(None)
-    assert done.returncode != 0 and "never publishes an unsigned list" in done.stdout and not signature.exists()
+    assert done.returncode != 0 and "never publishes an unsigned list" in done.stdout
+    assert not list(work.glob("*.sig"))
 
 
 def test_the_documents_say_what_the_release_and_the_check_do():
@@ -468,6 +516,9 @@ def test_the_documents_say_what_the_release_and_the_check_do():
     assert "scans that exact local image" not in controls
     for said in ("`\"documents\": \"listed-only\"`", "`\"sri\": \"required\"`", "`\"sinks\"`"):
         assert said in controls, said
+    for name in ("supply-chain-controls.md", "guides/maintenance-releases.md"):
+        assert f"`{STATUS}`" in docs[name], name
+    assert "It never revokes a key." in docs["guides/maintenance-releases.md"]
     hardening = docs["guides/hardening.md"]
     assert "an older release's web files with their own signed list" in hardening
     assert "It checks code, not data" in hardening

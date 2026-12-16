@@ -1375,6 +1375,8 @@ def test_the_release_attaches_exactly_the_files_it_lists():
         "upgrade.json",
         "dockvault-${{ needs.validate.outputs.tag }}-webfiles.json",
         "dockvault-${{ needs.validate.outputs.tag }}-webfiles.json.sig",
+        "dockvault-verify-status.json",
+        "dockvault-verify-status.json.sig",
     ]
     names = [s.get("name") for s in steps]
     assert names.index("Bind release VEX to the published registry digest") < names.index(

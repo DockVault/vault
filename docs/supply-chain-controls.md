@@ -41,10 +41,15 @@ proof of a hosted setting.
   which accepts release tags only. GitHub gives such a secret to the whole job that names the
   environment, so signing is a job of its own, `sign-web-files`: no other job names the environment, and
   it runs nothing but GitHub's pinned checkout and artifact actions, a check that the list is this
-  release's, and the signer, which refuses a key `security/web-files-keys.json` does not list. That file
+  release's, the writer of the status file, and the signer, which refuses a key `security/web-files-keys.json` does not list. That file
   lists release key A and the owner's offline backup key B, which only replaces or revokes A. The release
   attests the list, attaches it with its signature, and names both in the release text.
   `.github/scripts/web_manifest.py` builds it and `.github/scripts/sign_web_manifest.py` signs it.
+- A release states which releases are not secure. The signing job writes `dockvault-verify-status.json`
+  (`.github/scripts/status_file.py`) from the tagged commit's upgrade matrix, after the download of the list, so
+  that nothing another job wrote can take its place, and signs it with the same key. The release attests it and
+  attaches it with its signature. The release key cannot revoke a key with it: the extension takes a
+  revocation only from backup key B (`tests/test_status_file.py`, `tests/test_release_web_files.py`).
 - The list also states three things a checker may hold the vault to. `"documents": "listed-only"`: the
   server sends no HTML document but the listed pages (`tests/test_documents_listed_only.py`).
   `"sri": "required"`: each script and stylesheet element of a listed page carries the listed hash of its

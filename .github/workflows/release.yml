@@ -388,12 +388,13 @@ jobs:
   # The list of web files is signed with WEB_FILES_SIGNING_KEY, a secret of the environment
   # web-files-signing. GitHub gives an environment's secrets to the whole job that names it, and any
   # step of a job can reach them, whichever step's `env` names them. So this job alone names the
-  # environment, and it holds only GitHub's own actions, the signer and the check before it: no
-  # other tool, no container, nothing installed (the signer needs python3's standard library and
-  # openssl, both on the runner). The environment accepts release tags only: a job that names it from
+  # environment, and it holds only GitHub's own actions, the signer, the check before it and the
+  # writer of the status file: no other tool, no container, nothing installed (they need python3's
+  # standard library, git and openssl, all on the runner). The environment accepts release tags only: a job that names it from
   # any other ref does not start. The signer refuses a key that is not set, not P-384, or not one the
   # extension trusts (security/web-files-keys.json), and checks the signature it made: a release
-  # never publishes an unsigned list.
+  # never publishes an unsigned list. The status file, which tells the extension which releases are
+  # not secure, is written and signed here too, from the checked-out commit alone.
   sign-web-files:
     name: Sign the list of web files
     needs: [validate, build]
@@ -423,6 +424,20 @@ jobs:
           name: release-web-files
           path: ${{ runner.temp }}/web-files
 
+      # After the download, so that nothing it brought can take this file's place. Its time is the
+      # commit's, not the clock's: the extension refuses a second file of the same number that says
+      # something else, so a re-run of this release must write the same bytes.
+      - name: Write the status file
+        shell: bash
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+          STATUS: ${{ runner.temp }}/web-files/dockvault-verify-status.json
+        run: |
+          set -euo pipefail
+          issued="$(TZ=UTC git show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ HEAD)"
+          python3 .github/scripts/status_file.py docs/upgrade-matrix.json --version "$VERSION" \
+            --issued-at "$issued" --output "$STATUS"
+
       - name: Refuse a list that is not this release's
         shell: bash
         env:
@@ -447,18 +462,25 @@ jobs:
           PY
 
       - name: Sign the list of web files
+        shell: bash
         env:
           LIST: ${{ runner.temp }}/web-files/dockvault-${{ needs.validate.outputs.tag }}-webfiles.json
+          STATUS: ${{ runner.temp }}/web-files/dockvault-verify-status.json
           WEB_FILES_SIGNING_KEY: ${{ secrets.WEB_FILES_SIGNING_KEY }}
-        run: python3 .github/scripts/sign_web_manifest.py "$LIST" --output "${LIST}.sig"
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/sign_web_manifest.py "$LIST" --output "${LIST}.sig"
+          python3 .github/scripts/sign_web_manifest.py "$STATUS" --output "${STATUS}.sig"
 
-      - name: Keep the signed list
+      - name: Keep the signed files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-web-files-signed
           path: |
             ${{ runner.temp }}/web-files/dockvault-${{ needs.validate.outputs.tag }}-webfiles.json
             ${{ runner.temp }}/web-files/dockvault-${{ needs.validate.outputs.tag }}-webfiles.json.sig
+            ${{ runner.temp }}/web-files/dockvault-verify-status.json
+            ${{ runner.temp }}/web-files/dockvault-verify-status.json.sig
           if-no-files-found: error
           overwrite: true
           retention-days: 30
@@ -504,7 +526,7 @@ jobs:
           name: release-sboms
           path: ${{ runner.temp }}/release-files
 
-      - name: Fetch the signed list
+      - name: Fetch the signed files
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-web-files-signed
@@ -519,6 +541,9 @@ jobs:
           set -euo pipefail
           for name in amd64.spdx.json arm64.spdx.json webfiles.json webfiles.json.sig; do
             cp "${FILES}/dockvault-${TAG}-${name}" .
+          done
+          for name in dockvault-verify-status.json dockvault-verify-status.json.sig; do
+            cp "${FILES}/${name}" .
           done
 
       # One digest all the way: what the build reported, what the signed list names, and what the
@@ -736,7 +761,9 @@ jobs:
       - name: Attest the list of web files
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: dockvault-${{ needs.validate.outputs.tag }}-webfiles.json
+          subject-path: |
+            dockvault-${{ needs.validate.outputs.tag }}-webfiles.json
+            dockvault-verify-status.json
 
       # Published as an asset so an operator, or the site, can read what it takes to reach this
       # version without cloning the repository. Copied verbatim from the file the gate has already
@@ -762,7 +789,7 @@ jobs:
           body: |
             ${{ steps.auth_gate.outputs.notes_preamble }}
 
-            The web files this release serves are listed with their SHA-384 hashes in `dockvault-${{ needs.validate.outputs.tag }}-webfiles.json`, signed in `dockvault-${{ needs.validate.outputs.tag }}-webfiles.json.sig`. The DockVault Verify browser extension checks a vault's pages against that list.
+            The web files this release serves are listed with their SHA-384 hashes in `dockvault-${{ needs.validate.outputs.tag }}-webfiles.json`, signed in `dockvault-${{ needs.validate.outputs.tag }}-webfiles.json.sig`. The DockVault Verify browser extension checks a vault's pages against that list. `dockvault-verify-status.json` (signed in `dockvault-verify-status.json.sig`) names the releases that are not secure.
           fail_on_unmatched_files: true
           files: |
             dockvault-${{ needs.validate.outputs.tag }}-amd64.spdx.json
@@ -771,3 +798,5 @@ jobs:
             upgrade.json
             dockvault-${{ needs.validate.outputs.tag }}-webfiles.json
             dockvault-${{ needs.validate.outputs.tag }}-webfiles.json.sig
+            dockvault-verify-status.json
+            dockvault-verify-status.json.sig
