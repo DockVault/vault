@@ -225,8 +225,11 @@ def test_a_coroutine_that_never_finishes_is_cancelled_and_reported_not_waited_fo
 
 @pytest.fixture
 def quick_stop(monkeypatch):
-    monkeypatch.setattr(_async_run, "CANCEL_GRACE", 0.5)
-    monkeypatch.setattr(_async_run, "STOP_GRACE", 1.0)
+    # Shorter than the helper's own, so the bodies that outlast a step do not cost its whole wait; long enough that a
+    # step which does end the thread (a cancellation delivered, a stopped loop, the exception raised in it) has
+    # ended it within the wait on a host as loaded as a full test run across every CPU.
+    monkeypatch.setattr(_async_run, "CANCEL_GRACE", 2.0)
+    monkeypatch.setattr(_async_run, "STOP_GRACE", 3.0)
 
 
 def _started_since(before):

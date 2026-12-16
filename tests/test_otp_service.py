@@ -19,6 +19,22 @@ pytestmark = pytest.mark.unit
 PEP = "unit-test-pepper"
 
 
+@pytest.fixture(autouse=True)
+def _the_limiter_breaker_starts_closed():
+    """Every test here hands the service a Redis of its own and expects it used. With the rate limiter's breaker
+    open, the service goes straight to the database and never asks that Redis. The breaker is process state: an
+    earlier test in the same process that went through the limiter with no Redis to reach leaves it open, and
+    offline nothing closes it. Whichever tests ran before in the process, each test here starts with it closed and
+    leaves it closed."""
+    from app.core import rate_limiter as limiter
+    limiter._cb_record_success()
+    with limiter._cb_lock:
+        limiter._cb_probe_thread = None
+        limiter._cb_last_attempt_at = limiter._cb_monotonic()
+    yield
+    limiter._cb_record_success()
+
+
 # ---- fakes ---------------------------------------------------------------------------------------
 class FakeRedis:
     def __init__(self, *, down=False):

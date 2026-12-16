@@ -26,14 +26,14 @@ def _slow_docker(monkeypatch):
 
 
 def test_with_no_deployment_a_slow_docker_reads_as_unset(monkeypatch):
+    # Held bound and never listened on: nothing listens on the port, and no other process can start to meanwhile.
     with socket.socket() as spare:
         spare.bind(("127.0.0.1", 0))
         port = spare.getsockname()[1]
-    # The port was free a moment ago and nothing listens on it now.
-    monkeypatch.setattr(conftest, "BASE_URL", f"http://127.0.0.1:{port}")
-    _slow_docker(monkeypatch)
-    assert conftest.deployment_listens() is False
-    assert conftest.configured_int_setting("RATE_LIMIT_LOGIN_ATTEMPTS") is None
+        monkeypatch.setattr(conftest, "BASE_URL", f"http://127.0.0.1:{port}")
+        _slow_docker(monkeypatch)
+        assert conftest.deployment_listens() is False
+        assert conftest.configured_int_setting("RATE_LIMIT_LOGIN_ATTEMPTS") is None
 
 
 def test_a_deployment_that_does_not_say_its_setting_in_time_fails_the_test(monkeypatch):

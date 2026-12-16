@@ -219,7 +219,7 @@ def test_the_recorder_prunes_when_it_starts(factory):
     recorder = SV.Recorder(factory, interval=10)
     recorder.start()
     try:
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 30
         while not recorder.recorded and time.monotonic() < deadline:
             time.sleep(0.02)
         db = factory()
@@ -230,23 +230,28 @@ def test_the_recorder_prunes_when_it_starts(factory):
 
 
 def test_a_database_that_does_not_answer_never_holds_up_the_server():
+    """The database hangs until the test is done with it (a minute at most): a start or a stop that waited on it
+    would wait that long. A start returns at once (seconds at most on a host as loaded as a full test run), and a
+    stop within STOP_WITHIN_SECONDS."""
     entered, release = threading.Event(), threading.Event()
 
     def hanging():
         entered.set()
-        release.wait(10)
+        release.wait(60)
         raise RuntimeError("no database")
 
     recorder = SV.Recorder(hanging, interval=10)
-    t0 = time.monotonic()
-    recorder.start()
-    assert time.monotonic() - t0 < 1                     # start returns at once
-    assert entered.wait(5)
-    t0 = time.monotonic()
-    recorder.stop()
-    assert time.monotonic() - t0 < 2.5                   # and a stop never hangs on the database
-    assert not recorder.recorded
-    release.set()
+    try:
+        t0 = time.monotonic()
+        recorder.start()
+        assert time.monotonic() - t0 < 10                    # start returns at once
+        assert entered.wait(30)
+        t0 = time.monotonic()
+        recorder.stop()
+        assert time.monotonic() - t0 < STOP_WITHIN_SECONDS   # and a stop never hangs on the database
+        assert not recorder.recorded
+    finally:
+        release.set()
 
 
 # docker stop kills a process that has not ended 10 s after it was asked to; the recorder's stop must fit
@@ -255,7 +260,7 @@ STOP_WITHIN_SECONDS = 5
 
 
 def _wait_recorded(recorder):
-    deadline = time.monotonic() + 5
+    deadline = time.monotonic() + 30
     while not recorder.recorded and time.monotonic() < deadline:
         time.sleep(0.02)
     assert recorder.recorded, "the recorder never recorded itself"
@@ -306,13 +311,14 @@ def test_a_database_that_stops_answering_after_a_record_never_holds_up_the_stop(
         recorder.stop()
         took = time.monotonic() - t0
         assert took < STOP_WITHIN_SECONDS, f"the stop waited {took:.1f} s on a database that did not answer"
-        assert took < 1 + SV.FORGET_SECONDS + 0.5
+        # Its own waits (a second for the thread, FORGET_SECONDS for the removal), and a loaded host's lateness.
+        assert took < 1 + SV.FORGET_SECONDS + 1.5
         waiting = [t for t in threading.enumerate() if t.name == "version-forget"]
         assert waiting and all(t.daemon for t in waiting), "the removal is not on a daemon thread of its own"
     finally:
         thaw.cancel()
         answering.set()
-    assert _row_gone_within(factory, recorder.process_id, 5), "the row stayed once the database answered"
+    assert _row_gone_within(factory, recorder.process_id, 30), "the row stayed once the database answered"
 
 
 def test_the_row_is_removed_after_a_record_still_in_flight_not_before_it(factory):
@@ -332,15 +338,15 @@ def test_the_row_is_removed_after_a_record_still_in_flight_not_before_it(factory
     try:
         _wait_recorded(recorder)
         frozen.set()
-        assert held.wait(5), "no turn reached the frozen database"
+        assert held.wait(30), "no turn reached the frozen database"
         t0 = time.monotonic()
         recorder.stop()
         assert time.monotonic() - t0 < STOP_WITHIN_SECONDS
     finally:
         answering.set()
-    recorder.thread.join(5)
+    recorder.thread.join(30)
     assert not recorder.thread.is_alive()
-    assert _row_gone_within(factory, recorder.process_id, 5), "the turn in flight wrote the row again"
+    assert _row_gone_within(factory, recorder.process_id, 30), "the turn in flight wrote the row again"
 
 
 def test_a_failed_record_is_tried_again_at_the_next_turn(factory):

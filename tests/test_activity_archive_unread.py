@@ -518,31 +518,49 @@ def test_a_start_whose_read_does_not_finish_in_time_goes_on_and_says_so(env, cap
 
 
 def test_the_start_waits_for_its_read_no_longer_than_its_bound(env, monkeypatch, capsys):
-    """A read that takes longer than the bound (here 3 s against 0.3 s) goes on on a thread of its own; the start
-    goes on once the bound has run, and says so."""
+    """A read that takes longer than the bound (here one held until the start has answered, against 0.3 s) goes on
+    on a thread of its own; the start goes on once the bound has run, and says so. A start that waited for the read
+    would wait as long as the read is held (a minute); one that did not answers within seconds on a loaded host."""
     import threading
     import time as _time
     _archived(env)
     st = env.fresh_process()
     real = ai.read_view
-    done = threading.Event()
+    done, release = threading.Event(), threading.Event()
     threads = []
 
     def slow(engine, st_=None, *, wait=None):
         threads.append(threading.current_thread())
-        _time.sleep(3)
+        release.wait(60)
         try:
             return real(engine, st_, wait=wait)
         finally:
             done.set()
     monkeypatch.setattr(ai, "read_view", slow)
-    began = _time.monotonic()
-    assert ai.read_at_start(env.engine, st, timeout=0.3) is False
-    took = _time.monotonic() - began
-    assert took < 1.5, took
+    # The waits the start gives its read, as it gives them: the clock below only catches a start held some other way,
+    # with seconds to spare on a host as loaded as a full test run.
+    import types
+    waits = []
+
+    class _Recorded(threading.Event):
+        def wait(self, timeout=None):
+            waits.append(timeout)
+            return super().wait(timeout)
+
+    monkeypatch.setattr(ai, "threading", types.SimpleNamespace(**{**vars(threading), "Event": _Recorded}))
+    try:
+        began = _time.monotonic()
+        assert ai.read_at_start(env.engine, st, timeout=0.3) is False
+        took = _time.monotonic() - began
+        asked = list(waits)
+        assert not done.is_set(), "the read was not held while the start answered"
+    finally:
+        release.set()
+    assert asked == [0.3], asked
+    assert took < 15, took
     assert threads and threads[0] is not threading.current_thread()
     assert "was not read within 0 s of the start; the read goes on" in capsys.readouterr().out
-    assert done.wait(10) and st.view_read is True                 # it went on, and read the chain through
+    assert done.wait(30) and st.view_read is True                 # it went on, and read the chain through
 
 
 def test_a_start_whose_chain_does_not_check_out_goes_on_and_says_why(env, capsys):

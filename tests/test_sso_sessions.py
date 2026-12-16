@@ -769,7 +769,7 @@ def test_a_burst_of_logouts_behind_a_held_row_leaves_the_servers_threads_to_its_
         with lock:
             inside[0] += 1
             most[0] = max(most[0], inside[0])
-        row_let_go.wait(20)
+        row_let_go.wait(60)                             # held until the test has looked (a minute at most)
         with lock:
             inside[0] -= 1
         return JSONResponse(status_code=200, content={})
@@ -804,17 +804,25 @@ def test_a_burst_of_logouts_behind_a_held_row_leaves_the_servers_threads_to_its_
         monkeypatch.setattr(sso_router, "_BACKCHANNEL_SLOTS", asyncio.Semaphore(slots))
         sent = [asyncio.ensure_future(post(token)) for token in tokens]
         try:
-            # Every logout is now at the row, waiting for a slot, or answered as failed for want of one.
-            await asyncio.sleep(1.2)
+            # Until every logout is at the row, or answered as failed for want of a slot, and for 1.2 s at least
+            # (three slot waits, so a logout let past its slot would be at the row by then too). A loaded host only
+            # makes the first part longer; a logout that waited for its slot past its wait would never be answered.
+            loop = asyncio.get_running_loop()
+            began = loop.time()
+            while loop.time() - began < 1.2 or (
+                    (inside[0] < slots or sum(1 for one in sent if one.done()) < burst - slots)
+                    and loop.time() - began < 30):
+                await asyncio.sleep(0.02)
             at_the_row = inside[0]
-            # What any other request needs first: a thread of the pool. Asked while the row is still held.
-            other = await asyncio.wait_for(run_in_threadpool(lambda: "answered"), timeout=3)
+            # What any other request needs first: a thread of the pool. Asked while the row is still held (a minute
+            # at most): a request that waited for the row's threads would wait that long.
+            other = await asyncio.wait_for(run_in_threadpool(lambda: "answered"), timeout=20)
             answered_early = sum(1 for one in sent if one.done())
         finally:
             row_let_go.set()
         return at_the_row, other, answered_early, await asyncio.gather(*sent)
 
-    at_the_row, other, answered_early, answers = run_coroutine(meet(), timeout=60)
+    at_the_row, other, answered_early, answers = run_coroutine(meet(), timeout=120)
     assert other == "answered"
     assert at_the_row == slots == most[0], (at_the_row, most[0])        # never more of them at the row than slots
     assert answered_early == burst - slots                              # the rest were answered while it was held

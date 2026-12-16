@@ -19,8 +19,11 @@ from _bare_api_env import set_bare_api_env
 
 pytestmark = pytest.mark.unit
 
-TRICKLE_SECONDS = 1.2      # how long the slow server keeps sending, a byte at a time
+TRICKLE_SECONDS = 6.0      # how long the slow server keeps sending, a byte at a time
 BYTE_EVERY = 0.05
+# A call cut off at its deadline (0.4 s or 0.5 s below) answers within this: half the trickle, so seconds to spare
+# on a host as loaded as a full test run across every CPU, and a call that read the trickle to its end still fails.
+CUT_OFF_WITHIN = TRICKLE_SECONDS / 2
 
 
 @pytest.fixture(autouse=True)
@@ -63,7 +66,7 @@ def test_a_reply_trickled_inside_the_sockets_timeout_is_cut_off_at_the_calls_dea
         sender.start()
         started = time.monotonic()
         try:
-            ours.settimeout(0.4)
+            ours.settimeout(2.0)
             response = http.client.HTTPResponse(wrap(ours))
             response.begin()
             return "read", time.monotonic() - started
@@ -74,12 +77,24 @@ def test_a_reply_trickled_inside_the_sockets_timeout_is_cut_off_at_the_calls_dea
             sender.join(timeout=5)
             theirs.close()
 
-    # The control: the socket's own timeout (0.4 s a read) never fires, and the whole trickle is read.
+    # The control: the socket's own timeout (2 s a read, a byte arriving every 0.05 s) never fires, and the whole
+    # trickle is read.
     how, took = read_headers(lambda sock: sock)
     assert how == "read" and took >= TRICKLE_SECONDS * 0.9, (how, took)
     # Under the call's deadline the same reply is cut off when the call's time is up.
     how, took = read_headers(lambda sock: oc._Deadlined(sock, time.monotonic() + 0.4))
-    assert how == "timed out" and took < TRICKLE_SECONDS * 0.8, (how, took)
+    assert how == "timed out" and took < CUT_OFF_WITHIN, (how, took)
+
+
+def test_each_read_waits_no_longer_than_the_call_has_left():
+    """The tests on a socket time the cut-off with seconds to spare for a loaded host; the wait each read and write is
+    given is exactly the call's time left, read here without a clock to race: never more, and none once it is up."""
+    oc = _oc()
+    deadline = time.monotonic() + 0.4
+    left = oc._time_left(deadline)
+    assert 0 < left <= 0.4, left
+    with pytest.raises(TimeoutError):
+        oc._time_left(time.monotonic() - 0.001)
 
 
 class _Server:
@@ -291,7 +306,7 @@ def test_a_whole_call_ends_at_its_timeout_however_slowly_the_provider_sends_its_
         oc.fetch_json(url + "/slow", opener=server.opener(oc), timeout=0.4)
     took = time.monotonic() - started
     assert refused.value.code == "temporarily_unavailable"
-    assert took < TRICKLE_SECONDS * 0.8, took
+    assert took < CUT_OFF_WITHIN, took
 
 
 def _certificate_refused(error) -> bool:
@@ -331,7 +346,9 @@ def test_a_server_that_never_starts_tls_holds_a_call_no_longer_than_its_timeout(
         took = time.monotonic() - started
     finally:
         silent.close()
-    assert refused.value.code == "temporarily_unavailable" and 0.4 <= took < 3, took
+    # At its timeout, not before; and not long after (a server that never answers holds a call without one for
+    # ever), with seconds to spare on a loaded host.
+    assert refused.value.code == "temporarily_unavailable" and 0.4 <= took < 10, took
 
 
 def _addresses(monkeypatch, oc, behaviour):
@@ -439,7 +456,7 @@ def test_a_proxy_that_trickles_its_answer_to_connect_is_cut_off_at_the_calls_dea
             worker.join(timeout=5)
 
     how, took = through_a_slow_proxy(0.4)
-    assert how == "timed out" and took < TRICKLE_SECONDS * 0.8, (how, took)
+    assert how == "timed out" and took < CUT_OFF_WITHIN, (how, took)
     # The control: given the time, the same proxy's answer is read to its end.
     how, took = through_a_slow_proxy(10)
     assert how == "past the tunnel" and took >= TRICKLE_SECONDS * 0.9, (how, took)

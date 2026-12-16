@@ -155,7 +155,7 @@ def test_it_waits_for_a_slot_holding_no_connection_then_runs_holding_the_slot(mo
         world = _World(monkeypatch, gate)
         other = await gate.acquire()                    # another transfer holds the only slot
         task = asyncio.ensure_future(_call(kind, world))
-        for _ in range(200):
+        for _ in range(3000):                         # at once; 30 s at most, on a loaded host
             if gate.stats()["waiting"]:
                 break
             await asyncio.sleep(0.01)
@@ -276,7 +276,7 @@ def test_one_account_holds_at_most_its_share_of_the_slots_with_copies(monkeypatc
         one, another = SimpleNamespace(id=uuid.uuid4()), SimpleNamespace(id=uuid.uuid4())
 
         async def until(done):
-            for _ in range(500):
+            for _ in range(3000):                     # at once; 30 s at most, on a loaded host
                 if done():
                     return True
                 await asyncio.sleep(0.01)
@@ -315,7 +315,7 @@ def test_an_account_past_its_share_is_told_its_share_is_in_use_not_that_the_serv
         one = SimpleNamespace(id=uuid.uuid4())
         try:
             first = asyncio.ensure_future(_call(kind, world, user=one))
-            for _ in range(500):
+            for _ in range(3000):                     # at once; 30 s at most, on a loaded host
                 if world.ran:
                     break
                 await asyncio.sleep(0.01)

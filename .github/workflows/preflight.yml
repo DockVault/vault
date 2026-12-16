@@ -29,7 +29,9 @@ jobs:
     # no test failing, and a run took 25 of the next limit's 30. With 0.37.0's offline lane (about 17,500
     # tests) the job took 29 to 37 minutes, the lane itself about 31, after about two minutes installing and
     # checking the locks; the lock refresh below may take up to five more. The lane has grown by about a fifth
-    # since, so the job may now take 45 minutes on a slow runner: 75 is one and a half to twice a run.
+    # since, so the job may now take 45 minutes on a slow runner: 75 is one and a half to twice a run. Those
+    # are times of the lane in one process; it now runs across the runner's CPUs and takes less, and the
+    # limit stays as it is until runs made that way have been timed.
     timeout-minutes: 75
     outputs:
       test-count: ${{ steps.collection.outputs.test_count }}
@@ -174,8 +176,12 @@ jobs:
           PY
           echo "test_count=$(cat test-count.txt)" >> "$GITHUB_OUTPUT"
 
+      # Across the runner's CPUs, with pytest-xdist, as in the Fast workflow: `-n auto` starts one worker
+      # per CPU. The report holds the same tests as a run in one process, so the suite report joins it with
+      # the shards' as before. --maxfail=1 still ends the lane after the first failure, once each worker
+      # has finished the tests already handed to it.
       - name: Run the offline fast lane
-        run: python -m pytest -m "unit and not docker" --maxfail=1 --junitxml=offline-results.xml
+        run: python -m pytest -m "unit and not docker" --maxfail=1 --junitxml=offline-results.xml -n auto
 
       # The Tests workflow runs the other tests in shards and joins this lane's report with theirs,
       # to show by name that every collected test ran exactly once. It asks for the report by naming

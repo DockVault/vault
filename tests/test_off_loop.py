@@ -28,9 +28,11 @@ pytestmark = pytest.mark.unit
 BLOCK = 2.0           # how long the work blocks
 TICK = 0.02           # how often the other request asks
 # The longest another request may wait for its turn while one call's work runs. A loop held by the work waits
-# as long as it is held; a loop that is free waits only for the machine to schedule it, which, with the pool's
-# threads started and the garbage collected before the measurement, took a few hundredths of a second here.
-ONE_CALL_ANSWERS_WITHIN = 0.25
+# as long as it is held, BLOCK at least; a loop that is free waits only for the machine to schedule it, which, with
+# the pool's threads started and the garbage collected before the measurement, took a few hundredths of a second
+# here, and longer on a host as loaded as a full test run across every CPU makes it. Half the work's length, as for
+# each step of the loop below (STEP_LIMIT).
+ONE_CALL_ANSWERS_WITHIN = BLOCK / 2
 # While more calls than the pool has threads run, another request's wait for its turn is a poor measure on its own:
 # the loop hands every call to the pool in one turn, with each step reported (asyncio's debug mode, below), and on a
 # machine with more busy processes than cores that one turn took up to 2.6 s with nothing wrong, the machine having
@@ -455,15 +457,18 @@ def test_a_rollback_that_fails_does_not_hide_what_the_work_raised():
 
 def test_the_work_is_not_queued_behind_the_loops_default_executor():
     """Whatever parks threads in the event loop's default executor (each /ws/monitor socket's poll once did, for as
-    long as it polled), work run here does not wait for them: it has a pool of its own."""
+    long as it polled), work run here does not wait for them: it has a pool of its own. The parked thread is let go
+    after ``parked_for`` seconds; work queued behind it waits that long, and work with a thread of its own is done in
+    a fraction of a second, a few seconds on a loaded host."""
+    parked_for = 30.0
     release = threading.Event()
-    timer = threading.Timer(3.0, release.set)
+    timer = threading.Timer(parked_for, release.set)
 
     async def scenario():
         loop = asyncio.get_running_loop()
         parked_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
         loop.set_default_executor(parked_pool)
-        parked = loop.run_in_executor(None, release.wait, 10)
+        parked = loop.run_in_executor(None, release.wait, 2 * parked_for)
         timer.start()
         try:
             started = time.monotonic()
@@ -480,7 +485,7 @@ def test_the_work_is_not_queued_behind_the_loops_default_executor():
         release.set()
         timer.cancel()
     assert result == "stored"
-    assert took < 1.5, f"the work waited {took:.2f} s for a thread the loop's default executor had parked"
+    assert took < parked_for / 2, f"the work waited {took:.2f} s for a thread the loop's default executor had parked"
 
 
 def test_the_pool_has_a_thread_for_every_transfer_the_ceilings_admit_and_room_for_the_rest():
@@ -494,7 +499,8 @@ def test_the_pool_has_a_thread_for_every_transfer_the_ceilings_admit_and_room_fo
 def test_at_a_raised_ceiling_a_chunk_sync_is_not_kept_waiting_behind_every_admitted_transfer(monkeypatch):
     """At a ceiling of 40 the two ceilings admit 50 transfers, each of which may hold a thread here for minutes (a
     folder copy). The pool had 32 threads: those took every one, and a chunk's sync, which takes milliseconds,
-    waited behind them. With every admitted transfer running, a sync is still done at once."""
+    waited behind them. With every admitted transfer running, a sync is still done at once: within seconds, on a
+    loaded host, while a sync queued behind the transfers waits as long as they run (until the test lets them go)."""
     from app.core.config import settings
     from app.core.transfer_admission import admitted_at_most
     monkeypatch.setattr(settings, "max_concurrent_transfers", 40)
@@ -505,7 +511,7 @@ def test_at_a_raised_ceiling_a_chunk_sync_is_not_kept_waiting_behind_every_admit
     release = threading.Event()
 
     def transfer():
-        assert release.wait(10)
+        assert release.wait(120)
         return "copied"
 
     async def scenario():
@@ -513,7 +519,7 @@ def test_at_a_raised_ceiling_a_chunk_sync_is_not_kept_waiting_behind_every_admit
         await asyncio.sleep(0.2)
         started = time.monotonic()
         try:
-            synced = await asyncio.wait_for(off_loop.run_to_end(lambda: "synced"), timeout=3)
+            synced = await asyncio.wait_for(off_loop.run_to_end(lambda: "synced"), timeout=20)
         except asyncio.TimeoutError:
             synced = None
         took = time.monotonic() - started
@@ -528,7 +534,7 @@ def test_at_a_raised_ceiling_a_chunk_sync_is_not_kept_waiting_behind_every_admit
         if pool is not None:
             pool.shutdown(wait=True)
     assert off_loop.workers(40) == 62
-    assert synced == "synced" and took < 1, f"the sync waited {took:.1f} s behind {admitted} transfers"
+    assert synced == "synced" and took < 10, f"the sync waited {took:.1f} s behind {admitted} transfers"
     assert copied == ["copied"] * admitted
 
 
@@ -553,7 +559,7 @@ def test_removals_run_in_a_lane_of_their_own_a_few_at_once_and_the_pools_work_is
             most[0] = max(most[0], running[0])
             names.append(threading.current_thread().name)
         try:
-            assert release.wait(10)
+            assert release.wait(120)
         finally:
             with lock:
                 running[0] -= 1
@@ -561,9 +567,13 @@ def test_removals_run_in_a_lane_of_their_own_a_few_at_once_and_the_pools_work_is
 
     async def scenario():
         removals = [asyncio.ensure_future(off_loop.run_removal_to_end(removal)) for _ in range(burst)]
-        await asyncio.sleep(0.3)
+        # Until as many removals run as may, and for at least 0.3 s: a lane that let more run at once has started
+        # them by then too. A loaded host only makes the first part longer.
+        began = time.monotonic()
+        while time.monotonic() - began < 0.3 or (most[0] < off_loop.REMOVAL_WORKERS and time.monotonic() - began < 30):
+            await asyncio.sleep(0.02)
         try:
-            short = await asyncio.wait_for(off_loop.run_to_end(lambda: threading.current_thread().name), timeout=3)
+            short = await asyncio.wait_for(off_loop.run_to_end(lambda: threading.current_thread().name), timeout=20)
         except asyncio.TimeoutError:
             short = None
         at_most = most[0]
@@ -571,7 +581,7 @@ def test_removals_run_in_a_lane_of_their_own_a_few_at_once_and_the_pools_work_is
         return short, at_most, await asyncio.gather(*removals)
 
     try:
-        short, at_most, removed = run_coroutine(scenario(), timeout=60)
+        short, at_most, removed = run_coroutine(scenario(), timeout=120)
     finally:
         release.set()
     assert removed == ["removed"] * burst

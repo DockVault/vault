@@ -191,14 +191,33 @@ def test_reading_something_that_is_not_a_message_gives_nothing():
         assert audit_signal.parse_message(raw) == []
 
 
+class _RecordedQueue(queue.Queue):
+    """A queue of one that records whether each put may wait for room. One that may is answered as full at once, so
+    a put that would wait fails the test below rather than holding it."""
+
+    def __init__(self):
+        super().__init__(maxsize=1)
+        self.may_wait = []
+
+    def put(self, item, block=True, timeout=None):
+        self.may_wait.append(block)
+        if block:
+            raise queue.Full
+        return super().put(item, block=False)
+
+
 def test_a_full_queue_drops_the_signal_instead_of_blocking(monkeypatch):
-    monkeypatch.setattr(audit_signal, "_queue", queue.Queue(maxsize=1))
+    signals = _RecordedQueue()
+    monkeypatch.setattr(audit_signal, "_queue", signals)
     monkeypatch.setattr(audit_signal, "_ensure_worker", lambda: None)
     before = audit_signal.dropped
     started = time.monotonic()
     assert audit_signal.enqueue(str(uuid.uuid4()), "files") is True
     assert audit_signal.enqueue(str(uuid.uuid4()), "files") is False
-    assert time.monotonic() - started < 1
+    # Neither put may wait for room: read from the puts, not the clock (two puts take microseconds; the bound below
+    # only catches one held some other way, on a host as loaded as a full test run).
+    assert signals.may_wait == [False, False]
+    assert time.monotonic() - started < 10
     assert audit_signal.dropped == before + 1
 
 

@@ -12,6 +12,7 @@ import base64
 import json
 import os
 import re
+import threading
 import time
 import types
 import uuid
@@ -382,14 +383,32 @@ def test_a_database_that_does_not_answer_in_time_leaves_the_counts_out_and_the_p
         def __exit__(self, *exc):
             return False
     monkeypatch.setattr(database, "SessionLocal", Session)
-    monkeypatch.setattr(inv, "read", lambda db, registry=None: time.sleep(3))
-    began = time.monotonic()
-    answer = inv.from_the_database(seconds=0.3)
-    assert time.monotonic() - began < 2.5
+    # A read held until the answer is in (a minute at most): an answer that waited for it would wait that long, and
+    # one held to its 0.3 s answers within seconds on a host as loaded as a full test run.
+    release = threading.Event()
+    monkeypatch.setattr(inv, "read", lambda db, registry=None: release.wait(60))
+    # The wait the answer gives the read, as it gives it; the clock only catches an answer held some other way.
+    waits = []
+    real_join = threading.Thread.join
+
+    def join(thread, timeout=None):
+        if thread.name == "crypto-inventory":
+            waits.append(timeout)
+        return real_join(thread, timeout)
+
+    monkeypatch.setattr(threading.Thread, "join", join)
+    try:
+        began = time.monotonic()
+        answer = inv.from_the_database(seconds=0.3)
+        took = time.monotonic() - began
+    finally:
+        release.set()
+    assert waits == [0.3], waits
+    assert took < 20, took
     assert answer["counts_unavailable"] == inv.READ_LATE.format(seconds=0.3) and answer["stores"] is None
     assert answer["providers"]["in_use"]
     monkeypatch.setattr(inv, "read", lambda db, registry=None: 1 / 0)
-    assert inv.from_the_database(seconds=2)["counts_unavailable"] == inv.READ_FAILED
+    assert inv.from_the_database(seconds=30)["counts_unavailable"] == inv.READ_FAILED     # answered as it fails
 
 
 # --------------------------------------------------------------------------- the host action and the host tool

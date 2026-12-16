@@ -82,7 +82,7 @@ def test_auth_offload_slot_caps_concurrency_at_the_limit():
 
         tasks = [asyncio.create_task(one_request()) for _ in range(AUTH_OFFLOAD_LIMIT * 3)]
         # Give the loop time to admit as many as the semaphore allows.
-        for _ in range(200):
+        for _ in range(3000):                         # 30 s at most, on a loaded host
             await asyncio.sleep(0.01)
             if state["current"] >= AUTH_OFFLOAD_LIMIT:
                 break

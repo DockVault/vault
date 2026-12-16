@@ -281,7 +281,7 @@ def _loop(monkeypatch, clear_results, cleared):
     async def body():
         task = file_expiry.asyncio.create_task(
             file_expiry.run_forever(interval_seconds=0.01, cleared=cleared))
-        for _ in range(500):
+        for _ in range(3000):                         # 30 s at most, on a loaded host
             await file_expiry.asyncio.sleep(0.01)
             if events.count(("sweep",)) >= 2:
                 break

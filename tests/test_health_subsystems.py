@@ -38,10 +38,12 @@ def _clean_sftp_env(monkeypatch):
     monkeypatch.delenv(SFTP_IN_CONTAINER_ENV, raising=False)
 
 
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+def _port_nothing_listens_on():
+    """A port held bound and never listened on, for the test's length: nothing listens on it, and no other process
+    can start to (a port merely free a moment ago could be taken by then)."""
+    held = socket.socket()
+    held.bind(("127.0.0.1", 0))
+    return held
 
 
 def test_web_only_deployment_is_disabled_not_broken(monkeypatch):
@@ -74,8 +76,9 @@ def test_combined_deployment_reports_a_beating_sftp_half(monkeypatch, tmp_path):
     path = _sftp_in_this_container(monkeypatch, tmp_path)
     heartbeat.beat(path)
     # Read from the heartbeat, not a port: nothing is listening anywhere here.
-    monkeypatch.setattr("app.core.health.settings.sftp_port", _free_port(), raising=False)
-    assert check_sftp_status() == "listening"
+    with _port_nothing_listens_on() as held:
+        monkeypatch.setattr("app.core.health.settings.sftp_port", held.getsockname()[1], raising=False)
+        assert check_sftp_status() == "listening"
 
 
 def test_combined_deployment_reports_a_hung_sftp_half(monkeypatch, tmp_path):

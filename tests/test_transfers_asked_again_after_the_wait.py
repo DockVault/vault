@@ -235,7 +235,7 @@ def _run(monkeypatch, kind, refuse=None, change_at_door=None):
         world = _World(monkeypatch, gate, source, dest, refuse, change_at_door)
         other = await gate.acquire()
         task = asyncio.ensure_future(_call(kind, world, source, dest))
-        for _ in range(200):
+        for _ in range(3000):                         # at once; 30 s at most, on a loaded host
             if gate.stats()["waiting"]:
                 break
             await asyncio.sleep(0.01)

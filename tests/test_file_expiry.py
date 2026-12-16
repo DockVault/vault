@@ -543,7 +543,7 @@ def test_the_loop_survives_a_pass_that_raises(monkeypatch):
 
     async def body():
         task = asyncio.create_task(file_expiry.run_forever(interval_seconds=0.01, cleared=True))
-        for _ in range(500):
+        for _ in range(3000):                         # 30 s at most, on a loaded host
             await asyncio.sleep(0.01)
             if len(calls) >= 3:
                 break

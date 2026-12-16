@@ -964,11 +964,12 @@ QUEUE_REPORT = rt.queue_report      # the real one; the fixtures above send repo
 EMIT = tripwire.emit                # the real one; the fixtures replace it
 # The longest a piece or frame holding a decoy, or the end of a held response, may take to go out while the alert path
 # is slow or failing. Queuing a report is a put on a queue (and, at the first report, a thread's start), well under a
-# millisecond; 100 ms leaves room for a loaded test machine and is fifty times shorter than SLOW, so a piece that waited
-# on the alert path fails by far.
-BOUND = 0.1
-# How long the slow alert path takes to send one detection.
-SLOW = 5.0
+# millisecond; 3 s leaves room for a host as loaded as a full test run across every CPU and is ten times shorter than
+# SLOW, so a piece that waited on the alert path fails by far.
+BOUND = 3.0
+# How long the slow alert path takes to send one detection, unless the test lets it go first (each does, once it has
+# measured).
+SLOW = 30.0
 SEEN = contextvars.ContextVar("seen_by_the_report", default=None)
 IN_STREAM, IN_FRAME = rt.IN_STREAM, rt.IN_FRAME
 

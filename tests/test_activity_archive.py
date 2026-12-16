@@ -797,19 +797,19 @@ def test_an_exports_close_waits_for_a_batch_in_flight_and_ends_the_search_once()
 
     def batch():
         started.set()
-        release.wait(5)
+        release.wait(60)                                 # held until the test has looked (a minute at most)
         order.append("batch")
         return "rows"
     reader = threading.Thread(target=lambda: order.append(held.read(batch)), name="reader")
     reader.start()
-    assert started.wait(5)
+    assert started.wait(30)
     closer = threading.Thread(target=lambda: (held.close(), order.append("closed")), name="closer")
     closer.start()
     closer.join(0.3)
     assert closer.is_alive() and closes == []           # the close waits for the batch in flight
     release.set()
-    reader.join(5)
-    closer.join(5)
+    reader.join(30)
+    closer.join(30)
     assert order == ["batch", "rows", "closed"] and closes == ["closer"]
     assert held.read(lambda: "more") is None             # nothing is read after the close
     held.close()

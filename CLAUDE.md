@@ -49,7 +49,12 @@ ships inside the built image (`Dockerfile` does `COPY . .`, filtered only by
   `tests/test_setup_workflow_contract.py` pins the checkout SHA. CI runs
   `pytest --maxfail=1`, so it reveals only ONE stale pin per run — grep for the old value
   across `tests/` and fix them all at once. Verify locally before pushing with
-  `python -m pytest -m "unit and not docker" -q` (no `--maxfail`).
+  `python -m pytest -m "unit and not docker" -q -n 4` (no `--maxfail`; `-n 4` runs it on four
+  workers with pytest-xdist, and the command without it still runs it in one process). Use at most
+  four on a developer machine: twelve workers, one per CPU, left a 15 GB laptop almost no free
+  memory. CI keeps `-n auto`, which is four workers on GitHub's runners.
+  A test timed against the clock must hold under that load: give an ordinary operation tens of
+  seconds, and prove a limit with an operation held past it, not with a tight bound.
 - **Keep config, `.env.example`, and the management tool in sync.** When you add or change an
   env/config field in `app/core/config.py`, update `.env.example` **and** `dockvault.py` (the setup
   flow / any menu that writes it) in the SAME change — a new flag with no `.env.example` entry or

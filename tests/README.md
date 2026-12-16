@@ -128,11 +128,26 @@ key-management throttle is hardcoded, not env-driven, so `test_zk_ecc_hardening.
 ## Run
 
 Run the offline lane from the repository root. It does not probe localhost and does not need
-Docker:
+Docker. Run it across several workers with pytest-xdist, which the test lock installs. On a
+developer machine use at most four (`-n 4`): a worker can hold about 2 GB, and twelve workers, one
+for each CPU of a laptop with 15 GB, left it almost no free memory. CI keeps `-n auto`, one worker
+per CPU, which is four on GitHub's runners.
 
 ```powershell
-tests\.venv\Scripts\python -m pytest -m "unit and not docker" --maxfail=1
+tests\.venv\Scripts\python -m pytest -m "unit and not docker" --maxfail=1 -n 4
 ```
+
+The serial command still works: without `-n` every test runs in one process, as before, and the
+selection and the report are the same. Use it to watch a test's printed output with `-s`, which the
+workers do not pass on; with `--pdb`, xdist runs in one process by itself. To use fewer workers,
+give a smaller number (`-n 2`).
+
+The workers load the machine, so a test that times something must not fail only because the machine
+is busy. Give an ordinary operation a limit with room for that (tens of seconds, not a fraction of
+one), and prove a limit's own claim with an operation held past it (an event the test sets once it
+has measured, or a deliberately slow child process against a small limit), or by recording the
+limit the code passed on. Wait for a thing to happen by polling it with a deadline, not by sleeping
+a fixed time. Take a port from a bind to port 0 rather than a port found free a moment before.
 
 For integration tests, start the stack first (`docker compose up -d`) and install Chromium, then:
 
@@ -159,8 +174,8 @@ CI runs every collected test once, split into lanes. Each lane writes a JUnit re
 
 | Lane | Where | What it runs |
 |------|-------|--------------|
-| Offline | `preflight.yml`, on Linux with the production lock | `-m "unit and not docker"`, stopping at the first failure |
-| Fast | `fast-tests.yml`, on Linux and on Windows with the test lock only | the same expression |
+| Offline | `preflight.yml`, on Linux with the production lock | `-m "unit and not docker"`, stopping at the first failure, across the runner's CPUs (`-n auto`) |
+| Fast | `fast-tests.yml`, on Linux and on Windows with the test lock only | the same command, with a report of its own |
 | Shards | `tests.yml`, job `integration`: six jobs, each on a stack of its own | `-m "not (unit and not docker)"`, which is everything the offline lane leaves out; a shard stops after 25 failures and does not stop the others |
 | Scenarios | `tests.yml`, job `scenarios` | the few files that need a reconfigured stack, a second time |
 | Report | `tests.yml`, job `suite-report` | no tests: it joins the reports and checks them |

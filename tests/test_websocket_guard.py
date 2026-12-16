@@ -326,7 +326,9 @@ def test_the_real_socket_route_refuses_a_large_first_message_without_parsing_it(
     seconds, out, peak = _run_socket(S, [message])
     assert ("websocket.close", wg.CLOSE_TOO_BIG) in out, out
     assert peak < 1024 * KiB, f"refusing the message allocated {peak / KiB:.0f} KiB"
-    assert seconds < 2, f"refusing the message took {seconds:.1f} s"
+    # The memory above is what tells a parse from a refusal; this only catches a refusal that hangs, on a host as
+    # loaded as a full test run across every CPU (under tracemalloc, which slows every allocation).
+    assert seconds < 20, f"refusing the message took {seconds:.1f} s"
 
 
 def test_the_real_socket_route_still_reads_a_sign_in_message(monkeypatch):
