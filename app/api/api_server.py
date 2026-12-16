@@ -3947,7 +3947,7 @@ def _enforce_vault_count(db: Session, owner: User, *, past: bool = False) -> Non
             status_code=409,
             detail=account_limits.vaults_refusal(limits.vaults, count,
                                                  own_value=getattr(owner, "vault_limit", None) is not None,
-                                                 actor=owner))
+                                                 actor=owner, ended=account_limits.ended_link_vaults(db, owner.id)))
 
 
 def _create_in_turn(db: Session, owner: User, size: int, vault_type: str = "standard", counted: bool = True) -> dict:

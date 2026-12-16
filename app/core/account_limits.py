@@ -235,15 +235,32 @@ def temporary(actor) -> bool:
     return bool(getattr(actor, "_is_temp_session", False))
 
 
-def vaults_refusal(cap: int, owned: int, *, own_value: bool, actor=None) -> str:
+def vaults_refusal(cap: int, owned: int, *, own_value: bool, actor=None, ended: int = 0) -> str:
     """The refusal of a vault past the vault count. The deployment's default keeps the words it always had. A
-    temporary credential (``actor``) is told no number (NO_MORE_VAULTS_HERE)."""
+    temporary credential (``actor``) is told no number (NO_MORE_VAULTS_HERE). ``ended``: how many of the vaults
+    counted hold what upload links that have ended received (ended_link_vaults, never above 0 but under the personal
+    profile); the Vaults page does not list them, so the refusal says how many and where to delete one
+    (ended_links_words)."""
     if temporary(actor):
         return NO_MORE_VAULTS_HERE
     if not own_value:
-        return (f"You have reached the maximum of {cap} vault(s) per account. "
+        said = (f"You have reached the maximum of {cap} vault(s) per account. "
                 f"Delete a vault or ask an administrator to raise the limit.")
-    return f"You have reached your limit of {cap} vault(s): you own {owned}. Delete a vault to make another."
+    else:
+        said = f"You have reached your limit of {cap} vault(s): you own {owned}. Delete a vault to make another."
+    return said + ended_links_words(ended)
+
+
+def ended_links_words(ended: int) -> str:
+    """What a refusal of the vault count adds when ``ended`` of the vaults counted hold what upload links that have
+    ended received (nothing for 0): how many, and that Upload links opens them (Open vault), where each is deleted."""
+    if ended <= 0:
+        return ""
+    if ended == 1:
+        return (" 1 of your vaults holds what an upload link that has ended received: open Upload links and choose "
+                "Open vault to delete it.")
+    return (f" {ended} of your vaults hold what upload links that have ended received: open Upload links and choose "
+            f"Open vault to delete one.")
 
 
 # What anyone but a vault's owner (a member, an upload link's sender) is told of a file larger than the owner's file
@@ -691,6 +708,21 @@ def owned_vaults(db, owner_id) -> int:
     return query.count()
 
 
+def ended_link_vaults(db, owner_id) -> int:
+    """How many of the vaults owned_vaults counts for ``owner_id`` hold what an upload link that has ended (revoked,
+    expired or used up) received: under the personal profile only, where a live link's vault is not counted and an
+    ended one's is again; elsewhere every vault counts alike and this is 0, asked of nothing. A refusal of the count
+    says it (vaults_refusal), since the Vaults page does not list a link's vault (Upload links does)."""
+    if drop_vaults_counted():
+        return 0
+    from sqlalchemy import exists
+    from app.core.models import Receiver, Vault
+    return (db.query(Vault).filter(Vault.owner_id == owner_id, Vault.is_active == True,  # noqa: E712
+                                   exists().where(Receiver.vault_id == Vault.id),
+                                   ~exists().where(Receiver.vault_id == Vault.id, *live_link()))
+            .count())
+
+
 def allocated(db, user_id) -> int:
     """What ``user_id`` allocated: their storage grants across active vaults, other people's included."""
     from sqlalchemy import func
@@ -843,9 +875,10 @@ def recheck_vault_count(db, owner, limits, *, past: bool = False) -> Optional[st
         return None
     owned = owned_vaults(db, owner.id)
     if (owned > limits.vaults) if past else (owned >= limits.vaults):
+        ended = ended_link_vaults(db, owner.id)
         db.rollback()
         return vaults_refusal(limits.vaults, owned, own_value=getattr(owner, "vault_limit", None) is not None,
-                              actor=owner)
+                              actor=owner, ended=ended)
     return None
 
 
