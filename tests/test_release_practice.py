@@ -123,6 +123,7 @@ def test_the_practice_job_holds_no_secret_and_may_write_nowhere():
     ("publish", "Refuse an image the signed list does not name"),
     ("publish", "Refresh release refs immediately before authentication"),
     ("publish", "Revalidate immediately before authentication"),
+    ("publish", "Write the release text"),
 ])
 def test_the_practice_takes_the_releases_own_steps(job, name):
     assert _step("practice", name) == _step(job, name)
@@ -148,9 +149,15 @@ def test_the_practice_goes_in_the_releases_order():
         "Sign with a key made here and thrown away", "Check the signatures with that key's public half",
         "Take the release's files by name", "Refuse an image the signed list does not name",
         "Refresh release refs immediately before authentication", "Stand in for the release tag",
-        "Revalidate immediately before authentication", "Copy the scanned index to the practice registry",
+        "Revalidate immediately before authentication", "Write the release text", "Show the release text",
+        "Copy the scanned index to the practice registry",
         "Verify every copied platform is pullable")]
     assert order == sorted(order)
+
+
+def test_the_practice_shows_the_text_the_release_page_would_have():
+    written = re.search(r'--out "([^"]+)"', _step("practice", "Write the release text")["run"]).group(1)
+    assert _step("practice", "Show the release text")["run"] == f'cat "{written}" >> "$GITHUB_STEP_SUMMARY"'
 
 
 # --- the stand-in for the tag -----------------------------------------------------------------------------------

@@ -1026,6 +1026,25 @@ jobs:
             --repository-owner "$REPOSITORY_OWNER" \
             --github-output "$GITHUB_OUTPUT"
 
+      - name: Write the release text
+        env:
+          RELEASE_SHA: ${{ needs.validate.outputs.sha }}
+          RELEASE_VERSION: ${{ steps.auth_gate.outputs.version }}
+          NOTES_PREAMBLE: ${{ steps.auth_gate.outputs.notes_preamble }}
+          PREVIOUS_TAG: ${{ steps.auth_gate.outputs.previous_tag }}
+        run: |
+          python3 .github/scripts/release_notes.py \
+            --sha "$RELEASE_SHA" \
+            --version "$RELEASE_VERSION" \
+            --preamble "$NOTES_PREAMBLE" \
+            --previous-tag "$PREVIOUS_TAG" \
+            --repository-slug "$GITHUB_REPOSITORY" \
+            --web-files \
+            --out "$RUNNER_TEMP/release-body.md"
+
+      - name: Show the release text
+        run: cat "$RUNNER_TEMP/release-body.md" >> "$GITHUB_STEP_SUMMARY"
+
       # The release's own commands; only IMAGE differs, which is this job's registry.
       - name: Copy the scanned index to the practice registry
         id: push

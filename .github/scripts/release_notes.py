@@ -127,9 +127,9 @@ def main(argv: list[str] | None = None) -> int:
                                 preamble=args.preamble, previous_tag=args.previous_tag,
                                 repository_slug=args.repository_slug, web_files=args.web_files)
     args.out.write_text(body, encoding="utf-8", newline="\n")
-    print(f"release text for v{args.version}: from the "
-          + {"file": f"{NOTES_DIR}/{args.version}.md", "matrix": "upgrade matrix's notes",
-             "none": "first line and link only (no notes found)"}[source])
+    print(f"release text for v{args.version}: "
+          + {"file": f"from {NOTES_DIR}/{args.version}.md", "matrix": "from the upgrade matrix's notes",
+             "none": "no notes found, so only what the workflow adds to them"}[source])
     return 0
 
 

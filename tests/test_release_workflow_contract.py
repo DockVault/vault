@@ -1222,6 +1222,20 @@ def test_with_web_files_the_text_names_the_signed_files_after_the_notes_and_befo
                         "--web-files", "--out", str(out)]) == 0
     assert out.read_text(encoding="utf-8") == _FULL.strip() + "\n\n" + _WEB_FILES_080 + "\n"
 
+
+def test_with_web_files_the_text_names_them_whatever_its_source(tmp_path):
+    history = _History(tmp_path / "repo")
+    history.commit("0.8.0")
+    from_matrix, source = _body(history, "0.8.0", web_files=True)
+    assert source == "matrix"
+    assert from_matrix == _body(history, "0.8.0")[0].strip() + "\n\n" + _WEB_FILES_080 + "\n"
+    matrix = _matrix({"0.8.0": "2026-01-01"})
+    del matrix["versions"]["0.8.0"]["notes"]
+    bare = _History(tmp_path / "bare")
+    bare.commit("0.8.0", matrix=matrix)
+    assert _body(bare, "0.8.0", web_files=True) == (_WEB_FILES_080 + "\n", "none")
+
+
 def test_the_script_writes_the_text_where_the_workflow_reads_it(tmp_path):
     history = _History(tmp_path / "repo")
     history.commit("0.7.0")
