@@ -561,8 +561,12 @@ LISTING = {"ok": True, "run_id": "1" * 32, "left_over": 1, "last_run": None, "ac
 
 
 def _clock_words(until):
+    """The end as the tool writes it: with the local date where the local day is not UTC's (the first hours after
+    midnight east of it)."""
     ends = datetime.datetime.strptime(until, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
-    return "%s UTC (%s here)" % (ends.strftime("%H:%M"), ends.astimezone().strftime("%H:%M"))
+    here = ends.astimezone()
+    day = "" if here.date() == ends.date() else here.strftime("%Y-%m-%d ")
+    return "%s UTC (%s%s here)" % (ends.strftime("%H:%M"), day, here.strftime("%H:%M"))
 
 
 def test_admin_account_prints_the_name_link_and_end(tmp_path, monkeypatch, capsys):
