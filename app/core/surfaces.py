@@ -693,8 +693,9 @@ def _drop_from(router, prefix: str, surface: str) -> int:
 # The audience a token carries: the surface that minted it, "user" or "admin". A combined surface mints a token
 # with no audience, as every release before audiences did: an upgrade signs nobody out, and so does going back to
 # such a release, whose sign-in and sign-out both refuse a token that carries an audience (they decode with none
-# expected). 0.38.0 may mint "all" on a combined surface, once it no longer takes a token with no audience; a
-# combined surface here already takes "all" too, so going back from such a release signs nobody out either.
+# expected). A later release may mint "all" on a combined surface, once it no longer takes a token with no
+# audience; a combined surface here already takes "all" too, so going back from such a release signs nobody out
+# either.
 _AUDIENCE = {USER: USER, ADMIN: ADMIN, COMBINED: None}
 COMBINED_LATER_AUDIENCE = "all"
 

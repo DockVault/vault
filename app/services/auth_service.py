@@ -827,11 +827,11 @@ class AuthService:
             RateLimitExceededError: If rate limit exceeded
             SessionLimitExceededError: If max sessions reached
         """
-        # A deployment that offers no SFTP signs in no temporary credential, one made before it took the
+        # A deployment that offers no temporary credential signs in none, one made before it took the
         # profile included: refused like a wrong one, before it is looked up, so nothing is spent
         # (app/core/deployment_profile.py).
         from app.core import deployment_profile
-        if deployment_profile.sftp_closed():
+        if not deployment_profile.temporary_credentials_offered():
             raise InvalidCredentialsError("Invalid temporary credentials")
         # Resolve the credential FIRST so a KNOWN one is throttled in its OWN bucket, not the shared
         # IP/username login bucket — a looping sync client must not spend the human's login budget

@@ -11,6 +11,7 @@ without the action is told apart from a deployment that does not answer.
 import base64
 import json
 import os
+import re
 import time
 import types
 import uuid
@@ -266,7 +267,8 @@ def test_the_answers_shape_is_pinned():
     assert set(p) == {"self_test", "cross_check", "in_use", "dropped", "libraries"}
     assert p["self_test"] == "passed" and p["dropped"] == [] and p["in_use"]
     assert all(set(x) == {"family", "name", "library", "version"} for x in p["in_use"])
-    assert [lib["name"] for lib in p["libraries"]] == ["cryptography", "OpenSSL"]
+    assert [(lib["name"], lib.get("linked_by")) for lib in p["libraries"]] == [
+        ("cryptography", None), ("OpenSSL", "cryptography"), ("OpenSSL", "python-ssl"), ("OpenSSL", "libpq")]
     assert all(lib["version"] for lib in p["libraries"])
     late = inv.answer([], p, unavailable=inv.READ_LATE.format(seconds=1))
     assert (late["kinds"], late["stores"], late["unknown"]) == (None, None, None) and late["counts_unavailable"]
@@ -288,6 +290,33 @@ def test_a_provider_dropped_for_a_failed_self_test_is_shown():
     lines = [text for text, _ in dv.crypto_inventory_lines(inv.answer([], report))]
     assert "    dropped, not used: kdf failing-kdf (RuntimeError)" in lines
     assert "  Crypto providers: a provider failed its self-test" in lines
+
+
+def test_each_openssl_is_said_and_told_apart():
+    """The cryptography package carries its own OpenSSL, Python's ssl module (the web server's TLS) links the
+    system's, and psycopg2-binary bundles a third with its libpq (the database connection's TLS): the inventory says
+    each, with what links it, and the host tool labels each. The third is read from the bundled library, with no
+    database connection. An older image's answer, with one OpenSSL and no linked_by, is printed without a label.
+    OpenSSL's version text, which starts with its name, is not preceded by the name a second time."""
+    import ssl
+    from cryptography.hazmat.backends.openssl.backend import backend
+    libs = inv.libraries()
+    assert {"name": "OpenSSL", "version": backend.openssl_version_text(), "linked_by": "cryptography"} in libs
+    assert {"name": "OpenSSL", "version": ssl.OPENSSL_VERSION, "linked_by": "python-ssl"} in libs
+    (libpq,) = [lib for lib in libs if lib.get("linked_by") == "libpq"]
+    assert re.fullmatch(r"OpenSSL \d+\.\d+\.\d+\S* .+", libpq["version"]), libpq
+    report = dict(inv.providers(), libraries=[{"name": "cryptography", "version": "51.0.1"},
+                                              {"name": "OpenSSL", "version": "OpenSSL 3.6.1", "linked_by": "cryptography"},
+                                              {"name": "OpenSSL", "version": "OpenSSL 3.5.4", "linked_by": "python-ssl"},
+                                              {"name": "OpenSSL", "version": "OpenSSL 3.5.5", "linked_by": "libpq"}])
+    lines = [text for text, _ in dv.crypto_inventory_lines(inv.answer([], report))]
+    assert ("  Libraries: cryptography 51.0.1, OpenSSL 3.6.1 (in the cryptography package), "
+            "OpenSSL 3.5.4 (the system's, used by Python's ssl), "
+            "OpenSSL 3.5.5 (bundled with the database driver's libpq)") in lines, lines
+    older = dict(report, libraries=[{"name": "cryptography", "version": "51.0.1"},
+                                    {"name": "OpenSSL", "version": "OpenSSL 3.6.1"}])
+    lines = [text for text, _ in dv.crypto_inventory_lines(inv.answer([], older))]
+    assert "  Libraries: cryptography 51.0.1, OpenSSL 3.6.1" in lines, lines
 
 
 def test_nothing_stored_reaches_the_answer(database):
@@ -330,8 +359,13 @@ def test_on_postgresql_every_statement_runs_under_the_statement_timeout_and_noth
     db = _Recorder()
     assert inv.read(db) == []
     first, *rest = db.sent
-    # Set for the read's own transaction only (is_local true), so a pooled connection keeps no timeout after it.
+    # Set for the read's own transaction only (is_local true), so a pooled connection keeps no timeout after it,
+    # and read-only for that transaction alone too: both in the one statement sent before anything is read.
     assert "set_config('statement_timeout', :ms, true)" in first[0] and first[1] == {"ms": str(inv.STATEMENT_MS)}
+    assert "set_config('transaction_read_only', 'on', true)" in first[0], first[0]
+    assert re.findall(r"set_config\(([^)]*)\)", first[0]) == ["'statement_timeout', :ms, true",
+                                                               "'transaction_read_only', 'on', true"], first[0]
+    assert not any("set_config" in text for text, _ in rest), rest
     assert rest and rest[-1] == ("ROLLBACK", None)
     assert all(text.lstrip().upper().startswith("SELECT") for text, _ in rest[:-1])
 

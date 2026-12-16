@@ -648,6 +648,30 @@ def case_in_the_way(db, user_id, vault_ids) -> Optional[tuple]:
     return (IN_A_CASE, case) if case is not None else None
 
 
+# What delete-person's refusal names to do instead, when a case keeps the account (see suspend_instead).
+SUSPEND = "suspend"
+
+
+def suspend_instead(db, user) -> dict:
+    """``{"instead": "suspend"}`` for a delete-person refused because a case keeps ``user``'s account, when ``suspend``
+    would turn it off: the account active, and not the last administrator who can act (as the web app decides to offer
+    "Disable instead", app/api/api_server.py _may_disable_instead; read without locks, and suspend asks again). Else
+    ``{}``, also when that cannot be read: it never raises, so the refusal it goes with is always given."""
+    from app.core.admin_power import holds_admin_role
+    from app.core.last_admin import is_last_able_admin
+    from app.core.models import RoleEnum, User
+    try:
+        if not getattr(user, "is_active", False):
+            return {}
+        if holds_admin_role(user):
+            admins = db.query(User).filter(User.role == RoleEnum.ADMIN).all()
+            if is_last_able_admin(admins, user.id):
+                return {}
+    except Exception:  # noqa: BLE001 -- a hint, never in the way of the refusal
+        return {}
+    return {"instead": SUSPEND}
+
+
 def delete_person(db, api, user) -> dict:
     """``delete-person --with-data``: see the module's text. The refusals come first, each before anything is
     changed and in the order of the locks an administrator's deletion takes (the turn of holds and deletions, then
@@ -674,18 +698,18 @@ def delete_person(db, api, user) -> dict:
     keeping = hold_refusals.custodian_keeping(db, user.id)
     if keeping is not None:
         hold_refusals.record(db, HOST, hold_refusals.ACCOUNT, keeping, target=user)
-        raise Refused(hold_refusals.account_text(keeping) + NOTHING_DELETED)
+        raise Refused(hold_refusals.account_text(keeping) + NOTHING_DELETED, **suspend_instead(db, user))
     owned = [vid for (vid,) in db.query(Vault.id).filter(Vault.owner_id == user.id).order_by(Vault.id).all()]
     for vault_id in owned:
         keeping = hold_refusals.vault_keeping(db, vault_id)
         if keeping is not None:
             hold_refusals.record(db, HOST, hold_refusals.VAULT, keeping, vault_id=vault_id)
             raise Refused(hold_refusals.vault_text(keeping).replace(" Your administrator can tell you more.", "")
-                          + NOTHING_DELETED)
+                          + NOTHING_DELETED, **suspend_instead(db, user))
     why = case_refusal(db, user, owned)
     if why is not None:
         db.rollback()
-        raise Refused(why)
+        raise Refused(why, **suspend_instead(db, user))
 
     # Vault rows first (a rotation holding one goes on to write key rows, which lock the users they name), then the
     # account's turn at its sessions, then the last-administrator check, which locks every administrator's row.
@@ -715,7 +739,7 @@ def delete_person(db, api, user) -> dict:
     except Exception as exc:
         db.rollback()
         if hold_refusals.is_trigger_refusal(exc):
-            raise Refused(_held_meanwhile(db, owned) + NOTHING_DELETED)
+            raise Refused(_held_meanwhile(db, owned) + NOTHING_DELETED, **suspend_instead(db, user))
         raise
     # The directories once the rows are gone, never before (as a vault's own deletion removes it). What could not be
     # removed is said, in the answer and in the account's record; the pruner's pass removes it later, an hour after

@@ -21,9 +21,11 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
+import weakref
 from pathlib import Path
 
 import pytest
@@ -3497,6 +3499,19 @@ def _settings_as_the_run_started():
 # running and pauses it. So each unit test (not one marked docker) gets "nothing runs" from them: the
 # answer of a host where no such container is. A test that passes its own `run=` (its own Docker) is
 # answered by it, and one that sets its own stand-in replaces this one.
+#
+# Those named questions are not the only ones. The update and a setup re-run ask the web container which
+# version it runs (`docker exec vault ... /app/VERSION`, then `docker cp` from a stopped one), and other
+# paths ask for networks, images and compose state: on a host where a vault runs, that vault answered, and a
+# newer one refused every update under test as a step back. So no docker command dockvault.py runs in a
+# unit test reaches the host's Docker: the module gets a subprocess of its own (_HostToolSubprocess) whose
+# run answers every docker command as a host where none of the vault exists, and the `run=subprocess.run`
+# defaults its functions bound when it was loaded are given the same answer. Every other command runs as
+# before. A test that sets dv.subprocess.run, or passes its own `run=`, is answered by its own; one that
+# replaced subprocess.run itself is too, as it was when dockvault.py's subprocess was the process's.
+# That holds for every copy of dockvault.py the run has loaded, not only one in the test module's globals (a
+# copy a helper or a fixture loads is noted as it loads, below). And whatever way remains, a docker process
+# that dockvault.py starts in a unit test fails as if there were no docker, and fails the test.
 _NOTHING_RUNS = {
     "container_running": False,
     "container_paused": None,
@@ -3506,10 +3521,127 @@ _NOTHING_RUNS = {
 }
 
 
+# subprocess.run as the test process started with it: what the host's Docker would be reached through.
+_HOST_SUBPROCESS_RUN = subprocess.run
+
+
+def is_docker_command(cmd) -> bool:
+    """Whether ``cmd`` (as given to subprocess.run) starts the docker command."""
+    return (isinstance(cmd, (list, tuple)) and bool(cmd)
+            and os.path.basename(str(cmd[0])).lower() in ("docker", "docker.exe"))
+
+
+def _no_vault_here(cmd, kwargs):
+    """What Docker answers on a host where none of the vault exists: no such container, network or image."""
+    text = bool(kwargs.get("text") or kwargs.get("universal_newlines") or kwargs.get("encoding"))
+    said = "Error response from daemon: No such object"
+    return subprocess.CompletedProcess(list(cmd), 1, "" if text else b"", said if text else said.encode())
+
+
+class _HostToolSubprocess:
+    """The subprocess module as a unit test's dockvault.py sees it: ``run`` answers every docker command with
+    _no_vault_here; every other command, and every other name, is the real module's, looked up when it is used."""
+
+    def run(self, cmd, *args, **kwargs):
+        current = subprocess.run
+        if current is _HOST_SUBPROCESS_RUN and is_docker_command(cmd):
+            return _no_vault_here(cmd, kwargs)
+        return current(cmd, *args, **kwargs)
+
+    def bound_default(self, cmd, *args, **kwargs):
+        """For a `run=subprocess.run` default: docker is answered as above, and every other command runs on the
+        subprocess.run the default was bound to, as it did before."""
+        if is_docker_command(cmd):
+            return _no_vault_here(cmd, kwargs)
+        return _HOST_SUBPROCESS_RUN(cmd, *args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(subprocess, name)
+
+
+def functions_of(module):
+    """Every function dockvault.py defines at its top level or in its classes (methods, static and class methods),
+    and nothing it imported."""
+    import types
+    found = []
+    for value in vars(module).values():
+        candidates = [value]
+        if isinstance(value, type) and value.__module__ == module.__name__:
+            candidates = [getattr(member, "__func__", member) for member in vars(value).values()]
+        found.extend(c for c in candidates
+                     if isinstance(c, types.FunctionType) and c.__globals__ is vars(module))
+    return found
+
+
+def _no_host_docker_for(module, monkeypatch):
+    tools = _HostToolSubprocess()
+    monkeypatch.setattr(module, "subprocess", tools)
+    for function in functions_of(module):
+        if function.__defaults__ and any(d is _HOST_SUBPROCESS_RUN for d in function.__defaults__):
+            monkeypatch.setattr(function, "__defaults__", tuple(
+                tools.bound_default if d is _HOST_SUBPROCESS_RUN else d for d in function.__defaults__))
+        if function.__kwdefaults__ and any(d is _HOST_SUBPROCESS_RUN for d in function.__kwdefaults__.values()):
+            monkeypatch.setattr(function, "__kwdefaults__", {
+                k: tools.bound_default if d is _HOST_SUBPROCESS_RUN else d for k, d in function.__kwdefaults__.items()})
+
+
 def _nothing_runs(real, answer):
     def stand_in(*args, **kwargs):
         return real(*args, **kwargs) if "run" in kwargs else answer
     return stand_in
+
+
+# Every copy of dockvault.py the run loads, whenever and wherever it is loaded: at a test module's top, in a
+# helper a test calls, in a fixture of any scope, or by `import dockvault`. A copy held only by a fixture or a
+# local variable is not in the test module's globals, so the copies are noted as the loader runs them, and each
+# unit test patches every one still alive and every one loaded while it runs.
+_DOCKVAULT_COPIES = weakref.WeakSet()
+_LATE_COPY = {"patch": None}  # set for the length of a unit test: what to do with a copy loaded during it
+
+
+def _is_dockvault_copy(module) -> bool:
+    return os.path.basename(getattr(module, "__file__", None) or "") == "dockvault.py"
+
+
+def _note_dockvault_copies():
+    from importlib.machinery import SourceFileLoader
+    run_module = SourceFileLoader.exec_module
+
+    def exec_module(self, module):
+        run_module(self, module)
+        if _is_dockvault_copy(module):
+            _DOCKVAULT_COPIES.add(module)
+            if _LATE_COPY["patch"] is not None:
+                _LATE_COPY["patch"](module)
+    SourceFileLoader.exec_module = exec_module
+
+
+_note_dockvault_copies()
+
+
+def _from_dockvault() -> bool:
+    """Whether the code that is starting a process runs in a copy of dockvault.py."""
+    frame = sys._getframe(2)
+    while frame is not None:
+        if os.path.basename(frame.f_code.co_filename) == "dockvault.py":
+            return True
+        frame = frame.f_back
+    return False
+
+
+def _docker_refusing_popen(reached):
+    """subprocess.Popen as a unit test sees it: a docker command started from dockvault.py is noted in
+    ``reached`` and fails as if there were no docker on the host, so it never reaches the host's Docker; the
+    test is failed at its end. Every other process starts as before."""
+    real = subprocess.Popen
+
+    class Popen(real):
+        def __init__(self, args, *rest, **kwargs):
+            if is_docker_command(args) and _from_dockvault():
+                reached.append(" ".join(str(a) for a in args[:4]))
+                raise FileNotFoundError(2, "docker is not reached from a unit test", str(args[0]))
+            super().__init__(args, *rest, **kwargs)
+    return Popen
 
 
 @pytest.fixture(autouse=True)
@@ -3517,15 +3649,30 @@ def _host_tool_unit_tests_see_no_running_deployment(_settings_as_the_run_started
     # _settings_as_the_run_started is asked for first, and only for the order: this fixture is the one
     # that brings `monkeypatch` into every test, and a fixture set up later is undone earlier.
     if request.node.get_closest_marker("unit") is None or request.node.get_closest_marker("docker") is not None:
+        yield
         return
     import types
-    for module in vars(request.module).values():     # `import dockvault as dv`, or a copy loaded from its file
-        if not isinstance(module, types.ModuleType):
-            continue
-        if os.path.basename(getattr(module, "__file__", None) or "") != "dockvault.py":
-            continue
+
+    def patch(module):
+        _no_host_docker_for(module, monkeypatch)
         for name, answer in _NOTHING_RUNS.items():
-            monkeypatch.setattr(module, name, _nothing_runs(getattr(module, name), answer))
+            if hasattr(module, name):      # a copy from an older release may not have it yet
+                monkeypatch.setattr(module, name, _nothing_runs(getattr(module, name), answer))
+
+    copies = {id(m): m for m in list(_DOCKVAULT_COPIES)}
+    for module in vars(request.module).values():     # `import dockvault as dv`, or a copy loaded from its file
+        if isinstance(module, types.ModuleType) and _is_dockvault_copy(module):
+            copies[id(module)] = module
+    for module in copies.values():
+        patch(module)
+    monkeypatch.setitem(_LATE_COPY, "patch", patch)         # a copy the test loads itself is patched as it loads
+    reached = []
+    request.node.docker_reached = reached             # tests/test_tool_tests_reach_no_docker.py reads it
+    monkeypatch.setattr(subprocess, "Popen", _docker_refusing_popen(reached))
+    yield
+    if reached:
+        pytest.fail("dockvault.py started docker in a unit test (it would have reached the host's Docker): "
+                    + "; ".join(reached[:5]), pytrace=False)
 
 
 # ---------------------------------------------------------------------------

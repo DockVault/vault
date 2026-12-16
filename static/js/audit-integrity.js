@@ -102,14 +102,49 @@
         box.hidden = false;
     }
 
+    // While the status is read, the strip holds the room of its one line (the words, and a Copy button's height
+    // kept invisible), so the list below it does not move down when the status arrives. A status that cannot be
+    // read takes the strip away again.
+    function hold(box) {
+        box.replaceChildren();
+        box.dataset.state = 'loading';
+        box.setAttribute('aria-busy', 'true');
+        const line = el('div', 'act-integrity-line');
+        line.appendChild(el('span', 'text-secondary', 'Reading the audit log’s integrity…'));
+        const room = el('span', 'btn btn-outline btn-sm act-integrity-hold', 'Copy');
+        room.setAttribute('aria-hidden', 'true');
+        line.appendChild(room);
+        box.appendChild(line);
+        box.hidden = false;
+    }
+
+    // Each read of the status is numbered; an answer that arrives after a newer read, or after the strip was taken
+    // away (a sign-out, a page that is not this person's), is dropped rather than drawn.
+    let reading = 0;
+
+    function clear(box) {
+        reading += 1;
+        box.replaceChildren();
+        box.removeAttribute('aria-busy');
+        box.removeAttribute('data-state');
+        box.hidden = true;
+    }
+
     async function load() {
         const box = document.getElementById('act-integrity');
         if (!box || typeof apiRequest !== 'function') return;
+        hold(box);
+        const mine = ++reading;
+        let status;
         try {
-            render(box, await apiRequest('/activity/integrity', { silent: true }));
+            status = await apiRequest('/activity/integrity', { silent: true });
         } catch (err) {
-            box.hidden = true;
+            if (mine === reading) clear(box);
+            return;
         }
+        if (mine !== reading) return;
+        box.removeAttribute('aria-busy');
+        render(box, status);
     }
 
     const init = window.initActivity;
@@ -118,11 +153,14 @@
             const out = await init.apply(this, arguments);
             const section = document.getElementById('activity-section');
             // A page that is not this person's (a temporary credential, someone who is not an administrator) asks
-            // nothing, the strip's status included.
-            if (section && section.classList.contains('active') && !section.classList.contains('is-blocked')) load();
+            // nothing, the strip's status included. Nor does an auditor's: the status is an administrator's
+            // (app/api/audit_integrity_router.py), so the strip would show its loading line and go again.
+            const user = typeof currentUser !== 'undefined' ? currentUser : null;
+            if (section && section.classList.contains('active') && !section.classList.contains('is-blocked')
+                && user && user.role === 'admin') load();
             else {
                 const box = document.getElementById('act-integrity');
-                if (box) { box.replaceChildren(); box.hidden = true; }
+                if (box) clear(box);
             }
             return out;
         };
@@ -131,7 +169,7 @@
     if (typeof reset === 'function') {
         window.resetActivity = function () {
             const box = document.getElementById('act-integrity');
-            if (box) { box.replaceChildren(); box.hidden = true; }
+            if (box) clear(box);
             return reset.apply(this, arguments);
         };
     }

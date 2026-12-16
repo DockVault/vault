@@ -75,7 +75,7 @@ from app.services.vault_service import (
 )
 from app.services.vault_service import FileNotFoundError as VaultFileNotFoundError
 from app.services.audit_logger import AuditLogger
-from app.core.config import settings
+from app.core.config import initialize_runtime, settings
 from app.sftp.host_key import ensure_host_key, load_whole_host_key
 from app.sftp import heartbeat
 from app.sftp.upload_assembler import UploadAssembler, AssemblerError
@@ -2825,6 +2825,15 @@ def start_sftp_server():
     """
     Start the SFTP server.
     """
+    # The runtime first, before a setting is read or a thread started. Starting it installs the settings from the
+    # environment, once per process, and the first code to open the database starts it: in a process whose runtime
+    # was not started yet, that was one of the background threads below (the sign-in stand-ins, the panel's
+    # settings, the recording levels, the version recorder), and the settings were put back under this function
+    # while it read them, so whether the watchdog ran depended on which thread was quicker. Started here, it is
+    # done before anything reads them; where the entry point already started it (bootstrap_entrypoint, in a
+    # deployment), this returns at once.
+    initialize_runtime(interactive=False)
+
     # This process serves SFTP only, so every audit row it writes, sign-ins included, is on the
     # SFTP channel.
     from app.core.request_context import set_process_default_channel

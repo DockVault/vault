@@ -361,21 +361,34 @@ app.add_middleware(ResponseTripwireMiddleware)
 from app.core.websocket_guard import WebSocketGuardMiddleware  # noqa: E402
 app.add_middleware(WebSocketGuardMiddleware)
 
+def _cors_policy(configured: str, environment: str):
+    """The origins a browser may call the API from, and whether it may send credentials with the call.
+
+    The operator's CORS_ALLOW_ORIGINS (comma-separated) is the allow-list, and the origins in it may send credentials,
+    as before. A "*" among them lets every origin in, and then none sends credentials: with credentials allowed, the
+    CORS layer answers a wildcard by echoing whichever origin asked, so any page on the web could call the API with
+    the browser's credentials. With none set, a development build lets the localhost dev origin in without credentials, and any
+    other build lets no origin in. No origin may send credentials unless the operator named it: a page served
+    at http://localhost:3000 on the machine of whoever opens a development build is not one the operator chose.
+    The API's own sign-in is a bearer token in a header, which needs no credentials mode, so the dev origin still
+    works."""
+    named = [o.strip() for o in (configured or "").split(",") if o.strip()]
+    if "*" in named:
+        return ["*"], False
+    if named:
+        return named, True
+    if environment == "development":
+        return ["http://localhost:3000"], False
+    return [], False
+
+
 # Add CORS middleware. Bearer-token auth (no cookies anywhere) already makes credentialed
-# cross-origin theft impossible, but don't bake a dev origin into a production image: read the
-# allow-list from CORS_ALLOW_ORIGINS (comma-separated) and fall back to the localhost dev origin
-# only in a development build (empty allow-list otherwise -> no cross-origin browser access).
-_cors_env = os.getenv('CORS_ALLOW_ORIGINS', '').strip()
-if _cors_env:
-    _cors_origins = [o.strip() for o in _cors_env.split(',') if o.strip()]
-elif settings.environment == 'development':
-    _cors_origins = ["http://localhost:3000"]
-else:
-    _cors_origins = []
+# cross-origin theft impossible, but don't bake a dev origin into a production image (_cors_policy above).
+_cors_origins, _cors_credentials = _cors_policy(os.getenv('CORS_ALLOW_ORIGINS', ''), settings.environment)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins,
-    allow_credentials=True,
+    allow_credentials=_cors_credentials,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -1983,10 +1996,10 @@ def _user_for_token(token, db) -> User:
             )
 
     if is_temporary and session_token:
-        # A personal deployment offers no temporary credential (app/core/deployment_profile.py): a session one opened
-        # before the switch is refused as an ended one, on its next request.
+        # A deployment that offers no temporary credential (app/core/deployment_profile.py, the personal profile):
+        # a session one opened before the switch is refused as an ended one, on its next request.
         from app.core import deployment_profile as _profile_now
-        if _profile_now.sftp_closed():
+        if not _profile_now.temporary_credentials_offered():
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Session has been terminated. Please login again.",
@@ -9956,10 +9969,10 @@ async def login(
             from app.core import admin_run as _admin_run
             if _admin_run.signs_in_managers_only():
                 raise InvalidCredentialsError("Invalid username or password")
-            # Nor does a deployment that offers no SFTP, whose temporary credentials sign in nowhere
+            # Nor does a deployment that offers no temporary credential, whose ones made before sign in nowhere
             # (app/core/deployment_profile.py).
             from app.core import deployment_profile as _profile_now
-            if _profile_now.sftp_closed():
+            if not _profile_now.temporary_credentials_offered():
                 raise InvalidCredentialsError("Invalid username or password")
             # Authenticate as temporary credential
             user, session_token = await run_offloaded(
@@ -11587,9 +11600,9 @@ def _ws_handshake_check(session_token, is_temporary, user_id):
             # shorter than the token's life is refused past deactivate_at even while its
             # session row is still nominally active. None of this denylists the token, so the
             # handshake must re-derive it here rather than trust signature+exp alone.
-            # A personal deployment offers no temporary credential (app/core/deployment_profile.py).
+            # A deployment that offers no temporary credential (app/core/deployment_profile.py).
             from app.core import deployment_profile as _ws_profile
-            if _ws_profile.sftp_closed():
+            if not _ws_profile.temporary_credentials_offered():
                 raise ValueError("Session terminated")
             from app.core.models import TemporaryCredential as _WsTC
             from datetime import timedelta as _wstd

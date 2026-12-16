@@ -344,7 +344,7 @@ def door(monkeypatch):
     monkeypatch.setattr(L, "_phantom_store", lambda: _CacheDown())
     monkeypatch.setattr(name_keys, "_key", lambda: b"a fixed test secret|sign-in-name-key")
     from app.core import deployment_profile
-    monkeypatch.setattr(deployment_profile, "sftp_closed", lambda: False)
+    monkeypatch.setattr(deployment_profile, "sftp_closed", lambda settings=None: False)
     checked = []
     real_verify, real_temporary = A.verify_password, A.verify_temporary_credential
 

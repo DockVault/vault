@@ -125,3 +125,28 @@ def test_the_route_asks_the_decision_itself_before_the_service_runs(deployment, 
     assert status == 403 and json.loads(out)["detail"] == P.NO_TEMPORARY_CREDENTIALS, (status, out)
     assert reached == []
     assert _rows(w, "temporary_credentials") == []
+
+
+def test_signing_in_with_one_asks_the_decision_not_sftp(deployment, town, monkeypatch):
+    """A standard deployment whose decision says no: the web's sign-in refuses a temporary credential without asking
+    the service, and the service refuses before it looks one up. Both ask temporary_credentials_offered, not whether
+    SFTP is closed."""
+    from app.core import surfaces
+    from app.services import auth_service as A
+    monkeypatch.delenv("RUN_SFTP", raising=False)
+    deployment.profile(P.STANDARD)
+    monkeypatch.setattr(P, "temporary_credentials_offered", lambda settings=None: False)
+    assert not P.sftp_closed()
+    asked = []
+    real = A.AuthService.authenticate_temporary_credential
+    monkeypatch.setattr(A.AuthService, "authenticate_temporary_credential",
+                        lambda self, *a, **k: asked.append(True) or real(self, *a, **k))
+    surfaces.serve_as(surfaces.USER)
+    status, _h, out, _t = _asgi("POST", "/auth/login", b'{"username": "temp_0123456789ab", "password": "x"}')
+    assert status == 401 and asked == [], (status, out)
+
+    class NoLookups:
+        def query(self, *a, **k):
+            raise AssertionError("looked a credential up")
+    with pytest.raises(A.InvalidCredentialsError):
+        real(A.AuthService(NoLookups()), "temp_0123456789ab", "x", "192.0.2.7")

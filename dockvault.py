@@ -4238,9 +4238,19 @@ def crypto_inventory_lines(answer):
             lines.append(("    dropped, not used: %s %s (%s)" % (name(d.get("family")), name(d.get("name")),
                                                                   name(d.get("error"))), "red"))
     libraries = [lib for lib in providers.get("libraries") or [] if isinstance(lib, dict)]
+    # Which OpenSSL an entry is, when the answer says (linked_by): the cryptography package's own, the system's
+    # that Python's ssl module links, or the one bundled with the database driver's libpq. An older image's answer
+    # says none of them, and its one OpenSSL is the package's.
+    linked_by = {"cryptography": " (in the cryptography package)", "python-ssl": " (the system's, used by Python's ssl)",
+                 "libpq": " (bundled with the database driver's libpq)"}
+
+    def library(lib):
+        named, version = name(lib.get("name")), name(lib.get("version"))
+        # OpenSSL's version text starts with its name ("OpenSSL 3.5.4 30 Sep 2025"): said once.
+        said = version if version.startswith(named + " ") else "%s %s" % (named, version)
+        return said + linked_by.get(lib.get("linked_by"), "")
     if libraries:
-        lines.append(("  Libraries: " + ", ".join("%s %s" % (name(lib.get("name")), name(lib.get("version")))
-                                                  for lib in libraries), None))
+        lines.append(("  Libraries: " + ", ".join(library(lib) for lib in libraries), None))
     profile = answer.get("profile")
     if isinstance(profile, dict):
         lines.append(("  Crypto profile %s, for the stored keys counted above: %s" % (
@@ -12261,7 +12271,7 @@ class DockVault:
                 stderr = getattr(r, "stderr", "")
                 self._tripwire_lines = tripwire_lines(stderr if isinstance(stderr, str) else "")
                 return answer
-        self._fail("the detection tool did not answer. Is the deployment running, on 0.38.0 or later? "
+        self._fail("the detection tool did not answer. Is the deployment running, on 0.38.1 or later? "
                    "(python dockvault.py status)")
 
     # --- the administration from the host -------------------------------------------------------------------------

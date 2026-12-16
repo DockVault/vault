@@ -237,6 +237,21 @@ def test_the_page_lists_each_with_its_floor_and_where_it_is_set(panel):
                                                                               cp.KDF_COST_MAX)
     assert (rows[cp.PROFILE]["source"], rows[cp.PROFILE]["locked"]) == (reg.SOURCE_LOCKED, True)
     assert all(row["env"] == key.upper() for key, row in rows.items())
+    # Every row says whether the panel can change it now: only the post-quantum switch cannot, while no
+    # post-quantum wrap level is usable, and the page shows it read-only with that reason.
+    assert all("unavailable" in row for row in out["settings"])
+    assert {key: row["unavailable"] for key, row in rows.items() if row["unavailable"]} == {
+        PQ: cp.require_pq_unavailable()}
+
+
+def test_the_switch_shown_read_only_is_still_refused_by_the_route(panel):
+    """The page draws it without a field, but a save sent to the route anyway is refused as before, and nothing
+    is written."""
+    [row] = reg.describe([PQ])
+    assert row["unavailable"]
+    refused = _refused(panel, PQ, True, receipt=_receipt(panel))
+    assert refused.status_code == 400 and "no post-quantum wrap level is usable" in refused.detail
+    assert _written(panel) == (0, 0, 0)
 
 
 # --------------------------------------------------------------------------- the boot contract

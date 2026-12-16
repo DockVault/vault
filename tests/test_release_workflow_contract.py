@@ -700,6 +700,24 @@ def test_a_release_whose_matrix_declares_every_release_passes(tmp_path):
     assert metadata.previous_tag == "v0.2.0"
 
 
+def test_the_changelog_link_never_compares_with_a_release_that_was_not_published(tmp_path):
+    """A release tagged whose run failed is in the matrix with notes that begin "Not published"; the page of
+    the release after it compares with the last one people could install, not with the tag that never
+    shipped."""
+    history = _History(tmp_path / "unpublished")
+    history.commit("0.1.0")
+    history.commit("0.1.1")
+    declared = {**history.released, "0.1.2": "2026-01-03"}
+    matrix = _matrix(declared)
+    matrix["versions"]["0.1.1"]["notes"] = "Not published: its release run stopped at a test."
+    matrix["versions"]["0.1.1"]["support"] = {"eol": True, "secure": True}
+    history.commit("0.1.2", matrix=matrix)
+    history.push()
+
+    assert history.gate("0.1.2").previous_tag == "v0.1.0"
+    assert history.gate("0.1.1").previous_tag == "v0.1.0"         # its own page, had it run, as before
+
+
 def test_main_one_matrix_only_commit_past_the_last_tag_is_accepted(tmp_path):
     """After a release on an older line, main gets a commit that only syncs the matrix. The gate
     checks ancestry, not that main's tip is tagged, so both lines still publish and re-run."""
@@ -967,13 +985,222 @@ def test_the_moving_tags_come_from_the_gate_just_before_authentication():
     assert r"^(latest|v[0-9]+\.[0-9]+)$" in push
 
 
-def test_github_is_told_which_release_is_latest_and_what_to_compare_against():
-    release = _step_text(_job("publish"), "Create GitHub Release")
+def test_github_is_told_which_release_is_latest_and_given_the_releases_own_text():
+    publish = _job("publish")
+    release = _step_text(publish, "Create GitHub Release")
+    text = _step_text(publish, "Write the release text")
 
-    assert "generate_release_notes: true" in release
     assert "make_latest: ${{ steps.auth_gate.outputs.make_latest }}" in release
-    assert "previous_tag: ${{ steps.auth_gate.outputs.previous_tag }}" in release
-    assert "body: ${{ steps.auth_gate.outputs.notes_preamble }}" in release
+    # The text written from the tagged commit, not GitHub's generated list of commits.
+    assert "generate_release_notes: false" in release and "generate_release_notes: true" not in release
+    assert "body_path: ${{ runner.temp }}/release-body.md" in release
+    assert "body:" not in release and "previous_tag:" not in release
+    assert publish.index("- name: Write the release text") < publish.index("- name: Create GitHub Release")
+    assert publish.index("id: auth_gate") < publish.index("- name: Write the release text")
+    # From the gate's last run (the version, the first line, the comparison base) and the validated commit.
+    for line in ("RELEASE_SHA: ${{ needs.validate.outputs.sha }}",
+                 "RELEASE_VERSION: ${{ steps.auth_gate.outputs.version }}",
+                 "NOTES_PREAMBLE: ${{ steps.auth_gate.outputs.notes_preamble }}",
+                 "PREVIOUS_TAG: ${{ steps.auth_gate.outputs.previous_tag }}",
+                 "python3 .github/scripts/release_notes.py", '--sha "$RELEASE_SHA"',
+                 '--version "$RELEASE_VERSION"', '--preamble "$NOTES_PREAMBLE"',
+                 '--previous-tag "$PREVIOUS_TAG"', '--repository-slug "$GITHUB_REPOSITORY"',
+                 '--out "$RUNNER_TEMP/release-body.md"'):
+        assert line in text, line
+    # The values reach the script through the environment, never pasted into the shell.
+    assert "${{" not in text.split("run: |", 1)[1]
+
+
+# --------------------------------------------------------------------------- the release's text
+
+_NOTES_SPEC = importlib.util.spec_from_file_location(
+    "release_notes", _ROOT / ".github" / "scripts" / "release_notes.py")
+_NOTES = importlib.util.module_from_spec(_NOTES_SPEC)
+_NOTES_SPEC.loader.exec_module(_NOTES)
+_FULL = "## DockVault vault 0.8.0\n\n**Upgrade from 0.7.0.** The full notes, as written.\n"
+
+
+def _with_notes_file(history: _History, version: str, text: str) -> None:
+    """Add docs/release-notes/<version>.md to the release commit about to be made (left staged)."""
+    folder = history.path / "docs" / "release-notes"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{version}.md").write_text(text, encoding="utf-8", newline="\n")
+    _git(history.path, "add", f"docs/release-notes/{version}.md")
+
+
+def _body(history: _History, version: str, **kwargs):
+    sha = _git(history.path, "rev-parse", f"v{version}^{{commit}}")
+    return _NOTES.release_body(history.path, sha=sha, version=version, repository_slug="DockVault/vault",
+                               **kwargs)
+
+
+def test_the_release_text_is_the_notes_file_at_the_tagged_commit(tmp_path):
+    history = _History(tmp_path / "repo")
+    history.commit("0.7.0")
+    _with_notes_file(history, "0.8.0", _FULL)
+    history.commit("0.8.0")
+    body, source = _body(history, "0.8.0", previous_tag="v0.7.0")
+    assert source == "file"
+    assert body == (_FULL.strip() + "\n\n**Full changelog**: "
+                    "https://github.com/DockVault/vault/compare/v0.7.0...v0.8.0\n")
+    assert "release 0.8.0" not in body          # the matrix's notes are not added beside the file
+
+
+def test_without_a_notes_file_the_text_is_the_matrix_notes_at_the_tagged_commit(tmp_path):
+    history = _History(tmp_path / "repo")
+    history.commit("0.7.0")
+    history.commit("0.8.0")
+    body, source = _body(history, "0.8.0", previous_tag="v0.7.0")
+    assert source == "matrix"
+    assert body == ("release 0.8.0\n\n**Full changelog**: "
+                    "https://github.com/DockVault/vault/compare/v0.7.0...v0.8.0\n")
+    # A first release has nothing to compare with: no link.
+    first, _ = _body(history, "0.7.0")
+    assert first == "release 0.7.0\n"
+
+
+def test_the_matrix_notes_drop_the_sentence_that_sends_the_reader_to_this_page(tmp_path):
+    """The matrix's notes end with "The release page on GitHub has the full notes." when the page holds more; as
+    the page's own text that sentence would point at itself."""
+    history = _History(tmp_path / "repo")
+    history.commit("0.7.0")
+    matrix = _matrix({**history.released, "0.8.0": "2026-01-02"})
+    matrix["versions"]["0.8.0"]["notes"] = ("Security release. Upgrade from 0.7.0."
+                                            " The release page on GitHub has the full notes.")
+    history.commit("0.8.0", matrix=matrix)
+    body, source = _body(history, "0.8.0")
+    assert (body, source) == ("Security release. Upgrade from 0.7.0.\n", "matrix")
+
+
+def test_an_empty_or_unreadable_notes_file_gives_the_matrix_notes(tmp_path, capsys):
+    """A notes file with nothing in it, or not in UTF-8 (saved as UTF-16), is passed over for the matrix's notes,
+    with a warning on the run's page for each: the release is published either way, after its image. A UTF-8
+    file's byte-order mark is not part of the text."""
+    history = _History(tmp_path / "repo")
+    history.commit("0.7.0")
+    _with_notes_file(history, "0.8.0", " \n\n")
+    history.commit("0.8.0")
+    capsys.readouterr()
+    assert _body(history, "0.8.0") == ("release 0.8.0\n", "matrix")
+    warned = capsys.readouterr().out
+    assert warned.startswith("::warning::docs/release-notes/0.8.0.md at ") and "is empty" in warned, warned
+    folder = history.path / "docs" / "release-notes"
+    (folder / "0.9.0.md").write_bytes(_FULL.encode("utf-16"))
+    _git(history.path, "add", "docs/release-notes/0.9.0.md")
+    history.commit("0.9.0")
+    capsys.readouterr()
+    assert _body(history, "0.9.0") == ("release 0.9.0\n", "matrix")
+    warned = capsys.readouterr().out
+    assert warned.startswith("::warning::docs/release-notes/0.9.0.md at ") and "not UTF-8" in warned, warned
+    (folder / "0.10.0.md").write_bytes(b"\xef\xbb\xbf" + _FULL.encode("utf-8"))
+    _git(history.path, "add", "docs/release-notes/0.10.0.md")
+    history.commit("0.10.0")
+    assert _body(history, "0.10.0") == (_FULL, "file")
+
+
+# The releases before the notes files: their matrix notes say the page has the full notes, and the page
+# was written by hand. From 0.39.0 the page is written from the release commit, so the sentence needs the file.
+_NOTES_FILES_FROM = (0, 39, 0)
+
+
+def test_a_release_whose_matrix_notes_point_at_its_page_carries_its_notes_file():
+    """A matrix entry that ends "The release page on GitHub has the full notes." promises a page with more than
+    the matrix says; from 0.39.0 that page is the notes file, so the release commit must carry it (in UTF-8,
+    not empty), or the page would say only what the matrix says and send the reader nowhere."""
+    matrix = json.loads((_ROOT / "docs" / "upgrade-matrix.json").read_text(encoding="utf-8"))
+    owed = [v for v, entry in matrix["versions"].items()
+            if _vkey(v) >= _NOTES_FILES_FROM and _NOTES.SELF_REFERENCE.strip() in (entry.get("notes") or "")]
+    for version in owed:
+        notes = _ROOT / _NOTES.NOTES_DIR / f"{version}.md"
+        assert notes.is_file(), (f"{version}'s matrix notes point at its page, but {notes.name} is not in "
+                                 f"{_NOTES.NOTES_DIR}")
+        assert notes.read_bytes().decode("utf-8-sig").strip(), f"{notes} is empty"
+
+
+def test_the_notes_file_rule_holds_for_a_release_from_0_39_on(tmp_path, monkeypatch):
+    """The rule above, on a made-up matrix: a 0.39.0 entry pointing at its page without its file fails it, one
+    with its file passes, and an older entry pointing at its page is left alone."""
+    root = tmp_path / "repo"
+    (root / "docs").mkdir(parents=True)
+    matrix = {"versions": {"0.38.1": {"notes": "Older." + _NOTES.SELF_REFERENCE},
+                           "0.39.0": {"notes": "Newer." + _NOTES.SELF_REFERENCE}}}
+    (root / "docs" / "upgrade-matrix.json").write_text(json.dumps(matrix), encoding="utf-8")
+    monkeypatch.setitem(globals(), "_ROOT", root)
+    with pytest.raises(AssertionError, match="0.39.0's matrix notes point at its page"):
+        test_a_release_whose_matrix_notes_point_at_its_page_carries_its_notes_file()
+    (root / _NOTES.NOTES_DIR).mkdir(parents=True)
+    (root / _NOTES.NOTES_DIR / "0.39.0.md").write_text("## 0.39.0\n", encoding="utf-8")
+    test_a_release_whose_matrix_notes_point_at_its_page_carries_its_notes_file()
+
+
+def test_a_maintenance_release_keeps_its_first_line_before_the_text(tmp_path):
+    history = _History(tmp_path / "repo")
+    history.commit("0.1.0")
+    history.commit("0.2.0")
+    history.branch_line("0.1", "0.1.0")
+    _git(history.path, "checkout", "-q", "release/0.1")
+    _with_notes_file(history, "0.1.1", "The fix, in full.\n")
+    history.commit("0.1.1", branch="release/0.1")
+    history.push()
+    metadata = history.gate("0.1.1")
+    assert metadata.notes_preamble.startswith("Maintenance release of the 0.1 line.")
+    body, source = _body(history, "0.1.1", preamble=metadata.notes_preamble, previous_tag=metadata.previous_tag)
+    assert source == "file"
+    assert body == (metadata.notes_preamble + "\n\nThe fix, in full.\n\n**Full changelog**: "
+                    f"https://github.com/DockVault/vault/compare/{metadata.previous_tag}...v0.1.1\n")
+
+
+def test_the_text_is_read_from_the_tagged_tree_never_from_a_branch_or_the_working_tree(tmp_path):
+    history = _History(tmp_path / "repo")
+    history.commit("0.7.0")
+    history.commit("0.8.0")
+    # After the tag, main gains a notes file for 0.8.0 and the working tree another: neither is the tag's.
+    _with_notes_file(history, "0.8.0", "Written after the tag, on main.\n")
+    _git(history.path, "commit", "-q", "-m", "notes after the tag")
+    (history.path / "docs" / "release-notes" / "0.8.0.md").write_text("Only in the working tree.\n",
+                                                                      encoding="utf-8")
+    body, source = _body(history, "0.8.0")
+    assert (body, source) == ("release 0.8.0\n", "matrix")
+    # A directory where the file would be is not a file.
+    history.commit("0.9.0", tag=False)
+    _git(history.path, "rm", "-q", "-r", "-f", "docs/release-notes")
+    (history.path / "docs" / "release-notes" / "0.9.0.md").mkdir(parents=True)
+    (history.path / "docs" / "release-notes" / "0.9.0.md" / "x").write_text("x", encoding="utf-8")
+    _git(history.path, "add", "docs/release-notes")
+    _git(history.path, "commit", "-q", "-m", "a directory")
+    history.tag("0.9.0")
+    assert _body(history, "0.9.0")[1] == "matrix"
+
+
+def test_a_release_with_no_text_anywhere_is_still_published_with_what_there_is(tmp_path):
+    history = _History(tmp_path / "repo")
+    history.commit("0.7.0")
+    matrix = _matrix({"0.7.0": "2026-01-01", "0.8.0": "2026-01-02"})
+    del matrix["versions"]["0.8.0"]["notes"]
+    history.commit("0.8.0", matrix=matrix)
+    assert _body(history, "0.8.0", previous_tag="v0.7.0") == (
+        "**Full changelog**: https://github.com/DockVault/vault/compare/v0.7.0...v0.8.0\n", "none")
+    assert _body(history, "0.8.0") == ("DockVault vault 0.8.0.\n", "none")
+
+
+@pytest.mark.parametrize("bad", [{"sha": "HEAD"}, {"version": "0.8"}, {"previous_tag": "main"},
+                                 {"repository_slug": "a/b;c"}])
+def test_the_script_takes_only_well_formed_values(tmp_path, bad):
+    args = {"sha": "0" * 40, "version": "0.8.0", "previous_tag": "", "repository_slug": "DockVault/vault", **bad}
+    with pytest.raises(_NOTES.ReleaseNotesError):
+        _NOTES.release_body(tmp_path, **args)
+
+
+def test_the_script_writes_the_text_where_the_workflow_reads_it(tmp_path):
+    history = _History(tmp_path / "repo")
+    history.commit("0.7.0")
+    history.commit("0.8.0")
+    sha = _git(history.path, "rev-parse", "v0.8.0^{commit}")
+    out = tmp_path / "release-body.md"
+    assert _NOTES.main(["--repository", str(history.path), "--sha", sha, "--version", "0.8.0",
+                        "--previous-tag", "v0.7.0", "--repository-slug", "DockVault/vault",
+                        "--out", str(out)]) == 0
+    assert out.read_bytes().startswith(b"release 0.8.0\n\n**Full changelog**: ")
 
 
 # The publish step's moving-tag checks are shell, and a pin on their text cannot tell a working
@@ -1177,7 +1404,10 @@ def test_the_finished_release_check_runs_before_authentication_on_this_releases_
     steps = yaml.safe_load(_WORKFLOW)["jobs"]["publish"]["steps"]
     names = [s.get("name") for s in steps]
     (step,) = [s for s in steps if s.get("id") == "not_published"]
-    assert names.index(step["name"]) == names.index("Revalidate immediately before authentication") + 1
+    # Between the gate's last run and the login: only the page's text, written before any image is out, so a
+    # script that fails never leaves an image with no release; then this check, the last step before the login.
+    assert names.index("Revalidate immediately before authentication") + 1 == names.index("Write the release text")
+    assert names.index("Write the release text") + 1 == names.index(step["name"])
     assert names.index(step["name"]) + 1 == names.index("Log in to GHCR")
     assert step["env"]["TAG"] == "${{ steps.publish_gate.outputs.tag }}"
     assert step["env"]["GH_TOKEN"] == "${{ github.token }}"

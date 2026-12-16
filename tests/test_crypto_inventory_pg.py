@@ -8,7 +8,8 @@ app/core/crypto_inventory.py).
     order, has every row with a value read exactly once and counted under its suite, over at least three batches,
     on its own and through the whole read;
   * a batch after the first is read in the order of the primary key's index and from it, with no sort and no scan
-    of the whole table, on a table of 100,000 rows with its statistics gathered.
+    of the whole table, for each store read in batches (vault_key_history, both of vaults', user_keypairs), each
+    table of 100,000 rows with its statistics gathered.
 
 tests/test_crypto_inventory.py covers the rest offline, on SQLite.
 """
@@ -208,7 +209,10 @@ def seeded(pg):
 
 @pytest.fixture(scope="module")
 def large(pg):
-    """vault_key_history with LARGE rows under random UUID ids, its statistics gathered."""
+    """Each table read in batches (vault_key_history, vaults, user_keypairs) with LARGE rows under random UUID ids,
+    each batched column holding a value, their statistics gathered. The key pairs' owners are not made: the
+    foreign key to users is dropped in this throwaway database, since the plan of a batch reads the key pairs'
+    own primary key and nothing of users."""
     engine = create_engine(pg + "largedb")
     try:
         m.Base.metadata.create_all(engine)
@@ -220,8 +224,19 @@ def large(pg):
                            "key_encryption_metadata, created_at, retired_at) SELECT gen_random_uuid(), :v, g, "
                            "'old', CAST('{\"method\": \"password\"}' AS JSON), now(), now() "
                            "FROM generate_series(1, :n) AS g"), {"v": str(vault), "n": LARGE})
+            c.execute(text("ALTER TABLE user_keypairs DROP CONSTRAINT user_keypairs_user_id_fkey"))
+            for start in range(0, LARGE, 10_000):
+                count = min(10_000, LARGE - start)
+                c.execute(sa.insert(m.Vault.__table__), [
+                    {"id": uuid.uuid4(), "owner_id": owner, "team_key": '{"1": {"wrapped_dek": "x"}}',
+                     "encrypted_vault_key": "x"}
+                    for _ in range(count)])
+                c.execute(sa.insert(m.UserKeyPair.__table__), [
+                    {"id": uuid.uuid4(), "user_id": uuid.uuid4(), "public_key": "p", "fingerprint": "f",
+                     "encrypted_private_key": "x"} for _ in range(count)])
         with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
-            c.execute(text("ANALYZE vault_key_history"))
+            for table in ("vault_key_history", "vaults", "user_keypairs"):
+                c.execute(text(f"ANALYZE {table}"))
         yield engine
     finally:
         engine.dispose()
@@ -336,8 +351,8 @@ def _nodes(node):
         yield from _nodes(child)
 
 
-def test_a_batch_after_the_first_is_read_from_the_primary_key_index_with_no_sort(large):
-    store = next(s for s in BATCHED if s.table == "vault_key_history")
+@pytest.mark.parametrize("store", BATCHED, ids=lambda s: f"{s.table}.{s.column}")
+def test_a_batch_after_the_first_is_read_from_the_primary_key_index_with_no_sort(large, store):
     with Session(large) as db:
         spy = _Spy(db)
         read = inv._observe_in_batches(spy, store, REG)
@@ -353,4 +368,4 @@ def test_a_batch_after_the_first_is_read_from_the_primary_key_index_with_no_sort
     nodes = list(_nodes(plan[0]["Plan"]))
     kinds = [n["Node Type"] for n in nodes]
     assert "Sort" not in kinds and "Seq Scan" not in kinds, kinds
-    assert any(n.get("Index Name") == "vault_key_history_pkey" for n in nodes), kinds
+    assert any(n.get("Index Name") == f"{store.table}_pkey" for n in nodes), kinds

@@ -100,7 +100,7 @@ def session_is_live(db, claims: dict) -> bool:
             return False
     else:
         from app.core import deployment_profile
-        if deployment_profile.sftp_closed():   # a personal deployment offers no temporary credential
+        if not deployment_profile.temporary_credentials_offered():
             return False
         row = db.query(ActiveSession.last_activity, ActiveSession.temp_credential_id).filter(
             ActiveSession.session_token == hash_session_token(session_token),
@@ -178,8 +178,9 @@ def sessions_live(db, claims_list, denylisted) -> list:
             rows[row.hash] = row
 
     from app.core import deployment_profile
-    # A personal deployment offers no temporary credential: asked once for all the sockets.
-    temporary_closed = deployment_profile.sftp_closed()
+    # Whether the deployment offers temporary credentials (not under the personal profile): asked once for all the
+    # sockets.
+    temporary_closed = not deployment_profile.temporary_credentials_offered()
     now = datetime.now(timezone.utc)
     grace = int(os.getenv("TEMP_CRED_SESSION_GRACE_MINUTES", "65"))
     for key, asked in wanted.items():

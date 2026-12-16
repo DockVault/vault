@@ -35,8 +35,8 @@ container is asserted separately, in the upgrade-gate tests.
 
 Nothing here touches Docker or the network: the update paths are driven with their compose and
 health calls stubbed, so what runs is the tool's real decision-making. Docker itself answers as on a
-host where nothing runs, whatever runs where the tests do: a vault running beside them would
-otherwise be the deployment these tests ask about.
+host where nothing runs, whatever runs where the tests do (conftest.py does that for every unit test
+of the tool): a vault running beside them would otherwise be the deployment these tests ask about.
 """
 
 from __future__ import annotations
@@ -57,43 +57,12 @@ dv = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(dv)
 
 
-_run = subprocess.run
-
-
-def _nothing_runs_here(cmd, *args, **kwargs):
-    """What Docker answers on a host with no vault container, running or stopped; every other command runs.
-
-    The tool asks the running container for its version (`docker exec <web container> cat /app/VERSION`), then
-    a stopped one's image (`docker cp`). Let those reach the real Docker and a vault running on the test host
-    answers for the deployment under test: a newer one there makes every update here a refused downgrade."""
-    if isinstance(cmd, (list, tuple)) and cmd and cmd[0] == "docker":
-        text = bool(kwargs.get("text") or kwargs.get("universal_newlines") or kwargs.get("encoding"))
-        said = "Error response from daemon: No such container"
-        return subprocess.CompletedProcess(list(cmd), 1, "" if text else b"", said if text else said.encode())
-    return _run(cmd, *args, **kwargs)
-
-
-class _ToolsSubprocess:
-    """The subprocess module as dockvault.py alone sees it here: its run is _nothing_runs_here, the rest is the
-    real module. The test runner's own subprocess.run, and every other module's, is left as it is."""
-    run = staticmethod(_nothing_runs_here)
-
-    def __getattr__(self, name):
-        return getattr(subprocess, name)
-
-
 @pytest.fixture(autouse=True)
 def _hermetic(monkeypatch):
     """No host ACL changes, no Docker, no network -- the decisions under test need none of them."""
     monkeypatch.setattr(dv, "tighten_secret_file", lambda _path: True)
     monkeypatch.setattr(dv, "docker_available", lambda: (True, ""))
     monkeypatch.setattr(dv, "fetch_release_tags", lambda *a, **k: [])
-    monkeypatch.setattr(dv, "subprocess", _ToolsSubprocess())
-
-
-def test_only_the_tool_is_answered_for():
-    assert dv.subprocess.run is _nothing_runs_here and subprocess.run is _run
-    assert dv.subprocess.SubprocessError is subprocess.SubprocessError
 
 
 def _deployment(tmp_path, version, image=""):

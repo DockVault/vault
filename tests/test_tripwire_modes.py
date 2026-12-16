@@ -76,7 +76,7 @@ def test_two_detectors_have_a_mode_each_one_setting_on_the_records_page():
         spec = specs[tripwire.mode_key(detector_id)]
         assert (spec.kind, spec.choices, spec.default, spec.env) == ("enum", tripwire.MODES, "observe", spec.key)
         assert (spec.editable, spec.lockable, spec.reduction) == (reg.ADMIN, True, None)
-        assert (spec.level, spec.page, spec.since, spec.step_up) == (reg.ADVANCED, reg.MANAGED_PAGE, "0.38.0",
+        assert (spec.level, spec.page, spec.since, spec.step_up) == (reg.ADVANCED, reg.MANAGED_PAGE, "0.38.1",
                                                                       DETECTION)
         assert spec.label == tripwire.MODE_DETECTORS[detector_id][0]
         assert "block is not available in this release" in spec.help and spec.key.upper() in spec.help

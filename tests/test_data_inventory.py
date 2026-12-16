@@ -385,7 +385,7 @@ def test_each_email_0_36_0_added_has_its_row_marked_new_in_it():
     _emails_added_in("0.36.0", _EMAILS_ADDED_IN_0_36_0)
 
 
-# The emails 0.37.0 added: a key the catalog has beyond these and the sets before is one 0.38.0 added.
+# The emails 0.37.0 added: a key the catalog has beyond these and the sets before is one 0.38.1 added.
 _EMAILS_ADDED_IN_0_37_0 = frozenset({"admin_access_change", "contact_request_received"})
 
 
@@ -393,7 +393,7 @@ def test_each_email_0_37_0_added_has_its_row_marked_new_in_it():
     _emails_added_in("0.37.0", _EMAILS_ADDED_IN_0_37_0)
 
 
-def test_each_email_0_38_0_added_has_its_row_marked_new_in_it():
+def test_each_email_0_38_1_added_has_its_row_marked_new_in_it():
     # Read from the catalog itself, so an email a later change adds to the release fails here until the table says
     # whom it goes to and what it holds.
     from app.core.email_actions import ACTION_CATALOG
@@ -401,7 +401,7 @@ def test_each_email_0_38_0_added_has_its_row_marked_new_in_it():
     added = ({a["key"] for a in ACTION_CATALOG} - _EMAILS_IN_0_35_2 - _EMAILS_ADDED_IN_0_36_0
              - _EMAILS_ADDED_IN_0_37_0)
     assert added >= {"tripwire_alert", "tripwire_digest"}, added
-    _emails_added_in("0.38.0", added)
+    _emails_added_in("0.38.1", added)
 
 
 def test_the_sign_in_method_email_row_names_an_authenticator_app_turned_off_too():
@@ -432,13 +432,13 @@ def test_the_providers_row_says_whom_the_last_test_can_name_and_what_an_erase_do
     assert "replaced by the erase's placeholder" in row and "when the tester is erased" not in row
 
 
-def test_every_column_of_each_table_new_in_0_38_0_is_in_its_row_and_its_list_names_it():
+def test_every_column_of_each_table_new_in_0_38_1_is_in_its_row_and_its_list_names_it():
     # As for 0.36.0: a table the release adds names each of its columns in its row, so a column added later fails here
     # until the row says what it keeps; and the release's own list at the end names the table.
-    tables = re.findall(r"^\| `([a-z_]+)` \*\*New in 0\.38\.0\*\* \|", _text(), re.M)
+    tables = re.findall(r"^\| `([a-z_]+)` \*\*New in 0\.38\.1\*\* \|", _text(), re.M)
     assert "client_task_progress" in tables, tables
     missing = {table: _undescribed(table) for table in tables}
     assert not any(missing.values()), f"these rows say nothing of these columns of the model: {missing}"
-    release = _text().split("\n## What 0.38.0 added\n", 1)[1].split("\n## ", 1)[0]
+    release = _text().split("\n## What 0.38.1 added\n", 1)[1].split("\n## ", 1)[0]
     for table in tables:
         assert f"`{table}`" in release, table

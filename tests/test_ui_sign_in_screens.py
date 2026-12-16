@@ -486,6 +486,20 @@ def test_a_reload_while_a_providers_answer_is_finished_shows_the_form_and_says_w
     expect(page.locator("#login-error")).to_be_hidden()
 
 
+def _stand_in_session_holds(page: Page, token: str):
+    """No request made with the stand-in session's token reaches the vault: each is answered as one with nothing
+    there. The vault would refuse the token at the app's first request, and the page then signs out to the sign-in
+    screen, form and all, as at any sign-out: before the app is shown or just after it, in a race with the frames the
+    test reads. Answered so, nothing signs out, and every frame the test reads is this sign-in's. Routes added after
+    this one answer their own requests first."""
+    def nothing_there(route):
+        if route.request.headers.get("authorization") == f"Bearer {token}":
+            route.fulfill(status=404, json={"detail": "Not Found"})
+        else:
+            route.fallback()
+    page.route("**/*", nothing_there)
+
+
 @pytest.mark.ui
 @pytest.mark.parametrize("skin", ["v1", "v2"])
 def test_a_providers_answer_goes_from_the_hold_to_the_app_without_the_password_form(page: Page, skin):
@@ -493,6 +507,7 @@ def test_a_providers_answer_goes_from_the_hold_to_the_app_without_the_password_f
     hold is over with the app shown (a sign-in screen shown later on this page, at a sign-out, has its form)."""
     _watch(page, skin, DESKTOP)
     page.add_init_script(_FLOW_KEPT)
+    _stand_in_session_holds(page, "stand.in.token")
     page.route("**/auth/finish", lambda route: route.fulfill(status=200, json={"access_token": "stand.in.token"}))
     page.route("**/users/me", lambda route: route.fulfill(status=200, json={
         "id": "u-1", "username": "alice", "role": "user", "is_active": True}))
@@ -501,6 +516,10 @@ def test_a_providers_answer_goes_from_the_hold_to_the_app_without_the_password_f
                            timeout=15000)
     _never_the_form(_frames(page))
     assert page.evaluate("() => document.documentElement.hasAttribute('data-sign-in-hold')") is False
+    # The session held: still the app, a moment on, and the form never came after it.
+    page.wait_for_timeout(500)
+    assert page.evaluate("() => document.getElementById('dashboard-screen').classList.contains('active')")
+    _never_the_form(_frames(page))
 
 
 @pytest.mark.ui

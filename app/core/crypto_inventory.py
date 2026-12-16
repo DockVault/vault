@@ -30,7 +30,9 @@ from __future__ import annotations
 
 import base64
 import binascii
+import functools
 import json
+import os
 from typing import Iterable, Optional, Tuple
 
 from app.core import crypto_stores, crypto_suites
@@ -225,8 +227,39 @@ def providers(provider_set=None) -> dict:
             "in_use": in_use, "dropped": dropped, "libraries": libraries()}
 
 
+# Which OpenSSL an entry of ``libraries`` is: the one built into the cryptography package (its wheel carries its
+# own, which the crypto providers use), the system's, which Python's ssl module links (the web server's TLS), or the
+# one psycopg2-binary bundles with its libpq (the database connection's TLS).
+IN_CRYPTOGRAPHY = "cryptography"
+IN_PYTHON_SSL = "python-ssl"
+IN_LIBPQ = "libpq"
+
+
+@functools.lru_cache(maxsize=1)
+def _libpq_openssl() -> Optional[str]:
+    """The version of the OpenSSL psycopg2-binary bundles for libpq, read from that library: importing psycopg2 has
+    already loaded it, and asking it for its version opens no database connection. None when it cannot be read, as
+    when psycopg2 was built from source and libpq links the system's OpenSSL (said by the entry before). A library
+    cannot change under a running process, so it is read once."""
+    import ctypes
+    import glob
+
+    import psycopg2
+    bundled = os.path.join(os.path.dirname(os.path.dirname(psycopg2.__file__)), "psycopg2_binary.libs")
+    found = sorted(glob.glob(os.path.join(bundled, "libcrypto*")))
+    if len(found) != 1:
+        return None
+    version = ctypes.CDLL(found[0]).OpenSSL_version
+    version.restype, version.argtypes = ctypes.c_char_p, [ctypes.c_int]
+    text = version(0)       # OPENSSL_VERSION: "OpenSSL 3.5.5 27 Jan 2026"
+    return text.decode("ascii", "replace") if text else None
+
+
 def libraries() -> list:
-    """The crypto libraries this build links, with their versions (None where one cannot be read)."""
+    """The crypto libraries this build links, with their versions (None where one cannot be read). There are three
+    OpenSSLs, each said with ``linked_by``: the cryptography package's own, the system's, which Python's ssl module
+    (and so the web server's TLS) uses, and the one psycopg2-binary bundles with libpq for the database connection.
+    Their versions differ."""
     found = []
     try:
         import cryptography
@@ -235,9 +268,18 @@ def libraries() -> list:
         found.append({"name": "cryptography", "version": None})
     try:
         from cryptography.hazmat.backends.openssl.backend import backend
-        found.append({"name": "OpenSSL", "version": backend.openssl_version_text()})
+        found.append({"name": "OpenSSL", "version": backend.openssl_version_text(), "linked_by": IN_CRYPTOGRAPHY})
     except Exception:  # noqa: BLE001
-        found.append({"name": "OpenSSL", "version": None})
+        found.append({"name": "OpenSSL", "version": None, "linked_by": IN_CRYPTOGRAPHY})
+    try:
+        import ssl
+        found.append({"name": "OpenSSL", "version": ssl.OPENSSL_VERSION, "linked_by": IN_PYTHON_SSL})
+    except Exception:  # noqa: BLE001
+        found.append({"name": "OpenSSL", "version": None, "linked_by": IN_PYTHON_SSL})
+    try:
+        found.append({"name": "OpenSSL", "version": _libpq_openssl(), "linked_by": IN_LIBPQ})
+    except Exception:  # noqa: BLE001
+        found.append({"name": "OpenSSL", "version": None, "linked_by": IN_LIBPQ})
     return found
 
 

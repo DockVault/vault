@@ -2914,7 +2914,14 @@ function _sfError(node, msg) {
 // The two-factor set-up's QR code, larger, over the page (the set-up draws it about 260 px wide): a press anywhere,
 // Close or Escape puts it away, and the focus goes back to the code it was opened from. The keys go to it alone while
 // it is open (a dialog under it, Your account, keeps its own Escape and Tab for later), but for the session's
-// stay-or-sign-out warning, the one dialog painted over it.
+// stay-or-sign-out warning, the one dialog painted over it. A sign-out puts it away (_sfQrLargerPutAway), and if
+// something else takes it off the page, its key handler lets go at the next key instead of holding Escape and Tab.
+// The one open is put away through _sfQrLargerPutAway.open.
+function _sfQrLargerPutAway() {
+    const putAway = _sfQrLargerPutAway.open;
+    if (putAway) putAway(false);
+}
+
 function _sfQrLarger(src, from) {
     const shade = _el('div', 'sf-qr-large');
     shade.id = 'sf-qr-large';
@@ -2926,14 +2933,17 @@ function _sfQrLarger(src, from) {
     shade.appendChild(img);
     shade.appendChild(close);
     let open = true;
-    const done = () => {
+    // giveFocusBack: false at a sign-out, where the code it was opened from is going too.
+    const done = (giveFocusBack) => {
         if (!open) return;
         open = false;
+        if (_sfQrLargerPutAway.open === done) _sfQrLargerPutAway.open = null;
         document.removeEventListener('keydown', onKey, true);
         shade.remove();
-        if (from && document.body.contains(from)) from.focus();
+        if (giveFocusBack !== false && from && document.body.contains(from)) from.focus();
     };
     const onKey = (e) => {
+        if (!document.body.contains(shade)) { done(false); return; }
         if (e.key !== 'Escape' && e.key !== 'Tab') return;
         const warning = document.getElementById('session-expiry-modal');
         if (warning && warning.classList.contains('active')) return;
@@ -2942,8 +2952,10 @@ function _sfQrLarger(src, from) {
         if (e.key === 'Escape') done();
         else close.focus();
     };
-    close.addEventListener('click', done);
-    shade.addEventListener('click', done);
+    close.addEventListener('click', () => done());
+    shade.addEventListener('click', () => done());
+    _sfQrLargerPutAway();
+    _sfQrLargerPutAway.open = done;
     document.addEventListener('keydown', onKey, true);
     document.body.appendChild(shade);
     close.focus();
@@ -4284,6 +4296,7 @@ function logout(how, reason) {
     sessionAccess = null;
     isScopedTemp = false;
     showAdministrationElsewhere(null);   // the line said to this administrator goes with them
+    _sfQrLargerPutAway();   // the two-factor set-up's QR code, shown larger, and its hold on Escape and Tab
     if (window.AccountPages) AccountPages.sessionKnown(null);   // and the person's own pages, emptied
     // What this page knew of the changes this person's browser makes to their stored data, and what shows them.
     if (typeof ClientTasks !== 'undefined') { try { ClientTasks.clear(); } catch (_) {} }

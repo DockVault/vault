@@ -75,3 +75,45 @@ def test_a_failure_is_shown_in_full_outside_the_details(page: Page, activity_adm
     expect(failure).to_be_visible()
     expect(failure).to_contain_text("rows-missing: 3 rows of an hour are gone")
     expect(strip.locator(".act-integrity-more[open]")).to_have_count(0)
+
+
+@pytest.mark.parametrize("skin", ["v2", "v1"])
+def test_while_the_status_is_read_the_strip_holds_its_line_so_the_list_does_not_move(page: Page, activity_admin,
+                                                                                      skin):
+    """The status held back until the list is drawn: the strip already takes its one line, and the list's first row
+    stays where it is when the status arrives and is drawn."""
+    held = []
+    page.add_init_script(f"try {{ localStorage.setItem('ui', '{skin}'); }} catch (e) {{}}")
+    page.route(re.compile(r"/activity/integrity$"), lambda route: held.append(route))
+    login(page, activity_admin, width=1280, height=800)
+    open_activity(page)
+    strip = _strip(page)
+    expect(strip).to_have_attribute("data-state", "loading")
+    expect(strip).to_have_attribute("aria-busy", "true")
+    expect(strip).to_contain_text("Reading the audit log’s integrity")
+    expect(strip.locator(".act-integrity-hold")).to_be_hidden()           # its room only
+    page.wait_for_timeout(300)
+    before = rows(page).first.bounding_box()["y"]
+    tall = strip.bounding_box()["height"]
+    assert held, "the page asked for the status"
+    held[0].fulfill(status=200, content_type="application/json", body=json.dumps(STATUS))
+    expect(strip).to_have_attribute("data-state", "clean")
+    expect(strip.locator(".act-integrity-copy")).to_be_visible()
+    page.wait_for_timeout(300)
+    assert abs(rows(page).first.bounding_box()["y"] - before) <= 2, (skin, before)
+    assert abs(strip.bounding_box()["height"] - tall) <= 2, (skin, tall)
+    assert strip.get_attribute("aria-busy") is None
+
+
+@pytest.mark.parametrize("skin", ["v2", "v1"])
+def test_a_status_that_cannot_be_read_takes_the_strip_away(page: Page, activity_admin, skin):
+    page.add_init_script(f"try {{ localStorage.setItem('ui', '{skin}'); }} catch (e) {{}}")
+    page.route(re.compile(r"/activity/integrity$"), lambda route: route.fulfill(
+        status=500, content_type="application/json", body=json.dumps({"detail": "unavailable"})))
+    login(page, activity_admin, width=1280, height=800)
+    with page.expect_response(lambda r: "/activity/integrity" in r.url, timeout=15000):
+        open_activity(page)
+    strip = _strip(page)
+    expect(strip).to_be_hidden()
+    assert strip.get_attribute("data-state") is None and strip.get_attribute("aria-busy") is None
+    assert strip.inner_text() == ""
