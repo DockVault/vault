@@ -974,7 +974,9 @@
             codeBtn.disabled = false;
         });
         const code = field('Code from the email', 'text', 'one-time-code');
-        code.input.inputMode = 'numeric';
+        // The code has letters too: a phone shows its whole keyboard, and capitalizes nothing.
+        code.input.autocapitalize = 'none';
+        code.input.spellcheck = false;
         body.append(codeBtn, status, code.row);
 
         const stored = (() => {

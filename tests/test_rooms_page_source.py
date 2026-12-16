@@ -161,3 +161,10 @@ def test_an_account_from_outside_asks_the_dashboard_for_nothing_it_is_refused():
     counts = src[src.index("async function loadDashboardCounts("):src.index("async function loadDashboardStats(")]
     assert counts.index("currentUser.role === 'external' && !hasPermission('TEMP_CREDS_VIEW')") < counts.index(
         "apiRequest('/temp-creds/list'")
+
+
+def test_the_invitations_code_can_be_typed_on_a_phone():
+    """The emailed code has letters in it: a numeric keypad, which a phone showed, could not type it."""
+    flow = _function(_read("static", "js", "rooms.js"), "initInviteFlow")
+    assert "const code = field('Code from the email', 'text', 'one-time-code');" in flow
+    assert "inputMode" not in flow and "code.input.autocapitalize = 'none';" in flow
