@@ -376,6 +376,159 @@ def test_under_the_personal_profile_a_vault_that_took_the_whole_1_gib_leaves_no_
     assert len(_rows(people.w, "vaults", owner_id=people.mia)) == 1 and not _rows(people.w, "receivers")
 
 
+# The count's sentence under the personal profile (one vault, the deployment's default), for a link as for a vault.
+ONE_VAULT_REACHED = ("You have reached the maximum of 1 vault(s) per account. Delete a vault or ask an administrator "
+                     "to raise the limit.")
+
+
+def _revoke(w, user_id, receiver_id):
+    """POST /receivers/{id}/revoke, the real route: the link stops, its vault and what it received stay."""
+    with w.factory() as db:
+        user = db.get(m.User, user_id)
+        return run_coroutine(_raw(api.revoke_receiver)(receiver_id=uuid.UUID(str(receiver_id)), request=_request(),
+                                                       current_user=user, db=db))
+
+
+def _end_link(w, user_id, made, how):
+    """End the link ``made`` (its create's answer): ``revoked`` through its route, ``expired`` or ``used up`` in its
+    row, as time and its senders would; or ``paused``, which leaves it live."""
+    from datetime import datetime, timedelta
+    if how == "revoked":
+        _revoke(w, user_id, made["id"])
+        return
+    values = {"expired": {"expires_at": datetime.utcnow() - timedelta(minutes=1)},
+              "used up": {"max_uploads": 1, "upload_count": 1}, "paused": {"paused": True}}[how]
+    with w.factory() as db:
+        row = db.get(m.Receiver, uuid.UUID(str(made["id"])))
+        for key, value in values.items():
+            setattr(row, key, value)
+        db.commit()
+
+
+def _refused_link(w, user_id, tag):
+    with pytest.raises(api.HTTPException) as refused:
+        _create_link(w, user_id, tag)
+    return refused.value.status_code, refused.value.detail
+
+
+def _counted(w, user_id):
+    """The vaults ``user_id`` owns as the vault count counts them (what the host command's limits answers)."""
+    with w.factory() as db:
+        return al.use(db, db.get(m.User, user_id))["vaults"]
+
+
+@pytest.mark.parametrize("how", ["revoked", "expired", "used up"])
+def test_under_the_personal_profile_an_ended_links_vault_counts_again_and_refuses_the_next_link(people, monkeypatch,
+                                                                                                how):
+    """With her one vault, mia makes an upload link, whose vault does not count while the link is live. The link
+    ends (revoked, expired or used up), and its vault, which stays with what it received, counts again: she owns
+    more vaults than her one, so her next link is refused by the count (409) with the count's sentence, as a second
+    ordinary vault is, and nothing is made."""
+    tag = _personal_links(people.w, monkeypatch, people.mia)
+    _create_sized(people.w, people.mia, 0.5)
+    made = _create_link(people.w, people.mia, tag)
+    assert _counted(people.w, people.mia) == 1
+    _end_link(people.w, people.mia, made, how)
+    assert _counted(people.w, people.mia) == 2
+    assert _refused_link(people.w, people.mia, tag) == (409, ONE_VAULT_REACHED)
+    with pytest.raises(api.HTTPException) as second:
+        _create_sized(people.w, people.mia, 0.1, "A second")
+    assert (second.value.status_code, second.value.detail) == (409, ONE_VAULT_REACHED)
+    assert len(_rows(people.w, "vaults", owner_id=people.mia)) == 2 and len(_rows(people.w, "receivers")) == 1
+
+
+def test_under_the_personal_profile_a_paused_links_vault_is_still_not_counted(people, monkeypatch):
+    """A paused link is live (it keeps its vault and its size, as the cap on active links counts it): its vault still
+    does not count, the next link is made, and a second ordinary vault is still refused."""
+    tag = _personal_links(people.w, monkeypatch, people.mia)
+    _create_sized(people.w, people.mia, 0.5)
+    _end_link(people.w, people.mia, _create_link(people.w, people.mia, tag), "paused")
+    assert _counted(people.w, people.mia) == 1
+    assert _create_link(people.w, people.mia, tag)["token"]
+    with pytest.raises(api.HTTPException) as second:
+        _create_sized(people.w, people.mia, 0.1, "A second")
+    assert (second.value.status_code, second.value.detail) == (409, ONE_VAULT_REACHED)
+    assert len(_rows(people.w, "vaults", owner_id=people.mia)) == 3
+
+
+@pytest.mark.parametrize("vaults_first", [1, 0])
+def test_under_the_personal_profile_making_and_revoking_links_stops_once_past_the_one_vault(people, monkeypatch,
+                                                                                            vaults_first):
+    """Make a link, revoke it, make another: each revoked link's vault stays and counts again, so the loop gives no
+    vault past the one beside the live links. With her one vault, the second link is refused; with none, the first
+    revoked link's vault is her one, the second link is made (she is at her limit, not past it), and the third is
+    refused. The cap on active links frees each revoked one, so it is not what stops the loop."""
+    tag = _personal_links(people.w, monkeypatch, people.mia)
+    if vaults_first:
+        _create_sized(people.w, people.mia, 0.5)
+    for _ in range(2 - vaults_first):
+        _revoke(people.w, people.mia, _create_link(people.w, people.mia, tag)["id"])
+    with people.w.factory() as db:
+        assert api._receiver_active_count(db, people.mia) == 0
+    assert _counted(people.w, people.mia) == 2
+    assert _refused_link(people.w, people.mia, tag) == (409, ONE_VAULT_REACHED)
+    assert len(_rows(people.w, "vaults", owner_id=people.mia)) == 2
+    assert len(_rows(people.w, "receivers")) == 2 - vaults_first
+
+
+def test_under_the_personal_profile_a_links_count_is_asked_again_in_the_owners_turn(people, monkeypatch):
+    """The early answer let through (two creates at once both pass it): the count asked again under the owner's turn,
+    just before the drop vault is added, refuses a person past their one vault (409), and no vault or link is made.
+    tests/test_account_limits_pg.py runs two creates at once on PostgreSQL."""
+    tag = _personal_links(people.w, monkeypatch, people.mia)
+    _create_sized(people.w, people.mia, 0.5)
+    _revoke(people.w, people.mia, _create_link(people.w, people.mia, tag)["id"])
+    monkeypatch.setattr(api, "_enforce_vault_count", lambda *a, **k: None)
+    assert _refused_link(people.w, people.mia, tag) == (409, ONE_VAULT_REACHED)
+    assert len(_rows(people.w, "vaults", owner_id=people.mia)) == 2 and len(_rows(people.w, "receivers")) == 1
+
+
+def test_under_the_personal_profile_live_links_get_no_storage_past_the_1_gib(people, monkeypatch):
+    """The storage stays the bound on what links' vaults take: a vault of the 1 GiB less 1 MiB, then a link of 1 MiB
+    (made: its vault is not counted), and a second link is refused by the storage (400), not the count, and makes
+    nothing."""
+    tag = _personal_links(people.w, monkeypatch, people.mia)
+    _create_sized(people.w, people.mia, (GIB - MIB) / GIB, "Nearly all of it")
+    assert _create_link(people.w, people.mia, tag)["token"]
+    status, detail = _refused_link(people.w, people.mia, tag)
+    assert status == 400 and "exceeds the maximum size" in detail, detail
+    assert len(_rows(people.w, "vaults", owner_id=people.mia)) == 2 and len(_rows(people.w, "receivers")) == 1
+
+
+def test_the_readme_and_the_env_example_say_a_live_links_vault_is_beside_the_one_and_an_ended_ones_counts():
+    def words(text):
+        return " ".join(line.lstrip("# ").strip() for line in text.splitlines())
+    readme = words((ROOT / "README.md").read_text(encoding="utf-8"))
+    example = words((ROOT / ".env.example").read_text(encoding="utf-8"))
+    assert ("under `DEPLOYMENT_PROFILE=personal` the vault of a live upload link is not counted among them, so it "
+            "exists beside the one vault") in readme
+    assert ("it counts again once the link is revoked, expires or is used up, and a person whose vaults then count "
+            "past their limit makes no new link until they delete one") in readme
+    assert ("the vault of a live upload link not counted as one of their vaults, so it exists beside their one vault "
+            "(its size is set aside from the 1 GB, and the files it receives count toward it), and counted again once "
+            "the link is revoked, expires or is used up") in example
+    assert "an upload link's vault is not counted among them" not in readme
+    assert "an upload link's vault not counted as one of their vaults" not in example
+
+
+@pytest.mark.parametrize("how", [None, "revoked", "expired"])
+def test_under_the_default_profile_a_links_vault_counts_live_or_ended(people, monkeypatch, how):
+    """The default profile is unchanged: an upload link's vault counts as any vault its owner owns, whether its link
+    is live or ended, and a link is refused at the vault count, not only past it."""
+    monkeypatch.setattr(api, "_enforce_step_up", lambda *a, **k: None)
+    _settings(people.w, public_receivers_enabled=True)
+    tag = _receiver_tag(people.w)
+    _own(people.w, people.mia, vault_limit=2)
+    _create(people.w, people.mia)
+    made = _create_link(people.w, people.mia, tag)
+    if how:
+        _end_link(people.w, people.mia, made, how)
+    assert _counted(people.w, people.mia) == 2
+    assert _refused_link(people.w, people.mia, tag) == (
+        409, "You have reached your limit of 2 vault(s): you own 2. Delete a vault to make another.")
+    assert len(_rows(people.w, "vaults", owner_id=people.mia)) == 2 and len(_rows(people.w, "receivers")) == 1
+
+
 def test_both_creates_pass_the_recheck_into_the_service():
     tree = ast.parse(API.read_text(encoding="utf-8"))
     for route in ("create_vault", "create_receiver"):
@@ -383,10 +536,12 @@ def test_both_creates_pass_the_recheck_into_the_service():
         (call,) = [n for n in ast.walk(node) if isinstance(n, ast.Call) and ast.unparse(n.func).endswith(
             "vault_service.create_vault")]
         # A vault's create passes its type too: a zero-knowledge one is asked the creator's extra again in the turn.
-        # An upload link's drop vault says whether it counts (under the personal profile it does not).
+        # An upload link's drop vault says whether it counts (under the personal profile not while its link is live,
+        # and the link is refused only to a person past the count, early and in the turn).
         size = "requested_size, vault_type" if route == "create_vault" else "int(total_bytes), counted=counted"
         assert f"**_create_in_turn(db, current_user, {size})" in ast.unparse(call), route
-        early = _lines(node, "_enforce_vault_count(db, current_user)")
+        asked = "_enforce_vault_count(db, current_user" + (")" if route == "create_vault" else ", past=not counted)")
+        early = _lines(node, asked)
         assert early and early[0] < call.lineno, route
         # The grant is written in the insert's transaction (with_vault), never after the service committed.
         assert not [n for n in ast.walk(node) if isinstance(n, ast.Call) and ast.unparse(n.func) == "_write_vault_grant"
@@ -404,12 +559,13 @@ def test_every_create_takes_the_owners_turn_asks_the_budget_under_it_and_writes_
     """With no vault count for mia (her own: none), a create still takes her turn, asks the allocation budget again
     under it, and its commit carries the vault's grant: a second create meanwhile waits for the turn and then counts
     the first's grant (tests/test_account_limits_pg.py runs the two at once). So does an upload link's under the
-    personal profile, where its drop vault is not counted and the count is not asked at all, though mia has one."""
+    personal profile, where its drop vault is not counted while its link is live: there the count is asked early and
+    again under the turn, before the budget, and lets mia, at her one vault and not past it, make the link."""
     from sqlalchemy import event
     from sqlalchemy.orm import Session
     if route == "personal link":
         tag = _personal_links(people.w, monkeypatch, people.mia)
-        _create_sized(people.w, people.mia, 0.5)                   # her one vault: a count asked would refuse
+        _create_sized(people.w, people.mia, 0.5)                   # her one vault: at the count, not past it
     else:
         _own(people.w, people.mia, vault_limit=-1)
     if route == "link":
@@ -441,10 +597,12 @@ def test_every_create_takes_the_owners_turn_asks_the_budget_under_it_and_writes_
     finally:
         event.remove(Session, "before_commit", committing)
     size = int(0.001 * GIB) if route == "vault" else MIB
-    grants = 2 if route == "personal link" else 1
-    assert events[:4] == [("budget", size), ("turn", people.mia), ("budget", size), ("commit", grants)], events
     if route == "personal link":
-        assert ("count", people.mia) not in events, events
+        assert events[:6] == [("count", people.mia), ("budget", size), ("turn", people.mia), ("count", people.mia),
+                              ("budget", size), ("commit", 2)], events
+        assert len(_rows(people.w, "receivers")) == 1
+        return
+    assert events[:4] == [("budget", size), ("turn", people.mia), ("budget", size), ("commit", 1)], events
 
 
 def test_the_budget_is_asked_again_in_the_owners_turn_and_a_second_create_past_it_makes_nothing(people,

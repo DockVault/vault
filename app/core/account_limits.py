@@ -18,9 +18,12 @@ again):
 - ``vault_limit``: NULL follows ``max_vaults_per_user`` (0 there: no limit), -1 no limit, N >= 0 vaults the person
   owns. Asked at every create of a vault the person will own (POST /vaults, an upload link's drop vault) and asked
   again in the insert's transaction, under the person's turn (take_vault_turn), so that two creates at once cannot
-  pass it together. Under the personal profile an upload link's drop vault does not count toward it, and its create
-  does not ask it (drop_vaults_counted): what the link receives counts toward the storage limit there, as everything
-  stored in the person's vaults does, and its size is allocated from the person's storage as any vault's is.
+  pass it together. Under the personal profile the drop vault of a live upload link (not revoked, expired or used
+  up: live_link) does not count toward it, and counts again once its link ends (drop_vaults_counted): what the link
+  receives counts toward the storage limit there, as everything stored in the person's vaults does, and its size is
+  allocated from the person's storage as any vault's is. A link's create there is refused only to a person already
+  past the count (more vaults counted than it), early and again under the turn, so links ended one after another
+  cannot add vaults past it.
 - ``file_size_limit_bytes``: NULL follows the deployment's file size (MAX_FILE_SIZE_MB, lowered by
   ``max_file_size``, MB), N bytes, never above MAX_FILE_SIZE_MB. The vault owner's applies to every file stored in
   their vaults, whoever sends it.
@@ -653,22 +656,38 @@ def entitlements(db, user, *, blob: Optional[dict] = None) -> dict:
 
 def drop_vaults_counted() -> bool:
     """Whether an upload link's drop vault (the vault a ``receivers`` row wraps, one to one, for its life) counts
-    toward its owner's vault count, and its create asks the count. Under the personal profile it does not: what the
-    link receives counts toward the storage limit, which stored bytes count there (deployment_profile, STORED pinned
-    on). Elsewhere it does, as any vault the person owns."""
+    toward its owner's vault count while its link is live, and its create asks the count as any vault's does. Under
+    the personal profile it does not: what the link receives counts toward the storage limit, which stored bytes count
+    there (deployment_profile, STORED pinned on); its vault counts again once the link ends (owned_vaults), and the
+    link's create is refused only to a person already past the count. Elsewhere it counts, as any vault the person
+    owns."""
     from app.core import deployment_profile
     return not deployment_profile.is_personal()
 
 
+def live_link(now=None) -> tuple:
+    """The conditions on ``receivers`` of an upload link that is live: not revoked, not expired, not used up. A paused
+    link is live: it keeps its vault and its size. The links the cap on active links counts
+    (api_server._receiver_active_count), and those whose drop vaults owned_vaults leaves out under the personal
+    profile. ``now``: naive UTC, as the rows keep it (default the current time)."""
+    from datetime import datetime
+    from sqlalchemy import or_
+    from app.core.models import Receiver
+    now = now or datetime.utcnow()
+    return (Receiver.revoked.is_(False), or_(Receiver.expires_at.is_(None), Receiver.expires_at > now),
+            or_(Receiver.max_uploads.is_(None), Receiver.upload_count < Receiver.max_uploads))
+
+
 def owned_vaults(db, owner_id) -> int:
     """How many active vaults ``owner_id`` owns that count toward their vault count: every one, but under the
-    personal profile not an upload link's drop vault (drop_vaults_counted). A drop vault whose link row is not yet
-    written (its create commits the vault first) counts until it is."""
+    personal profile not the drop vault of a live upload link (drop_vaults_counted, live_link). The vault of a link
+    revoked, expired or used up counts again; so does a drop vault whose link row is not yet written (its create
+    commits the vault first), until it is."""
     from sqlalchemy import exists
     from app.core.models import Receiver, Vault
     query = db.query(Vault).filter(Vault.owner_id == owner_id, Vault.is_active == True)  # noqa: E712
     if not drop_vaults_counted():
-        query = query.filter(~exists().where(Receiver.vault_id == Vault.id))
+        query = query.filter(~exists().where(Receiver.vault_id == Vault.id, *live_link()))
     return query.count()
 
 
@@ -810,18 +829,20 @@ def take_stored_turn(db, owner_id) -> None:
         settings_store.forget(db)
 
 
-def recheck_vault_count(db, owner, limits) -> Optional[str]:
+def recheck_vault_count(db, owner, limits, *, past: bool = False) -> Optional[str]:
     """In a create's transaction, just before its vault is added: take the owner's turn (always: the allocation
     budget is asked under it next) and count again. The refusal when the owner is at their vault count (``db`` rolled
     back, the turn let go), else None. ``limits``: the owner's Limits, or a callable that works them out, called
-    once the turn is taken, so a default saved while the create waited for it is the one that holds."""
+    once the turn is taken, so a default saved while the create waited for it is the one that holds. ``past``: refused
+    only when the owner is past the count (more vaults counted than it), not at it: an upload link's drop vault under
+    the personal profile, which does not count while its link is live (drop_vaults_counted)."""
     take_vault_turn(db, owner.id)
     if callable(limits):
         limits = limits()
     if limits.vaults is None:
         return None
     owned = owned_vaults(db, owner.id)
-    if owned >= limits.vaults:
+    if (owned > limits.vaults) if past else (owned >= limits.vaults):
         db.rollback()
         return vaults_refusal(limits.vaults, owned, own_value=getattr(owner, "vault_limit", None) is not None,
                               actor=owner)

@@ -288,7 +288,7 @@ def test_a_zero_knowledge_create_and_a_public_link_say_nothing_of_the_owners_ext
                                  "Public links cannot be made or changed in this session.")
 
     # The create's own recheck, in its transaction, and moving a link's expiry, say it the same way.
-    monkeypatch.setattr(account_limits, "recheck_vault_count", lambda db, owner, limits: None)
+    monkeypatch.setattr(account_limits, "recheck_vault_count", lambda db, owner, limits, past=False: None)
     monkeypatch.setattr(account_limits, "recheck_entitled", lambda db, owner, extra: False)
     monkeypatch.setattr(api, "_vault_count_limits", lambda db, owner: None)
     tag = SimpleNamespace(is_active=True)

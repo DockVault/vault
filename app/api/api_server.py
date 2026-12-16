@@ -3931,16 +3931,18 @@ def _vault_count_limits(db: Session, owner: User):
     return account_limits.effective_limits(db, owner, exempt=_is_budget_exempt(owner))
 
 
-def _enforce_vault_count(db: Session, owner: User) -> None:
+def _enforce_vault_count(db: Session, owner: User, *, past: bool = False) -> None:
     """Reject (409) creating a vault past this account's vault count: its own (users.vault_limit) or the deployment's
     per-user cap. Full admins are exempt. Only ACTIVE, OWNED vaults count (delete is a hard delete, so the count is
     exact). The early answer: the create asks again in its insert's transaction, under the owner's turn
-    (_create_in_turn), so two creates at once cannot both pass it."""
+    (_create_in_turn), so two creates at once cannot both pass it. ``past``: rejected only when the owner is already
+    past the count (more vaults counted than it), not at it: an upload link under the personal profile, whose drop
+    vault does not count while the link is live (account_limits.drop_vaults_counted)."""
     limits = _vault_count_limits(db, owner)
     if limits.vaults is None:
         return
     count = account_limits.owned_vaults(db, owner.id)
-    if count >= limits.vaults:
+    if (count > limits.vaults) if past else (count >= limits.vaults):
         raise HTTPException(
             status_code=409,
             detail=account_limits.vaults_refusal(limits.vaults, count,
@@ -3955,8 +3957,10 @@ def _create_in_turn(db: Session, owner: User, size: int, vault_type: str = "stan
     _enforce_vault_size) again under it; ``with_vault`` writes the owner's grant in that same transaction, before its
     commit. So two creates at once cannot together pass the count or the budget: the second counts the first's vault
     and its grant. A refusal rolls the transaction back, letting the turn go. Nothing is read until the service calls
-    them. ``counted`` False (an upload link's drop vault under the personal profile: account_limits.
-    drop_vaults_counted): the turn is taken and the budget asked under it, the count not.
+    them. ``counted`` False (an upload link's drop vault under the personal profile, not counted while its link is
+    live: account_limits.drop_vaults_counted): the count is asked under the turn as the early answer asks it, refusing
+    only an owner already past it (more vaults counted than it), so links ended one after another add no vault past
+    it; the budget is asked as for any vault.
 
     For a zero-knowledge vault (``vault_type``) the recheck also reads again, under the turn, whether the owner's
     account still includes zero-knowledge vaults (400, as _resolve_vault_type_for_create): a change of it takes the
@@ -3965,12 +3969,10 @@ def _create_in_turn(db: Session, owner: User, size: int, vault_type: str = "stan
     zero-knowledge vaults again against the plan's cap (400, as _enforce_zk_vault_cap) under the deployment's turn at
     them, held to the commit: two people's creates at once cannot together pass it."""
     def recheck():
-        if counted:
-            refusal = account_limits.recheck_vault_count(db, owner, lambda: _vault_count_limits(db, owner))
-            if refusal:
-                raise HTTPException(status_code=409, detail=refusal)
-        else:
-            account_limits.take_vault_turn(db, owner.id)
+        refusal = account_limits.recheck_vault_count(db, owner, lambda: _vault_count_limits(db, owner),
+                                                     past=not counted)
+        if refusal:
+            raise HTTPException(status_code=409, detail=refusal)
         if vault_type == "zero_knowledge" and not account_limits.recheck_entitled(db, owner,
                                                                                   account_limits.ZERO_KNOWLEDGE):
             db.rollback()
@@ -19358,12 +19360,11 @@ def _receiver_admin_dict(r, tag, owner) -> dict:
 def _receiver_active_count(db, owner_id) -> int:
     """Active receivers held by a user. 'Active' = not revoked, not expired, not exhausted (a paused
     receiver still counts — it holds a vault + budget)."""
-    from sqlalchemy import func as _f, or_ as _or
-    now = datetime.utcnow()
+    from sqlalchemy import func as _f
+    # The conditions are account_limits.live_link's: under the personal profile, the vaults of the links counted
+    # here are those the vault count leaves out.
     return int(db.query(_f.count(Receiver.id)).filter(
-        Receiver.owner_id == owner_id, Receiver.revoked.is_(False),
-        _or(Receiver.expires_at.is_(None), Receiver.expires_at > now),
-        _or(Receiver.max_uploads.is_(None), Receiver.upload_count < Receiver.max_uploads)).scalar() or 0)
+        Receiver.owner_id == owner_id, *account_limits.live_link()).scalar() or 0)
 
 
 def _receiver_random_vault_name() -> str:
@@ -19471,11 +19472,12 @@ async def create_receiver(
         raise HTTPException(status_code=409,
                             detail=f"You have reached your limit of {cap} active upload links. Revoke one first.")
     # The drop vault below is the person's own, and counts toward their vault count as any vault they own does, but
-    # under the personal profile, where it does not count and its create does not ask the count (what it receives
-    # counts toward the storage limit there): app/core/account_limits.py, drop_vaults_counted.
+    # under the personal profile, where it does not count while the link is live (what it receives counts toward the
+    # storage limit there) and counts again once the link ends: there the link is refused only to a person already
+    # past the count, so links revoked one after another add no vault past it. app/core/account_limits.py,
+    # drop_vaults_counted.
     counted = account_limits.drop_vaults_counted()
-    if counted:
-        _enforce_vault_count(db, current_user)
+    _enforce_vault_count(db, current_user, past=not counted)
 
     overrides = payload.model_dump(exclude_unset=True)
     for k in ("tag_id", "label", "message"):

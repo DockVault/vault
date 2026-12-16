@@ -625,8 +625,10 @@ docker exec vault python -m app.core.host_operator limits --username ada
 - `set-limits` gives one person limits of their own: `--storage-gb` (how much they may allocate to vaults;
   with the setting `storage_counts_stored_bytes` on, also how much the vaults they own may store, so a limit
   lowered below what they allocated stops new uploads into them), `--vaults` (how many vaults they may own;
-  under `DEPLOYMENT_PROFILE=personal` an upload link's vault is not counted among them, while its size is set
-  aside from their storage and the files it receives count toward it) and `--file-size-mb` (the largest file
+  under `DEPLOYMENT_PROFILE=personal` the vault of a live upload link is not counted among them, so it exists
+  beside the one vault, while its size is set aside from their storage and the files it receives count toward
+  it; it counts again once the link is revoked, expires or is used up, and a person whose vaults then count past
+  their limit makes no new link until they delete one) and `--file-size-mb` (the largest file
   their vaults take, whoever sends it), each a number or `default` to follow the deployment's again; an option
   left out stays as it is. A file size above `MAX_FILE_SIZE_MB`, or a storage limit above `MAX_STORAGE_GB`, is
   refused. Lowering a limit below what the person uses keeps everything they have, readable; only what is new
