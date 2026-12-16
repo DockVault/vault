@@ -13,16 +13,22 @@ name: Release
 # newest release of a line, and `:latest` and GitHub's "latest release" only for the highest version
 # there is. It decides that again immediately before authentication, from refs fetched at that
 # moment, because another release may have been tagged while this one was being tested.
+#
+# Started by hand, on a commit that is not tagged yet, the workflow is a practice run: the gate, the
+# build and the scans as they are, then the job `practice` in place of `sign-web-files` and `publish`.
+# It signs with a key it throws away, copies the image to a registry that ends with the job, and
+# publishes nothing. The suites are not run again; they have workflows of their own to start by hand.
 
 on:
   push:
     tags: ["v*.*.*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-publication-${{ github.repository }}
+  group: release-publication-${{ github.repository }}${{ github.event_name == 'workflow_dispatch' && '-practice' || '' }}
   queue: max
   cancel-in-progress: false
 
@@ -52,10 +58,15 @@ jobs:
             "+refs/heads/release/*:refs/remotes/origin/release/*" \
             "+refs/tags/v*:refs/tags/v*"
 
+      - name: Stand in for the release tag
+        id: stand_in
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        run: bash .github/scripts/practice_release.sh "$GITHUB_OUTPUT"
+
       - name: Validate tag, version, commit, and ancestry
         id: gate
         env:
-          RELEASE_REF: ${{ github.ref }}
+          RELEASE_REF: ${{ steps.stand_in.outputs.ref || github.ref }}
           RELEASE_SHA: ${{ github.sha }}
           REPOSITORY_OWNER: ${{ github.repository_owner }}
         run: |
@@ -72,6 +83,7 @@ jobs:
   tests:
     name: Required full Docker integration
     needs: validate
+    if: ${{ github.event_name == 'push' }}
     uses: ./.github/workflows/tests.yml
     with:
       expected_sha: ${{ needs.validate.outputs.sha }}
@@ -81,6 +93,7 @@ jobs:
   setup:
     name: Required full setup lifecycle
     needs: validate
+    if: ${{ github.event_name == 'push' }}
     uses: ./.github/workflows/setup-matrix.yml
     with:
       expected_sha: ${{ needs.validate.outputs.sha }}
@@ -90,7 +103,10 @@ jobs:
   build:
     name: Build and scan the tested SHA
     needs: [validate, tests, setup]
-    if: ${{ success() }}
+    # A release needs all three. A practice run skips the two suites, and a skipped job is no success.
+    if: >-
+      ${{ (github.event_name == 'push' && success())
+      || (github.event_name == 'workflow_dispatch' && !cancelled() && needs.validate.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -132,6 +148,10 @@ jobs:
             "+refs/heads/main:refs/remotes/origin/main" \
             "+refs/heads/release/*:refs/remotes/origin/release/*" \
             "+refs/tags/v*:refs/tags/v*"
+
+      - name: Stand in for the release tag
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        run: bash .github/scripts/practice_release.sh "$GITHUB_OUTPUT"
 
       - name: Validate publication inputs before build
         id: publish_gate
@@ -398,7 +418,7 @@ jobs:
   sign-web-files:
     name: Sign the list of web files
     needs: [validate, build]
-    if: ${{ success() }}
+    if: ${{ github.event_name == 'push' && success() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: web-files-signing
@@ -488,7 +508,7 @@ jobs:
   publish:
     name: Publish tested SHA
     needs: [validate, tests, setup, build, sign-web-files]
-    if: ${{ success() }}
+    if: ${{ github.event_name == 'push' && success() }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -800,3 +820,274 @@ jobs:
             dockvault-${{ needs.validate.outputs.tag }}-webfiles.json.sig
             dockvault-verify-status.json
             dockvault-verify-status.json.sig
+
+  # A practice run's last job: what `sign-web-files` and `publish` do, with their own steps, as far as it
+  # can be done without the key and without publishing. It names no environment and reads no secret, its
+  # token may only read the repository, and the one registry it writes to ends with it.
+  practice:
+    name: Practise signing and publishing
+    needs: [validate, build]
+    # `build` ran although the two suites were skipped, and success() would count those.
+    if: ${{ github.event_name == 'workflow_dispatch' && !cancelled() && needs.build.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+
+    services:
+      practice-registry:
+        image: registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373 # 2
+        ports:
+          - 5000:5000
+
+    env:
+      IMAGE: localhost:5000/dockvault/vault
+      PLATFORMS: linux/amd64,linux/arm64
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.validate.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify the practice checkout
+        env:
+          EXPECTED_SHA: ${{ needs.validate.outputs.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+
+      - name: Fetch the list of web files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-web-files
+          path: ${{ runner.temp }}/web-files
+
+      - name: Write the status file
+        shell: bash
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+          STATUS: ${{ runner.temp }}/web-files/dockvault-verify-status.json
+        run: |
+          set -euo pipefail
+          issued="$(TZ=UTC git show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ HEAD)"
+          python3 .github/scripts/status_file.py docs/upgrade-matrix.json --version "$VERSION" \
+            --issued-at "$issued" --output "$STATUS"
+
+      - name: Refuse a list that is not this release's
+        shell: bash
+        env:
+          LIST: ${{ runner.temp }}/web-files/dockvault-${{ needs.validate.outputs.tag }}-webfiles.json
+          TAG: ${{ needs.validate.outputs.tag }}
+          SOURCE_REVISION: ${{ needs.validate.outputs.sha }}
+          INDEX: ${{ needs.build.outputs.index }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, sys
+          env = os.environ
+          with open(env["LIST"], encoding="ascii") as listed:
+              doc = json.load(listed)
+          expected = {"tag": env["TAG"], "version": env["TAG"][1:], "source_revision": env["SOURCE_REVISION"]}
+          wrong = [name for name, value in expected.items() if doc.get(name) != value]
+          if doc.get("image", {}).get("index_digest") != env["INDEX"]:
+              wrong.append("image")
+          if wrong:
+              print("::error::the list names " + " and ".join(f"not this release's {name}" for name in wrong))
+              sys.exit(1)
+          PY
+
+      # The signer refuses a key that security/web-files-keys.json does not list, so this checkout's copy
+      # is made to list the throwaway key, and only that. The key stays in this shell.
+      - name: Sign with a key made here and thrown away
+        shell: bash
+        env:
+          LIST: ${{ runner.temp }}/web-files/dockvault-${{ needs.validate.outputs.tag }}-webfiles.json
+          STATUS: ${{ runner.temp }}/web-files/dockvault-verify-status.json
+        run: |
+          set -euo pipefail
+          WEB_FILES_SIGNING_KEY="$(openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384)"
+          export WEB_FILES_SIGNING_KEY
+          openssl pkey -pubout -outform DER <<< "$WEB_FILES_SIGNING_KEY" | python3 -c '
+          import base64, hashlib, json, sys
+          spki = sys.stdin.buffer.read()
+          json.dump([{"keyid": hashlib.sha256(spki).hexdigest(), "spki": base64.b64encode(spki).decode(),
+                      "note": "practice run"}], open("security/web-files-keys.json", "w"))
+          '
+          python3 .github/scripts/sign_web_manifest.py "$LIST" --output "${LIST}.sig"
+          python3 .github/scripts/sign_web_manifest.py "$STATUS" --output "${STATUS}.sig"
+
+      # Not with the signer's own check: from the files alone, as anyone who has the public key would.
+      - name: Check the signatures with that key's public half
+        shell: bash
+        env:
+          LIST: ${{ runner.temp }}/web-files/dockvault-${{ needs.validate.outputs.tag }}-webfiles.json
+          STATUS: ${{ runner.temp }}/web-files/dockvault-verify-status.json
+        run: |
+          set -euo pipefail
+          python3 -c 'import base64, json, sys
+          key, = json.load(open("security/web-files-keys.json"))
+          sys.stdout.buffer.write(base64.b64decode(key["spki"]))' > "$RUNNER_TEMP/practice-public.der"
+          for signed in "$LIST" "$STATUS"; do
+            # r and s, 48 bytes each, as the two positive integers openssl reads.
+            python3 -c 'import base64, json, sys
+          raw = base64.b64decode(json.load(open(sys.argv[1]))["sig"])
+          assert len(raw) == 96
+          ints = [int.from_bytes(raw[at:at + 48], "big") for at in (0, 48)]
+          ints = [i.to_bytes(i.bit_length() // 8 + 1, "big") for i in ints]
+          body = b"".join(bytes([2, len(i)]) + i for i in ints)
+          sys.stdout.buffer.write(bytes([0x30, len(body)]) + body)' "${signed}.sig" > "$RUNNER_TEMP/practice-signature.der"
+            openssl dgst -sha384 -verify "$RUNNER_TEMP/practice-public.der" -keyform DER \
+              -signature "$RUNNER_TEMP/practice-signature.der" "$signed"
+          done
+
+      - name: Fetch the scanned image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-image
+          path: ${{ runner.temp }}/release-image
+
+      - name: Fetch the SBOMs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-sboms
+          path: ${{ runner.temp }}/release-files
+
+      # In a release the signed files come from the signing job, as an artifact of their own.
+      - name: Put the signed files where the release finds them
+        run: cp "$RUNNER_TEMP"/web-files/* "$RUNNER_TEMP/release-files/"
+
+      - name: Take the release's files by name
+        shell: bash
+        env:
+          TAG: ${{ needs.validate.outputs.tag }}
+          FILES: ${{ runner.temp }}/release-files
+        run: |
+          set -euo pipefail
+          for name in amd64.spdx.json arm64.spdx.json webfiles.json webfiles.json.sig; do
+            cp "${FILES}/dockvault-${TAG}-${name}" .
+          done
+          for name in dockvault-verify-status.json dockvault-verify-status.json.sig; do
+            cp "${FILES}/${name}" .
+          done
+
+      - name: Refuse an image the signed list does not name
+        shell: bash
+        env:
+          TAG: ${{ needs.validate.outputs.tag }}
+          INDEX: ${{ needs.build.outputs.index }}
+          LIST: dockvault-${{ needs.validate.outputs.tag }}-webfiles.json
+          LAYOUT: ${{ runner.temp }}/release-image
+        run: |
+          set -euo pipefail
+          listed="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["image"]["index_digest"])' "$LIST")"
+          test "$listed" = "$INDEX" \
+            || { echo "::error::the signed list names ${listed}, not the built ${INDEX}"; exit 1; }
+          held="$(docker buildx imagetools inspect "oci-layout://${LAYOUT}:${TAG}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+          test "$held" = "$listed" \
+            || { echo "::error::the image handed over is ${held}, not the ${listed} the signed list names"; exit 1; }
+
+      - name: Refresh release refs immediately before authentication
+        run: |
+          git fetch --force --no-tags --prune origin \
+            "+refs/heads/main:refs/remotes/origin/main" \
+            "+refs/heads/release/*:refs/remotes/origin/release/*" \
+            "+refs/tags/v*:refs/tags/v*"
+
+      - name: Stand in for the release tag
+        run: bash .github/scripts/practice_release.sh "$GITHUB_OUTPUT"
+
+      - name: Revalidate immediately before authentication
+        id: auth_gate
+        env:
+          EXPECTED_SHA: ${{ needs.validate.outputs.sha }}
+          EXPECTED_TAG: ${{ needs.validate.outputs.tag }}
+          REPOSITORY_OWNER: ${{ github.repository_owner }}
+        run: |
+          python3 .github/scripts/release_gate.py \
+            --ref "refs/tags/${EXPECTED_TAG}" \
+            --event-sha "$EXPECTED_SHA" \
+            --repository-owner "$REPOSITORY_OWNER" \
+            --github-output "$GITHUB_OUTPUT"
+
+      # The release's own commands; only IMAGE differs, which is this job's registry.
+      - name: Copy the scanned index to the practice registry
+        id: push
+        shell: bash
+        env:
+          TAG: ${{ needs.validate.outputs.tag }}
+          VERSION: ${{ needs.validate.outputs.version }}
+          FLOATING_TAGS: ${{ steps.auth_gate.outputs.floating_tags }}
+          INDEX: ${{ needs.build.outputs.index }}
+          LAYOUT: ${{ runner.temp }}/release-image
+          LIST: dockvault-${{ needs.validate.outputs.tag }}-webfiles.json
+        run: |
+          set -euo pipefail
+          # The same digest again: what the build reported, what the signed list names, what is copied
+          # out of the layout, and what every tag this run moved resolves to at the end.
+          staged_digest="$INDEX"
+          listed="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["image"]["index_digest"])' "$LIST")"
+          test "$listed" = "$staged_digest" \
+            || { echo "::error::the list of web files names ${listed}, not the staged ${staged_digest}"; exit 1; }
+          tag_args=(--tag "${IMAGE}:${TAG}")
+          for floating in ${FLOATING_TAGS}; do
+            [[ "$floating" =~ ^(latest|v[0-9]+\.[0-9]+)$ ]] \
+              || { echo "::error::the gate named an unexpected moving tag: ${floating}"; exit 1; }
+            # A moving tag never goes backwards. The gate already refuses an out-of-order release;
+            # this reads what the registry holds now, which is what an operator's pull would get.
+            if current="$(docker buildx imagetools inspect "${IMAGE}:${floating}" \
+                  --format '{{ index (index .Image "linux/amd64").Config.Labels "org.opencontainers.image.version" }}' \
+                  2>"$RUNNER_TEMP/inspect.err")"; then
+              if [ -n "$current" ] && [ "$current" != "$VERSION" ] \
+                 && [ "$(printf '%s\n%s\n' "$current" "$VERSION" | sort -V | tail -n 1)" = "$current" ]; then
+                echo "::error::${IMAGE}:${floating} holds ${current}, above ${VERSION}; refusing to move it backwards"
+                exit 1
+              fi
+            elif ! grep -qi "not found" "$RUNNER_TEMP/inspect.err"; then
+              echo "::error::cannot read what ${IMAGE}:${floating} holds now"; cat "$RUNNER_TEMP/inspect.err"
+              exit 1
+            fi
+            tag_args+=(--tag "${IMAGE}:${floating}")
+          done
+          # `imagetools create` copies the staged manifests as they are — the same index, the same
+          # per-platform digests, the ones the scans just cleared. It does not rebuild, so nothing
+          # unscanned can enter the published artifact.
+          docker buildx imagetools create "${tag_args[@]}" "oci-layout://${LAYOUT}@${INDEX}"
+
+          resolved_version="$(docker buildx imagetools inspect "${IMAGE}:${TAG}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+          # What was published is what was staged and scanned, and every tag this run moved names it.
+          test "$resolved_version" = "$staged_digest" \
+            || { echo "::error::${IMAGE}:${TAG} resolves to ${resolved_version}, not ${staged_digest}"; exit 1; }
+          for floating in ${FLOATING_TAGS}; do
+            resolved_floating="$(docker buildx imagetools inspect "${IMAGE}:${floating}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+            test "$resolved_floating" = "$staged_digest" \
+              || { echo "::error::${IMAGE}:${floating} resolves to ${resolved_floating}, not ${staged_digest}"; exit 1; }
+          done
+          echo "digest=${resolved_version}" >> "$GITHUB_OUTPUT"
+
+      - name: Verify every copied platform is pullable
+        shell: bash
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          anonymous_config="$(mktemp -d "$RUNNER_TEMP/docker-anon.XXXXXX")"
+          trap 'rm -rf "$anonymous_config"' EXIT
+          printf '%s\n' '{"auths":{}}' > "$anonymous_config/config.json"
+          # Every advertised platform, not just the runner's: an index that resolves for amd64 and
+          # 404s for arm64 would look published and be unusable for half the people who pull it.
+          # Each platform is resolved to its own manifest digest and pulled by that digest, so this
+          # proves the arm64 blobs are anonymously fetchable rather than re-fetching amd64 twice.
+          for platform in ${PLATFORMS//,/ }; do
+            arch="${platform#*/}"
+            manifest="$(DOCKER_CONFIG="$anonymous_config" docker buildx imagetools inspect "${IMAGE}@${DIGEST}" \
+              --format "{{range .Manifest.Manifests}}{{if eq .Platform.Architecture \"${arch}\"}}{{.Digest}}{{end}}{{end}}")"
+            test -n "$manifest" || { echo "::error::the published index does not advertise $platform"; exit 1; }
+            DOCKER_CONFIG="$anonymous_config" docker pull --quiet "${IMAGE}@${manifest}"
+            echo "anonymous pull OK: ${platform} ${manifest}"
+          done
+
+      - name: Say what was practised
+        env:
+          TAG: ${{ needs.validate.outputs.tag }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: echo "Practice run for ${TAG} passed, image index ${DIGEST}. Nothing was signed with a real key or published." >> "$GITHUB_STEP_SUMMARY"

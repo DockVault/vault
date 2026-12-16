@@ -32,7 +32,8 @@ _SPEC.loader.exec_module(_GATE)
 
 
 def _job(name: str, next_name: str | None = None) -> str:
-    body = _WORKFLOW.split(f"  {name}:", 1)[1]
+    """The text of a job, up to `next_name` or to the end of the jobs that publish (`practice` comes after them)."""
+    body = _WORKFLOW.split("\n  practice:\n", 1)[0].split(f"  {name}:", 1)[1]
     return body if next_name is None else body.split(f"  {next_name}:", 1)[0]
 
 
@@ -189,11 +190,10 @@ def _new_repository(path: Path) -> str:
 
 
 def test_only_tag_pushes_can_enter_release_and_manual_test_runs_remain():
-    triggers = _WORKFLOW.split("on:", 1)[1].split("permissions:", 1)[0]
+    import yaml
 
-    assert "push:" in triggers and 'tags: ["v*.*.*"]' in triggers
-    assert "workflow_dispatch:" not in triggers
-    assert "branches:" not in triggers
+    # Started by hand it is a practice run, which publishes nothing (tests/test_release_practice.py).
+    assert yaml.safe_load(_WORKFLOW)[True] == {"push": {"tags": ["v*.*.*"]}, "workflow_dispatch": None}
     assert "workflow_dispatch:" in _TESTS
     assert "workflow_dispatch:" in _SETUP
 
@@ -208,9 +208,9 @@ def test_default_permissions_are_read_only_and_only_publish_can_write():
     assert "packages: write" not in before_publish
     assert "contents: write" in publish
     assert "packages: write" in publish
-    # validate, build, sign-web-files and publish, none keeping its token in the checkout
-    assert _WORKFLOW.count("actions/checkout@") == 4
-    assert _WORKFLOW.count("persist-credentials: false") == 4
+    # validate, build, sign-web-files, publish and practice, none keeping its token in the checkout
+    assert _WORKFLOW.count("actions/checkout@") == 5
+    assert _WORKFLOW.count("persist-credentials: false") == 5
 
 
 def test_publish_waits_for_both_same_commit_reusable_gates():
@@ -228,7 +228,7 @@ def test_publish_waits_for_both_same_commit_reusable_gates():
     assert "needs: [validate, tests, setup]" in build
     assert "needs: [validate, tests, setup, build, sign-web-files]" in publish
     for job in (build, publish):
-        assert "if: ${{ success() }}" in job
+        assert "github.event_name == 'push' && success()" in job
         assert "ref: ${{ needs.validate.outputs.sha }}" in job
         assert 'test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"' in job
 

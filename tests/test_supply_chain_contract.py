@@ -45,7 +45,7 @@ _REDIS_DIGEST = (
 
 def _publish_job() -> str:
     """The jobs that build, sign and publish a release, in the order they run."""
-    return _RELEASE.split("  build:", 1)[1]
+    return _RELEASE.split("\n  practice:\n", 1)[0].split("  build:", 1)[1]
 
 
 def _direct_pins(path: Path) -> dict[str, str]:

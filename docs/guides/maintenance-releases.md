@@ -98,6 +98,28 @@ is nothing to fill in: keep the matrix right, as the release gate asks anyway.
   `revoked_keys` and signs it offline with key B. The extension takes B's word over A's, whatever the
   numbers, and for good. No workflow and no repository secret can do that.
 
+### Practising a release
+
+The release workflow can be started by hand on a branch that holds the release's commit, before anything
+is tagged:
+
+```
+gh workflow run release.yml --ref <branch>
+```
+
+It takes no inputs. It goes through a release's own steps and publishes nothing: the release gate, as if
+the commit were on `main` and tagged; the build for both platforms, the SBOMs and the scans; the list of
+web files and the status file, signed with a key made for the run and thrown away; and the copy of the
+scanned image, by the release's own commands, to a registry that ends with the run. It has no access to
+the signing key or the image registry, and does not hold up a release.
+
+- `VERSION` and the upgrade matrix must already be the release's, and the commit must contain all of
+  `main`. Otherwise the run stops at its first job and says why.
+- It does not run the test suites: start `tests.yml` and `setup-matrix.yml` on the same commit.
+- What only a release can show is left: the signing environment, the login to the image registry, the
+  attestations and the GitHub Release.
+- It practises a release from `main`, not one from a maintenance branch.
+
 ### What the release gate accepts
 
 The release workflow runs `.github/scripts/release_gate.py` on the tagged commit, again just before
