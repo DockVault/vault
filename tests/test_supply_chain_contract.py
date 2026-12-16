@@ -417,8 +417,12 @@ def test_release_scans_before_auth_and_attests_one_push_bound_registry_digest():
         ("anchore/scan-action", "11983a512817154c80a9db660c1a184be7513ed6"),
         ("actions/attest", "1e69f48acb82d1966a394da916b4c1698aa569d6"),
         ("docker/setup-qemu-action", "99012661954931238ded8c8b007157a8430204e1"),
+        # These run beside the key that signs the release's web files, so a new version of one is read first.
+        ("actions/checkout", "3d3c42e5aac5ba805825da76410c181273ba90b1"),
+        ("actions/download-artifact", "9000827ccba6bdab643e8b6fd33ac0654aef8333"),
+        ("actions/upload-artifact", "cf430e030ddbb5b0abf93d22962f4752f3646cd9"),
     ):
-        assert f"{action}@{sha}" in publish
+        assert set(re.findall(re.escape(action) + r"@(\S+)", publish)) == {sha}, action
 
     # The staging registry holds the pre-scan artifact, so it is pinned by digest like every other
     # image this pipeline trusts.

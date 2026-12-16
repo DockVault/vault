@@ -493,7 +493,7 @@ def test_each_persons_default_limits_and_set_limits_default(deployment, capsys):
 
 
 def test_the_profiles_defaults_are_one_vault_one_gb_and_no_file_size_of_its_own():
-    """The owner's free workspace: one vault, 1 GB in total, and a file as large as that (no per-file limit below the
+    """The personal profile's own defaults: one vault, 1 GB in total, and a file as large as that (no per-file limit below the
     deployment's ceiling: 0, as the upload policy reads it). The Settings pages say so in words, never "0 MB"."""
     assert (P.STORAGE_GB, P.VAULTS, P.FILE_SIZE_MB) == (1, 1, 0)
     assert (P.STORED["default_user_quota"], P.STORED["max_vaults_per_user"], P.STORED["max_file_size"]) == (1, 1, 0)

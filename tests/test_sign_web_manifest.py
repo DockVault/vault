@@ -133,7 +133,7 @@ def test_the_command_writes_the_signature_file_or_nothing(listed, tmp_path):
 
 
 # Release key A: kept in the release workflow's environment (web-files-signing, release tags only), it signs every
-# release's list. Backup key B: kept offline by the owner, used only to replace or revoke key A.
+# release's list. Backup key B: kept offline by the maintainer, used only to replace or revoke key A.
 KEY_A = "1434e9b470fd5c16b851721e78a05174aa2b19d16f63c5bb2cc6ed716353ab4a"
 KEY_B = "5f6363c39100024b7317c85588c36ac73d80a764d0eaaf1bf36868f5c6996c33"
 
