@@ -98,6 +98,28 @@ def test_admin_sees_system_status_populated(page: Page, admin_creds):
     expect(page.locator(USERS_CARD)).to_be_visible()
 
 
+def test_admin_sees_whether_leak_detection_runs_and_why_not(page: Page, admin_creds):
+    """The live stack's web server beats, so the card says detection runs. A missing heartbeat, as the server reports
+    it, shows the server and since when; /health itself says only degraded."""
+    import json
+    _login(page, admin_creds["username"], admin_creds["password"])
+    expect(page.locator(CARD)).to_be_visible()
+    expect(page.locator("#status-detection")).to_have_text("Running", timeout=10000)
+    expect(page.locator("#status-detection-reason")).to_be_hidden()
+
+    missing = {"watched": True, "heartbeats": [{"server": "web", "state": "missing",
+                                                "last_seen": "2026-12-13T09:00:00Z",
+                                                "missing_since": "2026-12-13T10:10:00Z"}]}
+    page.route("**/detection/status", lambda route: route.fulfill(
+        status=200, content_type="application/json", body=json.dumps(missing)))
+    page.evaluate("() => updateSystemStatus()")
+    expect(page.locator("#status-detection")).to_have_text("Not running", timeout=10000)
+    reason = page.locator("#status-detection-reason")
+    expect(reason).to_be_visible()
+    expect(reason).to_contain_text("The web server's detection heartbeat has been missing since")
+    expect(reason).to_contain_text("last seen")
+
+
 @pytest.mark.parametrize("role", ["user", "external"])
 def test_non_admin_does_not_see_system_status(page: Page, admin, role):
     u = admin.create_user(role=role)

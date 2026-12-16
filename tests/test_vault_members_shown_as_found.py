@@ -323,6 +323,91 @@ def test_who_granted_a_department_is_named_by_the_member_lists_rule_and_the_owne
     assert _group_access(w, w.max) == everyone
 
 
+# --------------------------------------------------------------------------- the file list and file info
+
+def _files(w, monkeypatch, markers=()):
+    """A file in the vault for each (uploader, last modifier) of the cast's names; and the upload markers an SFTP write
+    would publish, each by the member named, as Redis would hand them over."""
+    import uuid as _uuid
+    from app.core import security, upload_marker
+    made = {}
+    with w.factory() as db:
+        for label, (up, mod) in {"by-ann": ("ann", None), "by-ben": ("ben", None), "by-olga-root": ("olga", "root"),
+                                 "by-max": ("max", None), "by-cat": ("cat", None)}.items():
+            f = m.File(id=_uuid.uuid4(), vault_id=w.V, original_name=label, size_bytes=1, storage_path=label,
+                       uploaded_by=getattr(w, up), modified_by=getattr(w, mod) if mod else None)
+            db.add(f)
+            made[label] = f.id
+        db.commit()
+    rows = [{"member_id": str(getattr(w, who)), "enc_name": "marker-" + who, "web": False} for who in markers]
+    monkeypatch.setattr(upload_marker, "list_folder", lambda vault_id, folder_id: list(rows))
+    monkeypatch.setattr(security, "decrypt_upload_marker_name", lambda vault_id, folder_id, enc: enc)
+    return made
+
+
+def _listing(w, viewer):
+    """GET /vaults/{id}/files for ``viewer``: each file's (modified_by_name, modified_by_id), by name, and each upload
+    marker's uploading_by, by its name."""
+    with w.factory() as db:
+        out = run_coroutine(_raw(api.list_vault_files)(request=_req(), vault_id=w.V, folder_id=None,
+                                                       current_user=db.get(m.User, viewer), db=db,
+                                                       x_vault_password=None))
+    items = json.loads(out.body)["items"]
+    files = {i["name"]: (i["modified_by_name"], i["modified_by_id"]) for i in items if not i.get("in_progress")}
+    marks = {i["name"]: i["uploading_by"] for i in items if i.get("in_progress")}
+    return files, marks
+
+
+def _info(w, viewer, file_id):
+    with w.factory() as db:
+        out = run_coroutine(_raw(api.get_file_info)(vault_id=w.V, file_id=file_id, request=_req(),
+                                                    current_user=db.get(m.User, viewer), db=db, x_vault_password=None))
+    return {k: out[k] for k in ("created_by", "created_by_id", "modified_by", "modified_by_id")}
+
+
+def test_the_file_list_and_file_info_name_whom_the_member_list_names_and_keep_the_ids(members, monkeypatch):
+    """exact_username: the file list's "last modified by", its upload markers' "by" and the file info's "created by"
+    and "modified by" name only whom the member list names max (himself, ann his contact, olga the vault's owner);
+    ben, cat and root, whom he could add by id and cannot find, keep their account id and no name. Mutations: the
+    names not passed through the member list's rule: ben named in the list, the markers and the info; caught. The
+    owner left to the rule: olga held back; caught."""
+    w = members
+    made = _files(w, monkeypatch, markers=("ann", "ben", "olga"))
+    _settings(w, directory_discovery="exact_username")
+    files, marks = _listing(w, w.max)
+    assert files == {"by-ann": ("ann", str(w.ann)), "by-ben": (None, str(w.ben)), "by-olga-root": (None, str(w.root)),
+                     "by-max": ("max", str(w.max)), "by-cat": (None, str(w.cat))}
+    assert marks == {"marker-ann": "ann", "marker-ben": None, "marker-olga": "olga"}
+    assert _info(w, w.max, made["by-olga-root"]) == {"created_by": "olga", "created_by_id": str(w.olga),
+                                                     "modified_by": None, "modified_by_id": str(w.root)}
+    assert _info(w, w.max, made["by-ben"])["created_by"] is None
+    # The member list agrees.
+    assert {name: _usernames(w, _list(w, w.max))[name] for name in ("ann", "ben", "cat", "root")} == {
+        "ann": "ann", "ben": None, "cat": None, "root": None}
+    # An administrator acting as one, and the deployment's defaults, see every name, as before.
+    everyone = {"by-ann": ("ann", str(w.ann)), "by-ben": ("ben", str(w.ben)), "by-olga-root": ("root", str(w.root)),
+                "by-max": ("max", str(w.max)), "by-cat": ("cat", str(w.cat))}
+    assert _listing(w, w.root) == (everyone, {"marker-ann": "ann", "marker-ben": "ben", "marker-olga": "olga"})
+    _settings(w)
+    assert _listing(w, w.max)[0] == everyone
+    assert _info(w, w.max, made["by-olga-root"])["modified_by"] == "root"
+
+
+def test_under_the_department_scope_the_file_list_names_whom_the_search_finds(members, monkeypatch):
+    """directory_search_scope same_department: max finds ben, who is in Sales with him; cat and root, outside it and not
+    his contacts, show no name in the file list or the file info, as in the member list."""
+    w = members
+    made = _files(w, monkeypatch)
+    _settings(w, directory_search_scope="same_department")
+    files, _marks = _listing(w, w.max)
+    assert {label: name for label, (name, _id) in files.items()} == {
+        "by-ann": "ann", "by-ben": "ben", "by-olga-root": None, "by-max": "max", "by-cat": None}
+    assert _info(w, w.max, made["by-cat"])["created_by"] is None
+    assert _info(w, w.max, made["by-ben"])["created_by"] == "ben"
+    assert {name: _usernames(w, _list(w, w.max))[name] for name in ("ben", "cat", "root")} == {
+        "ben": "ben", "cat": None, "root": None}
+
+
 # --------------------------------------------------------------------------- the web app's member list
 
 APP = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")

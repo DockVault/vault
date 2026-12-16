@@ -194,8 +194,7 @@ def add(db, *, detector_id, match, reason, days=None, actor, address: Optional[s
     why = check_reason(reason)
     lasts = days_or_default(days)
     now = now or utcnow()
-    if _live_count(db, detector.id, now) >= MAX_LIVE_PER_DETECTOR:
-        raise Refused(f"a detector has at most {MAX_LIVE_PER_DETECTOR} entries that have not expired")
+    check_room(db, detector.id, now)
     entry = TripwireExpected(id=uuid.uuid4(), detector=detector.id, match=kept, reason=why, created_by=actor.id,
                              created_at=now, expires_at=now + timedelta(days=lasts))
     db.add(entry)
@@ -241,6 +240,20 @@ def announce_added(entry, by: Optional[str]) -> None:
     setting_changes.announce_detection(NOTICE_TITLE, body, by)
 
 
+def check_room(db, detector_id, now: Optional[datetime] = None) -> None:
+    """Refused for a detector that is not registered, or that has as many entries not yet expired as it may: asked
+    before the second factor is spent on an entry, and again as the entry is added."""
+    detector = check_detector(detector_id)
+    if _live_count(db, detector.id, now or utcnow()) >= MAX_LIVE_PER_DETECTOR:
+        raise Refused(f"a detector has at most {MAX_LIVE_PER_DETECTOR} entries that have not expired")
+
+
+def exists(db, entry_id) -> bool:
+    """Whether an entry has that id, expired or not: asked before the second factor is spent on removing it."""
+    from app.core.models import TripwireExpected
+    return db.get(TripwireExpected, entry_id) is not None
+
+
 def remove(db, entry_id, *, actor, address: Optional[str] = None, now: Optional[datetime] = None) -> bool:
     """Delete an entry and add its audit row to ``db``'s transaction (the caller commits); False when there is none."""
     from app.core.models import TripwireExpected
@@ -252,6 +265,32 @@ def remove(db, entry_id, *, actor, address: Optional[str] = None, now: Optional[
            {"expires_at": _iso(entry.expires_at), "expired": entry.expires_at <= now})
     db.delete(entry)
     return True
+
+
+def drop_for_account(db, account_id, *, actor, address: Optional[str] = None) -> int:
+    """Delete every entry whose match names the account ``account_id`` (its ``user_id``), each with its audit row in
+    ``db``'s transaction (the caller commits); how many. Called as the account is deleted: once it is gone nothing
+    links the id to the person, so an erase of their name, which comes after the deletion, could not find them.
+    The entry's reason, in an administrator's words, may name the person too; it goes with the entry here, and an
+    entry keyed to no account keeps it until the pruner deletes the entry."""
+    from app.core.models import TripwireExpected
+    try:
+        wanted = uuid.UUID(str(account_id))
+    except (TypeError, ValueError):
+        return 0
+
+    def names_it(match) -> bool:
+        if not isinstance(match, Mapping):
+            return False
+        try:
+            return uuid.UUID(str(match.get("user_id"))) == wanted
+        except (TypeError, ValueError):
+            return False
+    # Compared here, not in SQL: the match is JSON, read the same way on every database. The table is small: at
+    # most MAX_LIVE_PER_DETECTOR live entries a detector, and expired ones until the pruner.
+    ids = [entry_id for entry_id, match in db.query(TripwireExpected.id, TripwireExpected.match).all()
+           if names_it(match)]
+    return sum(1 for entry_id in ids if remove(db, entry_id, actor=actor, address=address))
 
 
 def _match_shown(match) -> dict:
@@ -281,6 +320,49 @@ def listing(db, now: Optional[datetime] = None) -> List[dict]:
                     "expires_at": _iso(entry.expires_at), "expired": entry.expires_at <= now})
     out.sort(key=lambda e: e["expired"])
     return out
+
+
+# The open detections' alerts the Decoys card lists, at most, newest first.
+ALERTS_SHOWN = 20
+
+
+def alert_fields(alert) -> Dict[str, Any]:
+    """The fields a detection's alert recorded that an entry may match (match_from_alert's values), or none for an alert
+    no detection raised."""
+    details = alert.details if isinstance(alert.details, Mapping) else {}
+    detector_id = details.get("detector")
+    if not isinstance(detector_id, str) or alert.event_type != "tripwire_" + detector_id:
+        return {}
+    found = {key: (alert.ip_address if key == "client_ip" else details.get(key)) for key in MATCH_FIELDS}
+    return {key: value for key, value in found.items() if value is not None}
+
+
+def open_alerts(db, cap: int = ALERTS_SHOWN) -> dict:
+    """The detections' alerts not resolved, newest first, at most ``cap`` (a self-test's left out): each with its
+    detector and the fields it recorded that an entry may match, shown as the list shows a match; and how many more
+    there are."""
+    from sqlalchemy import not_
+    from app.core.models import SecurityAlert as A
+    query = db.query(A).filter(A.event_type.like("tripwire\\_%", escape="\\"),
+                               not_(A.event_type.like(tripwire.SELF_TEST_EVENT.replace("_", "\\_") + "%",
+                                                      escape="\\")),
+                               A.resolved.is_(False))
+    total = query.count()
+    rows = query.order_by(A.timestamp.desc(), A.id).limit(cap).all()
+    detectors = tripwire.load_detectors()
+    out = []
+    for alert in rows:
+        detector_id = (alert.details or {}).get("detector") if isinstance(alert.details, Mapping) else None
+        detector = detectors.get(detector_id) if isinstance(detector_id, str) else None
+        out.append({"id": str(alert.id), "detector": detector_id if isinstance(detector_id, str) else None,
+                    "label": detector.label if detector is not None else None, "severity": alert.severity,
+                    "at": _iso(alert.timestamp), "fields": _match_shown(alert_fields(alert))})
+    return {"alerts": out, "more": max(total - len(out), 0), "cap": cap}
+
+
+def detector_choices() -> List[dict]:
+    """The detectors an entry may name, by id with their labels, for the form that adds one."""
+    return [{"id": d.id, "label": d.label} for d in sorted(tripwire.load_detectors().values(), key=lambda d: d.id)]
 
 
 def pruned_conditions(model, now: datetime) -> list:

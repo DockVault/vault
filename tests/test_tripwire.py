@@ -414,6 +414,27 @@ def test_the_email_is_locked_and_says_what_fired():
     assert "{{action.change}}" in spec["default_body_html"] and "{{action.when}}" in spec["default_body_html"]
 
 
+def test_a_different_decoy_within_the_cooldown_is_an_alert_of_its_own(wired):
+    """Two decoys leaking from one address inside the cool-down are two leaks: each has an open alert, and a repeat
+    of either is counted on its own alert, never on the other's."""
+    first = tripwire.emit(DETECTOR.id, tripwire.WARNING, EVIDENCE)
+    second = tripwire.emit(DETECTOR.id, tripwire.WARNING, dict(EVIDENCE, decoy_id="row-decoy"))
+    assert second.alert_id != first.alert_id
+    again = tripwire.emit(DETECTOR.id, tripwire.WARNING, dict(EVIDENCE, decoy_id="row-decoy"))
+    assert again.alert_id == second.alert_id
+    # The first decoy again, though its alert is no longer the newest: still counted on its own.
+    assert tripwire.emit(DETECTOR.id, tripwire.WARNING, EVIDENCE).alert_id == first.alert_id
+    alerts = {a.details["decoy_id"]: a for a in _rows(wired["db"], SecurityAlert)}
+    assert set(alerts) == {"env-decoy", "row-decoy"}
+    assert alerts["env-decoy"].details["repeat_count"] == 2
+    assert alerts["row-decoy"].details["repeat_count"] == 2
+    # A detection that names no decoy folds as before: on the detector, the severity and the address.
+    plain = {k: v for k, v in EVIDENCE.items() if k != "decoy_id"}
+    one = tripwire.emit(DETECTOR.id, tripwire.WARNING, plain)
+    assert tripwire.emit(DETECTOR.id, tripwire.WARNING, plain).alert_id == one.alert_id
+    assert one.alert_id not in (first.alert_id, second.alert_id)
+
+
 def test_the_severities_and_the_cooldown_are_the_alerts():
     assert tripwire.SEVERITIES == (SecurityAlertLevel.INFO, SecurityAlertLevel.WARNING, SecurityAlertLevel.CRITICAL)
     assert tripwire.cooldown_seconds() == SecurityMonitor(None).alert_cooldown_seconds

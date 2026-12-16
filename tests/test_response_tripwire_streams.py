@@ -130,8 +130,11 @@ def http_scenarios():
         Http("an-export-cuts-a-decoy-between-two-pieces", "GET", "/activity/export",
              _stream(200, [b'{"action": "sign_in"}\n', ndjson[:cut], ndjson[cut:]],
                      content_type=b"application/x-ndjson"), query=b"format=ndjson"),
-        Http("a-case-export-holds-a-decoy-in-base64-in-three-pieces", "GET",
-             f"/compliance/cases/{CASE}/exports/{EXPORT}",
+        Http("a-stream-holds-a-decoy-in-base64-in-three-pieces", "GET", "/activity/export",
+             _stream(200, [packed[:third], packed[third:2 * third], packed[2 * third:]],
+                     content_type=b"application/zip")),
+        # A case's export carries its files' bytes as they are kept: a stored copy of a decoy is not a leak.
+        Http("an-exempt-case-export-streamed", "GET", f"/compliance/cases/{CASE}/exports/{EXPORT}",
              _stream(200, [packed[:third], packed[third:2 * third], packed[2 * third:]],
                      content_type=b"application/zip")),
         Http("a-stream-of-large-pieces", "GET", "/activity/export", _stream(200, large)),
@@ -369,7 +372,7 @@ ENV, ROW, FILE_VALUE = token("env-variable"), token("database-row"), token("stor
 FOUND = {
     "an-export-holds-a-decoy-on-one-line": {(HIT, "database-row", "response.stream")},
     "an-export-cuts-a-decoy-between-two-pieces": {(HIT, "env-variable", "response.stream")},
-    "a-case-export-holds-a-decoy-in-base64-in-three-pieces": {(HIT, "storage-file", "response.stream")},
+    "a-stream-holds-a-decoy-in-base64-in-three-pieces": {(HIT, "storage-file", "response.stream")},
     "a-stream-of-large-pieces": {(HIT, "storage-file", "response.stream")},
     "a-body-that-outgrows-what-it-declared": {(HIT, "database-row", "response.stream")},
     "a-body-over-the-cap-cut-at-a-decoy": {(HIT, "env-variable", "response.stream")},
@@ -395,6 +398,7 @@ COUNTED = {
     "a-body-that-outgrows-what-it-declared": ({"overflow": 1}, {}),
     "a-body-over-the-cap-cut-at-a-decoy": ({"over_cap": 1}, {}),
     "an-exempt-download-streamed": ({}, {"exempt": 1}),
+    "an-exempt-case-export-streamed": ({}, {"exempt": 1}),
     "an-exempt-range": ({}, {"exempt": 1}),
     "an-encoded-stream": ({}, {"encoded": 1}),
 }

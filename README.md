@@ -254,6 +254,13 @@ data volumes.
 - **`split` mode** buys independent scaling / restart / blast-radius / resource limits, at the cost
   of two containers that **must share** the storage + keys volume.
 
+In the split layout the web container also watches the SFTP container's leak-detection heartbeat in
+Redis: when the SFTP container is missing or has stopped beating for longer than about 70 minutes,
+`/health` reports `degraded` and the dashboard's System Status card says the SFTP server's heartbeat is
+missing. The shipped compose files tell the web container so by setting `DOCKVAULT_SFTP_CONTAINER=split`
+on `vault-api`; if you run SFTP in its own container from compose files of your own, add
+`DOCKVAULT_SFTP_CONTAINER: split` to the web container's `environment` (not to `.env`).
+
 The **local HTTP trial** (`docker compose up`) always runs the simple two-container dev stack; the
 combined/split choice applies to the production `docker compose.secure.yml` stack.
 

@@ -121,7 +121,7 @@ Visits to a link and uploads through one are also in the audit log.
 | `audit_value_removals` **New in 0.34.0** | For each removal of values recorded under earlier recording levels: the levels it brings rows down to and the time before which its rows were written, who asked for it and who cancelled it (id and username), when, why it waits, and how many rows it changed (counts). | The removal waits its delay before it runs, and any administrator can cancel it meanwhile. | For ever, as a record alongside the audit log. | Nothing deletes a row. The account ids are cleared when the account is deleted. |
 | `erase_requests` **New in 0.34.0** | For each per-person erase: the name it removes, only sealed (AES-256-GCM under a key derived from `ENCRYPTION_KEY`, bound to the request), the placeholder it writes, who asked for it and who cancelled it (id and username), when, why it waits, and what it changed in each place (counts). | The erase waits its delay before it runs, and any administrator can cancel it meanwhile. | For ever, as a record alongside the audit log; the sealed name is deleted when the erase completes or is cancelled, or, while a confirmed legal hold stands or a compliance case is open, once neither does. | Nothing deletes a row. The sealed name is deleted with the erase's end (under a confirmed legal hold or an open case, by the pruner once neither holds it); the account ids are cleared when the account is deleted. |
 | `managed_setting_changes` **New in 0.34.0** | For each change of a managed setting that deletes records sooner: the setting, the values before and after, the id and username of the administrator who asked and of the one who cancelled it, and when. | A change that deletes records sooner waits `RETENTION_REDUCTION_DELAY_DAYS` (7 by default) and any administrator can cancel it meanwhile; this is the record of each one and how it ended. What waits, and what the pruner applies, is the audit log's integrity chain's: the retention screen lists the waiting changes from it, not from this table. | For ever, as a record alongside the audit log. | Nothing deletes it. The account ids are cleared when the account is deleted; the usernames stay. |
-| `tripwire_expected` **New in 0.38.1** | For each detection an administrator marked expected: the detector (`detector`), a match (`match`: one or more of the fields a detection keeps, each with its value: an account's or a vault's id, a decoy's id, a route template, a method, a status, a client address and how it was learned, an event's name, a process's first arguments, a path from the deny list; at least one of them a decoy's, an account's or a vault's id or a client address), the reason in the administrator's words (`reason`), the administrator's account id (`created_by`), and when it was made and expires (`created_at`, `expires_at`). | While it lasts, a detection that matches it is recorded as expected and raises no alert and no email. | 90 days unless the administrator gives fewer; the pruner deletes it 30 days after it expired. | The pruner; an administrator; deleted with the account of the administrator who made it. An erase of a person (see [Erasing a person](#erasing-a-person)) does not change it: another person's account id or address in a match, or their name in the reason, is kept until the pruner deletes the entry, at most 120 days after it was made. |
+| `tripwire_expected` **New in 0.38.1** | For each detection an administrator marked expected: the detector (`detector`), a match (`match`: one or more of the fields a detection keeps, each with its value: an account's or a vault's id, a decoy's id, a route template, a method, a status, a client address and how it was learned, an event's name, a process's first arguments, a path from the deny list; at least one of them a decoy's, an account's or a vault's id or a client address), the reason in the administrator's words (`reason`), the administrator's account id (`created_by`), and when it was made and expires (`created_at`, `expires_at`). | While it lasts, a detection that matches it is recorded as expected and raises no alert and no email. | 90 days unless the administrator gives fewer; the pruner deletes it 30 days after it expired. | The pruner; an administrator; deleted with the account of the administrator who made it, and with the account its match names (`user_id`), when that account is deleted. An erase of a person (see [Erasing a person](#erasing-a-person)) does not change it: an address in a match, or a person's name in the reason (the administrator's own words, which an erase does not rewrite), is kept until the pruner deletes the entry, at most 120 days after it was made. Before asking for an erase, read the reasons on the Decoys page: remove an entry whose reason names the person. |
 
 ### Compliance access (new in 0.34.0)
 
@@ -884,7 +884,9 @@ How people find each other, and contacts:
   the viewer's contact, and with `directory_search_scope` same_department one outside the viewer's departments who is
   not their contact. Their row keeps the account id, the level, and when and by whom they were added; who added a row
   is named by the same rule, the vault's owner always, and so is who granted a department the vault's access in its
-  group access. An administrator acting as one sees every name and address.
+  group access. The vault's file list (who last changed each file, and who is uploading a file still on its way) and
+  a file's details (who created it and who last changed it) name people by the same rule, keeping the account id. An
+  administrator acting as one sees every name and address.
   Granting a vault's access answers the level and the id sent, never the person's username.
 - Notifications (see [`notifications`](#audit-and-security-records)): that someone wants to add the person as a
   contact, and that someone accepted their request, each naming only that someone's username. Emails (see
@@ -935,8 +937,9 @@ Detection:
   written by the server with no account acting: the detector (`detector`, `severity`) and the fields above, the
   client address in its column under the recording level for IP addresses.
 - `security_alerts`: an alert per detection, its event type `tripwire_` and the detector's id, with the client
-  address in its column and the same fields in its details. A repeat from the same address within five minutes
-  is counted on the alert already open. Resolved, it is kept as any other alert.
+  address in its column and the same fields in its details. A repeat of the same decoy from the same address
+  within five minutes is counted on the alert already open; another decoy is an alert of its own. Resolved, it is
+  kept as any other alert.
 - Emails (see [Email](#email)): "Security detection", to every active administrator, for a new alert: the
   detector, how severe, what it usually means, and a decoy's id, the method, the route, the status, the event and
   the count it saw. Its wording is fixed and it cannot be switched off.
@@ -951,9 +954,16 @@ Detection:
   and when it expires, never the reason. The same text is the notice in the app. It cannot be switched off.
 - Each server process of the vault, the web server and the SFTP server, writes a heartbeat to the cache every hour
   (`tripwire:heartbeat:<role>:<process>`, see [Cache](#cache-redis)). When the web server finds its own, or the SFTP
-  server's in the same container, missing for longer than one lives, `/health` reports `degraded` and one detection
+  server's (in the same container, or in a container of its own in the split layout, whose compose files set
+  `DOCKVAULT_SFTP_CONTAINER=split` on the web container), missing for longer than one lives, `/health` reports
+  `degraded` and one detection
   goes out as above, from the detector `heartbeat`: the audit log records it as `tripwire_heartbeat_missing`
   (security), naming the process as an event (`web_heartbeat_missing` or `sftp_heartbeat_missing`) and nothing else.
+  `/health`, which answers anyone, says only `degraded`. Which server's heartbeat is missing, when the web server
+  last found it and since when it is missing are shown only to a signed-in administrator, on the dashboard's System
+  Status card (`GET /detection/status`), read from the web server's memory and not stored. The administration served
+  on demand, on a port of its own, runs in a process that reads no heartbeat: its card says "Not read here", and the
+  web server's own card shows them.
 - `tripwire_expected` (see [Audit and security records](#audit-and-security-records)): detections an administrator
   marked expected. Adding and removing one asks the second factor that guards a change of a detector's mode, and is
   recorded as `tripwire_expected_added` or `tripwire_expected_removed` (security): the administrator, the detector,
@@ -961,7 +971,10 @@ Detection:
   long it lasts and when it expires; never the reason's text. Adding one is also told to every active
   administrator, in the app and by email ("What the detectors do"). Administrators and an auditor whose right is in
   force can list them, with the reason and the maker's username; the Decoys card shows administrators those in
-  force, with the maker's username and when each expires. A detection that matches one is recorded as
+  force, with the maker's username and when each expires, and adds and removes them. To mark one from an alert, the
+  card lists the detections' alerts not resolved (`GET /detection/alerts`: the 20 newest, each with its detector,
+  when, and the fields it recorded that an entry may match, a client address under the recording level for IP
+  addresses; and how many more), read from `security_alerts` and not stored again. A detection that matches one is recorded as
   `tripwire_expected` (security, by the server), with the fields above and the entry's id, and raises no alert and
   no email.
 - Once a week the pruner records a summary of the detectors as `tripwire_digest` (security, by the server): the

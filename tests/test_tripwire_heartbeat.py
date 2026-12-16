@@ -41,6 +41,8 @@ REDIS_DOWN = ('{"status":"degraded","database":"connected","redis":"disconnected
 
 BOOT = "0123456789abcdef0123456789abcdef"     # the combined launcher's start id, as it writes one
 SFTP_ID = hb.instance_for(hb.SFTP, {BOOT_ENV: BOOT})
+# What the split profile's compose files set on the web container: its SFTP server runs in a container of its own.
+MARK = "DOCKVAULT_SFTP_CONTAINER"
 WEB_KEY = hb.key(hb.WEB, hb.INSTANCE)
 SFTP_KEY = hb.key(hb.SFTP, SFTP_ID)
 
@@ -133,6 +135,7 @@ def beat_env(monkeypatch):
     monkeypatch.setattr(tripwire, "emit", lambda detector, severity, evidence=None: alerts.append(
         (detector, severity, dict(evidence or {}))))
     monkeypatch.setenv(BOOT_ENV, BOOT)
+    monkeypatch.delenv(MARK, raising=False)
     return SimpleNamespace(clock=clock, redis=FakeRedis(clock), alerts=alerts)
 
 
@@ -205,6 +208,72 @@ def test_a_missing_heartbeat_degrades_health_and_raises_one_alert(beat_env, monk
     clock.advance(hb.GRACE_SECONDS)
     assert _health(monkeypatch, r) == _degraded(ALL_WELL)
     assert len(beat_env.alerts) == 2
+
+
+def _at(t):
+    from datetime import datetime, timezone
+    return datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def test_health_names_no_reason_and_the_administrators_status_names_it_and_since_when(beat_env, monkeypatch):
+    """/health is unauthenticated: it says degraded and nothing of why. The signed-in administrators' status says
+    which server's heartbeat is missing, when it was last found and since when it is missing."""
+    r, clock = beat_env.redis, beat_env.clock
+    assert hb.beat(hb.WEB, hb.INSTANCE, redis=r)
+    assert _health(monkeypatch, r) == ALL_WELL
+    seen = clock()
+    assert hb.status("disabled", redis=r) == [{"server": "web", "state": "fresh", "last_seen": _at(seen),
+                                               "missing_since": None}]
+    clock.advance(hb.TTL_SECONDS + 1)
+    assert _health(monkeypatch, r) == ALL_WELL
+    assert hb.status("disabled", redis=r)[0]["state"] == "waiting"
+    clock.advance(hb.GRACE_SECONDS)
+    missing = clock()
+    body = _health(monkeypatch, r)
+    assert body == _degraded(ALL_WELL)
+    assert sorted(json.loads(body)) == ["database", "redis", "schema", "sftp", "status", "storage"]
+    assert not any(word in body for word in ("detection", "heartbeat", "web", "missing", "since"))
+    clock.advance(600)
+    assert hb.status("disabled", redis=r) == [{"server": "web", "state": "missing", "last_seen": _at(seen),
+                                               "missing_since": _at(missing)}]
+    # Asking the status is a reading like /health's: still one alert.
+    assert beat_env.alerts == [("heartbeat", "warning", {"event": "web_heartbeat_missing"})]
+    # Found again: fresh, and nothing missing.
+    assert hb.beat(hb.WEB, hb.INSTANCE, redis=r)
+    assert hb.status("disabled", redis=r) == [{"server": "web", "state": "fresh", "last_seen": _at(clock()),
+                                               "missing_since": None}]
+
+
+def test_the_status_says_unknown_when_redis_cannot_be_read_and_nothing_where_nothing_is_read(beat_env, monkeypatch):
+    r = beat_env.redis
+    assert hb.beat(hb.WEB, hb.INSTANCE, redis=r)
+    assert hb.status("disabled", redis=r)[0]["state"] == "fresh"
+    r.down = True
+    assert hb.status("disabled", redis=r) == [{"server": "web", "state": "unknown", "last_seen": _at(beat_env.clock()),
+                                               "missing_since": None}]
+    assert hb.status("disabled", redis=None)[0]["state"] == "unknown"
+    # A process that does not beat as the web server reads nothing, and says so.
+    monkeypatch.setattr(hb, "_web_beater", None)
+    assert hb.status("disabled", redis=r) == []
+
+
+def test_the_status_route_is_for_an_interactive_administrator_and_says_whether_this_process_reads(beat_env,
+                                                                                                monkeypatch):
+    import inspect
+    from app.api import tripwire_router as routes
+    from app.api.user_management_api import require_interactive_admin
+    route = next(rt for rt in routes.router.routes if getattr(rt, "path", "") == "/detection/status")
+    assert route.methods == {"GET"}
+    assert inspect.signature(routes.detection_status).parameters["current_user"].default.dependency is \
+        require_interactive_admin
+    import app.core.health as H
+    monkeypatch.setattr(H, "check_sftp_status", lambda: "disabled")
+    monkeypatch.setattr(hb, "status", lambda sftp, **kw: [{"server": "web", "state": "missing"}] if sftp == "disabled"
+                        else None)
+    assert routes.detection_status(current_user=None) == {"watched": True,
+                                                         "heartbeats": [{"server": "web", "state": "missing"}]}
+    monkeypatch.setattr(hb, "_web_beater", None)
+    assert routes.detection_status(current_user=None)["watched"] is False
 
 
 def test_the_sftp_servers_heartbeat_missing_beside_the_web_server_degrades_health_naming_it(beat_env, monkeypatch):
@@ -491,11 +560,88 @@ def test_the_sftp_server_beside_the_web_server_writes_the_key_the_web_server_rea
         assert hb.expected(status) == [(hb.WEB, hb.INSTANCE), (hb.SFTP, SFTP_ID)]
     for status in ("disabled", "external"):
         assert hb.expected(status) == [(hb.WEB, hb.INSTANCE)]
-    # Started some other way (no start id, or not one the launcher writes): its own id, which no one reads.
+    # Started some other way (no start id, or not one the launcher writes): the split container's fixed key, which a
+    # web server in its own container reads only when its compose file says SFTP is in a container of its own; never
+    # in this container's place, so the web server beside it reads nothing it cannot match.
     for boot in ("", "not-a-start-id", "x" * 70):
         monkeypatch.setenv(BOOT_ENV, boot)
-        assert hb.instance_for(hb.SFTP) == hb.INSTANCE
+        assert hb.instance_for(hb.SFTP) == "split" and hb.Beater(hb.SFTP).instance == "split"
         assert hb.expected("listening") == [(hb.WEB, hb.INSTANCE)]
+        monkeypatch.setenv(MARK, "split")
+        assert hb.expected("listening") == [(hb.WEB, hb.INSTANCE)]
+        monkeypatch.delenv(MARK)
+
+
+def test_a_web_server_whose_sftp_server_is_in_a_container_of_its_own_watches_it(beat_env, monkeypatch):
+    """The split profile: the SFTP container's server writes under a fixed key, and the web container, marked by its
+    compose file, reads it, whatever RUN_SFTP says (the profile starts the SFTP container either way)."""
+    monkeypatch.delenv(BOOT_ENV)
+    assert hb.key(hb.SFTP, hb.Beater(hb.SFTP).instance) == "tripwire:heartbeat:sftp:split"
+    for status in ("disabled", "external"):
+        assert hb.expected(status) == [(hb.WEB, hb.INSTANCE)]
+    for mark in ("split", " Split "):
+        monkeypatch.setenv(MARK, mark)
+        for status in ("disabled", "external"):
+            assert hb.expected(status) == [(hb.WEB, hb.INSTANCE), (hb.SFTP, "split")]
+    for mark in ("", "combined", "1", "true", "splits"):
+        monkeypatch.setenv(MARK, mark)
+        assert hb.expected("external") == [(hb.WEB, hb.INSTANCE)], mark
+    # A process that does not beat as the web server reads nothing, marked or not.
+    monkeypatch.setenv(MARK, "split")
+    monkeypatch.setattr(hb, "_web_beater", None)
+    assert hb.expected("external") == []
+
+
+def test_the_split_sftp_containers_heartbeat_missing_degrades_health_and_the_status_names_it(beat_env, monkeypatch):
+    """The same rule as for the web server's own: /health says only degraded, the administrators' status says which
+    server and since when, one alert, and the SFTP container's next beat puts it right."""
+    import app.core.health as H
+    monkeypatch.delenv(BOOT_ENV)
+    monkeypatch.setenv(MARK, "split")
+    monkeypatch.setattr(H, "check_sftp_status", lambda: "external")
+    r, clock = beat_env.redis, beat_env.clock
+    external = ALL_WELL.replace('"disabled"', '"external"')
+    for _ in range(2):
+        assert hb.beat(hb.WEB, hb.INSTANCE, redis=r)
+        assert _health(monkeypatch, r, sftp="external") == external
+        clock.advance(hb.GRACE_SECONDS / 2)
+    assert hb.beat(hb.WEB, hb.INSTANCE, redis=r)
+    assert _health(monkeypatch, r, sftp="external") == _degraded(external)
+    assert beat_env.alerts == [("heartbeat", "warning", {"event": "sftp_heartbeat_missing"})]
+    shown = hb.status("external", redis=r)
+    assert [(row["server"], row["state"]) for row in shown] == [("web", hb.FRESH), ("sftp", hb.MISSING)]
+    assert shown[1]["missing_since"] is not None and shown[1]["last_seen"] is None
+    # The SFTP container beats, under its fixed key: well again, and no second alert.
+    assert hb.Beater(hb.SFTP, redis=r).turn()
+    assert _health(monkeypatch, r, sftp="external") == external
+    assert len(beat_env.alerts) == 1
+    # Unmarked (the combined layout's web container, or a compose file of the operator's without the mark): not read.
+    monkeypatch.delenv(MARK)
+    clock.advance(hb.GRACE_SECONDS * 2)
+    assert hb.beat(hb.WEB, hb.INSTANCE, redis=r)
+    assert _health(monkeypatch, r, sftp="external") == external
+
+
+def test_the_shipped_compose_files_mark_the_split_web_container_and_nothing_else():
+    """The web container of each layout whose SFTP server runs in a container of its own carries the mark, set by the
+    compose file (never an operator's setting in .env); the combined container and the SFTP container do not.
+    dockvault.py runs the root secure file, which includes the deploy file that carries it."""
+    import yaml
+    for rel, split_web in (("deploy/docker-compose.yml", "vault-api"), ("deploy/docker-compose.secure.yml",
+                                                                         "vault-api")):
+        services = yaml.safe_load((ROOT / rel).read_text(encoding="utf-8"))["services"]
+        for name, service in services.items():
+            env = service.get("environment") or {}
+            if name == split_web:
+                assert env.get(MARK) == "split", f"{rel}: {name} lacks the mark"
+            else:
+                assert MARK not in env, f"{rel}: {name} carries the mark"
+    assert yaml.safe_load((ROOT / "docker-compose.secure.yml").read_text(encoding="utf-8"))["include"] == [
+        "deploy/docker-compose.secure.yml"]
+    source = (ROOT / "dockvault.py").read_text(encoding="utf-8")
+    assert 'files = ["-f", os.path.join(self.root, "docker-compose.secure.yml")]' in source
+    for rel in (".env.example", "dockvault.py"):
+        assert MARK not in (ROOT / rel).read_text(encoding="utf-8"), f"{rel} offers the mark as a setting"
 
 
 def test_each_server_process_starts_its_heartbeat_and_stops_it():

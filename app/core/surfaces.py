@@ -491,9 +491,15 @@ ROUTES = {
     "GET /detection/expected": ADMIN,
     "POST /detection/expected": ADMIN,
     "DELETE /detection/expected/{entry_id}": ADMIN,
+    # The detections' alerts not resolved, for marking one expected on the Decoys card.
+    "GET /detection/alerts": ADMIN,
     # The decoys (app/api/tripwire_router.py): read and rotated by an administrator.
     "GET /detection/decoys": ADMIN,
     "POST /detection/decoys/{decoy_id}/rotate": ADMIN,
+    # Whether detection runs (app/api/tripwire_router.py): the reason /health keeps to itself, for an administrator.
+    "GET /detection/status": ADMIN,
+    # What the leak detector counted since the web server started (app/api/tripwire_router.py): the Decoys card.
+    "GET /detection/counters": ADMIN,
     "GET /client-tasks/mine": USER,
     "POST /client-tasks/{progress_id}/lease": USER,
     "POST /client-tasks/{progress_id}/progress": USER,

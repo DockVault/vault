@@ -276,6 +276,71 @@ def test_an_alert_gives_its_detector_and_the_fields_named(db_factory, monkeypatc
     s.close()
 
 
+def test_the_open_alerts_are_the_detections_not_resolved_newest_first_capped_with_the_rest_counted(
+        db_factory, monkeypatch):
+    """The Decoys card's list: a detection's alerts not resolved, newest first, at most the cap, and how many more; a
+    resolved one, a self-test's and another kind of alert left out. Each with the fields an entry may match, the
+    client address as the list shows one. Mutations: resolved alerts kept; the self-test's kept; oldest first; the
+    rest not counted: each caught."""
+    monkeypatch.setitem(tripwire.DETECTORS, DETECTOR.id, DETECTOR)
+    s = db_factory()
+    base = datetime(2026, 12, 1, 8, 0, 0)
+    made = []
+    try:
+        for n in range(4):
+            a = SecurityAlert(id=uuid.uuid4(), event_type="tripwire_" + DETECTOR.id, severity="warning", message="m",
+                              ip_address=ADDRESS, timestamp=base + timedelta(minutes=n),
+                              details={"detector": DETECTOR.id, "decoy_id": f"d{n}", "route": "/r", "count": 3})
+            s.add(a)
+            made.append(str(a.id))
+        for event_type, resolved in (("tripwire_" + DETECTOR.id, True), (tripwire.SELF_TEST_EVENT + DETECTOR.id, False),
+                                     ("brute_force", False)):
+            s.add(SecurityAlert(id=uuid.uuid4(), event_type=event_type, severity="warning", message="m",
+                                timestamp=base + timedelta(hours=1), resolved=resolved,
+                                details={"detector": DETECTOR.id, "decoy_id": "other"}))
+        s.commit()
+        out = expected.open_alerts(s, cap=3)
+        assert [a["id"] for a in out["alerts"]] == made[::-1][:3] and out["more"] == 1 and out["cap"] == 3
+        first = out["alerts"][0]
+        assert first["detector"] == DETECTOR.id and first["label"] == DETECTOR.label
+        assert first["fields"] == expected._match_shown({"decoy_id": "d3", "route": "/r", "client_ip": ADDRESS})
+        everything = expected.open_alerts(s)
+        assert len(everything["alerts"]) == 4 and everything["more"] == 0 and everything["cap"] == expected.ALERTS_SHOWN
+    finally:
+        s.close()
+
+
+def test_an_alert_no_detection_raised_offers_no_field_to_match(db_factory, monkeypatch):
+    """An alert named after a detector whose details name another: nothing to mark it expected with, as
+    match_from_alert refuses it."""
+    monkeypatch.setitem(tripwire.DETECTORS, DETECTOR.id, DETECTOR)
+    s = db_factory()
+    try:
+        s.add(SecurityAlert(id=uuid.uuid4(), event_type="tripwire_" + DETECTOR.id, severity="warning", message="m",
+                            details={"detector": "someone_else", "decoy_id": "d"}))
+        s.commit()
+        (only,) = expected.open_alerts(s)["alerts"]
+        assert only["fields"] == {}
+    finally:
+        s.close()
+
+
+def test_the_alerts_route_is_an_administrators_and_the_list_offers_the_detectors(db, monkeypatch):
+    import inspect
+    from app.api import tripwire_router as routes
+    from app.api.user_management_api import require_interactive_admin
+    from app.core.surfaces import ADMIN, ROUTES
+    route = next(r for r in routes.router.routes if getattr(r, "path", "") == "/detection/alerts")
+    assert route.methods == {"GET"} and ROUTES["GET /detection/alerts"] == ADMIN
+    assert inspect.signature(routes.list_detection_alerts).parameters["current_user"].default.dependency is \
+        require_interactive_admin
+    assert routes.list_detection_alerts(current_user=None, db=db) == {"alerts": [], "more": 0,
+                                                                      "cap": expected.ALERTS_SHOWN}
+    listed = routes.list_expected(current_user=None, db=db)
+    assert {"id": DETECTOR.id, "label": DETECTOR.label} in listed["detectors"]
+    assert [d["id"] for d in listed["detectors"]] == sorted(d["id"] for d in listed["detectors"])
+
+
 # --------------------------------------------------------------------------- the routes
 
 @pytest.fixture
@@ -408,6 +473,77 @@ def test_unmarking_asks_the_detection_step_up_and_writes_its_audit_row(db):
             row.details["expired"]) == (ada.id, DETECTOR.id, str(entry_id), "env-decoy", False)
     refused = _refused(_delete, db, ada, entry_id, _request(_receipt(db, ada), method="DELETE"))
     assert refused.status_code == 404
+
+
+def test_a_refusal_after_the_form_is_checked_leaves_the_second_factor_unspent(db, monkeypatch):
+    """An alert that no detection raised, a detector with no room for another entry and an id that names no entry
+    are refused before the second factor is asked: refused without one, and a receipt given with the refused request
+    is still good for the next."""
+    ada = _admin(db)
+    by_alert = dict(detector=None, match=None, alert_id=uuid.uuid4(), fields=["decoy_id"])
+    assert _refused(_post, db, ada, _request(), **by_alert).status_code == 400
+    receipt = _receipt(db, ada)
+    assert _refused(_post, db, ada, _request(receipt), **by_alert).status_code == 400
+    _post(db, ada, _request(receipt))
+    (entry,) = db.query(TripwireExpected).all()
+
+    monkeypatch.setattr(expected, "MAX_LIVE_PER_DETECTOR", 1)
+    assert _refused(_post, db, ada, _request()).status_code == 400
+    receipt = _receipt(db, ada)
+    assert _refused(_post, db, ada, _request(receipt)).status_code == 400
+
+    unknown = uuid.uuid4()
+    assert _refused(_delete, db, ada, unknown, _request(method="DELETE")).status_code == 404
+    assert _refused(_delete, db, ada, unknown, _request(receipt, method="DELETE")).status_code == 404
+    assert _delete(db, ada, entry.id, _request(receipt, method="DELETE"))["status"] == "removed"
+    assert db.query(TripwireExpected).count() == 0
+
+
+def test_an_entry_keyed_to_an_account_goes_when_the_account_is_deleted_and_stays_when_it_only_loses_standing(
+        db, monkeypatch):
+    """An entry whose match names an account's id is deleted with that account, by whoever deletes it, with its
+    audit row: once the account is gone nothing links the id to the person, and an erase of their name comes after
+    the deletion. Demoted, deactivated or locked, the account still exists, and so does the entry. An entry of
+    another account, or keyed to no account, stays."""
+    from app.core import auditor_rights
+    ada, bob, eve = _admin(db), _admin(db, "bob", RoleEnum.USER), _admin(db, "eve", RoleEnum.USER)
+    for user_id in (bob.id, eve.id):
+        _post(db, ada, _request(_receipt(db, ada)), match={"user_id": str(user_id)})
+    _post(db, ada, _request(_receipt(db, ada)), match={"decoy_id": "env-decoy", "client_ip": ADDRESS})
+    monkeypatch.setattr(api, "_withdraw_requests_of", lambda *a, **k: [])
+    monkeypatch.setattr(api, "_report_keys_added_by", lambda *a, **k: None)
+    monkeypatch.setattr(auditor_rights, "after_lost_standing", lambda *a, **k: None)
+
+    for because in ("demoted", "deactivated", "locked"):
+        api._account_lost_standing(db, bob, actor=ada, because=because)
+        db.commit()
+        assert db.query(TripwireExpected).count() == 3, because
+    api._account_lost_standing(db, bob, actor=ada, because="deleted")
+    db.commit()
+    left = [entry.match for entry in db.query(TripwireExpected).all()]
+    assert sorted(map(str, left)) == sorted(map(str, [{"user_id": str(eve.id)},
+                                                       {"decoy_id": "env-decoy", "client_ip": ADDRESS}]))
+    (row,) = db.query(AuditLog).filter(AuditLog.action == expected.REMOVED).all()
+    assert (row.user_id, row.username, row.details["user_id"]) == (ada.id, "ada", str(bob.id))
+    # The host's operator deletes an account too: no account id of its own, its name.
+    from app.core.host_accounts import HOST
+    api._account_lost_standing(db, eve, actor=HOST, because="deleted")
+    db.commit()
+    assert [entry.match for entry in db.query(TripwireExpected).all()] == [{"decoy_id": "env-decoy",
+                                                                            "client_ip": ADDRESS}]
+
+
+def test_dropping_an_accounts_entries_compares_the_id_not_its_spelling(db):
+    """A row written another way (by hand, or by an earlier build) may spell the id in capitals: still the account."""
+    ada, bob = _admin(db), _admin(db, "bob", RoleEnum.USER)
+    db.add(TripwireExpected(id=uuid.uuid4(), detector=DETECTOR.id, match={"user_id": str(bob.id).upper()},
+                            reason="r", created_by=ada.id, created_at=datetime.utcnow(),
+                            expires_at=datetime.utcnow() + timedelta(days=1)))
+    db.commit()
+    assert expected.drop_for_account(db, uuid.UUID(str(bob.id)), actor=ada) == 1
+    db.commit()
+    assert expected.drop_for_account(db, bob.id, actor=ada) == 0
+    assert expected.drop_for_account(db, None, actor=ada) == 0
 
 
 @pytest.fixture

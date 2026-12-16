@@ -117,6 +117,9 @@ services:
     env_file:
       - ../.env
     environment:
+      # SFTP runs in a container of its own (vault-sftp): this web server watches that server's leak-detection
+      # heartbeat, and reports degraded when it goes missing. Set here, not in .env.
+      DOCKVAULT_SFTP_CONTAINER: split
       DOCKER_CONTAINER: "true"
       DATABASE_URL: postgresql://sftp_user:${VAULT_DB_PASSWORD:?set VAULT_DB_PASSWORD in .env (see .env.example)}@vault-db:5432/sftp_db
       REDIS_HOST: vault-redis

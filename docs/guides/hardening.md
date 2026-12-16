@@ -289,6 +289,20 @@ values before it goes out (`app/core/response_tripwire.py` says exactly what it 
 by default (`RESPONSE_TRIPWIRE`), and `RESPONSE_TRIPWIRE_MAX_BODY_MB` (4 by default) is the largest answer it holds
 whole before it lets it out; a larger one, or one with no declared length, is read piece by piece as it goes out.
 
+It does not read a stored file's own bytes: a download, a preview and a rendered preview, a public link's download, a
+file shown in a compliance case and its rendered preview, and a compliance case's export (an archive of the case's
+files, fetched once by the auditor who prepared it). Each is decrypted with that file's own key as it is read, so a
+path that reached anything else would fail rather than print it. A copy of `.env` or of a database dump that someone
+keeps in a vault is theirs to download, and the filter does not report it as a leak each time it goes out. Every other
+answer is read, and so are those routes' refusals and errors.
+
+The Decoys card (Settings, Activity and records) shows what the detector counted since the web server last started:
+what went wrong (fields of a detection refused, outputs that failed, the filter's faults, reports dropped while too
+many waited, readings of the decoys that failed) and what is not read by design (the exempt answers above, compressed
+answers, and those read as they passed rather than held). The counts are kept in memory and start again at each
+restart. The web server is a single process, so they are the whole web server's; the SFTP server keeps its own, which
+the card does not show, and the administration served on demand shows none ("Not read here").
+
 ### What it costs
 
 Measured on the 0.38 line's image (Alpine 3.24.3, one web process) on a test server with 8 virtual CPUs:
@@ -404,4 +418,13 @@ name who or what they are about: a decoy's, an account's or a vault's id, or a c
 `user_id`, `vault_id`, `client_ip`); a route, a method or a status counts only beside one of them. **Adding an entry
 is told to every administrator, in the app and by email, as a change of a detector's mode is**, with who added it,
 what it matches and when it expires; removing one, or its running out, is recorded in the audit log only. The Decoys
-card (Settings, Activity and records) lists the entries in force.
+card (Settings, Activity and records) lists the entries in force, each with Remove, and adds one:
+- From an alert. "Recent detections" lists the detections' alerts not resolved, the 20 newest first ("and N more"
+  below when there are more; resolve some to see the rest). "Mark expected" on one opens the form with a box for
+  each field the alert recorded, all ticked: untick those a later detection may differ in, give the reason and how
+  many days (at most 90). The match takes the values the alert recorded. A detection is marked expected from this
+  list only, not from its row on the Activity page.
+- By hand. "Mark a detection expected" takes a detector, its fields with their values, the reason and the days.
+
+Each asks your password, as a rotation does. The list and these controls show only where the vault lets you add and
+remove an entry: to an administrator, in their own session.
