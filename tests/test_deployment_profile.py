@@ -67,6 +67,11 @@ def _stored(w) -> dict:
     return dict(rows[0]["value"]) if rows else {}
 
 
+def _preset_in_force() -> dict:
+    """The preset as the readers give it: a file size of 0 (none of its own) is the deployment's MAX_FILE_SIZE_MB."""
+    return {**PRESET, "max_file_size": P.FILE_SIZE_MB or settings.max_file_size_mb}
+
+
 def _in_force(w) -> dict:
     """Every pinned setting's value in force, each through the reader its checks ask."""
     with w.factory() as db:
@@ -289,12 +294,12 @@ def test_a_locked_policy_keeps_its_saved_value_and_takes_it_back(deployment):
 def test_personal_reads_the_preset_whatever_is_saved_and_leaves_the_saved_row(deployment):
     _save(deployment, **OTHER)
     deployment.profile(P.PERSONAL)
-    assert _in_force(deployment) == PRESET
+    assert _in_force(deployment) == _preset_in_force()
     assert _stored(deployment) == OTHER, "nothing is written"
     assert {k for k in P.PINNED if settings_registry._LISTED.get(k)} == P.PINNED, "every pinned key is listed"
     assert all(settings_registry.listed_locked(k) for k in P.PINNED)
     assert P.DISCOVERY["default_findable_by"] == P.FINDABLE_DEFAULT == "contacts"
-    assert (P.STORED["default_user_quota"], P.STORED["max_vaults_per_user"], P.STORED["max_file_size"]) == (2, 3, 100)
+    assert (P.STORED["default_user_quota"], P.STORED["max_vaults_per_user"], P.STORED["max_file_size"]) == (1, 1, 0)
 
 
 def test_the_union_with_settings_locked_keys(deployment):
@@ -469,19 +474,38 @@ def test_public_links_and_zero_knowledge_only_with_the_extra(deployment, capsys)
 
 
 def test_each_persons_default_limits_and_set_limits_default(deployment, capsys):
+    """Under the personal profile each person has one vault and 1 GB of storage in total, and no file size of their
+    own: the largest file is the deployment's ceiling (MAX_FILE_SIZE_MB), whatever was saved before."""
     _save(deployment, default_user_quota=7, max_vaults_per_user=9, max_file_size=300)
     ada = _person(deployment, "ada")
     deployment.profile(P.PERSONAL)
+    ceiling = settings.max_file_size_mb * MIB
     with deployment.factory() as db:
         limits = account_limits.effective_limits(db, db.get(m.User, ada), exempt=False)
-    assert (limits.storage_bytes, limits.vaults, limits.file_size_bytes) == (2 * GIB, 3, 100 * MIB) and limits.stored_counted
+    assert (limits.storage_bytes, limits.vaults, limits.file_size_bytes) == (GIB, 1, ceiling) and limits.stored_counted
     answer, code, _err = _host(capsys, "set-limits", *_named("ada"), "--storage-gb", "25", "--vaults", "10",
                                "--file-size-mb", "500")
     assert code == 0 and answer["limits"] == {"storage_bytes": 25 * GIB, "vaults": 10,
                                               "file_size_bytes": 500 * MIB}, answer
     answer, code, _err = _host(capsys, "set-limits", *_named("ada"), "--storage-gb", "default", "--vaults",
                                "default", "--file-size-mb", "default")
-    assert code == 0 and answer["limits"] == {"storage_bytes": 2 * GIB, "vaults": 3, "file_size_bytes": 100 * MIB}
+    assert code == 0 and answer["limits"] == {"storage_bytes": GIB, "vaults": 1, "file_size_bytes": ceiling}
+
+
+def test_the_profiles_defaults_are_one_vault_one_gb_and_no_file_size_of_its_own():
+    """The owner's free workspace: one vault, 1 GB in total, and a file as large as that (no per-file limit below the
+    deployment's ceiling: 0, as the upload policy reads it). The Settings pages say so in words, never "0 MB"."""
+    assert (P.STORAGE_GB, P.VAULTS, P.FILE_SIZE_MB) == (1, 1, 0)
+    assert (P.STORED["default_user_quota"], P.STORED["max_vaults_per_user"], P.STORED["max_file_size"]) == (1, 1, 0)
+    assert P.shown("default_user_quota") == "up to 1 GB in total"
+    assert P.shown("max_vaults_per_user") == "1"
+    assert P.shown("max_file_size") == "no limit per file below the deployment's largest file (MAX_FILE_SIZE_MB)"
+    assert "0 MB" not in P.shown("max_file_size")
+
+
+def test_a_file_size_of_its_own_is_still_said_in_mb(monkeypatch):
+    monkeypatch.setitem(P.STORED, "max_file_size", 250)
+    assert P.shown("max_file_size") == "250 MB"
 
 
 def test_sftp_is_refused_at_the_server(deployment, monkeypatch):
@@ -1836,7 +1860,7 @@ def test_no_route_that_writes_changes_a_pinned_value_on_either_surface(walk, sur
                                 refused_sign_in.add((method, path, status, out[:200]))
                             stored = {k: _stored(w).get(k) for k in PRESET}
                             assert stored == before, (method, concrete, kind, query[:120], status, out[:300])
-            assert _in_force(w) == PRESET, (method, path)
+            assert _in_force(w) == _preset_in_force(), (method, path)
     # Every route that signs someone in took the walk's administrator: none stopped at its sign-in check.
     assert refused_sign_in == set(), sorted(refused_sign_in)[:20]
     # The walk reached the routes it is for on the administration's surface: the settings, one setting, the

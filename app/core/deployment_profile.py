@@ -17,9 +17,9 @@ any endpoint, on either surface:
 - sharing on, the people search's department scope the whole deployment's;
 - public links (note, file and upload links) and zero-knowledge vaults offered, each only to a person given the extra
   (the per-person defaults off: the host command's ``set-entitlements`` gives them);
-- each person's default limits: STORAGE_GB of storage, VAULTS vaults, FILE_SIZE_MB per file (never above
-  MAX_FILE_SIZE_MB), with the storage limit counting what a person's vaults store (``storage_counts_stored_bytes``),
-  so a lowered limit stops new uploads; the host command's ``set-limits ... default`` returns a person to them;
+- each person's default limits: STORAGE_GB of storage, VAULTS vaults, FILE_SIZE_MB per file (0: no limit of its own,
+  so the deployment's MAX_FILE_SIZE_MB), with the storage limit counting what a person's vaults store
+  (``storage_counts_stored_bytes``), so a lowered limit stops new uploads; the host command's ``set-limits ... default`` returns a person to them;
 - no SFTP for anyone: the SFTP server does not start and refuses every sign-in, and the app makes neither a temporary
   credential nor an SSH key; a temporary credential's web session opened before the switch is refused at its next
   request, as an ended one;
@@ -61,10 +61,12 @@ PROFILES = (STANDARD, PERSONAL)
 # else); "nobody" hides them from their contacts too.
 FINDABLE_DEFAULT = "contacts"
 
-# Each person's default limits under the personal profile.
-STORAGE_GB = 2
-VAULTS = 3
-FILE_SIZE_MB = 100
+# Each person's default limits under the personal profile: one vault and 1 GB in total (the vault reads GB as GiB, so a
+# file of exactly 1 GiB fits an empty vault of that size), and no file size of its own (0: the deployment's ceiling,
+# MAX_FILE_SIZE_MB, as upload_policy.effective_max_file_bytes reads it).
+STORAGE_GB = 1
+VAULTS = 1
+FILE_SIZE_MB = 0
 
 # The pinned values the general settings store holds (PUT /settings), by key.
 STORED = {
@@ -172,8 +174,10 @@ def shown(key: str) -> str:
     if isinstance(value, bool):
         return "on" if value else "off"
     if key == "default_user_quota":
-        return f"{value} GB"
+        return f"up to {value} GB in total"
     if key == "max_file_size":
+        if not value or value <= 0:
+            return "no limit per file below the deployment's largest file (MAX_FILE_SIZE_MB)"
         return f"{value} MB"
     return str(value)
 

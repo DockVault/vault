@@ -97,13 +97,23 @@ def _body(answer):
     return answer.status_code, json.loads(answer.body)
 
 
-def _lease(w, uid, pid, lease=None, generation=None, temp=False):
+# A step that carries a generation carries the vault's key epoch too: 1 (a new vault's) unless the test says, and
+# key_epoch=None sends none.
+_EPOCH = object()
+
+
+def _lease(w, uid, pid, lease=None, generation=None, temp=False, key_epoch=_EPOCH):
+    if key_epoch is _EPOCH:
+        key_epoch = 1 if generation is not None else None
     with w.factory() as s:
-        return _body(routes.take_client_task_lease(pid, routes.LeaseRequest(lease=lease, generation=generation),
-                                                   current_user=_user(s, uid, temp), db=s))
+        return _body(routes.take_client_task_lease(
+            pid, routes.LeaseRequest(lease=lease, generation=generation, key_epoch=key_epoch),
+            current_user=_user(s, uid, temp), db=s))
 
 
 def _report(w, uid, pid, lease, state, temp=False, **more):
+    if "generation" in more and "key_epoch" not in more:
+        more["key_epoch"] = 1
     with w.factory() as s:
         return _body(routes.report_client_task_progress(
             pid, routes.ProgressReport(lease=lease, state=state, **more), current_user=_user(s, uid, temp), db=s))
@@ -199,6 +209,40 @@ def test_only_the_owner_and_the_managers_run_a_vaults_unit(world, catalog, clock
         assert [t["id"] for t in _mine(world, uid)] == [str(pid)]
     assert _lease(world, manager, pid, generation=1)[0] == 200
     assert _row(world, pid)["lease_holder"] is not None
+
+
+def test_only_direct_members_count_access_through_a_group_does_not(world, catalog, clock, monkeypatch):
+    """A person who reaches a vault only through a group (vault_group_access, even with write access and as the
+    group's manager) is not a member of it for client tasks: their unit in the vault is neither listed nor run, an
+    administrator cannot start one for them there, and the vault's own unit is not theirs to run. Made a direct
+    member, the same person lists and runs their unit."""
+    from app.core import client_task_admin as cta
+    tasks, _ = catalog
+    owner, gus = _person(world, "owner"), _person(world, "gus")
+    vault = _vault(world, owner, "v")
+    group = _insert(world, "groups", name="Team")
+    _insert(world, "user_groups", user_id=gus, group_id=group, group_role="manager")
+    _insert(world, "vault_group_access", vault_id=vault, group_id=group, permission="write")
+    with world.factory() as s:
+        assert {v for (v,) in s.execute(ct._my_vault_ids(gus))} == set()
+        assert {v for (v,) in s.execute(ct._my_vault_ids(gus, managed=True))} == set()
+    mine = _start(world, tasks["in-vault"], user_id=gus, vault_id=vault)
+    vaults = _start(world, tasks["vault"], vault_id=vault)
+    assert _mine(world, gus) == []
+    for pid, generation in ((mine, None), (vaults, 1)):
+        with pytest.raises(HTTPException) as refused:
+            _lease(world, gus, pid, generation=generation)
+        assert refused.value.status_code == 404
+    admin_task = dataclasses.replace(tasks["in-vault"], key="test.admin-in-vault", trigger=ct.ADMIN)
+    monkeypatch.setattr(ct, "CATALOG", ct.CATALOG + (admin_task,))
+    with world.factory() as s:
+        with pytest.raises(cta.Refused) as refused:
+            cta.start(s, None, key="test.admin-in-vault", version=1,
+                      units=[{"user_id": str(gus), "vault_id": str(vault)}])
+        assert (refused.value.status, refused.value.code) == (400, "not_member")
+    _member(world, vault, gus, write_permission=True)
+    assert [t["id"] for t in _mine(world, gus)] == [str(mine)]
+    assert _lease(world, gus, mine)[0] == 200
 
 
 def test_a_vault_task_may_narrow_who_runs_its_unit_and_a_rule_that_fails_lets_no_one(world, catalog, clock,
@@ -346,6 +390,42 @@ def test_a_vault_step_on_an_older_team_generation_is_refused_even_while_it_holds
     assert _mine(world, ada)[0]["generation"] == 2
 
 
+def test_a_vault_step_on_an_older_key_epoch_is_refused_and_one_without_an_epoch_never_matches(world, catalog,
+                                                                                                clock):
+    """The fence holds the vault's data-key epoch (vaults.dek_version, which a member's removal moves) beside its team
+    generation, in the same statement: a step that began before a re-key is refused even while it holds the lease,
+    and a step that carries no epoch is refused as an old one, never taken as a match. The answer carries both."""
+    tasks, _ = catalog
+    ada = _person(world, "ada")
+    vault = _vault(world, ada, "a")
+    pid = _start(world, tasks["vault"], vault_id=vault)
+    [listed] = _mine(world, ada)
+    assert (listed["generation"], listed["key_epoch"]) == (1, 1)
+    status, none = _lease(world, ada, pid, generation=1, key_epoch=None)
+    assert (status, none["code"], none["generation"], none["key_epoch"]) == (409, "generation_old", 1, 1)
+    assert _row(world, pid)["lease_holder"] is None
+    lease = _lease(world, ada, pid, generation=1, key_epoch=1)[1]["lease"]
+    status, none = _report(world, ada, pid, lease, "running", items_done=2, generation=1, key_epoch=None)
+    assert (status, none["code"]) == (409, "generation_old") and _row(world, pid)["items_done"] == 0
+    with world.engine.begin() as c:
+        vaults = world.md.tables["vaults"]
+        c.execute(vaults.update().where(vaults.c.id == vault).values(dek_version=2))
+    status, old = _report(world, ada, pid, lease, "running", items_done=4, generation=1, key_epoch=1)
+    assert (status, old["code"], old["generation"], old["key_epoch"]) == (409, "generation_old", 1, 2)
+    assert _row(world, pid)["items_done"] == 0
+    status, ahead = _lease(world, ada, pid, lease=lease, generation=1, key_epoch=3)
+    assert (status, ahead["code"]) == (409, "generation_unknown")
+    status, current = _lease(world, ada, pid, lease=lease, generation=1, key_epoch=2)
+    assert status == 200
+    assert _report(world, ada, pid, current["lease"], "running", items_done=4, generation=1, key_epoch=2)[0] == 200
+    assert _row(world, pid)["items_done"] == 4
+    assert _mine(world, ada)[0]["key_epoch"] == 2
+    # A person's own unit carries neither.
+    mine = _start(world, tasks["user"], user_id=ada)
+    assert _lease(world, ada, mine)[0] == 200
+    assert [t["key_epoch"] for t in _mine(world, ada) if t["id"] == str(mine)] == [None]
+
+
 def test_a_finished_unit_gives_no_lease(world, catalog, clock):
     tasks, stored = catalog
     ada = _person(world, "ada")
@@ -382,6 +462,33 @@ def test_a_done_the_stored_data_does_not_bear_out_is_set_aside_and_recorded_with
     row = _row(world, pid)
     assert row["state"] == "done" and row["completed_at"] == T0 and row["lease_holder"] is None
     assert len(_audit(world, "client_task_completed")) == 1
+
+
+def test_a_done_check_that_fails_is_a_mismatch_not_an_error_and_counts_toward_the_background(world, catalog,
+                                                                                               clock, caplog,
+                                                                                               monkeypatch):
+    """The task's own done check raising (a bug, a table it reads gone): the report is set aside as a failure with its
+    own code, logged once with the task's key, never a 500 that rolls the report back; three in a row move a blocking
+    task to the background, as three set-aside "done"s do."""
+    tasks, stored = catalog
+
+    def broken(db, user_id=None, vault_id=None):
+        raise RuntimeError("the done check could not read its rows")
+    task = dataclasses.replace(tasks["user"], derive_done=broken)
+    monkeypatch.setattr(ct, "CATALOG", tuple(task if t is tasks["user"] else t for t in ct.CATALOG))
+    ada = _person(world, "ada")
+    pid = _start(world, task, user_id=ada)
+    for attempt in (1, 2, 3):
+        lease = _lease(world, ada, pid)[1]["lease"]
+        with caplog.at_level("ERROR", logger=ct.__name__):
+            status, answer = _report(world, ada, pid, lease, "done", items_done=attempt)
+        assert status == 200 and answer["mismatch"] is True and answer["task"]["state"] == "failed", answer
+        row = _row(world, pid)
+        assert (row["attempts"], row["last_error_code"]) == (attempt, ct.DONE_CHECK_FAILED_CODE)
+    assert answer["dropped_to_background"] is True and _row(world, pid)["mode"] == ct.BACKGROUND
+    assert len(_audit(world, "client_task_progress_mismatch")) == 3 and not _audit(world, "client_task_completed")
+    logged = [r for r in caplog.records if "test.mine" in r.getMessage()]
+    assert len(logged) == 3 and all("could not read its rows" not in r.getMessage() for r in logged)
 
 
 def test_an_app_reports_only_its_own_states_and_well_formed_values(world, catalog, clock):

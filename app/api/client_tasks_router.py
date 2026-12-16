@@ -1,16 +1,19 @@
 """The person's app and the changes it makes in their browser (app/core/client_tasks.py).
 
     GET  /client-tasks/mine                     the units this person's app may run, with what each needs
-    POST /client-tasks/{progress_id}/lease      body {"lease": <id or null>, "generation": <n, a vault's only>}:
-                                                take the unit's lease, or renew it; answers the lease's id
+    POST /client-tasks/{progress_id}/lease      body {"lease": <id or null>, "generation": <n>, "key_epoch": <n>,
+                                                the last two a vault's only}: take the unit's lease, or renew it;
+                                                answers the lease's id
     POST /client-tasks/{progress_id}/progress   body {"lease", "state", "cursor", "items_done", "items_total",
-                                                "error_code", "client_version", "generation"}: what the app reports
+                                                "error_code", "client_version", "generation", "key_epoch"}: what the
+                                                app reports
 
 The app calls the list on every sign-in and unlock, takes a unit's lease and resumes from its ``cursor``. What it
 reports is display and resume data: the server decides whether a unit is done, from the rows it stores. A refusal
 is answered with ``{"detail": ..., "code": ...}``: 409 ``lease_held`` (another app runs it), ``lease_lost`` (the
-lease ran out or is not this app's), ``generation_old`` (the vault's keys changed since the step began; the answer
-carries the current ``generation``; ``generation_unknown`` for one newer than the vault's), ``finished`` and
+lease ran out or is not this app's), ``generation_old`` (the vault's keys changed since the step began, or the step
+carried no ``key_epoch``; the answer carries the current ``generation`` and ``key_epoch``; ``generation_unknown`` for
+one newer than the vault's), ``finished`` and
 ``unknown_task``; 400 ``generation_required``, ``lease_invalid`` and ``invalid``; 404 for a unit that is not this
 person's to run (another person's, or a vault that is not theirs), the same as for one that does not exist.
 
@@ -45,6 +48,7 @@ STATEMENT_TIMEOUT_MS = 5000
 class LeaseRequest(BaseModel):
     lease: Optional[str] = Field(None, max_length=64)
     generation: Optional[int] = None
+    key_epoch: Optional[int] = None
 
 
 class ProgressReport(BaseModel):
@@ -56,6 +60,7 @@ class ProgressReport(BaseModel):
     error_code: Optional[str] = Field(None, max_length=64)
     client_version: Optional[str] = Field(None, max_length=32)
     generation: Optional[int] = None
+    key_epoch: Optional[int] = None
 
 
 def limit_statements(db: Session) -> None:
@@ -99,7 +104,8 @@ def take_client_task_lease(progress_id: uuid.UUID, body: LeaseRequest,
     limit_statements(db)
     row = _unit(db, user, progress_id)
     try:
-        lease, until = ct.take_lease(db, row, lease=body.lease, generation=body.generation)
+        lease, until = ct.take_lease(db, row, lease=body.lease, generation=body.generation,
+                                     key_epoch=body.key_epoch)
     except ct.Refused as refused:
         return _refused(db, refused)
     db.commit()
@@ -118,7 +124,8 @@ def report_client_task_progress(progress_id: uuid.UUID, body: ProgressReport,
     try:
         answer = ct.report(db, user, row, lease=body.lease, state=body.state, cursor=body.cursor,
                            items_done=body.items_done, items_total=body.items_total, error_code=body.error_code,
-                           client_version=body.client_version, generation=body.generation)
+                           client_version=body.client_version, generation=body.generation,
+                           key_epoch=body.key_epoch)
     except ct.Refused as refused:
         return _refused(db, refused)
     db.commit()

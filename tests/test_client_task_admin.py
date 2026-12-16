@@ -16,6 +16,7 @@ through the whole app over ASGI, as the page's requests are, on the tests' datab
 from __future__ import annotations
 
 import csv
+import dataclasses
 import io
 import json
 import shutil
@@ -474,6 +475,34 @@ def test_an_administrator_starts_a_unit_only_for_an_active_person_in_the_vault_c
     assert status == 200 and len(data["started"]) == 1
 
 
+def test_a_unit_is_started_for_a_person_only_where_the_starter_may_change_their_account(world, tasks):
+    """The rule of whose account a caller may change (app/core/account_authority.py) holds at a task's start too: an
+    interactive administrator starts one for anyone, and a caller who does not administer (should anyone but an
+    interactive administrator ever reach the start) never for an administrator nor someone whose role is above
+    theirs, with nothing started and nothing audited."""
+    made, _done = tasks
+    boss = _person(world, "boss", role=m.RoleEnum.ADMIN)
+    ada = _person(world, "ada", role=m.RoleEnum.ADMIN)
+    mia, ext = _person(world, "mia"), _person(world, "ext", role=m.RoleEnum.EXTERNAL)
+    key = {"key": "test.admin", "version": 1}
+
+    def start(actor, *targets):
+        with world.factory() as s:
+            answer = cta.start(s, s.get(m.User, actor), units=[{"user_id": str(t)} for t in targets], **key)
+            s.commit()
+            return answer
+    for target, why in ((ada, "Only an administrator can change an administrator's account."),
+                        (mia, "You cannot change the account of someone whose role is above yours.")):
+        with pytest.raises(cta.Refused) as refused:
+            start(ext if target == mia else mia, target)
+        assert (refused.value.status, refused.value.code, refused.value.detail) == (403, "not_yours", why)
+    with pytest.raises(cta.Refused):
+        start(mia, ext, ada)                                     # one refused unit: none of them is started
+    assert _units(world) == {} and _audit(world, "client_task_started") == []
+    assert len(start(mia, ext)["started"]) == 1                  # a role not above the caller's
+    assert len(start(boss, ada, mia)["started"]) == 2            # an administrator: anyone
+
+
 def test_the_mode_of_units_not_finished_changes_within_what_the_task_allows(world, page, tasks):
     made, _done = tasks
     carol, dan = _person(world, "carol"), _person(world, "dan")
@@ -606,6 +635,64 @@ def test_the_page_reads_at_most_its_limit_of_units_and_says_so(world, page, task
     # The database is asked for one more than the limit, not for every unit.
     [(_statement, parameters)] = [a for a in asked if "LIMIT" in a[0].upper()]
     assert 3 in tuple(parameters)
+
+
+class Ticking:
+    """A clock for the overview's time budget that the done checks move on: each check takes ``step`` seconds."""
+
+    def __init__(self, step):
+        self.now, self.step, self.checked = 100.0, step, []
+
+    def __call__(self):
+        return self.now
+
+
+def test_the_done_checks_of_the_overview_stop_at_their_time_budget_and_say_how_many_were_not_checked(world, tasks,
+                                                                                                    monkeypatch):
+    """The overview asks each unit's done check in turn, within MAX_DONE_CHECK_SECONDS in all: once spent, the units
+    left keep the state their apps reported, a reported "done" counted as pending as a check that fails is, and the
+    answer says how many (``unchecked``). The clock is the test's: nothing sleeps."""
+    made, _done = tasks
+    clock = Ticking(step=2.0)
+
+    def check(db, user_id=None, vault_id=None):
+        clock.checked.append(user_id)
+        clock.now += clock.step
+        return True
+    task = dataclasses.replace(made["admin"], derive_done=check)
+    monkeypatch.setattr(ct, "CATALOG", (task,) + tuple(t for t in ct.CATALOG if t is not made["admin"]))
+    people = [_person(world, name) for name in ("bob", "carol", "dan", "eve")]
+    for uid in people:
+        _unit(world, task, user_id=uid, state="done")
+    monkeypatch.setattr(cta, "MAX_DONE_CHECK_SECONDS", 5.0)
+    with world.factory() as s:
+        out = cta.overview(s, clock=clock)
+    # Checked at 0, 2 and 4 seconds into the budget; the fourth comes at 6, past it.
+    assert len(clock.checked) == 3 and out["unchecked"] == 1
+    states = sorted(u["state"] for u in out["units"])
+    assert states == ["done", "done", "done", "pending"]
+    [entry] = [t for t in out["tasks"] if t["key"] == task.key]
+    assert (entry["counts"]["done"], entry["counts"]["pending"]) == (3, 1)
+    clock = Ticking(step=0.0)
+    with world.factory() as s:
+        out = cta.overview(s, clock=clock)
+    assert out["unchecked"] == 0 and len(clock.checked) == 4
+
+
+def test_the_page_says_how_many_units_were_not_checked_only_when_there_are_some():
+    node = shutil.which("node")
+    assert node, "Node is required: the page's own code must not be skipped"
+    js = (ROOT / "static" / "js" / "client_task_admin.js").read_text(encoding="utf-8")
+    start = js.index("\n    function uncheckedLine(") + 1
+    lifted = js[start:js.index("\n    }\n", start) + 7]
+    script = lifted + "console.log(JSON.stringify([0, 1, 3, undefined].map(uncheckedLine)));"
+    done = subprocess.run([node, "-e", script], capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == [
+        None, "1 unit was not checked in time: its state is as its app reported it.",
+        "3 units were not checked in time: their state is as their apps reported it.", None]
+    render = js[js.index("\n    function render()"):]
+    assert render.index("uncheckedLine(data.unchecked)") < render.index("for (const task of data.tasks)")
 
 
 def test_the_page_read_after_an_action_runs_under_the_statement_limit_again(world, page, tasks, monkeypatch):

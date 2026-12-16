@@ -290,7 +290,7 @@ module.exports = async ({ ClientTasks, server }) => {
     assert [t["status"] for t in out["result"]["state"]["tasks"]] == ["done", "waiting"]
 
 
-def test_the_lease_is_renewed_while_the_task_runs_and_a_vault_step_carries_its_generation(tmp_path):
+def test_the_lease_is_renewed_while_the_task_runs_and_a_vault_step_carries_its_generation_and_key_epoch(tmp_path):
     out = _node(tmp_path, """
 module.exports = async ({ ClientTasks, server }) => {
     let clock = 0;
@@ -303,12 +303,13 @@ module.exports = async ({ ClientTasks, server }) => {
     await runner.at('sign-in', { request: s.request });
     return s.requests;
 };
-""" % _task(scope="vault", generation=3, vault_id="v1"))
+""" % _task(scope="vault", generation=3, key_epoch=7, vault_id="v1"))
     requests = out["result"]
     leases = [b for _, p, b in requests if p.endswith("/lease")]
-    assert leases == [{"lease": None, "generation": 3}, {"lease": "L1", "generation": 3}]
+    assert leases == [{"lease": None, "generation": 3, "key_epoch": 7}, {"lease": "L1", "generation": 3, "key_epoch": 7}]
     assert _paths(requests).index("POST /client-tasks/u1/lease", 2) == 4      # renewed after the slow read-back
-    assert all(b.get("generation") == 3 for _, p, b in requests if p.endswith("/progress"))
+    progress = [b for _, p, b in requests if p.endswith("/progress")]
+    assert progress and all((b.get("generation"), b.get("key_epoch")) == (3, 7) for b in progress)
 
 
 def test_a_done_the_server_does_not_bear_out_shows_as_the_failure_the_server_counted(tmp_path):
@@ -519,7 +520,8 @@ def test_the_routes_a_handler_declares_are_the_routes_of_its_tasks_steps(monkeyp
                          needs=(), access_before_done=ct.OLD_WAY,
                          steps=(ct.TaskStep("write", ("PUT /test/items/{n}", "GET /test/items/{n}")),
                                 ct.TaskStep("remove", ("DELETE /test/old/{n}",))),
-                         audit=(), derive_done=lambda db, user_id=None, vault_id=None: False)
+                         audit=(), derive_done=lambda db, user_id=None, vault_id=None: False,
+                         keeps_old_until_done=lambda db, unit: True)
     assert ct.step_routes(task) == frozenset(ROUTES)
     same = {("test.items", 1): frozenset(ROUTES)}
     assert ct.contract_problems([task], routes=same) == []

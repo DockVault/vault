@@ -268,7 +268,8 @@ def build_parser():
                    help="set-limits: the account's storage limit in GB, or default (the deployment's)")
     p.add_argument("--vaults", help="set-limits: how many vaults the account may own, or default")
     p.add_argument("--file-size-mb", dest="file_size_mb",
-                   help="set-limits: the largest file the account's vaults take, in MB, or default")
+                   help="set-limits: the largest file the account's vaults take, in MB, or default (the "
+                        "deployment's; under the personal profile no limit below MAX_FILE_SIZE_MB)")
     p.add_argument("--zero-knowledge", dest="zero_knowledge",
                    help="set-entitlements: whether the account may make zero-knowledge vaults: on, off or default")
     p.add_argument("--public-links", dest="public_links",
