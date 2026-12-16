@@ -561,6 +561,28 @@ def test_the_vault_counts_words_add_nothing_without_ended_links():
     assert al.vaults_refusal(1, 2, own_value=False, actor=temporary, ended=1) == al.NO_MORE_VAULTS_HERE
 
 
+@pytest.mark.parametrize("personal", [True, False])
+def test_the_receiver_policy_says_whether_a_live_links_vault_counts(people, monkeypatch, personal):
+    """GET /receiver-policy says drop_vaults_counted, the server's rule the web app's revoke confirmation follows:
+    false under the personal profile (a live link's vault counts once the link ends), true on the standard one, with
+    link types to make and with none (an account that does not include public links)."""
+    if personal:
+        _personal_links(people.w, monkeypatch, people.mia)
+    else:
+        _settings(people.w, public_receivers_enabled=True)
+        _receiver_tag(people.w)
+
+    def asked():
+        with people.w.factory() as db:
+            return run_coroutine(_raw(api.get_receiver_policy)(current_user=db.get(m.User, people.mia), db=db))
+    got = asked()
+    assert got["tags"] and got["reason"] is None and got["drop_vaults_counted"] is (not personal), got
+    _own(people.w, people.mia, public_links_entitled=False)
+    got = asked()
+    assert got["tags"] == [] and got["reason"] == al.PUBLIC_LINKS_REASON, got
+    assert got["drop_vaults_counted"] is (not personal), got
+
+
 def test_under_the_personal_profile_live_links_get_no_storage_past_the_1_gib(people, monkeypatch):
     """The storage stays the bound on what links' vaults take: a vault of the 1 GiB less 1 MiB, then a link of 1 MiB
     (made: its vault is not counted), and a second link is refused by the storage (400), not the count, and makes

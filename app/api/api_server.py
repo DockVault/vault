@@ -17226,8 +17226,14 @@ def _tell_about_expiry(item: dict) -> bool:
     email. Returns whether the notice was new."""
     from app.core import expiry_reminders
     when = expiry_reminders.in_words(item["expires_at"])
-    notified = _notify_users([item["owner_id"]], "expiry_reminder", f"{item['title']} expires {when}",
-                             "Extend it if people still need it; otherwise nothing needs doing.",
+    body = "Extend it if people still need it; otherwise nothing needs doing."
+    change = f"{item['title']} expires {when}."
+    # Under the personal profile an upload link's vault counts toward its owner's vaults once the link ends
+    # (account_limits.drop_vaults_counted): the reminder says so, in the notice and in the email.
+    if item.get("kind") == "receiver" and not account_limits.drop_vaults_counted():
+        counts = "Once it expires, its vault counts as one of your vaults."
+        body, change = f"Extend it if people still need it. {counts}", f"{change} {counts}"
+    notified = _notify_users([item["owner_id"]], "expiry_reminder", f"{item['title']} expires {when}", body,
                              target=item["target"], dedup_prefix=expiry_reminders.dedup_key(item), once=True)
     if not notified:
         return False
@@ -17240,7 +17246,7 @@ def _tell_about_expiry(item: dict) -> bool:
                 base = _public_base_url()          # the configured public address, or no link at all
                 send_action_email(db, "expiry_reminder", recipient={"email": owner.email, "username": owner.username},
                                   action_context={"link": f"{base}/{item['target']}" if base else "",
-                                                  "change": f"{item['title']} expires {when}.", "expires": when})
+                                                  "change": change, "expires": when})
     except Exception:  # noqa: BLE001 - the notice is written; mail is best-effort
         pass
     return True
@@ -19612,16 +19618,20 @@ async def get_receiver_policy(
     shape its controls. FAIL-CLOSED: feature off -> no tags; a temp session -> no tags; a tag whose
     allowlist excludes the user is dropped. v1 hides confidential-floor tags (not creatable yet). An account
     that does not include public links -> no tags; ``entitled`` and ``reason`` as GET /note-link-policy answers
-    them."""
+    them. ``drop_vaults_counted``: whether a live link's vault counts toward its owner's vaults (false under the
+    personal profile, where it counts once the link ends: account_limits.drop_vaults_counted), so the web app's
+    revoke says what revoking does to the count."""
     blob = _global_settings_blob(db)
     enabled = receiver_policy.public_receivers_enabled(blob)
     cap = receiver_policy.public_receiver_user_cap(blob)
     entitled = _publishes_links(db, current_user, blob=blob)
+    counted = account_limits.drop_vaults_counted()
     reason = _link_policy_reason(enabled, entitled, getattr(current_user, "_is_temp_session", False),
                                  "Upload links are turned off on this deployment.")
     if reason:
         return _without_owners_extra({"enabled": enabled, "user_cap": cap, "remaining": 0, "tags": [],
-                                      "entitled": entitled, "reason": reason}, current_user)
+                                      "entitled": entitled, "reason": reason, "drop_vaults_counted": counted},
+                                     current_user)
     remaining = max(0, cap - _receiver_active_count(db, current_user.id))
     user_gids = _user_group_ids(db, current_user.id)
     tags = []
@@ -19648,7 +19658,7 @@ async def get_receiver_policy(
             "retention_max_days": t.retention_max_days, "retention_default_days": t.retention_default_days,
         })
     return _without_owners_extra({"enabled": True, "user_cap": cap, "remaining": remaining, "tags": tags,
-                                  "entitled": True, "reason": None}, current_user)
+                                  "entitled": True, "reason": None, "drop_vaults_counted": counted}, current_user)
 
 
 @app.post("/receivers/{receiver_id}/pause")

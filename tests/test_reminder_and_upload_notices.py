@@ -172,6 +172,35 @@ def test_a_reminder_names_the_kind_of_thing_never_the_vault_or_the_note(db, owne
                                                      "https://vault.example.test/#shared/by-me"]
 
 
+@pytest.mark.parametrize("profile", ["personal", "standard"])
+def test_an_upload_links_reminder_says_its_vault_then_counts_under_the_personal_profile(db, owner, emails,
+                                                                                       monkeypatch, profile):
+    """Under the personal profile an upload link's vault counts toward its owner's vaults once the link ends: the
+    reminder before it expires says so, in the notice and in the email, in place of "otherwise nothing needs doing".
+    A share's reminder there, and every reminder on the standard profile, say what they always said."""
+    from app.core import deployment_profile
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "deployment_profile", getattr(deployment_profile, profile.upper()))
+    monkeypatch.setattr(settings, "admin_surface", "on_demand" if profile == "personal" else "combined")
+    soon = NOW + timedelta(hours=20)
+    when = expiry_reminders.in_words(soon)
+    for kind, title, target in (("receiver", "Your upload link Signed contracts", "#uploadlinks/drops"),
+                                ("share", "Your share of a folder", "#shared/by-me")):
+        assert api._tell_about_expiry({"kind": kind, "id": str(uuid.uuid4()), "owner_id": str(owner.id),
+                                       "title": title, "expires_at": soon, "target": target}) is True
+    said = {r.target: r.body for r in notices(db, "expiry_reminder", owner)}
+    changes = [e[2]["change"] for e in emails]
+    counts = "Once it expires, its vault counts as one of your vaults."
+    as_always = "Extend it if people still need it; otherwise nothing needs doing."
+    if profile == "personal":
+        assert said["#uploadlinks/drops"] == f"Extend it if people still need it. {counts}"
+        assert changes[0] == f"Your upload link Signed contracts expires {when}. {counts}"
+    else:
+        assert said["#uploadlinks/drops"] == as_always
+        assert changes[0] == f"Your upload link Signed contracts expires {when}."
+    assert said["#shared/by-me"] == as_always and changes[1] == f"Your share of a folder expires {when}."
+
+
 def test_an_upload_notice_names_the_link_never_the_file(db, owner, emails):
     receiver = SimpleNamespace(id=uuid.uuid4(), label="Signed contracts")
     file = SimpleNamespace(original_name=SECRET_FILE)

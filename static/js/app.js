@@ -26586,8 +26586,18 @@ async function pauseReceiver(id, paused) {
     catch (e) { showError((e && e.message) || 'Could not update the upload link'); }
 }
 
+// Whether an upload link's vault counts toward its owner's vaults only once the link has ended (revoked, expired or
+// used up): under the personal profile, which GET /receiver-policy says as drop_vaults_counted false (the server's
+// rule, app/core/account_limits.py). A server that does not say so counts every link's vault alike, as before.
+function _linkVaultCountedOnceEnded() {
+    return !!(state._receiverPolicy && state._receiverPolicy.drop_vaults_counted === false);
+}
+
 async function revokeReceiver(id) {
-    const ok = await showConfirm('Revoke this upload link? It stops accepting uploads. The files already received stay in its vault.');
+    if (!state._receiverPolicy) { await refreshReceiverAvailability(); }
+    const counts = _linkVaultCountedOnceEnded() ? ' Its vault then counts as one of your vaults.' : '';
+    const ok = await showConfirm('Revoke this upload link? It stops accepting uploads. The files already received '
+        + 'stay in its vault.' + counts);
     if (!ok) return;
     try { await apiRequest('/receivers/' + id + '/revoke', { method: 'POST' }); showSuccess('Upload link revoked'); await loadMyReceivers(); }
     catch (e) { showError((e && e.message) || 'Could not revoke the upload link'); }
@@ -26989,8 +26999,14 @@ function renderAdminReceivers(data) {
     if (window.Tables) Tables.enhance(table, { key: host.id || 'links', search: true, facets: _LINK_TABLE_FACETS });
 }
 
+// The administration's revoke of someone's upload link. The administration does not read GET /receiver-policy (a
+// person's own route): under the personal profile (GET /settings' deployment_profile, limitsFromHost) the link's
+// vault counts toward its owner's vaults once the link ends, and the confirmation says so.
 async function adminRevokeReceiver(id) {
-    const ok = await showConfirm('Revoke this upload link? It stops accepting uploads. Received files stay in its vault.');
+    await settingsKnown();
+    const counts = limitsFromHost() ? " Its vault then counts as one of its owner's vaults." : '';
+    const ok = await showConfirm('Revoke this upload link? It stops accepting uploads. Received files stay in its '
+        + 'vault.' + counts);
     if (!ok) return;
     try { await apiRequest('/admin/receivers/' + id + '/revoke', { method: 'POST' }); showSuccess('Upload link revoked'); await loadAdminReceivers(); }
     catch (e) { showError((e && e.message) || 'Could not revoke the upload link'); }
