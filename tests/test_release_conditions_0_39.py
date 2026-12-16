@@ -216,7 +216,9 @@ def test_the_personal_limits_text_and_query_are_the_profiles_own_numbers():
            f"{had['STORAGE_GB']} GB)" in text
     assert now.FILE_SIZE_MB == 0 and f"no file size limit below MAX_FILE_SIZE_MB (it was {had['FILE_SIZE_MB']} MB)" in text
     sql = rc.DETECT["personal-profile-default-limits"]
-    assert f"> {now.STORAGE_GB * 1024 ** 3})" in sql and f"> {now.VAULTS})" in sql
+    assert f"stored > {now.STORAGE_GB * 1024 ** 3})" in sql and f"counted > {now.VAULTS})" in sql
+    # A vault made with no size chosen took all the storage there was, up to the deployment's default size.
+    assert f"allocated >= {now.STORAGE_GB * 1024 ** 3} " in sql and f"({had['STORAGE_GB']} GB), leaves no room" in text
     assert f"r.key = '{rbm.PERSONAL_PROFILE}'" in sql and f'PERSONAL_PROFILE = "{rbm.PERSONAL_PROFILE}"' in (
         _at_source_floor("app/core/rollback_markers.py"))
 

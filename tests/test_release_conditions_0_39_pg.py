@@ -60,8 +60,8 @@ INVITATIONS = (
     ("run-admin-" + "aaaaaaaaaaaaaaaaaaa3", -1, False, False),
     ("run-admin-support", 24, False, False),
 )
-# Who holds vaults: (name, own vault limit, own storage limit, each vault as (bytes stored, active, upload link)), where an
-# upload link is None or what its row says.
+# Who holds vaults: (name, own vault limit, own storage limit, each vault as (bytes stored, active, upload link, the size
+# given to it, none named for 0)), where an upload link is None or what its row says.
 GIB = 1024 ** 3
 _LIVE = {}
 HOLDERS = (
@@ -77,6 +77,11 @@ HOLDERS = (
     ("revoked-link", None, None, ((0, True, None), (0, True, {"revoked": True}))),
     ("expired-link", None, None, ((0, True, None), (0, True, {"hours": -1}))),
     ("used-up-link", None, None, ((0, True, None), (0, True, {"max_uploads": 2, "upload_count": 2}))),
+    ("default-size", None, None, ((0, True, None, 2 * GIB),)),
+    ("whole-size", None, None, ((0, True, None, GIB),)),
+    ("smaller-size", None, None, ((0, True, None, GIB - 1),)),
+    ("size-own-storage", None, 5 * GIB, ((0, True, None, 2 * GIB),)),
+    ("closed-size", None, None, ((0, True, None, 1), (0, False, None, 2 * GIB))),
     ("link-with-room", None, None, ((0, True, None), (0, True, {"hours": 1, "max_uploads": 2, "upload_count": 1}))),
 )
 # Run with the tables and models of the tag, from the tag's own tree: builds every table, then writes the rows above.
@@ -105,11 +110,12 @@ for name, vault_limit, storage, vaults in seed["holders"]:
                   vault_limit=vault_limit, storage_quota_bytes=storage)
     db.add(user)
     db.flush()
-    for number, (stored, active, link) in enumerate(vaults):
+    for number, (stored, active, link, *size) in enumerate(vaults):
         vault = m.Vault(id=uuid.uuid4(), name="%s-%d" % (name, number), owner_id=user.id, is_active=active,
-                        total_size_bytes=stored)
+                        total_size_bytes=stored, size_limit=sum(size))
         db.add(vault)
         db.flush()
+        db.add(m.VaultStorageGrant(vault_id=vault.id, user_id=user.id, granted_bytes=sum(size)))
         if link is not None:
             hours = link.pop("hours", None)
             db.add(m.Receiver(owner_id=user.id, vault_id=vault.id, token_hash=uuid.uuid4().hex, token_len=32,
@@ -237,11 +243,11 @@ def test_each_detect_query_finds_what_it_is_about_and_only_that(engine):
 
     assert after["personal-profile-default-limits"] == []
     _requirement(engine, "deployment-profile-personal", "0.38.0")
-    over = {r["username"]: (r["counted"], r["stored"]) for r in _run(engine)["personal-profile-default-limits"]}
+    over = {r["username"]: (r["counted"], r["stored"], r["allocated"]) for r in _run(engine)["personal-profile-default-limits"]}
     assert over == {
-        "one-over": ("1", str(GIB + 1)), "two": ("2", "0"), "own-vaults-but-over": ("2", str(GIB + 1)),
-        "live-link-over": ("1", str(GIB + 1)), "revoked-link": ("2", "0"), "expired-link": ("2", "0"),
-        "used-up-link": ("2", "0")}
+        "one-over": ("1", str(GIB + 1), "0"), "two": ("2", "0", "0"), "own-vaults-but-over": ("2", str(GIB + 1), "0"),
+        "live-link-over": ("1", str(GIB + 1), "0"), "revoked-link": ("2", "0", "0"), "expired-link": ("2", "0", "0"),
+        "used-up-link": ("2", "0", "0"), "default-size": ("1", "0", str(2 * GIB)), "whole-size": ("1", "0", str(GIB))}
 
     _requirement(engine, "run-administrators", "0.39.0")
     rows = _run(engine)["older-releases-refuse-run-administrators"]

@@ -56,19 +56,20 @@ DETECT = {
         f"SELECT 'account' AS kind, username FROM users WHERE username ~ {_DRAWN} UNION ALL SELECT 'invitation' AS "
         f"kind, username FROM account_invitations WHERE username ~ {_DRAWN} AND accepted_at IS NULL AND revoked_at "
         "IS NULL AND expires_at > (now() AT TIME ZONE 'utc')"),
-    # The people on a default of the personal profile who hold more than its new one: vaults counted as 0.39.0 counts
-    # them (account_limits.owned_vaults: not a live upload link's), and what their active vaults store. Only where
+    # The people on a default of the personal profile who hold more than its new one, or whose storage is all given to
+    # their vaults already: vaults counted as 0.39.0 counts them (account_limits.owned_vaults: not a live upload
+    # link's), what their active vaults store, and what they gave vaults as size (account_limits.allocated). Only where
     # the last start ran the profile.
     "personal-profile-default-limits": (
-        "SELECT u.username, count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM receivers l WHERE l.vault_id = v.id AND "
-        "NOT l.revoked AND (l.expires_at IS NULL OR l.expires_at > (now() AT TIME ZONE 'utc')) AND (l.max_uploads IS "
-        "NULL OR l.upload_count < l.max_uploads))) AS counted, coalesce(sum(v.total_size_bytes), 0) AS stored FROM "
-        "users u JOIN vaults v ON v.owner_id = u.id AND v.is_active WHERE EXISTS (SELECT 1 FROM data_requirements r "
-        "WHERE r.key = 'deployment-profile-personal') GROUP BY u.id HAVING (u.vault_limit IS NULL AND count(*) "
-        "FILTER (WHERE NOT EXISTS (SELECT 1 FROM receivers l WHERE l.vault_id = v.id AND NOT l.revoked AND "
+        "SELECT username, counted, stored, allocated FROM (SELECT u.username, u.vault_limit, u.storage_quota_bytes, "
+        "count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM receivers l WHERE l.vault_id = v.id AND NOT l.revoked AND "
         "(l.expires_at IS NULL OR l.expires_at > (now() AT TIME ZONE 'utc')) AND (l.max_uploads IS NULL OR "
-        "l.upload_count < l.max_uploads))) > 1) OR (u.storage_quota_bytes IS NULL AND "
-        "coalesce(sum(v.total_size_bytes), 0) > 1073741824) ORDER BY u.username"),
+        "l.upload_count < l.max_uploads))) AS counted, coalesce(sum(v.total_size_bytes), 0) AS stored, (SELECT "
+        "coalesce(sum(g.granted_bytes), 0) FROM vault_storage_grants g JOIN vaults a ON a.id = g.vault_id AND "
+        "a.is_active WHERE g.user_id = u.id) AS allocated FROM users u JOIN vaults v ON v.owner_id = u.id AND "
+        "v.is_active WHERE EXISTS (SELECT 1 FROM data_requirements r WHERE r.key = 'deployment-profile-personal') "
+        "GROUP BY u.id) AS held WHERE (vault_limit IS NULL AND counted > 1) OR (storage_quota_bytes IS NULL AND "
+        "(allocated >= 1073741824 OR stored > 1073741824)) ORDER BY username"),
 }
 
 SUMMARY = {
@@ -95,14 +96,15 @@ SUMMARY = {
         "in total (they were 3 vaults and 2 GB) and no file size limit below MAX_FILE_SIZE_MB (it was 100 MB), from "
         "the first start. Whoever holds more keeps it, but can make no vault and no upload link while over the vault "
         "limit, and can upload and receive nothing while over the storage limit. A vault whose size takes the whole "
-        "1 GB leaves no room for an upload link until it is made smaller. To keep the old limits for someone, give "
-        "them their own on the host (python -m app.core.host_operator set-limits, in the vault's container). The "
-        "check lists who is over, with the vaults that count and the bytes stored."),
+        "1 GB, as one made on 0.38.2 with no size chosen does (2 GB), leaves no room for an upload link until it is "
+        "made smaller. To keep the old limits for someone, give them their own on the host (python -m "
+        "app.core.host_operator set-limits, in the vault's container). The check lists who is over a limit or has no "
+        "room left, with the vaults that count, the bytes stored and the bytes given to vaults as size."),
     "host-tools-need-the-new-checkout": (
         "An update by image changes the image only. Two things need this checkout at v0.39.0: the command python "
         "dockvault.py admin account (make, list and remove a temporary administrator), and, with the SFTP server in "
-        "its own container, the watch over it. Run git fetch --tags && git checkout v0.39.0, then python dockvault.py update. An update with --source "
-        "checks out v0.39.0 itself."),
+        "its own container, the watch over it. Run git fetch --tags && git checkout v0.39.0, then python dockvault.py "
+        "update. An update with --source checks out v0.39.0 itself."),
 }
 
 # Every condition of 0.39.0, in the order the release commit writes them on the edge.
@@ -131,6 +133,7 @@ READS = {
     "personal-profile-default-limits": {
         "users": {"id", "username", "vault_limit", "storage_quota_bytes"},
         "vaults": {"id", "owner_id", "is_active", "total_size_bytes"},
+        "vault_storage_grants": {"vault_id", "user_id", "granted_bytes"},
         "receivers": {"vault_id", "revoked", "expires_at", "max_uploads", "upload_count"},
         "data_requirements": {"key"}},
 }
