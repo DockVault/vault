@@ -98,6 +98,18 @@ is nothing to fill in: keep the matrix right, as the release gate asks anyway.
   `revoked_keys` and signs it offline with key B. The extension takes B's word over A's, whatever the
   numbers, and for good. No workflow and no repository secret can do that.
 
+**If key A is revoked**, the lists it signed count for nothing, and a published release cannot be given
+another signature. So in the same sitting the owner also signs, with key B, the list of every release in
+use, exactly as its release has it. `.github/scripts/sign_web_manifest.py <file> --output <file>.sig`
+signs either kind of file with the key in `WEB_FILES_SIGNING_KEY`; run it offline. The owner then commits
+to `main`, for the documentation site to serve:
+
+- `verify/lists/dockvault-vX.Y.Z-webfiles.json` and `.json.sig`, one pair for each release;
+- `verify/status.json` and `verify/status.json.sig`, the status file that revokes key A.
+
+Until an extension version with a new release key is out, every later release needs its list signed the
+same way. A vault whose release has none shows "Cannot check", or "Changed" if it was verified before.
+
 ### Practising a release
 
 The release workflow can be started by hand on a branch that holds the release's commit, before anything
