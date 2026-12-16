@@ -134,7 +134,8 @@ def test_the_guide_says_what_the_administration_on_demand_asks_and_what_a_tempor
             # what can stand after it, and who undoes each
             "### What can stand after it", "Any administrator can revoke it", "Any administrator can raise them again",
             "Clear them on the host with `python dockvault.py admin access clear`",
-            "**The sign-in policy and the passkey settings** (Settings, Sign-in methods) apply at once",
+            "**The sign-in policy** (Settings, Accounts & Access, Sign in with) **and the passkey settings** "
+            "(Settings, Sign-in methods) apply at once",
             "Any administrator can change them back",
             "but a password it chose signs in until the person changes it: an account it made, or a person's password "
             "it reset",
@@ -158,6 +159,15 @@ def test_the_guide_says_what_the_administration_on_demand_asks_and_what_a_tempor
         assert words in section, words
     assert "leaves behind no credential that signs in" not in section
     assert "but an account it made signs in with the password it chose" not in section
+    assert "**The sign-in policy and the passkey settings** (Settings, Sign-in methods)" not in section
+    # The tabs it names are where the controls are: "Sign in with" on Accounts & Access, the passkeys on Sign-in
+    # methods.
+    html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+    tabs = {name: html[html.index(f'<div id="settings-tab-{name}"'):] for name in ("accounts", "signin")}
+    tabs = {name: text[:text.index('<div id="settings-tab-', 1)] for name, text in tabs.items()}
+    assert 'data-tab="accounts">Accounts &amp; Access<' in html and 'data-tab="signin">Sign-in methods<' in html
+    assert ">Sign in with</label>" in tabs["accounts"] and "Sign in with</label>" not in tabs["signin"]
+    assert "asskey" in tabs["signin"]
     # The two steps the list names as standing past a run are the ones the code refuses for that reason.
     assert run_admins.NO_HOLD.startswith("A temporary administrator cannot place a legal hold: it stands past its run")
     assert run_admins.NO_EXPECTED.startswith("A temporary administrator cannot mark a detection expected: it lasts past "

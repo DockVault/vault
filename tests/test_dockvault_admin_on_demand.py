@@ -1328,7 +1328,8 @@ def test_the_readme_section_says_what_an_operator_needs():
                   "person's password it reset",
                   "Any administrator can revoke it", "Any administrator can raise them again",
                   "Clear them on the host with `python dockvault.py admin access clear`",
-                  "the sign-in policy and the passkey settings (Settings, Sign-in methods), which apply at once",
+                  "the sign-in policy (Settings, Accounts & Access, Sign in with) and the passkey settings "
+                  "(Settings, Sign-in methods), which apply at once",
                   "Any administrator can change them back",
                   "(under the personal profile, `DEPLOYMENT_PROFILE=personal`, invitations are off)",
                   "accounts it made, and passwords it reset: a password it chose signs in until the person changes "
@@ -1352,6 +1353,8 @@ def test_the_readme_section_says_what_an_operator_needs():
     assert "leaves behind no credential that signs in" not in section
     # A password it reset signs in after it as one it chose for an account it made does, so neither is the only one.
     assert "but an account it made signs in with the password it chose" not in section
+    # The sign-in policy is on Accounts & Access, not with the passkey settings on Sign-in methods.
+    assert "the sign-in policy and the passkey settings (Settings, Sign-in methods)" not in section
     # The profile by the name the .env takes.
     assert "deployment of personal" not in section
     # A value from before a rotation is looked for at most this long, and the decoy at most at this many values.

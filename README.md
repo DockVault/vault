@@ -431,9 +431,10 @@ changes it: an account it made, or a person's password it reset. Look for these 
   so its own rows stay as they were. Any administrator can raise them again;
 - narrower lists of where the administration may be reached from. A list narrowed to one operator's address can
   keep out a later run from another address. Clear them on the host with `python dockvault.py admin access clear`;
-- the sign-in policy and the passkey settings (Settings, Sign-in methods), which apply at once. Switching people to
-  sign in by email address tells people with no address nothing until they cannot sign in, and does not keep out
-  later temporary administrators. Any administrator can change them back.
+- the sign-in policy (Settings, Accounts & Access, Sign in with) and the passkey settings (Settings, Sign-in
+  methods), which apply at once. Switching people to sign in by email address tells people with no address nothing
+  until they cannot sign in, and does not keep out later temporary administrators. Any administrator can change
+  them back.
 
 **Limits to know.** Wrong passwords typed there for one account's name refuse that account to everyone who comes
 through the same gateway (every tunnel does) for the lockout duration; a wrong code locks nothing. A link that

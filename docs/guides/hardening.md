@@ -210,9 +210,10 @@ reset. Look for these after each support session:
   its own rows stay as they were. Any administrator can raise them again.
 - **Narrower lists of where the administration may be reached from** can keep out a later run from another
   address. Clear them on the host with `python dockvault.py admin access clear`.
-- **The sign-in policy and the passkey settings** (Settings, Sign-in methods) apply at once. Switching people to
-  sign in by email address tells people with no address nothing until they cannot sign in, and does not keep out
-  later temporary administrators. Any administrator can change them back.
+- **The sign-in policy** (Settings, Accounts & Access, Sign in with) **and the passkey settings** (Settings,
+  Sign-in methods) apply at once. Switching people to sign in by email address tells people with no address
+  nothing until they cannot sign in, and does not keep out later temporary administrators. Any administrator can
+  change them back.
 
 ### Limits
 
