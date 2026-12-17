@@ -312,7 +312,7 @@
         (out.call.people || []).forEach((p) => {
             if (String(p.user_id) === me()) return;
             if (!p.device) return;
-            const peer = addPeer(call, String(p.user_id), p.device);
+            const peer = addPeer(call, String(p.user_id), p.device, true);
             offer(call, peer);
         });
         call.timers.push(setInterval(() => alive(call), (out.call.alive_seconds || 15) * 1000));
@@ -393,7 +393,30 @@
 
     // ------------------------------------------------------------------ the connections
 
-    function addPeer(call, userId, device) {
+    function limitPicture(t) {
+        try {
+            const p = t.sender.getParameters();
+            p.encodings = (p.encodings && p.encodings.length ? p.encodings : [{}]).map((x) => Object.assign(x, { maxBitrate: MAX_VIDEO_BITRATE, maxFramerate: 15 }));
+            t.sender.setParameters(p).catch(() => {});
+        } catch (_) { /* the browser's own limits apply */ }
+    }
+
+    // The answering side: its microphone and camera go on the lines of the offer it has just applied.
+    async function attachLocal(call, peer) {
+        const mic = call.local.getAudioTracks()[0] || null;
+        const cam = call.local.getVideoTracks()[0] || null;
+        for (const t of peer.pc.getTransceivers()) {
+            const kind = t.receiver && t.receiver.track && t.receiver.track.kind;
+            const track = kind === 'audio' ? mic : (kind === 'video' ? cam : null);
+            if (!kind || t.stopped || t.currentDirection === 'stopped') continue;
+            if (t.sender.track !== track) { try { await t.sender.replaceTrack(track); } catch (_) { /* gone */ } }
+            if (track && typeof t.sender.setStreams === 'function') { try { t.sender.setStreams(call.local); } catch (_) { /* older browser */ } }
+            t.direction = track ? 'sendrecv' : 'recvonly';
+            if (kind === 'video' && track) limitPicture(t);
+        }
+    }
+
+    function addPeer(call, userId, device, offerer) {
         const old = call.people.get(userId);
         if (old) { closePeer(old); call.people.delete(userId); }
         const cfg = G.config || {};
@@ -443,19 +466,17 @@
             }
             render(call);
         };
-        const mic = call.local.getAudioTracks()[0];
-        pc.addTransceiver(mic, { direction: 'sendrecv', streams: [call.local] });
-        const cam = call.local.getVideoTracks()[0];
-        const pictures = (G.config || {}).video !== false || (G.config || {}).screen_share !== false;
-        if (pictures) {
-            const t = pc.addTransceiver(cam || 'video', { direction: 'sendrecv', streams: [call.local] });
-            try {
-                const p = t.sender.getParameters();
-                p.encodings = (p.encodings && p.encodings.length ? p.encodings : [{}]).map((x) => Object.assign(x, { maxBitrate: MAX_VIDEO_BITRATE, maxFramerate: 15 }));
-                t.sender.setParameters(p).catch(() => {});
-            } catch (_) { /* the browser's own limits apply */ }
-        } else {
-            pc.addTransceiver('video', { direction: 'recvonly' });
+        // The side that offers adds the sound and picture lines; the side that answers puts its own sound and picture
+        // on the lines the offer brings (attachLocal, after the offer is applied). Lines added before the offer would
+        // be left out of the answer, and nothing would go back to the one who offered.
+        if (offerer) {
+            peer.offerer = true;
+            const mic = call.local.getAudioTracks()[0];
+            pc.addTransceiver(mic, { direction: 'sendrecv', streams: [call.local] });
+            const cam = call.local.getVideoTracks()[0];
+            const pictures = (G.config || {}).video !== false || (G.config || {}).screen_share !== false;
+            if (pictures) limitPicture(pc.addTransceiver(cam || 'video', { direction: 'sendrecv', streams: [call.local] }));
+            else pc.addTransceiver('video', { direction: 'recvonly' });
         }
         call.people.set(userId, peer);
         render(call);
@@ -502,9 +523,10 @@
         const data = ev.signal || {};
         let peer = call.people.get(from);
         if (data.type === 'offer') {
-            if (!peer || peer.device !== ev.device) peer = addPeer(call, from, ev.device);
+            if (!peer || peer.device !== ev.device) peer = addPeer(call, from, ev.device, false);
             try {
                 await peer.pc.setRemoteDescription({ type: 'offer', sdp: data.sdp });
+                await attachLocal(call, peer);
                 for (const c of peer.pending.splice(0)) { try { await peer.pc.addIceCandidate(c); } catch (_) { /* stale */ } }
                 const a = await peer.pc.createAnswer();
                 await peer.pc.setLocalDescription(a);
