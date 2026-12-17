@@ -467,6 +467,73 @@ def test_every_image_the_release_workflow_runs_is_named_by_digest():
         "moby/buildkit", "registry", "registry", "tonistiigi/binfmt"]
 
 
+# The reviewed texts of the two BusyBox statements (security/vex.openvex.json) and of their paragraph in
+# docs/supply-chain-controls.md, word for word.
+_BUSYBOX_ASH = (
+    "CVE-2026-38754 is a heap overflow in the field splitting of BusyBox's shell, ash (ifsbreakup() "
+    'in shell/ash.c), reached when the shell splits input an attacker crafted. Nothing in the image '
+    "runs a shell on input anyone else supplies. The entrypoint (docker-entrypoint.py), the image's "
+    'health check (python -B -m app.core.healthcheck), the launcher of the web, SFTP and '
+    'administration processes in one container (run_combined.py), the preview renderer and every '
+    'command dockvault.py runs in the container start Python with a list of arguments, never through '
+    'a shell. The application calls no shell: no shell=True, os.system or os.popen in it, and no '
+    'library it uses passes a shell anything anyone supplies. The SFTP server refuses SSH shell and '
+    "exec requests (paramiko's defaults, which it does not override). The only shell scripts in the "
+    "image are Alpine's /sbin/ldconfig and /usr/bin/ldd, which the application does not run; a "
+    'library that looks a shared library up by name may run ldconfig -p, which takes no input from '
+    "anyone and on Alpine does nothing. A recording of every process the vault's Python started (an "
+    'audit hook loaded into every Python process of the web and SFTP containers of a deployment of '
+    "this release's code), across 493 passing tests of previews, uploads, SFTP, email, the host "
+    'tools, sharing and the administration, saw only the entrypoint handing over to Python and the '
+    "preview renderer, itself Python; the health checks and the host tools' commands started nothing."
+    ' A shell is otherwise run only by someone with access to the host (docker exec), on their own '
+    'input. The statement is bound to BusyBox 1.37.0-r32 on aarch64 (the busybox, busybox-binsh and '
+    "ssl_client packages), which the arm64 image carries because Alpine's build servers for ARM have "
+    'built no package since 2026-12-15; the amd64 image carries the fixed 1.37.0-r35. It ends when '
+    'the arm64 image is built with a fixed BusyBox. Verified for source revision __SOURCE_REVISION__.'
+)
+_BUSYBOX_AWK = (
+    "CVE-2026-38753 is a use-after-free in BusyBox awk's substitution (awk_sub() in editors/awk.c), "
+    'reached by an awk program an attacker crafted. Nothing in the image runs awk: no file of the '
+    'application, its entrypoint, its health checks or the commands dockvault.py runs in the '
+    "container names it, and the image's only shell scripts, Alpine's /sbin/ldconfig and "
+    "/usr/bin/ldd, do not call it. A recording of every process the vault's Python started (an audit "
+    'hook loaded into every Python process of the web and SFTP containers of a deployment of this '
+    "release's code), across 493 passing tests of previews, uploads, SFTP, email, the host tools, "
+    'sharing and the administration, saw only the entrypoint handing over to Python and the preview '
+    "renderer, itself Python; the health checks and the host tools' commands started nothing. The "
+    'statement is bound to BusyBox 1.37.0-r32 on aarch64 (the busybox, busybox-binsh and ssl_client '
+    "packages), which the arm64 image carries because Alpine's build servers for ARM have built no "
+    'package since 2026-12-15; the amd64 image carries the fixed 1.37.0-r35. It ends when the arm64 '
+    'image is built with a fixed BusyBox. Verified for source revision __SOURCE_REVISION__.'
+)
+_BUSYBOX_PARAGRAPH = (
+    'The two statements of December 2026 are bound to one platform. BusyBox 1.37.0-r32 has a heap '
+    'overflow in the field splitting of its shell, ash (`CVE-2026-38754`, fixed in r33), and a '
+    'use-after-free in the substitution of its awk (`CVE-2026-38753`, fixed in r34). When they were '
+    "reviewed, on 18 December 2026, Alpine's build servers for ARM had built no package since 15 "
+    'December, so the arm64 image carried r32 while the amd64 image carried the fixed r35. Nothing in'
+    " the image runs a shell or awk on input anyone else supplies. The entrypoint, the image's health"
+    ' check, the launcher of the web, SFTP and administration processes, the preview renderer and '
+    'every command `dockvault.py` runs in the container start Python with a list of arguments, never '
+    'through a shell; the application calls no shell, and no library it uses passes a shell anything '
+    'anyone supplies. The SFTP server refuses SSH shell and exec requests, and nothing names awk. The'
+    " only shell scripts in the image are Alpine's `/sbin/ldconfig` and `/usr/bin/ldd`, which the "
+    "application does not run. A recording of every process the vault's Python started, across the "
+    'tests of previews, uploads, SFTP, email, the host tools, sharing and the administration on this '
+    "release's code, saw only the entrypoint handing over to Python and the preview renderer, itself "
+    'Python. `CVE-2026-38754` is reviewed with the '
+    '`vulnerable_code_cannot_be_controlled_by_adversary` justification and `CVE-2026-38753` with '
+    '`vulnerable_code_not_in_execute_path`. Each binds the `busybox`, `busybox-binsh` and '
+    "`ssl_client` 1.37.0-r32 subcomponents with `?arch=aarch64`, so it covers the arm64 image's "
+    "packages and no other platform's. The image scan of pull requests and release candidates builds "
+    'amd64 only, so no check there sees the pins go stale: they are removed by hand once the arm64 '
+    'image is built with a fixed BusyBox. The two are published from 0.39.1.'
+)
+_BUSYBOX_SUBS = [{"@id": f"pkg:apk/alpine/{name}@1.37.0-r32?arch=aarch64"}
+                 for name in ("busybox", "busybox-binsh", "ssl_client")]
+
+
 def test_scanner_exceptions_are_code_backed_narrow_and_documented():
     assert "only-fixed" not in _RELEASE
     assert "severity-cutoff: high" in _RELEASE
@@ -475,17 +542,30 @@ def test_scanner_exceptions_are_code_backed_narrow_and_documented():
     vex = json.loads(
         (_ROOT / "security" / "vex.openvex.json").read_text(encoding="utf-8")
     )
-    # No reviewed exception: the scan applies the document and it suppresses nothing. The last statement,
-    # for CVE-2026-119170, was bound to Python 3.14.10 and ended when the base image moved to 3.14.11, which
-    # fixes it; check_vex_sbom.py fails the image scan on such a pin. An exception is a deliberate, reviewed
+    # Two reviewed exceptions, for BusyBox 1.37.0-r32 on arm64 only. An exception is a deliberate, reviewed
     # addition: its statement, its entry here and its paragraph in the evidence document, together.
-    assert vex["statements"] == []
+    products = [{"@id": "pkg:oci/vault@__IMAGE_DIGEST__?repository_url=ghcr.io/dockvault/vault",
+                 "subcomponents": _BUSYBOX_SUBS},
+                {"@id": "__IMAGE_REFERENCE__", "subcomponents": _BUSYBOX_SUBS}]
+    assert vex["statements"] == [
+        {"vulnerability": {"name": "CVE-2026-38754"}, "products": products, "status": "not_affected",
+         "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+         "impact_statement": _BUSYBOX_ASH, "timestamp": "__GENERATED_AT__"},
+        {"vulnerability": {"name": "CVE-2026-38753"}, "products": products, "status": "not_affected",
+         "justification": "vulnerable_code_not_in_execute_path",
+         "impact_statement": _BUSYBOX_AWK, "timestamp": "__GENERATED_AT__"},
+    ]
+    for text in (_BUSYBOX_ASH, _BUSYBOX_AWK):
+        assert text.endswith(" Verified for source revision __SOURCE_REVISION__.")
+        assert "1.37.0-r32 on aarch64" in text and "the amd64 image carries the fixed 1.37.0-r35" in text
     assert vex["@id"].endswith("/__SOURCE_REVISION__")
 
     evidence = (_ROOT / "docs" / "supply-chain-controls.md").read_text(encoding="utf-8")
     assert "There is no blanket `only-fixed` bypass" in evidence
     assert "fails for every unexcepted vulnerability" in evidence
-    assert "It holds no statements now." in evidence
+    assert ("It holds two statements now, for BusyBox's findings `CVE-2026-38754` and `CVE-2026-38753` in "
+            "Alpine's `busybox`, `busybox-binsh` and `ssl_client` 1.37.0-r32 on arm64") in " ".join(evidence.split())
+    assert "It holds no statements now." not in evidence
     flat = " ".join(evidence.split())
     assert "It holds one statement now" not in flat
     # The record of every statement that was removed, the Python one included.
@@ -509,6 +589,8 @@ def test_scanner_exceptions_are_code_backed_narrow_and_documented():
     assert "Fifteen statements were removed" in flat
     assert "`pkg:generic/python@3.14.10` subcomponent" not in flat
     assert "While the template holds the statement below" not in flat
+    assert "While the template holds the statements below, a release attaches its VEX." in flat
+    assert _BUSYBOX_PARAGRAPH in flat
     assert ("The GitHub Release publishes the rendered VEX beside the SBOMs only when the template "
             "holds at least one statement.") in flat
     assert "OpenVEX requires a document to hold at least one" in flat
@@ -565,20 +647,26 @@ def _template_without_statements(tmp_path) -> Path:
     return path
 
 
-def test_the_committed_vex_renders_with_no_statements(tmp_path):
-    """No reviewed exception today: for a scan, the committed template renders to a document bound to the
-    source revision, with an empty statement list, which the scan applies and which suppresses nothing."""
+def test_the_committed_vex_renders_its_statements_bound_to_the_image(tmp_path):
+    """For a scan, the committed template renders to a document bound to the source revision, the image's
+    digest and its reference, each statement naming the revision it was verified for."""
     output = tmp_path / "scan.openvex.json"
     revision = "b" * 40
     document = _RENDERER.render(
         _ROOT / "security" / "vex.openvex.json",
         output,
         image_digest=f"sha256:{'a' * 64}",
-        image_reference="ghcr.io/dockvault/vault:v0.33.4-amd64",
+        image_reference="ghcr.io/dockvault/vault:v0.39.1-arm64",
         source_revision=revision,
         generated_at="2026-10-16T00:00:00Z",
     )
-    assert document["statements"] == []
+    assert [s["vulnerability"]["name"] for s in document["statements"]] == ["CVE-2026-38754", "CVE-2026-38753"]
+    for statement in document["statements"]:
+        assert [p["@id"] for p in statement["products"]] == [
+            f"pkg:oci/vault@sha256:{'a' * 64}?repository_url=ghcr.io/dockvault/vault",
+            "ghcr.io/dockvault/vault:v0.39.1-arm64"]
+        assert statement["impact_statement"].endswith(f"Verified for source revision {revision}.")
+        assert statement["timestamp"] == "2026-10-16T00:00:00Z"
     assert document["@id"] == f"https://github.com/DockVault/vault/security/vex/{revision}"
     assert document["timestamp"] == "2026-10-16T00:00:00Z"
     assert "__" not in output.read_text(encoding="utf-8")
@@ -617,20 +705,22 @@ def test_a_release_publishes_no_vex_without_a_statement(tmp_path):
     assert not output.exists(), "a file left at the output path would be attached as the release VEX"
 
 
-def test_a_release_publishes_no_vex_from_the_committed_template(tmp_path):
-    """The committed template holds no statement, so a release renders no VEX for the published digest and
-    attaches none."""
-    output = tmp_path / "dockvault-v0.33.4.openvex.json"
+def test_a_release_publishes_the_vex_from_the_committed_template(tmp_path):
+    """The committed template holds two statements, so a release renders its VEX for the published digest
+    and attaches it."""
+    output = tmp_path / "dockvault-v0.39.1.openvex.json"
     _RENDERER.render(
         _ROOT / "security" / "vex.openvex.json",
         output,
         image_digest=f"sha256:{'c' * 64}",
-        image_reference="ghcr.io/dockvault/vault:v0.33.4",
+        image_reference="ghcr.io/dockvault/vault:v0.39.1",
         source_revision="b" * 40,
         generated_at="2026-10-16T00:00:00Z",
         publish=True,
     )
-    assert not output.exists()
+    published = json.loads(output.read_text(encoding="utf-8"))
+    assert [s["vulnerability"]["name"] for s in published["statements"]] == ["CVE-2026-38754", "CVE-2026-38753"]
+    assert "__" not in output.read_text(encoding="utf-8")
 
 
 def test_a_release_publishes_the_vex_when_it_holds_a_statement(tmp_path):

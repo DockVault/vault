@@ -4,5 +4,84 @@
   "author": "DockVault maintainers",
   "timestamp": "__GENERATED_AT__",
   "version": 1,
-  "statements": []
+  "statements": [
+    {
+      "vulnerability": {
+        "name": "CVE-2026-38754"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/vault@__IMAGE_DIGEST__?repository_url=ghcr.io/dockvault/vault",
+          "subcomponents": [
+            {
+              "@id": "pkg:apk/alpine/busybox@1.37.0-r32?arch=aarch64"
+            },
+            {
+              "@id": "pkg:apk/alpine/busybox-binsh@1.37.0-r32?arch=aarch64"
+            },
+            {
+              "@id": "pkg:apk/alpine/ssl_client@1.37.0-r32?arch=aarch64"
+            }
+          ]
+        },
+        {
+          "@id": "__IMAGE_REFERENCE__",
+          "subcomponents": [
+            {
+              "@id": "pkg:apk/alpine/busybox@1.37.0-r32?arch=aarch64"
+            },
+            {
+              "@id": "pkg:apk/alpine/busybox-binsh@1.37.0-r32?arch=aarch64"
+            },
+            {
+              "@id": "pkg:apk/alpine/ssl_client@1.37.0-r32?arch=aarch64"
+            }
+          ]
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+      "impact_statement": "CVE-2026-38754 is a heap overflow in the field splitting of BusyBox's shell, ash (ifsbreakup() in shell/ash.c), reached when the shell splits input an attacker crafted. Nothing in the image runs a shell on input anyone else supplies. The entrypoint (docker-entrypoint.py), the image's health check (python -B -m app.core.healthcheck), the launcher of the web, SFTP and administration processes in one container (run_combined.py), the preview renderer and every command dockvault.py runs in the container start Python with a list of arguments, never through a shell. The application calls no shell: no shell=True, os.system or os.popen in it, and no library it uses passes a shell anything anyone supplies. The SFTP server refuses SSH shell and exec requests (paramiko's defaults, which it does not override). The only shell scripts in the image are Alpine's /sbin/ldconfig and /usr/bin/ldd, which the application does not run; a library that looks a shared library up by name may run ldconfig -p, which takes no input from anyone and on Alpine does nothing. A recording of every process the vault's Python started (an audit hook loaded into every Python process of the web and SFTP containers of a deployment of this release's code), across 493 passing tests of previews, uploads, SFTP, email, the host tools, sharing and the administration, saw only the entrypoint handing over to Python and the preview renderer, itself Python; the health checks and the host tools' commands started nothing. A shell is otherwise run only by someone with access to the host (docker exec), on their own input. The statement is bound to BusyBox 1.37.0-r32 on aarch64 (the busybox, busybox-binsh and ssl_client packages), which the arm64 image carries because Alpine's build servers for ARM have built no package since 2026-12-15; the amd64 image carries the fixed 1.37.0-r35. It ends when the arm64 image is built with a fixed BusyBox. Verified for source revision __SOURCE_REVISION__.",
+      "timestamp": "__GENERATED_AT__"
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-38753"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/vault@__IMAGE_DIGEST__?repository_url=ghcr.io/dockvault/vault",
+          "subcomponents": [
+            {
+              "@id": "pkg:apk/alpine/busybox@1.37.0-r32?arch=aarch64"
+            },
+            {
+              "@id": "pkg:apk/alpine/busybox-binsh@1.37.0-r32?arch=aarch64"
+            },
+            {
+              "@id": "pkg:apk/alpine/ssl_client@1.37.0-r32?arch=aarch64"
+            }
+          ]
+        },
+        {
+          "@id": "__IMAGE_REFERENCE__",
+          "subcomponents": [
+            {
+              "@id": "pkg:apk/alpine/busybox@1.37.0-r32?arch=aarch64"
+            },
+            {
+              "@id": "pkg:apk/alpine/busybox-binsh@1.37.0-r32?arch=aarch64"
+            },
+            {
+              "@id": "pkg:apk/alpine/ssl_client@1.37.0-r32?arch=aarch64"
+            }
+          ]
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "CVE-2026-38753 is a use-after-free in BusyBox awk's substitution (awk_sub() in editors/awk.c), reached by an awk program an attacker crafted. Nothing in the image runs awk: no file of the application, its entrypoint, its health checks or the commands dockvault.py runs in the container names it, and the image's only shell scripts, Alpine's /sbin/ldconfig and /usr/bin/ldd, do not call it. A recording of every process the vault's Python started (an audit hook loaded into every Python process of the web and SFTP containers of a deployment of this release's code), across 493 passing tests of previews, uploads, SFTP, email, the host tools, sharing and the administration, saw only the entrypoint handing over to Python and the preview renderer, itself Python; the health checks and the host tools' commands started nothing. The statement is bound to BusyBox 1.37.0-r32 on aarch64 (the busybox, busybox-binsh and ssl_client packages), which the arm64 image carries because Alpine's build servers for ARM have built no package since 2026-12-15; the amd64 image carries the fixed 1.37.0-r35. It ends when the arm64 image is built with a fixed BusyBox. Verified for source revision __SOURCE_REVISION__.",
+      "timestamp": "__GENERATED_AT__"
+    }
+  ]
 }

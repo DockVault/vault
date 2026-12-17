@@ -177,7 +177,9 @@ module absent rather than broken, and every other extension module of the standa
 (but `_tkinter`, which the base ships without the Tk library it needs).
 
 The reviewed OpenVEX template, `security/vex.openvex.json`, holds the findings the maintainers have
-reviewed as not affecting the image, each with its justification. It holds no statements now. Fifteen
+reviewed as not affecting the image, each with its justification. It holds two statements now, for
+BusyBox's findings `CVE-2026-38754` and `CVE-2026-38753` in Alpine's `busybox`, `busybox-binsh` and
+`ssl_client` 1.37.0-r32 on arm64 (their paragraph is below). Fifteen
 statements were removed once they were bound to package versions the image no longer contained: one for
 `CVE-2026-119170`, a regression in Python 3.14.10 in how the `hashlib` module enforces the algorithms
 OpenSSL allows in FIPS mode, which could not run in the image (it ships no FIPS provider and nothing
@@ -206,18 +208,41 @@ one statement. OpenVEX requires a document to hold at least one, so a release wi
 exception has no VEX to publish: the renderer writes no file and the release attaches none, and the
 release is refused before it is created if any file it does list is missing. The scans still apply
 the document they render for the image they scan; with no statement it suppresses nothing, and it is
-never published.
+never published. While the template holds the statements below, a release attaches its VEX.
 
 Each statement names the exact package versions it was reviewed for, so an image that has moved on
 (a newer base image, or a newer Alpine package from the build's `apk upgrade`) is no longer covered
 by it. The image scan checks this before it scans: it writes the image's SPDX SBOM and
 `.github/scripts/check_vex_sbom.py` compares every versioned subcomponent in the template with the
-packages the SBOM lists, ignoring purl qualifiers such as the architecture. A version the image no
+packages the SBOM lists, ignoring purl qualifiers but one: a subcomponent that names an architecture
+(`?arch=aarch64`) is checked only against an image of it, and is listed as not checked against an
+image whose packages of that name all name another architecture. A version the image no
 longer contains fails the scan, pull requests and release candidates alike, with the statement's
 finding and the version the image has instead. The statement then lives in three places: the
 template, its entry in `tests/test_supply_chain_contract.py`, and its paragraph in this document. It is removed
 from all three, or, if the new version is still affected and the reasoning still holds, reviewed
 again and its version changed in all three.
+
+The two statements of December 2026 are bound to one platform. BusyBox 1.37.0-r32 has a heap
+overflow in the field splitting of its shell, ash (`CVE-2026-38754`, fixed in r33), and a
+use-after-free in the substitution of its awk (`CVE-2026-38753`, fixed in r34). When they were
+reviewed, on 18 December 2026, Alpine's build servers for ARM had built no package since 15
+December, so the arm64 image carried r32 while the amd64 image carried the fixed r35. Nothing in the
+image runs a shell or awk on input anyone else supplies. The entrypoint, the image's health check,
+the launcher of the web, SFTP and administration processes, the preview renderer and every command
+`dockvault.py` runs in the container start Python with a list of arguments, never through a shell;
+the application calls no shell, and no library it uses passes a shell anything anyone supplies. The SFTP server
+refuses SSH shell and exec requests, and nothing names awk. The only shell scripts in the image are
+Alpine's `/sbin/ldconfig` and `/usr/bin/ldd`, which the application does not run. A recording of
+every process the vault's Python started, across the tests of previews, uploads, SFTP, email, the
+host tools, sharing and the administration on this release's code, saw only the entrypoint handing
+over to Python and the preview renderer, itself Python. `CVE-2026-38754` is reviewed with the
+`vulnerable_code_cannot_be_controlled_by_adversary` justification and `CVE-2026-38753` with
+`vulnerable_code_not_in_execute_path`. Each binds the `busybox`, `busybox-binsh` and `ssl_client`
+1.37.0-r32 subcomponents with `?arch=aarch64`, so it covers the arm64 image's packages and no other
+platform's. The image scan of pull requests and release candidates builds amd64 only, so no check
+there sees the pins go stale: they are removed by hand once the arm64 image is built with a fixed
+BusyBox. The two are published from 0.39.1.
 
 ### Base-package patching: a deliberate reproducibility exception
 
