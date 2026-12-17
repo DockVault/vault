@@ -69,7 +69,7 @@ DETECT = {
         "a.is_active WHERE g.user_id = u.id) AS allocated FROM users u JOIN vaults v ON v.owner_id = u.id AND "
         "v.is_active WHERE EXISTS (SELECT 1 FROM data_requirements r WHERE r.key = 'deployment-profile-personal') "
         "GROUP BY u.id) AS held WHERE (vault_limit IS NULL AND counted > 1) OR (storage_quota_bytes IS NULL AND "
-        "(allocated >= 1073741824 OR stored > 1073741824)) ORDER BY username"),
+        "(allocated >= 1073741824 OR stored >= 1073741824)) ORDER BY username"),
 }
 
 SUMMARY = {

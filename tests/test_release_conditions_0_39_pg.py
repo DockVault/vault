@@ -65,6 +65,7 @@ INVITATIONS = (
 GIB = 1024 ** 3
 _LIVE = {}
 HOLDERS = (
+    ("one-nearly-full", None, None, ((GIB - 1, True, None),)),
     ("one-full", None, None, ((GIB, True, None),)),
     ("one-over", None, None, ((GIB + 1, True, None),)),
     ("two", None, None, ((0, True, None), (0, True, None))),
@@ -245,7 +246,7 @@ def test_each_detect_query_finds_what_it_is_about_and_only_that(engine):
     _requirement(engine, "deployment-profile-personal", "0.38.0")
     over = {r["username"]: (r["counted"], r["stored"], r["allocated"]) for r in _run(engine)["personal-profile-default-limits"]}
     assert over == {
-        "one-over": ("1", str(GIB + 1), "0"), "two": ("2", "0", "0"), "own-vaults-but-over": ("2", str(GIB + 1), "0"),
+        "one-full": ("1", str(GIB), "0"), "one-over": ("1", str(GIB + 1), "0"), "two": ("2", "0", "0"), "own-vaults-but-over": ("2", str(GIB + 1), "0"),
         "live-link-over": ("1", str(GIB + 1), "0"), "revoked-link": ("2", "0", "0"), "expired-link": ("2", "0", "0"),
         "used-up-link": ("2", "0", "0"), "default-size": ("1", "0", str(2 * GIB)), "whole-size": ("1", "0", str(GIB))}
 

@@ -76,7 +76,9 @@ def test_public_source_has_no_private_control_plane_prose():
         re.IGNORECASE,
     )
     hits = []
-    for source in (*_public_source_files(), ROOT / ".dockerignore"):
+    requirements = sorted(ROOT.glob("requirements*"))
+    assert len(requirements) >= 2, requirements
+    for source in (*_public_source_files(), ROOT / ".dockerignore", *requirements):
         if not source.is_file():
             continue
         for lineno, line in enumerate(source.read_text(encoding="utf-8").splitlines(), 1):
