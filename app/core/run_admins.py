@@ -114,6 +114,12 @@ NO_ERASE = ("A temporary administrator cannot ask for an erase: it waits past it
             "account of its own can.")
 NO_VALUE_REMOVAL = ("A temporary administrator cannot ask for a removal of the values kept under earlier recording "
                     "levels: it waits past its run. An administrator with an account of its own can.")
+# The chat, calls and secure rooms are people's, and the account is deleted when its run ends: a room it ran would be
+# left with nobody, and what it wrote would go with it (app/core/chat.py, app/core/rooms.py). The record of every room
+# (rooms.overview) stays open to it.
+NO_CHAT = "A temporary administrator cannot use the chat. An account of its own can."
+NO_ROOMS = ("A temporary administrator cannot make, enter or take over a secure room. An administrator with an account "
+            "of its own can.")
 # A legal hold stands until another person confirms or releases it, or it lapses (app/core/legal_holds.py).
 NO_HOLD = ("A temporary administrator cannot place a legal hold: it stands past its run. An administrator with an "
            "account of its own can, or an auditor.")

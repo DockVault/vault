@@ -146,10 +146,13 @@ def _turn(db, user_id) -> None:
 def may_have_one(db, user) -> bool:
     """Whether the account gets a main vault: an internal, active account that may create vaults (an external
     account, or one whose administrator took vault creation away, has none, and files sent to it in a chat fail
-    with that reason)."""
+    with that reason). Never a temporary administrator (app/core/run_admins.py), which is deleted when its run
+    ends."""
+    from app.core import run_admins
     from app.core.endpoint_permissions import endpoint_permission_denial
     from app.core.models import RoleEnum
-    if not getattr(user, "is_active", False) or getattr(user, "role", None) == RoleEnum.EXTERNAL:
+    if not getattr(user, "is_active", False) or getattr(user, "role", None) == RoleEnum.EXTERNAL \
+            or run_admins.is_one(user):
         return False
     return endpoint_permission_denial(db, user, "VAULT_CREATE") is None
 

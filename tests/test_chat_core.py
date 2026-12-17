@@ -837,3 +837,25 @@ def test_deliveries_take_turns_by_sender():
     q.put("light", ("l0", None))
     q.put("other", ("o0", None))
     assert [q.get()[0] for _ in range(5)] == ["h0", "l0", "o0", "h1", "h2"]
+
+
+# --------------------------------------------------------------------------- temporary administrators
+
+@pytest.mark.parametrize("reach", [cs.REACH_DIRECTORY, cs.REACH_EVERYONE, cs.REACH_CONTACTS])
+def test_a_temporary_administrator_is_nobody_to_the_chat(room, reach):
+    """An account made for one run of the administration on demand neither writes nor is found or written to, under
+    each reach rule, and has no main vault: it is deleted when its run ends."""
+    w = room
+    from app.core import default_vault, run_admins
+    from test_run_admins import _by_hand
+    temporary = _by_hand(w, "ab" * 16)
+    w.set(REACH=reach)
+    if reach == cs.REACH_CONTACTS:
+        _befriend(w, w.ada, temporary)
+    with w.factory() as db:
+        name = db.get(m.User, temporary).username
+        me = _me(db, w.ada)
+        assert chat.search_people(db, me, name) == []
+        assert chat.may_message(db, me, [temporary]) == set()
+        assert chat.refusal(_me(db, temporary)) == run_admins.NO_CHAT
+        assert not default_vault.may_have_one(db, _me(db, temporary))

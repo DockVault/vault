@@ -75,14 +75,18 @@ def is_external(user) -> bool:
     return getattr(user, "role", None) == RoleEnum.EXTERNAL
 
 
-def refusal(user) -> Optional[str]:
-    """Why ``user`` may not use rooms now, or None."""
+def refusal(user, *, record_only: bool = False) -> Optional[str]:
+    """Why ``user`` may not use rooms now, or None. ``record_only``: asked for the administrators' record of rooms
+    alone (overview), which a temporary administrator may read (app/core/run_admins.py); it may do nothing else."""
     if not rs.value(rs.ENABLED):
         return "Secure rooms are turned off on this vault."
     if getattr(user, "_is_temp_session", False):
         return "A temporary credential cannot use secure rooms."
     if not getattr(user, "is_active", False):
         return "This account is not active."
+    from app.core import run_admins
+    if run_admins.is_one(user) and not record_only:
+        return run_admins.NO_ROOMS
     return None
 
 
@@ -583,6 +587,7 @@ def add_member(db, me, room_id, user_id, *, role: str = MEMBER):
     """Add an account to a room. Admins add anyone the room lets in, as any role (people from outside never as
     admin); managers add members. A manager from outside adds only people from outside the allow list lets in.
     A person from outside counts against the room's guest maximum and PLAN_MAX_GUESTS_TOTAL."""
+    from app.core import run_admins
     from app.core.models import RoomMember, User
     room, mine = _hold(db, me, room_id, GUESTS_KEY)
     _need_manager(mine)
@@ -596,7 +601,7 @@ def add_member(db, me, room_id, user_id, *, role: str = MEMBER):
                             or not qualifies(db, room.id, target)):
         # A manager from outside learns nothing of an account they may not add: one answer for all of them.
         raise RoomError(404, "No one you may add has that account.")
-    if target is None or not target.is_active:
+    if target is None or not target.is_active or run_admins.is_one(target):
         raise RoomError(404, "No such active account.")
     outside = is_external(target)
     if outside and role == ADMIN:
@@ -1869,9 +1874,11 @@ def _remove_vault_dirs_by_id(p, ids) -> None:
 
 # --------------------------------------------------------------------------- the deployment's administrators
 
-def _need_deployment_admin(me) -> None:
+def _need_deployment_admin(me, *, record_only: bool = False) -> None:
     from app.core.admin_power import acts_as_admin
-    require(me)
+    why = refusal(me, record_only=record_only)
+    if why:
+        raise RoomError(403, why)
     if is_external(me) or not acts_as_admin(me):
         raise RoomError(403, "Only the vault's administrators may do that.")
 
@@ -1880,7 +1887,7 @@ def overview(db, me) -> list:
     """Every room, for the deployment's administrators: its name, state, dates, admins and how many are in it.
     Nothing of what is written or kept in it."""
     from app.core.models import Room, RoomMember, User
-    _need_deployment_admin(me)
+    _need_deployment_admin(me, record_only=True)
     out = []
     for room in db.query(Room).order_by(Room.created_at.desc()).all():
         admins = (db.query(User.id, User.username).join(RoomMember, RoomMember.user_id == User.id)

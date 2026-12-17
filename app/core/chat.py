@@ -87,6 +87,9 @@ def refusal(user) -> Optional[str]:
         return "Chat is turned off on this vault."
     if getattr(user, "_is_temp_session", False):
         return "A temporary credential cannot use the chat."
+    from app.core import run_admins
+    if run_admins.is_one(user):
+        return run_admins.NO_CHAT
     from app.core.models import RoleEnum
     if getattr(user, "role", None) == RoleEnum.EXTERNAL:
         return "This account cannot use the chat."
@@ -114,9 +117,11 @@ def _department_scope(db, me_id):
 
 
 def _active_internal():
+    """The condition of the accounts there are to message: active, of the vault's own, and a person's (not a temporary
+    administrator's, which nobody finds: app/core/run_admins.py)."""
     from sqlalchemy import and_
     from app.core.models import RoleEnum, User
-    return and_(User.is_active == True, User.role != RoleEnum.EXTERNAL)  # noqa: E712
+    return and_(User.is_active == True, User.role != RoleEnum.EXTERNAL, User.admin_run_id.is_(None))  # noqa: E712
 
 
 def may_message(db, me, target_ids, *, files: bool = False) -> set:

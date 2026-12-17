@@ -2156,3 +2156,26 @@ def test_the_vaults_own_delete_route_never_deletes_a_room_vault(monkeypatch):
     an_administrator = SimpleNamespace(id=uuid.uuid4())
     assert api._is_vault_owner_or_admin(SimpleNamespace(room_id=uuid.uuid4(), owner_id=None), an_administrator) is False
     assert api._is_vault_owner_or_admin(SimpleNamespace(room_id=None, owner_id=uuid.uuid4()), an_administrator) is True
+
+
+# --------------------------------------------------------------------------- temporary administrators
+
+def test_a_temporary_administrator_sees_the_record_of_rooms_and_enters_none(place, monkeypatch):
+    """An account made for one run of the administration on demand is deleted when the run ends: it makes no room, takes
+    none over and is put in none, so no room is left with an admin who is gone. The record of every room, which an
+    administrator's page shows, stays open to it; an administrator with an account of their own takes a room over."""
+    w = place
+    from app.core import admin_power, run_admins
+    monkeypatch.setattr(admin_power, "administration_served_here", lambda: True)
+    from test_run_admins import _by_hand
+    rid = _room(w)
+    temporary = _by_hand(w, "ab" * 16)
+    sam = _person(w, "sam", role=m.RoleEnum.ADMIN, email="sam@vault.example")
+    with w.factory() as db:
+        for step in (lambda me: R.create(db, me, "x"), lambda me: R.take_over(db, me, rid), lambda me: R.my_rooms(db, me)):
+            assert _status(step, _me(db, temporary)) == (403, run_admins.NO_ROOMS)
+        assert [r["name"] for r in R.overview(db, _me(db, temporary))] == ["Deal room"]
+        assert _status(R.add_member, db, _me(db, w.ada), rid, temporary) == (404, "No such active account.")
+        assert R.membership(db, rid, temporary) is None
+        R.take_over(db, _me(db, sam), rid)
+        assert R.membership(db, rid, sam).room_role == R.ADMIN
