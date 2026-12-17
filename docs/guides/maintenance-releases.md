@@ -108,7 +108,8 @@ a release's files or moved its tag, so check each one first, while online:
 - download it from its release (`gh release download vX.Y.Z -p 'dockvault-v*-webfiles.json' -D verify/lists`);
 - write down its `source_revision`, the commit the release was made from, and see that it is one you released:
   `git fetch origin && git merge-base --is-ancestor COMMIT origin/main && echo yes` (`origin/release/X.Y` for a
-  release of an older line). Judge by that history, not by the tag, which can be moved;
+  release of an older line), and `git log -1 --format=%s COMMIT` names that version. Judge by that history, not by the
+  tag, which can be moved, to a later commit of the branch too;
 - see that the release workflow made this very file from that commit. This fails for a file put in its place:
 
   ```bash
@@ -140,8 +141,10 @@ if tag != "v" + version or path.name != f"dockvault-{tag}-webfiles.json":
     sys.exit(f"{path.name}: it is the list of {tag} ({version})")
 if number(version) > number(newest):
     sys.exit(f"{path.name}: newer than this commit, {newest}")
-commit = subprocess.run(["git", "rev-parse", "--verify", tag + "^{commit}"], check=True, capture_output=True,
-                        text=True).stdout.strip()
+found = subprocess.run(["git", "rev-parse", "--verify", "--quiet", tag + "^{commit}"], capture_output=True, text=True)
+commit = found.stdout.strip()
+if found.returncode:
+    sys.exit(f"{path.name}: this clone has no tag {tag}")
 if doc.get("source_revision") != commit:
     sys.exit(f"{path.name}: made from {doc.get('source_revision')}, not from {tag}, {commit}")
 print(f"{path.name}: {commit}")
@@ -172,10 +175,10 @@ Until an extension version with a new release key is out:
   above, at its commit, which still revokes key A. The extension no longer reads what key A signs, so without the
   second it does not learn of a release found not secure. One status file for each release: B's files may not
   repeat a number either.
-- **A later release of an older line needs only its list from B**. Check it as above, then sign it on the
-  offline computer:
-  `WEB_FILES_SIGNING_KEY="$(cat /path/to/key-b.pem)" python3 .github/scripts/sign_web_manifest.py LIST --output LIST.sig`.
-  Never make the status file from that branch: its number is lower, and its matrix may lack what `main`'s says.
+- **A later release of an older line needs only its list from B**. Check it as above, add it to `verify/lists` in the
+  same offline clone, with the release's tag, and run the commands above again at the same commit, the one the last
+  `verify/status.json` was made at. They check the list before they sign it, and write the same status file. Never
+  run them at the older line's commit: its number is lower, and its matrix may lack what `main`'s says.
 - **Sign and commit them as soon as the release is published.** Until then, vaults that update to it show "Cannot
   check".
 - **Leave key A where it is**, in the environment and in `security/web-files-keys.json`. What it signs counts for

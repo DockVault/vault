@@ -373,7 +373,8 @@ PROVIDER_ONLY = ("{name} signs in only through its organisation's provider and h
 NOT_FROM_THE_HOST = ("On this deployment an administrator's sign-in details are never set from the host, and a "
                      "temporary administrator cannot set them either. The person can (a recovery code signs in "
                      "without the authenticator app), or another administrator with an account of its own. To do the "
-                     "administration's work meanwhile, make a temporary administrator (admin-account make).")
+                     "administration's work meanwhile, make a temporary administrator "
+                     "(python dockvault.py admin account).")
 
 
 def linked_providers(db, user) -> list:

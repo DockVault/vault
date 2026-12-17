@@ -207,11 +207,14 @@ def test_the_guides_commands_make_files_the_signer_takes(tmp_path):
     git("tag", "v0.0.1")
     for wrong, name in (({**right, "version": "0.0.1", "tag": "v0.0.1"}, listed.name),
                         ({**right, "version": "0.0.1"}, listed.name),
+                        ({**right, "version": "0.0.2", "tag": "v0.0.2"}, "dockvault-v0.0.2-webfiles.json"),
                         ({**right, "version": newer, "tag": "v" + newer}, f"dockvault-v{newer}-webfiles.json"),
                         ({**right, "source_revision": "0" * 40}, listed.name), ({}, listed.name)):
         (listed.parent / name).write_text(json.dumps(wrong), encoding="utf-8")
         stopped = subprocess.run([bash, "commands.sh"], cwd=tmp_path, capture_output=True, text=True)
         assert stopped.returncode != 0 and name in stopped.stderr, (wrong, stopped.stdout, stopped.stderr)
+        assert "Traceback" not in stopped.stderr, stopped.stderr
+        assert ("has no tag v0.0.2" in stopped.stderr) == (wrong.get("version") == "0.0.2"), stopped.stderr
         assert sorted(p.name for p in (tmp_path / "verify").rglob("*") if p.is_file()) == [name], wrong
         (listed.parent / name).unlink()
     listed.write_text(json.dumps(right), encoding="utf-8")
