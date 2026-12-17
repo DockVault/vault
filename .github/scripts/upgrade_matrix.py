@@ -650,6 +650,17 @@ def _add_months(day: datetime.date, months: int) -> datetime.date:
     return day.replace(year=year, month=month, day=min(day.day, calendar.monthrange(year, month)[1]))
 
 
+NOT_PUBLISHED = "Not published."
+
+
+def _first_published(line_versions: list, versions: dict) -> str:
+    """The first release of a line that was published: the lowest whose notes do not begin with
+    NOT_PUBLISHED, or the lowest of all when every one of them does."""
+    published = [v for v in line_versions
+                 if not str(versions[v].get("notes", "")).startswith(NOT_PUBLISHED)]
+    return min(published or line_versions, key=_sort_key)
+
+
 def _validate_lines(lines: object, versions: dict, advisories: dict) -> None:
     """The support period of each release line, and what it means for an unfixed advisory.
 
@@ -662,7 +673,9 @@ def _validate_lines(lines: object, versions: dict, advisories: dict) -> None:
     first release, ended sooner: it ends no earlier than that promise. A line that no line from
     ONE_LINE_FROM on follows yet keeps the earlier promise. A line that a line from NEWEST_ONLY_FROM
     on follows first has no days at all: it ends on the day that line's first release ships, never
-    later and never earlier. And an advisory that leaves the newest
+    later and never earlier. A line's first release is its first published one: a release tagged but
+    never published is declared with notes beginning "Not published.", and the next patch number of
+    its line ships the line. And an advisory that leaves the newest
     release of a line affected while that line was still supported (on the advisory's `published`
     date) must say what to do meanwhile: while a line is supported its operators need a fix or a
     mitigation, and without a fix the mitigation is all they have.
@@ -707,13 +720,13 @@ def _validate_lines(lines: object, versions: dict, advisories: dict) -> None:
             continue
         later = declared[declared.index(line) + 1:]
         one_line = [name for name in later if _sort_key(name + ".0") >= one_line_from]
-        start = min(by_line[later[0]], key=_sort_key)
+        start = _first_published(by_line[later[0]], versions)
         released = versions[start]["released"]
         try:
             promised = _add_months(datetime.date.fromisoformat(released), SUPPORT_MONTHS)
             ends = datetime.date.fromisoformat(date)
             if one_line:
-                first = min(by_line[one_line[0]], key=_sort_key)
+                first = _first_published(by_line[one_line[0]], versions)
                 first_released = versions[first]["released"]
                 newest_only = _sort_key(one_line[0] + ".0") >= _sort_key(NEWEST_ONLY_FROM + ".0")
                 days = 0 if newest_only else SUPPORT_DAYS

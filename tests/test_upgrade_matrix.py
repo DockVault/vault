@@ -1009,6 +1009,30 @@ def test_from_0_36_on_a_line_that_ends_a_day_early_or_a_day_late_is_refused(line
     _reject(_one_line(lines), f"lines[{line}].security_fixes_until is {date}, " + expected.format(line=line))
 
 
+def test_a_line_ends_the_day_the_next_lines_first_published_release_ships():
+    """0.37.0 is tagged on 2027-06-01 but not published (its notes begin "Not published."), and 0.37.1, the same
+    changes, ships on 2027-06-03: 0.36 ends that day, not the day of the tag. With every release of the line
+    unpublished, the first of them still counts. Mutation: _first_published taking the lowest release whatever
+    its notes, or its notes read as published when they begin otherwise: caught."""
+    data = _one_line({"0.33": _ENDS, "0.34": _ENDS, "0.35": _ENDS, "0.36": "2027-06-03", "0.37": None},
+                     newer={"0.37.0": "2027-06-01", "0.37.1": "2027-06-03"})
+    data["versions"]["0.37.0"]["notes"] = "Not published. Tagged, but its release run stopped: use 0.37.1."
+    um.validate_matrix(data, released_ceiling=None)
+    data["lines"]["0.36"]["security_fixes_until"] = "2027-06-01"
+    _reject(data, "lines[0.36].security_fixes_until is 2027-06-01, but from 0.37 on, until 1.0, only the newest "
+                  "release is supported: a line ends the day the next minor release ships: 0.37.1 was released "
+                  "on 2027-06-03, so 0.36 is supported until 2027-06-03")
+    # Published after all (the notes say otherwise): the tag's day is the line's end again.
+    data["versions"]["0.37.0"]["notes"] = "The first release of the 0.37 line (its notes do not begin Not published.)."
+    data["lines"]["0.36"]["security_fixes_until"] = "2027-06-03"
+    _reject(data, "0.37.0 was released on 2027-06-01, so 0.36 ends on 2027-06-01")
+    data["lines"]["0.36"]["security_fixes_until"] = "2027-06-01"
+    um.validate_matrix(data, released_ceiling=None)
+    # Every release of the line unpublished: its first still ships it.
+    data["versions"]["0.37.0"]["notes"] = data["versions"]["0.37.1"]["notes"] = "Not published. Stopped."
+    um.validate_matrix(data, released_ceiling=None)
+
+
 @pytest.mark.parametrize("lines, expected", [
     ({"0.33": _ENDS, "0.34": _ENDS, "0.35": None, "0.36": None},       # a line before the newest, no date
      "lines[0.35].security_fixes_until is null, but only the newest line, 0.36, has no end date"),
