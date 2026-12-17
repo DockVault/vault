@@ -14,6 +14,7 @@ import uuid
 
 import pytest
 
+from _chat_settings_live import put_chat_setting
 from conftest import ApiClient, BASE_URL
 from test_api_chat import _ok, _start, people  # noqa: F401
 
@@ -22,16 +23,6 @@ pytestmark = pytest.mark.integration
 TAB_A = "liveTabAAAAAAAAA"
 TAB_B = "liveTabBBBBBBBBB"
 SDP = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
-
-
-def put_chat_setting(admin, key, value):
-    """Change a setting of Settings, Chat: each change asks for the administrator's password again
-    (admin.chat.write)."""
-    step = admin.post("/auth/second-factor/step-up", json={
-        "action": "admin.chat.write", "method": "password", "code": admin._credentials[1]})
-    assert step.status_code == 200, step.text
-    return admin.put(f"/settings/managed/{key}", json={"value": value},
-                     headers={"X-Second-Factor": step.json()["receipt"]})
 
 
 @pytest.fixture(scope="module", autouse=True)

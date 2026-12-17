@@ -14,6 +14,7 @@ import uuid
 
 import pytest
 
+from _chat_settings_live import put_chat_setting
 from conftest import ApiClient, BASE_URL, unique
 
 pytestmark = pytest.mark.integration
@@ -260,7 +261,15 @@ def _upload(c, vault_id, name, content):
     return c.post(f"/vaults/{vault_id}/files", files=[("files", (name, content, "text/plain"))])
 
 
-def test_a_rooms_files_reach_its_people_and_stay_in_the_room(room_of, people):
+@pytest.fixture
+def sharing_on(admin):
+    before = admin.get("/settings").json().get("sharing_enabled")
+    assert admin.put("/settings", json={"sharing_enabled": True}).status_code == 200
+    yield
+    admin.put("/settings", json={"sharing_enabled": bool(before)})
+
+
+def test_a_rooms_files_reach_its_people_and_stay_in_the_room(room_of, people, sharing_on):
     ada, ada_u, room = room_of()
     rid = room["id"]
     bob, bob_u = people("bob")
@@ -367,16 +376,6 @@ def test_a_room_vault_takes_no_password_and_a_rooms_only_admin_stays_one_of_the_
     assert _ok(ada.get(f"/rooms/{rid}"))["role"] == "admin"
 
 
-def _put_setting(admin, key, value):
-    """Change a setting of Settings, Chat: each change asks for the administrator's password again
-    (admin.chat.write)."""
-    step = admin.post("/auth/second-factor/step-up", json={
-        "action": "admin.chat.write", "method": "password", "code": admin._credentials[1]})
-    assert step.status_code == 200, step.text
-    return admin.put(f"/settings/managed/{key}", json={"value": value},
-                     headers={"X-Second-Factor": step.json()["receipt"]})
-
-
 def _stored_setting(admin, key):
     body = _ok(admin.get("/settings/managed"))
     rows = body if isinstance(body, list) else body.get("settings", [])
@@ -414,8 +413,8 @@ def test_with_the_rules_on_people_from_outside_get_nothing_outside_their_rooms(a
     eve, eve_u = people("eve", role="external", domain="acme.example")
     group = _ok(admin.post("/groups", json={"name": unique("Partners")}), 200)
     try:
-        _ok(_put_setting(admin, "externals_only_through_rooms", True))
-        _ok(_put_setting(admin, "external_temp_credentials", False))
+        _ok(put_chat_setting(admin, "externals_only_through_rooms", True))
+        _ok(put_chat_setting(admin, "external_temp_credentials", False))
         r = _until(lambda: (lambda r: r if r.status_code == 409 else None)(
             admin.post(f"/groups/{group['id']}/members", json={"user_ids": [eve_u["id"]]})))
         assert r is not None and "secure rooms" in r.json()["detail"], "an account from outside joined a group"
@@ -425,5 +424,5 @@ def test_with_the_rules_on_people_from_outside_get_nothing_outside_their_rooms(a
         assert ("temporary credentials" in r.json()["detail"] or "TEMP_CREDS_MANAGE" in r.json()["detail"]), r.text
     finally:
         for k, v in before.items():
-            _put_setting(admin, k, v)
+            put_chat_setting(admin, k, v)
         admin.delete(f"/groups/{group['id']}")

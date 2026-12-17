@@ -16,6 +16,7 @@ import uuid
 import pytest
 from playwright.sync_api import Page, expect
 
+from _chat_settings_live import put_chat_setting
 from conftest import ApiClient, BASE_URL, unique
 
 pytestmark = pytest.mark.ui
@@ -105,16 +106,6 @@ def test_a_room_opens_on_its_channel_and_messages_arrive_live(page: Page, people
     assert errors == []
 
 
-def _put_setting(admin, key, value):
-    """Change a setting of Settings, Chat: each change asks for the administrator's password again
-    (admin.chat.write)."""
-    step = admin.post("/auth/second-factor/step-up", json={
-        "action": "admin.chat.write", "method": "password", "code": admin._credentials[1]})
-    assert step.status_code == 200, step.text
-    return admin.put(f"/settings/managed/{key}", json={"value": value},
-                     headers={"X-Second-Factor": step.json()["receipt"]})
-
-
 @pytest.fixture
 def only_rooms(admin):
     """People from outside reach the vault only through its rooms, as on a new deployment; put back afterwards."""
@@ -122,9 +113,9 @@ def only_rooms(admin):
     body = _ok(admin.get("/settings/managed"))
     rows = body if isinstance(body, list) else body.get("settings", [])
     before = next(row.get("stored") for row in rows if row.get("key") == key)
-    _ok(_put_setting(admin, key, True))
+    _ok(put_chat_setting(admin, key, True))
     yield
-    _put_setting(admin, key, before)
+    put_chat_setting(admin, key, before)
 
 
 def test_someone_from_outside_sees_only_their_rooms(page: Page, people, errors, only_rooms):

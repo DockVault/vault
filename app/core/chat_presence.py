@@ -16,8 +16,8 @@ from app.core import chat_settings as cs
 
 TTL = 75
 KEY = "chat:online:"
-# A page sends one heartbeat a minute; a few more are allowed for tabs and reloads.
-LIMIT = (6, 60, "chat_presence")
+# A page sends one heartbeat as it opens and one about every minute: room for many open tabs, and for reloads.
+LIMIT = (30, 60, "chat_presence")
 # The most partners one answer looks up (the members of the caller's conversations, without repeats).
 MOST = 2000
 

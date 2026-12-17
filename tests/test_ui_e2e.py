@@ -534,13 +534,14 @@ _CENTER_JS = """([ps, cs]) => {
 
 
 def test_empty_states_are_centered(page: Page, admin):
-    """A fresh zero-state user sees the vaults + temp-creds empty states centered
-    in the content area (the shared .empty-state-center block), not top-left."""
+    """A fresh user sees the vaults (none starred: everyone has a main vault) + temp-creds empty states
+    centered in the content area (the shared .empty-state-center block), not top-left."""
     user = admin.create_user(role="user")
     try:
         _login(page, user["_username"], user["_password"])
 
         page.click('.sidebar-item[data-section="vaults"]')
+        page.click("#vault-filter-fav")
         page.wait_for_selector("#vaults-list .empty-state-center", timeout=10000)
         vaults = page.evaluate(_CENTER_JS, ["#vaults-list", "#vaults-list .empty-state-center p"])
         assert vaults and vaults["centered"], f"vaults empty state not centered: {vaults}"

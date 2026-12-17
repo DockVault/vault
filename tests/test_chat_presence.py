@@ -134,3 +134,10 @@ def test_presence_fails_quietly_when_the_cache_cannot_be_reached(online, monkeyp
 def test_the_choice_is_a_users_column_nobody_but_the_person_sets():
     assert isinstance(m.User.__table__.c.chat_show_online.type, m.Boolean)
     assert m.User.__table__.c.chat_show_online.nullable
+
+
+def test_many_tabs_and_reloads_stay_within_the_heartbeats_limit():
+    """Each page sends one as it opens and one about every minute: ten open tabs, and ten reloads in the same minute,
+    are refused nothing (a refusal is an error in the browser's console, and stops the marks of every tab)."""
+    count, window, _prefix = chat_presence.LIMIT
+    assert window == 60 and count >= 20
