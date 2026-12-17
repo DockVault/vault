@@ -114,6 +114,28 @@ ROOMS_WHERE_ADMINISTERED = ("This account administers the vault: make secure roo
                             "administration.")
 
 
+# A room's vaults are standard ones: the server reads them to preview and to check who may open what.
+ONLY_ZERO_KNOWLEDGE = ("This vault allows zero-knowledge vaults only, and a secure room's vaults are standard ones.")
+REQUIRES_ZERO_KNOWLEDGE = ("Your organization requires zero-knowledge vaults, and a secure room's vaults are standard "
+                           "ones.")
+
+
+def vault_type_refusal(db, user=None) -> Optional[str]:
+    """Why a room's vault, always a standard one, may not be made here, or None: the deployment allows zero-knowledge
+    vaults only (PLAN_ALLOWED_VAULT_TYPES), or, with ``user``, they are required to make only those
+    (api_server._resolve_vault_type_for_create, which every other vault's create asks)."""
+    from fastapi import HTTPException
+    from app.api import api_server as api
+    if "standard" not in api._allowed_vault_types():
+        return ONLY_ZERO_KNOWLEDGE
+    if user is not None:
+        try:
+            api._resolve_vault_type_for_create(user, "standard", db)
+        except HTTPException:
+            return REQUIRES_ZERO_KNOWLEDGE
+    return None
+
+
 def creation_refusal(db, user) -> Optional[str]:
     """Why ``user`` may not make a room, or None."""
     why = refusal(user)
@@ -121,6 +143,9 @@ def creation_refusal(db, user) -> Optional[str]:
         return why
     if is_external(user):
         return "Accounts from outside this vault cannot make rooms."
+    why = vault_type_refusal(db, user)
+    if why:
+        return why
     from app.core.endpoint_permissions import endpoint_permission_denial
     try:
         who = rs.value(rs.CREATORS)
@@ -1144,6 +1169,9 @@ def _vault_size() -> int:
 
 
 def _make_vault(db, room, *, channel_id=None, name):
+    why = vault_type_refusal(db)
+    if why:
+        raise RoomError(403, why)
     from app.core.authorization import PermissionService
     from app.services.vault_service import VaultService
     return VaultService(db, PermissionService(db)).create_vault(
@@ -1192,6 +1220,9 @@ def create_vault(db, me, room_id, name=None):
     room, mine = _hold(db, me, room_id)
     _need_admin(mine, me)
     _writable(room)
+    why = vault_type_refusal(db, me)
+    if why:
+        raise RoomError(403, why)
     title = clean_name(name) if name else ROOM_VAULT_NAME
     count = (db.query(Vault).filter(Vault.room_id == room.id, Vault.channel_id.is_(None)).count())
     if count >= MAX_ROOM_VAULTS:

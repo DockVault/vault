@@ -2135,7 +2135,11 @@ def test_a_database_an_earlier_build_of_the_rooms_made_is_brought_up_to_date():
     states = next(c for c in m.Room.__table__.constraints if c.name == "ck_room_state")
     step = src[src.index("conname = 'ck_room_state'"):]
     step = step[:step.index("END $$;")]
-    assert "NOT LIKE '%erased%'" in step and str(states.sqltext) in step
+    assert str(states.sqltext) in step
+    # Made whether the check names other states or is missing altogether, and left alone once it is right.
+    asked = src[src.index("IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_room_state'"):]
+    assert "LIKE '%erased%') THEN" in asked[:asked.index("ADD CONSTRAINT")]
+    assert "DROP CONSTRAINT IF EXISTS ck_room_state" in asked[:asked.index("ADD CONSTRAINT")]
 
 
 def test_the_vaults_own_delete_route_never_deletes_a_room_vault(monkeypatch):
@@ -2179,3 +2183,34 @@ def test_a_temporary_administrator_sees_the_record_of_rooms_and_enters_none(plac
         assert R.membership(db, rid, temporary) is None
         R.take_over(db, _me(db, sam), rid)
         assert R.membership(db, rid, sam).room_role == R.ADMIN
+
+
+# --------------------------------------------------------------------------- where only zero-knowledge vaults are made
+
+def test_a_room_is_not_made_where_its_vaults_could_not_be(place, monkeypatch):
+    """A room's vaults are standard ones. Where the deployment allows zero-knowledge vaults alone nobody makes a room,
+    and an open room gets no new vault, its channels' included; a vault it has stays. Where the organization requires
+    zero-knowledge vaults, a person it holds for makes neither a room nor a room-wide vault, and one it exempts does."""
+    import importlib
+    api = importlib.import_module("app.api.api_server")
+    w = place
+    rid = _room(w)
+    with w.factory() as db:
+        kept = R.create_vault(db, _me(db, w.ada), rid, "kept").id
+        seat = R._general(db, rid).id
+    monkeypatch.setattr(api, "_allowed_vault_types", lambda: {"zero_knowledge"})
+    with w.factory() as db:
+        ada = _me(db, w.ada)
+        assert _status(R.create, db, ada, "x") == (403, R.ONLY_ZERO_KNOWLEDGE)
+        assert _status(R.create_vault, db, ada, rid, "x") == (403, R.ONLY_ZERO_KNOWLEDGE)
+        assert _status(R.channel_vault, db, ada, rid, seat) == (403, R.ONLY_ZERO_KNOWLEDGE)
+        assert [v["id"] for v in R.vaults(db, ada, rid)] == [str(kept)]
+    monkeypatch.setattr(api, "_allowed_vault_types", lambda: {"standard", "zero_knowledge"})
+    monkeypatch.setattr(api, "_user_must_use_zk", lambda db, user: user.id == w.ada)
+    monkeypatch.setattr(api, "_zk_entitled", lambda db, user: True)
+    with w.factory() as db:
+        ada = _me(db, w.ada)
+        assert _status(R.create, db, ada, "x") == (403, R.REQUIRES_ZERO_KNOWLEDGE)
+        assert _status(R.create_vault, db, ada, rid, "x") == (403, R.REQUIRES_ZERO_KNOWLEDGE)
+        assert R.create(db, _me(db, w.bob), "exempt") is not None
+        assert R.channel_vault(db, ada, rid, seat)[1] is True         # the room was made by someone it allowed

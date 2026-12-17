@@ -110,6 +110,15 @@ def test_the_guard_sees_the_columns_it_is_about():
     assert ("vaults", "a_column_nobody_adds") not in _added_at_start()
 
 
+def test_the_room_guests_index_reaches_an_upgraded_install():
+    """As the temporary administrators' index below: the count of the user places takes the rooms' guests off."""
+    (index,) = [i for i in m.User.__table__.indexes if i.name == "ix_users_room_guest"]
+    assert [c.name for c in index.columns] == ["id"]
+    assert str(index.dialect_options["postgresql"]["where"]) == "room_guest IS true"
+    made = [s for s in _start_statements() if "ix_users_room_guest" in s]
+    assert made == ["CREATE INDEX IF NOT EXISTS ix_users_room_guest ON users (id) WHERE room_guest IS true"]
+
+
 def test_the_temporary_administrators_index_reaches_an_upgraded_install():
     """users is a table 0.33.5 had: the partial index the model declares on its admin_run_id (the close of a run and
     the sweeper look the accounts up through it) reaches an upgraded install only through a statement of the start,

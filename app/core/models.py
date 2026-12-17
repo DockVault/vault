@@ -349,6 +349,10 @@ class User(Base):
         # The temporary administrators, which the close of a run and the sweeper look for (app/core/run_admins.py).
         Index('ix_users_admin_run_id', 'admin_run_id', postgresql_where=text('admin_run_id IS NOT NULL'),
               sqlite_where=text('admin_run_id IS NOT NULL')),
+        # The accounts a secure room's invitation made, which the count of the user places takes off
+        # (app/core/host_accounts.py places_taken).
+        Index('ix_users_room_guest', 'id', postgresql_where=text('room_guest IS true'),
+              sqlite_where=text('room_guest IS true')),
     )
 
 

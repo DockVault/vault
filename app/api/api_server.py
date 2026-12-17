@@ -32243,16 +32243,18 @@ END $$;""",
             # of the chat has the table without these. Nullable: NULL is a chat of the Chats page.
             # Secure rooms (app/core/rooms.py): an account a room's invitation made, and a room's second-factor rule.
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS room_guest BOOLEAN",
+            "CREATE INDEX IF NOT EXISTS ix_users_room_guest ON users (id) WHERE room_guest IS true",
             "ALTER TABLE rooms ADD COLUMN IF NOT EXISTS require_second_factor BOOLEAN",
             # A room's life: how long it is kept after closing and when it was erased, and the state "erased", which a
-            # database made by an earlier build of the rooms refuses (its check named only active and closed).
+            # database made by an earlier build of the rooms refuses (its check named only active and closed) or does
+            # not check at all.
             "ALTER TABLE rooms ADD COLUMN IF NOT EXISTS retention_days INTEGER",
             "ALTER TABLE rooms ADD COLUMN IF NOT EXISTS erased_at TIMESTAMP",
             """DO $$ BEGIN
-                   IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_room_state'
-                              AND conrelid = 'rooms'::regclass
-                              AND pg_get_constraintdef(oid) NOT LIKE '%erased%') THEN
-                       ALTER TABLE rooms DROP CONSTRAINT ck_room_state;
+                   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_room_state'
+                                  AND conrelid = 'rooms'::regclass
+                                  AND pg_get_constraintdef(oid) LIKE '%erased%') THEN
+                       ALTER TABLE rooms DROP CONSTRAINT IF EXISTS ck_room_state;
                        ALTER TABLE rooms ADD CONSTRAINT ck_room_state CHECK (state IN ('active', 'closed', 'erased'));
                    END IF;
                END $$;""",
