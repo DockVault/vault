@@ -329,7 +329,7 @@ def test_an_empty_list_or_a_value_that_is_not_a_list_narrows_nothing(make, value
 
 def test_the_saved_narrowing_is_watched_by_its_value_and_its_two_keys_only(make):
     """A change of who saved it (an erasure renames them) moves nothing; another setting of the registry moves nothing;
-    a statement the session runs for the table notes the row. Mutation: the statement branch for managed_settings
+    a statement the session runs for the table notes every row its settings move. Mutation: the statement branch for managed_settings
     removed: caught."""
     from sqlalchemy import update
     db = make()
@@ -343,7 +343,7 @@ def test_the_saved_narrowing_is_watched_by_its_value_and_its_two_keys_only(make)
     assert rbm.changed_rows(db) == set()
     db.rollback()
     db.execute(update(m.ManagedSetting).where(m.ManagedSetting.key == "admin_access_hosts").values(value=None))
-    assert rbm._noted(db) == {rbm.ADMIN_ACCESS}
+    assert rbm._noted(db) == {rbm.ADMIN_ACCESS, rbm.FROM_OUTSIDE}
     db.commit()
     assert rbm.ADMIN_ACCESS not in _rows(make)
 
@@ -581,7 +581,7 @@ def test_a_row_noted_before_the_transaction_began_is_kept_with_what_it_notes_lat
         rbm.mark(db, rbm.PRIVACY)
         db.execute(text("UPDATE users SET findable_by = 'nobody'"))
     db.execute(update(m.User).values(role=m.RoleEnum.ADMIN))
-    assert rbm._noted(db) == {rbm.PRIVACY, rbm.CREDENTIALS, rbm.RUN_ADMINISTRATORS}
+    assert rbm._noted(db) == {rbm.PRIVACY, rbm.CREDENTIALS, rbm.RUN_ADMINISTRATORS, rbm.FROM_OUTSIDE}
     db.commit()
     assert rbm.PRIVACY in _rows(make)
 
@@ -742,16 +742,118 @@ def test_downgrade_blockers_names_it(make, monkeypatch):
     assert rbm.CREDENTIALS not in named
 
 
+LATER = {rbm.RUN_ADMINISTRATORS: "0.39.0", rbm.SECURE_ROOMS: "0.40.0", rbm.FROM_OUTSIDE: "0.40.0"}
+
+
+def _guest(db, *, room_guest=True, active=True):
+    """As a room's invitation makes the account: in one insert, its mark with it."""
+    guest = m.User(id=uuid.uuid4(), username="guest-" + uuid.uuid4().hex[:8], password_hash="x",
+                   role=m.RoleEnum.EXTERNAL, is_active=active, room_guest=room_guest)
+    db.add(guest)
+    return guest
+
+
+def _room_row(db):
+    room = m.Room(id=uuid.uuid4(), state="active", enc_name="sealed")
+    db.add(room)
+    return room
+
+
+def _narrow(db, key, value):
+    row = db.get(m.ManagedSetting, key)
+    if row is None:
+        db.add(m.ManagedSetting(key=key, value=value, version=1))
+    else:
+        row.value = value
+    db.flush()
+
+
+def test_a_room_keeps_an_earlier_release_from_starting_until_it_is_erased(make, monkeypatch):
+    """A room holds its row while it is open or closed, and an account a room's invitation made while it is active:
+    0.39.0 would let that account loose and show nobody the room's files. Erased, and the account switched off or made
+    one of the vault's own, the row goes. The same through statements. Mutations: either half of the question, or a
+    column of rooms or users left out of the changes: caught."""
+    from sqlalchemy import insert, update
+    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.40.0")
+    db = make()
+    room = _room_row(db)
+    db.commit()
+    rows = _rows(make)
+    assert rows[rbm.SECURE_ROOMS] == ("0.40.0", *rbm.texts(rbm.SECURE_ROOMS))
+    with pytest.raises(dr.NewerDataRefusal):
+        dr.check(db.connection(), "0.39.0", allow=False)
+    room.state = "closed"
+    db.commit()
+    assert rbm.SECURE_ROOMS in _rows(make)
+    room.state = "erased"
+    db.commit()
+    assert rbm.SECURE_ROOMS not in _rows(make)
+    guest = _guest(db)
+    db.commit()
+    assert rbm.SECURE_ROOMS in _rows(make)
+    guest.is_active = False
+    db.commit()
+    assert rbm.SECURE_ROOMS not in _rows(make)
+    db.execute(update(m.User).where(m.User.id == guest.id).values(is_active=True))
+    db.commit()
+    assert rbm.SECURE_ROOMS in _rows(make)
+    db.execute(update(m.User).where(m.User.id == guest.id).values(room_guest=False))
+    db.commit()
+    assert rbm.SECURE_ROOMS not in _rows(make)
+    db.execute(insert(m.Room).values(id=uuid.uuid4(), state="active", enc_name="sealed"))
+    db.commit()
+    assert rbm.SECURE_ROOMS in _rows(make)
+    db.execute(update(m.Room).values(state="erased"))
+    db.commit()
+    assert rbm.SECURE_ROOMS not in _rows(make)
+
+
+@pytest.mark.parametrize("key,narrow", sorted(rbm.FROM_OUTSIDE_NARROWED.items()))
+def test_people_from_outside_narrowed_keep_an_earlier_release_from_starting(make, monkeypatch, key, narrow):
+    """Any one of the three settings saved narrower holds the row while an active account from outside exists, and only
+    then: a new deployment starts with all three narrowed and may go back while it has nobody from outside. Each is the
+    setting's own value for a new deployment. Mutations: a setting left out, the account not asked for, or a change of
+    either not noted: caught."""
+    from app.core import room_settings as rs
+    assert rbm.FROM_OUTSIDE_NARROWED == rs.FRESH_INSTALL
+    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.40.0")
+    db = make()
+    _narrow(db, key, narrow)
+    _person(db, "ann")
+    db.commit()
+    assert rbm.FROM_OUTSIDE not in _rows(make)
+    eve = _guest(db, room_guest=False)
+    db.commit()
+    assert _rows(make)[rbm.FROM_OUTSIDE] == ("0.40.0", *rbm.texts(rbm.FROM_OUTSIDE))
+    assert rbm.SECURE_ROOMS not in _rows(make)
+    _narrow(db, key, not narrow)
+    db.commit()
+    assert rbm.FROM_OUTSIDE not in _rows(make)
+    _narrow(db, key, narrow)
+    db.commit()
+    assert rbm.FROM_OUTSIDE in _rows(make)
+    eve.role = m.RoleEnum.USER
+    db.commit()
+    assert rbm.FROM_OUTSIDE not in _rows(make)
+    eve.role = m.RoleEnum.EXTERNAL
+    db.commit()
+    assert rbm.FROM_OUTSIDE in _rows(make)
+    eve.is_active = False
+    db.commit()
+    assert rbm.FROM_OUTSIDE not in _rows(make)
+
+
 def test_the_other_rows_still_ask_for_0_37_0(make, monkeypatch):
-    """Built as 0.39.0, every row but the temporary administrators' asks for the release that introduced it, 0.37.0,
-    and says so, so 0.37.0 and 0.38.1 still start on their state; the new row alone asks for 0.39.0. Mutation:
+    """Built as 0.40.0, every row asks for the release that introduced it and says so, so 0.37.0 and 0.38.1 still
+    start on the first rows' state; the temporary administrators' asks for 0.39.0, the two of the rooms for 0.40.0.
+    Mutation:
     required_version answering one version for every row, or texts naming it: caught."""
-    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.39.0")
+    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.40.0")
     db = _all_rows_written(make, monkeypatch)
     rows = _rows(make)
     assert set(rbm.KEYS) <= set(rows)
     for key in rbm.KEYS:
-        asked = "0.39.0" if key == rbm.RUN_ADMINISTRATORS else "0.37.0"
+        asked = LATER.get(key, "0.37.0")
         assert rbm.BY_KEY[key].introduced == asked, key
         assert rbm.required_version(key) == asked, key
         assert rows[key][0] == asked, key
@@ -759,7 +861,9 @@ def test_the_other_rows_still_ask_for_0_37_0(make, monkeypatch):
         assert f"release before {asked} " in rows[key][1], key
     for target in ("0.37.0", "0.38.1"):
         unmet = {r.key for r in dr.unmet(dr.read_requirements(db.connection()), target)}
-        assert unmet & set(rbm.KEYS) == {rbm.RUN_ADMINISTRATORS}, target
+        assert unmet & set(rbm.KEYS) == set(LATER), target
+    unmet = {r.key for r in dr.unmet(dr.read_requirements(db.connection()), "0.39.0")}
+    assert unmet & set(rbm.KEYS) == {rbm.SECURE_ROOMS, rbm.FROM_OUTSIDE}
     monkeypatch.setattr(recording_marker, "running_version", lambda: "0.38.1")
     assert rbm.required_version(rbm.RUN_ADMINISTRATORS) == "0.38.1", "a build before the release starts on its data"
     assert rbm.required_version(rbm.CREDENTIALS) == "0.37.0"
@@ -779,6 +883,9 @@ def _all_rows_written(make, monkeypatch):
     _link(db, eve, "note_public_links")
     _invitation(db, {"vault_limit": 2})
     _run_administrator(db)
+    _guest(db)
+    _room_row(db)
+    _narrow(db, "external_sftp", False)
     db.commit()
     monkeypatch.setattr(settings, "share_with_contacts_only", True)
     monkeypatch.setattr(settings, "admin_allowed_networks", "gateway")
@@ -895,7 +1002,7 @@ _STATE_COLUMNS = {table: set(rule[2]) for table, rule in rbm._CHANGES.items()}
 _STATE_COLUMNS["managed_settings"] = {"value"}
 _MODELS = {"TemporaryCredential": "temporary_credentials", "cred_model": "temporary_credentials", "User": "users",
            "NoteLink": "note_public_links", "PublicLink": "public_links", "Receiver": "receivers",
-           "AccountInvitation": "account_invitations", "ManagedSetting": "managed_settings"}
+           "AccountInvitation": "account_invitations", "ManagedSetting": "managed_settings", "Room": "rooms"}
 _SQL = re.compile(r"\b(?:UPDATE\s+(?P<table>\w+)\b[^;]*?\bSET\b(?P<set>.*)|DELETE\s+FROM\s+(?P<gone>\w+)\b"
                   r"|INSERT\s+INTO\s+(?P<new>\w+)\b)", re.I | re.S)
 
@@ -1027,10 +1134,11 @@ def test_the_listener_sees_each_change_that_moves_a_row(make):
     ada.email = "a@example.org"
     assert rbm.changed_rows(db) == set()
     ada.role = m.RoleEnum.USER
-    assert rbm.changed_rows(db) == {rbm.CREDENTIALS, rbm.RUN_ADMINISTRATORS}
+    assert rbm.changed_rows(db) == {rbm.CREDENTIALS, rbm.RUN_ADMINISTRATORS, rbm.FROM_OUTSIDE}
     db.rollback()
     db.delete(ada)
-    assert rbm.changed_rows(db) == {rbm.CREDENTIALS, rbm.PRIVACY, rbm.LINKS, rbm.RUN_ADMINISTRATORS}
+    assert rbm.changed_rows(db) == {rbm.CREDENTIALS, rbm.PRIVACY, rbm.LINKS, rbm.RUN_ADMINISTRATORS,
+                                    rbm.SECURE_ROOMS, rbm.FROM_OUTSIDE}
     db.rollback()
     settings_store.write(db, "global", {"directory_discovery": "off"})
     db.add(m.SystemSetting(key="something_else", value={}))

@@ -41,9 +41,16 @@ The rows (ROWS), each with the question that says whether its state holds now (h
   and would never delete it. An account its run's close switched off is inactive but still an administrator, which
   any administrator there could make active again: it holds the row until it is deleted. One the deletion could not
   reach, kept as a user and inactive, signs in nowhere there either, so it holds no row.
+- ``secure-rooms``: a secure room that is not erased, or an active account a room's invitation made
+  (``users.room_guest``). A release before 0.40.0 knows no rooms: nobody reaches their vaults and messages there, a
+  room is neither closed on its date nor erased on time, and its guests are ordinary accounts from outside, which may
+  be given anything and may make temporary credentials and sign in over SFTP.
+- ``people-from-outside-narrowed``: the saved settings keep accounts from outside to rooms, or take temporary
+  credentials or SFTP from them (app/core/room_settings.py), and an active account from outside exists. An earlier
+  release knows none of the three settings. A saved value the lock sets aside counts too, the safe side.
 
-Each row asks for the release that introduced it (Row.introduced): 0.37.0 for every row but the last, 0.39.0 for
-``run-administrators``. A build made before that release asks for its own version instead, so it starts on its own
+Each row asks for the release that introduced it (Row.introduced): 0.37.0 for the first rows, 0.39.0 for
+``run-administrators``, 0.40.0 for the two of the rooms. A build made before that release asks for its own version instead, so it starts on its own
 data (required_version).
 
 How a row keeps in step with its state. sync(db, key) answers the question in the caller's transaction and writes
@@ -91,6 +98,11 @@ LINKS = "public-links-withheld-with-live-links"
 INVITATIONS = "host-invitations-with-limits"
 ADMIN_ACCESS = "admin-access-narrowed"
 RUN_ADMINISTRATORS = "run-administrators"
+SECURE_ROOMS = "secure-rooms"
+FROM_OUTSIDE = "people-from-outside-narrowed"
+# The settings that narrow what accounts from outside may do, each with the value that narrows (app/core/room_settings.py).
+FROM_OUTSIDE_NARROWED = {"externals_only_through_rooms": True, "external_temp_credentials": False,
+                         "external_sftp": False}
 
 # Where the session keeps the rows its transaction must bring in line before it commits.
 _MARKED = "rollback_markers.marked"
@@ -246,6 +258,26 @@ def _run_administrators(db, now) -> bool:
     return db.execute(text(RUN_ADMINISTRATORS_SQL)).first() is not None
 
 
+def _rooms(db, now) -> bool:
+    from sqlalchemy import select
+    from app.core.models import Room, User
+    if _has_table(db, "rooms") and db.execute(select(Room.id).where(Room.state != "erased").limit(1)).first():
+        return True
+    return _has_column(db, "users", "room_guest") and db.execute(select(User.id).where(
+        User.room_guest.is_(True), User.is_active.is_(True)).limit(1)).first() is not None
+
+
+def _from_outside(db, now) -> bool:
+    from sqlalchemy import select
+    from app.core.models import ManagedSetting, RoleEnum, User
+    saved = db.execute(select(ManagedSetting.key, ManagedSetting.value).where(
+        ManagedSetting.key.in_(tuple(FROM_OUTSIDE_NARROWED)))).all()
+    if not any(value is FROM_OUTSIDE_NARROWED[key] for key, value in saved):
+        return False
+    return db.execute(select(User.id).where(User.role == RoleEnum.EXTERNAL, User.is_active.is_(True)).limit(1)
+                      ).first() is not None
+
+
 # --------------------------------------------------------------------------- the rows
 
 @dataclass(frozen=True)
@@ -332,6 +364,22 @@ ROWS = (
         "account remove), or wait for the vault to delete them; " + _THEN_START + " Or accept that the earlier "
         "release keeps them: ALLOW_START_ON_NEWER_DATA=true starts it.",
         _run_administrators, ("users",), "0.39.0"),
+    Row(SECURE_ROOMS,
+        "This deployment holds secure rooms, or accounts made by a room's invitation. A release before {introduced} "
+        "knows no rooms: nobody reaches their files and messages, no room is closed or erased on time, and those "
+        "accounts are no longer held to their rooms.",
+        "Have each room's admins take out what is to be kept, then close and delete every room, and deactivate or "
+        "delete the accounts their invitations made; " + _THEN_START + " Or accept that the rooms cannot be reached "
+        "until a release that knows them runs again: deactivate those accounts, and ALLOW_START_ON_NEWER_DATA=true "
+        "starts this version.",
+        _rooms, ("users",), "0.40.0"),
+    Row(FROM_OUTSIDE,
+        "Accounts from outside this vault are kept to secure rooms, or may not make temporary credentials or use SFTP "
+        "(Settings, Chat). A release before {introduced} knows none of the three settings: such an account may be "
+        "given anything, make temporary credentials and sign in over SFTP.",
+        "Deactivate the accounts from outside, or set the three back in Settings, Chat (people from outside only in "
+        "rooms: off; temporary credentials and SFTP for people from outside: on), " + _THEN_START,
+        _from_outside, ("users", "managed_settings"), "0.40.0"),
 )
 BY_KEY = {row.key: row for row in ROWS}
 KEYS = tuple(row.key for row in ROWS)
@@ -512,10 +560,11 @@ _CHANGES = {
                               {column: (CREDENTIALS,) for column in (
                                   "is_active", "slot_released_at", "deactivate_at", "expires_at",
                                   "minted_with_admin_power", "user_id")}),
-    "users": ((), (CREDENTIALS, PRIVACY, LINKS, RUN_ADMINISTRATORS),
-              {"role": (CREDENTIALS, RUN_ADMINISTRATORS), "findable_by": (PRIVACY,), "reachable_by": (PRIVACY,),
-               "public_links_entitled": (LINKS,), "is_active": (RUN_ADMINISTRATORS,),
-               "admin_run_id": (RUN_ADMINISTRATORS,)}),
+    "users": ((), (CREDENTIALS, PRIVACY, LINKS, RUN_ADMINISTRATORS, SECURE_ROOMS, FROM_OUTSIDE),
+              {"role": (CREDENTIALS, RUN_ADMINISTRATORS, FROM_OUTSIDE), "findable_by": (PRIVACY,), "reachable_by": (PRIVACY,),
+               "public_links_entitled": (LINKS,), "is_active": (RUN_ADMINISTRATORS, SECURE_ROOMS, FROM_OUTSIDE),
+               "admin_run_id": (RUN_ADMINISTRATORS,), "room_guest": (SECURE_ROOMS,)}),
+    "rooms": ((SECURE_ROOMS,), (SECURE_ROOMS,), {"state": (SECURE_ROOMS,)}),
     **{table: ((LINKS,), (LINKS,), {column: (LINKS,) for column in ("revoked", "expires_at", "owner_id",
                                                                     _USES[table][1])})
        for table in LINK_TABLES},
@@ -528,8 +577,10 @@ _CHANGES = {
 _SETTINGS = {"admin_surface_mode": (ADMIN_ON_DEMAND,), "deployment_profile": (PERSONAL_PROFILE, DISCOVERY, LINKS),
              "global": (DISCOVERY, LINKS)}
 # The tables of settings kept one row per key, and the rows of data_requirements each key's value moves: the settings
-# above, and the registry's two lists that narrow where the administration answers from.
-_KEYED = {"system_settings": _SETTINGS, "managed_settings": {key: (ADMIN_ACCESS,) for key in ADMIN_ACCESS_KEYS}}
+# above, and the registry's two lists that narrow where the administration answers from and the three settings that
+# narrow what accounts from outside may do.
+_KEYED = {"system_settings": _SETTINGS, "managed_settings": {
+    **{key: (ADMIN_ACCESS,) for key in ADMIN_ACCESS_KEYS}, **{key: (FROM_OUTSIDE,) for key in FROM_OUTSIDE_NARROWED}}}
 
 
 def _moved(obj, which: int) -> tuple:
@@ -546,11 +597,14 @@ def _moved(obj, which: int) -> tuple:
     if rule is None:
         return ()
     if table == "users" and which == 0:
-        # A new account moves a row only when it is made with a choice of its own (none is today), or for a run of
-        # the administration on demand.
+        # A new account moves a row only when it is made with a choice of its own (none is today), for a run of the
+        # administration on demand, by a room's invitation, or for someone from outside.
         chose = getattr(obj, "findable_by", None) is not None or getattr(obj, "reachable_by", None) is not None
         made_for_a_run = getattr(obj, "admin_run_id", None) is not None
-        return ((PRIVACY,) if chose else ()) + ((RUN_ADMINISTRATORS,) if made_for_a_run else ())
+        from app.core.models import RoleEnum
+        return (((PRIVACY,) if chose else ()) + ((RUN_ADMINISTRATORS,) if made_for_a_run else ())
+                + ((SECURE_ROOMS,) if getattr(obj, "room_guest", None) else ())
+                + ((FROM_OUTSIDE,) if getattr(obj, "role", None) == RoleEnum.EXTERNAL else ()))
     if which < 2:
         return rule[which]
     state = sa_inspect(obj)
@@ -611,8 +665,9 @@ def _on_execute(state) -> None:
     if rule is None:
         return
     if state.is_insert:
-        # An account inserted by a statement may carry a choice of its own or a run's id: counted, the safe side.
-        moved = rule[0] or ((PRIVACY, RUN_ADMINISTRATORS) if table == "users" else ())
+        # An account inserted by a statement may carry a choice of its own, a run's id or a room's mark, or be from
+        # outside: counted, the safe side.
+        moved = rule[0] or ((PRIVACY, RUN_ADMINISTRATORS, SECURE_ROOMS, FROM_OUTSIDE) if table == "users" else ())
     elif state.is_delete:
         moved = rule[1]
     else:

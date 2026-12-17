@@ -412,6 +412,8 @@ def test_only_the_listed_row_asks_for_0_39_0():
     from app.core import rollback_markers as rbm
     for row in rbm.ROWS:
         asked = rc._version_key(row.introduced)
+        if asked > rc._version_key(rc.INTO):
+            continue                      # a later release's row: that release's conditions list it
         if row.key in rc.ROW_KEYS:
             assert row.introduced == rc.INTO, row.key
         else:
