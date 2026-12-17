@@ -176,9 +176,11 @@ COUNTED = {
         "hold_reviewed"),
 }
 # The kinds the administration count leaves out on purpose: the Accounts kind has a count of its own
-# (accounts_changed), and the rest are a person's own work, not the administration's.
-NOT_COUNTED_KINDS = ("accounts", "devices", "files", "notes", "public_links", "shares", "sign_in", "temp_credentials",
-                     "upload_links", "vaults", "zero_knowledge")
+# (accounts_changed), and the rest are a person's own work, not the administration's. The Chat kind holds the rooms'
+# actions too, an administrator's taking a room over among them: a temporary administrator, whose changes this counts,
+# is refused every one of them (run_admins.NO_CHAT, NO_ROOMS).
+NOT_COUNTED_KINDS = ("accounts", "chat", "devices", "files", "notes", "public_links", "shares", "sign_in",
+                     "temp_credentials", "upload_links", "vaults", "zero_knowledge")
 
 
 def test_every_action_of_the_counted_kinds_is_counted_or_named_as_no_change():
