@@ -18,6 +18,7 @@ from test_case_chats import _chats, _kept, _note, _room, _room_chats, _say, _tal
 from app.api import compliance_router as cr
 from app.core import case_access as ca
 from app.core import case_chat_access as cca
+from app.core import case_chats as cch
 from app.core import case_export as ce
 from app.core import cases
 from app.core import models as m
@@ -159,6 +160,38 @@ def test_an_export_stops_when_a_conversation_leaves_the_case_halfway_through_it(
         list(stream)
     assert stopped.value.reason == ce.LEFT_CASE
     stream.close()
+
+
+def test_an_export_stops_when_a_conversation_leaves_the_case_between_its_two_files(db, people, talk, codes, monkeypatch):
+    real, reads = cca.parts, []
+
+    def parts(*args):
+        reads.append(1)
+        return real(*args) if len(reads) == 1 else {}
+    stream = _stream(db, people, talk.case, [talk.conv])
+    monkeypatch.setattr(cca, "parts", parts)
+    with pytest.raises(ce.Stopped) as stopped:
+        list(stream)
+    assert stopped.value.reason == ce.LEFT_CASE and len(reads) == 2
+    stream.close()
+
+
+def test_whoevers_chats_were_exported_sees_it_on_their_page_whole_or_not(db, people, talk, codes, monkeypatch):
+    from app.core import owner_access as oa
+    quiet = _talk(db, people.olga, people.otto)                     # nothing in it: nothing to say went out
+    cch.cover(db, talk.case)
+    db.commit()
+    _export(db, people, talk.case, chats=[talk.conv, quiet])
+    (read,) = oa.page(db, people.olga)["cases"][0]["chats_read"]
+    assert read["messages"] == 3 and read["exported"] and read["with"] == ["otto"]
+    (row,) = _rows(db, "case_chat_exported")
+    assert row.resource_id == str(talk.conv.id) and row.details["messages"] == 3 and row.details["export_id"]
+    # Stopped after its first page (the auditor's connection went away): what went out is there too.
+    monkeypatch.setattr(cca, "PAGE_MAX", 2)
+    stream = _stream(db, people, talk.case, [talk.conv])
+    next(iter(stream))
+    stream.close()
+    assert [r["messages"] for r in oa.page(db, people.olga)["cases"][0]["chats_read"]] == [2, 3]
 
 
 def _whole(stream, ending):

@@ -382,6 +382,15 @@ def test_narrowing_never_widens_a_case_to_chats_or_to_nothing(db, people):  # no
                          (dict(scope=[{"kind": "custodian", "target_id": people.otto.id}]), rules.WIDENS)):
         assert _refused(cases.narrow, db, case, by=people.uma, **args).reason == reason
         db.rollback()
+    # The page leaves the vaults out with an empty list: the chats stay, unless the case waits with a hold to place.
+    from app.api.compliance_router import Narrowing
+    assert Narrowing(scope=[], chats=[]).scope == []
+    both = _approve(db, _ask(db, people.uma, _chats(people.otto) + _vaults(people.v1)), people.carl)
+    cases.narrow(db, both, by=people.uma, scope=[], chats=_chats(people.otto))
+    db.commit()
+    assert cases.vault_rows(db, both, covering_only=True) == [] and cch.subjects(db, both)["person"] == [people.otto.id]
+    waits = _ask(db, people.uma, _chats(people.otto) + _vaults(people.v1), hold=True)
+    assert _refused(cases.narrow, db, waits, by=people.uma, scope=[]).reason == rules.HOLD_NEEDS_VAULT
     alone = _approve(db, _ask(db, people.uma, _chats(people.olga)), people.carl)
     assert _refused(cases.narrow, db, alone, by=people.uma, chats=[]).reason == rules.NO_SCOPE
 
@@ -532,9 +541,83 @@ def test_an_approval_locks_the_conversations_before_it_covers_them(db, people, m
     case = _ask(db, people.uma, _chats(people.olga) + _vaults(people.v1), hold=True)
     order = []
     for name in ("lock", "cover"):
-        def step(*args, _real=getattr(cch, name), _name=name):
-            order.append(_name)
-            return _real(*args)
+        def step(*args, _real=getattr(cch, name), _name=name, **kw):
+            order.append((_name, kw.get("conversations")))
+            return _real(*args, **kw)
         monkeypatch.setattr(cch, name, step)
     _approve(db, case, people.carl)
-    assert order[:2] == ["lock", "cover"]
+    assert order == [("lock", True), ("cover", None)]
+    # Without a hold too: somebody may leave a conversation, or join one, while it is approved.
+    order.clear()
+    _approve(db, _ask(db, people.uma, _chats(people.otto)), people.carl)
+    assert order == [("lock", False), ("cover", None)]
+
+
+def _place(db, by, vault, *whose):  # noqa: F811
+    from app.core import legal_holds
+    case = legal_holds.place_hold_only(db, by, [vault.id], chats=_chats(*whose), **WHY)
+    db.commit()
+    return case
+
+
+def test_conversations_that_stay_busy_refuse_the_step_for_now(db, people, monkeypatch):  # noqa: F811
+    from app.core import legal_holds
+    _talk(db, people.olga, people.otto)
+
+    def busy(*_a, **_k):
+        raise cch.Busy()
+    monkeypatch.setattr(cch, "lock", busy)
+    case = _ask(db, people.uma, _chats(people.olga) + _vaults(people.v1), hold=True)
+    refused = _refused(cases.approve, db, case, approver=people.carl)
+    assert (refused.reason, refused.code) == (rules.CHATS_BUSY, 409) and rules.CHATS_BUSY in cases.TEXTS
+    db.rollback()
+    with pytest.raises(legal_holds.HoldRefused) as held:
+        _place(db, people.carl, people.v1, people.olga)
+    assert (held.value.reason, held.value.code) == (rules.CHATS_BUSY, 409) and "try again" in held.value.detail
+
+
+def test_a_release_undone_covers_what_the_person_joined_meanwhile(db, people):  # noqa: F811
+    from app.core import legal_holds
+    stayed, back, left = (_talk(db, people.olga, people.otto) for _ in range(3))
+    for who, words in ((people.olga, "mine"), (people.otto, "his"), (people.otto, "again")):
+        _say(db, left, who, words)
+    case = _place(db, people.carl, people.v1, people.olga)
+    legal_holds.confirm(db, case, by=people.ada)
+    legal_holds.release(db, case, by=people.ada, reason="Settled")
+    db.commit()
+    parts = {r.conversation_id: r for r in db.query(m.ComplianceCaseChat).filter_by(case_id=case.id)}
+    parts[back.id].to_seq, parts[left.id].to_seq = 0, 3        # she left both, and came back to one of them
+    db.query(m.ChatMember).filter_by(conversation_id=left.id, user_id=people.olga.id).delete()
+    joined = _talk(db, people.olga, people.otto, joined={"olga": 4})
+    db.commit()
+    assert legal_holds.undo_release(db, case, by=people.ada) == 1
+    db.commit()
+    now = {r.conversation_id: (r.from_seq, r.to_seq) for r in db.query(m.ComplianceCaseChat).filter_by(case_id=case.id)}
+    assert now == {stayed.id: (0, None), back.id: (0, None), left.id: (0, 3), joined.id: (4, None)}
+
+
+def test_a_person_is_told_how_many_of_their_own_conversations_were_read(db, people):  # noqa: F811
+    room = _room(db, [people.bob])
+    hers, his = _talk(db, people.olga, people.ada), _talk(db, people.otto, people.ada)
+    channel = _talk(db, people.bob, room=room)
+    for conv in (hers, his, channel):
+        _say(db, conv, people.ada, "hello")
+    case = _approve(db, _ask(db, people.uma, _chats(people.olga, people.otto) + _room_chats(room)), people.carl)
+    for conv in (hers, his, his):
+        _read(db, case, people.uma, conv)
+    told_ = {who: c["chats_read"] for who, c in cch.with_chats(db, case, {}, summary=True).items()}
+    assert told_ == {str(people.olga.id): 1, str(people.otto.id): 1, str(people.bob.id): 0}
+
+
+def test_the_auditor_counts_only_the_messages_their_own_hold_kept(db, people):  # noqa: F811
+    conv = _talk(db, people.olga, people.otto)
+    said = [_say(db, conv, people.olga, w) for w in ("before", "during")]
+    case = _approve(db, _ask(db, people.uma, _chats(people.olga) + _vaults(people.v1), hold=True), people.carl)
+    hold = db.query(m.LegalHoldVault).filter_by(case_id=case.id).one()
+    for msg, days in zip(said, (-5, 5)):
+        _kept(db, msg)
+        db.query(m.HeldChatMessage).filter_by(id=msg.id).update({"kept_at": hold.placed_at + timedelta(days=days)})
+    db.commit()
+    assert cch.kept_messages(db, case) == 2 and cch.kept_messages(db, case, holds=[hold]) == 1
+    hold.released_at = hold.placed_at + timedelta(days=1)
+    assert cch.kept_messages(db, case, holds=[hold]) == 0 == cch.kept_messages(db, case, holds=[])

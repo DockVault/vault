@@ -224,11 +224,11 @@
         box.appendChild(el('div', 'my-access-chats-covers', (c.chats_now ? 'It covers ' : 'It covered ') + OWN_CHATS[c.chats]
             + (c.chats_held ? '; a legal hold keeps what is deleted or changed' : '') + '.'));
         if (c.hold_only) return box;
-        if (!(c.chats_read || []).length) box.appendChild(el('div', 'text-sm', 'No messages read so far.'));
+        if (!(c.chats_read || []).length) box.appendChild(el('div', 'text-sm', 'No messages read or exported so far.'));
         (c.chats_read || []).forEach((r) => {
             const line = el('div', 'my-access-chat-read text-sm');
             line.appendChild(el('span', 'my-access-when', when(r.at)));
-            line.appendChild(el('span', null, ' ' + plural(r.messages, 'message') + ' read'
+            line.appendChild(el('span', null, ' ' + plural(r.messages, 'message') + (r.exported ? ' exported' : ' read')
                 + (r.with && r.with.length ? ', with ' + r.with.join(', ')
                     : (r.with ? '' : ', in a conversation you are no longer in'))));
             box.appendChild(line);
@@ -1403,6 +1403,8 @@
             art9Field.hidden = !art9.box.checked;
             if (!holdTouched) hold.box.checked = ['internal_investigation', 'litigation_hold', 'regulator_request', 'security_incident'].includes(purpose.value)
                 && (vaultsIn() > 0 || !chatsIn().length);       // a hold names a vault: chats on their own are only read
+            hold.box.disabled = !vaultsIn() && chatsIn().length > 0;
+            if (hold.box.disabled) hold.box.checked = false;
             preview.replaceChildren(el('div', 'text-tertiary text-sm', 'What the owners will read'), el('div', 'cmp-preview-text', ownerPreview(state())));
             picked.replaceChildren();
             scope.forEach((v, id) => {

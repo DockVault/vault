@@ -150,7 +150,9 @@ def test_the_dashboard_lanes_show_labels_while_locked_and_real_names_once_unlock
     expect(lanes.filter(has_text=labelled["label"])).to_have_count(1, timeout=10000)
     expect(lanes.filter(has_text="Encrypted vault")).to_have_count(1)
     expect(lanes.filter(has_text=labelled["name"])).to_have_count(0)
-    expect(lanes.filter(has_text="Vault").filter(has_not_text="Encrypted")).to_have_count(0)
+    # Nothing else is called a vault but the account's own main vault, named after them.
+    expect(lanes.filter(has_text="Vault").filter(has_not_text="Encrypted")).to_have_count(1)
+    expect(lanes.filter(has_text="'s Vault")).to_have_count(1)
     # Unlocked from the dashboard itself: the lanes redraw in place.
     page.evaluate("() => { zkUnlockAllVaults(); }")
     _answer_passphrase(page)

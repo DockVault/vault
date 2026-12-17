@@ -710,10 +710,10 @@ class ExportStream:
                 spans = cca.parts(db, case, cid).get(cid)
                 about = cca.about(db, cid, now) if spans else None
                 if about is None:
-                    if after is None:
-                        chat.status = MISSING if spans else LEFT_CASE
-                    elif not spans:
-                        raise Stopped(LEFT_CASE)      # part of it is written: the export does not end as if whole
+                    status = MISSING if spans else LEFT_CASE
+                    if chat.arcname is not None or after is not None:
+                        raise Stopped(status)         # part of it is written: the export does not end as if whole
+                    chat.status = status
                     return
                 chat.about = about
                 rows = cca.read_rows(db, case, cid, spans, now, after=after, limit=cca.PAGE_MAX)
@@ -749,22 +749,44 @@ class ExportStream:
                 else:
                     people = ", ".join(p["username"] or "an account that has gone" for p in chat.about["people"])
                     put(f"{_chat_name(chat.about)}\nConversation {chat.id}\nPeople: {people}\n\n")
-                while page is not None:
-                    for row in page:
-                        put((",\n" if count else "\n") + json.dumps(row, ensure_ascii=False) if ending == "json"
-                            else message_text(row))
-                        count += 1
-                        chat.first = chat.first or row["at"]
-                        chat.last = row["at"]
-                    yield sink.take()
-                    page = next(pages, None)
+                try:
+                    while page is not None:
+                        for row in page:
+                            put((",\n" if count else "\n") + json.dumps(row, ensure_ascii=False) if ending == "json"
+                                else message_text(row))
+                            count += 1
+                            chat.first = chat.first or row["at"]
+                            chat.last = row["at"]
+                        yield sink.take()
+                        page = next(pages, None)
+                finally:
+                    if ending == "json":
+                        chat.messages = count
+                        self._read_out(chat)
                 if ending == "json":
                     put("\n]}\n")
-                    chat.messages = count
             chat.sums[info.filename] = hasher.hexdigest()
             yield sink.take()
         chat.status = ca.LIVE if not chat.about["deleted"] else ca.KEPT_DELETED
         self.chats_done += 1
+
+    def _read_out(self, chat: Chat) -> None:
+        """Record how much of the conversation went out, whole or not: whoever's chats they are see it on Access to my
+        vaults. Never raises: that the export began, and for which conversations, is recorded before its first byte."""
+        from app.core.models import ComplianceCase, User
+        if not chat.messages:
+            return
+        db = self._db_factory()
+        try:
+            ca._row(db, db.get(ComplianceCase, self.case_id), db.get(User, self.user_id), case_chats.EXPORTED,
+                    resource_type="chat", resource_id=chat.id,
+                    details={"export_id": str(self.export_id), "messages": chat.messages})
+            db.commit()
+        except Exception as exc:  # noqa: BLE001 -- the messages were sent either way; say so in the log
+            print(f"Warning: an exported conversation could not be recorded ({type(exc).__name__})")
+            db.rollback()
+        finally:
+            db.close()
 
     def _may_read(self, entry: Entry) -> bool:
         """Before each file: the case still gives its auditor access, and export (else the export stops: Stopped);

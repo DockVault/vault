@@ -83,6 +83,7 @@ TEXTS = {
     rules.NO_SUCH_ROOM: "one of those secure rooms does not exist",
     rules.HOLD_NEEDS_VAULT: ("a legal hold stands on vaults, and the chats follow it: add a vault of the person or of "
                              "the secure room to the case, or ask for it without a hold"),
+    rules.CHATS_BUSY: "the chats it covers are being changed just now: try again in a moment",
     rules.NO_SUCH_VAULT: "one of those vaults does not exist",
     rules.NO_SUCH_FOLDER: "one of those folders does not exist",
     rules.NO_SUCH_PERSON: "one of those people does not exist",
@@ -534,6 +535,14 @@ def _owner_counts(db, case, rows, *, hold: bool) -> dict:
     return out
 
 
+def _lock_chats(db, case, *, conversations: bool) -> None:
+    from app.core import case_chats
+    try:
+        case_chats.lock(db, case, conversations=conversations)
+    except case_chats.Busy:
+        raise CaseRefused(rules.CHATS_BUSY)
+
+
 def approve(db, case, *, approver=None, now: Optional[datetime] = None):
     """Approve ``case`` as ``approver`` (None: the server's operator), in the caller's transaction, the case locked
     by the caller. Everything the approval gives, and every owner's notice of it, is written here or nothing is.
@@ -549,13 +558,15 @@ def approve(db, case, *, approver=None, now: Optional[datetime] = None):
     live, _standing = auditor_standing(db, case, now)
     if not live:
         raise CaseRefused(rules.AUDITOR_NOT_LIVE)
+    held_chats = bool(case.hold_requested) and case_chats.asked(db, case)
     if case.hold_requested:
         # The holds must cover every deletion that commits after them: wait for a deletion that holds a vault's
         # row (every deleting path takes it FOR NO KEY UPDATE), each row in id order as placing a hold does. The
         # owners are read below, after the wait; a vault deleted meanwhile is gone there and covers nothing.
         legal_holds._lock_vaults(db, [row.vault_id for row in vault_rows(db, case, covering_only=True)],
                                  missing_ok=True)
-        case_chats.lock(db, case)       # as for the vaults: a message deleted meanwhile waits, then finds the hold
+        if held_chats:
+            _lock_chats(db, case, conversations=True)   # as for the vaults: a message deleted meanwhile waits
     _refresh_owners(db, case)
     # Again, now that the owners are read afresh: a vault that came to the auditor concerns them.
     why = rules.auditor_refusal(case.auditor_id, {p: None for p in case_eligibility.concerned(db, case)})
@@ -567,6 +578,8 @@ def approve(db, case, *, approver=None, now: Optional[datetime] = None):
             raise CaseRefused(why, code=403)
     rows = vault_rows(db, case, covering_only=True)
     chats = case_chats.asked(db, case)
+    if chats and not held_chats:
+        _lock_chats(db, case, conversations=False)      # who joins or leaves a conversation meanwhile is waited for
     why = rules.vault_count_refusal(len(rows), int(cs.current(cs.MAX_CASE_VAULTS)), chats=chats)
     if why is None and case.hold_requested and not rows:
         why = rules.HOLD_NEEDS_VAULT    # its vaults were deleted since it was asked for
@@ -748,17 +761,21 @@ def narrow(db, case, *, by, scope=None, chats=None, files_from=None, files_to=No
     old = scope_map(rows)
     had = case_chats.items(db, case)
     try:
-        items = None if scope is None else rules.parse_scope(scope)
-        new = old if items is None else resolve(db, items).vaults
         staying = had if chats is None else (rules.parse_scope(chats) if chats else [])
+        # Every vault left out, chats that stay are enough (what stays of both is checked below); none, the rule says so.
+        items = None if scope is None else (rules.parse_scope(scope) if scope or not staying else [])
+        new = old if items is None else resolve(db, items).vaults if items else {}
     except rules.CaseRuleRefused as refused:
         raise _scope_refusal(refused)
     if any(i.kind in rules.CHAT_KINDS for i in items or ()) or any(i.kind not in rules.CHAT_KINDS for i in staying):
         raise CaseRefused(rules.BAD_SCOPE_KIND, code=422)
     if set(staying) - set(had):
         raise CaseRefused(rules.WIDENS)
-    if not staying and all(folders is not None and not folders for folders in new.values()):
-        raise CaseRefused(rules.NO_SCOPE, code=422)
+    if all(folders is not None and not folders for folders in new.values()):
+        if not staying:
+            raise CaseRefused(rules.NO_SCOPE, code=422)
+        if case.status == rules.PENDING and case.hold_requested:
+            raise CaseRefused(rules.HOLD_NEEDS_VAULT, code=422)
     why = rules.narrowing_refusal(old, new, ancestry=lambda f: ancestry(db, f))
     if why:
         raise CaseRefused(why)

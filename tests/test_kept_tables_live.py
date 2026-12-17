@@ -115,7 +115,11 @@ def test_every_hold_trigger_is_there_and_enable_always():
     assert rows == {"trg_files_keep": "files:A", "trg_folders_keep": "folders:A", "trg_vaults_hold": "vaults:A",
                     "trg_files_keep_name": "files:A", "trg_folders_keep_name": "folders:A",
                     "trg_files_hold_truncate": "files:A", "trg_folders_hold_truncate": "folders:A",
-                    "trg_vaults_hold_truncate": "vaults:A"}
+                    "trg_vaults_hold_truncate": "vaults:A",
+                    # The chats' (app/core/kept_chats.py).
+                    "trg_chat_messages_keep_text": "chat_messages:A",
+                    **{f"trg_{table}_{what}": f"{table}:A" for what in ("keep", "hold_truncate")
+                       for table in ("chat_messages", "chat_attachments", "chat_conversations", "chat_members")}}
 
 
 def _kept(file_id):

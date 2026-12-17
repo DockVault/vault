@@ -9,14 +9,27 @@ no longer reads it), and the case's dates, by when a message was written (app/co
 """
 from __future__ import annotations
 
+import random
+import time
 import uuid
 from typing import Dict, List, Optional
 
 from app.core import case_rules as rules
 
-VIEWED = "case_chat_viewed"
+VIEWED, EXPORTED = "case_chat_viewed", "case_chat_exported"
 PERSON, ROOM = "person", "room"                   # how a part of a conversation came into the case
 OWN, ROOMS, BOTH = "own", "rooms", "both"         # whose chats a notice says they are, to the person told
+
+
+# A step that writes a case's cover waits this long for one lock, then lets go of every lock of the chats and asks again,
+# this many times. Shorter than the database's deadlock_timeout (a second): a message, a clean-up or an account's
+# deletion that goes through the same conversations in another order is never the one the database ends.
+LOCK_WAIT_MS, LOCK_TRIES = 400, 20
+
+
+class Busy(Exception):
+    """The conversations to cover stayed with other work: nothing of the chats is locked, and the step can be asked for
+    again."""
 
 
 def _iso(value) -> Optional[str]:
@@ -106,28 +119,47 @@ def with_chats(db, case, counts: dict, *, whose: Optional[dict] = None, summary:
                **alone) -> dict:
     """``counts`` ({person: what their notice counts}) with whose chats the case covers added for each person told of
     them; a person told of chats only counts no vault, and the rest of their notice is ``alone``. ``summary``: with how
-    many conversations the auditor read."""
-    people = told(db, subjects(db, case) if whose is None else whose)
-    read = {"chats_read": chats_read(db, case)} if summary and people else {}
+    many of those conversations the auditor read or exported."""
+    whose = subjects(db, case) if whose is None else whose
+    people = told(db, whose)
+    read = chats_read(db, case, whose) if summary and people else {}
     for person, chats in people.items():
-        counts.setdefault(person, {"vaults": 0, **alone}).update(chats=chats, **read)
+        counts.setdefault(person, {"vaults": 0, **alone}).update(
+            chats=chats, **({"chats_read": read.get(person, 0)} if summary else {}))
     return counts
 
 
-def chats_read(db, case) -> int:
-    """How many conversations the case's auditor read under it."""
-    from sqlalchemy import func
-    from app.core.models import AuditLog
-    return int(db.query(func.count(func.distinct(AuditLog.resource_id))).filter(
-        AuditLog.case_id == case.id, AuditLog.action == VIEWED, AuditLog.status == "success").scalar() or 0)
+def chats_read(db, case, whose: dict) -> dict:
+    """{person told about ``whose`` chats (text): how many of the conversations they are told about the case's auditor
+    read or exported}: never how many of anyone else's."""
+    from app.core.models import AuditLog, ComplianceCaseChat as C
+    read = {r[0] for r in db.query(AuditLog.resource_id).filter(
+        AuditLog.case_id == case.id, AuditLog.action.in_((VIEWED, EXPORTED)), AuditLog.status == "success").distinct()}
+    by: dict = {}
+    for conv, who in db.query(C.conversation_id, C.through_id).filter(C.case_id == case.id).distinct():
+        if str(conv) in read:
+            by.setdefault(who, set()).add(conv)
+    theirs: dict = {}
+    for who in whose[PERSON]:
+        theirs.setdefault(str(who), set()).update(by.get(who, ()))
+    for room in whose[ROOM]:
+        for admin in room_admins(db, room):
+            theirs.setdefault(str(admin), set()).update(by.get(room, ()))
+    return {person: len(convs) for person, convs in theirs.items()}
 
 
-def kept_messages(db, case) -> int:
-    """How many deleted messages are kept of the conversations ``case`` covers."""
-    from sqlalchemy import func
+def kept_messages(db, case, *, holds=None) -> int:
+    """How many deleted messages are kept of the conversations ``case`` covers. With ``holds`` (the case's, for its
+    auditor) only those kept while one of them stood: what another case kept before or after is another
+    investigation's."""
+    from sqlalchemy import and_, false, func, or_
     from app.core.models import ComplianceCaseChat as C, HeldChatMessage as K
-    return int(db.query(func.count(K.id)).filter(K.conversation_id.in_(
-        db.query(C.conversation_id).filter(C.case_id == case.id))).scalar() or 0)
+    q = db.query(func.count(K.id)).filter(K.conversation_id.in_(
+        db.query(C.conversation_id).filter(C.case_id == case.id)))
+    if holds is not None:
+        q = q.filter(or_(false(), *[and_(K.kept_at >= h.placed_at, *([K.kept_at <= h.released_at] if h.released_at
+                                                                    is not None else [])) for h in holds]))
+    return int(q.scalar() or 0)
 
 
 def whose_names(db, case, viewer) -> dict:
@@ -204,31 +236,62 @@ def _places(db, whose: dict) -> list:
     return out
 
 
-def lock(db, case) -> None:
-    """Lock the conversations the approval of ``case`` will cover, in id order, until it commits: a message deleted
-    meanwhile waits, then finds the hold (app/core/kept_chats.py). Asked again until no other has come."""
+# What a lock not had raises: lock_timeout (55P03), the statement's own timeout (57014), a deadlock ended here (40P01).
+_NOT_HAD = ("55P03", "57014", "40P01")
+
+
+def lock(db, case, *, conversations: bool = True) -> None:
+    """Before ``case``'s cover is written (cover): take the turn of who is in which conversation (kept_chats.TURN), and
+    with ``conversations`` (a hold will stand) the rows of those it will cover, until the transaction ends: a message
+    deleted meanwhile waits, then finds the hold. Raises Busy, the transaction as it was, when they are not to be had.
+    Nothing outside PostgreSQL."""
+    from sqlalchemy import text
+    from sqlalchemy.exc import DBAPIError
+    from app.core import kept_chats
     from app.core.models import ChatConversation
-    whose, have = subjects(db, case), set()
-    for _ in range(5):
-        wanted = sorted({p[0] for p in _places(db, whose)} - have, key=str)
-        if not wanted:
-            return
-        (db.query(ChatConversation.id).filter(ChatConversation.id.in_(wanted)).order_by(ChatConversation.id)
-         .with_for_update().all())
-        have |= set(wanted)
+    bind = db.get_bind()
+    if bind is None or bind.dialect.name != "postgresql":
+        return
+    whose = subjects(db, case)
+    own = db.execute(text("SELECT current_setting('lock_timeout')")).scalar()
+    limit = text("SELECT set_config('lock_timeout', :wait, true)")
+    for _ in range(LOCK_TRIES):
+        point = db.begin_nested()
+        try:
+            db.execute(limit, {"wait": f"{LOCK_WAIT_MS}ms"})
+            db.execute(text("SELECT pg_advisory_xact_lock(:c, :k)"), dict(zip("ck", kept_chats.TURN)))
+            wanted = {p[0] for p in _places(db, whose)} if conversations else ()
+            if wanted:
+                (db.query(ChatConversation.id).filter(ChatConversation.id.in_(wanted)).order_by(ChatConversation.id)
+                 .with_for_update().all())
+            db.execute(limit, {"wait": own})
+        except DBAPIError as exc:
+            point.rollback()                    # every lock taken since goes with it, and the setting
+            if getattr(getattr(exc, "orig", None), "pgcode", None) not in _NOT_HAD:
+                raise
+            time.sleep(random.uniform(0.05, 0.2))
+            continue
+        point.commit()
+        return
+    raise Busy()
 
 
 def cover(db, case) -> int:
-    """Write what ``case`` covers of the chats, as it is now; a part already written stays as it is. Returns how many
-    conversations."""
+    """Write what ``case`` covers of the chats, as it is now, the turn taken (lock). Written again (a release undone),
+    it adds what came since: a part that ended goes on when the person is back in it. Returns how many conversations."""
     from app.core.models import ComplianceCaseChat as C
-    have = {(r.conversation_id, r.through_id, int(r.from_seq)) for r in db.query(C).filter(C.case_id == case.id)}
-    open_ = {(r.conversation_id, r.through_id) for r in db.query(C).filter(C.case_id == case.id, C.to_seq.is_(None))}
+    have = {(r.conversation_id, r.through_id, int(r.from_seq)): r for r in db.query(C).filter(C.case_id == case.id)}
+    open_ = {(conv, who) for (conv, who, _first), r in have.items() if r.to_seq is None}
     places = _places(db, subjects(db, case))
     for conv, through, who, first, last in places:
-        if (conv, who, first) not in have and (conv, who) not in open_:
+        if (conv, who) in open_:
+            continue
+        row = have.get((conv, who, first))
+        if row is None:
             db.add(C(case_id=case.id, conversation_id=conv, through=through, through_id=who, from_seq=first,
                      to_seq=last))
+        elif last is None or last > row.to_seq:
+            row.to_seq = last
     db.flush()
     return len({p[0] for p in places})
 
@@ -236,7 +299,8 @@ def cover(db, case) -> int:
 # --------------------------------------------------------------------------- what the people told of it see
 
 def read_of(db, case, user_id) -> list:
-    """What the case's auditor read of the chats ``user_id`` is told about, newest first: when, and how many messages.
+    """What the case's auditor read of the chats ``user_id`` is told about, newest first: when, how many messages, and
+    whether a copy was exported.
     Which conversation only while they are in it (its people, as they see them)."""
     from app.core import chat
     from app.core.models import AuditLog, ChatMember, ComplianceCaseChat as C
@@ -246,7 +310,7 @@ def read_of(db, case, user_id) -> list:
     if not mine:
         return []
     convs = {str(r[0]) for r in db.query(C.conversation_id).filter(C.case_id == case.id, C.through_id.in_(mine))}
-    rows = (db.query(AuditLog).filter(AuditLog.case_id == case.id, AuditLog.action == VIEWED,
+    rows = (db.query(AuditLog).filter(AuditLog.case_id == case.id, AuditLog.action.in_((VIEWED, EXPORTED)),
                                       AuditLog.status == "success", AuditLog.resource_id.in_(sorted(convs)))
             .order_by(AuditLog.timestamp.desc()).limit(200).all()) if convs else []
     here = {str(r[0]) for r in db.query(ChatMember.conversation_id).filter(ChatMember.user_id == user_id)}
@@ -256,4 +320,5 @@ def read_of(db, case, user_id) -> list:
         names = chat._usernames(db, ids)
         people[cid] = sorted(names[str(i)] for i in ids if str(i) != str(user_id) and names.get(str(i)))
     return [{"at": _iso(r.timestamp), "messages": int((r.details or {}).get("messages") or 0),
+             "exported": r.action == EXPORTED,
              "with": people.get(r.resource_id)} for r in rows]

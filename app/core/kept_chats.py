@@ -51,6 +51,12 @@ _HELD = ("SELECT 1 FROM compliance_case_chats cc JOIN legal_hold_vaults h ON h.c
          "AND h.released_at IS NULL WHERE cc.conversation_id = {conversation}")
 _WAIT = "    PERFORM 1 FROM chat_conversations c WHERE c.id = {conversation} FOR KEY SHARE;\n"
 _NOW = "(statement_timestamp() AT TIME ZONE 'utc')"
+# Who is in which conversation, and what a case covers of them, change in turn: whoever joins or leaves one, or makes a
+# channel, takes this lock shared (the triggers below), and a step that writes a case's cover takes it alone
+# (case_chats.lock), each until its transaction ends. So a join seen by neither the approval nor the trigger is not
+# possible: one that began first is waited for and read, one that comes after finds the case approved.
+TURN = (0x6c68, 2)
+_TAKE_TURN = f"    PERFORM pg_advisory_xact_lock_shared({TURN[0]}, {TURN[1]});\n"
 # The cases whose coverage follows what happens: access open, or a hold standing.
 _FOLLOWS = ("(c.status = 'active' OR EXISTS (SELECT 1 FROM legal_hold_vaults h WHERE h.case_id = c.id "
             "AND h.released_at IS NULL))")
@@ -115,6 +121,8 @@ def _keep_body(live: str, columns: dict) -> str:
         copy += _copy("held_chat_attachments", columns["chat_attachments"], "a", extra=", conversation_id",
                       extra_value=", conversation", rows=" FROM chat_attachments a WHERE a.message_id = OLD.id")
     wait = "" if live == "chat_conversations" else _WAIT.format(conversation="conversation")
+    if live == "chat_members":
+        wait = _TAKE_TURN + wait
     after = ""
     if live == "chat_members":
         # The covered person's part of the conversation ends with its last message. A conversation deleted whole
@@ -138,12 +146,15 @@ TEXT_BODY = (
 
 
 def _cover_body(kind: str, target: str, through: str, conversation: str, from_seq: str, condition: str = "") -> str:
-    return (f"\nBEGIN\n{condition}"
+    """The function that covers a conversation joined or made. A person back where they joined it before (a channel
+    their role puts them in is theirs from its start each time) goes on with the part that ended when they left."""
+    return (f"\nBEGIN\n{condition}{_TAKE_TURN}"
             f"    INSERT INTO {COVERED} (case_id, conversation_id, through_id, from_seq, through)\n"
             f"    SELECT c.id, {conversation}, {target}, {from_seq}, '{through}'\n"
             "    FROM compliance_cases c JOIN compliance_case_scopes s ON s.case_id = c.id\n"
             f"    WHERE s.kind = '{kind}' AND s.target_id = {target} AND {_FOLLOWS}\n"
-            "    ON CONFLICT DO NOTHING;\n    RETURN NULL;\nEND\n")
+            "    ON CONFLICT (case_id, conversation_id, through_id, from_seq) DO UPDATE SET to_seq = NULL;\n"
+            "    RETURN NULL;\nEND\n")
 
 
 JOINED_BODY = _cover_body(PERSON_CHATS, "NEW.user_id", "person", "NEW.conversation_id", "COALESCE(NEW.joined_seq, 0)")

@@ -321,6 +321,150 @@ def test_an_approval_locks_the_conversations_it_is_about_to_cover(engine, db):
     assert not free(hers) and free(his)
 
 
+def test_a_person_back_where_they_were_is_covered_again(db, held):
+    """Back in a conversation from the very place they joined it before (a channel their role puts them in is theirs
+    from its start each time): the part that ended when they left goes on."""
+    olga, bob, conv, case = held
+    last = _say(db, conv, bob, "with her").seq
+    for _ in range(2):
+        db.query(m.ChatMember).filter_by(conversation_id=conv.id, user_id=olga.id).delete()
+        db.commit()
+        assert _parts(db, case, conv) == [(0, last)]
+        db.add(m.ChatMember(conversation_id=conv.id, user_id=olga.id, joined_seq=0))
+        db.commit()
+        assert _parts(db, case, conv) == [(0, None)]
+
+
+def _aside(engine, work):
+    """``work(connection)`` in a transaction of its own on another thread: ({"done": ...}, the thread)."""
+    said = {}
+
+    def run():
+        try:
+            with engine.begin() as c:
+                work(c)
+            said["done"] = True
+        except Exception as exc:  # noqa: BLE001 -- the test reads it
+            said["failed"] = repr(exc)
+    t = threading.Thread(target=run)
+    t.start()
+    return said, t
+
+
+JOIN = ("INSERT INTO chat_members (conversation_id, user_id, place, joined_seq, joined_at, last_read_seq) "
+        "SELECT conversation_id, :u, place, 0, joined_at, 0 FROM chat_members WHERE conversation_id = :c LIMIT 1")
+LEAVE = "DELETE FROM chat_members WHERE conversation_id = :c AND user_id = :u"
+
+
+@pytest.mark.parametrize("hold", [True, False])
+def test_a_join_that_began_before_an_approval_is_waited_for_and_covered(engine, db, hold):
+    from app.core import case_chats
+    olga, bob = _person(db, "olga"), _person(db, "bob")
+    conv = _talk(db, bob)
+    case = _case(db, (kc.PERSON_CHATS, olga.id), hold=False, status="pending")
+    began, go = threading.Event(), threading.Event()
+
+    def join(c):
+        c.execute(text(JOIN), {"u": olga.id, "c": conv.id})
+        began.set()
+        go.wait(20)
+    said, t = _aside(engine, join)
+    assert began.wait(20)
+    threading.Timer(1.0, go.set).start()
+    case_chats.lock(db, case, conversations=hold)
+    t.join(20)
+    case_chats.cover(db, case)
+    db.commit()
+    assert said == {"done": True} and _parts(db, case, conv) == [(0, None)]
+
+
+@pytest.mark.parametrize("hold", [True, False])
+def test_a_join_or_a_leave_during_an_approval_waits_and_follows_it(engine, db, hold):
+    from app.core import case_chats
+    olga, bob = _person(db, "olga"), _person(db, "bob")
+    hers, his = _talk(db, olga, bob), _talk(db, bob)
+    last = _say(db, hers, bob, "hello").seq
+    case = _case(db, (kc.PERSON_CHATS, olga.id), hold=False, status="pending")
+    case_chats.lock(db, case, conversations=hold)
+    case_chats.cover(db, case)
+    case.status = "active"
+    db.flush()
+    joined, t1 = _aside(engine, lambda c: c.execute(text(JOIN), {"u": olga.id, "c": his.id}))
+    left, t2 = _aside(engine, lambda c: c.execute(text(LEAVE), {"u": olga.id, "c": hers.id}))
+    time.sleep(1)
+    assert not joined and not left, "they did not wait for the approval"
+    db.commit()
+    t1.join(20), t2.join(20)
+    assert joined == left == {"done": True}
+    assert _parts(db, case, his) == [(0, None)] and _parts(db, case, hers) == [(0, last)]
+
+
+def test_a_new_channel_during_an_approval_waits_and_follows_it(engine, db):
+    from app.core import case_chats
+    olga = _person(db, "olga")
+    room = m.Room(id=uuid.uuid4(), enc_name="x", created_by=olga.id)
+    db.add(room)
+    db.commit()
+    case = _case(db, (kc.ROOM_CHATS, room.id), hold=False, status="pending")
+    case_chats.lock(db, case)
+    case.status = "active"
+    db.flush()
+    conv = uuid.uuid4()
+    said, t = _aside(engine, lambda c: c.execute(text(
+        "INSERT INTO chat_conversations (id, kind, enc_title, created_at, room_id, last_seq) "
+        "VALUES (:c, 'group', 'x', now(), :r, 0)"), {"c": conv, "r": room.id}))
+    time.sleep(1)
+    assert not said
+    db.commit()
+    t.join(20)
+    assert said == {"done": True}
+    assert [r.conversation_id for r in db.query(m.ComplianceCaseChat).filter_by(case_id=case.id)] == [conv]
+
+
+def test_an_approval_gives_way_to_a_deletion_that_goes_through_the_same_conversations(engine, db):
+    """A clean-up that deletes in one conversation, then in another the approval has locked already: the approval lets
+    go and asks again, so the database ends neither (a deadlock)."""
+    from app.core import case_chats
+    olga, bob = _person(db, "olga"), _person(db, "bob")
+    first, second = sorted((_talk(db, olga, bob), _talk(db, olga, bob)), key=lambda c: c.id)
+    mine = {c.id: _say(db, c, bob, "old").id for c in (first, second)}
+    case = _case(db, (kc.PERSON_CHATS, olga.id), hold=False, status="pending")
+    began = threading.Event()
+
+    def clean_up(c):
+        c.execute(text("DELETE FROM chat_messages WHERE id = :m"), {"m": mine[second.id]})
+        began.set()
+        time.sleep(0.2)                                  # the approval holds the first one now, and wants this one
+        c.execute(text("DELETE FROM chat_messages WHERE id = :m"), {"m": mine[first.id]})
+    said, t = _aside(engine, clean_up)
+    assert began.wait(20)
+    case_chats.lock(db, case)
+    t.join(20)
+    assert said == {"done": True}
+    case_chats.cover(db, case)
+    db.commit()
+    assert _parts(db, case, first) == _parts(db, case, second) == [(0, None)]
+
+
+def test_an_approval_that_cannot_have_the_conversations_says_so_and_holds_nothing_of_them(engine, db, monkeypatch):
+    from app.core import case_chats
+    monkeypatch.setattr(case_chats, "LOCK_TRIES", 2)
+    olga, bob = _person(db, "olga"), _person(db, "bob")
+    conv = _talk(db, olga, bob)
+    case = _case(db, (kc.PERSON_CHATS, olga.id), hold=False, status="pending")
+    own = db.execute(text("SELECT current_setting('lock_timeout')")).scalar()
+    with engine.begin() as other:
+        other.execute(text("SELECT 1 FROM chat_conversations WHERE id = :c FOR UPDATE"), {"c": conv.id})
+        with pytest.raises(case_chats.Busy):
+            case_chats.lock(db, case)
+        # Its transaction goes on (the refusal is recorded in it), with nothing of the chats held and its own limits.
+        assert db.execute(text("SELECT current_setting('lock_timeout')")).scalar() == own
+        other.execute(text(JOIN), {"u": _person(db, "carl").id, "c": conv.id})
+    case_chats.lock(db, case)
+    assert db.execute(text("SELECT current_setting('lock_timeout')")).scalar() == own
+    db.rollback()
+
+
 def test_the_chat_tables_cannot_be_emptied_while_a_hold_stands_or_kept_rows_wait(db, held):
     olga, _bob, conv, case = held
     msg = _say(db, conv, olga, "x")

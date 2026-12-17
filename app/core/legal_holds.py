@@ -670,6 +670,14 @@ def _check_unconfirmed(db, placer, now: datetime) -> None:
         raise HoldRefused(TOO_MANY_UNCONFIRMED)
 
 
+def _lock_chats(db, case) -> None:
+    from app.core import case_chats, case_rules, cases
+    try:
+        case_chats.lock(db, case)
+    except case_chats.Busy:
+        raise HoldRefused(case_rules.CHATS_BUSY, detail=cases.text(case_rules.CHATS_BUSY))
+
+
 def place_hold_only(db, placer, vault_ids: Iterable, *, purpose: str, legal_basis: str, justification: str,
                     owner_note: str, chats: Iterable = (), lia_reference: Optional[str] = None,
                     now: Optional[datetime] = None):
@@ -750,7 +758,7 @@ def place_hold_only(db, placer, vault_ids: Iterable, *, purpose: str, legal_basi
     db.flush()
     if chats:
         case.notice_written_at = now
-        case_chats.lock(db, case)
+        _lock_chats(db, case)
         _audit(db, "hold_placed", case, actor=placer, details={"chats": case_chats.cover(db, case), "hold_only": True,
                                                                "confirm_by": _iso(deadline)})
     _owner_notices(db, case, [(v.id, v.owner_id) for v in vaults], "hold_placed", now)
@@ -976,6 +984,7 @@ def undo_release(db, case, *, by, now: Optional[datetime] = None) -> int:
     they are: the purge leaves a vault so locked for its next pass, and a purge that took a vault first has
     finished with it by then, so its time has come and the undo is refused (UNDO_TOO_LATE). A hold is never
     restored over kept rows a purge has already taken."""
+    from app.core import case_chats
     now = now or utcnow()
     take_turn(db, shared=False)
     # Whoever undoes it, their account deleted while the step waited for the turn, is refused here as one who may not
@@ -992,6 +1001,10 @@ def undo_release(db, case, *, by, now: Optional[datetime] = None) -> int:
         hold.release_reason_enc = hold.purge_after = None
         _audit(db, "hold_release_undone", case, actor=by, vault_id=hold.vault_id)
     db.flush()
+    if holds and case_chats.asked(db, case):
+        # The conversations joined since the release: nothing followed them while no hold stood.
+        _lock_chats(db, case)
+        case_chats.cover(db, case)
     _set_kept_purge(db, [h.vault_id for h in holds], None)
     if holds and case.status == "closed" and case.closed_at is not None and case.hold_requested \
             and (case.access_days or 0) == 0:

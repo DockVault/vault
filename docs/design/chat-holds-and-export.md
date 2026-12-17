@@ -31,7 +31,12 @@ only to someone who is in it. The look is recorded, as a look at a person's vaul
 `compliance_case_chats`: a row per case, conversation and reason it is covered (`through`: the custodian's or the
 room's id), with `from_seq` (what the person could first see; 0 for a room) and `to_seq` (the last message before they
 left; NULL while they are in it). Approval writes the rows. While the case's access is open or its hold stands, the
-database adds the conversation a covered person joins later, and closes the range when they leave (section 3).
+database adds the conversation a covered person joins later, and closes the range when they leave (section 3); back where
+they joined before, the same range goes on. A release that is undone adds what they joined in between.
+
+Joining and leaving, and the step that writes the rows, take turns (an advisory lock, shared for a join or a leave): one
+that began first is waited for and read, one that comes after finds the case approved. The step gives way to other work
+on the same conversations and asks again for some seconds; if they stay busy it is refused for now, with nothing written.
 
 A conversation is **under a hold** while a case that covers it has a standing hold: a row of `legal_hold_vaults` of that
 case with no `released_at`. There is no second hold to confirm, review, lapse, release or undo: each of those steps acts
@@ -89,14 +94,16 @@ indented, so what someone wrote cannot pass for another message. A file sent in 
 it is exported with the files of the vault it is in, and both name it by the same id.
 
 Every page written is checked against the case as reading it is: an export stops when the access ends or the conversation
-leaves the case, and is recorded as stopped.
+leaves the case, and is recorded as stopped. Each conversation written, whole or not, is recorded (`case_chat_exported`,
+with how many messages).
 
 ## 6. Who is told
 
 - A covered person, and the admins of a covered room, are told at each step as a vault's owner is; the notice says that
   their chats are included. They may object, and they decide nothing about the case. On **Access to my vaults** they see
-  that the case covers their chats, and each time the auditor read some: when, how many messages and, while they are
-  still in that conversation, with whom.
+  that the case covers their chats, and each time the auditor read or exported some: when, how many messages and, while
+  they are still in that conversation, with whom. A count they are given is of their own conversations, never of anyone
+  else's.
 - The other people in the conversations are not told, by the app or by email: telling them would tell people who are not
   part of the matter that the person is being investigated. An organisation that must tell them does so itself; the
   auditor's list of conversations names them.

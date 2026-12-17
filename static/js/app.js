@@ -4588,6 +4588,11 @@ async function loadDashboardStats() {
         // can't reach — surface nothing, just leave those tiles blank).
         // An account from outside that holds no vault outside its rooms asks for none: the answer is a refusal.
         const noVaults = currentUser && currentUser.role === 'external' && !hasPermission('VAULT_VIEW');
+        // At a first sign-in the main vault is being made (main-vault.js): the list is asked for once it is there.
+        if (!noVaults && window.MainVault && !(typeof isScopedTemp !== 'undefined' && isScopedTemp)) {
+            await window.MainVault.main();
+            if (_dashboardSessionGone(who)) return;
+        }
         const vaults = noVaults ? [] : await apiRequest('/vaults', { silent: true });
         if (_dashboardSessionGone(who)) return;
         const vaultsCountEl = document.getElementById('dashboard-vaults-count');

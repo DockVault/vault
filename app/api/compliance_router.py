@@ -567,7 +567,8 @@ def _hold_view(db, case, viewer, now) -> dict:
                    "review_asked_at": rights._iso(r.review_prompted_at),
                    "standing": r.released_at is None} for r in rows],
         "kept": {"files": int(kept_files or 0), "bytes": int(kept_bytes or 0), "folders": int(kept_folders or 0),
-                 **({"messages": case_chats.kept_messages(db, case)} if chats else {})},
+                 **({"messages": case_chats.kept_messages(
+                     db, case, holds=None if acts_as_admin(viewer) else rows)} if chats else {})},
         "chats_of": case_chats.whose_names(db, case, viewer) if chats else None,
         "you_may": {"confirm": may(_confirm_refusal), "review": may(_review_refusal),
                     "release": may(_release_refusal), "undo_release": may(_undo_refusal)},
@@ -808,8 +809,8 @@ class ObjectionIn(BaseModel):
 
 
 class Narrowing(BaseModel):
-    # What stays. Left out: the vaults stay as they are; likewise ``chats`` (an empty list leaves every chat out).
-    scope: Optional[list[ScopeItemIn]] = Field(default=None, min_length=1, max_length=1000)
+    # What stays. Left out, the vaults stay as they are; an empty list leaves every one out. Likewise ``chats``.
+    scope: Optional[list[ScopeItemIn]] = Field(default=None, max_length=1000)
     chats: Optional[list[ScopeItemIn]] = Field(default=None, max_length=1000)
     files_from: Optional[datetime] = None
     files_to: Optional[datetime] = None
