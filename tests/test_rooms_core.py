@@ -2138,7 +2138,7 @@ def test_a_database_an_earlier_build_of_the_rooms_made_is_brought_up_to_date():
     assert str(states.sqltext) in step
     # Made whether the check names other states or is missing altogether, and left alone once it is right.
     asked = src[src.index("IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_room_state'"):]
-    assert "LIKE '%erased%') THEN" in asked[:asked.index("ADD CONSTRAINT")]
+    assert "AND pg_get_constraintdef(oid) LIKE '%erased%') THEN" in asked[:asked.index("ADD CONSTRAINT")]
     assert "DROP CONSTRAINT IF EXISTS ck_room_state" in asked[:asked.index("ADD CONSTRAINT")]
 
 
@@ -2244,11 +2244,11 @@ def test_taking_a_room_over_asks_the_password_every_time(place, monkeypatch):
     monkeypatch.setattr(routes, "_audit", lambda *a, **k: None)
     monkeypatch.setattr(routes, "_nudge_room", lambda *a, **k: None)
 
-    def call(who, receipt=None):
+    def call(who, receipt=None, room=rid):
         with w.factory() as db:
             request = SimpleNamespace(headers={"X-Second-Factor": receipt} if receipt else {}, state=SimpleNamespace(),
                                       cookies={}, client=None)
-            return routes.take_over_room(str(rid), request, current_user=_me(db, who), db=db)
+            return routes.take_over_room(str(room), request, current_user=_me(db, who), db=db)
 
     def inside():
         with w.factory() as db:
@@ -2262,4 +2262,60 @@ def test_taking_a_room_over_asks_the_password_every_time(place, monkeypatch):
     with pytest.raises(HTTPException) as refused:
         call(w.bob, "earned")
     assert refused.value.status_code == 403 and isinstance(refused.value.detail, str) and asked == []
+    # A room that is gone is said so before anything is asked: the answer would be spent for nothing.
+    with w.factory() as db:
+        gone = m.Room(id=uuid.uuid4(), state=R.ERASED, enc_name="")
+        db.add(gone)
+        db.commit()
+        gone = gone.id
+    for missing in (gone, uuid.uuid4()):
+        with pytest.raises(HTTPException) as refused:
+            call(sam, "earned", missing)
+        assert (refused.value.status_code, refused.value.detail) == (404, R.NOT_FOUND) and asked == []
     assert call(sam, "earned") == {"id": str(rid)} and inside()
+
+
+# --------------------------------------------------------------------------- a guest's username
+
+def test_a_guest_may_not_take_a_name_another_account_holds_in_another_case(deal, monkeypatch):
+    """As every path that makes an account: "Ada" is not made beside "ada". Judged before the account is written, and
+    again under the turn at the places, for a name taken meanwhile; a turn held too long is answered busy. Nothing of a
+    refused attempt stays, so the code still works. Mutations: the first judgment byte for byte, the second left out,
+    or its wait unbounded: caught."""
+    from types import SimpleNamespace
+    from sqlalchemy.exc import IntegrityError, OperationalError
+    from app.core import host_accounts
+    from app.services import sign_in
+    w = deal
+    _inv_id, token = _invite(w, w.rid, w.eve, "nina@acme.example")
+    code = _code(w, token)
+
+    def refused(username="nina"):
+        with w.factory() as db:
+            answer = _status(R.accept_as_new, db, token, code=code, username=username, password_hash="h" * 60)
+        with w.factory() as db:
+            assert db.query(m.User).filter(m.User.email == "nina@acme.example").count() == 0
+        return answer
+    assert refused("Ada") == refused("ada") == (409, "That username is taken.")
+    real, waits = host_accounts.check_a_place, []
+    monkeypatch.setattr(host_accounts, "check_a_place", lambda *a, **k: None)
+    assert refused("Ada") == (409, "That username is taken.")            # by the first judgment alone
+
+    def meanwhile(exc):
+        def check(db, cap, *, account=None, wait=None, **kw):
+            waits.append((cap, wait))
+            raise exc(account)
+        return check
+    monkeypatch.setattr(host_accounts, "check_a_place", meanwhile(
+        lambda account: host_accounts.NameTaken(account.username, "NINA")))
+    assert refused() == (409, "That username is taken.")
+    monkeypatch.setattr(host_accounts, "check_a_place", meanwhile(
+        lambda account: OperationalError("lock", {}, SimpleNamespace(pgcode="55P03"))))
+    assert refused()[0] == 503
+    monkeypatch.setattr(host_accounts, "check_a_place", meanwhile(
+        lambda account: IntegrityError("insert", {}, Exception("duplicate key"))))
+    assert refused() == (409, R.JUST_TAKEN)
+    # No limit of the places' own: the rooms' ceilings count a guest.
+    assert waits == [(None, sign_in.with_a_short_wait)] * 3
+    monkeypatch.setattr(host_accounts, "check_a_place", real)
+    assert _new(w, token, code)[1] == w.rid

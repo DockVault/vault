@@ -24,7 +24,8 @@ refused. Without the turn both counted the same free place, and the deployment h
     other is told sign-up's words for the race; and the second, waiting for the first's name past its connection's
     lock timeout, is answered busy (503, with Retry-After), not 500; so is a sign-up that waits for that name;
   * two paths that make one name in two cases at once, where the plan sets no limit: two sign-ups ("Bob", "bob"),
-    two acceptances that choose "Dora" and "dora", a sign-up and an administrator's create ("carol", "Carol"). The
+    two acceptances that choose "Dora" and "dora", a sign-up and an administrator's create ("carol", "Carol"), a
+    sign-up and the account a secure room's invitation makes ("gwen", "Gwen"). The
     first is held under the places' turn once it has judged its name; the second, whose write goes through (another
     name, byte for byte), waits for the turn, finds the first's name under it, and is refused in the words of a name
     taken at the same moment; two other names are both made, one after the other;
@@ -259,6 +260,20 @@ _PATH = textwrap.dedent('''
                 user_create=api.UserCreate(username=ask["name"], password=password), current_user=person("root"),
                 db=db, request=request))
             answer = {"username": made.username}
+        elif kind == "room-guest":
+            from app.core import rooms
+            try:
+                made, _room = rooms.accept_as_new(db, ask["token"], code=ask["code"], username=ask["name"],
+                                                  password_hash="h" * 60)
+            except rooms.RoomError as refused:
+                raise api.HTTPException(status_code=refused.status, detail=refused.detail)
+            answer = {"username": made.username}
+        elif kind == "room-invitation":
+            from app.core import rooms
+            room = rooms.create(db, person("root"), "Deal room")
+            rooms.add_allow(db, person("root"), room.id, "domain", "acme.example")
+            _invitation, token = rooms.invite(db, person("root"), room.id, "guest@acme.example")
+            answer = {"token": token, "code": rooms.send_code(db, token)[1]}
         elif kind == "signup":
             answer = asyncio.run(api.self_signup(payload=api.SignupRequest(username=ask["name"], password=password),
                                                  request=request, db=db))
@@ -827,6 +842,28 @@ def test_an_administrators_create_for_a_name_a_sign_up_holds_in_another_case_is_
     assert _usernames(url) == ["carol", "root"]
     shapes = _order_kept(tmp_path)
     assert shapes and all(_ends_at_the_places_turn(shape) for shape in shapes), shapes
+
+
+@pytest.mark.docker
+def test_a_room_guests_name_a_sign_up_holds_in_another_case_is_refused(url, tmp_path):
+    """The account a secure room's invitation makes is judged with the others, under the same turn, taken last."""
+    _people(url, ("root", "ADMIN", True, False))
+    storage = tmp_path / "invitation" / "storage"
+    storage.mkdir(parents=True)
+    invited = _answer(_spawn(url, storage, kind="room-invitation", cap=-1))
+    assert invited["ok"] is True, invited
+    guest = dict(kind="room-guest", cap=-1, token=invited["token"], code=invited["code"])
+    answers, took, waited = _at_once(url, tmp_path, dict(kind="signup", name="gwen", cap=-1, hold="name:1"),
+                                     dict(guest, name="Gwen"), PLACES)
+    assert took and waited, ("the first held the turn, and the second waited for it", took, waited, answers)
+    assert answers[0] == {"ok": True, "username": "gwen"}
+    assert answers[1] == {"ok": False, "status": 409, "detail": "That username is taken.", "retry_after": None}
+    assert _usernames(url) == ["gwen", "root"]
+    shapes = _order_kept(tmp_path)
+    assert shapes and all(_ends_at_the_places_turn(shape) for shape in shapes), shapes
+    # Nothing of the refused attempt stayed: the same code makes the account under another name.
+    made = _answer(_spawn(url, storage, **guest, name="hana"))
+    assert made == {"ok": True, "username": "hana"} and _usernames(url) == ["gwen", "hana", "root"]
 
 
 @pytest.mark.docker

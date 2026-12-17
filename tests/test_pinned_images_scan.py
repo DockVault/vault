@@ -185,10 +185,11 @@ def _clean_reports(extra=None):
 
 # --------------------------------------------------------------------------- the pins
 
-def test_the_pins_are_the_database_and_cache_images_of_both_setup_files():
+def test_the_pins_are_the_call_relay_and_the_database_and_cache_images_of_both_setup_files():
     files = sorted((ROOT / "deploy").glob("*.yml"))
     pins = pi.read_pins(files)
     assert [(Path(p.path).name, p.repository, p.tag) for p in pins] == [
+        ("docker-compose.call-relay.yml", "coturn/coturn", "4.19.2-alpine"),
         ("docker-compose.secure.yml", "postgres", "15-alpine"),
         ("docker-compose.secure.yml", "redis", "8-alpine"),
         ("docker-compose.yml", "postgres", "15-alpine"),
@@ -198,7 +199,7 @@ def test_the_pins_are_the_database_and_cache_images_of_both_setup_files():
         line = Path(pin.path).read_text(encoding="utf-8").splitlines()[pin.line - 1]
         assert line.strip() == f"image: {pin.reference}"
         assert re.fullmatch(r"[0-9a-f]{64}", pin.digest)
-    assert len(pi.unique_references(pins)) == 2
+    assert len(pi.unique_references(pins)) == 3
 
 
 def test_the_root_compose_files_add_no_image_of_their_own():

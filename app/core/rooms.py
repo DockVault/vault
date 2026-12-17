@@ -1627,13 +1627,35 @@ def accept_as_new(db, token, *, code, username: str, password_hash: str):
         raise
 
 
+JUST_TAKEN = "That username or address was taken a moment ago. Try again."
+
+
+def _name_it_last(db, user) -> None:
+    """The guest's username judged against every other account's, in any case, as the last thing before the commit:
+    under the turn at the places every path that makes an account takes (host_accounts.check_a_place), so two made at
+    once are told apart. The rooms' own ceilings count a guest, so no limit is asked here."""
+    from sqlalchemy.exc import OperationalError
+    from app.core import host_accounts
+    from app.services import sign_in
+    try:
+        host_accounts.check_a_place(db, None, account=user, wait=sign_in.with_a_short_wait)
+    except host_accounts.NameTaken:
+        raise RoomError(409, "That username is taken.")
+    except OperationalError as exc:
+        if getattr(getattr(exc, "orig", None), "pgcode", None) != "55P03":       # lock_not_available
+            raise
+        raise RoomError(503, "The vault is busy. Try again in a moment.")
+
+
 def _make_guest(db, inv, username, password_hash):
+    from sqlalchemy.exc import IntegrityError
     from app.core import email_confirmation
     from app.core.email_identity import email_in_use
     from app.core.models import RoleEnum, Room, User
+    from app.core.username_identity import username_in_use
     if email_in_use(db, inv.email):
         raise RoomError(409, "An account already has this address. Sign in with it, then open the invitation again.")
-    if db.query(User.id).filter(User.username == username).first() is not None or email_in_use(db, username):
+    if username_in_use(db, username) or email_in_use(db, username):
         raise RoomError(409, "That username is taken.")
     room = db.get(Room, inv.room_id)
     _writable(room)
@@ -1645,9 +1667,13 @@ def _make_guest(db, inv, username, password_hash):
                 created_by=inv.created_by)
     email_confirmation.confirm(user)
     db.add(user)
-    db.flush()
-    _join(db, inv, user, new_account=True)
-    db.commit()
+    try:
+        db.flush()
+        _join(db, inv, user, new_account=True)
+        _name_it_last(db, user)
+        db.commit()
+    except IntegrityError:              # an account made meanwhile holds the name, byte for byte, or the address
+        raise RoomError(409, JUST_TAKEN)
     return user, inv.room_id
 
 
@@ -1914,9 +1940,14 @@ def _need_deployment_admin(me, *, record_only: bool = False) -> None:
         raise RoomError(403, "Only the vault's administrators may do that.")
 
 
-def may_take_over(me) -> None:
-    """Refuse whoever may not take a room over, before they are asked to confirm it."""
+def may_take_over(db, me, room_id) -> None:
+    """Refuse whoever may not take the room over, and a room that is not there, before they are asked to confirm it
+    (take_over asks both again, under the room's turn)."""
+    from app.core.models import Room
     _need_deployment_admin(me)
+    room = db.get(Room, _uuid(room_id))
+    if room is None or room.state == ERASED:
+        raise RoomError(404, NOT_FOUND)
 
 
 def overview(db, me) -> list:

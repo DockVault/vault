@@ -164,7 +164,7 @@ def take_over_room(room_id: str, request: Request, current_user: User = Depends(
     room's General channel."""
     _charge(current_user, rooms.CHANGE_LIMIT)
     try:
-        rooms.may_take_over(current_user)
+        rooms.may_take_over(db, current_user, room_id)
     except rooms.RoomError as exc:
         _raise(exc)
     _take_over_step_up(db, current_user, request)
