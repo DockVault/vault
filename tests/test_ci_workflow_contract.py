@@ -461,11 +461,15 @@ def test_same_commit_missing_endpoint_is_a_failure(monkeypatch):
         skip_for_older_deployment("endpoint is missing")
 
 
-def _isolated_pytest(*args: str) -> subprocess.CompletedProcess[str]:
+def _isolated_pytest(probe: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    """Run pytest on ``probe``, looking in no folder but its own. On a Windows runner the checkout and the temporary
+    folder are on different drives, and pytest would then go through every folder above the probe, the shared temporary
+    one too, where a folder another test removes at that moment ends the collection with an error."""
     env = os.environ.copy()
     env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
     return subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-o", "addopts=", *args],
+        [sys.executable, "-m", "pytest", "-q", "-o", "addopts=", f"--rootdir={probe.parent}",
+         f"--confcutdir={probe.parent}", *args, str(probe)],
         cwd=_ROOT,
         env=env,
         capture_output=True,
@@ -478,7 +482,7 @@ def test_deliberate_collection_error_is_nonzero(tmp_path):
     broken = tmp_path / "test_broken_collection.py"
     broken.write_text("def test_broken(:\n", encoding="utf-8")
 
-    result = _isolated_pytest("--collect-only", str(broken))
+    result = _isolated_pytest(broken, "--collect-only")
 
     assert result.returncode != 0
     assert "SyntaxError" in result.stdout + result.stderr
@@ -502,9 +506,9 @@ def test_maxfail_stops_before_the_second_test(tmp_path):
         encoding="utf-8",
     )
 
-    result = _isolated_pytest("--maxfail=1", str(probe))
+    result = _isolated_pytest(probe, "--maxfail=1")
 
-    assert result.returncode == 1
+    assert result.returncode == 1, result.stdout + result.stderr
     assert not sentinel.exists()
 
 
