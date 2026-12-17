@@ -40,12 +40,16 @@ CATCH_UP = {"type": "catch_up"}
 CHAT_EVENTS = frozenset({"message", "update", "read", "typing", "members"})
 # The kinds of call frame (app/core/calls.py nudge).
 CALL_EVENTS = frozenset({"ring", "answered", "ended", "signal"})
+# The kinds of group-call frame (app/core/group_calls.py nudge).
+GROUP_CALL_EVENTS = frozenset({"started", "joined", "left", "ended", "signal"})
 _KEYS = {
     "notification": ("type", "notification_type", "target", "owner_user_id"),
     "login": ("type", "is_temporary", "temp_username", "ip", "owner_user_id", "timestamp"),
     "chat": ("type", "chat_event", "conversation_id", "seq", "actor_id", "message_id", "owner_user_id"),
     "call": ("type", "call_event", "call_id", "conversation_id", "kind", "state", "outcome", "actor_id", "device",
              "to_device", "signal", "owner_user_id"),
+    "group_call": ("type", "call_event", "call_id", "conversation_id", "kind", "state", "actor_id", "device",
+                   "to_device", "signal", "count", "owner_user_id"),
 }
 
 
@@ -73,6 +77,8 @@ def _forwardable_kind(inner) -> Optional[str]:
     if kind == "chat" and inner.get("chat_event") in CHAT_EVENTS:
         return kind
     if kind == "call" and inner.get("call_event") in CALL_EVENTS:
+        return kind
+    if kind == "group_call" and inner.get("call_event") in GROUP_CALL_EVENTS:
         return kind
     return None
 

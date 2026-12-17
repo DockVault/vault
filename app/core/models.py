@@ -2183,6 +2183,51 @@ class ChatCall(Base):
     )
 
 
+class ChatGroupCall(Base):
+    """A call among the people of a group conversation or a room's channel (app/core/group_calls.py), up to
+    group_calls.MAX_PEOPLE at once, each browser connected to each other one (a mesh). The server keeps only that the
+    call goes on, its kind, who started it, and when it started and ended; who is in it is in
+    ChatGroupCallParticipant. Deleted with the conversation and by the chat's retention job."""
+    __tablename__ = 'chat_group_calls'
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    conversation_id = Column(UUID(as_uuid=True), ForeignKey('chat_conversations.id', ondelete='CASCADE'),
+                             nullable=False)
+    started_by = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='SET NULL'), nullable=True)
+    kind = Column(String(8), nullable=False)
+    state = Column(String(8), nullable=False, default='active')
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    ended_at = Column(DateTime, nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("kind IN ('audio', 'video')", name='ck_chat_group_call_kind'),
+        CheckConstraint("state IN ('active', 'ended')", name='ck_chat_group_call_state'),
+        Index('idx_chat_group_call_conversation', 'conversation_id', 'state'),
+        Index('idx_chat_group_call_created', 'created_at'),
+    )
+
+
+class ChatGroupCallParticipant(Base):
+    """One person's place in a group call: the browser tab they are in it from (``device``, a random name the tab
+    picked, so setup messages reach that tab only), when they joined, their tab's last sign of life (``seen_at``:
+    a tab silent for group_calls.STALE_SECONDS has left) and when they left. Deleted with the call and with the
+    account."""
+    __tablename__ = 'chat_group_call_participants'
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    call_id = Column(UUID(as_uuid=True), ForeignKey('chat_group_calls.id', ondelete='CASCADE'), nullable=False)
+    user_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), nullable=False)
+    device = Column(String(32), nullable=False)
+    joined_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    seen_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    left_at = Column(DateTime, nullable=True)
+
+    __table_args__ = (
+        Index('idx_chat_group_call_part_call', 'call_id', 'left_at'),
+        Index('idx_chat_group_call_part_user', 'user_id', 'left_at'),
+    )
+
+
 class DefaultVault(Base):
     """The one vault each person has as their main vault (app/core/default_vault.py), made the first time it is
     needed. It cannot be deleted while it is the default. Deleted with the account or the vault."""

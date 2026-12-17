@@ -1,0 +1,452 @@
+"""Group calls: audio and video calls among the people of a group conversation or of a room's channel.
+
+Up to MAX_PEOPLE at once, each browser connected to each other one (a mesh): the sound and picture go between the
+browsers over WebRTC, encrypted by them, or through the call relay where two cannot reach each other, and never
+through this server. The server keeps that the call goes on and who is in it (each person's tab), and passes the
+browsers' setup messages, each from one participant's tab to another participant's tab of the same call.
+
+- ``start``: a member of the conversation starts the call (refused while calls or group calls are off, under the
+  personal profile, outside a group conversation or a room's channel, in a closed room, and while the person is in
+  a call already). A call already going on in that conversation is joined instead: one call per conversation.
+- ``join``: a member of the conversation takes a place, refused once MAX_PEOPLE are in (counted under the call's
+  lock, so two people taking the last place at once cannot both have it). The same person joining from another tab
+  (a reload) moves their place to that tab, and the others drop the old one.
+- ``leave``: the person's place ends. The call ends with its last person.
+- ``alive``: each tab says it is still there every few seconds; a place silent for STALE_SECONDS has left (noticed
+  whenever the call is next looked at, under its lock, so no timer runs on the server).
+- ``signal``: a setup message from the sender's tab to one other participant's tab, only while both are in the call
+  and still members of its conversation, of the shapes WebRTC writes (app/core/calls.py clean_signal).
+
+One call at a time for a person, across both kinds: a group call is refused to someone in a two-person call or
+calling someone, and app/core/calls.py refuses a two-person call to someone in a group call. Both take the person's
+turn first (calls._my_turn), then the conversation's lock, then the call's row, so they never wait in a circle.
+
+Who may call follows the two-person calls (calls.refusal): an account from outside the vault (a room's guest), a
+temporary credential and an administrator of the host are refused, as in a call between two.
+"""
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timedelta
+from typing import NamedTuple, Optional
+
+from app.core import calls
+from app.core import chat
+from app.core import chat_settings as cs
+
+AUDIO = calls.AUDIO
+VIDEO = calls.VIDEO
+ACTIVE = "active"
+ENDED = "ended"
+
+# The most people in one group call: each browser sends its sound and picture once per other person.
+MAX_PEOPLE = 6
+# A tab says it is there every ALIVE_SECONDS; silent this long, its place has left.
+ALIVE_SECONDS = calls.ALIVE_SECONDS
+STALE_SECONDS = 45
+
+GROUP_CALLS_OFF = "Group calls are turned off on this vault."
+NOT_HERE = "Group calls are not offered on this deployment."
+FULL = f"This call is full: at most {MAX_PEOPLE} people can be in it at once."
+NOT_FOUND = calls.NOT_FOUND
+
+
+class Joined(NamedTuple):
+    call: object
+    created: bool           # the call was started by this request
+    replaced: Optional[str]  # the tab this person's place moved from (a reload), or None
+    ended: tuple = ()        # places found silent and left here: [(user_id, device)]
+
+
+class Left(NamedTuple):
+    call: object
+    left_now: bool          # this person's place ended in this request
+    ended_now: bool         # the call ended in this request
+    gone: tuple = ()        # other places found silent and left here: [(user_id, device)]
+
+
+class Signal(NamedTuple):
+    call: object
+    to_user: uuid.UUID
+    to_device: str
+    data: dict
+
+
+def refusal(user) -> Optional[str]:
+    """Why ``user`` may not take part in group calls now, or None."""
+    why = calls.refusal(user)
+    if why:
+        return why
+    from app.core import deployment_profile
+    if deployment_profile.is_personal():
+        return NOT_HERE
+    if not cs.value(cs.GROUP_CALLS):
+        return GROUP_CALLS_OFF
+    return None
+
+
+def require(user) -> None:
+    why = refusal(user)
+    if why:
+        raise chat.ChatError(403, why)
+
+
+def _conversation(db, me, conversation_id):
+    """The group conversation or room channel ``me`` is a member of and may reach now (chat.membership: the chat's
+    and the room's rules, read again on every request), else ChatError."""
+    conv, _ = chat.membership(db, conversation_id, me.id)
+    if conv.kind != chat.GROUP:
+        raise chat.ChatError(400, "A group call is made from a group conversation or a room's channel.")
+    chat._room_open(db, conv)
+    return conv
+
+
+def _live_places(db, call_id):
+    """The places of ``call_id`` not left, read again from the database (over any copy this session holds) after
+    what this session changed is written, so a change made in this request is never read over."""
+    from app.core.models import ChatGroupCallParticipant as P
+    db.flush()
+    return (db.query(P).filter(P.call_id == call_id, P.left_at.is_(None))
+            .populate_existing().order_by(P.joined_at).all())
+
+
+def _stale(place, now) -> bool:
+    return now - place.seen_at > timedelta(seconds=STALE_SECONDS)
+
+
+def _sweep(db, call, now, *, end_empty: bool = True) -> list:
+    """End the places of ``call`` silent for STALE_SECONDS; end the call when nobody is left (``end_empty``: not
+    while a place is about to be taken in it). The call must be locked. Returns [(user_id, device)] of the places
+    ended."""
+    gone = []
+    for place in _live_places(db, call.id):
+        if _stale(place, now):
+            place.left_at = now
+            gone.append((place.user_id, place.device))
+    if end_empty and call.state == ACTIVE and not _live_places(db, call.id):
+        call.state = ENDED
+        call.ended_at = now
+    return gone
+
+
+def _locked_call(db, call_id):
+    """The group call's row, locked until the transaction ends (PostgreSQL), after its conversation's lock; or
+    None."""
+    from app.core.models import ChatGroupCall
+    cid = calls._uuid(call_id)
+    row = db.query(ChatGroupCall.conversation_id).filter(ChatGroupCall.id == cid).first()
+    if row is None:
+        return None
+    chat._lock(db, row[0])
+    q = db.query(ChatGroupCall).filter(ChatGroupCall.id == cid).populate_existing()
+    if db.get_bind().dialect.name == "postgresql":
+        q = q.with_for_update()
+    return q.first()
+
+
+def live_place(db, user_id, now=None, *, but_call=None):
+    """The place ``user_id`` holds in a group call going on (not silent for STALE_SECONDS), or None. Read only."""
+    from app.core.models import ChatGroupCall, ChatGroupCallParticipant as P
+    now = now or datetime.utcnow()
+    q = (db.query(P).join(ChatGroupCall, ChatGroupCall.id == P.call_id)
+         .filter(P.user_id == user_id, P.left_at.is_(None), ChatGroupCall.state == ACTIVE,
+                 P.seen_at >= now - timedelta(seconds=STALE_SECONDS)))
+    if but_call is not None:
+        q = q.filter(P.call_id != but_call)
+    return q.first()
+
+
+def _not_in_another_call(db, me, now, *, but_call=None) -> None:
+    """Refused (409) while ``me`` is in a two-person call that goes on, calling someone, or in another group call.
+    Read under ``me``'s turn."""
+    for live in calls._live(db, user_ids=[me.id]):
+        if calls._over(live, now):
+            continue
+        if live.state == calls.ACTIVE or str(live.caller_id) == str(me.id):
+            raise chat.ChatError(409, "You are in a call already, maybe in another window. Hang up there first.")
+    if live_place(db, me.id, now, but_call=but_call) is not None:
+        raise chat.ChatError(409, "You are in another group call. Leave it first.")
+
+
+def _current(db, conversation_id):
+    from app.core.models import ChatGroupCall
+    q = (db.query(ChatGroupCall).filter(ChatGroupCall.conversation_id == conversation_id,
+                                        ChatGroupCall.state == ACTIVE).populate_existing())
+    if db.get_bind().dialect.name == "postgresql":
+        q = q.with_for_update()
+    return q.first()
+
+
+def _take_place(db, me, call, device, now) -> tuple:
+    """``me`` takes a place in ``call`` (locked) from tab ``device``: (replaced tab or None, places swept)."""
+    from app.core.models import ChatGroupCallParticipant as P
+    gone = _sweep(db, call, now, end_empty=False)
+    if call.state != ACTIVE:
+        raise chat.ChatError(409, "This call has ended.")
+    places = _live_places(db, call.id)
+    mine = [p for p in places if str(p.user_id) == str(me.id)]
+    if mine:
+        place = mine[0]
+        old = place.device
+        for extra in mine[1:]:
+            extra.left_at = now
+        place.device = device
+        place.seen_at = now
+        return (old if old != device else None), gone
+    if len(places) >= MAX_PEOPLE:
+        raise chat.ChatError(409, FULL)
+    db.add(P(id=uuid.uuid4(), call_id=call.id, user_id=me.id, device=device, joined_at=now, seen_at=now))
+    db.flush()
+    return None, gone
+
+
+def start(db, me, conversation_id, kind: str, device: str) -> Joined:
+    """Start a group call in a conversation from this tab, or join the one going on there."""
+    from app.core.models import ChatGroupCall
+    require(me)
+    device = calls._device(device)
+    if kind not in calls.KINDS:
+        raise chat.ChatError(400, "A call is audio or video.")
+    if kind == VIDEO and not cs.value(cs.CALL_VIDEO):
+        raise chat.ChatError(403, "Video calls are turned off on this vault. You can make an audio call.")
+    conv = _conversation(db, me, conversation_id)
+    chat._still_reachable(db, me, conv.id)
+    calls._my_turn(db, me.id)
+    chat._lock(db, conv.id)
+    now = datetime.utcnow()
+    call = _current(db, conv.id)
+    created = False
+    if call is not None:
+        gone = _sweep(db, call, now)
+        if call.state != ACTIVE:
+            call, created = None, False
+    else:
+        gone = []
+    _not_in_another_call(db, me, now, but_call=call.id if call is not None else None)
+    if call is None:
+        call = ChatGroupCall(id=uuid.uuid4(), conversation_id=conv.id, started_by=me.id, kind=kind, state=ACTIVE,
+                             created_at=now)
+        db.add(call)
+        db.flush()
+        created = True
+    replaced, more = _take_place(db, me, call, device, now)
+    return Joined(call, created, replaced, tuple(gone) + tuple(more))
+
+
+def join(db, me, call_id, device: str) -> Joined:
+    """Take a place in a group call going on, from this tab."""
+    from app.core.models import ChatGroupCall
+    require(me)
+    device = calls._device(device)
+    peek = db.get(ChatGroupCall, calls._uuid(call_id))
+    if peek is None:
+        raise chat.ChatError(404, NOT_FOUND)
+    _conversation(db, me, peek.conversation_id)
+    calls._my_turn(db, me.id)
+    call = _locked_call(db, call_id)
+    if call is None:
+        raise chat.ChatError(404, NOT_FOUND)
+    now = datetime.utcnow()
+    _not_in_another_call(db, me, now, but_call=call.id)
+    replaced, gone = _take_place(db, me, call, device, now)
+    return Joined(call, False, replaced, tuple(gone))
+
+
+def _member_or_404(db, me, call):
+    """The call's conversation, when ``me`` is still a member who may reach it, else ChatError (404 to anyone else,
+    as if the call did not exist)."""
+    if call is None:
+        raise chat.ChatError(404, NOT_FOUND)
+    return _conversation(db, me, call.conversation_id)
+
+
+def leave(db, me, call_id, device: Optional[str] = None) -> Left:
+    """End this person's place (from the tab in it; without a tab's name, any of theirs). Always allowed while the
+    person is a member, so a call can be left after group calls were turned off."""
+    from app.core.models import ChatGroupCall
+    peek = db.get(ChatGroupCall, calls._uuid(call_id))
+    if peek is None:
+        raise chat.ChatError(404, NOT_FOUND)
+    chat.membership(db, peek.conversation_id, me.id)
+    call = _locked_call(db, call_id)
+    if call is None:
+        raise chat.ChatError(404, NOT_FOUND)
+    return _leave_locked(db, me, call, device, datetime.utcnow())
+
+
+def _leave_locked(db, me, call, device, now) -> Left:
+    was = call.state
+    gone = _sweep(db, call, now)
+    left = False
+    for place in _live_places(db, call.id):
+        if str(place.user_id) == str(me.id) and (device is None or place.device == device):
+            place.left_at = now
+            left = True
+    if call.state == ACTIVE and not _live_places(db, call.id):
+        call.state = ENDED
+        call.ended_at = now
+    return Left(call, left, was == ACTIVE and call.state == ENDED, tuple(gone))
+
+
+def alive(db, me, call_id, device: str) -> Left:
+    """This tab is still in the call. Answers the call as it stands; a person no longer a member of the conversation
+    (removed, the room left or closed) is taken out of the call here."""
+    require(me)
+    device = calls._device(device)
+    from app.core.models import ChatGroupCall
+    peek = db.get(ChatGroupCall, calls._uuid(call_id))
+    if peek is None:
+        raise chat.ChatError(404, NOT_FOUND)
+    call = _locked_call(db, call_id)
+    if call is None:
+        raise chat.ChatError(404, NOT_FOUND)
+    now = datetime.utcnow()
+    try:
+        _conversation(db, me, call.conversation_id)
+    except chat.ChatError:
+        out = _leave_locked(db, me, call, None, now)
+        return Left(out.call, out.left_now, out.ended_now, out.gone + ((me.id, device),) if out.left_now else out.gone)
+    was = call.state
+    gone = _sweep(db, call, now)
+    for place in _live_places(db, call.id):
+        if str(place.user_id) == str(me.id) and place.device == device:
+            place.seen_at = now
+    return Left(call, False, was == ACTIVE and call.state == ENDED, tuple(gone))
+
+
+def signal(db, me, call_id, device: str, to_user, to_device: str, data) -> Signal:
+    """A setup message from this person's tab in the call to another participant's tab in the same call. Both must
+    hold their places now, and the sender must still be a member of the conversation; anything else is refused."""
+    require(me)
+    device = calls._device(device)
+    to_device = calls._device(to_device)
+    cleaned = calls.clean_signal(data)
+    import json
+    if len(json.dumps(cleaned)) > calls.MAX_SDP + 1024:
+        raise chat.ChatError(400, "The call setup message is too long.")
+    if (cleaned["type"] in ("offer", "answer") and not cs.value(cs.CALL_VIDEO) and not cs.value(cs.CALL_SCREEN)
+            and calls._sends_video(cleaned["sdp"])):
+        raise chat.ChatError(403, "Video and screen sharing are turned off in calls on this vault.")
+    from app.core.models import ChatGroupCall
+    call = db.query(ChatGroupCall).filter(ChatGroupCall.id == calls._uuid(call_id)).first()
+    _member_or_404(db, me, call)
+    if call.state != ACTIVE:
+        raise chat.ChatError(409, "This call has ended.")
+    now = datetime.utcnow()
+    places = [p for p in _live_places(db, call.id) if not _stale(p, now)]
+    if not any(str(p.user_id) == str(me.id) and p.device == device for p in places):
+        raise chat.ChatError(409, "You are not in this call from this window.")
+    target = calls._uuid(to_user, "No such person in this call.")
+    if str(target) == str(me.id):
+        raise chat.ChatError(400, "A setup message goes to another person in the call.")
+    if not any(str(p.user_id) == str(target) and p.device == to_device for p in places):
+        raise chat.ChatError(409, "That person is not in this call from that window.")
+    return Signal(call, target, to_device, cleaned)
+
+
+def relay_for(db, me, call_id) -> list:
+    """The servers, the relay's credential included, for a group call ``me`` may be in (a member of its conversation,
+    the call going on)."""
+    require(me)
+    from app.core.models import ChatGroupCall
+    call = db.query(ChatGroupCall).filter(ChatGroupCall.id == calls._uuid(call_id)).first()
+    _member_or_404(db, me, call)
+    if call.state != ACTIVE:
+        raise chat.ChatError(409, "This call has ended.")
+    return calls.ice_servers(me, relay=True)
+
+
+def current_for(db, me, conversation_id):
+    """The group call going on in a conversation ``me`` is a member of, or None (read only: places silent for
+    STALE_SECONDS are not counted)."""
+    from app.core.models import ChatGroupCall
+    conv, _ = chat.membership(db, conversation_id, me.id)
+    return (db.query(ChatGroupCall).filter(ChatGroupCall.conversation_id == conv.id, ChatGroupCall.state == ACTIVE)
+            .first())
+
+
+def call_dict(db, call, me_id=None, now=None) -> dict:
+    """The call as a member of its conversation sees it. The tabs of the people in it (needed to address setup
+    messages) are given only to someone in the call."""
+    now = now or datetime.utcnow()
+    places = [p for p in _live_places(db, call.id) if not _stale(p, now)] if call.state == ACTIVE else []
+    inside = me_id is not None and any(str(p.user_id) == str(me_id) for p in places)
+    people = []
+    for p in places:
+        row = {"user_id": str(p.user_id), "joined_at": chat._iso(p.joined_at)}
+        if inside:
+            row["device"] = p.device
+        people.append(row)
+    return {
+        "id": str(call.id),
+        "conversation_id": str(call.conversation_id),
+        "kind": call.kind,
+        "state": call.state,
+        "started_by": str(call.started_by) if call.started_by else None,
+        "created_at": chat._iso(call.created_at),
+        "ended_at": chat._iso(call.ended_at),
+        "people": people,
+        "max_people": MAX_PEOPLE,
+        "you_in": inside,
+        "alive_seconds": ALIVE_SECONDS,
+    }
+
+
+def summary(call) -> dict:
+    seconds = 0
+    if call.ended_at and call.created_at:
+        seconds = max(0, int((call.ended_at - call.created_at).total_seconds()))
+    return {"id": str(call.id), "kind": call.kind, "seconds": seconds}
+
+
+# --------------------------------------------------------------------------- the live part
+
+def nudge(user_ids, call, event: str, *, actor=None, device=None, to_device=None, data=None, count=None) -> None:
+    """A group-call frame to each of ``user_ids``' own sessions: the call, what happened (``started``, ``joined``,
+    ``left``, ``ended``, ``signal``), who, from which tab, for which tab, and for ``signal`` the cleaned setup
+    message. Best-effort: never raises."""
+    import json
+    from app.core import socket_frames
+    try:
+        from app.api.api_server import _guarded_publish_many
+        out = []
+        for uid in user_ids:
+            ev = {"type": "group_call", "call_event": event, "call_id": str(call.id),
+                  "conversation_id": str(call.conversation_id), "kind": call.kind, "state": call.state,
+                  "owner_user_id": str(uid)}
+            if actor is not None:
+                ev["actor_id"] = str(actor)
+            if device is not None:
+                ev["device"] = device
+            if to_device is not None:
+                ev["to_device"] = to_device
+            if data is not None:
+                ev["signal"] = data
+            if count is not None:
+                ev["count"] = int(count)
+            frame = {"event": ev}
+            if socket_frames.worth_publishing(frame):
+                out.append(json.dumps(frame))
+        if out:
+            _guarded_publish_many(socket_frames.EVENTS_CHANNEL, out)
+    except Exception as exc:  # noqa: BLE001 -- the pages ask again (alive) and catch up
+        print(f"⚠ group call frame not published: {type(exc).__name__}")
+
+
+# --------------------------------------------------------------------------- retention
+
+def prune_group_calls(p, *, model=None):
+    """Ended group calls older than chat_retention_days, as the messages are; nothing while it is 0 (kept)."""
+    from app.core import retention
+    from app.core import settings_registry as registry
+    from app.core.models import ChatGroupCall
+    model = model or ChatGroupCall
+    days = cs.retention_days()
+    if days is None:
+        registry._say("The pruner's group call job waits for the audit chain")
+        return retention.JobResult()
+    if not days:
+        return retention.JobResult()
+    cut = p.now - timedelta(days=days)
+    return p.delete_in_batches(model, retention.deletable(model, p.now, model.created_at < cut, model.state == ENDED),
+                               model.created_at)

@@ -106,6 +106,7 @@ PINNED = frozenset(STORED) | frozenset(DISCOVERY)
 REGISTERED = {
     "rooms_enabled": False,
     "chat_calls_enabled": False,
+    "chat_group_calls_enabled": False,
 }
 
 # The .env lines a personal deployment may not turn on: SFTP (run_combined.py starts its server under RUN_SFTP) and

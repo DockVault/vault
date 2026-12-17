@@ -298,6 +298,12 @@ def start(db, me, conversation_id, kind: str, device: str) -> Ring:
             continue                      # somebody rings me: I may still call
         if live.state == ACTIVE or str(live.caller_id) == str(other):
             busy = True                   # the other is in a call, or calling someone
+    # A group call counts as a call (app/core/group_calls.py): read under the caller's turn, as the calls above.
+    from app.core import group_calls
+    if group_calls.live_place(db, me.id, now) is not None:
+        raise chat.ChatError(409, "You are in a group call. Leave it first.")
+    if group_calls.live_place(db, other, now) is not None:
+        busy = True
     if busy:
         _finish(db, call, BUSY, now=now)
     return Ring(call, [other], ended)
@@ -349,6 +355,11 @@ def answer(db, me, call_id, device: str):
             raise chat.ChatError(409, "You are calling someone else. Hang up that call first.")
         if not mine and other.state == ACTIVE:
             raise chat.ChatError(409, "They are in another call now.")
+    from app.core import group_calls
+    if group_calls.live_place(db, me.id, now) is not None:
+        raise chat.ChatError(409, "You are in a group call. Leave it first.")
+    if group_calls.live_place(db, call.caller_id, now) is not None:
+        raise chat.ChatError(409, "They are in another call now.")
     call.state = ACTIVE
     call.callee_device = device
     call.answered_at = now

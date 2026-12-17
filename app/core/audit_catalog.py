@@ -233,6 +233,7 @@ ACTIONS: Tuple[AuditAction, ...] = (
     AuditAction("chat_files_sent", "chat", "Files sent in a chat", "notice"),
     AuditAction("chat_file_delivered", "chat", "File delivered through a chat", "info"),
     AuditAction("chat_call", "chat", "Call", "info"),
+    AuditAction("chat_group_call", "chat", "Group call", "info"),
     # Secure rooms (app/core/rooms.py): who was let in, by whom, and what the room allows; never what was written.
     AuditAction("room_created", "chat", "Secure room made", "notice"),
     AuditAction("room_renamed", "chat", "Secure room renamed", "info"),

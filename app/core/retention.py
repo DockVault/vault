@@ -664,6 +664,12 @@ def prune_chat_calls(p: Pass) -> JobResult:
     return calls.prune_calls(p)
 
 
+def prune_chat_group_calls(p: Pass) -> JobResult:
+    """The record of ended group calls older than chat_retention_days; none while it is 0 (app/core/group_calls.py)."""
+    from app.core import group_calls
+    return group_calls.prune_group_calls(p)
+
+
 def prune_chat_messages(p: Pass) -> JobResult:
     """Chat messages older than chat_retention_days; none while it is 0, the default (app/core/chat.py)."""
     from app.core import chat
@@ -740,6 +746,8 @@ JOBS: list[Job] = [
     Job("notifications", "Notifications older than their window", prune_notifications),
     Job("chat_messages", "Chat messages older than their window", prune_chat_messages, held=True),
     Job("chat_calls", "The record of calls older than the chat's window", prune_chat_calls, held=True),
+    Job("chat_group_calls", "The record of group calls older than the chat's window", prune_chat_group_calls,
+        held=True),
     Job("rooms_closing", "Secure rooms whose closing date has come", close_rooms),
     Job("rooms_erasure", "Closed secure rooms past their retention", erase_rooms, held=True),
     Job("retired_passkeys", "Passkeys retired 30 days ago", prune_retired_passkeys),

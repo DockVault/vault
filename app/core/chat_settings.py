@@ -54,6 +54,7 @@ CALLS = "chat_calls_enabled"
 CALL_VIDEO = "chat_call_video"
 CALL_SCREEN = "chat_call_screen_share"
 CALL_RELAY_ONLY = "chat_call_relay_only"
+GROUP_CALLS = "chat_group_calls_enabled"
 
 REACH_DIRECTORY = "directory"
 REACH_CONTACTS = "contacts"
@@ -61,7 +62,8 @@ REACH_EVERYONE = "everyone"
 REACH_CHOICES = (REACH_DIRECTORY, REACH_CONTACTS, REACH_EVERYONE)
 
 KEYS = (ENABLED, REACH, GROUPS, MAX_GROUP, ALLOW_EDIT, EDIT_WINDOW, ALLOW_DELETE_ALL, DELETE_WINDOW, TYPING,
-        RECEIPTS, PRESENCE, MAX_LENGTH, ATTACHMENTS, MAX_FILES, RETENTION_DAYS, CALLS, CALL_VIDEO, CALL_SCREEN, CALL_RELAY_ONLY)
+        RECEIPTS, PRESENCE, MAX_LENGTH, ATTACHMENTS, MAX_FILES, RETENTION_DAYS, CALLS, CALL_VIDEO, CALL_SCREEN, CALL_RELAY_ONLY,
+        GROUP_CALLS)
 
 
 def _spec(key, kind, default, label, help_, *, level=registry.ESSENTIAL, **extra):
@@ -98,6 +100,11 @@ _spec(CALL_SCREEN, "bool", True, "Showing a screen in calls",
 _spec(CALL_RELAY_ONLY, "bool", False, "Hide network addresses in calls",
       "Every call goes through the call relay, so neither side learns the other's network address. Needs the call "
       "relay (CALL_TURN_URLS); while it is not set up, this changes nothing.", level=registry.ADVANCED)
+_spec(GROUP_CALLS, "bool", False, "Group calls (experimental)",
+      "Whether the people of a group conversation or a room's channel may call together, up to 6 at once. Needs "
+      "calls turned on. Each browser connects to each of the others, so every person sends their sound and picture "
+      "once per other person: on a slow connection, keep group calls small. Off until an administrator turns it "
+      "on.")
 _spec(GROUPS, "bool", True, "Group chats",
       "Whether people may make group conversations.", level=registry.ADVANCED)
 _spec(MAX_GROUP, "int", 50, "Most people in a group",
@@ -177,4 +184,5 @@ def config() -> dict:
         "max_files_per_message": int(value(MAX_FILES)),
         "retention_days": int(value(RETENTION_DAYS) or 0),
         "calls": bool(value(CALLS)),
+        "group_calls": bool(value(CALLS)) and bool(value(GROUP_CALLS)),
     }

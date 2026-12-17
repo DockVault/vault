@@ -243,6 +243,7 @@ def test_the_jobs_and_which_the_hold_switch_stops():
         ("legal_holds", False), ("sso_freshness", False), ("owner_notices", True),
         ("rate_limit_records", False), ("invitations", False),
         ("one_time_proofs", False), ("notifications", False), ("chat_messages", True), ("chat_calls", True),
+        ("chat_group_calls", True),
         ("rooms_closing", False), ("rooms_erasure", True), ("retired_passkeys", False),
         ("security_alerts", True), ("security_records", True),
         ("security_alert_values", True), ("audit_env_retention", False), ("person_erase", True),

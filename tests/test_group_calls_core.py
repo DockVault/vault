@@ -1,0 +1,351 @@
+"""Group calls, offline on a real database (app/core/group_calls.py).
+
+  * who may take part: off until an administrator turns group calls on (and calls), never under the personal
+    profile, never a temporary credential or an account from outside the vault (as in a call between two), only
+    from a group conversation or a room's channel, and only a member of it;
+  * one call per conversation: starting where one goes on joins it;
+  * at most MAX_PEOPLE at once; the same person from a second tab (a reload) moves their place, and does not take a
+    second one;
+  * one call at a time for a person, across both kinds: a group call is refused to someone in a call between two
+    (or calling someone), and a call between two is refused to someone in a group call (or answered as busy toward
+    them);
+  * a place silent for STALE_SECONDS has left; the call ends with its last person;
+  * setup messages: only from a participant's tab to another participant's tab of the same call, never to oneself,
+    never once either has left, never by someone no longer a member of the conversation (who is taken out of the
+    call when their tab next says it is there);
+  * the tabs of the people in the call are given only to someone in it;
+  * the socket forwards a group-call frame to its own account only, rebuilt from its known fields;
+  * the retention job deletes ended group calls older than the chat's window, never a live one.
+
+The PostgreSQL race for the last place is in tests/test_group_calls_pg.py.
+"""
+import uuid
+from datetime import datetime, timedelta
+
+import pytest
+
+from _bare_api_env import set_bare_api_env
+
+set_bare_api_env()
+
+from test_chat_core import _db, _direct, _group, _me, _person, _status, room  # noqa: E402,F401
+from test_host_accounts import world  # noqa: E402,F401
+
+from app.core import calls  # noqa: E402
+from app.core import chat  # noqa: E402
+from app.core import chat_settings as cs  # noqa: E402
+from app.core import group_calls as gc  # noqa: E402
+from app.core import models as m  # noqa: E402
+from app.core import socket_frames  # noqa: E402
+
+pytestmark = pytest.mark.unit
+
+SDP = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
+OFFER = {"type": "offer", "sdp": SDP}
+
+
+def tab(name):
+    return ("tab" + name + "A" * 16)[:16]
+
+
+@pytest.fixture
+def team(room):
+    w = room
+    w.set(CALLS=True, GROUP_CALLS=True, CALL_VIDEO=True, CALL_SCREEN=True, CALL_RELAY_ONLY=False)
+    w.fay = _person(w, "fay", email="fay@example.com")
+    w.gus = _person(w, "gus", email="gus@example.com")
+    w.hal = _person(w, "hal", email="hal@example.com")
+    w.people = [w.ada, w.bob, w.cy, w.dee, w.fay, w.gus, w.hal]
+    w.gid = _group(w, w.ada, "team", w.people[1:])
+    return w
+
+
+def _start(w, who, cid, kind="audio", device=None):
+    with _db(w) as db:
+        out = gc.start(db, _me(db, who), cid, kind, device or tab(str(who)[:4]))
+        got = out.call.id, out.created, out.replaced
+        db.commit()
+        return got
+
+
+def _join(w, who, call_id, device=None):
+    with _db(w) as db:
+        out = gc.join(db, _me(db, who), call_id, device or tab(str(who)[:4]))
+        got = out.replaced, out.ended
+        db.commit()
+        return got
+
+
+def _leave(w, who, call_id, device=None):
+    with _db(w) as db:
+        out = gc.leave(db, _me(db, who), call_id, device)
+        got = out.left_now, out.ended_now
+        db.commit()
+        return got
+
+
+def _alive(w, who, call_id, device=None):
+    with _db(w) as db:
+        out = gc.alive(db, _me(db, who), call_id, device or tab(str(who)[:4]))
+        got = out
+        db.commit()
+        return got
+
+
+def _signal(w, who, call_id, to, to_device=None, device=None, data=None):
+    with _db(w) as db:
+        return gc.signal(db, _me(db, who), call_id, device or tab(str(who)[:4]), to,
+                         to_device or tab(str(to)[:4]), data or OFFER)
+
+
+def _view(w, who, call_id):
+    with _db(w) as db:
+        return gc.call_dict(db, db.get(m.ChatGroupCall, call_id), who)
+
+
+def _in(w, call_id):
+    with _db(w) as db:
+        return sorted(str(p.user_id) for p in gc._live_places(db, call_id))
+
+
+def _age_places(w, call_id, who=None, seconds=gc.STALE_SECONDS + 5):
+    with w.engine.begin() as c:
+        t = w.md.tables["chat_group_call_participants"]
+        q = t.update().where(t.c.call_id == call_id)
+        if who is not None:
+            q = q.where(t.c.user_id == who)
+        c.execute(q.values(seen_at=datetime.utcnow() - timedelta(seconds=seconds)))
+
+
+# --------------------------------------------------------------------------- who may take part
+
+def test_group_calls_are_experimental_off_by_default_and_pinned_off_in_personal_workspaces():
+    from app.core import deployment_profile as dp
+    from app.core import settings_registry as reg
+    reg.all_specs()
+    spec = reg.spec_for(cs.GROUP_CALLS)
+    assert spec.default is False and spec.label == "Group calls (experimental)" and spec.page == cs.PAGE
+    assert spec.step_up == cs.STEP_UP
+    assert dp.REGISTERED[cs.GROUP_CALLS] is False
+
+
+def test_off_personal_temporary_external_and_outside_a_group_are_refused(team, monkeypatch):
+    w = team
+    with _db(w) as db:
+        assert gc.refusal(_me(db, w.ada)) is None
+        assert gc.refusal(_me(db, w.ada, temp=True))
+    w.set(GROUP_CALLS=False)
+    with _db(w) as db:
+        assert gc.refusal(_me(db, w.ada)) == gc.GROUP_CALLS_OFF
+    assert _status(_start, w, w.ada, w.gid)[0] == 403
+    w.set(GROUP_CALLS=True, CALLS=False)
+    assert _status(_start, w, w.ada, w.gid)[0] == 403                   # calls off turns group calls off too
+    w.set(CALLS=True)
+    from app.core import deployment_profile as dp
+    monkeypatch.setattr(dp, "is_personal", lambda settings=None: True)
+    with _db(w) as db:
+        assert gc.refusal(_me(db, w.ada)) == gc.NOT_HERE
+    assert _status(_start, w, w.ada, w.gid)[0] == 403
+    monkeypatch.setattr(dp, "is_personal", lambda settings=None: False)
+    with _db(w) as db:
+        assert gc.refusal(_me(db, w.eve))                                # from outside the vault: as calls
+    cid, _ = _direct(w, w.ada, w.bob)
+    assert _status(_start, w, w.ada, cid)[0] == 400                      # a direct conversation: a call between two
+    outsider = _person(w, "ivy", email="ivy@example.com")
+    assert _status(_start, w, outsider, w.gid)[0] == 404                 # not a member: no such conversation
+    assert _status(_start, w, w.ada, w.gid, "fax")[0] == 400
+    assert _status(_start, w, w.ada, w.gid, "audio", "bad tab!")[0] == 400
+    w.set(CALL_VIDEO=False)
+    assert _status(_start, w, w.ada, w.gid, "video")[0] == 403
+
+
+# --------------------------------------------------------------------------- one call, six people
+
+def test_starting_where_a_call_goes_on_joins_it_and_the_sixth_place_is_the_last(team):
+    w = team
+    call_id, created, _ = _start(w, w.ada, w.gid)
+    assert created is True
+    again, created, _ = _start(w, w.bob, w.gid)
+    assert again == call_id and created is False
+    for who in (w.cy, w.dee, w.fay, w.gus):
+        _join(w, who, call_id)
+    assert len(_in(w, call_id)) == gc.MAX_PEOPLE
+    status, detail = _status(_join, w, w.hal, call_id)
+    assert status == 409 and detail == gc.FULL
+    _leave(w, w.gus, call_id)
+    _join(w, w.hal, call_id)                                             # a place came free
+    assert str(w.hal) in _in(w, call_id) and str(w.gus) not in _in(w, call_id)
+
+
+def test_a_reload_moves_the_place_and_does_not_take_a_second(team):
+    w = team
+    call_id, _, _ = _start(w, w.ada, w.gid, device=tab("old"))
+    _join(w, w.bob, call_id)
+    replaced, _ = _join(w, w.ada, call_id, device=tab("new"))
+    assert replaced == tab("old")
+    assert _in(w, call_id).count(str(w.ada)) == 1
+    view = _view(w, w.bob, call_id)
+    assert {p["user_id"]: p["device"] for p in view["people"]}[str(w.ada)] == tab("new")
+    # The old tab is no longer in the call: its setup messages are refused, and nobody can address it.
+    assert _status(_signal, w, w.ada, call_id, w.bob, device=tab("old"))[0] == 409
+    assert _status(_signal, w, w.bob, call_id, w.ada, to_device=tab("old"))[0] == 409
+    _signal(w, w.ada, call_id, w.bob, device=tab("new"))
+
+
+def test_the_last_to_leave_ends_the_call_and_a_silent_place_has_left(team):
+    w = team
+    call_id, _, _ = _start(w, w.ada, w.gid)
+    _join(w, w.bob, call_id)
+    _join(w, w.cy, call_id)
+    _age_places(w, call_id, who=w.cy)
+    out = _alive(w, w.ada, call_id)
+    assert [str(u) for u, _d in out.gone] == [str(w.cy)] and not out.ended_now
+    assert _leave(w, w.ada, call_id) == (True, False)
+    assert _leave(w, w.bob, call_id) == (True, True)
+    with _db(w) as db:
+        call = db.get(m.ChatGroupCall, call_id)
+        assert call.state == gc.ENDED and call.ended_at is not None
+    assert _status(_join, w, w.dee, call_id)[0] == 409
+    # A new call in the same conversation is a new one.
+    new_id, created, _ = _start(w, w.dee, w.gid)
+    assert created and new_id != call_id
+
+
+def test_a_call_whose_people_all_went_silent_ends_when_it_is_next_looked_at(team):
+    w = team
+    call_id, _, _ = _start(w, w.ada, w.gid)
+    _age_places(w, call_id)
+    new_id, created, _ = _start(w, w.bob, w.gid)
+    assert created and new_id != call_id
+    with _db(w) as db:
+        assert db.get(m.ChatGroupCall, call_id).state == gc.ENDED
+
+
+# --------------------------------------------------------------------------- one call at a time, both kinds
+
+def test_a_person_in_a_call_between_two_cannot_join_a_group_call_and_back(team):
+    w = team
+    cid, _ = _direct(w, w.ada, w.bob)
+    with _db(w) as db:
+        rung = calls.start(db, _me(db, w.ada), cid, "audio", tab("one"))
+        one = rung.call.id
+        db.commit()
+    assert _status(_start, w, w.ada, w.gid)[0] == 409                    # calling someone
+    call_id, _, _ = _start(w, w.cy, w.gid)
+    # Being rung is not being in a call: bob may still join.
+    _join(w, w.bob, call_id)
+    # bob is in a group call: answering ada's call is refused, and a new call to him is busy.
+    with _db(w) as db:
+        assert _status(calls.answer, db, _me(db, w.bob), one, tab("two"))[0] == 409
+    with _db(w) as db:
+        calls.end(db, _me(db, w.ada), one, tab("one"))
+        db.commit()
+    with _db(w) as db:
+        rung = calls.start(db, _me(db, w.ada), cid, "audio", tab("one"))
+        assert rung.call.state == calls.ENDED and rung.call.outcome == calls.BUSY
+        db.commit()
+    # bob, in the group call, cannot call anyone.
+    did, _ = _direct(w, w.bob, w.dee)
+    with _db(w) as db:
+        assert _status(calls.start, db, _me(db, w.bob), did, "audio", tab("two"))[0] == 409
+    # One group call at a time.
+    other = _group(w, w.bob, "other", [w.dee, w.fay])
+    assert _status(_start, w, w.bob, other)[0] == 409
+    _leave(w, w.bob, call_id)
+    _start(w, w.bob, other)
+
+
+# --------------------------------------------------------------------------- setup messages and who sees what
+
+def test_setup_messages_go_only_between_tabs_in_the_same_call(team):
+    w = team
+    call_id, _, _ = _start(w, w.ada, w.gid)
+    _join(w, w.bob, call_id)
+    sent = _signal(w, w.ada, call_id, w.bob)
+    assert str(sent.to_user) == str(w.bob) and sent.to_device == tab(str(w.bob)[:4])
+    assert sent.data == OFFER
+    assert _status(_signal, w, w.ada, call_id, w.ada)[0] == 400                    # not to oneself
+    assert _status(_signal, w, w.ada, call_id, w.cy)[0] == 409                     # cy is not in the call
+    assert _status(_signal, w, w.cy, call_id, w.ada)[0] == 409                     # nor may cy send
+    assert _status(_signal, w, w.ada, call_id, w.bob, to_device=tab("zzz"))[0] == 409
+    assert _status(_signal, w, w.ada, call_id, w.bob, data={"type": "offer", "sdp": "x"})[0] == 400
+    assert _status(_signal, w, w.ada, call_id, w.bob, data={"type": "evil"})[0] == 400
+    outsider = _person(w, "ivy", email="ivy@example.com")
+    assert _status(_signal, w, outsider, call_id, w.ada)[0] == 404                # as if no call
+    # A call in another conversation is another call: its people cannot be reached from this one.
+    other = _group(w, w.cy, "other", [w.dee])
+    other_id, _, _ = _start(w, w.cy, other)
+    _join(w, w.dee, other_id)
+    assert _status(_signal, w, w.ada, call_id, w.dee)[0] == 409
+    assert _status(_signal, w, w.ada, other_id, w.dee)[0] == 404
+    # Once bob leaves, nothing more reaches his tab.
+    _leave(w, w.bob, call_id)
+    assert _status(_signal, w, w.ada, call_id, w.bob)[0] == 409
+
+
+def test_someone_removed_from_the_conversation_is_taken_out_of_the_call(team):
+    w = team
+    call_id, _, _ = _start(w, w.ada, w.gid)
+    _join(w, w.bob, call_id)
+    with _db(w) as db:
+        chat.remove_member(db, _me(db, w.ada), w.gid, w.bob)
+        db.commit()
+    assert _status(_signal, w, w.bob, call_id, w.ada)[0] == 404
+    out = _alive(w, w.bob, call_id)
+    assert out.left_now
+    assert str(w.bob) not in _in(w, call_id)
+
+
+def test_only_people_in_the_call_see_its_tabs(team):
+    w = team
+    call_id, _, _ = _start(w, w.ada, w.gid)
+    _join(w, w.bob, call_id)
+    inside = _view(w, w.ada, call_id)
+    assert inside["you_in"] is True and all("device" in p for p in inside["people"])
+    outside = _view(w, w.cy, call_id)
+    assert outside["you_in"] is False and all("device" not in p for p in outside["people"])
+    assert len(outside["people"]) == 2 and outside["max_people"] == gc.MAX_PEOPLE
+
+
+def test_the_socket_forwards_a_group_call_frame_to_its_own_account_only_and_rebuilt():
+    me, other = str(uuid.uuid4()), str(uuid.uuid4())
+    frame = {"event": {"type": "group_call", "call_event": "signal", "call_id": "c", "conversation_id": "v",
+                       "kind": "audio", "state": "active", "actor_id": other, "device": "d" * 16,
+                       "to_device": "e" * 16, "signal": OFFER, "count": 2, "owner_user_id": me,
+                       "extra": "never forwarded"}}
+    viewer = socket_frames.Viewer(me, False, False)
+    got = socket_frames.frame_for(viewer, socket_frames.EVENTS_CHANNEL, frame)
+    assert got and "extra" not in got["event"] and got["event"]["signal"] == OFFER
+    assert socket_frames.frame_for(socket_frames.Viewer(other, False, False), socket_frames.EVENTS_CHANNEL, frame) is None
+    assert socket_frames.frame_for(socket_frames.Viewer(me, True, False), socket_frames.EVENTS_CHANNEL, frame) is None
+    bad = {"event": dict(frame["event"], call_event="whatever")}
+    assert socket_frames.frame_for(viewer, socket_frames.EVENTS_CHANNEL, bad) is None
+
+
+def test_the_retention_job_deletes_old_ended_group_calls_never_a_live_one(team, monkeypatch):
+    from app.core import retention
+    w = team
+    old, _, _ = _start(w, w.ada, w.gid)
+    _leave(w, w.ada, old)
+    live, _, _ = _start(w, w.bob, w.gid)
+    long_ago = datetime.utcnow() - timedelta(days=40)
+    with w.engine.begin() as c:
+        t = w.md.tables["chat_group_calls"]
+        c.execute(t.update().values(created_at=long_ago))
+    job = [j for j in retention.JOBS if j.name == "chat_group_calls"][0]
+    assert job.held is True
+
+    def ids():
+        with _db(w) as db:
+            return {c.id for c in db.query(m.ChatGroupCall).all()}
+
+    w.set(RETENTION_DAYS=0)
+    job.run(retention.Pass(w.factory, batch_rows=100))
+    assert ids() == {old, live}                                           # 0 keeps them
+    w.set(RETENTION_DAYS=30)
+    monkeypatch.setattr(cs, "_chain_days", lambda: None)
+    job.run(retention.Pass(w.factory, batch_rows=100))
+    assert ids() == {old, live}                                           # the window is not known
+    monkeypatch.setattr(cs, "_chain_days", lambda: 30)
+    job.run(retention.Pass(w.factory, batch_rows=100))
+    assert ids() == {live}

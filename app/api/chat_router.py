@@ -685,3 +685,172 @@ def call_signal(call_id: uuid.UUID, body: CallSignal, current_user: User = Depen
     calls.nudge(sent.to_user, sent.call, "signal", actor=current_user.id, device=body.device,
                 to_device=sent.to_device, data=sent.data)
     return {"status": "sent"}
+
+
+# --------------------------------------------------------------------------- group calls (app/core/group_calls.py)
+
+from app.core import group_calls  # noqa: E402 -- the group calls' routes, kept beside the calls'
+
+
+class GroupSignal(BaseModel):
+    device: str = Field(max_length=32)
+    to_user: str = Field(max_length=64)
+    to_device: str = Field(max_length=32)
+    data: dict
+
+
+def _group_ready(user) -> None:
+    try:
+        group_calls.require(user)
+    except chat.ChatError as exc:
+        _raise(exc)
+
+
+def _group_told(db, request, user, call, *, joined=None, left=(), ended=False) -> None:
+    """After a group call changed (and the transaction committed), each member of its conversation is told. The tab
+    of a person who joined or left is told only to the people in the call (who connect to it); the other members
+    learn only that the call goes on and how many are in it, for the card in the conversation."""
+    from app.core.models import ChatGroupCallParticipant as P
+    members = chat.member_ids(db, call.conversation_id)
+    inside = {str(r[0]) for r in db.query(P.user_id).filter(P.call_id == call.id, P.left_at.is_(None)).all()}
+    count = len(inside)
+    outside = [m for m in members if str(m) not in inside]
+    in_ids = [m for m in members if str(m) in inside]
+    for uid, device in left:
+        group_calls.nudge(in_ids, call, "left", actor=uid, device=device, count=count)
+    if left:
+        group_calls.nudge(outside, call, "left", count=count)
+    if joined is not None:
+        uid, device = joined
+        group_calls.nudge(in_ids, call, "joined", actor=uid, device=device, count=count)
+        group_calls.nudge(outside, call, "joined", actor=uid, count=count)
+    if ended:
+        summary = group_calls.summary(call)
+        _audit(db, request, user, "chat_group_call", resource_id=call.conversation_id,
+               details={"call_id": summary["id"], "kind": summary["kind"], "seconds": summary["seconds"]})
+        group_calls.nudge(members, call, "ended", actor=user.id, count=0)
+
+
+@router.post("/chat/conversations/{conversation_id}/group-call")
+def start_group_call(conversation_id: uuid.UUID, body: CallStart, request: Request,
+                     current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Start a group call in a group conversation or a room's channel from this tab, or join the one going on
+    there. Answers the call and the relay's servers."""
+    _group_ready(current_user)
+    _charge(current_user, calls.CALL_LIMIT)
+    try:
+        out = group_calls.start(db, current_user, conversation_id, body.kind, body.device)
+    except chat.ChatError as exc:
+        db.rollback()
+        _raise(exc)
+    db.commit()
+    call = out.call
+    if out.created:
+        members = chat.member_ids(db, call.conversation_id)
+        group_calls.nudge([m for m in members if str(m) != str(current_user.id)], call, "started",
+                          actor=current_user.id, count=1)
+    left = list(out.ended)
+    if out.replaced:
+        left.append((current_user.id, out.replaced))
+    _group_told(db, request, current_user, call, joined=(current_user.id, body.device), left=left)
+    return JSONResponse({"call": group_calls.call_dict(db, call, current_user.id),
+                         "ice_servers": calls.ice_servers(current_user, relay=True)},
+                        headers={"Cache-Control": "no-store"})
+
+
+@router.get("/chat/conversations/{conversation_id}/group-call")
+def current_group_call(conversation_id: uuid.UUID, current_user: User = Depends(get_current_user),
+                       db: Session = Depends(get_db)):
+    """The group call going on in a conversation, for its card (null when none, or while group calls are off)."""
+    if group_calls.refusal(current_user):
+        return {"call": None, "available": False}
+    try:
+        call = group_calls.current_for(db, current_user, conversation_id)
+    except chat.ChatError as exc:
+        _raise(exc)
+    out = group_calls.call_dict(db, call, current_user.id) if call is not None else None
+    if out is not None and not out["people"]:
+        out = None
+    return JSONResponse({"call": out, "available": True}, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/chat/group-calls/{call_id}/join")
+def join_group_call(call_id: uuid.UUID, body: CallDevice, request: Request,
+                    current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _group_ready(current_user)
+    _charge(current_user, calls.CALL_LIMIT)
+    try:
+        out = group_calls.join(db, current_user, call_id, body.device)
+    except chat.ChatError as exc:
+        db.rollback()
+        _raise(exc)
+    db.commit()
+    left = list(out.ended)
+    if out.replaced:
+        left.append((current_user.id, out.replaced))
+    _group_told(db, request, current_user, out.call, joined=(current_user.id, body.device), left=left)
+    return JSONResponse({"call": group_calls.call_dict(db, out.call, current_user.id),
+                         "ice_servers": calls.ice_servers(current_user, relay=True)},
+                        headers={"Cache-Control": "no-store"})
+
+
+@router.post("/chat/group-calls/{call_id}/leave")
+def leave_group_call(call_id: uuid.UUID, body: CallDevice, request: Request,
+                     current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    try:
+        out = group_calls.leave(db, current_user, call_id, body.device)
+    except chat.ChatError as exc:
+        db.rollback()
+        _raise(exc)
+    db.commit()
+    left = list(out.gone)
+    if out.left_now:
+        left.append((current_user.id, body.device))
+    _group_told(db, request, current_user, out.call, left=left, ended=out.ended_now)
+    return {"call": group_calls.call_dict(db, out.call, current_user.id)}
+
+
+@router.post("/chat/group-calls/{call_id}/alive")
+def group_call_alive(call_id: uuid.UUID, body: CallDevice, request: Request,
+                     current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """This tab is still in the call. Answers the call as it stands (who is in it), so a tab that missed a frame
+    catches up."""
+    _group_ready(current_user)
+    _charge(current_user, calls.ALIVE_LIMIT)
+    try:
+        out = group_calls.alive(db, current_user, call_id, body.device or "")
+    except chat.ChatError as exc:
+        db.rollback()
+        _raise(exc)
+    db.commit()
+    if out.gone or out.ended_now:
+        _group_told(db, request, current_user, out.call, left=list(out.gone), ended=out.ended_now)
+    return {"call": group_calls.call_dict(db, out.call, current_user.id)}
+
+
+@router.get("/chat/group-calls/{call_id}/ice")
+def group_call_ice(call_id: uuid.UUID, current_user: User = Depends(get_current_user),
+                   db: Session = Depends(get_db)):
+    _group_ready(current_user)
+    _charge(current_user, calls.CONFIG_LIMIT)
+    try:
+        servers = group_calls.relay_for(db, current_user, call_id)
+    except chat.ChatError as exc:
+        _raise(exc)
+    return JSONResponse({"ice_servers": servers}, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/chat/group-calls/{call_id}/signal")
+def group_call_signal(call_id: uuid.UUID, body: GroupSignal, current_user: User = Depends(get_current_user),
+                      db: Session = Depends(get_db)):
+    """A setup message from this tab to one other person's tab in the same group call, rebuilt and passed on;
+    nothing is stored."""
+    _group_ready(current_user)
+    _charge(current_user, calls.SIGNAL_LIMIT)
+    try:
+        sent = group_calls.signal(db, current_user, call_id, body.device, body.to_user, body.to_device, body.data)
+    except chat.ChatError as exc:
+        _raise(exc)
+    group_calls.nudge([sent.to_user], sent.call, "signal", actor=current_user.id, device=body.device,
+                      to_device=sent.to_device, data=sent.data)
+    return {"status": "sent"}

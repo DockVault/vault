@@ -709,6 +709,8 @@ COVERAGE: Dict[str, str] = {
     "chat_conversations": "a group's name, sealed at rest; no person's name. Deleted when its last member leaves",
     "chat_members": DELETED, "chat_messages": DELETED, "chat_message_hides": DELETED,
     "chat_attachments": DELETED, "shared_items": DELETED, "chat_calls": DELETED,
+    "chat_group_calls": "the id of who started it, cleared with the account; no name",
+    "chat_group_call_participants": DELETED,
     # Secure rooms (app/core/rooms.py): a person's place in a room goes with the account. A room holds its name sealed
     # at rest; its list and its invitations hold domains and addresses, no name, and go with the room (an erased room
     # keeps only its name, dates and admins). The ids of who made, added or used something are cleared with the
