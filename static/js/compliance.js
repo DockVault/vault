@@ -213,6 +213,29 @@
         await renderMyAccess();
     }
 
+    const OWN_CHATS = { own: 'your chats', rooms: 'the channels of the secure rooms you are an admin of',
+        both: 'your chats, and the channels of the secure rooms you are an admin of' };
+
+    // The chats of theirs a case covers, and each time the auditor read some: when, how many messages, and with whom
+    // while they are still in that conversation.
+    function ownChats(c) {
+        const box = el('div', 'my-access-chats');
+        box.appendChild(el('div', 'text-tertiary text-sm', 'Your chats in it'));
+        box.appendChild(el('div', 'my-access-chats-covers', (c.chats_now ? 'It covers ' : 'It covered ') + OWN_CHATS[c.chats]
+            + (c.chats_held ? '; a legal hold keeps what is deleted or changed' : '') + '.'));
+        if (c.hold_only) return box;
+        if (!(c.chats_read || []).length) box.appendChild(el('div', 'text-sm', 'No messages read so far.'));
+        (c.chats_read || []).forEach((r) => {
+            const line = el('div', 'my-access-chat-read text-sm');
+            line.appendChild(el('span', 'my-access-when', when(r.at)));
+            line.appendChild(el('span', null, ' ' + plural(r.messages, 'message') + ' read'
+                + (r.with && r.with.length ? ', with ' + r.with.join(', ')
+                    : (r.with ? '' : ', in a conversation you are no longer in'))));
+            box.appendChild(line);
+        });
+        return box;
+    }
+
     function caseCard(c) {
         const card = el('div', 'card my-access-case');
         card.dataset.caseId = c.id;
@@ -239,6 +262,8 @@
             note.appendChild(el('div', null, c.note));
             card.appendChild(note);
         }
+        if (c.chats) card.appendChild(ownChats(c));
+        if (c.chats && !(c.vaults || []).length) return card;
         const vaults = el('div', 'my-access-vaults');
         vaults.appendChild(el('div', 'text-tertiary text-sm', 'Your vaults in it'));
         (c.vaults || []).forEach((v) => {
@@ -952,12 +977,29 @@
 
     // ---- one case ------------------------------------------------------------------------------------------------
 
+    function roomLabel(r) { return r.name ? 'the room “' + r.name + '”' : 'the secure room ' + String(r.room_id || r.id).slice(0, 8); }
+
+    // Whose chats a case covers, in words: "the chats of olga and otto, and the channels of the room “Iris”".
+    function chatsOfText(of) {
+        const people = ((of || {}).people || []).map((p) => p.username || 'an account since deleted');
+        const rooms = ((of || {}).rooms || []).map(roomLabel);
+        const and = (xs) => (xs.length > 1 ? xs.slice(0, -1).join(', ') + ' and ' : '') + xs[xs.length - 1];
+        const out = [];
+        if (people.length) out.push('the chats of ' + and(people));
+        if (rooms.length) out.push('the channels of ' + and(rooms));
+        return out.length ? out.join(', and ') : 'chats';
+    }
+
     function summaryLine(c) {
         const owners = Array.from(new Set((c.vaults || []).map((v) => v.owner).filter(Boolean)));
-        let text = (c.auditor || 'The auditor') + ' asks to view files' + (c.can_export ? ' and export copies' : '')
-            + ' in ' + plural((c.vaults || []).length, 'vault') + (owners.length ? ' of ' + owners.join(', ') : '')
-            + ' for ' + plural(c.access_days || 0, 'day');
-        if (c.files_from || c.files_to) text += ', files from ' + (day(c.files_from) || 'the start') + ' to ' + (day(c.files_to) || 'now');
+        const asks = [];
+        if ((c.vaults || []).length || !c.chats) {
+            asks.push('view files' + (c.can_export ? ' and export copies' : '') + ' in ' + plural((c.vaults || []).length, 'vault')
+                + (owners.length ? ' of ' + owners.join(', ') : ''));
+        }
+        if (c.chats) asks.push('read ' + (c.can_export ? 'and export ' : '') + chatsOfText(c.chats_of));
+        let text = (c.auditor || 'The auditor') + ' asks to ' + asks.join(', and to ') + ' for ' + plural(c.access_days || 0, 'day');
+        if (c.files_from || c.files_to) text += ', ' + (c.chats ? 'files and messages' : 'files') + ' from ' + (day(c.files_from) || 'the start') + ' to ' + (day(c.files_to) || 'now');
         text += '. Purpose: ' + (PURPOSES[c.purpose] || c.purpose) + '. Legal basis: ' + (BASES[c.legal_basis] || c.legal_basis)
             + (c.lia_reference ? ' (assessment ' + c.lia_reference + ')' : '') + '.';
         if (c.special_category) text += ' Special-category data, Art. 9(2)' + (ART9[c.art9_condition] ? ' ' + ART9[c.art9_condition] : '') + '.';
@@ -1011,6 +1053,9 @@
         drawCase(c, holds);
     }
 
+    const PEOPLE_WHY = { named: 'named in the request', owner: 'owns a vault in it, or is an admin of its room',
+        custodian: 'all their vaults, or their chats, are in it' };
+
     function drawCase(c, holds) {
         const r = root();
         const page = el('div', 'cmp-case');
@@ -1055,7 +1100,21 @@
         if (Array.isArray(c.people) && c.people.length) {
             const card = el('section', 'card cmp-card cmp-people');
             card.appendChild(el('h3', 'cmp-h', 'People it concerns'));
-            card.appendChild(lines(c.people.map((p) => [p.username || 'an account since deleted', p.why === 'named' ? 'named in the request' : (p.why === 'owner' ? 'owns a vault in it' : String(p.why || '').replace(/_/g, ' '))])));
+            card.appendChild(lines(c.people.map((p) => [p.username || 'an account since deleted', PEOPLE_WHY[p.why] || String(p.why || '').replace(/_/g, ' ')])));
+            page.appendChild(card);
+        }
+        if (c.chats) {
+            const card = el('section', 'card cmp-card cmp-case-chats');
+            card.appendChild(el('h3', 'cmp-h', 'Chats'));
+            const of = c.chats_of || {};
+            if ((of.people || []).length || (of.rooms || []).length) {
+                card.appendChild(lines([
+                    ...(of.people || []).map((p) => [p.username || 'an account since deleted',
+                        'their direct messages, groups and channels, from when they joined each']),
+                    ...(of.rooms || []).map((r) => [roomLabel(r).replace(/^the /, ''), 'the channels of the room']),
+                ]));
+            } else card.appendChild(el('p', 'text-sm', 'The case covers chats.'));
+            card.appendChild(el('p', 'text-secondary text-sm', 'The people whose chats they are, and a room\'s admins, are told as a vault\'s owner is. The others in a conversation are not.'));
             page.appendChild(card);
         }
         const vcard = el('section', 'card cmp-card cmp-vaults');
@@ -1080,7 +1139,7 @@
         const wrap = el('div', 'cmp-table-wrap');
         wrap.appendChild(vt.table);
         vcard.appendChild(wrap);
-        page.appendChild(vcard);
+        if ((c.vaults || []).length || !c.chats) page.appendChild(vcard);
         if (c.owner_note) {
             const card = el('section', 'card cmp-card');
             card.appendChild(el('h3', 'cmp-h', 'The auditor\'s note to the owners'));
@@ -1127,7 +1186,7 @@
         if (may.approve && may.approve.may) {
             bar.appendChild(button('Approve', 'btn-primary cmp-approve', () => run(async () => {
                 const sure = typeof showConfirm === 'function' ? await showConfirm(
-                    'Approve case access as described? The owners are told at once, and the auditor can open the files.',
+                    'Approve case access as described? The owners are told at once, and the auditor can open the files' + (c.chats ? ' and read the chats.' : '.'),
                     'Approve the case', null, 'Approve') : true;
                 if (!sure) throw problem(0, null, 'Not approved.');
                 await cmp('/compliance/cases/' + c.id + '/approve', { method: 'POST', headers: version });
@@ -1199,6 +1258,16 @@
             boxes.push(ch.box);
             s.body.appendChild(ch.label);
         });
+        const chatBoxes = [];
+        const of = c.chats_of || {};
+        [...(of.people || []).map((p) => ['person_chats', p.user_id, 'Chats of ' + (p.username || 'an account since deleted')]),
+            ...(of.rooms || []).map((r) => ['room_chats', r.room_id, 'Channels of ' + roomLabel(r)])].forEach(([kind, id, label]) => {
+            const ch = check(label, true);
+            ch.box.dataset.chatKind = kind;
+            ch.box.dataset.targetId = id;
+            chatBoxes.push(ch.box);
+            s.body.appendChild(ch.label);
+        });
         const from = input('date', { value: c.files_from ? c.files_from.slice(0, 10) : '' });
         const to = input('date', { value: c.files_to ? c.files_to.slice(0, 10) : '' });
         s.body.append(field('Files from', from), field('Files to', to));
@@ -1206,8 +1275,14 @@
         s.body.appendChild(msg);
         const go = button('Narrow', 'btn-primary', async () => {
             const kept = boxes.filter((b) => b.checked).map((b) => ({ kind: 'vault', target_id: b.dataset.vaultId }));
-            if (!kept.length) { fail(problem(0, null, 'Keep at least one vault, or close the case.'), msg); return; }
-            const body = { scope: kept };
+            const chats = chatBoxes.filter((b) => b.checked).map((b) => ({ kind: b.dataset.chatKind, target_id: b.dataset.targetId }));
+            if (!kept.length && !chats.length) {
+                fail(problem(0, null, 'Keep at least one vault' + (chatBoxes.length ? ' or chat' : '') + ', or close the case.'), msg);
+                return;
+            }
+            const body = {};
+            if (boxes.length) body.scope = kept;
+            if (chatBoxes.length) body.chats = chats;
             if (from.value) body.files_from = from.value + 'T00:00:00Z';
             if (to.value) body.files_to = to.value + 'T23:59:59Z';
             go.disabled = true;
@@ -1229,12 +1304,53 @@
         const days = parseInt(f.days, 10) || 14;
         const until = new Date(Date.now() + days * 86400000);
         const who = (signedInUser() && signedInUser().username) || 'the auditor';
+        const does = [];
+        if (f.vaults || !f.chats) does.push('view files' + (f.export ? ' and export copies' : ''));
+        if (f.chats) does.push('read ' + (f.export ? 'and export ' : '') + 'chats');
         return 'Case (number given at approval) · Purpose: ' + (PURPOSES[f.purpose] || '-').toLowerCase() + ' · Legal basis: '
-            + (BASES[f.legal_basis] || '-').toLowerCase() + '. ' + who + ' (auditor) can view files' + (f.export ? ' and export copies' : '')
+            + (BASES[f.legal_basis] || '-').toLowerCase() + '. ' + who + ' (auditor) can ' + does.join(', and ')
             + ' until about ' + until.toLocaleDateString(undefined, { dateStyle: 'medium' }) + '. '
-            + (f.hold ? 'A legal hold keeps files deleted from your vaults until the case ends. ' : '')
-            + 'Every file opened is listed on Access to my vaults, as it happens.'
+            + (f.hold ? 'A legal hold keeps files deleted from your vaults' + (f.chats ? ', and messages deleted or changed,' : '')
+                + ' until the case ends. ' : '')
+            + (f.chats ? (f.vaults ? 'Every file opened, and each time messages are read,' : 'Each time messages are read it') : 'Every file opened')
+            + ' is listed on Access to my vaults, as it happens.'
             + (f.note ? ' The auditor\'s note: “' + f.note + '”' : '');
+    }
+
+    // What else of the person found may be chosen: their chats; of each secure room they are in, its vaults (with
+    // ``rooms``) and its channels. ``also`` holds the chosen ones, by 'kind:id'.
+    function alsoPicker(out, rooms, also, changed) {
+        const add = (kind, id, text, label, words, count) => {
+            const key = kind + ':' + id;
+            const ch = check(text, also.has(key));
+            ch.box.dataset.picks = key;
+            ch.box.addEventListener('change', () => {
+                if (ch.box.checked) also.set(key, { kind, id, label, words, count });
+                else also.delete(key);
+                changed();
+            });
+            return ch.label;
+        };
+        const who = out.owner.username;
+        const nodes = [];
+        if (out.chats) {
+            nodes.push(add('person_chats', out.owner.id, 'Their chats · ' + plural(out.chats, 'conversation'),
+                'Chats of ' + who, 'the chats of ' + who, out.chats));
+        }
+        (out.rooms || []).forEach((r) => {
+            if (!r.channels && !(rooms && r.vaults)) return;
+            const name = roomLabel(r);
+            const head = el('div', 'cmp-pick-room text-sm', name.charAt(0).toUpperCase() + name.slice(1) + ' · '
+                + (r.role === 'admin' ? 'admin' : 'member') + ' · ' + plural(r.people, 'person', 'people') + ' · created ' + day(r.created_at));
+            head.dataset.roomId = r.id;
+            nodes.push(head);
+            if (rooms && r.vaults) nodes.push(add('room', r.id, 'Its vaults · ' + r.vaults, 'Vaults of ' + name, '', r.vaults));
+            if (r.channels) {
+                nodes.push(add('room_chats', r.id, 'Its channels · ' + r.channels, 'Channels of ' + name,
+                    'the channels of ' + name, r.channels));
+            }
+        });
+        return nodes;
     }
 
     function openNewCase(prefill) {
@@ -1272,16 +1388,21 @@
         const scope = new Map();     // vault id -> {owner, label, custodian}
         (prefill.vaults || []).forEach((v) => scope.set(String(v.id), { owner: v.owner || null, label: v.label || ('Vault ' + String(v.id).slice(0, 8)) }));
 
+        const also = new Map();      // 'kind:id' -> {kind, id, label, words, count}: a room's vaults, its channels, a person's chats
+        const chatsIn = () => Array.from(also.values()).filter((a) => a.kind !== 'room');
+        const vaultsIn = () => scope.size + Array.from(also.values()).filter((a) => a.kind === 'room').reduce((n, a) => n + a.count, 0);
+
         const sumLine = el('p', 'cmp-summary-line cmp-new-summary');
         const msg = el('div');
         function state() {
             return { purpose: purpose.value, legal_basis: basis.value, days: days.value, export: exp.box.checked,
-                hold: hold.box.checked, note: note.value.trim() };
+                hold: hold.box.checked, note: note.value.trim(), vaults: vaultsIn() > 0, chats: chatsIn().length > 0 };
         }
         function redraw() {
             liaField.hidden = basis.value !== 'legitimate_interests';
             art9Field.hidden = !art9.box.checked;
-            if (!holdTouched) hold.box.checked = ['internal_investigation', 'litigation_hold', 'regulator_request', 'security_incident'].includes(purpose.value);
+            if (!holdTouched) hold.box.checked = ['internal_investigation', 'litigation_hold', 'regulator_request', 'security_incident'].includes(purpose.value)
+                && (vaultsIn() > 0 || !chatsIn().length);       // a hold names a vault: chats on their own are only read
             preview.replaceChildren(el('div', 'text-tertiary text-sm', 'What the owners will read'), el('div', 'cmp-preview-text', ownerPreview(state())));
             picked.replaceChildren();
             scope.forEach((v, id) => {
@@ -1292,9 +1413,22 @@
                 row.appendChild(x);
                 picked.appendChild(row);
             });
-            if (!scope.size) picked.appendChild(el('p', 'text-secondary text-sm', 'No vault chosen yet.'));
-            sumLine.textContent = 'The approver will read: ' + ((signedInUser() && signedInUser().username) || 'you') + ' asks to view files'
-                + (exp.box.checked ? ' and export copies' : '') + ' in ' + plural(scope.size, 'vault') + ' for '
+            also.forEach((a, key) => {
+                const row = el('div', 'cmp-picked-row');
+                row.dataset.picked = key;
+                row.appendChild(el('span', null, a.label));
+                row.appendChild(button('Remove', 'btn-secondary', () => { also.delete(key); redraw(); }));
+                picked.appendChild(row);
+            });
+            pickerBox.querySelectorAll('input[data-vault-id], input[data-picks]').forEach((b) => {
+                b.checked = b.dataset.picks ? also.has(b.dataset.picks) : scope.has(b.dataset.vaultId);
+            });
+            if (!scope.size && !also.size) picked.appendChild(el('p', 'text-secondary text-sm', 'No vault chosen yet.'));
+            const asks = [];
+            if (vaultsIn() || !chatsIn().length) asks.push('view files' + (exp.box.checked ? ' and export copies' : '') + ' in ' + plural(vaultsIn(), 'vault'));
+            if (chatsIn().length) asks.push('read ' + (exp.box.checked ? 'and export ' : '') + chatsIn().map((a) => a.words).join(', and '));
+            sumLine.textContent = 'The approver will read: ' + ((signedInUser() && signedInUser().username) || 'you') + ' asks to '
+                + asks.join(', and to ') + ' for '
                 + plural(parseInt(days.value, 10) || 14, 'day') + '. Purpose: ' + (PURPOSES[purpose.value] || '–') + '. Legal basis: '
                 + (BASES[basis.value] || '–') + '.' + (hold.box.checked ? ' A legal hold starts with it.' : '');
         }
@@ -1322,6 +1456,7 @@
                     });
                     list.appendChild(ch.label);
                 });
+                alsoPicker(out, true, also, redraw).forEach((n) => list.appendChild(n));
             } catch (e) { list.appendChild(el('div', 'alert alert-error', e.message)); }
             pickBtn.disabled = false;
             const old = s.body.querySelector('.cmp-vault-picker');
@@ -1332,7 +1467,7 @@
         const pickRow = el('div', 'cmp-pick-row');
         pickRow.append(pickOwner, pickBtn);
         const pickerBox = el('div', 'cmp-picker-box');
-        pickerBox.append(field('Vaults: find them by their owner', pickRow, 'Each search is recorded. A name shows only where you can read the vault already.'));
+        pickerBox.append(field('Vaults and chats: find them by their owner', pickRow, 'Each search is recorded. A name shows only where you can read the vault, or are in the room, already.'));
 
         const grid = el('div', 'cmp-form-grid');
         grid.append(field('Purpose', purpose), field('Legal basis', basis), liaField);
@@ -1340,7 +1475,7 @@
             field('People it concerns', named, 'Named here, they cannot approve it, and the case is kept from them.'),
             field('Note to the owners', note), preview, pickerBox, picked);
         const grid2 = el('div', 'cmp-form-grid');
-        grid2.append(field('Files from', from), field('Files to', to), field('Days of access', days));
+        grid2.append(field('Files from', from, 'Messages too.'), field('Files to', to, 'Messages too.'), field('Days of access', days));
         s.body.append(grid2, exp.label, override.label, hold.label, sumLine, msg);
         const send = button('Ask for approval', 'btn-primary cmp-send', async () => {
             const body = {
@@ -1348,14 +1483,15 @@
                 special_category: art9.box.checked, art9_condition: art9.box.checked ? (art9cond.value || null) : null,
                 criminal_offence: art10.box.checked, justification: just.value.trim(), owner_note: note.value.trim(),
                 named_usernames: named.value.split(',').map((x) => x.trim()).filter(Boolean),
-                scope: Array.from(scope.keys()).map((id) => ({ kind: 'vault', target_id: id })),
+                scope: Array.from(scope.keys()).map((id) => ({ kind: 'vault', target_id: id }))
+                    .concat(Array.from(also.values()).map((a) => ({ kind: a.kind, target_id: a.id }))),
                 access_days: parseInt(days.value, 10) || null, can_export: exp.box.checked,
                 password_override: override.box.checked, hold: hold.box.checked,
             };
             if (from.value) body.files_from = from.value + 'T00:00:00Z';
             if (to.value) body.files_to = to.value + 'T23:59:59Z';
             if (!body.purpose || !body.legal_basis) { fail(problem(0, null, 'Choose the purpose and the legal basis.'), msg); return; }
-            if (!body.scope.length) { fail(problem(0, null, 'Choose at least one vault.'), msg); return; }
+            if (!body.scope.length) { fail(problem(0, null, 'Choose at least one vault, or someone\'s chats.'), msg); return; }
             send.disabled = true;
             try {
                 const out = await cmp('/compliance/cases', { json: body });
@@ -1385,7 +1521,9 @@
         card.appendChild(lines([
             ['Started by', (h.started_by || '–') + ' on ' + day(h.started_at)],
             ['Vaults', plural((h.holds || []).length, 'vault') + (standing.length !== (h.holds || []).length ? ' (' + standing.length + ' standing)' : '')],
-            ['Kept so far', plural(h.kept.files, 'file') + ', ' + sizeText(h.kept.bytes) + (h.kept.folders ? ', ' + plural(h.kept.folders, 'folder') : '')],
+            ['Kept so far', plural(h.kept.files, 'file') + ', ' + sizeText(h.kept.bytes) + (h.kept.folders ? ', ' + plural(h.kept.folders, 'folder') : '')
+                + (h.kept.messages ? ', ' + plural(h.kept.messages, 'message') : '')],
+            ['Chats', h.chats_of ? chatsOfText(h.chats_of) : null],
             ['Confirm by', standing.filter((x) => x.confirm_by).map((x) => when(x.confirm_by))[0] || null],
             ['Confirmed', standing.filter((x) => x.confirmed_at).map((x) => when(x.confirmed_at) + ' by ' + (x.confirmed_by || '–'))[0] || null],
             ['Released', (h.holds || []).filter((x) => x.released_at).map((x) => when(x.released_at) + (x.purge_after ? ' · kept files deleted after ' + day(x.purge_after) : ''))[0] || null],
@@ -1421,7 +1559,7 @@
         const off = offNotice(data.access_enabled);
         if (off) out.push(off);
         const bar = el('div', 'cmp-toolbar');
-        bar.appendChild(el('p', 'text-secondary text-sm', 'A legal hold keeps what is deleted from a vault until it is released. A second administrator confirms it, or it lapses.'));
+        bar.appendChild(el('p', 'text-secondary text-sm', 'A legal hold keeps what is deleted from a vault, and from the chats it covers, until it is released. A second administrator confirms it, or it lapses.'));
         bar.appendChild(button('Place a hold', 'btn-primary cmp-place-hold', () => openPlaceHold(data)));
         out.push(bar);
         if (!(data.cases || []).length) out.push(el('p', 'text-secondary cmp-empty', 'No legal holds.'));
@@ -1438,6 +1576,7 @@
         const note = input('textarea', { rows: '2', maxlength: '4000', placeholder: 'What the owners read with their notice.' });
         const owner = input('text', { placeholder: 'An owner\'s username', autocomplete: 'off' });
         const chosen = new Map();
+        const also = new Map();
         const list = el('div', 'cmp-vault-picker');
         const msg = el('div');
         const find = button('Find vaults', 'btn-secondary', async () => {
@@ -1451,18 +1590,21 @@
                     list.appendChild(ch.label);
                 });
                 if (!out.vaults.length) list.appendChild(el('p', 'text-secondary text-sm', out.owner.username + ' owns no vault.'));
+                alsoPicker(out, false, also, () => {}).forEach((n) => list.appendChild(n));
             } catch (e) { list.appendChild(el('div', 'alert alert-error', e.message)); }
         });
         const row = el('div', 'cmp-pick-row');
         row.append(owner, find);
         const grid = el('div', 'cmp-form-grid');
         grid.append(field('Purpose', purpose), field('Legal basis', basis), field('Assessment reference', lia, 'Needed with legitimate interests.'));
-        s.body.append(grid, field('Justification', just), field('Note to the owners', note), field('Vaults: find them by their owner', row), list, msg);
+        s.body.append(grid, field('Justification', just), field('Note to the owners', note),
+            field('Vaults and chats: find them by their owner', row, 'A hold names at least one vault. Chats are kept only when chosen.'), list, msg);
         const go = button('Place the hold', 'btn-primary cmp-hold-go', async () => {
             if (!chosen.size) { fail(problem(0, null, 'Choose at least one vault.'), msg); return; }
             go.disabled = true;
             try {
-                await cmp('/compliance/holds', { json: { vault_ids: Array.from(chosen.keys()), purpose: purpose.value, legal_basis: basis.value,
+                await cmp('/compliance/holds', { json: { vault_ids: Array.from(chosen.keys()),
+                    chats: Array.from(also.values()).map((a) => ({ kind: a.kind, target_id: a.id })), purpose: purpose.value, legal_basis: basis.value,
                     lia_reference: lia.value.trim() || null, justification: just.value.trim(), owner_note: note.value.trim() } });
                 s.close();
                 ok('Placed. Another administrator confirms it, or it lapses.');
@@ -1716,7 +1858,9 @@
         const tools = el('div', 'cmp-ws-tools');
         const tabFiles = button('Files', 'btn-secondary cmp-ws-tab', () => switchTab('files'), { 'data-tab': 'files' });
         const tabLog = button('Case log', 'btn-secondary cmp-ws-tab', () => switchTab('log'), { 'data-tab': 'log' });
-        tools.append(tabFiles, tabLog);
+        if (WS.vaults.length || !c.chats) tools.appendChild(tabFiles);
+        if (c.chats) tools.appendChild(button('Chats', 'btn-secondary cmp-ws-tab', () => switchTab('chats'), { 'data-tab': 'chats' }));
+        tools.appendChild(tabLog);
         if (c.can_export) tools.appendChild(button('Export…', 'btn-secondary cmp-ws-export', () => openExport()));
         if (c.you_may && c.you_may.close && c.you_may.close.may) {
             tools.appendChild(button('Close the case', 'btn-danger cmp-ws-close', async () => {
@@ -1740,13 +1884,17 @@
         viewer.setAttribute('aria-label', 'File');
         const log = el('section', 'cmp-ws-log');
         log.hidden = true;
-        main.append(tree, files, viewer, log);
+        const chats = el('section', 'cmp-ws-chats');
+        chats.setAttribute('aria-label', 'Chats');
+        chats.hidden = true;
+        main.append(tree, files, viewer, chats, log);
         ws.appendChild(main);
         r.replaceChildren(ws);
         drawTree();
         drawFiles();
         drawViewer(null);
         layoutWorkspace();
+        if (c.chats && !WS.vaults.length) switchTab('chats');
     }
 
     function switchTab(tab) {
@@ -1755,8 +1903,10 @@
         const ws = document.querySelector('.cmp-ws');
         ws.querySelectorAll('.cmp-ws-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
         ws.querySelector('.cmp-ws-log').hidden = tab !== 'log';
-        ['.cmp-ws-tree', '.cmp-ws-files', '.cmp-ws-viewer'].forEach((s) => { ws.querySelector(s).hidden = tab === 'log'; });
+        ws.querySelector('.cmp-ws-chats').hidden = tab !== 'chats';
+        ['.cmp-ws-tree', '.cmp-ws-files', '.cmp-ws-viewer'].forEach((s) => { ws.querySelector(s).hidden = tab !== 'files'; });
         if (tab === 'log') loadLog();
+        if (tab === 'chats' && !WS.chats) loadChats();
     }
 
     function drawTree() {
@@ -1854,7 +2004,15 @@
             } catch (err) { fail(err); }
         });
         out.push(search);
-        if (WS.searched) {
+        if (WS.searched && WS.searched.chat) {
+            out.push(el('p', 'text-secondary text-sm cmp-ws-searched', 'Sent in a chat.'));
+            out.push(button('Back to the chat', 'btn-secondary cmp-back-to-chat', () => {
+                WS.searched = null;
+                setScreen('list');
+                switchTab('chats');
+                if (WS.vault) openFolder(WS.vault, WS.folder);
+            }));
+        } else if (WS.searched) {
             out.push(el('p', 'text-secondary text-sm cmp-ws-searched', plural(WS.items.length, 'file') + ' named “' + WS.searched.q + '…”'
                 + (WS.searched.truncated ? ' (only the newest names were read)' : '') + (WS.searched.notSearched ? '; ' + plural(WS.searched.notSearched, 'vault') + ' not searched (names sealed or locked)' : '') + '.'));
             out.push(button('Back to the folders', 'btn-secondary', () => { WS.searched = null; openFolder(WS.vault, WS.folder); }));
@@ -2022,6 +2180,147 @@
         watermark(stage);
     }
 
+    // ---- the case's chats --------------------------------------------------------------------------------------------
+
+    const CHAT_SAYS = {
+        created: (w, n, t) => w + ' started the group “' + t + '”', renamed: (w, n, t) => w + ' named the group “' + t + '”',
+        added: (w, n) => w + ' added ' + n, removed: (w, n) => w + ' removed ' + n, left: (w) => w + ' left',
+        room_closed: (w) => w + ' closed the room', call: (w) => w + ' called',
+        room_taken_over: (w) => w + ', an administrator, made themselves an admin of the room',
+    };
+    const LATEST = Number.MAX_SAFE_INTEGER;      // before any message there can be: the last page
+
+    function chatName(c) {
+        return c.title || c.room || (c.people || []).map((p) => p.username || 'a deleted account').join(', ') || 'Conversation';
+    }
+
+    function chatFacts(c) {
+        const kind = c.kind === 'channel' ? 'channel' + (c.room && c.title ? ' of ' + c.room : '') : (c.kind === 'group' ? 'group' : 'direct messages');
+        return kind + ' · ' + plural(c.messages, 'message') + (c.last ? ' · ' + day(c.first) + ' to ' + day(c.last) : '')
+            + (c.deleted ? ' · deleted, kept' : '');
+    }
+
+    async function loadChats() {
+        const box = document.querySelector('.cmp-ws-chats');
+        if (!box || !WS) return;
+        const ws = WS;
+        box.replaceChildren(el('p', 'text-secondary', 'Loading the conversations…'));
+        let out;
+        try { out = await cmp('/compliance/cases/' + ws.c.id + '/chats'); } catch (e) { if (WS === ws) fail(e, box); return; }
+        if (WS !== ws) return;
+        ws.chats = out.chats || [];
+        const list = el('nav', 'cmp-chat-list');
+        list.setAttribute('aria-label', 'Conversations');
+        ws.chats.forEach((c) => {
+            const b = button('', 'btn-link cmp-chat-item', () => openChat(c));
+            b.dataset.chatId = c.id;
+            b.append(el('strong', null, chatName(c)), el('span', 'text-tertiary text-sm', chatFacts(c)));
+            list.appendChild(b);
+        });
+        if (!ws.chats.length) list.appendChild(el('p', 'text-secondary text-sm cmp-empty', 'No conversations.'));
+        const pane = el('div', 'cmp-chat-read');
+        pane.appendChild(el('p', 'text-secondary', 'Choose a conversation. Reading it is recorded, and the people whose chats they are see it on their page.'));
+        box.replaceChildren(list, pane);
+        box.dataset.reading = '';
+    }
+
+    function openChat(c, latest) {
+        const box = document.querySelector('.cmp-ws-chats');
+        if (!box || !WS) return;
+        const ws = WS;
+        const seq = ws.chatSeq = (ws.chatSeq || 0) + 1;
+        const base = '/compliance/cases/' + ws.c.id + '/chats/' + encodeURIComponent(c.id);
+        box.dataset.reading = c.id;
+        box.querySelectorAll('.cmp-chat-item').forEach((b) => b.classList.toggle('active', b.dataset.chatId === c.id));
+        const head = el('div', 'cmp-chat-head');
+        head.append(button('← Conversations', 'btn-secondary cmp-chat-back', () => { box.dataset.reading = ''; }),
+            el('strong', null, chatName(c)), button('From the start', 'btn-secondary cmp-chat-first', () => openChat(c)),
+            button('Latest', 'btn-secondary cmp-chat-latest', () => openChat(c, true)));
+        const who = el('p', 'text-secondary text-sm cmp-chat-people', 'In it: '
+            + (c.people || []).map((p) => (p.username || 'a deleted account') + (p.left ? ' (left)' : '')).join(', '));
+        const older = button('Earlier messages', 'btn-secondary cmp-chat-older', () => more(true));
+        const newer = button('Later messages', 'btn-secondary cmp-chat-newer', () => more(false));
+        older.hidden = newer.hidden = true;
+        const rows = el('div', 'cmp-chat-rows');
+        const stage = el('div', 'cmp-chat-stage');
+        const msg = el('div');
+        stage.append(older, rows, newer);
+        box.querySelector('.cmp-chat-read').replaceChildren(head, who, msg, stage);
+        let first = 0, last = 0;
+        async function more(back, query) {
+            older.disabled = newer.disabled = true;
+            let out;
+            try { out = await cmp(base + '?' + (query || (back ? 'before=' + first : 'after=' + last))); }
+            catch (e) {
+                if (WS === ws && ws.chatSeq === seq) { fail(e, msg); older.disabled = newer.disabled = false; }
+                return;
+            }
+            if (WS !== ws || ws.chatSeq !== seq) return;
+            msg.replaceChildren();
+            older.disabled = newer.disabled = false;
+            const got = out.messages || [];
+            if (back) rows.prepend(...got.map(chatMessage)); else rows.append(...got.map(chatMessage));
+            if (got.length) {
+                if (back || !first) first = got[0].seq;
+                if (!back || !last) last = got[got.length - 1].seq;
+            }
+            if (back) older.hidden = !out.more_before; else newer.hidden = !out.more_after;
+            if (!rows.children.length) rows.appendChild(el('p', 'text-secondary text-sm', 'No messages the case can read.'));
+            if (query) watermark(stage);
+            if (query && latest && rows.lastElementChild) rows.lastElementChild.scrollIntoView({ block: 'nearest' });
+        }
+        more(!!latest, latest ? 'before=' + LATEST : 'after=0');
+    }
+
+    function chatMessage(m) {
+        const row = el('div', 'cmp-chat-msg' + (m.removed_at || m.deleted_at ? ' is-removed' : ''));
+        row.dataset.messageId = m.id;
+        const name = (w) => (w && w.username) || 'a deleted account';
+        if (m.kind !== 'text') {
+            const s = m.system || {};
+            const says = Object.prototype.hasOwnProperty.call(CHAT_SAYS, s.event) ? CHAT_SAYS[s.event] : null;
+            row.classList.add('is-system');
+            row.textContent = when(m.at) + ' · ' + (says
+                ? says(s.actor_name || 'Someone', (s.targets || []).map(name).join(', '), s.title || '') : 'The conversation changed');
+            return row;
+        }
+        const head = el('div', 'cmp-chat-who');
+        head.append(el('strong', null, name(m.sender)), el('span', 'text-tertiary text-sm', ' ' + when(m.at)));
+        const marks = [];
+        if (m.deleted_at) marks.push('deleted for everyone ' + when(m.deleted_at));
+        else if (m.removed_at) marks.push('removed ' + when(m.removed_at));
+        if (m.edited_at) marks.push('changed ' + when(m.edited_at));
+        if (marks.length) head.appendChild(el('span', 'cmp-chat-mark text-sm', marks.join(' · ')));
+        row.appendChild(head);
+        if (m.text_gone) row.appendChild(el('div', 'text-secondary', 'Deleted before a legal hold: what it said was not kept.'));
+        else if (m.text) row.appendChild(el('div', 'cmp-chat-text', m.text));
+        (m.earlier || []).forEach((t) => {
+            const was = el('div', 'cmp-chat-was text-sm');
+            was.append(el('span', 'text-tertiary', 'Until ' + when(t.until) + ': '), el('span', 'cmp-chat-text', t.text || ''));
+            row.appendChild(was);
+        });
+        (m.files || []).forEach((f) => {
+            const line = el('div', 'cmp-chat-file text-sm');
+            line.appendChild(f.file_id ? button(f.name || 'File', 'btn-link cmp-chat-open-file', () => openChatFile(f, m))
+                : el('span', null, f.name || 'File'));
+            line.appendChild(el('span', 'text-tertiary', ' ' + sizeText(f.size) + (f.file_id ? '' : ' · the case does not cover a copy of it')));
+            row.appendChild(line);
+        });
+        return row;
+    }
+
+    // A file sent in a chat whose vault the case covers, in the same viewer as the case's other files.
+    function openChatFile(f, m) {
+        WS.searched = { chat: true };
+        WS.seq++;                      // a folder still loading does not take the file's place
+        WS.items = [{ id: f.file_id, vault_id: f.vault_id, name: f.name, size: f.size, mime_type: f.mime, uploaded_at: m.at,
+            uploaded_by: m.sender && m.sender.username }];
+        WS.folders = [];
+        switchTab('files');
+        drawFiles();
+        pickFile(0);
+    }
+
     // ---- export ----------------------------------------------------------------------------------------------------
 
     function openExport() {
@@ -2033,15 +2332,39 @@
         all.box.type = shown.box.type = 'radio';
         s.body.append(el('p', 'text-secondary text-sm', 'An archive with the files, a manifest, their checksums and the case\'s facts. Exporting asks for your password and a code; each owner is told. It can be fetched once, now.'),
             all.label, shown.label);
+        const noFiles = check('No files', false);
+        noFiles.box.name = 'cmp-export-what';
+        noFiles.box.type = 'radio';
+        const open = WS.c.chats ? document.querySelector('.cmp-ws-chats').dataset.reading || '' : '';
+        const allChats = check('Every conversation of the case, as text', false);
+        const oneChat = check('The conversation open now, as text', WS.tab === 'chats' && !!open);
+        if (WS.c.chats) {
+            [allChats, oneChat].forEach((x) => x.box.addEventListener('change', () => {
+                if (x.box.checked) (x === allChats ? oneChat : allChats).box.checked = false;
+            }));
+            s.body.append(noFiles.label, allChats.label);
+            if (open) s.body.appendChild(oneChat.label);
+            if (WS.tab === 'chats') {
+                noFiles.box.checked = true;
+                allChats.box.checked = !oneChat.box.checked;
+            }
+            if (!WS.vaults.length) [all, shown, noFiles].forEach((x) => { x.label.hidden = true; });
+        }
         const msg = el('div');
         s.body.appendChild(msg);
         const go = button('Export', 'btn-primary cmp-export-go', async () => {
+            if (noFiles.box.checked && !allChats.box.checked && !oneChat.box.checked) {
+                fail(problem(0, null, 'Choose what to export.'), msg);
+                return;
+            }
             go.disabled = true;
             const asked = signIns;
-            const body = all.box.checked ? { all: true } : { file_ids: WS.items.map((f) => f.id) };
+            const body = all.box.checked ? { all: true } : (noFiles.box.checked ? {} : { file_ids: WS.items.map((f) => f.id) });
+            if (allChats.box.checked) body.all_chats = true;
+            else if (oneChat.box.checked) body.chat_ids = [open];
             // The size of the files listed, when they are the ones chosen (every file of the case is counted by the
             // server only).
-            const listed = all.box.checked ? null : WS.items.reduce((n, f) => n + (Number(f.size) || 0), 0);
+            const listed = all.box.checked || noFiles.box.checked ? null : WS.items.reduce((n, f) => n + (Number(f.size) || 0), 0);
             let closed = false;
             try {
                 // Too large to read whole, and no download to write it into: refused before it is prepared, so no
@@ -2113,6 +2436,8 @@
 
     async function fetchInto(prepared, caseId, name, mine, asked) {
         const ctl = mine.ctl;
+        const what = (prepared.files || !prepared.chats ? [plural(prepared.files, 'file')] : [])
+            .concat(prepared.chats ? [plural(prepared.chats, 'conversation')] : []).join(' and ');
         const large = !(Number(prepared.bytes) <= readWholeMost());
         if (large) {
             mine.sink = typeof dvOpenDownloadSink === 'function'
@@ -2130,7 +2455,7 @@
         }
         if (typeof dvTryStandardStreamedDownload === 'function') {
             const streamed = await dvTryStandardStreamedDownload(resp, name, null, 'application/zip', ctl, sink);
-            if (streamed === true) { ok('Exporting ' + plural(prepared.files, 'file') + ' into ' + name + '.'); return; }
+            if (streamed === true) { ok('Exporting ' + what + ' into ' + name + '.'); return; }
             if (streamed === 'failed') throw problem(0, null, 'The export stopped before it was complete; it was recorded as stopped.');
         }
         if (large) {
@@ -2148,7 +2473,7 @@
         a.click();
         a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 60000);
-        ok('Exported ' + plural(prepared.files, 'file') + ' into ' + name + '.');
+        ok('Exported ' + what + ' into ' + name + '.');
     }
 
     // ---- the case log -------------------------------------------------------------------------------------------------

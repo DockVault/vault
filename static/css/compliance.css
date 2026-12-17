@@ -117,6 +117,36 @@
 }
 .compliance .cmp-watermark span { padding: 18px 24px; white-space: nowrap; }
 
+/* The case's conversations: the list, and the messages of the one open. */
+.compliance .cmp-ws-chats {
+    grid-column: 1 / -1; display: grid; grid-template-columns: minmax(200px, 300px) minmax(0, 1fr);
+    gap: var(--space-md); align-items: start;
+}
+.compliance .cmp-ws-chats[hidden] { display: none; }
+.compliance .cmp-chat-list { display: flex; flex-direction: column; min-width: 0; }
+.compliance .cmp-chat-item {
+    display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 8px 6px; text-align: left;
+    white-space: normal; overflow-wrap: anywhere; border-bottom: 1px solid var(--surface-3); border-radius: 0;
+}
+.compliance .cmp-chat-item.active { background: var(--active-overlay); }
+.compliance .cmp-chat-read { min-width: 0; }
+.compliance .cmp-chat-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.compliance .cmp-chat-head strong { margin-right: auto; min-width: 0; overflow-wrap: anywhere; }
+.compliance .cmp-chat-back { display: none; }
+.compliance .cmp-chat-people { margin: 4px 0; overflow-wrap: anywhere; }
+.compliance .cmp-chat-stage {
+    position: relative; overflow: hidden; padding: 8px 12px; border: 1px solid var(--surface-3);
+    border-radius: var(--radius-md); background: var(--surface-1);
+}
+.compliance .cmp-chat-msg { padding: 6px 0; border-bottom: 1px solid var(--surface-3); }
+.compliance .cmp-chat-msg:last-child { border-bottom: 0; }
+.compliance .cmp-chat-msg.is-system { color: var(--text-tertiary); font-size: var(--text-sm); }
+.compliance .cmp-chat-msg.is-removed { border-left: 3px solid var(--warning); padding-left: 8px; }
+.compliance .cmp-chat-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.compliance .cmp-chat-mark { margin-left: 8px; color: var(--text-secondary); }
+.compliance .cmp-chat-was { padding-left: 12px; }
+.cmp-pick-room { margin-top: 6px; color: var(--text-secondary); }
+
 @media (max-width: 1100px) {
     .compliance .cmp-ws-main { grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); }
     .compliance .cmp-ws-tree { grid-column: 1 / -1; }
@@ -130,6 +160,10 @@
 .compliance .cmp-ws.cmp-ws-phone[data-screen="file"] .cmp-ws-files { display: none; }
 .compliance .cmp-ws.cmp-ws-phone .cmp-ws-tools { margin-left: 0; }
 .compliance .cmp-ws.cmp-ws-phone .cmp-keys { display: none; }
+.compliance .cmp-ws.cmp-ws-phone .cmp-ws-chats { grid-template-columns: minmax(0, 1fr); }
+.compliance .cmp-ws.cmp-ws-phone .cmp-chat-back { display: inline-flex; }
+.compliance .cmp-ws.cmp-ws-phone .cmp-ws-chats:not([data-reading=""]) .cmp-chat-list { display: none; }
+.compliance .cmp-ws.cmp-ws-phone .cmp-ws-chats[data-reading=""] .cmp-chat-read { display: none; }
 
 @media (max-width: 640px) {
     /* Tables become cards: each cell on its own line, its column's name before it. */

@@ -126,6 +126,9 @@ def test_non_admin_does_not_see_system_status(page: Page, admin, role):
     try:
         reqs = _health_requests(page)
         _login(page, u["_username"], u["_password"])
+        if role == "external":      # opens on the rooms they are in; the dashboard is asked for by hand
+            expect(page.locator("#rooms-section")).to_be_visible(timeout=10000)
+            page.evaluate("() => navigateToSection('dashboard')")
         _expect_non_admin_dashboard(page)
         page.wait_for_timeout(1500)  # let any stray fetch fire before asserting absence
         assert not reqs, f"non-admin should not request /health, got {reqs}"
