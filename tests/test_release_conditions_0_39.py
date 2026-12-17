@@ -419,3 +419,40 @@ def test_only_the_listed_row_asks_for_0_39_0():
     for path in (ROOT / "app").rglob("*.py"):
         for version in re.findall(r'(?m)^INTRODUCED = "([0-9]+\.[0-9]+\.[0-9]+)"$', path.read_text(encoding="utf-8")):
             assert rc._version_key(version) <= rc._version_key(rc.SOURCE_FLOOR), (path, version)
+
+
+# --------------------------------------------------------------------------- the line's first published release
+
+def test_the_edge_into_the_first_published_release_carries_the_conditions_naming_it():
+    """0.39.1 is 0.39.0's changes, published: from 0.38.2 it asks what the edge into 0.39.0 asks, the checkout moved
+    to v0.39.1; from 0.39.0 nothing. Mutation: a condition left naming v0.39.0, dropped, or given to the edge from
+    0.39.0; the edge from 0.39.0 gone or asking a backup: caught."""
+    matrix = _matrix()
+    assert rc.published_edge_problems(matrix) == []
+    (below,) = [e for e in matrix["edges"] if e["to"] == rc.PUBLISHED_AS and e["from"] != rc.INTO]
+    checkout = next(c for c in below["conditions"] if c["id"] == "host-tools-need-the-new-checkout")["summary"]
+    assert "git checkout v0.39.1" in checkout and "v0.39.0" not in checkout
+    assert all(rc.INTO not in c["summary"] for c in below["conditions"])
+    for change in (lambda m, e: e["conditions"][-1].update(summary=rc.SUMMARY["host-tools-need-the-new-checkout"]),
+                   lambda m, e: e["conditions"].pop(),
+                   lambda m, e: e.update(requires_backup=True),
+                   lambda m, e: e.update({"from": "0.38.1"}),
+                   lambda m, e: m["edges"].remove(next(x for x in m["edges"] if x["to"] == rc.PUBLISHED_AS
+                                                       and x["from"] == rc.INTO)),
+                   lambda m, e: next(x for x in m["edges"] if x["to"] == rc.PUBLISHED_AS
+                                     and x["from"] == rc.INTO).update(conditions=list(rc.KEPT)),
+                   lambda m, e: m["edges"].remove(e)):
+        data = copy.deepcopy(matrix)
+        (edge,) = [e for e in data["edges"] if e["to"] == rc.PUBLISHED_AS and e["from"] != rc.INTO]
+        change(data, edge)
+        assert rc.published_edge_problems(data), change
+
+
+def test_the_unpublished_release_is_declared_so_and_the_published_one_is_the_newest():
+    matrix = _matrix()
+    unpublished, published = matrix["versions"][rc.INTO], matrix["versions"][rc.PUBLISHED_AS]
+    assert unpublished["notes"].startswith("Not published.") and unpublished["support"] == {"eol": True, "secure": True}
+    assert published["support"] == {"eol": False, "secure": True}
+    assert published["released"] >= unpublished["released"]
+    assert matrix["lines"]["0.38"]["security_fixes_until"] == published["released"]
+    assert max(matrix["versions"], key=rc._version_key) == rc.PUBLISHED_AS

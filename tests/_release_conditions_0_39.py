@@ -231,3 +231,45 @@ def with_the_release(matrix: dict) -> dict:
                      ".".join(INTO.split(".")[:2]): {"security_fixes_until": None}}
     data["edges"].append(edge(newest))
     return data
+
+
+# 0.39.0 was tagged but not published (the arm64 scan stopped its release run); 0.39.1, the same changes, is the
+# line's first published release. The edge into it from below INTO carries the same conditions, naming 0.39.1 where
+# they name INTO (the checkout to move to, and the release a feature comes with); the edge from INTO carries none, as
+# the two hold the same code.
+PUBLISHED_AS = "0.39.1"
+
+
+def published_condition(cid: str) -> dict:
+    """The condition ``cid`` as the edge into PUBLISHED_AS carries it."""
+    return {key: value.replace(INTO, PUBLISHED_AS) if key == "summary" else value
+            for key, value in condition(cid).items()}
+
+
+def published_edge_problems(matrix: dict) -> list:
+    """What the edges into PUBLISHED_AS lack, as a list of sentences; empty when the matrix does not declare it, or
+    when there is exactly one edge into it from INTO, carrying no condition, and every other edge into it that can be
+    taken leaves from SOURCE_FLOOR or later, below INTO, and is EDGE carrying every condition as published_condition
+    gives it, in order."""
+    if PUBLISHED_AS not in matrix.get("versions", {}):
+        return []
+    edges = [e for e in matrix.get("edges", []) if e.get("to") == PUBLISHED_AS and e.get("kind") != "blocked"]
+    problems = []
+    same = [e for e in edges if e.get("from") == INTO]
+    if [{k: v for k, v in e.items() if k != "from"} for e in same] != [
+            {"to": PUBLISHED_AS, "kind": "direct", "reversible": True, "requires_backup": False}]:
+        problems.append(f"the edge {INTO} -> {PUBLISHED_AS} is not one direct, reversible step with no backup "
+                        "and no condition")
+    below = [e for e in edges if e.get("from") != INTO]
+    if not below:
+        problems.append(f"no edge that can be taken goes into {PUBLISHED_AS} from below {INTO}")
+    kept = [published_condition(cid) for cid in CONDITIONS]
+    for found in below:
+        where = f"the edge {found.get('from')} -> {PUBLISHED_AS}"
+        if not _version_key(SOURCE_FLOOR) <= _version_key(found["from"]) < _version_key(INTO):
+            problems.append(f"{where} leaves from outside {SOURCE_FLOOR} up to {INTO}")
+        problems += [f"{where} has {key} {found.get(key)!r}, not {value!r}"
+                     for key, value in EDGE.items() if key not in ("from", "to") and found.get(key) != value]
+        if found.get("conditions", []) != kept:
+            problems.append(f"{where} does not carry the conditions of the edge into {INTO}, naming {PUBLISHED_AS}")
+    return problems
