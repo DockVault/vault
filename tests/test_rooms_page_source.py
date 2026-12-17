@@ -67,6 +67,9 @@ def test_the_invitation_token_leaves_the_address_bar_first_and_is_never_stored()
     assert flow.count(", stored)") == 1
     join = flow[flow.index("'/room-invitations/join'"):]
     assert join.index(", stored)") < join.index("\n")
+    # An address another sign-up holds unconfirmed: taken only by a press of its own button, after the server said so.
+    assert "take_address: takeAddress" in flow and "() => account(true))" in flow and "() => account(false))" in flow
+    assert "take.hidden = e.code !== 'unconfirmed_sign_up'" in flow
     for path in ("'/room-invitations/look'", "'/room-invitations/code'", "'/room-invitations/accept'"):
         line = flow[flow.index(path):]
         line = line[:line.index("\n")]

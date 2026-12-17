@@ -62,10 +62,11 @@ _LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 
 
 class RoomError(Exception):
-    def __init__(self, status: int, detail: str):
+    def __init__(self, status: int, detail: str, code: Optional[str] = None):
         super().__init__(detail)
         self.status = status
         self.detail = detail
+        self.code = code            # what a page tells apart from other refusals of this status (UNCONFIRMED_SIGN_UP)
 
 
 # --------------------------------------------------------------------------- who may use rooms
@@ -1658,13 +1659,37 @@ def _join(db, inv, user, *, new_account: bool = False) -> None:
     inv.accepted_user_id = user.id
 
 
-def accept_as_new(db, token, *, code, username: str, password_hash: str):
+# An account holds the invitation's address and never proved it: whoever has the code may take the address from it.
+UNCONFIRMED_SIGN_UP = "unconfirmed_sign_up"
+
+
+def _unconfirmed_sign_up(db, address):
+    """The account that holds ``address``, when a person signed up with it and nobody ever confirmed it: their own
+    word against the code sent to that mailbox. None for any other: an address the vault confirmed, an account an
+    administrator, an invitation or a provider made, an administrator's or an outside one, and one that was
+    deactivated or locked (what an administrator stopped is not undone by a room's invitation)."""
+    from app.core import email_confirmation, privileged_accounts
+    from app.core.email_identity import find_user_by_email
+    from app.core.models import ExternalIdentity, RoleEnum
+    user = find_user_by_email(db, address)
+    if (user is None or user.role != RoleEnum.USER or user.created_by is not None or not user.is_active
+            or user.is_locked or getattr(user, "sso_only", False) or email_confirmation.confirmed(user)
+            or privileged_accounts.kind(db, user) is not None
+            or db.query(ExternalIdentity.id).filter(ExternalIdentity.user_id == user.id).first() is not None):
+        return None
+    return user
+
+
+def accept_as_new(db, token, *, code, username: str, password_hash: str, take_address: bool = False):
     """Use an invitation to make an account from outside the vault, its address proven by the code, and put it in
-    the room. The username and the password were checked by the caller. Returns ``(account, room id)``."""
+    the room. The username and the password were checked by the caller. Returns ``(account, room id)``.
+
+    ``take_address``: the person says the sign-up that holds the address unconfirmed is not theirs (_make_guest); the
+    account's ``taken_from`` is then that sign-up's id, else None."""
     inv = _hold_invitation(db, token)
     _spend_code(db, inv, code)
     try:
-        return _make_guest(db, inv, username, password_hash)
+        return _make_guest(db, inv, username, password_hash, take_address)
     except RoomError:
         db.rollback()       # nothing of the attempt stays: no account, the code not spent
         raise
@@ -1690,12 +1715,22 @@ def _name_it_last(db, user) -> None:
         raise RoomError(503, "The vault is busy. Try again in a moment.")
 
 
-def _make_guest(db, inv, username, password_hash):
+def _make_guest(db, inv, username, password_hash, take_address=False):
+    """The account. An unconfirmed sign-up that holds the address loses it when ``take_address`` says so: only the
+    address, in this transaction. The sign-up itself is never handed over, since whoever made it knows its password."""
     from sqlalchemy.exc import IntegrityError
     from app.core import email_confirmation
     from app.core.email_identity import email_in_use
     from app.core.models import RoleEnum, Room, User
     from app.core.username_identity import username_in_use
+    holder = _unconfirmed_sign_up(db, inv.email)
+    if holder is not None:
+        if not take_address:
+            raise RoomError(409, "Someone signed up with this address and never confirmed it. If that was you, sign in "
+                                 "with that account, then open the invitation again. If it was not, take the address: "
+                                 "that account stays, without it.", code=UNCONFIRMED_SIGN_UP)
+        holder.email = None
+        db.flush()              # before the new account's row: the address is unique
     if email_in_use(db, inv.email):
         raise RoomError(409, "An account already has this address. Sign in with it, then open the invitation again.")
     if username_in_use(db, username) or email_in_use(db, username):
@@ -1717,6 +1752,7 @@ def _make_guest(db, inv, username, password_hash):
         db.commit()
     except IntegrityError:              # an account made meanwhile holds the name, byte for byte, or the address
         raise RoomError(409, JUST_TAKEN)
+    user.taken_from = holder.id if holder is not None else None     # not a column: for the caller's record
     return user, inv.room_id
 
 

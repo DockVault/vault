@@ -1249,6 +1249,123 @@ def test_a_taken_username_or_address_makes_no_account(deal):
         assert db.query(m.User).filter(m.User.email == "nina@acme.example").count() == 0
 
 
+def test_the_code_takes_the_address_from_a_sign_up_that_never_proved_it(deal):
+    """Anyone can sign up with an address that is not theirs. Who holds the invitation and the code sent to it reads
+    that mailbox: the new account gets the address, and the sign-up keeps all else, its account never handed over.
+    Asked first: the sign-up may be the same person's. Mutations: taken without asking, the code spent by the
+    question, or an account of another kind, confirmed, made by an administrator or a provider's: caught."""
+    w = deal
+    with w.factory() as db:
+        squat = m.User(username="squatter", email="nina@acme.example", password_hash="s" * 60, role=m.RoleEnum.USER)
+        db.add(squat)
+        db.commit()
+        squat_id = squat.id
+    inv_id, token = _invite(w, w.rid, w.ada, "nina@acme.example")
+    code = _code(w, token)
+
+    def accept(db, **kw):
+        return R.accept_as_new(db, token, code=code, username="nina", password_hash="h" * 60, **kw)
+    with w.factory() as db:
+        with pytest.raises(R.RoomError) as asked:
+            accept(db)
+        assert (asked.value.status, asked.value.code) == (409, R.UNCONFIRMED_SIGN_UP)
+        # Nothing is said, or taken, without the code.
+        with pytest.raises(R.RoomError) as wrong:
+            R.accept_as_new(db, token, code="000000" if code != "000000" else "111111", username="nina",
+                            password_hash="h" * 60, take_address=True)
+        assert (wrong.value.detail, wrong.value.code) == (R.WRONG_CODE, None)
+
+    def kept(change):
+        """The sign-up with ``change`` made to it is no unconfirmed sign-up: its address stays."""
+        with w.factory() as db:
+            db.info.clear()
+            change(db, db.get(m.User, squat_id))
+            db.commit()
+        with w.factory() as db:
+            with pytest.raises(R.RoomError) as refused:
+                accept(db, take_address=True)
+            assert (refused.value.status, refused.value.code) == (409, None), refused.value.detail
+            assert db.get(m.User, squat_id).email == "nina@acme.example"
+
+    def back(change):
+        with w.factory() as db:
+            change(db, db.get(m.User, squat_id))
+            db.commit()
+    kept(lambda db, u: email_confirmation.confirm(u))
+    back(lambda db, u: (setattr(u, "email_confirmed_at", None), setattr(u, "email_confirmed_for", None)))
+    for field, value, was in (("created_by", w.ada, None), ("role", m.RoleEnum.ADMIN, m.RoleEnum.USER),
+                              ("role", m.RoleEnum.EXTERNAL, m.RoleEnum.USER), ("is_active", False, True),
+                              ("is_locked", True, False), ("sso_only", True, False)):
+        kept(lambda db, u: setattr(u, field, value))
+        back(lambda db, u: setattr(u, field, was))
+    provider = uuid.uuid4()
+    with w.factory() as db:
+        db.add(m.SsoProvider(id=provider, kind="oidc", name="A provider"))
+        db.commit()
+    kept(lambda db, u: db.add(m.ExternalIdentity(user_id=u.id, provider_id=provider, issuer="i", subject="s",
+                                                 subject_source="oidc:sub", linked_by="self")))
+    back(lambda db, u: db.query(m.ExternalIdentity).delete())
+
+    with w.factory() as db:
+        made, room_id = accept(db, take_address=True)
+        assert room_id == w.rid and made.id != squat_id and made.email == "nina@acme.example"
+        assert email_confirmation.confirmed(made) and made.taken_from == squat_id
+        squat = db.get(m.User, squat_id)
+        assert squat.email is None and squat.username == "squatter" and squat.password_hash == "s" * 60
+        assert squat.is_active and R.membership(db, w.rid, squat_id) is None
+    assert _inv(w, inv_id).accepted_user_id == made.id
+
+
+def test_the_route_asks_before_it_takes_an_address_and_tells_the_sign_up(deal, monkeypatch):
+    """The question has a code of its own for the page; the sign-up hears of it in the app, never by email (the
+    address is somebody else's), and the record names it."""
+    import importlib
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from app.api import rooms_router as RR
+    api = importlib.import_module("app.api.api_server")
+    w = deal
+    with w.factory() as db:
+        squat = m.User(username="squatter", email="nina@acme.example", password_hash="s" * 60, role=m.RoleEnum.USER)
+        db.add(squat)
+        db.commit()
+        squat_id = squat.id
+    _, token = _invite(w, w.rid, w.ada, "nina@acme.example")
+    code = _code(w, token)
+    told, recorded = [], []
+    monkeypatch.setattr(RR, "_public_charge", lambda *a, **k: None)
+    monkeypatch.setattr(RR, "_audit_public", lambda db, req, action, room, details, **k: recorded.append((action, details)))
+    monkeypatch.setattr(api, "_validate_password_policy", lambda *a, **k: None)
+    monkeypatch.setattr(api, "_notify_users", lambda ids, ntype, **k: told.append((ids, k["title"])))
+    monkeypatch.setattr(api, "_fire_action_email", lambda *a, **k: pytest.fail("an email"))
+    body = dict(token=token, code=code, username="nina", password="Aa1!" + uuid.uuid4().hex)
+    with w.factory() as db:
+        with pytest.raises(HTTPException) as asked:
+            RR.accept_invitation(RR.InvitationAccount(**body), SimpleNamespace(), db)
+        assert asked.value.status_code == 409 and asked.value.detail["code"] == "unconfirmed_sign_up"
+        assert "never confirmed it" in asked.value.detail["message"] and not told and not recorded
+    with w.factory() as db:
+        assert RR.accept_invitation(RR.InvitationAccount(**body, take_address=True), SimpleNamespace(), db) == {
+            "ok": True, "username": "nina"}
+    assert told == [([str(squat_id)], "Your account's email address was removed")]
+    assert recorded == [("room_invitation_accepted", {"new_account": True, "address_taken_from": str(squat_id)})]
+
+
+def test_an_address_is_not_taken_by_an_acceptance_that_fails(deal):
+    """A username somebody has, after the address was let go: the sign-up has its address again."""
+    w = deal
+    with w.factory() as db:
+        db.add(m.User(username="squatter", email="nina@acme.example", password_hash="s" * 60, role=m.RoleEnum.USER))
+        db.commit()
+    _, token = _invite(w, w.rid, w.ada, "nina@acme.example")
+    code = _code(w, token)
+    with w.factory() as db:
+        assert _status(R.accept_as_new, db, token, code=code, username="bob", password_hash="h" * 60,
+                       take_address=True) == (409, "That username is taken.")
+    with w.factory() as db:
+        assert db.query(m.User.email).filter(m.User.username == "squatter").scalar() == "nina@acme.example"
+
+
 def test_an_account_with_the_address_joins_signed_in(deal):
     w = deal
     _, token = _invite(w, w.rid, w.ada, "erin@acme.example")

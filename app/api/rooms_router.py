@@ -724,6 +724,9 @@ class InvitationAccount(InvitationToken):
     code: str = Field(..., max_length=16)
     username: str = Field(..., min_length=3, max_length=50)
     password: str = Field(..., min_length=8, max_length=1024)
+    # Take the address from a sign-up that holds it and never confirmed it: asked of the person after the answer 409
+    # whose detail's code is rooms.UNCONFIRMED_SIGN_UP.
+    take_address: bool = False
 
 
 def _public_charge(request, token: str, *, per_token: int = 10) -> None:
@@ -802,11 +805,31 @@ def accept_invitation(body: InvitationAccount, request: Request, db: Session = D
     _validate_password_policy(db, body.password)
     try:
         user, room_id = rooms.accept_as_new(db, body.token, code=body.code, username=username,
-                                            password_hash=hash_password(body.password))
+                                            password_hash=hash_password(body.password),
+                                            take_address=body.take_address)
     except rooms.RoomError as exc:
+        if exc.code is not None:
+            raise HTTPException(status_code=exc.status, detail={"code": exc.code, "message": exc.detail})
         _raise(exc)
-    _audit_public(db, request, "room_invitation_accepted", room_id, {"new_account": True}, user=user)
-    return {"ok": True, "username": user.username}
+    answer = {"ok": True, "username": user.username}
+    taken_from = user.taken_from
+    _audit_public(db, request, "room_invitation_accepted", room_id,
+                  {"new_account": True, **({"address_taken_from": str(taken_from)} if taken_from else {})}, user=user)
+    if taken_from:
+        _tell_the_sign_up(db, taken_from)
+    return answer
+
+
+def _tell_the_sign_up(db, user_id) -> None:
+    """In the app only: an email would go to the address the account no longer has."""
+    try:
+        from app.api.api_server import _notify_users
+        _notify_users([str(user_id)], "account_changed", title="Your account's email address was removed",
+                      body="Someone confirmed that the address is theirs, with a code sent to it, and your account had "
+                           "never confirmed it. Everything else stays as it is. Set another address in your profile.",
+                      target="#profile")
+    except Exception:  # noqa: BLE001
+        pass
 
 
 @router.post("/room-invitations/join")

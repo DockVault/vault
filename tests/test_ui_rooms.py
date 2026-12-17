@@ -208,6 +208,26 @@ def test_an_invitation_link_opens_its_own_page(page: Page, people):
     # Nothing was made: the invitation is still open.
     assert _ok(ada.get(f"/rooms/{rid}/invitations"))["invitations"][0]["state"] == "open"
 
+    # A sign-up holds the address and never confirmed it (the server's answer, given here): the page offers to take
+    # the address, and sends that only when its own button is pressed.
+    take = page.locator("#invite-card-body button:has-text('That sign-up is not mine')")
+    expect(take).to_be_hidden()
+    sent = []
+
+    def answer(route):
+        sent.append(route.request.post_data_json["take_address"])
+        if sent[-1]:
+            route.fulfill(status=200, json={"ok": True, "username": "nina"})
+        else:
+            route.fulfill(status=409, json={"detail": {"code": "unconfirmed_sign_up", "message": "Is it yours?"}})
+    page.route("**/room-invitations/accept", answer)
+    page.click("#invite-card-body button:has-text('Make my account and join')")
+    expect(card.locator(".alert-error")).to_have_text("Is it yours?")
+    expect(take).to_be_visible()
+    take.click()
+    expect(card).to_contain_text("Your account nina is made and in the room")
+    assert sent == [False, True]
+
 
 def test_the_second_factor_rule_needs_the_admins_own_second_factor(page: Page, people, errors):
     ada, ada_u = people("ada")

@@ -953,8 +953,10 @@
             let data = null;
             try { data = await res.json(); } catch (_) { data = null; }
             if (!res.ok) {
-                const err = new Error((data && typeof data.detail === 'string') ? data.detail : 'Something went wrong.');
+                const detail = data ? data.detail : null;
+                const err = new Error(typeof detail === 'string' ? detail : (detail && detail.message) || 'Something went wrong.');
                 err.status = res.status;
+                err.code = (detail && detail.code) || null;
                 throw err;
             }
             return data;
@@ -1012,17 +1014,23 @@
         }
         const user = field('Username', 'text', 'username');
         const pass = field('Password', 'password', 'new-password');
-        const make = btn('btn btn-primary w-full', 'Make my account and join', async () => {
+        const account = async (takeAddress) => {
             make.disabled = true;
+            take.hidden = true;
             try {
                 const out = await call('/room-invitations/accept', { token, code: code.input.value.trim().toLowerCase(),
-                    username: user.input.value.trim(), password: pass.input.value });
+                    username: user.input.value.trim(), password: pass.input.value, take_address: takeAddress });
                 body.replaceChildren(el('div', 'alert alert-success',
                     `Your account ${out.username} is made and in the room. Sign in with its username and password.`));
                 body.appendChild(btn('btn btn-primary w-full', 'Sign in', () => { location.href = '/'; }));
-            } catch (e) { refused(e.message); make.disabled = false; }
-        });
-        body.append(user.row, pass.row, make);
+            } catch (e) { refused(e.message); make.disabled = false; take.hidden = e.code !== 'unconfirmed_sign_up'; }
+        };
+        const make = btn('btn btn-primary w-full', 'Make my account and join', () => account(false));
+        // Only after the server says so: a sign-up holds the address and never confirmed it.
+        const take = btn('btn btn-secondary w-full mt-sm', 'That sign-up is not mine: take the address and join',
+            () => account(true));
+        take.hidden = true;
+        body.append(user.row, pass.row, make, take);
     }
 
     function field(label, type, autocomplete) {

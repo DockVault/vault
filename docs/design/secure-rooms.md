@@ -76,6 +76,12 @@ address, and then either makes an account (a username and a password) or, alread
 same address, joins with that account. The address is therefore always proven. Without mail set up, a new guest
 cannot prove an address; the invitations page says so.
 
+Someone may have signed up with the address and never confirmed it. The page then asks whether that sign-up is theirs
+(sign in with it and join) or not: the new account takes the address, and the sign-up keeps everything else and is told
+in the app. The sign-up itself is never handed over, since whoever made it knows its password. Any other account keeps
+its address: a confirmed one, one an administrator, an invitation or a provider made, an administrator's, and one that
+is deactivated or locked.
+
 Limits: 200 open invitations in a room, 50 made in a room an hour, 5 to one address in a room a day by one inviter,
 5 wrong codes per code, a code every 60 seconds at most. An invitation to an address that has one open already replaces
 it only when its maker may withdraw the old one (an admin, or whoever made it). Tokens and codes are kept as digests.
