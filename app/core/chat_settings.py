@@ -31,7 +31,7 @@ from app.core import settings_registry as registry
 
 GROUP = "chat"
 PAGE = "chat"
-SINCE = "0.39.0"
+SINCE = "0.40.0"
 # The fixed step-up a change of any setting on the Chat page asks for (second_factor_actions.FIXED_STEP_UP_ACTIONS).
 STEP_UP = "admin.chat.write"
 

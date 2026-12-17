@@ -58,7 +58,7 @@ def test_the_invitation_token_leaves_the_address_bar_first_and_is_never_stored()
     block = app[i:i + 600]
     assert block.index("history.replaceState") < block.index("initInviteFlow(")
     # Before the account invitation and the reset link, and before any session is opened.
-    assert i < app.index("get('invite')") < app.index("get('reset')")
+    assert i < app.index("get('invite')") < app.index("const resetToken = _takeResetLink();")
     flow = _function(_read("static", "js", "rooms.js"), "initInviteFlow")
     for store in ("localStorage.setItem", "sessionStorage.setItem", "document.cookie"):
         assert store not in flow, store

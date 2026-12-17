@@ -25,7 +25,7 @@ from app.core import settings_registry as registry
 
 GROUP = "rooms"
 PAGE = "chat"
-SINCE = "0.39.0"
+SINCE = "0.40.0"
 # A change of any of them asks the administrator's password again, as the chat's own settings on the same page do.
 STEP_UP = "admin.chat.write"
 
