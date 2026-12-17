@@ -7,19 +7,24 @@ Compliance page's own; nothing here weakens one.
 
 ## 1. What a case names
 
-- **A person's chats**, when the case names the person (a custodian) and asks for chats. They are the conversations the
-  person is in: between two people, groups, and the channels of secure rooms, from the moment the person joined each
-  until they left it.
-- **A secure room**, a scope of its own (`room`). It stands for the room's vaults, and with chats for every channel of
-  the room, whoever is in it.
+Three scopes were added to the vaults, folders and people a case could name:
 
-Chats are asked for by themselves ("Include chats"), never by default: the approver sees the word beside the purpose,
-and a case asked for without it never reads a message. A case that names only vaults or folders cannot ask for chats:
-it names nobody whose chats they would be. The case's dates ("files from", "files to") apply to messages too, by when
-they were written. Widening a case to chats needs a new case, as any widening does.
+- **A person's chats** (`person_chats`): the conversations the person is in (between two people, groups, and the channels
+  of secure rooms), from the moment they joined each until they left it.
+- **A room's channels** (`room_chats`): every channel of the room, whoever is in it.
+- **A room's vaults** (`room`). Its channels are asked for apart.
 
-A room with no vault cannot be held by itself, as a person with none cannot: a hold stands on vaults, and the chats
-follow it. Name the people in the room instead.
+Chats are covered only when asked for, never because the person or the room's vaults are: the approver reads whose chats
+they are beside the purpose, and a case asked for without them never reads a message. A case may name chats and no
+vault. The case's dates ("files from", "files to") apply to messages too, by when they were written. Widening a case to
+chats needs a new case, as any widening does; narrowing can leave them out.
+
+**A hold names at least one vault**, and the case's chats follow it. Chats on their own can be read, not held: for a hold,
+add one of the person's or the room's vaults. A hold placed without a case can cover chats in the same way.
+
+**Finding them.** The auditor (or an administrator placing a hold) looks a person up by name and sees how many
+conversations they are in and which secure rooms, each with its number of people, channels and vaults. A room's name shows
+only to someone who is in it. The look is recorded, as a look at a person's vaults is.
 
 ## 2. What is recorded: one table
 
@@ -64,26 +69,34 @@ Calls leave one line in the conversation (who called, when, for how long). What 
 
 ## 4. Reading
 
-The case's auditor, inside its window, opens **Chats** beside the case's vaults: the conversations covered, the people in
-each, how many messages fall in the case. A conversation is read a page at a time, oldest to newest. A message shows its
+The case's auditor, inside its window, opens **Chats** beside the case's files: the conversations covered, the people in
+each, how many messages fall in the case. A conversation is read a page at a time, from its start or from its latest
+message. A file sent in it opens in the case's viewer when the case covers a vault that holds a copy. A message shows its
 sender, time and text; one that was edited shows each earlier text with when it was replaced, and one that was deleted
 shows what it said and when it went, marked as such. An earlier text can be shown only from the moment a hold kept it.
 
 Each page read is recorded before it is answered (`case_chat_viewed`: the conversation, the first and last message, how
-many), and counts in the hourly limit on views. Hiding a message or clearing a chat "for me" changes only that person's
+many), and counts in the hourly limit on views; the list of conversations is recorded too (`case_chats_listed`, once in
+ten minutes). Hiding a message or clearing a chat "for me" changes only that person's
 view, and hides nothing from a case.
 
 ## 5. Export
 
-A case that covers chats and allows exports puts each conversation in the archive under `chats/`: a `.json` file with
-everything section 4 shows, for a machine, and a `.txt` of the same conversation, for a person. Both are listed in the
-manifest with their SHA-256, as each file is. Files sent in a chat are exported with the vault they are in, and the
-conversation names their path when they are.
+A case that covers chats and allows exports can put conversations in the archive, one or all, with files or without: under
+`chats/`, a `.json` file with everything section 4 shows, for a machine, and a `.txt` of the same conversation, for a
+person. Both are listed in the manifest with their SHA-256, as each file is. In the text a message's own lines are
+indented, so what someone wrote cannot pass for another message. A file sent in a chat is not added by its conversation:
+it is exported with the files of the vault it is in, and both name it by the same id.
+
+Every page written is checked against the case as reading it is: an export stops when the access ends or the conversation
+leaves the case, and is recorded as stopped.
 
 ## 6. Who is told
 
 - A covered person, and the admins of a covered room, are told at each step as a vault's owner is; the notice says that
-  their chats are included. They may object, and they decide nothing about the case.
+  their chats are included. They may object, and they decide nothing about the case. On **Access to my vaults** they see
+  that the case covers their chats, and each time the auditor read some: when, how many messages and, while they are
+  still in that conversation, with whom.
 - The other people in the conversations are not told, by the app or by email: telling them would tell people who are not
   part of the matter that the person is being investigated. An organisation that must tell them does so itself; the
   auditor's list of conversations names them.

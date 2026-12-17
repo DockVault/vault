@@ -13,11 +13,10 @@ import pytest
 from playwright.sync_api import Browser, expect
 
 from _auditor_helpers import forget_grants, grant_right, new_auditor_account, two_admins
-from _owner_notice_helpers import approved_case, forget_cases, owner_with_vault
-from test_api_chat import _ok, _send, _start, _wait_delivered
+from _owner_notice_helpers import approved_case, forget_cases, owner_with_vault, signed_in
+from test_api_chat import _ok, _send, _start, _upload, _wait_delivered
 from test_ui_compliance import (
-    JUSTIFICATION, NOTE, PHONE, _close, _compliance, _confirm_dialog, _errors, _fits, _login, _page, _step_up, _tab,
-    _upload)
+    JUSTIFICATION, NOTE, PHONE, _close, _compliance, _confirm_dialog, _errors, _fits, _login, _page, _step_up, _tab)
 
 pytestmark = pytest.mark.ui
 
@@ -29,12 +28,12 @@ def world(admin):
         grant_right(admins, uma["id"])
         olga, olga_c, vid = owner_with_vault(admin)
         otto = admin.create_user()
-        fid = _upload(olga_c, vid, "ledger.txt", b"the ledger", "text/plain")
+        fid = _upload(olga_c, vid, "ledger.txt", b"the ledger")
         conv = _start(olga_c, otto["id"])["id"]
         _send(olga_c, conv, "the first words")
         changed = _send(olga_c, conv, "a second thought")["id"]
         sent = _send(olga_c, conv, "see this", files=[{"vault_id": vid, "file_id": fid}])
-        _wait_delivered(olga_c, conv, sent["id"])
+        _wait_delivered(signed_in(otto), conv, sent["id"])
         made = []
         try:
             yield {"admins": admins, "uma": uma, "uma_c": uma_c, "codes": codes, "olga": olga, "olga_c": olga_c,

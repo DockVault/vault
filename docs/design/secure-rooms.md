@@ -154,7 +154,8 @@ requirement is about the vaults a person makes.
   vault: an auditor asks, an independent administrator approves, every file opened is recorded. The vault has no owner,
   so the room's admins stand where one does: none of them investigates, approves, places or confirms, each is told of
   every step, and they see it on "Access to my vaults" and may object. The room's own rules do not limit what an
-  approved case reads.
+  approved case reads. A case can name a room as a whole, for its vaults, its channels or both
+  (`chat-holds-and-export.md`).
 
 ## 8. People from outside, outside rooms
 
@@ -198,8 +199,6 @@ and column.
 - The room report (who was in the room when, who opened what), exportable and sealed.
 - Read-only access for guests after closing, until a date.
 - Calls in channels; zero-knowledge room vaults; upload requests; branding per room; watermarked previews.
-- Rooms as a scope of legal holds and compliance cases (today a hold on a room's vault or person keeps it).
-- Counting room vaults' storage against a limit.
 - Showing an administrator, before turning `externals_only_through_rooms` on, what accounts from outside hold
   outside rooms.
 - A guest changing their address.

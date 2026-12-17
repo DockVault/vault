@@ -353,7 +353,7 @@
             return;
         }
         const out = [el('p', 'text-secondary text-sm',
-            'Investigations and legal holds that concern vaults you own, or of secure rooms you are an admin of. Every file opened under a case is listed here '
+            'Investigations and legal holds that concern vaults you own, or of secure rooms you are an admin of. They can cover your chats too. Every file opened and each time messages are read under a case is listed here '
             + 'as it happens.')];
         const list = (page && page.cases) || [];
         if (!list.length) out.push(el('p', 'my-access-empty', 'No investigation or legal hold concerns your vaults.'));
@@ -1380,7 +1380,7 @@
         const from = input('date');
         const to = input('date');
         const days = input('number', { min: '1', max: '90', value: '14' });
-        const exp = check('Allow exports (copies of files, in an archive)', false);
+        const exp = check('Allow exports (copies, in an archive)', false);
         const override = check('Open vaults with a password without it (only if this server allows it)', false);
         const hold = check('Place a legal hold with it', false);
         let holdTouched = false;
@@ -2238,6 +2238,7 @@
             button('Latest', 'btn-secondary cmp-chat-latest', () => openChat(c, true)));
         const who = el('p', 'text-secondary text-sm cmp-chat-people', 'In it: '
             + (c.people || []).map((p) => (p.username || 'a deleted account') + (p.left ? ' (left)' : '')).join(', '));
+        who.hidden = !c.title && !c.room && !(c.people || []).some((p) => p.left);      // its name says who is in it
         const older = button('Earlier messages', 'btn-secondary cmp-chat-older', () => more(true));
         const newer = button('Later messages', 'btn-secondary cmp-chat-newer', () => more(false));
         older.hidden = newer.hidden = true;

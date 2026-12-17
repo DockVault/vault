@@ -345,6 +345,11 @@ hold also tells the owner). The purpose "Regulator or authority request" does no
   needs this to place a legal hold). It never shows a vault's name to someone who could not read the vault anyway,
   and each look is recorded (`case_picker_viewed`, with the id of the account looked at; a look that finds no
   such account is recorded too, as a failure, without what was looked for).
+- **Chats are covered only when a case asks for them** (0.40.0): a person's chats, or a secure room's channels, named
+  beside the vaults or on their own. The people whose chats they are, and the room's admins, are told as a vault's owner
+  is. **The other people in those conversations are not told**, although the auditor reads what they wrote: if your law or
+  your agreements require it, tell them yourself. The vault picker also shows how many conversations the account is in,
+  and the secure rooms it is in, with a room's name only for someone in it.
 - **An administrator a case concerns cannot see it on the Compliance page, but can learn of it from the Activity
   page**, which every administrator reads whole. The rows of compliance access are there with no vault or file
   name: a case asked for or approved, a hold placed (with the vault's id), and an auditor's look at the vault
@@ -357,6 +362,10 @@ hold also tells the owner). The purpose "Regulator or authority request" does no
   password later no longer has any of its recorded names revealed, including those recorded before.
 
 ### What a legal hold refuses
+
+A hold names at least one vault, and covers chats only when they were chosen with it. People go on using those chats
+as before: a message changed, deleted for everyone or removed by the retention setting is kept for the case, as it was,
+until the hold is released and its purge delay passes. A message deleted for everyone before the hold is gone.
 
 While a legal hold stands on a vault, or what it kept waits for its purge (files and folders deleted from the
 vault, and the old names of those renamed in it), the vault cannot be deleted, and a zero-knowledge vault's older

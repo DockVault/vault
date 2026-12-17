@@ -180,15 +180,13 @@ new Settings tab, Chat.
 - **End-to-end encrypted messages.** Not built, by decision: see section 7.
 - **Message search across conversations, reactions, push to a phone.** Out of scope for a first release. (Calls
   are built on `feat/calls`: `docs/design/calls.md`.)
-- **Legal hold and compliance export of chats.** Chats are not covered by a legal hold or a compliance case yet; the
-  retention setting defaults to keeping messages, so nothing is deleted unless an administrator asks.
 
 ## 7. Encryption: what is decided, what is built for later, what is left to decide
 
 **Decided.** Messages, group names and attachment names stay readable by the deployment, sealed at rest under the
 deployment key (AES-256-GCM, a key per row derived with HKDF, the field and row bound in the AAD), as a Standard vault's
-files are. The deployment can therefore keep them for audit, apply retention, and (once built) hold and export them
-for a compliance case. They are protected in transit by TLS and at rest by the seal, not end to end: whoever runs the
+files are. The deployment can therefore keep them for audit, apply retention, and hold, read and export them for a
+compliance case (`chat-holds-and-export.md`). They are protected in transit by TLS and at rest by the seal, not end to end: whoever runs the
 server with its `ENCRYPTION_KEY` can read them. Calls are encrypted between the two browsers (DTLS-SRTP), with the
 limit `docs/design/calls.md` section 4 states.
 
