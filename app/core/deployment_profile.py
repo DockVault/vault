@@ -23,6 +23,8 @@ any endpoint, on either surface:
   returns a person to them. The vault of a live upload link does not count toward a person's vaults, and counts again
   once the link ends (app/core/account_limits.py, drop_vaults_counted): its size is set aside from their storage as
   any vault's is, and what it receives counts toward the storage limit;
+- no secure rooms and no calls (REGISTERED): both need a workspace of one's own, and the people of one of these
+  deployments may be strangers to each other. Chats stay as the deployment has them, under the same discovery rules;
 - no SFTP for anyone: the SFTP server does not start and refuses every sign-in, and the app makes neither a temporary
   credential nor an SSH key; a temporary credential's web session opened before the switch is refused at its next
   request, as an ended one;
@@ -37,7 +39,8 @@ where the other start refusals are, app/core/config.py). A pinned value the .env
 
 How it holds: the general settings store keeps whatever was saved (nothing is written, so a deployment that leaves
 the profile finds its own values again); every reader of a pinned value asks overlay() of the stored settings
-(STORED), or deployment_value() for the discovery settings (DISCOVERY), so the preset is in force wherever it is read.
+(STORED), or deployment_value() for the discovery settings (DISCOVERY), and the settings registry asks
+registered_value() for the settings it stores itself (REGISTERED), so the preset is in force wherever it is read.
 The settings registry counts each pinned key as locked (settings_registry.listed_locked, beside whatever
 SETTINGS_LOCKED_KEYS names: the union, never instead), so PUT /settings takes a pinned key only at its preset value
 (which a whole-page save sends back) and refuses any other, and the Settings pages show them under "Set by your
@@ -98,6 +101,12 @@ DISCOVERY = {
 }
 
 PINNED = frozenset(STORED) | frozenset(DISCOVERY)
+
+# The pinned values of the settings the registry stores itself (app/core/settings_registry.py, managed_settings).
+REGISTERED = {
+    "rooms_enabled": False,
+    "chat_calls_enabled": False,
+}
 
 # The .env lines a personal deployment may not turn on: SFTP (run_combined.py starts its server under RUN_SFTP) and
 # the deployment's ceiling on sign-up (BRAND_ENABLE_SIGNUP; unset, the ceiling is open, and the profile closes it).
@@ -169,6 +178,11 @@ def overlay(blob, settings=None):
 def discovery_value(key: str, settings=None):
     """The preset's value of the discovery setting ``key`` under the personal profile, else None."""
     return DISCOVERY.get(key) if is_personal(settings) else None
+
+
+def registered_value(key: str, settings=None):
+    """The preset's value of the registry's setting ``key`` under the personal profile, else None."""
+    return REGISTERED.get(key) if key in REGISTERED and is_personal(settings) else None
 
 
 def shown(key: str) -> str:
@@ -294,8 +308,8 @@ def reopened(db, settings=None) -> str:
     deployment's own: what was stored, else its .env and the shipped defaults): sign-up and invitations; each person's
     default limits, and whether the storage limit counts what vaults store; each extra as the deployment offers it and
     as a person is given it by default; discovery, contacts-only sharing, and who finds and reaches a person who chose
-    nothing; temporary credentials and SFTP."""
-    from app.core import account_limits, contacts, policy_settings
+    nothing; secure rooms and calls; temporary credentials and SFTP."""
+    from app.core import account_limits, contacts, policy_settings, settings_registry
     settings = settings if settings is not None else _settings()
     blob = account_limits.stored_settings(db)
 
@@ -317,8 +331,10 @@ def reopened(db, settings=None) -> str:
             f"links {switch(policy_settings.UPLOAD_LINKS_KEY)}, and a person {_given(limits['public_links_entitled'])} "
             f"given public links by default. A person's own limits and extras stay as set. Discovery {rule.discovery}, "
             f"contacts-only sharing {_on_off(rule.contacts_only)}; a person who chose nothing is findable by "
-            f"{rule.findable} and reachable by {rule.reachable}. Temporary credentials are offered again, and SFTP "
-            f"wherever the deployment runs it (RUN_SFTP, or the split layout's SFTP container).")
+            f"{rule.findable} and reachable by {rule.reachable}. Secure rooms "
+            f"{_on_off(settings_registry.resolve('rooms_enabled'))} and calls "
+            f"{_on_off(settings_registry.resolve('chat_calls_enabled'))}. Temporary credentials are offered again, and "
+            f"SFTP wherever the deployment runs it (RUN_SFTP, or the split layout's SFTP container).")
 
 
 def refuse_component(component: str, settings=None) -> Optional[str]:

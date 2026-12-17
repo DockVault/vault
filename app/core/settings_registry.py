@@ -640,11 +640,20 @@ def locked_tokens(settings=None) -> frozenset[str]:
 
 def is_locked(spec: SettingSpec, settings=None) -> bool:
     """Whether the deployment has locked ``spec``: its key, its group or ``*`` is in SETTINGS_LOCKED_KEYS,
-    and the spec may be locked. A fixed setting is the same on every install, so nothing locks it."""
+    and the spec may be locked; or its profile pins it (DEPLOYMENT_PROFILE=personal: app/core/deployment_profile.py).
+    A fixed setting is the same on every install, so nothing locks it."""
+    if _pinned(spec, settings) is not None:
+        return True
     if not spec.lockable or spec.editable == FIXED:
         return False
     tokens = locked_tokens(settings)
     return "*" in tokens or spec.key in tokens or bool(spec.group and spec.group.lower() in tokens)
+
+
+def _pinned(spec: SettingSpec, settings=None):
+    """The value the deployment's profile holds ``spec`` at, or None when it holds it at none."""
+    from app.core import deployment_profile
+    return deployment_profile.registered_value(spec.key, settings)
 
 
 def _tokens_lock(tokens: frozenset, key: str, group: str, by_star: bool = True) -> bool:
@@ -691,6 +700,9 @@ def _stored_value(spec: SettingSpec, stored: Mapping):
 def _resolve(spec: SettingSpec, stored: Mapping, settings):
     """(value, source, deployment value, deployment source, stored value, clamped)."""
     deployment, deployment_source = deployment_value(spec, settings)
+    pinned = _pinned(spec, settings)
+    if pinned is not None:
+        return pinned, SOURCE_LOCKED, deployment, deployment_source, None, False
     locked = is_locked(spec, settings)
     admin = None if locked else _stored_value(spec, stored)
     value, source = (admin, SOURCE_ADMIN) if admin is not None else (deployment, deployment_source)

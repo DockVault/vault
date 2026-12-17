@@ -64,15 +64,18 @@ def entries(*, current: str, seen: Optional[str] = None, settings=None) -> list[
     for a locked one its value in words and the reason."""
     settings = settings if settings is not None else registry._deployment_settings()
     stored = registry._cache.rows
+    from app.core import deployment_profile
     rows = []
     for spec in registry.all_specs():
         row = _row(spec.key, spec, current, seen, "setting")
         if registry.is_locked(spec, settings):
             value = registry._resolve(spec, stored, settings)[0]
-            _lock(row, registry.shown(spec, value),
-                  reason(_spec_env(spec)) if spec.env else kept_at_default_reason())
+            if registry._pinned(spec, settings) is not None:
+                why = deployment_profile.REASON
+            else:
+                why = reason(_spec_env(spec)) if spec.env else kept_at_default_reason()
+            _lock(row, registry.shown(spec, value), why)
         rows.append(row)
-    from app.core import deployment_profile
     for listed in registry.all_listed():
         row = _row(listed.key, listed, current, seen, "listed")
         if deployment_profile.pins(listed.key, settings):

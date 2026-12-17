@@ -312,6 +312,45 @@ def test_the_union_with_settings_locked_keys(deployment):
     assert not [k for k in listed_rate if settings_registry.listed_locked(k)]
 
 
+@pytest.fixture
+def switched_on(monkeypatch):
+    """Rooms and calls as an administrator saved them: both on."""
+    monkeypatch.setattr(settings_registry._cache, "rows", {"rooms_enabled": (True, 1), "chat_calls_enabled": (True, 2)})
+
+
+def test_rooms_and_calls_are_off_on_a_personal_deployment_whatever_is_saved_and_chats_stay(deployment, switched_on):
+    """The people of a personal deployment share it with strangers: a room and a call need a workspace of one's own."""
+    from app.core import calls, chat, rooms
+    person = SimpleNamespace(is_active=True, role=m.RoleEnum.USER, id=None)
+    assert settings_registry.resolve("rooms_enabled") is True and settings_registry.resolve("chat_calls_enabled") is True
+    assert rooms.refusal(person) is None and calls.refusal(person) is None
+    deployment.profile(P.PERSONAL)
+    assert settings_registry.resolve("rooms_enabled") is False
+    assert settings_registry.resolve("chat_calls_enabled") is False
+    assert rooms.refusal(person) == "Secure rooms are turned off on this vault."
+    assert calls.refusal(person) == calls.CALLS_OFF
+    assert chat.refusal(person) is None, "people there may still message each other"
+    deployment.profile(P.STANDARD)
+    assert settings_registry.resolve("rooms_enabled") is True, "a deployment that leaves the profile finds its own value"
+
+
+def test_nobody_turns_rooms_or_calls_on_inside_a_personal_deployment(deployment, switched_on):
+    deployment.profile(P.PERSONAL)
+    for key in P.REGISTERED:
+        spec = settings_registry.spec_for(key)
+        assert settings_registry.is_locked(spec), key
+        with pytest.raises(settings_registry.SettingRefused, match="locked by the deployment"):
+            settings_registry.store(None, key, True)
+        row, = settings_registry.describe([key])
+        assert row["locked"] is True and row["value"] is False and row["source"] == "locked", row
+    rows = {r["key"]: r for r in settings_catalogue.entries(current="0.40.0")}
+    for key in P.REGISTERED:
+        assert rows[key]["locked"] and rows[key]["reason"] == P.REASON and rows[key]["value"] == "off", rows[key]
+    assert not rows["chat_enabled"]["locked"]
+    deployment.profile(P.STANDARD)
+    assert not any(settings_registry.is_locked(settings_registry.spec_for(k)) for k in P.REGISTERED)
+
+
 def test_the_settings_pages_show_the_preset_set_by_your_provider_and_take_it_back(deployment):
     root = _person(deployment, "root", role=m.RoleEnum.ADMIN)
     _save(deployment, **OTHER, app_name="Before")
@@ -320,7 +359,7 @@ def test_the_settings_pages_show_the_preset_set_by_your_provider_and_take_it_bac
     rows = {r["key"]: r for r in settings_catalogue.entries(current="0.37.0")}
     for key in P.PINNED:
         assert rows[key]["locked"] and rows[key]["reason"] == P.REASON and rows[key]["value"] == P.shown(key), key
-    assert not [k for k, r in rows.items() if r.get("reason") == P.REASON and k not in P.PINNED]
+    assert not [k for k, r in rows.items() if r.get("reason") == P.REASON and k not in P.PINNED | set(P.REGISTERED)]
     page = _get(deployment, root)
     assert {k: page[k] for k in P.STORED if k in page} == {k: v for k, v in P.STORED.items() if k in page}
     assert {k: page[k] for k in P.DISCOVERY} == P.DISCOVERY
@@ -766,7 +805,8 @@ def test_a_start_that_leaves_personal_says_so_in_activity_and_warns_what_opens_a
             "and a person is not given them by default. Public note links on, file links off and upload links on, "
             "and a person is given public links by default. A person's own limits and extras stay as set. Discovery "
             "off, contacts-only sharing off; a person who chose nothing is findable by contacts and reachable by "
-            "anyone. Temporary credentials are offered again, and SFTP wherever the deployment runs it (RUN_SFTP, or "
+            "anyone. Secure rooms on and calls off. Temporary credentials are offered again, and SFTP wherever the "
+            "deployment runs it (RUN_SFTP, or "
             "the split layout's SFTP container).") in said
     w.start(P.STANDARD)
     assert len(_profile_changed(w)) == 1 and capsys.readouterr().out == "", "the next start runs the same: nothing"
