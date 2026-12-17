@@ -2213,7 +2213,17 @@ def test_a_room_is_not_made_where_its_vaults_could_not_be(place, monkeypatch):
         assert _status(R.create, db, ada, "x") == (403, R.REQUIRES_ZERO_KNOWLEDGE)
         assert _status(R.create_vault, db, ada, rid, "x") == (403, R.REQUIRES_ZERO_KNOWLEDGE)
         assert R.create(db, _me(db, w.bob), "exempt") is not None
-        assert R.channel_vault(db, ada, rid, seat)[1] is True         # the room was made by someone it allowed
+        # Nor through a channel of a room a colleague made. Once one they do not hold has made it, Ada opens it and
+        # works in it as the room allows: the requirement is about the vaults a person makes.
+        assert _status(R.channel_vault, db, ada, rid, seat) == (403, R.CHANNEL_REQUIRES_ZERO_KNOWLEDGE)
+        assert db.query(m.Vault).filter(m.Vault.channel_id == seat).count() == 0
+    with w.factory() as db:
+        R.add_member(db, _me(db, w.ada), rid, w.bob)
+        made, new = R.channel_vault(db, _me(db, w.bob), rid, seat)
+        assert new is True
+        again, new = R.channel_vault(db, _me(db, w.ada), rid, seat)
+        assert (again.id, new) == (made.id, False)
+        assert str(made.id) in [v["id"] for v in R.vaults(db, _me(db, w.ada), rid)]
 
 
 # --------------------------------------------------------------------------- taking a room over is confirmed

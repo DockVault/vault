@@ -115,8 +115,9 @@ shared out of it.
 A room vault may be marked **read-only for guests**: people from outside see its files listed, but cannot open,
 preview, download or add any. (Unmarked, a guest may download.) Standard vaults only; zero-knowledge room vaults are
 later work. So nobody makes a room where the deployment allows zero-knowledge vaults alone, nor does a person the
-organization requires to make only those. In a room made by someone it allows, a channel's own vault is the room's,
-whoever asks for it first; such a person makes no further room vault.
+organization requires to make only those; nor does such a person make a room vault or a channel's vault in a room a
+colleague made. A vault made by someone it allows they use as everyone there does, so far as the room lets them: the
+requirement is about the vaults a person makes.
 
 ## 7. A room's life
 

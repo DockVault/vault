@@ -118,6 +118,8 @@ ROOMS_WHERE_ADMINISTERED = ("This account administers the vault: make secure roo
 ONLY_ZERO_KNOWLEDGE = ("This vault allows zero-knowledge vaults only, and a secure room's vaults are standard ones.")
 REQUIRES_ZERO_KNOWLEDGE = ("Your organization requires zero-knowledge vaults, and a secure room's vaults are standard "
                            "ones.")
+CHANNEL_REQUIRES_ZERO_KNOWLEDGE = (REQUIRES_ZERO_KNOWLEDGE + " Someone in the channel who may make standard vaults can "
+                                   "open its files first; then you can use them.")
 
 
 def vault_type_refusal(db, user=None) -> Optional[str]:
@@ -1232,13 +1234,17 @@ def create_vault(db, me, room_id, name=None):
 
 def channel_vault(db, me, room_id, channel_id):
     """``(vault, made)``: the channel's vault, made the first time someone in the channel asks for it (an open
-    room only)."""
+    room only). One the organization requires to make zero-knowledge vaults does not make it, as they make no other
+    standard vault; made by another, they use it as the room allows."""
     from app.core.models import Vault
     room, _mine, conv = _hold_channel(db, me, room_id, channel_id)
     existing = db.query(Vault).filter(Vault.channel_id == conv.id).first()
     if existing is not None:
         return existing, False
     _writable(room)
+    why = vault_type_refusal(db, me)
+    if why:
+        raise RoomError(403, CHANNEL_REQUIRES_ZERO_KNOWLEDGE if why == REQUIRES_ZERO_KNOWLEDGE else why)
     return _make_vault(db, room, channel_id=conv.id, name=CHANNEL_VAULT_NAME), True
 
 
