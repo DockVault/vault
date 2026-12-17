@@ -158,6 +158,7 @@ def _reveal_row(db, auditor, row, reason_category: str, text: str, now: datetime
     """The reveal of ``row`` (of audit_logs, or of an archive search), written through the caller's session ``db``."""
     from app.core import owner_notices
     from app.core.audit_privacy import open_name
+    from app.core.case_eligibility import owners_of
     from app.core.models import ComplianceReveal, Vault
     from app.core.security import seal_case_field
     from app.services.activity_names import _recorded_names, readable_vault_ids
@@ -191,9 +192,10 @@ def _reveal_row(db, auditor, row, reason_category: str, text: str, now: datetime
                             reason_text_enc=seal_case_field(reveal_id, text, "reveal_reason"), created_at=now))
     _audit(db, auditor, row.id, details={"event_id": str(row.id), "vault_id": str(vault_id),
                                          "reason_category": reason_category, "count": len(names)})
-    if vault.owner_id is not None:
-        owner_notices.tell_owner_of_reveal(db, vault.owner_id, auditor=auditor, vault_id=vault_id,
-                                           reason_category=reason_category, now=now)
+    for owner in owners_of(db, vault_id, vault.owner_id):       # a secure room's vault: the room's admins
+        owner_notices.tell_owner_of_reveal(db, owner, auditor=auditor, vault_id=vault_id,
+                                           reason_category=reason_category, now=now,
+                                           **({} if vault.owner_id is not None else {"of_a_room": True}))
     db.flush()
     return {"event_id": str(row.id), "vault_id": str(vault_id), "names": names, "not_in_full": sorted(not_in_full)}
 

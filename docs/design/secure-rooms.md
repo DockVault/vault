@@ -86,7 +86,7 @@ Limits: 200 open invitations in a room, 50 made in a room an hour, 5 to one addr
 5 wrong codes per code, a code every 60 seconds at most. An invitation to an address that has one open already replaces
 it only when its maker may withdraw the old one (an admin, or whoever made it). Tokens and codes are kept as digests.
 
-**Sign-in for guests is a username and a password** (owner decision). A room's admin may require that only a sign-in
+**Sign-in for guests is a username and a password**. A room's admin may require that only a sign-in
 that used a **second factor** reaches the room; turning it on needs the admin's own sign-in to have used one. A
 member shut out by the rule may still leave the room.
 
@@ -150,6 +150,11 @@ requirement is about the vaults a person makes.
   guest in another room, so erasing one room does not end their account.
 - **Legal holds**: a hold on any of the room's vaults, or on anyone in the room, keeps the whole room: it is neither
   erased by the pruner nor deleted by its admin (who is told why).
+- **Compliance cases**: a case or a hold over one of the room's vaults goes through the same recorded steps as for any
+  vault: an auditor asks, an independent administrator approves, every file opened is recorded. The vault has no owner,
+  so the room's admins stand where one does: none of them investigates, approves, places or confirms, each is told of
+  every step, and they see it on "Access to my vaults" and may object. The room's own rules do not limit what an
+  approved case reads.
 
 ## 8. People from outside, outside rooms
 

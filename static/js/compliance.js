@@ -328,7 +328,7 @@
             return;
         }
         const out = [el('p', 'text-secondary text-sm',
-            'Investigations and legal holds that concern vaults you own. Every file opened under a case is listed here '
+            'Investigations and legal holds that concern vaults you own, or of secure rooms you are an admin of. Every file opened under a case is listed here '
             + 'as it happens.')];
         const list = (page && page.cases) || [];
         if (!list.length) out.push(el('p', 'my-access-empty', 'No investigation or legal hold concerns your vaults.'));
@@ -1064,7 +1064,7 @@
         (c.vaults || []).forEach((v) => {
             const tr = el('tr', 'cmp-vault-row');
             tr.dataset.vaultId = v.vault_id;
-            cell(tr, 'Owner', v.owner || '–');
+            cell(tr, 'Owner', v.owner || (v.room ? 'A secure room' : '–'));
             cell(tr, 'Type', v.type === 'zero_knowledge' ? 'Zero-knowledge' : 'Standard');
             cell(tr, 'Covers', v.covers === 'whole' ? 'the whole vault' : (v.covers === 'folders' ? plural(v.folders, 'folder') : 'nothing now'));
             cell(tr, 'Files', v.file_count != null ? (v.file_count + ' · ' + sizeText(v.bytes)) : '');
@@ -1194,7 +1194,7 @@
         s.body.appendChild(el('p', 'text-secondary text-sm', 'A case can only be narrowed here: anything wider needs a new case.'));
         const boxes = [];
         (c.vaults || []).filter((v) => v.covers !== 'nothing').forEach((v) => {
-            const ch = check((v.owner || 'Vault') + ' · ' + (v.type === 'zero_knowledge' ? 'zero-knowledge' : 'standard') + ' · ' + v.vault_id.slice(0, 8), true);
+            const ch = check((v.owner || (v.room ? 'A secure room' : 'Vault')) + ' · ' + (v.type === 'zero_knowledge' ? 'zero-knowledge' : 'standard') + ' · ' + v.vault_id.slice(0, 8), true);
             ch.box.dataset.vaultId = v.vault_id;
             boxes.push(ch.box);
             s.body.appendChild(ch.label);

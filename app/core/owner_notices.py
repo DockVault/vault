@@ -175,6 +175,7 @@ class Facts:
     files: int = 0
     contact: Optional[str] = None
     reason: Optional[str] = None
+    rooms: int = 0          # how many of ``vaults`` are a secure room's, whose admins are told as an owner is
 
 
 def _plural(n: int, one: str, many: Optional[str] = None) -> str:
@@ -201,6 +202,9 @@ def notice_text(f: Facts) -> tuple:
     case = f"Case {f.number}" if f.number else "A case"
     your = f"{f.vaults} of your vaults"
     owned = _plural(f.vaults, "vault") + " you own"
+    if f.rooms:
+        your = owned = _plural(f.vaults, "vault") + (" of your secure rooms" if f.rooms >= f.vaults
+                                                     else " you own or of your secure rooms")
     contact = f"Questions or objections: {f.contact}." if f.contact else "Questions or objections: your administrator."
     if f.kind == ACTIVATION:
         lines = [f"{case} · Purpose: {PURPOSE_WORDS.get(f.purpose, '-')} · Legal basis: "
@@ -261,7 +265,8 @@ def notice_text(f: Facts) -> tuple:
                  contact])
     if f.kind == REVEAL:
         return ("Names in your vault's activity were revealed",
-                [f"{_who(f.auditor)} (auditor) revealed names the activity log recorded about a vault you own, for "
+                [f"{_who(f.auditor)} (auditor) revealed names the activity log recorded about "
+                 f"{'a vault of your secure rooms' if f.rooms else 'a vault you own'}, for "
                  f"{REASON_WORDS.get(f.reason, 'a stated reason')}. Each reveal is recorded with its reason; further "
                  "reveals by them in that vault today are recorded without another notice.", contact])
     return ("Compliance access to your vaults", [f"{case} changed."])
@@ -282,7 +287,8 @@ def facts(db, case, kind: str, details: Optional[Mapping] = None) -> Facts:
     d = dict(details or {})
     if case is None:
         return Facts(kind=kind, number=None, auditor=d.get("auditor"), by=d.get("by"),
-                     vaults=int(d.get("vaults") or 0), reason=d.get("reason"), contact=contact(db))
+                     vaults=int(d.get("vaults") or 0), rooms=int(d.get("rooms") or 0), reason=d.get("reason"),
+                     contact=contact(db))
 
     def when(key):
         value = d.get(key)
@@ -299,7 +305,7 @@ def facts(db, case, kind: str, details: Optional[Mapping] = None) -> Facts:
                  ends_at=when("ends_at") or case.access_ends_at, can_export=bool(case.can_export),
                  password_override=bool(case.password_override), vaults=int(d.get("vaults") or 0),
                  zero_knowledge=int(d.get("zero_knowledge") or 0), with_password=int(d.get("with_password") or 0),
-                 hold=bool(d.get("hold")), purge_after=when("purge_after"), files_opened=int(d.get("files_opened") or 0),
+                 hold=bool(d.get("hold")), rooms=int(d.get("rooms") or 0), purge_after=when("purge_after"), files_opened=int(d.get("files_opened") or 0),
                  exports=int(d.get("exports") or 0), files=int(d.get("files") or 0), contact=contact(db))
 
 
@@ -372,8 +378,8 @@ def tell_owners(db, case, kind: str, counts_by_owner: Mapping, *, now: Optional[
 
 
 def tell_owner_of_reveal(db, owner_id, *, auditor, vault_id, reason_category: str,
-                         now: Optional[datetime] = None) -> bool:
-    """Tell ``owner_id`` that ``auditor`` revealed names the log recorded about their vault ``vault_id``, once per
+                         now: Optional[datetime] = None, of_a_room: bool = False) -> bool:
+    """Tell ``owner_id`` (the vault's owner, or with ``of_a_room`` an admin of the secure room it is of) that ``auditor`` revealed names the log recorded about their vault ``vault_id``, once per
     auditor, vault and day (UTC), in the caller's transaction (the reveal's): the notification, the outbox row and
     the ``owner_notice_written`` row. A later reveal that day folds into it. Returns whether the owner was told now.
     The caller holds the auditor's row locked, so two reveals at once cannot both tell."""
@@ -387,7 +393,8 @@ def tell_owner_of_reveal(db, owner_id, *, auditor, vault_id, reason_category: st
     if db.query(ComplianceNoticeOutbox.id).filter(
             ComplianceNoticeOutbox.dedup_key == f"{key}:{owner.id}").first() is not None:
         return False
-    row_details = {"auditor": auditor.username, "reason": reason_category, "vaults": 1}
+    row_details = {"auditor": auditor.username, "reason": reason_category, "vaults": 1,
+                   **({"rooms": 1} if of_a_room else {})}
     title, body = app_text(facts(db, None, REVEAL, row_details), has_note=False)
     notify_in_transaction(db, [owner.id], title=title, body=body, dedup=key)
     address, previous = destinations(db, owner)

@@ -102,7 +102,7 @@ TEXTS = {
     NO_VAULTS: "name at least one vault",
     TOO_MANY_VAULTS: "that is more vaults than one case may hold (COMPLIANCE_MAX_CASE_VAULTS)",
     NO_SUCH_VAULT: "one of those vaults does not exist",
-    PLACER_CONCERNED: "you own one of those vaults: a hold on it must be placed by someone it does not concern",
+    PLACER_CONCERNED: "you own one of those vaults, or are an admin of its secure room: a hold on it must be placed by someone it does not concern",
     PLACE_BLOCKED: (f"a hold you placed on one of those vaults ended unconfirmed (it lapsed, or it was released) "
                     f"less than {PLACE_BLOCK_DAYS} days ago: another person must place the next one"),
     TOO_MANY_UNCONFIRMED: (f"{MAX_UNCONFIRMED_CASES} legal holds you placed are waiting for another person to "
@@ -533,12 +533,14 @@ def _owner_notices(db, case, vault_owner_pairs, kind: str, now: datetime, **deta
     and through the email outbox (app/core/owner_notices.py): the notices exist exactly when the step does, and
     a failure to write them fails the step."""
     from app.core import owner_notices
+    from app.core.case_eligibility import owners_of
     by_owner = {}
     for vault_id, owner_id in vault_owner_pairs:
-        if owner_id is not None:
-            by_owner.setdefault(str(owner_id), set()).add(str(vault_id))
-    owner_notices.tell_owners(db, case, kind, {owner: {"vaults": len(vaults)} for owner, vaults in by_owner.items()},
-                              now=now, details=details)
+        for owner in owners_of(db, vault_id, owner_id):
+            by_owner.setdefault(str(owner), {})[str(vault_id)] = owner_id is None
+    owner_notices.tell_owners(db, case, kind, {
+        owner: {"vaults": len(vaults), **({"rooms": sum(vaults.values())} if any(vaults.values()) else {})}
+        for owner, vaults in by_owner.items()}, now=now, details=details)
 
 
 def queue(db, notice: dict) -> None:
@@ -666,6 +668,7 @@ def place_hold_only(db, placer, vault_ids: Iterable, *, purpose: str, legal_basi
     """Open a hold-only case holding ``vault_ids`` at once, placed by ``placer``, in the caller's transaction (the
     caller commits). Raises HoldRefused."""
     from app.core import auditor_rights, case_numbers
+    from app.core.case_eligibility import owners_of
     from app.core.models import (ComplianceCase, ComplianceCasePerson, ComplianceCaseScope, ComplianceCaseVault,
                                  LegalHoldVault)
     from app.core.security import seal_case_field
@@ -692,7 +695,7 @@ def place_hold_only(db, placer, vault_ids: Iterable, *, purpose: str, legal_basi
     if accounts_gone(db, [placer.id]):
         raise HoldRefused(NOT_ALLOWED, code=403)
     vaults = _lock_vaults(db, ids)
-    owners = {str(v.owner_id) for v in vaults if v.owner_id is not None}
+    owners = {str(person) for v in vaults for person in owners_of(db, v.id, v.owner_id)}
     if str(placer.id) in owners:
         raise HoldRefused(PLACER_CONCERNED, code=403)
     sftp_guard(db)

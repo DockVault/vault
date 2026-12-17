@@ -215,6 +215,21 @@ class Entry:
     credential: Optional[bytes] = None
 
 
+def owners_counted(db, files) -> dict:
+    """{owner: {files, vaults, rooms}} of ``files`` (each vault with how many of its files): who is told of an export.
+    A secure room's vault counts for each of the room's admins."""
+    from app.core.case_eligibility import owners_of
+    out = {}
+    for vault, n in files:
+        for owner in owners_of(db, vault.id, vault.owner_id):
+            c = out.setdefault(str(owner), {"files": 0, "vaults": 0})
+            c["files"] += n
+            c["vaults"] += 1
+            if vault.owner_id is None:
+                c["rooms"] = c.get("rooms", 0) + 1
+    return out
+
+
 def claim(db, case_id, export_id, user, *, unlocked_given=None, session_hash=None, now: Optional[datetime] = None):
     """(case, export, entries) for fetching ``export_id``: the case and every file checked again, then, in one
     transaction, the export marked fetched (only once, only by its maker, before it expires) and each owner told.
@@ -236,7 +251,7 @@ def claim(db, case_id, export_id, user, *, unlocked_given=None, session_hash=Non
         raise ca.Refused(EXPIRED)
     unlocked = ca.unlocked_vaults(db, case, user, session_hash, unlocked_given or {})
     entries: List[Entry] = []
-    owners: Dict[str, Dict[str, object]] = {}
+    files: Dict[uuid.UUID, tuple] = {}      # vault id -> (vault, how many of its files)
     for fid in export.file_ids or []:
         try:
             found = ca.file_for(db, case, fid, now=now)
@@ -250,10 +265,8 @@ def claim(db, case_id, export_id, user, *, unlocked_given=None, session_hash=Non
         entries.append(Entry(file_id=str(found.item.id), vault_id=str(found.vault.id), kept=found.kept,
                              status=found.status, unlocked=opened,
                              credential=receipts.credential_digest(found.vault.password_hash) if opened else None))
-        if found.vault.owner_id is not None:
-            counts = owners.setdefault(str(found.vault.owner_id), {"files": 0, "vaults": set()})
-            counts["files"] += 1
-            counts["vaults"].add(str(found.vault.id))
+        _vault, n = files.get(found.vault.id, (found.vault, 0))
+        files[found.vault.id] = (found.vault, n + 1)
     taken = db.execute(update(ComplianceExport).where(
         ComplianceExport.id == export.id, ComplianceExport.fetched_at.is_(None),
         ComplianceExport.created_by == user.id, ComplianceExport.expires_at > now)
@@ -261,9 +274,7 @@ def claim(db, case_id, export_id, user, *, unlocked_given=None, session_hash=Non
     if taken != 1:
         db.rollback()
         raise ca.Refused(FETCHED)
-    owner_notices.tell_owners(db, case, owner_notices.EXPORT,
-                              {o: {"files": c["files"], "vaults": len(c["vaults"])} for o, c in owners.items()},
-                              now=now, details={"by": case.auditor_username})
+    owner_notices.tell_owners(db, case, owner_notices.EXPORT, owners_counted(db, files.values()), now=now, details={"by": case.auditor_username})
     db.commit()
     db.refresh(export)
     return case, export, entries

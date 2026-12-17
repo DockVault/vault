@@ -56,10 +56,15 @@ def _who(name: Optional[str]) -> Optional[str]:
 # --------------------------------------------------------------------------- the owner's page
 
 def owner_rows(db, user) -> list:
-    """The owner's vaults in cases that told them: (case, [its rows of this owner's vaults]), newest case first."""
+    """The owner's vaults in cases that told them: (case, [its rows of this owner's vaults]), newest case first. The
+    vaults of a secure room are its admins', while they are."""
+    from sqlalchemy import or_
+    from app.core.case_eligibility import in_rooms_of
     from app.core.models import ComplianceCase, ComplianceCaseVault
-    rows = (db.query(ComplianceCaseVault).filter(ComplianceCaseVault.owner_id_at_approval == user.id,
-                                                 ComplianceCaseVault.notice_written_at.isnot(None)).all())
+    rows = (db.query(ComplianceCaseVault).filter(
+        ComplianceCaseVault.notice_written_at.isnot(None),
+        or_(ComplianceCaseVault.owner_id_at_approval == user.id,
+            ComplianceCaseVault.vault_id.in_(in_rooms_of(db, user.id)))).all())
     by_case = {}
     for row in rows:
         by_case.setdefault(row.case_id, []).append(row)
@@ -86,13 +91,20 @@ def _vault_facts(db, vault_id):
     return db.query(Vault.id, Vault.type, Vault.password_hash, Vault.owner_id).filter(Vault.id == vault_id).first()
 
 
+def _reads_in_its_room(db, vault_id, user_id) -> bool:
+    """Whether ``user_id`` could read the secure room's vault ``vault_id`` in the room now, by the room's own rules."""
+    from app.core import rooms
+    from app.core.models import User, Vault
+    return bool((rooms.vault_powers(db, db.get(User, user_id), db.get(Vault, vault_id)) or {}).get("read"))
+
+
 def _file_name(db, file_id, vault, *, unlocked: bool, owner_id) -> tuple:
     """(name, why it is hidden) of a file opened under a case, read now as the owner ``owner_id`` could read it in
     the vault: never once the vault is no longer theirs."""
     from app.core.models import File, HeldFile
     if vault is None:
         return None, NAME_HIDDEN_GONE
-    if str(vault[3]) != str(owner_id):
+    if str(vault[3]) != str(owner_id) and not (vault[3] is None and _reads_in_its_room(db, vault[0], owner_id)):
         return None, NAME_HIDDEN_NOT_OWNER
     if (vault[1] or "standard") == "zero_knowledge":
         return None, NAME_HIDDEN_ZERO_KNOWLEDGE
@@ -163,6 +175,7 @@ def case_for_owner(db, case, rows, *, unlocked: set, now: datetime, owner_id) ->
                        "covers": "whole" if row.folder_ids is None else (
                            "nothing" if row.folder_ids == [] else "folders"),
                        "has_password": bool(facts is not None and facts[2] is not None),
+                       "room": facts is not None and facts[3] is None,
                        "exists": facts is not None, "told_at": _iso(row.notice_written_at),
                        "hold": row.vault_id in standing, "kept_files": _kept(db, case.id, row.vault_id)})
     return {
@@ -193,11 +206,14 @@ def unseen(db, user) -> list:
 
 
 def reveals(db, user) -> dict:
-    """The names revealed outside a case from events on vaults the user owns now, newest first: when, by which
+    """The names revealed outside a case from events on vaults the user owns now (or of secure rooms they run), newest first: when, by which
     auditor, the reason's category and the vault. Never the reason's text (sealed for the record) or the names."""
+    from sqlalchemy import or_
+    from app.core.case_eligibility import in_rooms_of
     from app.core.models import ComplianceReveal as R, Vault
     rows = (db.query(R.created_at, R.auditor_username, R.reason_category, R.vault_id)
-            .join(Vault, Vault.id == R.vault_id).filter(Vault.owner_id == user.id)
+            .join(Vault, Vault.id == R.vault_id)
+            .filter(or_(Vault.owner_id == user.id, Vault.id.in_(in_rooms_of(db, user.id))))
             .order_by(R.created_at.desc(), R.id.desc()).limit(REVEALS_SHOWN + 1).all())
     return {"reveals": [{"at": _iso(at), "auditor": _who(by), "reason_category": category, "vault_id": str(vid)}
                         for at, by, category, vid in rows[:REVEALS_SHOWN]],

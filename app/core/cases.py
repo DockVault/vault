@@ -172,7 +172,9 @@ def _facts(db, vault_id) -> Optional[rules.VaultFacts]:
     row = db.query(Vault.id, Vault.owner_id, Vault.type, Vault.password_hash).filter(Vault.id == vault_id).first()
     if row is None:
         return None
-    return rules.VaultFacts(row[0], row[1], row[2] or "standard", row[3] is not None)
+    from app.core.case_eligibility import owners_of
+    return rules.VaultFacts(row[0], row[1], row[2] or "standard", row[3] is not None,
+                            tuple(owners_of(db, row[0], None)) if row[1] is None else ())
 
 
 def resolve(db, items) -> rules.Resolution:
@@ -470,24 +472,27 @@ def _refresh_owners(db, case) -> None:
             row.folder_ids = []
             continue
         row.owner_id_at_approval, row.vault_type_at_approval = facts.owner_id, facts.type
-        if facts.owner_id is not None and str(facts.owner_id) not in people:
-            db.add(ComplianceCasePerson(case_id=case.id, user_id=facts.owner_id, why="owner"))
-            people.add(str(facts.owner_id))
+        for person in (facts.owner_id, *facts.stewards):
+            if person is not None and str(person) not in people:
+                db.add(ComplianceCasePerson(case_id=case.id, user_id=person, why="owner"))
+                people.add(str(person))
     db.flush()
 
 
 def _owner_counts(db, case, rows, *, hold: bool) -> dict:
-    """{owner: {vaults, zero_knowledge, with_password, hold}} of ``rows``."""
+    """{owner: {vaults, rooms, zero_knowledge, with_password, hold}} of ``rows`` (a secure room's vault counts for
+    each of the room's admins, and in ``rooms``)."""
+    from app.core.case_eligibility import owners_of
     out = {}
     for row in rows:
-        if row.owner_id_at_approval is None:
-            continue
         facts = _facts(db, row.vault_id)
-        c = out.setdefault(str(row.owner_id_at_approval), {"vaults": 0, "zero_knowledge": 0, "with_password": 0,
-                                                           "hold": hold})
-        c["vaults"] += 1
-        c["zero_knowledge"] += 1 if row.vault_type_at_approval == "zero_knowledge" else 0
-        c["with_password"] += 1 if facts is not None and facts.has_password else 0
+        for owner in owners_of(db, row.vault_id, row.owner_id_at_approval):
+            c = out.setdefault(str(owner), {"vaults": 0, "zero_knowledge": 0, "with_password": 0, "hold": hold})
+            c["vaults"] += 1
+            if row.owner_id_at_approval is None:
+                c["rooms"] = c.get("rooms", 0) + 1
+            c["zero_knowledge"] += 1 if row.vault_type_at_approval == "zero_knowledge" else 0
+            c["with_password"] += 1 if facts is not None and facts.has_password else 0
     return out
 
 
@@ -732,12 +737,15 @@ def narrow(db, case, *, by, scope, files_from=None, files_to=None, keep_range: b
 # --------------------------------------------------------------------------- objections
 
 def owns_a_vault_in(db, case, person) -> bool:
-    """Whether ``person`` owns a vault of ``case`` and was told of it: a case nobody approved yet, or that told
+    """Whether ``person`` owns a vault of ``case`` (or is an admin of the secure room it is of) and was told of it: a case nobody approved yet, or that told
     others only, does not exist for them."""
+    from sqlalchemy import or_
+    from app.core.case_eligibility import in_rooms_of
     from app.core.models import ComplianceCaseVault
-    return db.query(ComplianceCaseVault).filter(ComplianceCaseVault.case_id == case.id,
-                                                ComplianceCaseVault.owner_id_at_approval == person.id,
-                                                ComplianceCaseVault.notice_written_at.isnot(None)).first() is not None
+    return db.query(ComplianceCaseVault).filter(
+        ComplianceCaseVault.case_id == case.id, ComplianceCaseVault.notice_written_at.isnot(None),
+        or_(ComplianceCaseVault.owner_id_at_approval == person.id,
+            ComplianceCaseVault.vault_id.in_(in_rooms_of(db, person.id)))).first() is not None
 
 
 def objection_refusal(db, case, person) -> Optional[str]:
@@ -856,16 +864,20 @@ def keep_counts(db, now: Optional[datetime] = None) -> int:
 
 
 def _summary_counts(db, case, *, held: set) -> dict:
+    from app.core.case_eligibility import owners_of
     opened, exports = _counts_since_approval(db, case)
     rows = vault_rows(db, case)
     counts = {}
     for row in rows:
-        if row.owner_id_at_approval is None or row.notice_written_at is None:
+        if row.notice_written_at is None:
             continue
-        c = counts.setdefault(str(row.owner_id_at_approval), {"vaults": 0, "hold": False, "files_opened": opened,
-                                                              "exports": exports})
-        c["vaults"] += 1
-        c["hold"] = c["hold"] or row.vault_id in held
+        for owner in owners_of(db, row.vault_id, row.owner_id_at_approval):
+            c = counts.setdefault(str(owner), {"vaults": 0, "hold": False, "files_opened": opened,
+                                               "exports": exports})
+            c["vaults"] += 1
+            if row.owner_id_at_approval is None:
+                c["rooms"] = c.get("rooms", 0) + 1
+            c["hold"] = c["hold"] or row.vault_id in held
     return counts
 
 
@@ -1004,6 +1016,7 @@ def case_view(db, case, viewer, *, now: Optional[datetime] = None, detail: bool 
         entry = {"vault_id": str(row.vault_id), "type": row.vault_type_at_approval,
                  "covers": "whole" if row.folder_ids is None else ("nothing" if row.folder_ids == [] else "folders"),
                  "folders": len(row.folder_ids or []), "owner": names.get(row.owner_id_at_approval),
+                 "room": facts is not None and facts.owner_id is None,
                  "exists": facts is not None, "has_password": bool(facts and facts.has_password),
                  "owner_told_at": _iso(row.notice_written_at)}
         if admin and facts is not None and not light:

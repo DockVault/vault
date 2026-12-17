@@ -25,7 +25,7 @@ the case is asked for, a list kept with the case; a vault made later is not adde
 None (the whole vault) or the folders it covers; an empty set of folders covers nothing (a vault narrowed out of
 the case). A scope can be narrowed with no approval; anything wider needs a new case.
 
-Persons concerned: the owner of every vault in the scope, every custodian, and everyone the auditor named. A
+Persons concerned: the owner of every vault in the scope (a secure room's vault: the room's admins), every custodian, and everyone the auditor named. A
 person concerned can neither approve, turn down, extend nor close the case, nor confirm or release its hold, and
 an auditor who is one is refused: an auditor does not investigate themselves.
 
@@ -293,6 +293,8 @@ class VaultFacts:
     owner_id: Optional[uuid.UUID]
     type: str = "standard"
     has_password: bool = False
+    # A secure room's vault has no owner: its room's admins, who stand where one does (case_eligibility.owners_of).
+    stewards: Tuple[uuid.UUID, ...] = ()
 
 
 @dataclass
@@ -385,7 +387,8 @@ def persons_concerned(resolution: Resolution, named: Iterable[uuid.UUID]) -> Dic
     for person in resolution.custodians:
         add(person, "custodian")
     for vid in resolution.vaults:
-        add(resolution.facts[vid].owner_id, "owner")
+        for person in (resolution.facts[vid].owner_id, *resolution.facts[vid].stewards):
+            add(person, "owner")
     for person in named or ():
         add(person, "named")
     return out

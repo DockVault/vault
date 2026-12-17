@@ -30,15 +30,37 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
+def owners_of(db, vault_id, owner_id) -> list:
+    """The people who answer for a vault in a case or a hold: its owner, or the admins of the secure room it is of,
+    which has none. They are told of each step, and none of them investigates, approves, places or confirms."""
+    if owner_id is not None:
+        return [owner_id]
+    from app.core.models import RoomMember, Vault
+    from app.core.rooms import ADMIN
+    return [row[0] for row in db.query(RoomMember.user_id).join(Vault, Vault.room_id == RoomMember.room_id)
+            .filter(Vault.id == vault_id, RoomMember.room_role == ADMIN).order_by(RoomMember.user_id)]
+
+
+def in_rooms_of(db, user_id) -> set:
+    """The vaults of the secure rooms ``user_id`` is an admin of: those owners_of answers with them."""
+    from app.core.models import RoomMember, Vault
+    from app.core.rooms import ADMIN
+    return {row[0] for row in db.query(Vault.id).join(RoomMember, RoomMember.room_id == Vault.room_id)
+            .filter(RoomMember.user_id == user_id, RoomMember.room_role == ADMIN)}
+
+
 def concerned(db, case) -> list:
     """The ids of the people the case concerns: the owners of its vaults (as recorded, and whoever owns one now: a
-    vault that changed hands concerns its new owner at once, before the approval reads the owners again),
-    custodians, and people named."""
+    vault that changed hands concerns its new owner at once, before the approval reads the owners again; a secure
+    room's vault: the room's admins, likewise), custodians, and people named."""
     from app.core.models import ComplianceCasePerson, ComplianceCaseVault, Vault
     people = [row[0] for row in db.query(ComplianceCasePerson.user_id).filter(ComplianceCasePerson.case_id == case.id)]
     owners = [row[0] for row in db.query(Vault.owner_id)
               .join(ComplianceCaseVault, ComplianceCaseVault.vault_id == Vault.id)
               .filter(ComplianceCaseVault.case_id == case.id, Vault.owner_id.isnot(None))]
+    for (vault_id,) in (db.query(Vault.id).join(ComplianceCaseVault, ComplianceCaseVault.vault_id == Vault.id)
+                        .filter(ComplianceCaseVault.case_id == case.id, Vault.owner_id.is_(None))):
+        owners += owners_of(db, vault_id, None)
     return list(dict.fromkeys(people + owners))
 
 
