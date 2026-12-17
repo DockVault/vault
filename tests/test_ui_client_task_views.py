@@ -238,12 +238,15 @@ def _picture(page):
 
 
 # Two pictures of one page can differ by a shade on a rounded corner, where the browser smooths the edge (seen: three
-# pixels of 1280 x 800, by at most 13 of 255). Nothing a person could see differs by so little.
+# pixels of 1280 x 800, by at most 13 of 255). So a few pixels may differ by SHADE at most: many that do are a surface
+# in another of the skins' own colours, some of which are closer together than that.
 SHADE = 16
+A_FEW = 32
 
 
-def _pixels_that_differ(browser, one: bytes, other: bytes) -> int:
-    """How many pixels of the two pictures differ by more than SHADE in any colour; every one, when the sizes differ."""
+def _pixels_that_differ(browser, one: bytes, other: bytes) -> tuple:
+    """(how many pixels of the two pictures differ at all, how many by more than SHADE in any colour); every one for
+    both, when the sizes differ."""
     page = browser.new_page()
     try:
         return page.evaluate("""async ([one, other, shade]) => {
@@ -255,15 +258,26 @@ def _pixels_that_differ(browser, one: bytes, other: bytes) -> int:
                 return ctx.getImageData(0, 0, bitmap.width, bitmap.height);
             };
             const [a, b] = [await read(one), await read(other)];
-            if (a.width !== b.width || a.height !== b.height) return a.width * a.height;
-            let n = 0;
+            if (a.width !== b.width || a.height !== b.height) return [a.width * a.height, a.width * a.height];
+            let any = 0, far = 0;
             for (let i = 0; i < a.data.length; i += 4) {
-                if ([0, 1, 2].some((c) => Math.abs(a.data[i + c] - b.data[i + c]) > shade)) n += 1;
+                const most = Math.max(...[0, 1, 2].map((c) => Math.abs(a.data[i + c] - b.data[i + c])));
+                if (most > 0) any += 1;
+                if (most > shade) far += 1;
             }
-            return n;
+            return [any, far];
         }""", [base64.b64encode(one).decode("ascii"), base64.b64encode(other).decode("ascii"), SHADE])
     finally:
         page.close()
+
+
+def _where_it_stands(page):
+    """What the repaint before a picture would hide: where the keyboard is, and how far the page is scrolled."""
+    return page.evaluate("""() => {
+        const at = document.activeElement;
+        const root = document.scrollingElement;
+        return [at ? `${at.tagName} ${at.id} ${at.className}` : '', root.scrollLeft, root.scrollTop];
+    }""")
 
 
 def _document(page):
@@ -296,7 +310,9 @@ def test_with_no_task_the_page_is_the_page_without_the_client_task_scripts(brows
     assert after.evaluate("typeof ClientTasks") == "object" and after.evaluate("typeof ClientTaskViews") == "object"
 
     assert _document(after) == _document(before)
-    assert _pixels_that_differ(browser, _picture(after), _picture(before)) == 0
+    assert _where_it_stands(after) == _where_it_stands(before)
+    differ, far = _pixels_that_differ(browser, _picture(after), _picture(before))
+    assert far == 0 and differ <= A_FEW, f"{differ} pixels differ, {far} of them by more than {SHADE}"
     # The page polls on timers of its own, so the requests are compared as kinds: the one GET is the only new one,
     # sent once, and nothing else of the client tasks is asked.
     assert set(after_stand.requests) == set(before_stand.requests) | {"GET /client-tasks/mine"}
