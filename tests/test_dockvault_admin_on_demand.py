@@ -1301,8 +1301,9 @@ def test_the_readme_section_says_what_an_operator_needs():
                   # the sign-in there
                   "with your password and a code from your authenticator app, or a recovery code, whatever the "
                   "sign-in settings ask at the web address", "An account with no authenticator app sets one up at that "
-                  "sign-in", "An account whose only second factor is a passkey adds an authenticator app at the web "
-                  "address first",
+                  "sign-in", "Put three kinds of account right at the web address first: one whose only second factor "
+                  "is a passkey (add an authenticator app), one with no password of its own, and one whose role must "
+                  "hold a passkey and whose time to make it is over",
                   "a container recreated without the second file does not publish the port, and `admin status` says "
                   "so",
                   # a temporary administrator for one run

@@ -117,6 +117,10 @@ def test_the_guide_says_what_the_administration_on_demand_asks_and_what_a_tempor
     assert run_admins.PREFIX == "run-admin-" and run_admins.DRAWN.pattern == "run-admin-[0-9a-f]{20}"
     assert credential_changes.WINDOW.days == 14
     for words in (
+            # the accounts its sign-in refuses (app/services/sign_in.py administration_owes_a_set_up)
+            "an account whose only second factor is a passkey adds an authenticator app at the web address first. An "
+            "account with no password of its own, or whose role must hold a passkey and whose time to make it is over, "
+            "is refused there too, until that is put right at the web address",
             "`python dockvault.py admin account`", "named `run-admin-` and 20 random hex characters",
             "its one-time link goes to the terminal only", "signs in by its name even where people sign in by email "
             "address", "`admin account remove` with no name removes only those left over from earlier runs",
