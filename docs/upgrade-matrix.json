@@ -22,6 +22,9 @@
    "security_fixes_until": "2026-12-13"
   },
   "0.38": {
+   "security_fixes_until": "2026-12-20"
+  },
+  "0.39": {
    "security_fixes_until": null
   }
  },
@@ -4912,6 +4915,14 @@
     "eol": false,
     "secure": true
    }
+  },
+  "0.39.0": {
+   "released": "2026-12-20",
+   "notes": "Temporary administrators for the administration on demand, a signed list of the web files each release serves, and more for administrators in leak detection. It publishes no advisory. The administration on demand (ADMIN_SURFACE=on_demand) now always asks for a code from an authenticator app, and python dockvault.py admin account makes an administrator for one run, deleted when the run ends. Each release now carries a signed list of its web files and a signed file naming the releases that are not secure, which the DockVault Verify browser extension reads; the pages load their own scripts and styles with integrity hashes. Only its owner can restore a suspended device. CORS_ALLOW_ORIGINS=* no longer lets credentials in. Under DEPLOYMENT_PROFILE=personal a person with no limits of their own has 1 vault and 1 GB (they were 3 vaults and 2 GB). Until 1.0, only the newest release is supported: 0.38.x is supported until 2026-12-20, the day this release ships, and 0.35.x, 0.34.x and 0.33.x until 2026-12-27 (.github/SECURITY.md). Upgrade from 0.38.2 (an older release goes through it), with the checkout moved to v0.39.0 first. Schema: one new column on users, added at the first start; going back to 0.38.2 needs no restore, and first that no temporary administrator is left. The release page on GitHub has the full notes.",
+   "support": {
+    "eol": false,
+    "secure": true
+   }
   }
  },
  "edges": [
@@ -5791,6 +5802,40 @@
     {
      "id": "new-images-need-the-new-checkout",
      "summary": "The database and cache images change only when this checkout is at v0.38.2. If it is not, stop here: run git fetch --tags && git checkout v0.38.2, then run the update again. An update with --source checks out v0.38.2 itself."
+    }
+   ]
+  },
+  {
+   "from": "0.38.2",
+   "to": "0.39.0",
+   "kind": "direct",
+   "reversible": true,
+   "requires_backup": false,
+   "conditions": [
+    {
+     "id": "older-releases-refuse-run-administrators",
+     "summary": "From 0.39.0 the table data_requirements also records the temporary administrators made for a run of the administration on demand, while one of them is active or holds the administrator role. 0.38.2 refuses to start while one is recorded; python dockvault.py update refuses to go back unless --force-downgrade is given. Stop the administration (python dockvault.py admin stop) and remove them (python dockvault.py admin account remove), or wait: the vault deletes a closed run's accounts within about five minutes. The check lists the record.",
+     "detect": "SELECT key, requires_at_least, reason, since FROM data_requirements WHERE key = 'run-administrators'",
+     "blocks_rollback": true
+    },
+    {
+     "id": "administration-on-demand-asks-a-code",
+     "summary": "Going back: 0.38.2 lets an account with no authenticator app into the administration on demand with what the sign-in settings ask, which is the password alone where they ask no second factor. From 0.39.0 a code from an authenticator app (or a recovery code) is always asked there, whatever the settings say. The check lists those accounts.",
+     "detect": "SELECT u.username FROM users u WHERE u.is_active AND (u.role = 'ADMIN' OR EXISTS (SELECT 1 FROM user_endpoint_permissions p WHERE p.user_id = u.id AND p.endpoint_group IN ('USER_VIEW', 'USER_MANAGE'))) AND NOT EXISTS (SELECT 1 FROM second_factor_enrollments e WHERE e.user_id = u.id AND e.status = 'active' AND e.method = 'totp') AND EXISTS (SELECT 1 FROM data_requirements r WHERE r.key = 'admin-surface-on-demand') ORDER BY u.username"
+    },
+    {
+     "id": "names-kept-for-temporary-administrators",
+     "summary": "From 0.39.0 an account named run-admin- followed by exactly 20 hex characters is taken for a temporary administrator: it is refused at the web address and over SFTP, and an invitation for such a name cannot be accepted. No route renames an account: give the person a new account under another name and delete this one (any administrator, or the server's operator on the host with delete-person), and revoke such an invitation, before upgrading. The check lists them.",
+     "detect": "SELECT 'account' AS kind, username FROM users WHERE username ~ '^run-admin-[0-9a-f]{20}$' UNION ALL SELECT 'invitation' AS kind, username FROM account_invitations WHERE username ~ '^run-admin-[0-9a-f]{20}$' AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > (now() AT TIME ZONE 'utc')"
+    },
+    {
+     "id": "personal-profile-default-limits",
+     "summary": "Only with DEPLOYMENT_PROFILE=personal: from 0.39.0 a person with no limits of their own has 1 vault and 1 GB in total (they were 3 vaults and 2 GB) and no file size limit below MAX_FILE_SIZE_MB (it was 100 MB), from the first start. Whoever holds more keeps it, but can make no vault and no upload link while over the vault limit, and can upload and receive nothing while over the storage limit. A vault whose size takes the whole 1 GB, as one made on 0.38.2 with no size chosen does (up to 2 GB), leaves no room for an upload link until it is made smaller. To keep the old limits for someone, give them their own on the host (python -m app.core.host_operator set-limits, in the vault's container). The check lists who is over a limit or has no room left, with the vaults that count, the bytes stored and the bytes given to vaults as size.",
+     "detect": "SELECT username, counted, stored, allocated FROM (SELECT u.username, u.vault_limit, u.storage_quota_bytes, count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM receivers l WHERE l.vault_id = v.id AND NOT l.revoked AND (l.expires_at IS NULL OR l.expires_at > (now() AT TIME ZONE 'utc')) AND (l.max_uploads IS NULL OR l.upload_count < l.max_uploads))) AS counted, coalesce(sum(v.total_size_bytes), 0) AS stored, (SELECT coalesce(sum(g.granted_bytes), 0) FROM vault_storage_grants g JOIN vaults a ON a.id = g.vault_id AND a.is_active WHERE g.user_id = u.id) AS allocated FROM users u JOIN vaults v ON v.owner_id = u.id AND v.is_active WHERE EXISTS (SELECT 1 FROM data_requirements r WHERE r.key = 'deployment-profile-personal') GROUP BY u.id) AS held WHERE (vault_limit IS NULL AND counted > 1) OR (storage_quota_bytes IS NULL AND (allocated >= 1073741824 OR stored > 1073741824)) ORDER BY username"
+    },
+    {
+     "id": "host-tools-need-the-new-checkout",
+     "summary": "An update by image changes the image only. Two things need this checkout at v0.39.0: the command python dockvault.py admin account (make, list and remove a temporary administrator), and, with the SFTP server in its own container, the watch over it. Run git fetch --tags && git checkout v0.39.0, then python dockvault.py update. An update with --source checks out v0.39.0 itself."
     }
    ]
   }
