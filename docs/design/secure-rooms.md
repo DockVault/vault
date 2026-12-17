@@ -53,7 +53,8 @@ Rules that hold whatever the table says:
   internal-only channel.
 - The vault's administrators see every room's name, state, dates, admins and how many are in it, never what is
   written or kept in it. An administrator may **take over** a room (make themselves its admin) to recover one whose
-  admins are gone or to read a closed one: it is written in the audit log and said in the room's General channel.
+  admins are gone or to read a closed one: it asks for their password every time, and any second factor they have, is
+  written in the audit log and said in the room's General channel.
 
 ## 3. Who may come in
 

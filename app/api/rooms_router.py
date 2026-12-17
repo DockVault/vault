@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.api.user_management_api import get_current_user
+from app.core import fixed_step_up
 from app.core import room_settings as rs
 from app.core import rooms
 from app.core.database import get_db
@@ -19,6 +20,8 @@ from app.core.endpoint_permissions import guarded_in_code
 from app.core.models import User
 
 router = APIRouter(tags=["Rooms"])
+# Taking a room over opens what its people wrote and keep in it to the administrator: confirmed every time.
+_take_over_step_up = fixed_step_up.guard("admin.room.take_over")
 
 
 def _raise(exc: rooms.RoomError):
@@ -157,8 +160,14 @@ def rooms_administration(current_user: User = Depends(get_current_user), db: Ses
 def take_over_room(room_id: str, request: Request, current_user: User = Depends(get_current_user),
                    db: Session = Depends(get_db)):
     """A vault administrator makes themselves an admin of the room (to recover one whose admins are gone, or to
-    read a closed one). Audited, and said in the room's General channel."""
+    read a closed one). Asks for their password again, and any second factor they have. Audited, and said in the
+    room's General channel."""
     _charge(current_user, rooms.CHANGE_LIMIT)
+    try:
+        rooms.may_take_over(current_user)
+    except rooms.RoomError as exc:
+        _raise(exc)
+    _take_over_step_up(db, current_user, request)
     try:
         room = rooms.take_over(db, current_user, room_id)
     except rooms.RoomError as exc:

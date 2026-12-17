@@ -1914,6 +1914,11 @@ def _need_deployment_admin(me, *, record_only: bool = False) -> None:
         raise RoomError(403, "Only the vault's administrators may do that.")
 
 
+def may_take_over(me) -> None:
+    """Refuse whoever may not take a room over, before they are asked to confirm it."""
+    _need_deployment_admin(me)
+
+
 def overview(db, me) -> list:
     """Every room, for the deployment's administrators: its name, state, dates, admins and how many are in it.
     Nothing of what is written or kept in it."""

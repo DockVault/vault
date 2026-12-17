@@ -2214,3 +2214,52 @@ def test_a_room_is_not_made_where_its_vaults_could_not_be(place, monkeypatch):
         assert _status(R.create_vault, db, ada, rid, "x") == (403, R.REQUIRES_ZERO_KNOWLEDGE)
         assert R.create(db, _me(db, w.bob), "exempt") is not None
         assert R.channel_vault(db, ada, rid, seat)[1] is True         # the room was made by someone it allowed
+
+
+# --------------------------------------------------------------------------- taking a room over is confirmed
+
+def test_taking_a_room_over_asks_the_password_every_time(place, monkeypatch):
+    """The route asks for the fixed step-up of its own before it changes anything, and only of someone who may take a
+    room over: another account is refused as before, and not asked. A receipt of another action does not count.
+    Mutations: the guard dropped, asked after the change, or asked before who may do it: caught."""
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from app.api import rooms_router as routes
+    from app.core import second_factor as sf
+    from app.core import second_factor_actions as acts
+    from app.core import second_factor_policy as pol
+    assert acts.fixed_policy("admin.room.take_over") == pol.POLICY_PASSWORD_ALWAYS
+    w = place
+    rid = _room(w)
+    from app.core import admin_power
+    sam = _person(w, "sam", role=m.RoleEnum.ADMIN, email="sam@vault.example")
+    monkeypatch.setattr(admin_power, "administration_served_here", lambda: True)
+    asked = []
+
+    def consume(db, *, user, action, receipt, session_hash):
+        asked.append((action, receipt))
+        return (action, receipt) == ("admin.room.take_over", "earned")
+    monkeypatch.setattr(sf, "consume_step_up_receipt", consume)
+    monkeypatch.setattr(routes, "_charge", lambda *a, **k: None)
+    monkeypatch.setattr(routes, "_audit", lambda *a, **k: None)
+    monkeypatch.setattr(routes, "_nudge_room", lambda *a, **k: None)
+
+    def call(who, receipt=None):
+        with w.factory() as db:
+            request = SimpleNamespace(headers={"X-Second-Factor": receipt} if receipt else {}, state=SimpleNamespace(),
+                                      cookies={}, client=None)
+            return routes.take_over_room(str(rid), request, current_user=_me(db, who), db=db)
+
+    def inside():
+        with w.factory() as db:
+            return R.membership(db, rid, sam) is not None
+    for receipt in (None, "another"):
+        with pytest.raises(HTTPException) as refused:
+            call(sam, receipt)
+        assert refused.value.status_code == 403 and refused.value.detail["action"] == "admin.room.take_over"
+        assert not inside()
+    del asked[:]
+    with pytest.raises(HTTPException) as refused:
+        call(w.bob, "earned")
+    assert refused.value.status_code == 403 and isinstance(refused.value.detail, str) and asked == []
+    assert call(sam, "earned") == {"id": str(rid)} and inside()
