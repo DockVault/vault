@@ -1,0 +1,98 @@
+/*
+ * Group calls (static/js/group_calls.js): the bar above a group conversation (start a call, or the card of the call
+ * going on), and the group call's stage, a grid of one tile per person. The stage takes calls.css's colours.
+ */
+
+.group-call-bar {
+    padding: .5rem .9rem 0;
+}
+.group-call-bar[hidden] { display: none; }
+
+.group-call-start { display: flex; gap: .4rem; flex-wrap: wrap; }
+.group-call-start-btn .icon { width: 15px; height: 15px; }
+
+.group-call-card {
+    display: flex; align-items: center; gap: .75rem;
+    padding: .6rem .75rem; border-radius: 12px;
+    background: color-mix(in srgb, var(--brand-secondary, #0f766e) 9%, var(--surface, #fff));
+    border: 1px solid color-mix(in srgb, var(--brand-secondary, #0f766e) 30%, transparent);
+}
+.group-call-card-icon {
+    flex-shrink: 0; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 999px;
+    background: var(--brand-secondary, #0f766e); color: #fff;
+}
+.group-call-card-icon .icon { width: 17px; height: 17px; }
+.group-call-card-words { min-width: 0; flex: 1; }
+.group-call-card-title { font-weight: 600; font-size: var(--text-sm, .875rem); }
+.group-call-card-sub {
+    color: var(--text-secondary); font-size: var(--text-xs, .75rem);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.group-call-card-actions { display: flex; align-items: center; gap: .35rem; flex-shrink: 0; }
+.group-call-card-actions .btn .icon { width: 14px; height: 14px; }
+.group-call-card-full { font-size: var(--text-xs, .75rem); color: var(--text-secondary); }
+.group-call-dismiss .icon { width: 15px; height: 15px; }
+.group-call-quiet {
+    display: inline-flex; align-items: center; gap: .35rem; padding: .25rem .6rem;
+    border-radius: 999px; border: 1px solid var(--border, rgba(0, 0, 0, .12)); background: transparent;
+    color: var(--text-secondary); font-size: var(--text-xs, .75rem); cursor: pointer;
+}
+.group-call-quiet .icon { width: 13px; height: 13px; }
+
+@media (max-width: 640px) {
+    .group-call-card { flex-wrap: wrap; }
+    .group-call-card-actions { width: 100%; justify-content: flex-end; }
+}
+
+/* The stage: a grid that keeps each tile 16:9 and fills the space for 1 to 6 people. */
+.group-call-main { padding: .75rem; }
+.group-call-grid {
+    width: 100%; height: 100%; display: grid; gap: .6rem;
+    grid-template-columns: repeat(var(--gc-cols, 2), minmax(0, 1fr));
+    grid-auto-rows: minmax(0, 1fr);
+}
+.group-call-grid[data-count="1"] { --gc-cols: 1; }
+.group-call-grid[data-count="2"] { --gc-cols: 2; }
+.group-call-grid[data-count="3"], .group-call-grid[data-count="4"] { --gc-cols: 2; }
+.group-call-grid[data-count="5"], .group-call-grid[data-count="6"] { --gc-cols: 3; }
+@media (max-width: 640px) {
+    .group-call-grid { --gc-cols: 2 !important; }
+    .group-call-grid[data-count="1"] { --gc-cols: 1 !important; }
+}
+
+.group-call-tile {
+    position: relative; min-height: 0; border-radius: 12px; overflow: hidden;
+    background: var(--call-panel); border: 1px solid var(--call-line);
+    display: grid; place-items: center;
+}
+.group-call-tile:not(.is-connected):not(.is-self) { opacity: .75; }
+.group-call-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #000; }
+.group-call-video.is-mirror { transform: scaleX(-1); }
+.group-call-video[hidden] { display: none; }
+.group-call-avatar { width: 72px; height: 72px; font-size: 1.5rem; }
+.group-call-avatar[hidden] { display: none; }
+.group-call-audio { display: none; }
+.group-call-cap {
+    position: absolute; left: .5rem; bottom: .5rem; max-width: calc(100% - 1rem);
+    display: inline-flex; align-items: center; gap: .35rem;
+    padding: .2rem .55rem; border-radius: 999px;
+    background: rgba(15, 23, 32, .78); border: 1px solid var(--call-line);
+    font-size: var(--text-xs, .75rem); color: var(--call-text);
+}
+.group-call-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.group-call-mic .icon { width: 12px; height: 12px; color: #fca5a5; }
+.group-call-mic[hidden], .group-call-weak[hidden] { display: none; }
+.group-call-weak { color: var(--call-dim); }
+
+/* The small window: the call keeps going while its person reads and writes in the chat. */
+.group-call-stage.is-mini {
+    inset: auto 1rem 1rem auto; width: min(360px, calc(100vw - 2rem)); height: 300px;
+    border-radius: 14px; border: 1px solid var(--call-line); box-shadow: 0 18px 50px rgba(0, 0, 0, .45);
+}
+.group-call-stage.is-mini .call-top-secure { display: none; }
+.group-call-stage.is-mini .group-call-main { padding: .4rem; }
+.group-call-stage.is-mini .group-call-grid { gap: .3rem; }
+.group-call-stage.is-mini .group-call-avatar { width: 40px; height: 40px; font-size: .95rem; }
+.group-call-stage.is-mini .call-controls { padding: .45rem .6rem .6rem; }
+.group-call-stage.is-mini .call-controls .call-btn { width: 38px; height: 38px; }
+.group-call-stage.is-mini .call-controls .call-btn.is-wide { width: 54px; }

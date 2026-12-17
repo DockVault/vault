@@ -4334,6 +4334,7 @@ function logout(how, reason) {
     // The chat: its conversations, its floating window and its picker go with the session (static/js/chat.js).
     // A call goes too (static/js/calls.js): it hangs up while the session can still say so.
     if (window.Calls && typeof window.Calls.reset === 'function') { try { window.Calls.reset(); } catch (_) {} }
+    if (window.GroupCalls && typeof window.GroupCalls.reset === 'function') { try { window.GroupCalls.reset(); } catch (_) {} }
     if (window.Chat && typeof window.Chat.reset === 'function') { try { window.Chat.reset(); } catch (_) {} }
     if (window.Rooms && typeof window.Rooms.reset === 'function') { try { window.Rooms.reset(); } catch (_) {} }
     if (window.MainVault && typeof window.MainVault.reset === 'function') { try { window.MainVault.reset(); } catch (_) {} }
@@ -11177,6 +11178,14 @@ function handleSocketFrame(data) {
     if (ev.type === 'call') {
         if (currentUser && String(ev.owner_user_id) === String(currentUser.id) && !isScopedTemp) {
             try { window.dispatchEvent(new CustomEvent('dockvault:call', { detail: ev })); } catch (_) {}
+        }
+        return;
+    }
+
+    // A group-call frame (static/js/group_calls.js): started, joined, left, ended, or a setup message for one tab.
+    if (ev.type === 'group_call') {
+        if (currentUser && String(ev.owner_user_id) === String(currentUser.id) && !isScopedTemp) {
+            try { window.dispatchEvent(new CustomEvent('dockvault:group-call', { detail: ev })); } catch (_) {}
         }
         return;
     }

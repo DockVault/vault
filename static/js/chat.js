@@ -700,7 +700,10 @@
             S.views.add(this);
         }
 
-        destroy() { S.views.delete(this); }
+        destroy() {
+            S.views.delete(this);
+            if (window.GroupCalls) window.GroupCalls.detach(this.groupBar);
+        }
 
         build() {
             const r = this.root;
@@ -738,7 +741,11 @@
             this.jump = button('chat-jump', null, 'chevron-down', 'Go to the newest message');
             this.jump.hidden = true;
             this.jump.addEventListener('click', () => this.scrollToEnd(true));
-            r.append(this.empty, this.findBar, this.scroller, this.jump, this.typingLine, this.composer, this.announcer);
+            // A group call's bar (static/js/group_calls.js): start one, or join the one going on.
+            this.groupBar = el('div', 'group-call-bar');
+            this.groupBar.hidden = true;
+            r.append(this.empty, this.findBar, this.groupBar, this.scroller, this.jump, this.typingLine, this.composer,
+                this.announcer);
             this.scroller.addEventListener('scroll', () => {
                 const s = this.scroller;
                 this.stuckToBottom = s.scrollHeight - s.scrollTop - s.clientHeight < 48;
@@ -945,6 +952,7 @@
             this.composer.hidden = !has;
             this.typingLine.hidden = !has;
             this.root.classList.toggle('is-empty', !has);
+            if (window.GroupCalls) window.GroupCalls.attach(this.groupBar, this.id);
             if (!has) {
                 const art = el('div', 'chat-empty-art');
                 art.appendChild(icon('message', 'icon-lg'));

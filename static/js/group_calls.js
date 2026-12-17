@@ -1,0 +1,742 @@
+/*
+ * Group calls (app/core/group_calls.py): audio and video calls among the people of a group conversation or a room's
+ * channel, up to six at once.
+ *
+ * Each browser connects to each other one (a mesh), over WebRTC, encrypted by the browsers, or through the call relay
+ * where two cannot reach each other; never through the vault's server. The server keeps who is in the call (each
+ * person's tab) and passes the setup messages from one participant's tab to another's.
+ *
+ * - A group conversation shows a bar above its messages: start a call, or, while one goes on, a card with how many
+ *   are in it and Join. The card can be put away (x) and comes back with the next call.
+ * - The person who joins offers a connection to each person already in the call; the others answer. So for each two
+ *   people exactly one side offers, and nobody's offers cross.
+ * - A reload or a second window moves the person's place to the new tab; the others drop the old connection and take
+ *   the new one's offer.
+ * - Leaving (or closing the tab) closes every connection at once, so the relay frees what it held for them.
+ *
+ * Pictures are small (320x180 at 15 frames a second, at most about 250 kbit/s to each other person), as each browser
+ * sends its picture once to each other person.
+ *
+ * Nothing here uses markup strings: every node is built with createElement and textContent.
+ */
+(function () {
+    'use strict';
+
+    const DEVICE = (() => {
+        const a = new Uint8Array(12);
+        crypto.getRandomValues(a);
+        return Array.from(a, (b) => ('0' + b.toString(16)).slice(-2)).join('');
+    })();
+    const MAX_VIDEO_BITRATE = 250000;
+
+    const G = {
+        call: null,                 // the group call this tab is in
+        bars: new Map(),            // bar node -> conversation id
+        dismissed: new Set(),       // call ids whose card was put away
+        cards: new Map(),           // conversation id -> {call} as last read
+        config: null,
+    };
+
+    // ------------------------------------------------------------------ small helpers
+
+    function el(tag, cls, text) {
+        const n = document.createElement(tag);
+        if (cls) n.className = cls;
+        if (text != null) n.textContent = text;
+        return n;
+    }
+
+    function icon(name) {
+        const NS = 'http://www.w3.org/2000/svg';
+        const svg = document.createElementNS(NS, 'svg');
+        svg.setAttribute('class', 'icon');
+        svg.setAttribute('aria-hidden', 'true');
+        const use = document.createElementNS(NS, 'use');
+        use.setAttribute('href', '#i-' + name);
+        svg.appendChild(use);
+        return svg;
+    }
+
+    function roundButton(cls, iconName, label, onClick) {
+        const b = el('button', 'call-btn ' + (cls || ''));
+        b.type = 'button';
+        b.title = label;
+        b.setAttribute('aria-label', label);
+        b.appendChild(icon(iconName));
+        if (onClick) b.addEventListener('click', onClick);
+        return b;
+    }
+
+    function smallButton(cls, text, iconName, onClick) {
+        const b = el('button', cls);
+        b.type = 'button';
+        if (iconName) b.appendChild(icon(iconName));
+        if (text) b.appendChild(el('span', null, text));
+        if (onClick) b.addEventListener('click', onClick);
+        return b;
+    }
+
+    function api(path, options) {
+        return apiRequest(path, Object.assign({ silent: true }, options || {}));
+    }
+
+    function post(path, body) {
+        return api(path, { method: 'POST', body: JSON.stringify(body || {}) });
+    }
+
+    function me() { return (typeof currentUser !== 'undefined' && currentUser) ? String(currentUser.id) : ''; }
+
+    function toast(text, kind) { if (typeof showToast === 'function') showToast(text, kind || 'info'); }
+
+    function chatSetting(name) {
+        const S = window.Chat && window.Chat._state;
+        const s = S && S.config && S.config.settings;
+        return !!(s && s[name]);
+    }
+
+    function conversation(id) {
+        const S = window.Chat && window.Chat._state;
+        return (S && S.byId && S.byId.get(String(id))) || null;
+    }
+
+    function nameOf(conversationId, userId) {
+        const c = conversation(conversationId);
+        const p = c && (c.members || []).find((x) => String(x.id) === String(userId));
+        return (p && p.username) || 'Someone';
+    }
+
+    function initials(name) {
+        const parts = String(name || '?').split(/[\s._@-]+/).filter(Boolean);
+        return ((parts[0] || '?')[0] + (parts[1] ? parts[1][0] : '')).toUpperCase();
+    }
+
+    function clock(seconds) {
+        const s = Math.max(0, Math.floor(seconds));
+        const m = Math.floor(s / 60);
+        const r = s % 60;
+        const h = Math.floor(m / 60);
+        const two = (n) => (n < 10 ? '0' : '') + n;
+        return h ? `${h}:${two(m % 60)}:${two(r)}` : `${m}:${two(r)}`;
+    }
+
+    async function loadConfig() {
+        if (G.config && Date.now() - G.config._at < 5 * 60 * 1000) return G.config;
+        const cfg = await api('/chat/calls/config');
+        cfg._at = Date.now();
+        G.config = cfg;
+        return cfg;
+    }
+
+    // ------------------------------------------------------------------ the bar above a group conversation
+
+    function attach(bar, conversationId) {
+        if (!bar) return;
+        if (!conversationId) { G.bars.delete(bar); bar.hidden = true; bar.replaceChildren(); return; }
+        G.bars.set(bar, String(conversationId));
+        renderBar(bar);
+        refreshCard(String(conversationId));
+    }
+
+    function detach(bar) { G.bars.delete(bar); }
+
+    function offered(conversationId) {
+        const c = conversation(conversationId);
+        return !!(c && c.kind === 'group' && chatSetting('group_calls') && chatSetting('calls'));
+    }
+
+    async function refreshCard(conversationId) {
+        if (!offered(conversationId)) { G.cards.delete(conversationId); renderBars(conversationId); return; }
+        try {
+            const out = await api(`/chat/conversations/${encodeURIComponent(conversationId)}/group-call`);
+            if (out && out.call) G.cards.set(conversationId, out.call);
+            else G.cards.delete(conversationId);
+        } catch (_) {
+            G.cards.delete(conversationId);
+        }
+        renderBars(conversationId);
+    }
+
+    function renderBars(conversationId) {
+        G.bars.forEach((cid, bar) => { if (!conversationId || cid === conversationId) renderBar(bar); });
+    }
+
+    function renderBar(bar) {
+        const cid = G.bars.get(bar);
+        bar.replaceChildren();
+        if (!cid || !offered(cid)) { bar.hidden = true; return; }
+        const card = G.cards.get(cid);
+        const mine = G.call && G.call.conversationId === cid;
+        bar.hidden = false;
+        bar.className = 'group-call-bar';
+        if (card && !mine && G.dismissed.has(card.id)) {
+            // Put away: a quiet way back in.
+            const back = smallButton('group-call-quiet', `Group call · ${card.people.length} in it`, 'users',
+                () => { G.dismissed.delete(card.id); renderBars(cid); });
+            back.title = 'Show the call';
+            bar.appendChild(back);
+            return;
+        }
+        if (card || mine) {
+            const box = el('div', 'group-call-card');
+            box.setAttribute('role', 'status');
+            const ic = el('span', 'group-call-card-icon');
+            ic.appendChild(icon(card && card.kind === 'video' ? 'video' : 'phone'));
+            const words = el('div', 'group-call-card-words');
+            const count = card ? card.people.length : (G.call ? G.call.people.size + 1 : 1);
+            words.appendChild(el('div', 'group-call-card-title', mine ? 'You are in this group call' : 'A group call is going on'));
+            const names = card ? card.people.map((p) => (String(p.user_id) === me() ? 'You' : nameOf(cid, p.user_id))) : [];
+            words.appendChild(el('div', 'group-call-card-sub',
+                `${count} of ${(card && card.max_people) || 6}` + (names.length ? ' · ' + names.join(', ') : '')));
+            box.append(ic, words);
+            const acts = el('div', 'group-call-card-actions');
+            if (mine) {
+                acts.appendChild(smallButton('btn btn-sm btn-secondary', 'Open', 'maximize', () => expand()));
+                acts.appendChild(smallButton('btn btn-sm btn-danger', 'Leave', 'phone-off', () => leave()));
+            } else {
+                const full = card.people.length >= (card.max_people || 6);
+                const join = (kind) => smallButton('btn btn-sm ' + (kind === 'video' ? 'btn-secondary' : 'btn-primary'),
+                    kind === 'video' ? 'Join with video' : 'Join', kind === 'video' ? 'video' : 'phone',
+                    () => joinCall(cid, card, kind));
+                const a = join('audio');
+                a.disabled = full;
+                acts.appendChild(a);
+                if (!G.config || G.config.video !== false) {
+                    const v = join('video');
+                    v.disabled = full;
+                    acts.appendChild(v);
+                }
+                if (full) acts.appendChild(el('span', 'group-call-card-full', 'Full'));
+                const close = smallButton('chat-tool group-call-dismiss', null, 'x', () => { G.dismissed.add(card.id); renderBars(cid); });
+                close.title = 'Put away';
+                close.setAttribute('aria-label', 'Put away the call card');
+                acts.appendChild(close);
+            }
+            box.appendChild(acts);
+            bar.appendChild(box);
+            return;
+        }
+        const start = el('div', 'group-call-start');
+        start.appendChild(smallButton('btn btn-sm btn-secondary group-call-start-btn', 'Start a group call', 'phone',
+            () => startCall(cid, 'audio')));
+        if (!G.config || G.config.video !== false) {
+            start.appendChild(smallButton('btn btn-sm btn-ghost group-call-start-btn', 'With video', 'video',
+                () => startCall(cid, 'video')));
+        }
+        bar.appendChild(start);
+    }
+
+    // ------------------------------------------------------------------ media
+
+    async function getMedia(video) {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+            throw new Error('This browser cannot make calls here. Calls need a secure (https) address.');
+        }
+        const audio = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+        try {
+            return await navigator.mediaDevices.getUserMedia({
+                audio,
+                video: video ? { width: { ideal: 320 }, height: { ideal: 180 }, frameRate: { ideal: 15, max: 15 } } : false,
+            });
+        } catch (e) {
+            if (video && e && (e.name === 'NotFoundError' || e.name === 'OverconstrainedError')) {
+                toast('No camera was found: you join with sound only.', 'info');
+                return getMedia(false);
+            }
+            if (e && (e.name === 'NotAllowedError' || e.name === 'SecurityError')) {
+                throw new Error('The browser was not allowed to use your microphone' + (video ? ' or camera' : '')
+                    + '. Allow it in the address bar and try again.');
+            }
+            if (e && e.name === 'NotFoundError') throw new Error('No microphone was found.');
+            throw new Error('The microphone could not be opened.');
+        }
+    }
+
+    function stopStream(stream) {
+        if (stream) stream.getTracks().forEach((t) => { try { t.stop(); } catch (_) { /* gone */ } });
+    }
+
+    // ------------------------------------------------------------------ joining and leaving
+
+    async function startCall(conversationId, kind) {
+        return enter(conversationId, kind, () => post(`/chat/conversations/${encodeURIComponent(conversationId)}/group-call`,
+            { kind, device: DEVICE }));
+    }
+
+    async function joinCall(conversationId, card, kind) {
+        return enter(conversationId, kind, () => post(`/chat/group-calls/${encodeURIComponent(card.id)}/join`,
+            { device: DEVICE }));
+    }
+
+    async function enter(conversationId, kind, request) {
+        if (G.call) { toast('You are in a group call already.'); expand(); return; }
+        if (window.Calls && window.Calls.inCall && window.Calls.inCall()) { toast('You are in a call already.'); return; }
+        let cfg;
+        try { cfg = await loadConfig(); } catch (e) { toast('Calls are not available.', 'error'); return; }
+        if (!cfg.available) { toast(cfg.reason || 'Calls are not available.', 'error'); return; }
+        const wantVideo = kind === 'video' && cfg.video !== false;
+        const call = {
+            id: null, conversationId: String(conversationId), kind, people: new Map(), local: null, muted: false,
+            camOn: false, ice: cfg.ice_servers || [], timers: [], startedAt: Date.now(), view: 'full', root: null,
+            tiles: new Map(), selfTile: null, gen: Math.random(),
+        };
+        G.call = call;
+        try {
+            call.local = await getMedia(wantVideo);
+        } catch (e) {
+            G.call = null;
+            toast(e.message, 'error');
+            renderBars(call.conversationId);
+            return;
+        }
+        call.camOn = call.local.getVideoTracks().length > 0;
+        let out;
+        try {
+            out = await request();
+        } catch (e) {
+            G.call = null;
+            stopStream(call.local);
+            toast((e && e.message) || 'The call could not be joined.', 'error');
+            refreshCard(call.conversationId);
+            return;
+        }
+        if (G.call !== call) {
+            if (out && out.call) post(`/chat/group-calls/${encodeURIComponent(out.call.id)}/leave`, { device: DEVICE }).catch(() => {});
+            stopStream(call.local);
+            return;
+        }
+        call.id = out.call.id;
+        if (Array.isArray(out.ice_servers) && out.ice_servers.length) call.ice = out.ice_servers;
+        G.dismissed.delete(call.id);
+        buildStage(call);
+        // The one who joins offers to each person already in the call.
+        (out.call.people || []).forEach((p) => {
+            if (String(p.user_id) === me()) return;
+            if (!p.device) return;
+            const peer = addPeer(call, String(p.user_id), p.device);
+            offer(call, peer);
+        });
+        call.timers.push(setInterval(() => alive(call), (out.call.alive_seconds || 15) * 1000));
+        call.timers.push(setInterval(() => tick(call), 1000));
+        G.cards.set(call.conversationId, out.call);
+        renderBars(call.conversationId);
+        render(call);
+    }
+
+    async function leave(why) {
+        const call = G.call;
+        if (!call) return;
+        finish(call);
+        if (call.id) {
+            try { await post(`/chat/group-calls/${encodeURIComponent(call.id)}/leave`, { device: DEVICE }); } catch (_) { /* it ends by itself */ }
+        }
+        if (why) toast(why, 'info');
+        refreshCard(call.conversationId);
+    }
+
+    function finish(call) {
+        if (G.call !== call) return;
+        G.call = null;
+        call.timers.forEach((t) => { clearInterval(t); clearTimeout(t); });
+        // Closing each connection now lets the relay free what it holds for it at once.
+        call.people.forEach((peer) => closePeer(peer));
+        call.people.clear();
+        stopStream(call.local);
+        if (call.root) call.root.remove();
+        call.root = null;
+        renderBars(call.conversationId);
+    }
+
+    // The tab is closing: close the connections (the relay frees its ports) and tell the server, so the others drop
+    // this tab at once rather than when it goes silent.
+    window.addEventListener('pagehide', () => {
+        const call = G.call;
+        if (!call || !call.id) return;
+        call.people.forEach((peer) => closePeer(peer));
+        if (typeof API_BASE === 'undefined' || typeof authToken === 'undefined' || !authToken) return;
+        try {
+            fetch(`${API_BASE}/chat/group-calls/${encodeURIComponent(call.id)}/leave`, {
+                method: 'POST', keepalive: true,
+                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${authToken}`, 'X-Requested-With': 'XMLHttpRequest' },
+                body: JSON.stringify({ device: DEVICE }),
+            });
+        } catch (_) { /* the server ends the place when it goes silent */ }
+    });
+
+    async function alive(call) {
+        if (G.call !== call || !call.id) return;
+        let out;
+        try {
+            out = await post(`/chat/group-calls/${encodeURIComponent(call.id)}/alive`, { device: DEVICE });
+        } catch (e) {
+            if (e && (e.status === 404 || e.status === 403)) { finish(call); toast('You are no longer in the group call.', 'info'); refreshCard(call.conversationId); }
+            return;
+        }
+        if (G.call !== call || !out || !out.call) return;
+        const c = out.call;
+        if (c.state !== 'active') { finish(call); toast('The group call ended.', 'info'); return; }
+        const mine = (c.people || []).find((p) => String(p.user_id) === me());
+        if (!mine || mine.device !== DEVICE) {
+            finish(call);
+            toast(mine ? 'The group call moved to another window.' : 'You are no longer in the group call.', 'info');
+            refreshCard(call.conversationId);
+            return;
+        }
+        // Drop a connection to anyone no longer in the call (a missed frame).
+        const inCall = new Map((c.people || []).map((p) => [String(p.user_id), p.device]));
+        call.people.forEach((peer, uid) => {
+            if (inCall.get(uid) !== peer.device) { closePeer(peer); call.people.delete(uid); }
+        });
+        G.cards.set(call.conversationId, c);
+        render(call);
+        renderBars(call.conversationId);
+    }
+
+    // ------------------------------------------------------------------ the connections
+
+    function addPeer(call, userId, device) {
+        const old = call.people.get(userId);
+        if (old) { closePeer(old); call.people.delete(userId); }
+        const cfg = G.config || {};
+        const pc = new RTCPeerConnection({
+            iceServers: call.ice || [],
+            iceTransportPolicy: cfg.relay_only ? 'relay' : 'all',
+            bundlePolicy: 'max-bundle',
+            rtcpMuxPolicy: 'require',
+        });
+        const peer = {
+            userId, device, pc, dc: null, stream: new MediaStream(), pending: [], chain: Promise.resolve(),
+            state: { mic: true, cam: false }, connected: false, restarted: false, offerer: false,
+        };
+        peer.dc = pc.createDataChannel('state', { negotiated: true, id: 0 });
+        peer.dc.onopen = () => sendState(call, peer);
+        peer.dc.onmessage = (e) => {
+            let msg = null;
+            try { msg = JSON.parse(e.data); } catch (_) { return; }
+            if (msg && msg.t === 'state') { peer.state = { mic: !!msg.mic, cam: !!msg.cam }; render(call); }
+        };
+        pc.onicecandidate = (e) => {
+            if (!e.candidate) return;
+            const c = e.candidate.toJSON();
+            send(call, peer, { type: 'candidate', candidate: { candidate: c.candidate || '', sdpMid: c.sdpMid == null ? null : c.sdpMid, sdpMLineIndex: c.sdpMLineIndex == null ? null : c.sdpMLineIndex } });
+        };
+        pc.ontrack = (e) => {
+            if (!peer.stream.getTracks().includes(e.track)) peer.stream.addTrack(e.track);
+            e.track.onunmute = () => render(call);
+            e.track.onmute = () => render(call);
+            render(call);
+        };
+        pc.onconnectionstatechange = () => {
+            const s = pc.connectionState;
+            peer.connected = s === 'connected';
+            if (s === 'failed' && peer.offerer && !peer.restarted) {
+                peer.restarted = true;
+                pc.createOffer({ iceRestart: true }).then((o) => pc.setLocalDescription(o))
+                    .then(() => send(call, peer, { type: 'offer', sdp: pc.localDescription.sdp })).catch(() => {});
+            }
+            render(call);
+        };
+        const mic = call.local.getAudioTracks()[0];
+        pc.addTransceiver(mic, { direction: 'sendrecv', streams: [call.local] });
+        const cam = call.local.getVideoTracks()[0];
+        const pictures = (G.config || {}).video !== false || (G.config || {}).screen_share !== false;
+        if (pictures) {
+            const t = pc.addTransceiver(cam || 'video', { direction: 'sendrecv', streams: [call.local] });
+            try {
+                const p = t.sender.getParameters();
+                p.encodings = (p.encodings && p.encodings.length ? p.encodings : [{}]).map((x) => Object.assign(x, { maxBitrate: MAX_VIDEO_BITRATE, maxFramerate: 15 }));
+                t.sender.setParameters(p).catch(() => {});
+            } catch (_) { /* the browser's own limits apply */ }
+        } else {
+            pc.addTransceiver('video', { direction: 'recvonly' });
+        }
+        call.people.set(userId, peer);
+        render(call);
+        return peer;
+    }
+
+    function closePeer(peer) {
+        try { if (peer.dc) peer.dc.close(); } catch (_) { /* closed */ }
+        try { if (peer.pc) peer.pc.close(); } catch (_) { /* closed */ }
+    }
+
+    function send(call, peer, data) {
+        peer.chain = peer.chain.then(() => {
+            if (G.call !== call || call.people.get(peer.userId) !== peer) return null;
+            return post(`/chat/group-calls/${encodeURIComponent(call.id)}/signal`,
+                { device: DEVICE, to_user: peer.userId, to_device: peer.device, data }).catch(() => { /* alive catches up */ });
+        });
+        return peer.chain;
+    }
+
+    function sendState(call, peer) {
+        const list = peer ? [peer] : Array.from(call.people.values());
+        list.forEach((p) => {
+            if (p.dc && p.dc.readyState === 'open') {
+                try { p.dc.send(JSON.stringify({ t: 'state', mic: !call.muted, cam: call.camOn })); } catch (_) { /* closed */ }
+            }
+        });
+    }
+
+    async function offer(call, peer) {
+        peer.offerer = true;
+        try {
+            const o = await peer.pc.createOffer();
+            await peer.pc.setLocalDescription(o);
+            await send(call, peer, { type: 'offer', sdp: peer.pc.localDescription.sdp });
+        } catch (_) { /* the alive loop drops a peer that never connects */ }
+    }
+
+    async function onSignal(ev) {
+        const call = G.call;
+        if (!call || ev.call_id !== call.id || ev.to_device !== DEVICE) return;
+        const from = String(ev.actor_id || '');
+        const data = ev.signal || {};
+        let peer = call.people.get(from);
+        if (data.type === 'offer') {
+            if (!peer || peer.device !== ev.device) peer = addPeer(call, from, ev.device);
+            try {
+                await peer.pc.setRemoteDescription({ type: 'offer', sdp: data.sdp });
+                for (const c of peer.pending.splice(0)) { try { await peer.pc.addIceCandidate(c); } catch (_) { /* stale */ } }
+                const a = await peer.pc.createAnswer();
+                await peer.pc.setLocalDescription(a);
+                send(call, peer, { type: 'answer', sdp: peer.pc.localDescription.sdp });
+            } catch (_) { /* the offerer restarts */ }
+            return;
+        }
+        if (!peer || peer.device !== ev.device) return;
+        if (data.type === 'answer') {
+            try {
+                await peer.pc.setRemoteDescription({ type: 'answer', sdp: data.sdp });
+                for (const c of peer.pending.splice(0)) { try { await peer.pc.addIceCandidate(c); } catch (_) { /* stale */ } }
+            } catch (_) { /* a late answer */ }
+        } else if (data.type === 'candidate' && data.candidate) {
+            if (!peer.pc.remoteDescription) { peer.pending.push(data.candidate); return; }
+            try { await peer.pc.addIceCandidate(data.candidate); } catch (_) { /* stale */ }
+        }
+    }
+
+    function onJoined(ev) {
+        const call = G.call;
+        if (call && ev.call_id === call.id && String(ev.actor_id) !== me() && ev.device) {
+            // The newcomer offers; this side waits for that offer. A reload moved their place: the old connection goes.
+            const old = call.people.get(String(ev.actor_id));
+            if (old && old.device !== ev.device) { closePeer(old); call.people.delete(String(ev.actor_id)); render(call); }
+        }
+        if (call && ev.call_id === call.id && String(ev.actor_id) === me() && ev.device && ev.device !== DEVICE) {
+            finish(call);
+            toast('The group call moved to another window.', 'info');
+        }
+        refreshCard(String(ev.conversation_id));
+    }
+
+    function onLeft(ev) {
+        const call = G.call;
+        if (call && ev.call_id === call.id && ev.actor_id) {
+            const uid = String(ev.actor_id);
+            const peer = call.people.get(uid);
+            if (peer && (!ev.device || peer.device === ev.device)) { closePeer(peer); call.people.delete(uid); render(call); }
+        }
+        refreshCard(String(ev.conversation_id));
+    }
+
+    function onEnded(ev) {
+        const call = G.call;
+        if (call && ev.call_id === call.id) finish(call);
+        G.cards.delete(String(ev.conversation_id));
+        G.dismissed.delete(ev.call_id);
+        refreshCard(String(ev.conversation_id));
+    }
+
+    // ------------------------------------------------------------------ the stage
+
+    function buildStage(call) {
+        const root = el('div', 'call-root group-call-root');
+        root.id = 'group-call-root';
+        const stage = el('div', 'call-stage group-call-stage');
+        stage.setAttribute('role', 'dialog');
+        stage.setAttribute('aria-label', 'Group call');
+        const top = el('div', 'call-top');
+        const who = el('div', 'call-top-who');
+        call.titleNode = el('div', 'call-top-name', 'Group call');
+        call.statusNode = el('div', 'call-top-status', '0:00');
+        who.append(call.titleNode, call.statusNode);
+        const secure = el('span', 'call-top-secure');
+        secure.appendChild(icon('lock'));
+        secure.appendChild(el('span', null, 'Browser to browser'));
+        const shrink = roundButton('is-ghost', 'minimize', 'Make the call small', () => { if (call.view === 'mini') expand(); else shrinkStage(); });
+        top.append(who, secure, shrink);
+        call.grid = el('div', 'group-call-grid');
+        const main = el('div', 'call-main group-call-main');
+        main.appendChild(call.grid);
+        const controls = el('div', 'call-controls');
+        call.micBtn = roundButton('', 'mic', 'Mute', () => toggleMute(call));
+        call.camBtn = roundButton('', 'video', 'Turn the camera off', () => toggleCam(call));
+        if (!call.local.getVideoTracks().length) call.camBtn.hidden = true;
+        const hang = roundButton('is-danger is-wide', 'phone-off', 'Leave the call', () => leave());
+        controls.append(call.micBtn, call.camBtn, hang);
+        stage.append(top, main, controls);
+        stage.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); shrinkStage(); } });
+        root.appendChild(stage);
+        document.body.appendChild(root);
+        call.root = root;
+        call.stage = stage;
+        call.selfTile = makeTile(call, me(), true);
+        hang.focus();
+    }
+
+    function shrinkStage() {
+        const call = G.call;
+        if (!call || !call.stage) return;
+        call.view = 'mini';
+        call.stage.classList.add('is-mini');
+        renderBars(call.conversationId);
+    }
+
+    function expand() {
+        const call = G.call;
+        if (!call || !call.stage) return;
+        call.view = 'full';
+        call.stage.classList.remove('is-mini');
+    }
+
+    function makeTile(call, userId, self) {
+        const tile = el('div', 'group-call-tile' + (self ? ' is-self' : ''));
+        tile.dataset.user = userId;
+        const video = el('video', 'group-call-video');
+        video.autoplay = true;
+        video.playsInline = true;
+        video.muted = true;               // the sound plays from its own element
+        const avatar = el('div', 'call-avatar group-call-avatar');
+        avatar.appendChild(el('span', null, initials(self ? 'You' : nameOf(call.conversationId, userId))));
+        const cap = el('div', 'group-call-cap');
+        const name = el('span', 'group-call-name', self ? 'You' : nameOf(call.conversationId, userId));
+        const mic = el('span', 'group-call-mic');
+        mic.appendChild(icon('mic-off'));
+        mic.hidden = true;
+        const weak = el('span', 'group-call-weak', 'Connecting');
+        weak.hidden = true;
+        cap.append(name, mic, weak);
+        tile.append(video, avatar, cap);
+        let audio = null;
+        if (!self) {
+            audio = el('audio', 'group-call-audio');
+            audio.autoplay = true;
+            tile.appendChild(audio);
+        }
+        call.grid.appendChild(tile);
+        const t = { tile, video, avatar, mic, weak, audio };
+        if (self) {
+            video.srcObject = call.local;
+            video.classList.add('is-mirror');
+        }
+        call.tiles.set(self ? 'self' : userId, t);
+        return t;
+    }
+
+    function render(call) {
+        if (!call || !call.grid) return;
+        // One tile per person in the call, besides one's own.
+        call.tiles.forEach((t, key) => {
+            if (key !== 'self' && !call.people.has(key)) { t.tile.remove(); call.tiles.delete(key); }
+        });
+        call.people.forEach((peer, uid) => {
+            let t = call.tiles.get(uid);
+            if (!t) t = makeTile(call, uid, false);
+            if (t.video.srcObject !== peer.stream) t.video.srcObject = peer.stream;
+            if (t.audio && t.audio.srcObject !== peer.stream) t.audio.srcObject = peer.stream;
+            const v = peer.stream.getVideoTracks().find((x) => x.readyState === 'live' && !x.muted);
+            const showPicture = !!v && peer.state.cam;
+            t.video.hidden = !showPicture;
+            t.avatar.hidden = showPicture;
+            t.mic.hidden = peer.state.mic;
+            t.weak.hidden = peer.connected;
+            t.tile.classList.toggle('is-connected', peer.connected);
+        });
+        const self = call.tiles.get('self');
+        if (self) {
+            const camLive = call.camOn && call.local.getVideoTracks().some((x) => x.enabled && x.readyState === 'live');
+            self.video.hidden = !camLive;
+            self.avatar.hidden = camLive;
+            self.mic.hidden = !call.muted;
+        }
+        const n = call.people.size + 1;
+        call.grid.dataset.count = String(n);
+        if (call.titleNode) {
+            const c = conversation(call.conversationId);
+            call.titleNode.textContent = `${(c && c.title) || 'Group call'} · ${n} ${n === 1 ? 'person' : 'people'}`;
+        }
+        if (call.micBtn) {
+            call.micBtn.classList.toggle('is-off', call.muted);
+            call.micBtn.replaceChildren(icon(call.muted ? 'mic-off' : 'mic'));
+            call.micBtn.title = call.muted ? 'Unmute' : 'Mute';
+            call.micBtn.setAttribute('aria-label', call.micBtn.title);
+            call.micBtn.setAttribute('aria-pressed', String(call.muted));
+        }
+        if (call.camBtn) {
+            call.camBtn.classList.toggle('is-off', !call.camOn);
+            call.camBtn.replaceChildren(icon(call.camOn ? 'video' : 'video-off'));
+            call.camBtn.title = call.camOn ? 'Turn the camera off' : 'Turn the camera on';
+            call.camBtn.setAttribute('aria-label', call.camBtn.title);
+        }
+    }
+
+    function tick(call) {
+        if (G.call !== call || !call.statusNode) return;
+        call.statusNode.textContent = clock((Date.now() - call.startedAt) / 1000);
+    }
+
+    function toggleMute(call) {
+        call.muted = !call.muted;
+        call.local.getAudioTracks().forEach((t) => { t.enabled = !call.muted; });
+        sendState(call);
+        render(call);
+    }
+
+    function toggleCam(call) {
+        const cam = call.local.getVideoTracks()[0];
+        if (!cam) return;
+        call.camOn = !call.camOn;
+        cam.enabled = call.camOn;
+        sendState(call);
+        render(call);
+    }
+
+    // ------------------------------------------------------------------ the socket
+
+    window.addEventListener('dockvault:group-call', (e) => {
+        const ev = e.detail || {};
+        if (ev.call_event === 'signal') onSignal(ev);
+        else if (ev.call_event === 'joined' || ev.call_event === 'started') onJoined(ev);
+        else if (ev.call_event === 'left') onLeft(ev);
+        else if (ev.call_event === 'ended') onEnded(ev);
+    });
+
+    function catchUp() {
+        loadConfig().catch(() => {});
+        const seen = new Set(G.bars.values());
+        seen.forEach((cid) => refreshCard(cid));
+        if (G.call) alive(G.call);
+    }
+
+    window.addEventListener('dockvault:catch-up', catchUp);
+    window.addEventListener('dockvault:socket', (e) => {
+        if (e.detail && e.detail.state === 'open') setTimeout(() => { if (me()) catchUp(); }, 1500);
+    });
+    window.addEventListener('dockvault:signed-in', () => { G.config = null; loadConfig().catch(() => {}); });
+
+    function reset() {
+        if (G.call) leave();
+        G.cards.clear();
+        G.dismissed.clear();
+        G.config = null;
+    }
+
+    window.GroupCalls = {
+        attach,
+        detach,
+        reset,
+        inCall: () => !!G.call,
+        _state: G,
+        _device: DEVICE,
+    };
+})();
