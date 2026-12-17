@@ -102,32 +102,63 @@ is nothing to fill in: keep the matrix right, as the release gate asks anyway.
 
 **If key A is revoked**, the lists it signed count for nothing, and a published release cannot be given
 another signature. So in the same sitting the maintainer also signs, with key B, the list of every release in
-use, exactly as its release has it. Key B vouches for a list for good, so check each one first, while online:
+use, exactly as its release has it. Key B vouches for a list for good, and whoever took key A may also have replaced
+a release's files or moved its tag, so check each one first, while online:
 
 - download it from its release (`gh release download vX.Y.Z -p 'dockvault-v*-webfiles.json' -D verify/lists`);
-- its `source_revision` is the tag's commit (`git rev-parse 'vX.Y.Z^{commit}'`), and that commit is one you released
-  from `main` or a `release/X.Y` branch;
-- leave out any release you did not make, and any made after the key could have been taken: whoever holds key A
-  could have published one.
+- write down its `source_revision`, the commit the release was made from, and see that it is one you released:
+  `git fetch origin && git merge-base --is-ancestor COMMIT origin/main && echo yes` (`origin/release/X.Y` for a
+  release of an older line). Judge by that history, not by the tag, which can be moved;
+- see that the release workflow made this very file from that commit. This fails for a file put in its place:
 
-Then, on a computer that is offline, in a clone at the tag of the highest release you kept (never one left out: its
-scripts would run beside key B), with those lists in
-`verify/lists` and key B as an unencrypted PEM file:
+  ```bash
+  gh attestation verify verify/lists/dockvault-vX.Y.Z-webfiles.json --repo DockVault/vault \
+      --signer-workflow DockVault/vault/.github/workflows/release.yml \
+      --source-ref refs/tags/vX.Y.Z --source-digest COMMIT
+  ```
+
+- leave out any release you did not make, and any made after the key could have been taken: whoever holds key A
+  could have published one, with an attestation of its own.
+
+Then take a clone of the repository, with those lists in `verify/lists` and key B as an unencrypted PEM file, to a
+computer that is offline. Check out the commit you wrote down for the highest release you kept, by its id and never by
+its tag (`git checkout --detach COMMIT`), and never one left out: its scripts run beside key B. Each tag in that clone
+must name the commit you wrote down (`git rev-parse 'vX.Y.Z^{commit}'`). The first part below checks each list
+against its name, its tag and this release, and stops at the first that does not fit:
 
 ```bash
 set -euo pipefail
 ls verify/lists/*-webfiles.json     # stops here while there is no list
+for file in verify/lists/*-webfiles.json; do
+  python3 - "$file" "$(cat VERSION)" <<'CHECK'
+import json, pathlib, subprocess, sys
+path, newest = pathlib.Path(sys.argv[1]), sys.argv[2]
+doc = json.loads(path.read_text(encoding="utf-8"))
+number = lambda version: [int(part) for part in version.split(".")]
+tag, version = str(doc.get("tag")), str(doc.get("version"))
+if tag != "v" + version or path.name != f"dockvault-{tag}-webfiles.json":
+    sys.exit(f"{path.name}: it is the list of {tag} ({version})")
+if number(version) > number(newest):
+    sys.exit(f"{path.name}: newer than this commit, {newest}")
+commit = subprocess.run(["git", "rev-parse", "--verify", tag + "^{commit}"], check=True, capture_output=True,
+                        text=True).stdout.strip()
+if doc.get("source_revision") != commit:
+    sys.exit(f"{path.name}: made from {doc.get('source_revision')}, not from {tag}, {commit}")
+print(f"{path.name}: {commit}")
+CHECK
+done
 A=$(python3 -c 'import json; print(json.load(open("security/web-files-keys.json"))[0]["keyid"])')
 python3 .github/scripts/status_file.py docs/upgrade-matrix.json --version "$(cat VERSION)" \
-    --issued-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --revoke "$A" --output verify/status.json
+    --issued-at "$(TZ=UTC git show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ HEAD)" --revoke "$A" --output verify/status.json
 for file in verify/lists/*-webfiles.json verify/status.json; do
   WEB_FILES_SIGNING_KEY="$(cat /path/to/key-b.pem)" \
     python3 .github/scripts/sign_web_manifest.py "$file" --output "$file.sig"
 done
 ```
 
-The key is read from its file for each signature, so it is neither typed nor left in the shell. The maintainer then
-carries `verify/` to a clone of `main` and commits it there, for the documentation site to serve:
+Running it again, to add a list for example, writes the same `verify/status.json`: its time is the commit's, as a
+release's own is. The key is read from its file for each signature, so it is neither typed nor left in the shell.
+The maintainer then carries `verify/` to a clone of `main` and commits it there, for the documentation site to serve:
 
 - `verify/lists/dockvault-vX.Y.Z-webfiles.json` and `.json.sig`, one pair for each release;
 - `verify/status.json` and `verify/status.json.sig`, the status file that revokes key A.
@@ -138,7 +169,7 @@ check", or "Changed" if it was verified before.
 Until an extension version with a new release key is out:
 
 - **Every later release from `main` needs both files from B**: its list, and a new `verify/status.json` made as
-  above, at its tag, which still revokes key A. The extension no longer reads what key A signs, so without the
+  above, at its commit, which still revokes key A. The extension no longer reads what key A signs, so without the
   second it does not learn of a release found not secure. One status file for each release: B's files may not
   repeat a number either.
 - **A later release of an older line needs only its list from B**. Check it as above, then sign it on the
@@ -152,7 +183,8 @@ Until an extension version with a new release key is out:
 
 ### The images that build a release
 
-`release.yml` names the arm64 emulator, BuildKit and the staging registry by digest, with the tag beside it.
+`release.yml` names the arm64 emulator, BuildKit and the staging registry by digest, with the tag beside it
+(the registry's is the comment after its digest).
 Dependabot does not read those lines. Whoever does a release's dependency refresh moves them too: read the
 project's release notes, take the digest of the newest stable tag (`docker buildx imagetools inspect <image>:<tag>`),
 then practise the release.

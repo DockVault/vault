@@ -136,6 +136,15 @@ def test_no_other_key_can_be_revoked(tmp_path, capsys):
         assert "only the release key can be revoked" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("keys", ["[]", "{}", "[1]", '[{"id": "A"}]', "[", "null"])
+def test_a_keys_file_that_names_no_release_key_is_refused_in_words(tmp_path, capsys, monkeypatch, keys):
+    broken = tmp_path / "keys.json"
+    broken.write_text(keys, encoding="utf-8")
+    monkeypatch.setattr(SF.release_key, "__defaults__", (broken,))
+    assert _written(tmp_path, "--revoke", "A") == (1, None)
+    assert "::error::the status file: " in capsys.readouterr().out
+
+
 def test_no_workflow_revokes_a_key():
     for path in (ROOT / ".github" / "workflows").glob("*.yml"):
         assert "--revoke" not in path.read_text(encoding="utf-8"), path.name
@@ -148,7 +157,7 @@ def test_the_guides_commands_make_files_the_signer_takes(tmp_path):
         assert not os.environ.get("CI"), "no bash or openssl in CI: this check would silently not run"
         pytest.skip("no bash or openssl on this machine")
     guide = (ROOT / "docs" / "guides" / "maintenance-releases.md").read_text(encoding="utf-8")
-    commands = re.search(r"\*\*If key A is revoked\*\*.*?```bash\n(.*?)```", guide, re.S).group(1)
+    commands = re.search(r"\*\*If key A is revoked\*\*.*?^```bash\n(.*?)^```", guide, re.S | re.M).group(1)
     for path in (".github/scripts/status_file.py", ".github/scripts/sign_web_manifest.py", "docs/upgrade-matrix.json", "VERSION",
                  "security/web-files-keys.json"):
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
@@ -163,20 +172,59 @@ def test_the_guides_commands_make_files_the_signer_takes(tmp_path):
     keys = json.loads(trusted.read_text(encoding="utf-8"))
     keys[1] = {"keyid": hashlib.sha256(spki).hexdigest(), "spki": base64.b64encode(spki).decode(), "note": "test"}
     trusted.write_text(json.dumps(keys), encoding="utf-8")
-    listed = tmp_path / "verify" / "lists" / "dockvault-v0.39.0-webfiles.json"
+    # The clone, at the commit of its own release, whose tag names it.
+    version = (tmp_path / "VERSION").read_text(encoding="utf-8").strip()
+
+    def git(*args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c",
+                               "commit.gpgsign=false", "-c", "core.autocrlf=false", *args], cwd=tmp_path, check=True,
+                              capture_output=True, text=True, env={
+                                  **{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+                                  "GIT_COMMITTER_DATE": "2026-01-02T03:04:05+02:00"}).stdout.strip()
+
+    git("init", "-q")
+    git("add", "-A")
+    git("commit", "-q", "-m", "the release")
+    git("tag", "v" + version)
+    commit = git("rev-parse", "HEAD")
+    listed = tmp_path / "verify" / "lists" / f"dockvault-v{version}-webfiles.json"
     listed.parent.mkdir(parents=True)
+    right = {"tag": "v" + version, "version": version, "source_revision": commit}
     script = tmp_path / "commands.sh"
+    signature = Path(f"{listed}.sig")
     python = Path(sys.executable).as_posix()
     script.write_text(commands.replace("/path/to/key-b.pem", "key-b.pem").replace(
         "python3", f'"{python}"'), encoding="utf-8", newline="\n")
     # With no list, nothing is made: a status file that revokes the key, published alone, leaves every vault unchecked.
     stopped = subprocess.run([bash, "commands.sh"], cwd=tmp_path, capture_output=True, text=True)
     assert stopped.returncode != 0 and not (tmp_path / "verify" / "status.json").exists()
-    listed.write_text("{}\n", encoding="utf-8")
+    # A list that is not its release's stops it too, before anything is signed: another release's under this name, one
+    # whose tag and version differ, a release newer than this commit, one made from another commit, one that says
+    # nothing.
+    major, minor, patch = (int(part) for part in version.split("."))
+    newer = f"{major}.{minor}.{patch + 1}"
+    git("tag", "v" + newer)
+    git("tag", "v0.0.1")
+    for wrong, name in (({**right, "version": "0.0.1", "tag": "v0.0.1"}, listed.name),
+                        ({**right, "version": "0.0.1"}, listed.name),
+                        ({**right, "version": newer, "tag": "v" + newer}, f"dockvault-v{newer}-webfiles.json"),
+                        ({**right, "source_revision": "0" * 40}, listed.name), ({}, listed.name)):
+        (listed.parent / name).write_text(json.dumps(wrong), encoding="utf-8")
+        stopped = subprocess.run([bash, "commands.sh"], cwd=tmp_path, capture_output=True, text=True)
+        assert stopped.returncode != 0 and name in stopped.stderr, (wrong, stopped.stdout, stopped.stderr)
+        assert sorted(p.name for p in (tmp_path / "verify").rglob("*") if p.is_file()) == [name], wrong
+        (listed.parent / name).unlink()
+    listed.write_text(json.dumps(right), encoding="utf-8")
     done = subprocess.run([bash, "commands.sh"], cwd=tmp_path, capture_output=True, text=True)
     assert done.returncode == 0, done.stdout + done.stderr
-    doc = json.loads((tmp_path / "verify" / "status.json").read_text(encoding="utf-8"))
+    status = (tmp_path / "verify" / "status.json").read_bytes()
+    doc = json.loads(status)
     assert doc["revoked_keys"] == [keys[0]["keyid"]]
+    # The commit's own time, so a second run gives the same file: two files with one number cannot both be taken.
+    assert doc["issued_at"] == "2026-01-02T01:04:05Z" and signature.exists()
+    again = subprocess.run([bash, "commands.sh"], cwd=tmp_path, capture_output=True, text=True)
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert (tmp_path / "verify" / "status.json").read_bytes() == status
     for signed in (tmp_path / "verify" / "status.json", listed):
         assert json.loads(Path(f"{signed}.sig").read_text(encoding="utf-8"))["keyid"] == keys[1]["keyid"], signed.name
 

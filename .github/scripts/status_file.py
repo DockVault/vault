@@ -93,7 +93,7 @@ def main(argv=None) -> int:
             raise StatusError("only the release key can be revoked, by its id in security/web-files-keys.json")
         doc = build(json.loads(args.matrix.read_text(encoding="utf-8")), version=args.version, issued_at=args.issued_at,
                     revoke=args.revoke)
-    except (StatusError, OSError, ValueError) as refused:
+    except (StatusError, OSError, ValueError, LookupError, TypeError) as refused:
         print(f"::error::the status file: {refused}")
         return 1
     args.output.write_bytes((json.dumps(doc, indent=1, sort_keys=True) + "\n").encode("ascii"))
