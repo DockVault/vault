@@ -28,6 +28,8 @@
         return Array.from(a, (b) => ('0' + b.toString(16)).slice(-2)).join('');
     })();
     const MAX_VIDEO_BITRATE = 250000;
+    // How long a replaced connection is given to free its relay allocations before the new one gathers its own.
+    const RELEASE_MS = 1200;
 
     const G = {
         call: null,                 // the group call this tab is in
@@ -277,7 +279,7 @@
         const call = {
             id: null, conversationId: String(conversationId), kind, people: new Map(), local: null, muted: false,
             camOn: false, ice: cfg.ice_servers || [], timers: [], startedAt: Date.now(), view: 'full', root: null,
-            tiles: new Map(), selfTile: null, gen: Math.random(),
+            tiles: new Map(), selfTile: null, gen: Math.random(), released: new Map(), early: new Map(),
         };
         G.call = call;
         try {
@@ -365,6 +367,7 @@
     async function alive(call) {
         if (G.call !== call || !call.id) return;
         let out;
+        const asked = Date.now();
         try {
             out = await post(`/chat/group-calls/${encodeURIComponent(call.id)}/alive`, { device: DEVICE });
         } catch (e) {
@@ -383,8 +386,9 @@
         }
         // Drop a connection to anyone no longer in the call (a missed frame).
         const inCall = new Map((c.people || []).map((p) => [String(p.user_id), p.device]));
-        call.people.forEach((peer, uid) => {
-            if (inCall.get(uid) !== peer.device) { closePeer(peer); call.people.delete(uid); }
+        // (A connection made after the question was sent is newer than the answer: it stays.)
+        Array.from(call.people.entries()).forEach(([uid, peer]) => {
+            if (inCall.get(uid) !== peer.device && peer.createdAt < asked) releasePeer(call, uid);
         });
         G.cards.set(call.conversationId, c);
         render(call);
@@ -429,6 +433,7 @@
         const peer = {
             userId, device, pc, dc: null, stream: new MediaStream(), pending: [], chain: Promise.resolve(),
             state: { mic: true, cam: false }, connected: false, restarted: false, offerer: false, outbox: [],
+            createdAt: Date.now(),
             flushTimer: null,
         };
         peer.dc = pc.createDataChannel('state', { negotiated: true, id: 0 });
@@ -478,9 +483,20 @@
             if (pictures) limitPicture(pc.addTransceiver(cam || 'video', { direction: 'sendrecv', streams: [call.local] }));
             else pc.addTransceiver('video', { direction: 'recvonly' });
         }
+        const early = call.early.get(userId + '|' + device);
+        if (early) { peer.pending.push(...early); call.early.delete(userId + '|' + device); }
         call.people.set(userId, peer);
         render(call);
         return peer;
+    }
+
+    function releasePeer(call, userId) {
+        const peer = call.people.get(userId);
+        if (!peer) return;
+        closePeer(peer);
+        call.people.delete(userId);
+        call.released.set(userId, Date.now());
+        render(call);
     }
 
     function closePeer(peer) {
@@ -523,7 +539,19 @@
         const data = ev.signal || {};
         let peer = call.people.get(from);
         if (data.type === 'offer') {
-            if (!peer || peer.device !== ev.device) peer = addPeer(call, from, ev.device, false);
+            if (peer && peer.device !== ev.device) { releasePeer(call, from); peer = null; }
+            if (!peer) {
+                // A connection to that person was just closed (a reload, another window): its relay allocations are
+                // freed first, so the new connection's fit in the relay's quota for this person.
+                const wait = RELEASE_MS - (Date.now() - (call.released.get(from) || 0));
+                if (wait > 0) {
+                    await new Promise((r) => setTimeout(r, wait));
+                    if (G.call !== call) return;
+                    peer = call.people.get(from);
+                    if (peer && peer.device !== ev.device) return;     // a newer window of theirs came meanwhile
+                }
+                if (!peer) peer = addPeer(call, from, ev.device, false);
+            }
             try {
                 await peer.pc.setRemoteDescription({ type: 'offer', sdp: data.sdp });
                 await attachLocal(call, peer);
@@ -534,7 +562,16 @@
             } catch (_) { /* the offerer restarts */ }
             return;
         }
-        if (!peer || peer.device !== ev.device) return;
+        if (!peer || peer.device !== ev.device) {
+            if (data.type === 'candidate' || data.type === 'candidates') {
+                const key = from + '|' + ev.device;
+                const kept = call.early.get(key) || [];
+                const list = data.type === 'candidates' ? (data.candidates || []) : [data.candidate];
+                list.forEach((c) => { if (c && kept.length < 60) kept.push(c); });
+                call.early.set(key, kept);
+            }
+            return;
+        }
         if (data.type === 'answer') {
             try {
                 await peer.pc.setRemoteDescription({ type: 'answer', sdp: data.sdp });
@@ -555,7 +592,7 @@
         if (call && ev.call_id === call.id && String(ev.actor_id) !== me() && ev.device) {
             // The newcomer offers; this side waits for that offer. A reload moved their place: the old connection goes.
             const old = call.people.get(String(ev.actor_id));
-            if (old && old.device !== ev.device) { closePeer(old); call.people.delete(String(ev.actor_id)); render(call); }
+            if (old && old.device !== ev.device) releasePeer(call, String(ev.actor_id));
         }
         if (call && ev.call_id === call.id && String(ev.actor_id) === me() && ev.device && ev.device !== DEVICE) {
             finish(call);
@@ -569,7 +606,7 @@
         if (call && ev.call_id === call.id && ev.actor_id) {
             const uid = String(ev.actor_id);
             const peer = call.people.get(uid);
-            if (peer && (!ev.device || peer.device === ev.device)) { closePeer(peer); call.people.delete(uid); render(call); }
+            if (peer && (!ev.device || peer.device === ev.device)) releasePeer(call, uid);
         }
         refreshCard(String(ev.conversation_id));
     }
