@@ -168,3 +168,6 @@ def test_the_invitations_code_can_be_typed_on_a_phone():
     flow = _function(_read("static", "js", "rooms.js"), "initInviteFlow")
     assert "const code = field('Code from the email', 'text', 'one-time-code');" in flow
     assert "inputMode" not in flow and "code.input.autocapitalize = 'none';" in flow
+    # An upper-case entry is the same code, and a refusal of either join button is brought into view.
+    assert flow.count("code.input.value.trim()") == flow.count("code.input.value.trim().toLowerCase()") == 2
+    assert flow.count("catch (e) { refused(e.message); ") == 2 and "status.scrollIntoView(" in flow

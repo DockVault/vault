@@ -964,6 +964,11 @@
 
         const status = el('div', 'rooms-invite-status');
         status.setAttribute('role', 'status');
+        // The join buttons are further down than the message: on a phone it would change out of sight.
+        const refused = (text) => {
+            status.replaceChildren(el('div', 'alert alert-error', text));
+            status.scrollIntoView({ block: 'center' });
+        };
         const codeBtn = btn('btn btn-secondary', 'Email me a code', async () => {
             codeBtn.disabled = true;
             try {
@@ -986,10 +991,10 @@
             const join = btn('btn btn-primary w-full mb-md', 'Join with the account signed in on this browser', async () => {
                 join.disabled = true;
                 try {
-                    await call('/room-invitations/join', { token, code: code.input.value.trim() || null }, stored);
+                    await call('/room-invitations/join', { token, code: code.input.value.trim().toLowerCase() || null }, stored);
                     say('You are in the room.', 'success');
                     body.appendChild(btn('btn btn-primary w-full', 'Open the vault', () => { location.href = '/'; }));
-                } catch (e) { status.replaceChildren(el('div', 'alert alert-error', e.message)); join.disabled = false; }
+                } catch (e) { refused(e.message); join.disabled = false; }
             });
             body.appendChild(join);
             body.appendChild(el('p', 'text-secondary text-sm', 'Or make a new account for this address:'));
@@ -1002,12 +1007,12 @@
         const make = btn('btn btn-primary w-full', 'Make my account and join', async () => {
             make.disabled = true;
             try {
-                const out = await call('/room-invitations/accept', { token, code: code.input.value.trim(),
+                const out = await call('/room-invitations/accept', { token, code: code.input.value.trim().toLowerCase(),
                     username: user.input.value.trim(), password: pass.input.value });
                 body.replaceChildren(el('div', 'alert alert-success',
                     `Your account ${out.username} is made and in the room. Sign in with its username and password.`));
                 body.appendChild(btn('btn btn-primary w-full', 'Sign in', () => { location.href = '/'; }));
-            } catch (e) { status.replaceChildren(el('div', 'alert alert-error', e.message)); make.disabled = false; }
+            } catch (e) { refused(e.message); make.disabled = false; }
         });
         body.append(user.row, pass.row, make);
     }
