@@ -192,7 +192,7 @@ def test_the_command_fails_with_an_annotation_on_the_template(tmp_path, capsys):
     sbom.write_text(json.dumps(_image_as_reviewed()), encoding="utf-8")
 
     assert _CHECK.main(["--vex", str(vex), "--sbom", str(sbom)]) == 0
-    assert "every package version the VEX names is in the image (4 checked)" in capsys.readouterr().out
+    assert "every package version the VEX names for this image is in it (4 checked)" in capsys.readouterr().out
 
     sbom.write_text(json.dumps(_spdx(f"pkg:apk/alpine/zlib@1.3.2-r0{_ALPINE}")), encoding="utf-8")
     assert _CHECK.main(["--vex", str(vex), "--sbom", str(sbom)]) == 1
@@ -220,7 +220,7 @@ def test_the_committed_template_pins_nothing_and_passes_against_a_real_image(tmp
     sbom.write_text(json.dumps(_spdx("pkg:generic/python@3.14.11",
                                      f"pkg:apk/alpine/zlib@1.3.2-r1{_ALPINE}")), encoding="utf-8")
     assert _CHECK.main(["--vex", str(_TEMPLATE), "--sbom", str(sbom)]) == 0
-    assert "every package version the VEX names is in the image (0 checked)" in capsys.readouterr().out
+    assert "every package version the VEX names for this image is in it (0 checked)" in capsys.readouterr().out
 
 
 def test_the_image_scan_checks_the_vex_against_the_image_before_scanning():
@@ -253,3 +253,56 @@ def test_the_supply_chain_document_describes_the_check():
     evidence = (_ROOT / "docs" / "supply-chain-controls.md").read_text(encoding="utf-8")
     assert "`.github/scripts/check_vex_sbom.py` compares every versioned subcomponent" in evidence
     assert "reviewed\nagain and its version changed in all three" in evidence
+
+
+# --------------------------------------------------------------------------- a pin for one architecture
+
+_ARM = "pkg:apk/alpine/busybox@1.37.0-r32?arch=aarch64"
+
+
+def _arm_vex() -> dict:
+    return {"statements": [_statement("CVE-0000-0005", _ARM)]}
+
+
+def test_a_pin_naming_an_architecture_is_not_checked_against_another_architectures_image():
+    """A statement bound to the arm64 image's package does not fail the amd64 image's scan, whose package
+    is newer. Mutation: other_platform answering False: caught (the r35 image makes the pin stale)."""
+    amd64 = _spdx(f"pkg:apk/alpine/busybox@1.37.0-r35{_ALPINE}", f"pkg:apk/alpine/zlib@1.3.2-r1{_ALPINE}")
+    assert _CHECK.stale_pins(_arm_vex(), amd64) == []
+    assert _CHECK.other_platform(_ARM, _CHECK.parse_purl(_ARM), _CHECK.sbom_architectures(amd64))
+
+
+def test_a_pin_naming_an_architecture_is_checked_against_that_architectures_image():
+    """On the image it names, the pin is checked as any other: a newer package there makes it stale, and
+    the image is told apart by its own purls' arch. Mutation: the arch compared case-folded away, or the
+    pin skipped whenever it names an arch: caught."""
+    arm = "?arch=aarch64&distro=alpine-3.24.4"
+    assert _CHECK.stale_pins(_arm_vex(), _spdx(f"pkg:apk/alpine/busybox@1.37.0-r32{arm}")) == []
+    (stale,) = _CHECK.stale_pins(_arm_vex(), _spdx(f"pkg:apk/alpine/busybox@1.37.0-r34{arm}"))
+    assert stale.found == ("pkg:apk/alpine/busybox@1.37.0-r34",)
+    # An image whose purls name no architecture cannot be told apart: the pin is checked there.
+    assert _CHECK.stale_pins(_arm_vex(), _spdx("pkg:apk/alpine/busybox@1.37.0-r35"))
+    # Nor does a package of that name, in another architecture, beside the named one hide a stale pin.
+    both = _spdx(f"pkg:apk/alpine/busybox@1.37.0-r34{arm}", f"pkg:apk/alpine/busybox@1.37.0-r35{_ALPINE}")
+    assert _CHECK.stale_pins(_arm_vex(), both)
+
+
+def test_the_arch_is_read_from_the_qualifiers_alone():
+    for purl, arch in (("pkg:apk/alpine/busybox@1.37.0-r32?arch=aarch64", "aarch64"),
+                       ("pkg:apk/alpine/busybox@1.37.0-r32?distro=alpine-3.24.4&arch=aarch64#sub", "aarch64"),
+                       ("pkg:apk/alpine/busybox@1.37.0-r32?ARCH=x86_64", "x86_64"),
+                       ("pkg:apk/alpine/busybox@1.37.0-r32?distro=alpine-3.24.4", None),
+                       ("pkg:apk/alpine/busybox@1.37.0-r32#arch=aarch64", None),
+                       ("pkg:apk/alpine/busybox@1.37.0-r32?arch=", None),
+                       ("pkg:apk/alpine/busybox@1.37.0-r32", None)):
+        assert _CHECK.purl_arch(purl) == arch, purl
+
+
+def test_the_command_lists_a_pin_it_did_not_check_here(tmp_path, capsys):
+    vex, sbom = tmp_path / "vex.json", tmp_path / "sbom.json"
+    vex.write_text(json.dumps(_arm_vex()), encoding="utf-8")
+    sbom.write_text(json.dumps(_spdx(f"pkg:apk/alpine/busybox@1.37.0-r35{_ALPINE}")), encoding="utf-8")
+    assert _CHECK.main(["--vex", str(vex), "--sbom", str(sbom)]) == 0
+    out = capsys.readouterr().out
+    assert f"CVE-0000-0005: {_ARM} is for another architecture's image; not checked against this one" in out
+    assert "every package version the VEX names for this image is in it (0 checked)" in out

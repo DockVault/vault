@@ -13,9 +13,12 @@ image scan until those are removed, or reviewed again for the new version.
 
 The SBOM is the image's SPDX JSON as syft writes it (a syft JSON or CycloneDX JSON document also
 works). Package URLs are compared by type, namespace, name and version; qualifiers such as
-`?arch=x86_64&distro=alpine-3.24.1` are ignored. A subcomponent without a version pins nothing and is
-not checked. Exit status 0 when every pinned version is in the image, 1 when one is not, 2 when the
-input cannot be read.
+`?arch=x86_64&distro=alpine-3.24.1` are ignored, but for one: a pin that names an architecture
+(`?arch=aarch64`) binds a statement to that platform's image, and is checked only against an image of it.
+An image whose packages of that name all name another architecture is another platform's, and the pin is
+listed as not checked there. A subcomponent without a version pins nothing and is not checked. Exit
+status 0 when every pinned version this image can be checked for is in it, 1 when one is not, 2 when
+the input cannot be read.
 
 Stdlib only, like the rest of the release scripts.
 """
@@ -55,6 +58,17 @@ class Stale(NamedTuple):
     found: tuple[str, ...]
 
 
+def purl_arch(purl: str) -> str | None:
+    """The ``arch`` qualifier of a package URL, or None when it names none."""
+    if not isinstance(purl, str) or "?" not in purl:
+        return None
+    for pair in purl.split("#", 1)[0].split("?", 1)[1].split("&"):
+        key, _, value = pair.partition("=")
+        if key.lower() == "arch" and value:
+            return unquote(value)
+    return None
+
+
 def parse_purl(purl: str) -> Package | None:
     """The identifying parts of a package URL, or None when it is not one."""
     if not isinstance(purl, str) or not purl.startswith("pkg:"):
@@ -75,8 +89,8 @@ def _describe(package: Package) -> str:
     return f"pkg:{path}@{package.version}" if package.version else f"pkg:{path}"
 
 
-def sbom_packages(sbom: dict) -> set[Package]:
-    """Every package URL an SPDX, syft or CycloneDX JSON document lists."""
+def sbom_purls(sbom: dict) -> list[str]:
+    """Every package URL an SPDX, syft or CycloneDX JSON document lists, as written."""
     if not isinstance(sbom, dict):
         raise CheckError("the SBOM is not a JSON object")
     purls: list[str] = []
@@ -93,7 +107,31 @@ def sbom_packages(sbom: dict) -> set[Package]:
         if isinstance(component, dict):
             purls.append(component.get("purl"))
             pending.extend(component.get("components") or [])
-    return {package for package in map(parse_purl, purls) if package is not None}
+    return [purl for purl in purls if isinstance(purl, str)]
+
+
+def sbom_packages(sbom: dict) -> set[Package]:
+    """Every package an SPDX, syft or CycloneDX JSON document lists."""
+    return {package for package in map(parse_purl, sbom_purls(sbom)) if package is not None}
+
+
+def sbom_architectures(sbom: dict) -> dict[tuple[str, str, str], set[str]]:
+    """The architectures the document's packages name, by package (type, namespace and name); a package
+    whose purls name none is not listed."""
+    out: dict[tuple[str, str, str], set[str]] = {}
+    for purl in sbom_purls(sbom):
+        package, arch = parse_purl(purl), purl_arch(purl)
+        if package is not None and arch is not None:
+            out.setdefault(package.without_version(), set()).add(arch)
+    return out
+
+
+def other_platform(purl: str, package: Package, architectures: dict) -> bool:
+    """Whether a pin is for another platform's image than the one the SBOM lists: it names an
+    architecture, and every package of its name in the image names another."""
+    arch = purl_arch(purl)
+    named = architectures.get(package.without_version())
+    return arch is not None and bool(named) and arch not in named
 
 
 def vex_pins(vex: dict) -> list[tuple[str, str, Package]]:
@@ -123,9 +161,10 @@ def stale_pins(vex: dict, sbom: dict) -> list[Stale]:
     in_image = sbom_packages(sbom)
     if not in_image:
         raise CheckError("the SBOM lists no packages; a failed or empty SBOM proves nothing")
+    architectures = sbom_architectures(sbom)
     stale = []
     for vulnerability, purl, package in vex_pins(vex):
-        if package in in_image:
+        if package in in_image or other_platform(purl, package, architectures):
             continue
         found = tuple(sorted(_describe(p) for p in in_image
                              if p.without_version() == package.without_version()))
@@ -157,7 +196,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         vex = _load(args.vex, "VEX document")
-        stale = stale_pins(vex, _load(args.sbom, "SBOM"))
+        sbom = _load(args.sbom, "SBOM")
+        stale = stale_pins(vex, sbom)
     except CheckError as exc:
         print(f"::error::{exc}")
         return 2
@@ -165,8 +205,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"::error file={VEX_TEMPLATE}::{explain(item)}")
     if stale:
         return 1
+    architectures = sbom_architectures(sbom)
     pins = vex_pins(vex)
-    print(f"every package version the VEX names is in the image ({len(pins)} checked)")
+    elsewhere = [(v, purl) for v, purl, package in pins if other_platform(purl, package, architectures)]
+    for vulnerability, purl in elsewhere:
+        print(f"{vulnerability}: {purl} is for another architecture's image; not checked against this one")
+    print(f"every package version the VEX names for this image is in it ({len(pins) - len(elsewhere)} checked)")
     return 0
 
 
