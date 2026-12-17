@@ -4,7 +4,8 @@ stored data (static/js/client_task_views.js), in a real browser, in both skins.
 The page is the repository's own static/ tree, served in the browser through its request routing, with a stand-in
 for the API: no vault runs. The shipped client_tasks.js is served with two handlers of the tests' own listed
 between its marker lines (one that moves four items, one that always fails), so the runner the app starts at
-sign-in runs them as it would run real ones, and its sign-out clears them.
+sign-in runs them as it would run real ones, and its sign-out clears them. The page names the hash of each script, and
+the browser refuses one that differs, so the page served with those handlers names the hash of the script as served.
 
 * With no task listed (and with an older server that answers 404), the page is the page without the client-task
   scripts: the same document and the same picture, and the one GET is the only request added.
@@ -21,6 +22,8 @@ Owed: both skins against a live stack (the item's tasks are listed by the server
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import mimetypes
 import re
@@ -58,6 +61,19 @@ ENTRIES = ("    { key: 'test.items', version: 1, routes: ['PUT /test/items/{n}']
            "    { key: 'test.fails', version: 1, routes: ['PUT /test/items/{n}'], run: ctTestFails },\n")
 
 
+def _with_handlers() -> tuple[bytes, bytes]:
+    """client_tasks.js with the tests' handlers listed, and the page that names that script's hash."""
+    script = (STATIC / "js" / "client_tasks.js").read_bytes()
+    text = script.decode("utf-8")
+    assert text.count("'use strict';\n") >= 1 and text.count(BEGIN) == 1
+    changed = text.replace("'use strict';\n", "'use strict';\n" + HANDLERS, 1).replace(BEGIN, BEGIN + ENTRIES, 1)
+    changed = changed.encode("utf-8")
+    page = (STATIC / "index.html").read_bytes()
+    shipped, served = (b"sha384-" + base64.b64encode(hashlib.sha384(b).digest()) for b in (script, changed))
+    assert page.count(shipped) == 1, "index.html does not name client_tasks.js by its hash"
+    return changed, page.replace(shipped, served)
+
+
 def _unit(**changes):
     unit = {"id": "u1", "key": "test.items", "version": 1, "trigger": "product", "scope": "user", "mode": "blocking",
             "needs": [], "access_before_done": "old-way", "text": {"says": "", "why": "", "meanwhile": ""},
@@ -83,12 +99,10 @@ class Stand:
             route.fulfill(status=404, body="")
             return
         body = file.read_bytes()
+        if self.handlers and path in ("/", "/static/js/client_tasks.js"):
+            body = _with_handlers()[path == "/"]
         if path == "/" and self.without_client_tasks:
             body = CLIENT_TASK_TAGS.sub("", body.decode("utf-8")).encode("utf-8")
-        elif path == "/static/js/client_tasks.js" and self.handlers:
-            text = body.decode("utf-8")
-            text = text.replace("'use strict';\n", "'use strict';\n" + HANDLERS, 1).replace(BEGIN, BEGIN + ENTRIES, 1)
-            body = text.encode("utf-8")
         ctype = mimetypes.guess_type(str(file))[0] or "application/octet-stream"
         route.fulfill(status=200, body=body, headers={"Content-Type": ctype, "Cache-Control": "no-store"})
 
@@ -210,7 +224,46 @@ def _escapes_through_the_indicator(page):
 
 def _picture(page):
     page.mouse.move(0, 799)
+    # Laid out and drawn once more from the start: a card that rests between two pixels can be drawn a pixel up or
+    # down, by the order in which its parts first appeared, which changes from one load to the next.
+    page.evaluate("""async () => {
+        const frame = () => new Promise((resolve) => requestAnimationFrame(() => resolve()));
+        await document.fonts.ready;
+        document.body.style.display = 'none';
+        await frame(); await frame();
+        document.body.style.removeProperty('display');
+        await frame(); await frame();
+    }""")
     return page.screenshot(animations="disabled", caret="hide")
+
+
+# Two pictures of one page can differ by a shade on a rounded corner, where the browser smooths the edge (seen: three
+# pixels of 1280 x 800, by at most 13 of 255). Nothing a person could see differs by so little.
+SHADE = 16
+
+
+def _pixels_that_differ(browser, one: bytes, other: bytes) -> int:
+    """How many pixels of the two pictures differ by more than SHADE in any colour; every one, when the sizes differ."""
+    page = browser.new_page()
+    try:
+        return page.evaluate("""async ([one, other, shade]) => {
+            const read = async (b64) => {
+                const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+                const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+                const ctx = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d');
+                ctx.drawImage(bitmap, 0, 0);
+                return ctx.getImageData(0, 0, bitmap.width, bitmap.height);
+            };
+            const [a, b] = [await read(one), await read(other)];
+            if (a.width !== b.width || a.height !== b.height) return a.width * a.height;
+            let n = 0;
+            for (let i = 0; i < a.data.length; i += 4) {
+                if ([0, 1, 2].some((c) => Math.abs(a.data[i + c] - b.data[i + c]) > shade)) n += 1;
+            }
+            return n;
+        }""", [base64.b64encode(one).decode("ascii"), base64.b64encode(other).decode("ascii"), SHADE])
+    finally:
+        page.close()
 
 
 def _document(page):
@@ -232,7 +285,7 @@ def _document(page):
     {"status": 200, "data": {"tasks": [], "lease_seconds": 120}},
     {"status": 404, "data": {"detail": "Not Found"}},
 ], ids=["no-task", "older-server"])
-def test_with_no_task_the_page_is_the_page_without_the_client_task_scripts(opened, skin, answer):
+def test_with_no_task_the_page_is_the_page_without_the_client_task_scripts(browser, opened, skin, answer):
     before_stand = Stand(without_client_tasks=True, handlers=False)
     before = opened(skin, before_stand)
     _settled(before, before_stand)
@@ -243,7 +296,7 @@ def test_with_no_task_the_page_is_the_page_without_the_client_task_scripts(opene
     assert after.evaluate("typeof ClientTasks") == "object" and after.evaluate("typeof ClientTaskViews") == "object"
 
     assert _document(after) == _document(before)
-    assert _picture(after) == _picture(before)
+    assert _pixels_that_differ(browser, _picture(after), _picture(before)) == 0
     # The page polls on timers of its own, so the requests are compared as kinds: the one GET is the only new one,
     # sent once, and nothing else of the client tasks is asked.
     assert set(after_stand.requests) == set(before_stand.requests) | {"GET /client-tasks/mine"}
