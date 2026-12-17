@@ -405,7 +405,8 @@
         });
         const peer = {
             userId, device, pc, dc: null, stream: new MediaStream(), pending: [], chain: Promise.resolve(),
-            state: { mic: true, cam: false }, connected: false, restarted: false, offerer: false,
+            state: { mic: true, cam: false }, connected: false, restarted: false, offerer: false, outbox: [],
+            flushTimer: null,
         };
         peer.dc = pc.createDataChannel('state', { negotiated: true, id: 0 });
         peer.dc.onopen = () => sendState(call, peer);
@@ -414,10 +415,17 @@
             try { msg = JSON.parse(e.data); } catch (_) { return; }
             if (msg && msg.t === 'state') { peer.state = { mic: !!msg.mic, cam: !!msg.cam }; render(call); }
         };
+        // The candidates found in the same moment go together (one request for many), as a mesh finds many.
         pc.onicecandidate = (e) => {
             if (!e.candidate) return;
             const c = e.candidate.toJSON();
-            send(call, peer, { type: 'candidate', candidate: { candidate: c.candidate || '', sdpMid: c.sdpMid == null ? null : c.sdpMid, sdpMLineIndex: c.sdpMLineIndex == null ? null : c.sdpMLineIndex } });
+            peer.outbox.push({ candidate: c.candidate || '', sdpMid: c.sdpMid == null ? null : c.sdpMid, sdpMLineIndex: c.sdpMLineIndex == null ? null : c.sdpMLineIndex });
+            if (!peer.flushTimer) {
+                peer.flushTimer = setTimeout(() => {
+                    peer.flushTimer = null;
+                    while (peer.outbox.length) send(call, peer, { type: 'candidates', candidates: peer.outbox.splice(0, 30) });
+                }, 200);
+            }
         };
         pc.ontrack = (e) => {
             if (!peer.stream.getTracks().includes(e.track)) peer.stream.addTrack(e.track);
@@ -455,6 +463,7 @@
     }
 
     function closePeer(peer) {
+        if (peer.flushTimer) { clearTimeout(peer.flushTimer); peer.flushTimer = null; }
         try { if (peer.dc) peer.dc.close(); } catch (_) { /* closed */ }
         try { if (peer.pc) peer.pc.close(); } catch (_) { /* closed */ }
     }
@@ -509,9 +518,13 @@
                 await peer.pc.setRemoteDescription({ type: 'answer', sdp: data.sdp });
                 for (const c of peer.pending.splice(0)) { try { await peer.pc.addIceCandidate(c); } catch (_) { /* stale */ } }
             } catch (_) { /* a late answer */ }
-        } else if (data.type === 'candidate' && data.candidate) {
-            if (!peer.pc.remoteDescription) { peer.pending.push(data.candidate); return; }
-            try { await peer.pc.addIceCandidate(data.candidate); } catch (_) { /* stale */ }
+        } else if (data.type === 'candidate' || data.type === 'candidates') {
+            const list = data.type === 'candidates' ? (data.candidates || []) : [data.candidate];
+            for (const c of list) {
+                if (!c) continue;
+                if (!peer.pc.remoteDescription) { peer.pending.push(c); continue; }
+                try { await peer.pc.addIceCandidate(c); } catch (_) { /* stale */ }
+            }
         }
     }
 

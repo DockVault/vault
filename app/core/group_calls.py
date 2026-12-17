@@ -8,8 +8,10 @@ browsers' setup messages, each from one participant's tab to another participant
 - ``start``: a member of the conversation starts the call (refused while calls or group calls are off, under the
   personal profile, outside a group conversation or a room's channel, in a closed room, and while the person is in
   a call already). A call already going on in that conversation is joined instead: one call per conversation.
-- ``join``: a member of the conversation takes a place, refused once MAX_PEOPLE are in (counted under the call's
-  lock, so two people taking the last place at once cannot both have it). The same person joining from another tab
+- ``join``: a member of the conversation takes a place, refused once MAX_PEOPLE are in (counted under the
+  conversation's lock, so two people taking the last place at once cannot both have it; the call's row is locked
+  too). Starting takes the same conversation lock, which is what keeps it to one call per conversation: before the
+  first call exists there is no call row to lock (tests/test_group_calls_pg.py forces both races). The same person joining from another tab
   (a reload) moves their place to that tab, and the others drop the old one.
 - ``leave``: the person's place ends. The call ends with its last person.
 - ``alive``: each tab says it is still there every few seconds; a place silent for STALE_SECONDS has left (noticed
@@ -314,13 +316,30 @@ def alive(db, me, call_id, device: str) -> Left:
     return Left(call, False, was == ACTIVE and call.state == ENDED, tuple(gone))
 
 
+# Network candidates in one setup message, at most: a page sends those it found in the last moment together, so a
+# mesh of six does not send each of its many candidates as a request of its own.
+MAX_CANDIDATES = 30
+
+
+def clean_signal(data) -> dict:
+    """A setup message as calls.clean_signal rebuilds it, or a batch of network candidates (``candidates``: each one
+    rebuilt the same way, at most MAX_CANDIDATES)."""
+    if isinstance(data, dict) and data.get("type") == "candidates":
+        items = data.get("candidates")
+        if not isinstance(items, list) or not 0 < len(items) <= MAX_CANDIDATES:
+            raise chat.ChatError(400, "Not a batch of network candidates.")
+        out = [calls.clean_signal({"type": "candidate", "candidate": c})["candidate"] for c in items]
+        return {"type": "candidates", "candidates": out}
+    return calls.clean_signal(data)
+
+
 def signal(db, me, call_id, device: str, to_user, to_device: str, data) -> Signal:
     """A setup message from this person's tab in the call to another participant's tab in the same call. Both must
     hold their places now, and the sender must still be a member of the conversation; anything else is refused."""
     require(me)
     device = calls._device(device)
     to_device = calls._device(to_device)
-    cleaned = calls.clean_signal(data)
+    cleaned = clean_signal(data)
     import json
     if len(json.dumps(cleaned)) > calls.MAX_SDP + 1024:
         raise chat.ChatError(400, "The call setup message is too long.")

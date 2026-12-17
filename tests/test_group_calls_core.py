@@ -349,3 +349,21 @@ def test_the_retention_job_deletes_old_ended_group_calls_never_a_live_one(team, 
     monkeypatch.setattr(cs, "_chain_days", lambda: 30)
     job.run(retention.Pass(w.factory, batch_rows=100))
     assert ids() == {live}
+
+
+def test_a_batch_of_candidates_is_rebuilt_one_by_one_and_bounded(team):
+    w = team
+    call_id, _, _ = _start(w, w.ada, w.gid)
+    _join(w, w.bob, call_id)
+    one = {"candidate": "candidate:1 1 udp 2122260223 10.0.0.1 50000 typ host", "sdpMid": "0", "sdpMLineIndex": 0}
+    sent = _signal(w, w.ada, call_id, w.bob, data={"type": "candidates", "candidates": [dict(one, extra="x"), one]})
+    assert sent.data == {"type": "candidates", "candidates": [one, one]}                  # nothing added is passed on
+    too_many = {"type": "candidates", "candidates": [one] * (gc.MAX_CANDIDATES + 1)}
+    assert _status(_signal, w, w.ada, call_id, w.bob, data=too_many)[0] == 400
+    assert _status(_signal, w, w.ada, call_id, w.bob, data={"type": "candidates", "candidates": []})[0] == 400
+    bad = {"type": "candidates", "candidates": [one, {"candidate": "not a candidate"}]}
+    assert _status(_signal, w, w.ada, call_id, w.bob, data=bad)[0] == 400
+    # A two-person call never takes a batch: the batch is the group calls' own.
+    import pytest as _pt
+    with _pt.raises(chat.ChatError):
+        calls.clean_signal({"type": "candidates", "candidates": [one]})
