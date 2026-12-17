@@ -460,8 +460,8 @@ global.fetch = async () => ({ ok: false, status: 206, body: null,
 const texts = (el) => [el.textContent, ...(el.children || []).flatMap(texts)].filter(Boolean);
 const out = {};
 for (const [who, download, via] of [['downloader', true, null], ['recipient', false, { view_only: true }],
-                                      ['scoped', false, null]]) {
-    canDownload = download; state.currentVault.via_share = via;
+                                      ['scoped', false, null], ['guest', false, null]]) {
+    canDownload = download; state.currentVault.via_share = via; state.currentVault.view_only = who === 'guest';
     const row = {};
     for (const [name, draw] of [['large', (b) => _renderPreviewTooLarge(b, 5)], ['pdf', _renderPdfNotInline],
                                 ['none', _renderNoInlinePreview]]) {
@@ -489,6 +489,8 @@ process.stdout.write(JSON.stringify(out));
                                 "window": shown + ". " + NO_DOWNLOADS}, out
     assert out["scoped"] == {**{k: "This sign-in cannot download files." for k in ("large", "pdf", "none")},
                              "window": shown + ". This sign-in cannot download files."}, out
+    room = "This room's files can be viewed here but not downloaded; ask the room's admin for a copy."
+    assert out["guest"] == {**{k: room for k in ("large", "pdf", "none")}, "window": shown + ". " + room}, out
     # The note on a file shown nothing of: its icon is hidden from screen readers, and the classes are the page's.
     assert out["noneShape"] == {"wrap": "preview-none text-center text-secondary p-xl",
                                 "icon": ["svg", "icon icon-lg", "true", "#i-file"],

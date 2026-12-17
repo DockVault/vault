@@ -476,10 +476,11 @@ function vaultCapAllowed(cap) {
     return !caps || caps.has(cap);
 }
 
-// True when the open vault was reached through a share claim that allows no download.
+// True when the open vault may be looked at but not downloaded from: reached through a share claim that allows no
+// download, or a secure room's vault that is read-only for people from outside (GET /vaults/{id} says view_only).
 function viaShareViewOnly(vault) {
     const v = vault || state.currentVault;
-    return !!(v && v.via_share && v.via_share.view_only);
+    return !!(v && (v.view_only || (v.via_share && v.via_share.view_only)));
 }
 
 // True when no claim the open vault was reached through lets its recipient view files in the browser: view-only
@@ -20169,10 +20170,13 @@ const WINDOWABLE_TEXT_EXTS = new Set([
     'kt', 'c', 'h', 'cpp', 'cc', 'hpp', 'cs', 'sql', 'diff', 'patch', 'srt', 'vtt',
 ]);
 
-// Where a preview would point at Download and there is no Download button (a view-only share's recipient, or a
-// sign-in without the download right), it says what is true instead.
+// Where a preview would point at Download and there is no Download button (a view-only share's recipient, someone from
+// outside in a room's read-only vault, or a sign-in without the download right), it says what is true instead.
 function _previewSaveHint(withDownload) {
     if (vaultCapAllowed('file.download')) return withDownload;
+    if (state.currentVault && state.currentVault.view_only) {
+        return "This room's files can be viewed here but not downloaded; ask the room's admin for a copy.";
+    }
     return viaShareViewOnly()
         ? 'This share does not include downloads; ask the person who shared it for a copy.'
         : 'This sign-in cannot download files.';

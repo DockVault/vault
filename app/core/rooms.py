@@ -1106,7 +1106,7 @@ CHANNEL_VAULT_NAME = "Channel files"
 MAX_ROOM_VAULTS = 20
 VAULT_NOT_FOUND = "Vault not found."
 STAYS_IN_ROOM = "Files of a secure room stay in the room."
-PREVIEW_ONLY = "Files of this room's vault are listed for you but cannot be opened or downloaded."
+PREVIEW_ONLY = "You can view the files of this room's vault in your browser, but not download or copy them."
 
 
 def is_room_vault(vault) -> bool:
@@ -1119,7 +1119,7 @@ def vault_powers(db, user, vault) -> Optional[dict]:
     Someone in the room reads its room-wide vaults, and a channel's vault when they are in the channel (never an
     internal-only one from outside). While the room is open they add files, and its admins and managers delete
     them; a closed room's vaults are read only. Nobody manages a room vault's access: the room decides it. A vault
-    marked read-only lets people from outside see its files listed, but not open, download or add any (``download``
+    marked read-only lets people from outside view its files in the browser, but not download or add any (``download``
     False)."""
     from app.core.models import ChatConversation, Room
     if not is_room_vault(vault) or refusal(user):

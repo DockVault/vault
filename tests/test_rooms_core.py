@@ -1464,8 +1464,10 @@ def test_an_invitation_replaces_only_one_its_maker_may_withdraw(deal):
         assert R.invite(db, _me(db, w.bob), w.rid, "otto@acme.example")[0].created_by == w.bob
 
 
-def test_a_read_only_room_vault_shows_people_from_outside_no_file(deal):
-    """A preview is the file sent to the browser: refused like a download, for the same people."""
+def test_a_read_only_room_vault_lets_people_from_outside_view_its_files_and_not_take_them(deal):
+    """The preview route alone (view_only_ok) opens a file for them; a download, a copy and a chat's send are refused.
+    Someone who does not reach the vault views nothing either, and what they were told stays true: no checksum, no
+    adding. Mutations: the download let through, the preview refused, or the vault's reach not asked: caught."""
     from app.services.vault_service import VaultService
     w = deal
     vid = _vault_of(w, w.rid, w.ada)
@@ -1478,10 +1480,13 @@ def test_a_read_only_room_vault_shows_people_from_outside_no_file(deal):
         R.change_vault(db, _me(db, w.ada), w.rid, vid, read_only=True)
     with w.factory() as db:
         service = VaultService(db, PermissionService(db))
-        for view_only_ok in (False, True):
-            with pytest.raises(PermissionDeniedError) as refused:
-                service._resolve_download(fid, _me(db, w.erin), None, False, view_only_ok=view_only_ok)
-            assert str(refused.value) == R.PREVIEW_ONLY
+        with pytest.raises(PermissionDeniedError) as refused:
+            service._resolve_download(fid, _me(db, w.erin), None, False)
+        assert str(refused.value) == R.PREVIEW_ONLY
+        assert service._resolve_download(fid, _me(db, w.erin), None, False, view_only_ok=True)[0].id == fid
+        for view_only_ok in (False, True):                        # not in the room at all: nothing
+            with pytest.raises(PermissionDeniedError):
+                service._resolve_download(fid, _me(db, w.olga), None, False, view_only_ok=view_only_ok)
         for view_only_ok in (False, True):                        # the vault's own people: both
             assert service._resolve_download(fid, _me(db, w.bob), None, False, view_only_ok=view_only_ok)[0].id == fid
 

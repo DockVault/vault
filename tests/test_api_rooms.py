@@ -310,12 +310,19 @@ def test_a_rooms_files_reach_its_people_and_stay_in_the_room(room_of, people):
     r = ada.post(f"/vaults/{vid}/delete")
     assert r.status_code == 403 and r.json()["detail"] == "A secure room's vault is deleted from its room.", r.text
 
-    # Read-only: people from outside see the files listed, but open none (a preview is the file too), take nothing
-    # away and add nothing.
+    # Read-only: people from outside see the files listed and view them in the browser, but download none, take nothing
+    # away and add nothing. The vault tells the web app so, which then offers no Download.
+    assert _ok(eve.get(f"/vaults/{vid}"))["view_only"] is False
     _ok(ada.patch(f"/rooms/{rid}/vaults/{vid}", json={"read_only": True}))
     assert any(f["id"] == fid for f in _ok(eve.get(f"/vaults/{vid}/files"))["items"])
-    assert eve.get(f"/vaults/{vid}/files/{fid}/preview").status_code == 403
-    assert eve.get(f"/vaults/{vid}/files/{fid}/download").status_code == 403
+    seen = eve.get(f"/vaults/{vid}/files/{fid}/preview")
+    assert seen.status_code == 200 and seen.headers["content-disposition"].startswith("inline"), seen.headers
+    assert "no-store" in seen.headers["cache-control"]
+    for path in ("download", "download?purpose=preview", "preview-render"):
+        assert eve.get(f"/vaults/{vid}/files/{fid}/{path}").status_code == 403, path
+    assert _ok(eve.get(f"/vaults/{vid}"))["view_only"] is True
+    assert _ok(bob.get(f"/vaults/{vid}"))["view_only"] is False
+    assert _ok(eve.get(f"/vaults/{vid}/files/{fid}/info"))["checksum_sha256"] is None
     assert _upload(eve, vid, "more.txt", b"x").status_code == 403
     assert bob.get(f"/vaults/{vid}/files/{fid}/download").status_code == 200      # the vault's own people
 

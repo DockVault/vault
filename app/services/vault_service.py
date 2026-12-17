@@ -2316,11 +2316,12 @@ class VaultService:
             else:
                 require_download_scope(self.db, user, file.vault_id, file_id)
 
-        # A secure room's vault marked read-only: people from outside see its files listed and take none away. A
-        # preview is refused too: what a browser is sent to show, any client can keep (every download, copy, chat
-        # send, preview and SFTP read comes through here).
+        # A secure room's vault marked read-only: people from outside view its files in the browser (view_only_ok, the
+        # preview route alone), and every download, copy, chat send and SFTP read, which come through here too, is
+        # refused. A preview sends the file to their browser, so it cannot stop them keeping what they see; the room's
+        # page says so to whoever marks the vault.
         from app.core import rooms
-        if rooms.download_refused(self.db, user, file.vault_id):
+        if not view_only_ok and rooms.download_refused(self.db, user, file.vault_id):
             from app.core.authorization import PermissionDeniedError
             raise PermissionDeniedError(rooms.PREVIEW_ONLY)
 

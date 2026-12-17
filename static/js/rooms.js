@@ -547,7 +547,11 @@
             if (v.read_only) top.appendChild(el('span', 'rooms-chip', 'Read-only for guests'));
             card.appendChild(top);
             card.appendChild(el('div', 'text-secondary text-sm',
-                `${v.files} files · ${size(v.size_bytes)}${v.channel_id ? ' · a channel\'s' : ''}${v.can_download ? '' : ' · listed only, nothing opens'}`));
+                `${v.files} files · ${size(v.size_bytes)}${v.channel_id ? ' · a channel\'s' : ''}${v.can_download ? '' : ' · view in the browser, no downloads'}`));
+            if (v.read_only && v.can_download) {
+                card.appendChild(el('p', 'text-secondary text-sm', 'Guests view these files in their browser, with no '
+                    + 'Download button. A preview sends the file to their browser, so it cannot stop them keeping a copy.'));
+            }
             const row = el('div', 'rooms-actions');
             row.appendChild(btn('btn btn-primary btn-sm', 'Open', () => openFiles(v.id)));
             if (adminHere() && R.room.state !== 'closed') {

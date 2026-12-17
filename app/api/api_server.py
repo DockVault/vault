@@ -1715,6 +1715,9 @@ class VaultResponse(BaseModel):
     # on this vault allows a download; preview is False when none lets them view files in the browser either.
     # The web app offers only what would not be refused.
     via_share: Optional[dict] = None
+    # True for someone from outside in a secure room's vault marked read-only: they view its files in the browser and
+    # download none.
+    view_only: bool = False
 
     class Config:
         from_attributes = True
@@ -23478,6 +23481,8 @@ async def get_vault(
             # Here, never in VaultService.get_vault (which downloads, file operations and SFTP run too).
             'compliance_review': _owner_access.member_review_shown(db, vault.id),
             'via_share': via_share,
+            'view_only': (getattr(vault, 'room_id', None) is not None
+                          and rooms_core.download_refused(db, current_user, vault.id)),
         }
         # Opening the detail view IS the view. Stamped after the payload is built, so the value
         # returned is the PREVIOUS visit rather than the current instant — otherwise every read
@@ -28310,7 +28315,8 @@ async def preview_file(
     temporary credential, the vault password, a file's password, the file scope, the transfer slot), with
     one difference: a view-only share claim, which grants visibility and not download, may read through
     here when its share lets view-only recipients view files (the tag's switch when the share was made, off when its maker was told names and sizes; off for every
-    share made before the switch existed; refused with a sentence saying so). A
+    share made before the switch existed; refused with a sentence saying so), and so may someone from outside in a
+    secure room's vault marked read-only. A
     preview discloses the content as a download does and cannot stop copying; what the share's maker is told
     says so. A zero-knowledge vault's file is ciphertext either way."""
     return await _serve_file(vault_id, file_id, request, file_password, current_user, db, x_vault_password,

@@ -157,6 +157,33 @@ def test_someone_from_outside_sees_only_their_rooms(page: Page, people, errors, 
     assert errors == []
 
 
+def test_a_guest_views_a_read_only_rooms_file_and_is_offered_no_download(page: Page, people, errors):
+    ada, _ = people("ada")
+    dom = _domain()
+    _eve, eve_u = people("eve", role="external", domain=dom)
+    room = _ok(ada.post("/rooms", json={"name": "Data room"}))
+    rid = room["id"]
+    _ok(ada.post(f"/rooms/{rid}/allow", json={"kind": "domain", "value": dom}))
+    _ok(ada.post(f"/rooms/{rid}/members", json={"user_id": eve_u["id"], "role": "member"}))
+    vault = _ok(ada.post(f"/rooms/{rid}/vaults", json={"name": "Term sheets"}))
+    r = ada.post(f"/vaults/{vault['id']}/files", files=[("files", ("terms.txt", b"the price is 12", "text/plain"))])
+    assert r.status_code in (200, 201), r.text
+    _ok(ada.patch(f"/rooms/{rid}/vaults/{vault['id']}", json={"read_only": True}))
+    _login(page, eve_u["_username"], eve_u["_password"])
+    _open_rooms(page)
+    page.locator(".rooms-card", has_text="Data room").click()
+    page.locator(".rooms-tabs .tab-btn", has_text="Files").click()
+    card = page.locator(".rooms-card", has_text="Term sheets")
+    expect(card).to_contain_text("view in the browser, no downloads")
+    card.locator("button", has_text="Open").click()
+    expect(page.locator("#vault-view-title")).to_have_text("Term sheets", timeout=10000)
+    assert page.evaluate("() => [vaultCapAllowed('file.download'), allowBulkSelect()]") == [False, False]
+    page.get_by_text("terms.txt", exact=True).first.click()
+    expect(page.locator("#file-preview-body")).to_contain_text("the price is 12", timeout=10000)
+    expect(page.locator("#file-preview-download")).to_be_hidden()
+    assert errors == []
+
+
 def test_an_invitation_link_opens_its_own_page(page: Page, people):
     ada, _ = people("ada")
     dom = _domain()
