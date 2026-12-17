@@ -101,10 +101,11 @@ SUMMARY = {
         "app.core.host_operator set-limits, in the vault's container). The check lists who is over a limit or has no "
         "room left, with the vaults that count, the bytes stored and the bytes given to vaults as size."),
     "host-tools-need-the-new-checkout": (
-        "An update by image changes the image only. Two things need this checkout at v0.39.0: the command python "
-        "dockvault.py admin account (make, list and remove a temporary administrator), and, with the SFTP server in "
-        "its own container, the watch over it. Run git fetch --tags && git checkout v0.39.0, then python dockvault.py "
-        "update. An update with --source checks out v0.39.0 itself."),
+        "An update by image changes the vault's image only. Three things need this checkout at v0.39.0: the newer build "
+        "of the database image (the same PostgreSQL 15.20), the command python dockvault.py admin account (make, list "
+        "and remove a temporary administrator), and, with the SFTP server in its own container, the watch over it. Run "
+        "git fetch --tags && git checkout v0.39.0, then python dockvault.py update. An update with --source checks out "
+        "v0.39.0 itself."),
 }
 
 # Every condition of 0.39.0, in the order the release commit writes them on the edge.

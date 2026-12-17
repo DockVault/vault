@@ -55,7 +55,7 @@ services:
     # makes 18 refuse to start. Beyond the mount, every existing vault_pg_data volume holds 15
     # data files that 18 cannot read without a pg_upgrade — so a major bump is a migration with a
     # documented upgrade path in dockvault.py, not a digest change. 15 is supported to Nov 2027.
-    image: postgres:15-alpine@sha256:d8b7ec839863b06e7767043b78fe457abac4a467d515669f33db72fa6a232f0d
+    image: postgres:15-alpine@sha256:2e7e6344f4d7374d441fadcf75f78025c797f3cc96938d7af60b733f10b43fe4
     container_name: vault-db
     # Leak-ONLY backstop for a forgotten commit/rollback: Postgres aborts a session left
     # idle-in-transaction longer than this, releasing its locks. Set high (10 min) ON PURPOSE --
