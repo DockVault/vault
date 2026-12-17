@@ -249,7 +249,8 @@ class FileTooLargeError(FileServiceError):
 
 class StorageLimitExceeded(FileTooLargeError):
     """No room for a file: storing it would pass the vault's size limit (``kind`` 'vault') or the
-    deployment's storage limit (``kind`` 'deployment'), or leave the storage volume less than the free
+    deployment's storage limit (``kind`` 'deployment'), or a secure room's (``kind`` 'room'), or leave the storage
+    volume less than the free
     space it keeps (``kind`` 'disk', app/core/free_space.py: ``used`` is then the free space and ``cap``
     the floor). ``used`` is what is stored and ``cap`` the limit, both in bytes. Raised by
     finalize_streaming_upload, which decides it under locks held until the file's row commits; the new
@@ -326,6 +327,13 @@ _COPY_REFUSALS = {
     'vault': "The copy would exceed the destination vault's size limit",
     'deployment': "The destination is out of storage",
 }
+
+
+def _room_refusal(short) -> "StorageLimitExceeded":
+    """The refusal of a file a secure room has no space for; ``short`` as app/core/rooms.py storage_short gives it."""
+    from app.core import rooms
+    used, limit = short
+    return StorageLimitExceeded(rooms.storage_text(limit), kind='room', used=used, cap=limit)
 
 
 def _disk_refusal(room) -> "StorageLimitExceeded":
@@ -750,9 +758,13 @@ class VaultService:
                 'iterations': encrypted_key_data['iterations']
             })
         )
-        # Per-vault size cap. When unset, the model column default applies (new rows only).
+        # Per-vault size cap. When unset, the model column default applies (new rows only). A secure room's vault has
+        # none of its own: the room's limit holds for all its vaults together (app/core/rooms.py, storage_limit).
         if size_limit is not None:
             vault.size_limit = size_limit
+        elif room_id is not None:
+            from sqlalchemy import null
+            vault.size_limit = null()           # None would write the column's default
 
         # Seal the name at rest (Standard vaults). The id is already assigned above, so the
         # per-vault cipher key is available; the refresh() below restores the plaintext in-memory.
@@ -1983,11 +1995,18 @@ class VaultService:
         stored bytes (account_limits.STORED_KEY, off by default), their storage limit on what the
         vaults they own store, read under the owner's turn, taken with the deployment's before the
         vault's row (take_storage_turn): ``kind`` 'account', ``used`` what those vaults store, ``cap``
-        their room (the limit and what others gave them)."""
+        their room (the limit and what others gave them).
+
+        A secure room's limit, on what all its vaults store together, under the room's turn, taken before the
+        vault's row (app/core/rooms.py, take_storage_turn): ``kind`` 'room'."""
         from app.core import account_limits, storage_quota
         vault_obj = file_info.get('vault')
         cap = self.take_storage_turn(owner_of=vault_obj)
         owner, owner_limits = self.owner_limits(vault_obj)
+        from app.core import rooms
+        if rooms.is_room_vault(vault_obj):
+            with self._waiting_longer():
+                rooms.take_storage_turn(self.db, vault_obj)
         own = (owner is not None and file_info.get('uploaded_by') == owner.id
                and not file_info.get('uploaded_by_temporary'))
         if owner_limits is not None and total_size > owner_limits.file_size_bytes:
@@ -2006,6 +2025,9 @@ class VaultService:
             self._give_up(file_info, StorageLimitExceeded(
                 "The file would exceed the vault's size limit",
                 kind='vault', used=stored, cap=limit))
+        short = rooms.storage_short(self.db, vault_obj, total_size, credit=file_info.get('stored_credit') or 0)
+        if short is not None:
+            self._give_up(file_info, _room_refusal(short))
         if owner_limits is not None and owner_limits.stored_limit is not None and total_size > 0:
             owned, given = account_limits.owned_room(self.db, owner.id)
             room = int(owner_limits.stored_limit) + given
@@ -3077,6 +3099,10 @@ class VaultService:
         if (dest_vault is not None and dest_vault.size_limit
                 and (dest_vault.total_size_bytes or 0) + add_bytes > dest_vault.size_limit):
             raise FileTooLargeError(_COPY_REFUSALS['vault'])
+        from app.core import rooms
+        short = rooms.storage_short(self.db, dest_vault, add_bytes, credit=stored_credit)
+        if short is not None:
+            raise _room_refusal(short)
         if dest_vault is not None and getattr(dest_vault, 'owner_id', None) is not None:
             self._refuse_over_the_owners_limits(dest_vault, add_bytes, add_bytes if largest is None else largest,
                                                 user, stored_credit=stored_credit)
@@ -3236,12 +3262,15 @@ class VaultService:
         self.permission_service.require_vault_permission(
             user, src_file.vault_id, VaultPermissionEnum.DELETE)
         # Quota is enforced in _stream_copy_file_record (per-vault size_limit + deployment cap). Between two vaults
-        # of one owner the file's bytes leave one as they reach the other: credited to the owner's storage limit.
+        # of one owner, or of one secure room, the file's bytes leave one as they reach the other: credited to the
+        # owner's storage limit, or the room's.
         new_file = self._stream_copy_file_record(
             src_file, user, dest_vault_id, dest_folder_id,
             source_file_password=source_file_password, replace_same_name=replace_same_name,
-            moving_within_owner=(getattr(src_vault, 'owner_id', None) is not None
-                                 and src_vault.owner_id == getattr(dest_vault, 'owner_id', None)),
+            moving_within_owner=((getattr(src_vault, 'owner_id', None) is not None
+                                  and src_vault.owner_id == getattr(dest_vault, 'owner_id', None))
+                                 or (getattr(src_vault, 'room_id', None) is not None
+                                     and src_vault.room_id == getattr(dest_vault, 'room_id', None))),
         )
         # Copy is durable before the source is removed: a failure here leaves a copy (safe), never a
         # hole. delete_file re-checks DELETE and securely destroys the source blob.

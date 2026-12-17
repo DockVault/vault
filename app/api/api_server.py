@@ -4228,7 +4228,14 @@ def _refuse_over_owner_storage(db: Session, vault, add_bytes: int, current_user,
     sender is told instead of the owner's numbers.
 
     With the switch off it costs nothing: it is read first, from the settings row the request read already
-    (_settings_for_limits), and nothing else is asked."""
+    (_settings_for_limits), and nothing else is asked.
+
+    A secure room's vault has no owner: the limit its room's files share is asked instead (app/core/rooms.py,
+    storage_short)."""
+    short = rooms_core.storage_short(db, vault, int(add_bytes or 0))
+    if short is not None:
+        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                            detail=rooms_core.storage_text(short[1]))
     owner_id = getattr(vault, "owner_id", None)
     if owner_id is None or not add_bytes:
         return
@@ -22315,7 +22322,7 @@ def _no_room(refused: StorageLimitExceeded, vault_detail: str, *, anonymous: boo
     if refused.kind == 'file_size':
         detail = account_limits.FILE_TOO_LARGE_FOR_VAULT if anonymous else str(refused)
         return HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=detail)
-    if refused.kind == 'account' and not anonymous:
+    if refused.kind == 'room' or (refused.kind == 'account' and not anonymous):
         return HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=str(refused))
     return HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=vault_detail)
 
@@ -32196,7 +32203,8 @@ END $$;""",
             # Backfill any legacy NULL/0 per-vault size_limit to the 1 GB default: such a vault
             # reserves nothing in the account budget SUM yet is treated as UNLIMITED at every upload
             # guard (`if vault.size_limit`), so the reservation model would under-count it. Idempotent.
-            "UPDATE vaults SET size_limit = 1073741824 WHERE size_limit IS NULL OR size_limit <= 0",
+            # Not a secure room's vault, the only kind with no owner: its room's limit is the one that holds.
+            "UPDATE vaults SET size_limit = 1073741824 WHERE (size_limit IS NULL OR size_limit <= 0) AND owner_id IS NOT NULL",
             # Hierarchical ZK key wrapping (VaultTeamKey). team_public_key = the per-vault team
             # public key; team_key_version = the team-KEYPAIR epoch, SEPARATE from dek_version
             # (bumps only on a team-keypair rotation, not a routine DEK rotation). team_key (the

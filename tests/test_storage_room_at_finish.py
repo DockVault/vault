@@ -297,6 +297,32 @@ def test_the_longer_wait_ends_with_its_transaction_when_a_wait_runs_out(finish):
     assert db.lock_timeout == CONNECTION
 
 
+def test_a_secure_rooms_turn_comes_before_its_vaults_row(finish, monkeypatch):
+    """Two files finishing into two vaults of one room read each other's bytes: the room's total is read under the
+    room's own turn, taken after the deployment's and before the vault's row, as every turn is."""
+    from app.core import rooms
+    call, removed = finish
+    monkeypatch.setattr(rooms, "storage_limit", lambda: 100 * MB)
+    vault = _vault(0, None)
+    vault.room_id = uuid.uuid4()
+    db = _DB({Vault: [vault]})
+
+    def used(session, room_id):
+        session.log.append(("room total",))
+        return 80 * MB
+    monkeypatch.setattr(rooms, "storage_used", used)
+    assert isinstance(call(db, vault, 20 * MB, cap=1000 * MB), File) and removed == []
+    kinds = _kinds(db)
+    assert kinds[:9] == TURN + TURN + VAULT_ROW, kinds
+    turns = [e[2] for e in db.log if e[0] == "execute"]
+    assert turns[1] == {"c": rooms.LOCK, "k": f"storage:{vault.room_id}"}, turns
+    assert ("room total",) in kinds[9:]
+    import app.services.vault_service as vs
+    with pytest.raises(vs.StorageLimitExceeded) as refused:
+        call(db, vault, 21 * MB, cap=1000 * MB)
+    assert refused.value.kind == "room" and len(removed) == 1
+
+
 def test_the_turn_is_decided_once_a_transaction(limits):
     """A caller that locks the vault's row itself takes the turn first; finalize, later in the same
     transaction, takes no second turn and no second decision. A new transaction decides again."""

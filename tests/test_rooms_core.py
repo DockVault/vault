@@ -2334,3 +2334,128 @@ def test_a_guest_may_not_take_a_name_another_account_holds_in_another_case(deal,
     assert waits == [(None, sign_in.with_a_short_wait)] * 3
     monkeypatch.setattr(host_accounts, "check_a_place", real)
     assert _new(w, token, code)[1] == w.rid
+
+
+# --------------------------------------------------------------------------- how much a room holds
+
+GB = 1024 ** 3
+
+
+def _stores(w, vid, size):
+    with w.factory() as db:
+        db.get(m.Vault, vid).total_size_bytes = size
+        db.commit()
+
+
+def _finish(db, vid, size, *, credit=0):
+    """finalize's own decision (VaultService._claim_room) about a file of ``size`` going into the vault ``vid``."""
+    from app.services.vault_service import VaultService
+    service = VaultService(db, PermissionService(db))
+    removed = []
+    service._remove_blobs = removed.extend
+    vault = db.get(m.Vault, vid)
+    try:
+        service._claim_room({"vault": vault, "vault_id": vid, "storage_path": "new", "stored_credit": credit}, size)
+    finally:
+        assert removed in ([], ["new"])
+    return removed
+
+
+@pytest.fixture
+def storage(deal, monkeypatch):
+    """The deal's room with two vaults, 10 GB for the room, and no other limit in the way."""
+    import app.services.vault_service as vs
+    from app.core import free_space
+    w = deal
+    monkeypatch.setattr(vs, "deployment_storage_limit_bytes", lambda db: None)
+    monkeypatch.setattr(free_space, "short_of", lambda *a, **k: None)
+    monkeypatch.setattr(settings, "plan_room_storage_gb", -1)
+    w.values[rs.STORAGE] = 10
+    w.one, w.two = _vault_of(w, w.rid, w.ada, "One"), _vault_of(w, w.rid, w.ada, "Two")
+    return w
+
+
+def test_a_rooms_files_share_one_limit_the_administrator_sets(storage):
+    """The total of the room's vaults, not each: what one holds leaves the other less. Another room's files, and a
+    vault of someone's own, count for nothing here. Mutations: one vault's total read, every room's, or the limit
+    not asked at the finish: caught."""
+    from app.services.vault_service import StorageLimitExceeded
+    w = storage
+    other = _vault_of(w, _room(w, name="Another"), w.ada, "Elsewhere")
+    _stores(w, w.one, 7 * GB)
+    _stores(w, other, 9 * GB)
+    with w.factory() as db:
+        assert db.get(m.Vault, w.two).size_limit is None, "the room's limit is the only one"
+        assert _finish(db, w.two, 3 * GB) == []                    # fills it exactly
+        with pytest.raises(StorageLimitExceeded) as refused:
+            _finish(db, w.two, 3 * GB + 1)
+        assert (refused.value.kind, refused.value.used, refused.value.cap) == ("room", 7 * GB, 10 * GB)
+        # The limit, never what is stored: that counts channels the sender may not be in.
+        assert str(refused.value) == (
+            "This room has no space left for this file: its files may take 10 GB in all. Delete files nobody needs, or "
+            "ask an administrator of this vault for more storage for rooms.")
+        assert _finish(db, w.two, 5 * GB, credit=5 * GB) == []     # moved from the room's other vault: no bytes more
+        assert _finish(db, other, GB) == []
+    w.values[rs.STORAGE] = 5                                       # lowered: nothing is deleted, nothing more goes in
+    with w.factory() as db:
+        with pytest.raises(StorageLimitExceeded):
+            _finish(db, w.two, 1)
+    w.values[rs.STORAGE] = 0                                       # no limit
+    with w.factory() as db:
+        assert _finish(db, w.two, 500 * GB) == []
+        assert _finish(db, _own_vault(w, w.bob), GB) == []         # not a room's: the room's limit is never asked
+
+
+def test_a_file_a_room_has_no_space_for_is_refused_before_it_is_sent(storage):
+    """Every upload route's early answer and a copy's, with the same words as the finish's."""
+    import importlib
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from app.services.vault_service import StorageLimitExceeded, VaultService
+    api = importlib.import_module("app.api.api_server")
+    w = storage
+    _stores(w, w.one, 10 * GB)
+    with w.factory() as db:
+        two = db.get(m.Vault, w.two)
+        with pytest.raises(HTTPException) as refused:
+            api._refuse_over_owner_storage(db, two, 1, _me(db, w.eve))
+        assert refused.value.status_code == 413 and refused.value.detail.startswith("This room has no space left")
+        with pytest.raises(StorageLimitExceeded) as copied:
+            VaultService(db, PermissionService(db))._refuse_a_copy_without_room(w.two, 1, user=_me(db, w.bob))
+        assert copied.value.kind == "room"
+        answer = api._no_room(copied.value, "the vault's own words")
+        assert (answer.status_code, answer.detail) == (413, refused.value.detail)
+        with pytest.raises(StorageLimitExceeded):
+            VaultService(db, PermissionService(db))._refuse_a_copy_without_room(
+                w.two, 2, user=_me(db, w.bob), stored_credit=1)
+
+
+def test_the_rooms_limit_stays_within_the_deployments(storage, monkeypatch):
+    """PLAN_ROOM_STORAGE_GB bounds what an administrator sets, "no limit" included."""
+    from app.core import settings_registry as registry
+    spec = registry.spec_for(rs.STORAGE)
+    assert spec.default == 10 and spec.unlimited == 0
+    cache = {}
+    monkeypatch.setattr(registry._cache, "rows", cache)
+    assert registry.resolve(rs.STORAGE) == 10
+    for plan, chosen, held in ((-1, 0, 0), (-1, 400, 400), (50, 0, 50), (50, 400, 50), (50, 20, 20), (4, None, 4),
+                               (0, 0, 1)):
+        monkeypatch.setattr(settings, "plan_room_storage_gb", plan)
+        cache.clear()
+        if chosen is not None:
+            cache[rs.STORAGE] = (chosen, 1)
+        assert registry.resolve(rs.STORAGE) == held, (plan, chosen)
+
+
+def test_a_room_tells_its_admins_how_much_of_its_storage_is_taken(storage):
+    """Nobody else: the total counts the files of channels they may not be in."""
+    w = storage
+    _stores(w, w.one, 3 * GB)
+    with w.factory() as db:
+        for other in (w.bob, w.eve):
+            assert not [k for k in R.view(db, *R.find(db, _me(db, other), w.rid)) if k.startswith("storage")]
+        room, mine = R.find(db, _me(db, w.ada), w.rid)
+        seen = R.view(db, room, mine)
+        assert (seen["storage_used"], seen["storage_limit"]) == (3 * GB, 10 * GB)
+        w.values[rs.STORAGE] = 0
+        assert R.view(db, room, mine)["storage_limit"] is None

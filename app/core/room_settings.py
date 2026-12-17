@@ -5,6 +5,8 @@
   what the rooms hold is kept.
 - ``rooms_retention_max_days``: the longest a closed room is kept before the pruner erases it (0: no limit). A
   room's admins choose less; a room that chose nothing is kept this long.
+- ``rooms_storage_gb``: how much the files of one room may take, all its vaults together (0: no limit). Lowered, it
+  deletes nothing: a room over it takes no more files until some are deleted.
 - ``externals_only_through_rooms``: accounts from outside the vault are given nothing outside a secure room: no
   vault access, no group, no share claimed, no note. What they were given before stays until it is removed. Off in
   code, so an upgrade changes nothing; written on at a new deployment's first start.
@@ -17,7 +19,8 @@
   active accounts that may create vaults. ``admins``: administrators only. An external account never makes one.
 
 The deployment's ceilings are PLAN_* settings a managing operator sets (app/core/config.py): PLAN_MAX_ROOMS,
-PLAN_MAX_GUESTS_PER_ROOM and PLAN_MAX_GUESTS_TOTAL (-1: no limit).
+PLAN_MAX_GUESTS_PER_ROOM, PLAN_MAX_GUESTS_TOTAL and PLAN_ROOM_STORAGE_GB, the most rooms_storage_gb may be (-1: no
+limit).
 """
 from __future__ import annotations
 
@@ -32,6 +35,7 @@ STEP_UP = "admin.chat.write"
 ENABLED = "rooms_enabled"
 CREATORS = "rooms_creators"
 RETENTION_MAX = "rooms_retention_max_days"
+STORAGE = "rooms_storage_gb"
 EXTERNALS_ONLY = "externals_only_through_rooms"
 EXTERNAL_TEMP = "external_temp_credentials"
 EXTERNAL_SFTP = "external_sftp"
@@ -41,7 +45,7 @@ CREATORS_PEOPLE = "people"
 CREATORS_ADMINS = "admins"
 CREATORS_CHOICES = (CREATORS_GRANTED, CREATORS_PEOPLE, CREATORS_ADMINS)
 
-KEYS = (ENABLED, CREATORS, RETENTION_MAX, EXTERNALS_ONLY, EXTERNAL_TEMP, EXTERNAL_SFTP)
+KEYS = (ENABLED, CREATORS, RETENTION_MAX, STORAGE, EXTERNALS_ONLY, EXTERNAL_TEMP, EXTERNAL_SFTP)
 
 # What a new deployment starts with: people from outside reach it only through rooms. Written at its first start
 # (seed_fresh), never made the code's defaults, so an upgrade keeps what accounts from outside could do.
@@ -67,6 +71,19 @@ _spec(RETENTION_MAX, "int", 0, "Keep a closed room at most",
       "How long a closed room's messages and files are kept before they are erased. A room's admins may choose "
       "less. No limit keeps a room until its admins delete it or choose a time. A legal hold keeps a room whatever "
       "this says.", minimum=1, maximum=36500, unlimited=0, reduction=registry.LOWER, unit="days")
+
+
+def _most_storage(settings):
+    """PLAN_ROOM_STORAGE_GB as the setting's ceiling: at least 1 GB (0 would read as no limit), none when negative."""
+    most = int(getattr(settings, "plan_room_storage_gb", -1))
+    return None if most < 0 else max(1, most)
+
+
+_spec(STORAGE, "int", 10, "Storage for each room",
+      "How much the files of one room may take, its channels' files included. They count toward nobody's own storage, "
+      "and toward the deployment's limit as every file does. Lowered below what a room holds, nothing is deleted: the "
+      "room takes no more files until some are deleted.", minimum=1, maximum=1000000, unlimited=0, unit="GB",
+      ceiling=_most_storage)
 
 _spec(EXTERNALS_ONLY, "bool", False, "People from outside only in rooms",
       "Accounts from outside this vault are given nothing outside a secure room: no access to a vault, no group, "

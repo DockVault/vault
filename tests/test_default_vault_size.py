@@ -110,8 +110,9 @@ def test_the_legacy_backfill_still_writes_one_gib_and_only_to_unset_rows():
     assert int(stmt.group(1)) == 1073741824, (
         "the backfill must keep writing 1 GiB — repointing it at the new default would resize "
         "vaults on every deployment that upgrades")
-    assert stmt.group(2).strip() == "size_limit IS NULL OR size_limit <= 0", (
-        "the backfill must only touch rows that never had a size")
+    assert stmt.group(2).strip() == "(size_limit IS NULL OR size_limit <= 0) AND owner_id IS NOT NULL", (
+        "the backfill must only touch rows that never had a size, and never a secure room's vault, which has none: "
+        "its room's limit holds for all the room's vaults")
 
     # And nothing else may issue a blanket UPDATE of this column.
     others = [s for s in re.findall(r'"UPDATE vaults SET size_limit[^"]*"', src)]

@@ -565,6 +565,8 @@ def view(db, room, mine) -> dict:
         out["allow"] = [{"id": str(e.id), "kind": e.kind, "value": e.value} for e in allow_entries(db, room.id)]
     if inside and mine.room_role == ADMIN:
         out["own_guest_maximum"] = room.max_guests
+        # The room's whole total counts channels a member may not be in: its admins only.
+        out["storage_used"], out["storage_limit"] = storage_used(db, room.id), storage_limit()
         out["plan_guest_maximum"] = _ceiling("plan_max_guests_per_room")
     return out
 
@@ -1164,10 +1166,45 @@ def stands_in_for_file_groups(db, user, vault_id) -> bool:
     return is_room_vault(vault) and vault_powers(db, user, vault) is not None
 
 
-def _vault_size() -> int:
-    from app.core.config import settings
-    gib = max(1, int(getattr(settings, "plan_room_vault_size_gb", 10) or 10))
-    return gib * 1024 ** 3
+def storage_limit() -> Optional[int]:
+    """How many bytes the files of one room may take, all its vaults together (rooms_storage_gb), or None: no limit."""
+    gib = int(rs.value(rs.STORAGE) or 0)
+    return gib * 1024 ** 3 if gib > 0 else None
+
+
+def storage_used(db, room_id) -> int:
+    """What the files of the room's vaults take, in bytes."""
+    from sqlalchemy import func
+    from app.core.models import Vault
+    return int(db.query(func.coalesce(func.sum(Vault.total_size_bytes), 0)).filter(Vault.room_id == room_id).scalar())
+
+
+def storage_short(db, vault, size: int, *, credit: int = 0) -> Optional[tuple]:
+    """``(used, limit)`` in bytes when the room of ``vault`` has no space for ``size`` more, else None (a vault of no
+    room: always None). ``credit``: bytes that leave the room's vaults as these arrive (a move between two of them)."""
+    if not is_room_vault(vault) or size <= 0:
+        return None
+    limit = storage_limit()
+    if limit is None:
+        return None
+    used = max(0, storage_used(db, vault.room_id) - int(credit or 0))
+    return (used, limit) if used + size > limit else None
+
+
+def storage_text(limit: int) -> str:
+    """What whoever sends a file the room has no space for is told: the limit, not what is stored, which counts the
+    files of channels they may not be in."""
+    from app.core.account_limits import size_words
+    return (f"This room has no space left for this file: its files may take {size_words(limit)} in all. Delete files "
+            f"nobody needs, or ask an administrator of this vault for more storage for rooms.")
+
+
+def take_storage_turn(db, vault) -> None:
+    """This transaction's turn at what the room of ``vault`` stores, held until it ends: two files finishing into two
+    of its vaults at once read each other's bytes. A turn of its own (a change of the room never waits for a file),
+    taken before the vault's row, as the deployment's and an owner's are (VaultService._claim_room)."""
+    if is_room_vault(vault) and storage_limit() is not None:
+        _turn(db, f"storage:{vault.room_id}")
 
 
 def _make_vault(db, room, *, channel_id=None, name):
@@ -1177,13 +1214,13 @@ def _make_vault(db, room, *, channel_id=None, name):
     from app.core.authorization import PermissionService
     from app.services.vault_service import VaultService
     return VaultService(db, PermissionService(db)).create_vault(
-        name, None, room_id=room.id, channel_id=channel_id, size_limit=_vault_size())
+        name, None, room_id=room.id, channel_id=channel_id)
 
 
 def _vault_dict(db, vault, powers) -> dict:
     return {"id": str(vault.id), "name": vault.name, "channel_id": str(vault.channel_id) if vault.channel_id else None,
             "read_only": bool(vault.room_read_only), "files": int(vault.file_count or 0),
-            "size_bytes": int(vault.total_size_bytes or 0), "size_limit": int(vault.size_limit or 0),
+            "size_bytes": int(vault.total_size_bytes or 0),
             "can_add": bool(powers["write"]), "can_download": bool(powers["download"]),
             "can_delete_files": bool(powers["delete"])}
 
@@ -1973,7 +2010,7 @@ def overview(db, me) -> list:
             "erasure_due_at": iso(erasure_due_at(room)),
             "admins": [{"id": str(i), "username": u} for i, u in admins],
             "members": db.query(RoomMember).filter(RoomMember.room_id == room.id).count(),
-            "guests": len(guest_ids(db, room.id)),
+            "guests": len(guest_ids(db, room.id)), "storage_used": storage_used(db, room.id),
         })
     return out
 

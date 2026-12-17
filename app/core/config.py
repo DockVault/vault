@@ -270,8 +270,9 @@ class Settings(BaseSettings):
     plan_max_rooms: int = Field(default=-1)
     plan_max_guests_per_room: int = Field(default=-1)
     plan_max_guests_total: int = Field(default=-1)
-    # How much each of a room's vaults may hold (the room-wide ones and each channel's), in GB; at least 1.
-    plan_room_vault_size_gb: int = Field(default=10)
+    # The most an administrator may let the files of one room take (Settings, Chat: rooms_storage_gb), in GB, at least
+    # 1; -1: as they choose.
+    plan_room_storage_gb: int = Field(default=-1)
     # Operator-set allowlist of the vault TYPES this deployment may create (comma-separated,
     # e.g. "standard" to forbid zero-knowledge org-wide, or "zero_knowledge" for ZK-only).
     # Like the other PLAN_* ceilings it is injected by a managing operator and is HARD: the

@@ -24328,7 +24328,8 @@ async function loadVaultSettings() {
         
         const limitEl = document.getElementById('settings-vault-limit');
         if (limitEl) {
-            limitEl.textContent = vault.size_limit ? formatBytes(vault.size_limit) : 'No limit';
+            limitEl.textContent = vault.size_limit ? formatBytes(vault.size_limit)
+                : (vault.room_id ? 'Shared by the room\'s files' : 'No limit');
         }
         
         const filesEl = document.getElementById('settings-vault-files');

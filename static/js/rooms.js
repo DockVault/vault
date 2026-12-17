@@ -538,6 +538,10 @@
         }
         const acts = el('div', 'rooms-actions');
         if (adminHere() && R.room.state !== 'closed') acts.appendChild(btn('btn btn-secondary btn-sm', 'New room vault', newVault));
+        const room = R.room;
+        // The room's admins are told how much its files take (GET /rooms/{id}); nobody else is sent it.
+        const held = el('p', 'text-secondary text-sm', room.storage_used === undefined ? ''
+            : `The room's files take ${size(room.storage_used)}${room.storage_limit ? ` of ${size(room.storage_limit)}` : ''}.`);
         const list = el('div', 'rooms-list');
         if (!vaults.length) list.appendChild(el('p', 'text-secondary', 'No files yet. Each channel keeps its own; open them from the channel.'));
         vaults.forEach((v) => {
@@ -562,7 +566,7 @@
             card.appendChild(row);
             list.appendChild(card);
         });
-        body.replaceChildren(acts, list);
+        body.replaceChildren(acts, held, list);
     }
 
     async function newVault() {
