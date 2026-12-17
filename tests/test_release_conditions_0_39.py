@@ -246,6 +246,16 @@ def test_the_texts_name_the_release_gone_back_to_and_say_how_to_act():
 
 # --------------------------------------------------------------------------- the conditions and the matrix
 
+def test_the_tool_shows_on_the_way_back_what_must_be_looked_at_before():
+    """Going back, dockvault.py shows only the conditions whose text begins "Going back" (plan_downgrade_path). One whose
+    query runs on the upgraded database and does not stop the way back by itself would otherwise never be shown."""
+    import dockvault
+    plan = dockvault.plan_downgrade_path(rc.with_the_release(_matrix()), "0.39.0", "0.38.2")
+    assert plan["known"]
+    assert {c["id"] for c in plan["conditions"]} == rc.ON_UPGRADED - set(rc.BLOCKS_ROLLBACK)
+    assert {c["id"] for c in plan["conditions"]} == {"administration-on-demand-asks-a-code"}
+
+
 def test_every_condition_is_listed_once_and_each_set_is_drawn_from_them():
     assert len(set(rc.CONDITIONS)) == len(rc.CONDITIONS)
     assert set(rc.SUMMARY) == set(rc.CONDITIONS)

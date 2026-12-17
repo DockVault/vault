@@ -81,10 +81,10 @@ SUMMARY = {
         "account remove), or wait: the vault deletes a closed run's accounts within about five minutes. The check "
         "lists the record."),
     "administration-on-demand-asks-a-code": (
-        "From 0.39.0 the administration on demand always asks for a code from an authenticator app (or a recovery "
-        "code) after the password, whatever the sign-in settings say. Going back to 0.38.2 lets an account with no "
-        "authenticator app in there with what those settings ask: the password alone where they ask no second "
-        "factor. The check lists those accounts."),
+        "Going back: 0.38.2 lets an account with no authenticator app into the administration on demand with what the "
+        "sign-in settings ask, which is the password alone where they ask no second factor. From 0.39.0 a code from an "
+        "authenticator app (or a recovery code) is always asked there, whatever the settings say. The check lists "
+        "those accounts."),
     "names-kept-for-temporary-administrators": (
         "From 0.39.0 an account named run-admin- followed by exactly 20 hex characters is taken for a temporary "
         "administrator: it is refused at the web address and over SFTP, and an invitation for such a name cannot be "

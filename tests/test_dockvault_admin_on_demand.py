@@ -561,8 +561,7 @@ LISTING = {"ok": True, "run_id": "1" * 32, "left_over": 1, "last_run": None, "ac
 
 
 def _clock_words(until):
-    """The end as the tool writes it: with the local date where the local day is not UTC's (the first hours after
-    midnight east of it)."""
+    """The end as the tool writes it: with the local date where the local day is not UTC's."""
     ends = datetime.datetime.strptime(until, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
     here = ends.astimezone()
     day = "" if here.date() == ends.date() else here.strftime("%Y-%m-%d ")
