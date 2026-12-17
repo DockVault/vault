@@ -32,7 +32,7 @@ from app.sftp import kex_policy
 pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parents[1]
-POLICY_HEADING = "## Post-quantum protection: what 0.38.1 covers and what it does not"
+POLICY_HEADING = "## Post-quantum protection: what 0.39.0 covers and what it does not"
 README_HEADING = "### Post-quantum key exchange"
 
 # A name in capitals that is not a setting (an environment variable the vault never reads, say) is listed here,
@@ -223,7 +223,7 @@ def test_the_sealed_secrets_are_still_written_with_fernet_and_the_new_format_is_
     assert Fernet(key).decrypt(token.encode("ascii")) == b"a secret"
     said = _flat(policy)
     assert "They are sealed with Fernet, which is AES-128-CBC with HMAC-SHA256, under `ENCRYPTION_KEY`" in said
-    assert "0.38.1 still writes every one of them that way" in said
+    assert "0.39.0 still writes every one of them that way" in said
 
 
 def test_a_value_of_the_new_format_that_does_not_open_is_refused_not_used(policy):
