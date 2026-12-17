@@ -231,6 +231,14 @@ def test_the_checkout_condition_names_what_the_hosts_files_bring():
     for compose in ("deploy/docker-compose.yml", "deploy/docker-compose.secure.yml"):
         assert "DOCKVAULT_SFTP_CONTAINER" not in _at_source_floor(compose), compose
         assert "DOCKVAULT_SFTP_CONTAINER" in (ROOT / compose).read_text(encoding="utf-8"), compose
+    # The database image is a newer build in this checkout's setup files, of the same PostgreSQL major.
+    assert "the newer build of the database image" in text
+    pin = r"(?m)^\s*image: (postgres:15-alpine@sha256:[0-9a-f]{64})$"
+    for compose in ("deploy/docker-compose.yml", "deploy/docker-compose.secure.yml"):
+        (had,), (has,) = (re.findall(pin, t) for t in (_at_source_floor(compose), (ROOT / compose).read_text(encoding="utf-8")))
+        assert had != has, compose
+    # The tool checks a tag out, but never fetches one.
+    assert "checks out v0.39.0 itself, once git fetch --tags has brought it" in text
 
 
 def test_the_texts_name_the_release_gone_back_to_and_say_how_to_act():

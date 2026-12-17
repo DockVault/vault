@@ -105,7 +105,7 @@ SUMMARY = {
         "of the database image (the same PostgreSQL 15.20), the command python dockvault.py admin account (make, list "
         "and remove a temporary administrator), and, with the SFTP server in its own container, the watch over it. Run "
         "git fetch --tags && git checkout v0.39.0, then python dockvault.py update. An update with --source checks out "
-        "v0.39.0 itself."),
+        "v0.39.0 itself, once git fetch --tags has brought it."),
 }
 
 # Every condition of 0.39.0, in the order the release commit writes them on the edge.
