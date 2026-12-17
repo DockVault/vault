@@ -69,6 +69,23 @@ def test_only_an_upgrade_onto_0_36_0_says_any_of_it(current, target):
     assert dv.env_upgrade_notes(env, current, target) == []
 
 
+@pytest.mark.parametrize("allowed", ["*", "'*'", " https://app.example.com , * "])
+def test_an_upgrade_onto_0_39_0_names_an_open_list_of_origins(allowed):
+    env = {"CORS_ALLOW_ORIGINS": allowed}
+    (note,) = dv.env_upgrade_notes(env, "0.38.2", "v0.39.0")
+    assert note.startswith("CORS_ALLOW_ORIGINS in .env lists *") and "none may send credentials" in note
+    assert "The web app is not affected." in note
+    assert len(dv.env_upgrade_notes(env, "0.38.1", "0.39.1")) == 1
+    for current, target in (("0.38.1", "0.38.2"), ("0.39.0", "0.39.1"), ("0.39.0", "0.38.2")):
+        assert dv.env_upgrade_notes(env, current, target) == [], (current, target)
+
+
+@pytest.mark.parametrize("allowed", [None, "", "https://app.example.com", "https://*.example.com"])
+def test_a_list_of_named_origins_says_nothing(allowed):
+    env = {} if allowed is None else {"CORS_ALLOW_ORIGINS": allowed}
+    assert dv.env_upgrade_notes(env, "0.38.2", "0.39.0") == []
+
+
 def test_an_upgrade_from_a_version_that_is_not_known_says_it():
     env = {"ALLOWED_HOSTS": "10.0.0.5", "SETTINGS_LOCKED_KEYS": "*"}
     assert len(dv.env_upgrade_notes(env, None, "0.36.0")) == 3
