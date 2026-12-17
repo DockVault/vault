@@ -32612,9 +32612,10 @@ END $$;""",
             # at once; the check below refuses to serve if this did not land.
             kept_step = "conditional: the legal hold's kept tables and triggers, built from files and folders"
             try:
-                from app.core import kept_tables
+                from app.core import kept_chats, kept_tables
                 db.execute(text("SET LOCAL lock_timeout = 0"))
                 kept_tables.install(db)
+                kept_chats.install(db)
                 db.commit()
                 recorder.record(kept_step, SchemaStep.OUTCOME_APPLIED)
                 # While holds stand or kept rows remain, an older release must not start on this data.
@@ -32651,6 +32652,9 @@ END $$;""",
     from app.core import kept_tables as _kept_tables
     with _ctx() as _db:
         _kept_tables.verify(_db)
+    from app.core import kept_chats as _kept_chats
+    with _ctx() as _db:
+        _kept_chats.verify(_db)
 
     return not recording_failed
 

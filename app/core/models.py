@@ -4173,6 +4173,39 @@ class LegalHoldVault(Base):
     )
 
 
+class ComplianceCaseChat(Base):
+    """A conversation a case covers, and the part of it: the messages after ``from_seq`` up to ``to_seq`` (NULL: no
+    end yet). ``through`` says why: ``person`` (``through_id``: someone whose chats the case covers; a row for each
+    time they were in the conversation) or ``room`` (a secure room, whose channels it covers). While a hold of the
+    case stands, what is deleted or changed in the conversation is kept (app/core/kept_chats.py). No foreign key to
+    the conversation: the record outlives it."""
+    __tablename__ = 'compliance_case_chats'
+
+    case_id = Column(UUID(as_uuid=True), ForeignKey('compliance_cases.id', ondelete='CASCADE'), primary_key=True)
+    conversation_id = Column(UUID(as_uuid=True), primary_key=True)
+    through_id = Column(UUID(as_uuid=True), primary_key=True)
+    from_seq = Column(BigInteger, primary_key=True, autoincrement=False, default=0)
+    through = Column(String(8), nullable=False)          # 'person' | 'room'
+    to_seq = Column(BigInteger, nullable=True)
+
+    __table_args__ = (Index('idx_compliance_case_chat_conversation', 'conversation_id'),)
+
+
+class HeldChatText(Base):
+    """What a chat message said before it was edited, or before it was deleted for everyone (``wiped``), while a
+    legal hold kept its conversation: sealed as it was, under the message's own id."""
+    __tablename__ = 'held_chat_texts'
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    message_id = Column(UUID(as_uuid=True), nullable=False)
+    conversation_id = Column(UUID(as_uuid=True), nullable=False)
+    enc_body = Column(Text, nullable=False)
+    wiped = Column(Boolean, nullable=False, default=False)
+    replaced_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (Index('idx_held_chat_texts_message', 'conversation_id', 'message_id'),)
+
+
 class HeldNameHistory(Base):
     """The name a file or folder had before it was renamed in a vault under a legal hold, sealed as it was
     (it opens with the object's own id), so a rename cannot erase what the hold keeps."""
@@ -4251,6 +4284,79 @@ class HeldFolder(KeptBase):
     kept_reason = Column(String(16), nullable=True)
     kept_by = Column(String(64), nullable=True)
     purge_after = Column(DateTime, nullable=True)
+
+
+# What a legal hold keeps of the chats (app/core/kept_chats.py builds and fills them, as kept_tables the two
+# above). When they may be purged is read from the holds over their conversation (kept_chats.purgeable).
+class HeldChatMessage(KeptBase):
+    __tablename__ = 'held_chat_messages'
+
+    id = Column(UUID(as_uuid=True), primary_key=True)
+    seq = Column(BigInteger, nullable=True)
+    conversation_id = Column(UUID(as_uuid=True), nullable=True)
+    sender_id = Column(UUID(as_uuid=True), nullable=True)
+    kind = Column(String(16), nullable=True)
+    enc_body = Column(Text, nullable=True)
+    client_id = Column(String(64), nullable=True)
+    reply_to_id = Column(UUID(as_uuid=True), nullable=True)
+    created_at = Column(DateTime, nullable=True)
+    edited_at = Column(DateTime, nullable=True)
+    deleted_at = Column(DateTime, nullable=True)
+    kept_at = Column(DateTime, nullable=True)
+    kept_reason = Column(String(16), nullable=True)
+    kept_by = Column(String(64), nullable=True)
+
+
+class HeldChatAttachment(KeptBase):
+    __tablename__ = 'held_chat_attachments'
+
+    id = Column(UUID(as_uuid=True), primary_key=True)
+    message_id = Column(UUID(as_uuid=True), nullable=True)
+    conversation_id = Column(UUID(as_uuid=True), nullable=True)
+    holder_id = Column(UUID(as_uuid=True), nullable=True)
+    vault_id = Column(UUID(as_uuid=True), nullable=True)
+    file_id = Column(UUID(as_uuid=True), nullable=True)
+    enc_meta = Column(Text, nullable=True)
+    size_bytes = Column(BigInteger, nullable=True)
+    state = Column(String(16), nullable=True)
+    reason = Column(String(64), nullable=True)
+    position = Column(Integer, nullable=True)
+    source_file_id = Column(UUID(as_uuid=True), nullable=True)
+    kept_at = Column(DateTime, nullable=True)
+    kept_reason = Column(String(16), nullable=True)
+    kept_by = Column(String(64), nullable=True)
+
+
+class HeldChatConversation(KeptBase):
+    __tablename__ = 'held_chat_conversations'
+
+    id = Column(UUID(as_uuid=True), primary_key=True)
+    kind = Column(String(16), nullable=True)
+    enc_title = Column(Text, nullable=True)
+    created_by = Column(UUID(as_uuid=True), nullable=True)
+    created_at = Column(DateTime, nullable=True)
+    last_message_at = Column(DateTime, nullable=True)
+    last_seq = Column(BigInteger, nullable=True)
+    room_id = Column(UUID(as_uuid=True), nullable=True)
+    channel = Column(String(16), nullable=True)
+    kept_at = Column(DateTime, nullable=True)
+    kept_reason = Column(String(16), nullable=True)
+    kept_by = Column(String(64), nullable=True)
+
+
+class HeldChatMember(KeptBase):
+    """A person's place in a conversation, kept as they left it. The table has no key (a person may leave more than
+    once); these three columns tell its rows apart here."""
+    __tablename__ = 'held_chat_members'
+
+    conversation_id = Column(UUID(as_uuid=True), primary_key=True)
+    user_id = Column(UUID(as_uuid=True), primary_key=True)
+    kept_at = Column(DateTime, primary_key=True)
+    place = Column(String(16), nullable=True)
+    joined_at = Column(DateTime, nullable=True)
+    joined_seq = Column(BigInteger, nullable=True)
+    kept_reason = Column(String(16), nullable=True)
+    kept_by = Column(String(64), nullable=True)
 
 
 class WebAuthnCredential(Base):

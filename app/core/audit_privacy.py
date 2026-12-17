@@ -194,6 +194,10 @@ _IDENTIFIER_KEYS = (
     "mapping_id", "department",
     # legal holds: the case's number, a hold's dates, and what it kept and why (never a name)
     "case_number", "confirm_by", "hold_only", "purge_after", "by_release", "kept_reason", "kept_at", "held_by_case",
+    "texts",
+    # an owner's notice: how many of its vaults are secure rooms'; a guest's address taken from a sign-up that never
+    # confirmed it (the id of the account it was on)
+    "rooms", "address_taken_from",
     # an owner's notice of compliance access: whether its email waits or there is no address, whether a copy goes
     # to the address before an administrator's change, and why a send failed (a category, never a server's answer)
     "email_status", "copy_to_previous", "send_error",

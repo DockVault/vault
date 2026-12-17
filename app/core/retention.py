@@ -493,7 +493,7 @@ def run_legal_holds(p: Pass) -> JobResult:
     a hold's purge is the end of what a case kept, not a log. The SFTP check runs in a transaction of its own, and
     its failure is said and goes no further: the lapses and the review prompts commit without it, and the purge
     runs."""
-    from app.core import legal_holds
+    from app.core import kept_chats, legal_holds
     with p.transaction() as db:
         legal_holds.lapse_due(db, p.now)
         legal_holds.prompt_reviews(db, p.now)
@@ -512,6 +512,8 @@ def run_legal_holds(p: Pass) -> JobResult:
 
     legal_holds.purge(p.session_factory, now=p.now, batch=p.batch_rows, time_left=p.time_left, record=record,
                       limit_statements=limit_statements)
+    kept_chats.purge(p.session_factory, now=p.now, time_left=p.time_left, record=record,
+                     limit_statements=limit_statements)
     return done
 
 

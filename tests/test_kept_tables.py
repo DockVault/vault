@@ -465,7 +465,9 @@ def test_the_actor_is_an_accounts_id_in_one_form():
 
 def test_create_all_never_builds_the_kept_tables():
     assert "held_files" not in m.Base.metadata.tables and "held_folders" not in m.Base.metadata.tables
-    assert set(m.KeptBase.metadata.tables) == {"held_files", "held_folders"}
+    assert set(m.KeptBase.metadata.tables) == {"held_files", "held_folders", "held_chat_messages",
+                                               "held_chat_attachments", "held_chat_conversations",
+                                               "held_chat_members"}
     for model in (m.HeldFile, m.HeldFolder):
         assert not model.__table__.foreign_keys
         assert not [i for i in model.__table__.indexes if i.unique]

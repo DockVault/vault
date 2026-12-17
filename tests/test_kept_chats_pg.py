@@ -1,0 +1,397 @@
+"""What a legal hold keeps of the chats, on a real PostgreSQL (app/core/kept_chats.py): the triggers copy a deleted
+message with its list of files, the text an edit or a deletion for everyone replaces, a deleted conversation and a
+person's place in one, whatever removes them; the cases' coverage follows who joins and leaves; the start refuses a
+missing or changed trigger.
+
+A throwaway container of its own, removed by its name. Run: `pytest tests/test_kept_chats_pg.py`.
+"""
+import secrets
+import shutil
+import socket
+import subprocess
+import threading
+import time
+import uuid
+from datetime import datetime
+
+import pytest
+from sqlalchemy import create_engine, text
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.orm import sessionmaker
+
+from _bare_api_env import set_bare_api_env
+
+set_bare_api_env()
+
+from _throwaway_pg import reclaim_stale  # noqa: E402
+from app.core import kept_chats as kc  # noqa: E402
+from app.core import models as m  # noqa: E402
+
+pytestmark = pytest.mark.unit
+
+_PG_NAME = "dvhx-pg-keptchats-" + secrets.token_hex(4)
+_PG_PW = secrets.token_hex(16)
+NOW = datetime(2026, 12, 17, 12, 0)
+
+
+@pytest.fixture(scope="module")
+def engine():
+    if shutil.which("docker") is None:
+        pytest.skip("docker not available")
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    reclaim_stale(_PG_NAME)
+    up = subprocess.run(["docker", "run", "-d", "--name", _PG_NAME, "-e", "POSTGRES_PASSWORD=" + _PG_PW,
+                         "-e", "POSTGRES_DB=chats", "-p", f"{port}:5432", "postgres:15-alpine"],
+                        capture_output=True, text=True)
+    if up.returncode != 0:
+        pytest.skip("could not start throwaway postgres: %s" % up.stderr[:200])
+    try:
+        made = None
+        for _ in range(45):
+            try:
+                made = create_engine(f"postgresql+psycopg2://postgres:{_PG_PW}@127.0.0.1:{port}/chats")
+                with made.begin() as c:
+                    c.execute(text("SELECT 1"))
+                break
+            except Exception:  # noqa: BLE001 -- not up yet
+                made = None
+                time.sleep(1)
+        if made is None:
+            pytest.skip("throwaway postgres never accepted a connection")
+        m.Base.metadata.create_all(made)
+        with made.begin() as c:
+            kc.install(c)
+            kc.install(c)           # every start does it again
+        yield made
+        made.dispose()
+    finally:
+        subprocess.run(["docker", "rm", "-f", "-v", _PG_NAME], capture_output=True, text=True)
+
+
+@pytest.fixture
+def db(engine):
+    session = sessionmaker(bind=engine, expire_on_commit=False)()
+    yield session
+    session.rollback()
+    session.execute(text("UPDATE legal_hold_vaults SET released_at = now()"))
+    for _live, kept in kc.KEPT:
+        session.execute(text(f"DELETE FROM {kept}"))
+    session.execute(text("DELETE FROM held_chat_texts"))
+    session.commit()
+    session.close()
+
+
+def _person(db, name):
+    p = m.User(id=uuid.uuid4(), username=f"{name}-{secrets.token_hex(3)}", password_hash="x", role=m.RoleEnum.USER,
+               is_active=True)
+    db.add(p)
+    db.commit()
+    return p
+
+
+def _talk(db, *people, kind="group", room_id=None):
+    conv = m.ChatConversation(id=uuid.uuid4(), kind=kind, enc_title="sealed title", created_at=NOW, room_id=room_id)
+    db.add(conv)
+    db.flush()
+    for p in people:
+        db.add(m.ChatMember(conversation_id=conv.id, user_id=p.id, joined_seq=0))
+    db.commit()
+    return conv
+
+
+def _say(db, conv, who, body, files=()):
+    msg = m.ChatMessage(id=uuid.uuid4(), conversation_id=conv.id, sender_id=who.id, enc_body=body, created_at=NOW)
+    db.add(msg)
+    db.flush()
+    for holder in files:
+        db.add(m.ChatAttachment(id=uuid.uuid4(), message_id=msg.id, holder_id=holder.id, enc_meta="name", size_bytes=7))
+    db.execute(text("UPDATE chat_conversations SET last_seq = :s WHERE id = :c"), {"s": msg.seq, "c": conv.id})
+    db.commit()
+    return msg
+
+
+def _case(db, *scopes, hold=True, status="active"):
+    """A case over ``scopes`` ((kind, target) each), its hold standing on a vault of its own."""
+    auditor = _person(db, "auditor")
+    case = m.ComplianceCase(id=uuid.uuid4(), status=status, purpose="internal_investigation", legal_basis="x",
+                            justification_enc="x", owner_note_enc="x", auditor_id=auditor.id, auditor_username="a",
+                            requested_at=NOW)
+    db.add(case)
+    db.flush()
+    for kind, target in scopes:
+        db.add(m.ComplianceCaseScope(case_id=case.id, kind=kind, target_id=target))
+    if hold:
+        db.add(m.LegalHoldVault(case_id=case.id, vault_id=uuid.uuid4(), placed_by_username="a", placed_at=NOW))
+    db.commit()
+    return case
+
+
+def _cover(db, case, conv, who):
+    db.add(m.ComplianceCaseChat(case_id=case.id, conversation_id=conv.id, through_id=who.id, from_seq=0,
+                                through="person"))
+    db.commit()
+
+
+def _all(db, table, conv):
+    col = kc.CONVERSATION.get(table, "conversation_id")
+    return db.execute(text(f"SELECT * FROM {table} WHERE {col} = :c"), {"c": conv.id}).mappings().all()
+
+
+@pytest.fixture
+def held(db):
+    """Olga and Bob talk; a case with a standing hold covers Olga's part."""
+    olga, bob = _person(db, "olga"), _person(db, "bob")
+    conv = _talk(db, olga, bob)
+    case = _case(db, (kc.PERSON_CHATS, olga.id))
+    _cover(db, case, conv, olga)
+    return olga, bob, conv, case
+
+
+def test_the_start_finds_nothing_wrong_with_what_install_makes(db):
+    assert kc.problems(db) == []
+    kc.verify(db)
+
+
+def test_a_deleted_message_is_kept_with_the_files_sent_with_it(db, held):
+    olga, bob, conv, _case_ = held
+    msg = _say(db, conv, bob, "sealed words", files=(olga, bob))
+    mid, seq = msg.id, msg.seq
+    db.execute(text("SELECT set_config('dockvault.delete_reason', 'expired', true)"))
+    db.execute(text("DELETE FROM chat_messages WHERE id = :m"), {"m": mid})
+    db.commit()
+    (kept,) = _all(db, "held_chat_messages", conv)
+    assert (kept["id"], kept["seq"], kept["enc_body"], kept["sender_id"]) == (mid, seq, "sealed words", bob.id)
+    assert kept["kept_reason"] == "expired" and kept["kept_at"] is not None
+    files = _all(db, "held_chat_attachments", conv)
+    assert {f["holder_id"] for f in files} == {olga.id, bob.id} and {f["message_id"] for f in files} == {mid}
+
+
+def test_an_edit_and_a_deletion_for_everyone_keep_what_the_message_said(db, held):
+    olga, _bob, conv, _case_ = held
+    msg = _say(db, conv, olga, "first", files=(olga,))
+    for body in ("second", "second", None):
+        db.execute(text("UPDATE chat_messages SET enc_body = :b WHERE id = :m"), {"b": body, "m": msg.id})
+    db.execute(text("DELETE FROM chat_attachments WHERE message_id = :m"), {"m": msg.id})
+    db.execute(text("UPDATE chat_messages SET edited_at = now() WHERE id = :m"), {"m": msg.id})
+    db.commit()
+    texts = sorted(_all(db, "held_chat_texts", conv), key=lambda r: r["replaced_at"])
+    assert [(t["enc_body"], t["wiped"], t["message_id"]) for t in texts] == [
+        ("first", False, msg.id), ("second", True, msg.id)]
+    assert [f["holder_id"] for f in _all(db, "held_chat_attachments", conv)] == [olga.id]
+
+
+def test_a_conversation_deleted_whole_is_kept_whole(db, held):
+    olga, bob, conv, _case_ = held
+    ids = {_say(db, conv, who, f"from {n}", files=(olga,)).id for n, who in enumerate((olga, bob))}
+    db.execute(text("DELETE FROM chat_conversations WHERE id = :c"), {"c": conv.id})
+    db.commit()
+    assert [c["enc_title"] for c in _all(db, "held_chat_conversations", conv)] == ["sealed title"]
+    assert {r["id"] for r in _all(db, "held_chat_messages", conv)} == ids
+    assert {r["message_id"] for r in _all(db, "held_chat_attachments", conv)} == ids
+    assert {r["user_id"] for r in _all(db, "held_chat_members", conv)} == {olga.id, bob.id}
+
+
+def test_an_account_deleted_takes_nothing_from_a_held_conversation(db, held):
+    _olga, bob, conv, _case_ = held
+    mid = _say(db, conv, bob, "by bob").id
+    db.execute(text("DELETE FROM users WHERE id = :u"), {"u": bob.id})
+    db.commit()
+    assert [r["id"] for r in _all(db, "held_chat_messages", conv)] == [mid]
+    assert [r["user_id"] for r in _all(db, "held_chat_members", conv)] == [bob.id]
+
+
+def test_a_replication_worker_or_a_restore_still_keeps(db, held):
+    olga, _bob, conv, _case_ = held
+    mid = _say(db, conv, olga, "x").id
+    db.execute(text("SET LOCAL session_replication_role = replica"))
+    db.execute(text("DELETE FROM chat_messages WHERE id = :m"), {"m": mid})
+    db.commit()
+    assert [r["id"] for r in _all(db, "held_chat_messages", conv)] == [mid]
+
+
+def test_a_conversation_no_hold_covers_keeps_nothing(db, held):
+    olga, bob, _conv, case = held
+    other = _talk(db, bob, _person(db, "carl"))
+    open_only = _talk(db, olga, bob)
+    db.query(m.ComplianceCaseChat).filter_by(conversation_id=open_only.id).delete()
+    _cover(db, _case(db, (kc.PERSON_CHATS, olga.id), hold=False), open_only, olga)     # read, never held
+    for conv in (other, open_only):
+        msg = _say(db, conv, bob, "x", files=(bob,))
+        db.execute(text("UPDATE chat_messages SET enc_body = 'y' WHERE id = :m"), {"m": msg.id})
+        db.execute(text("DELETE FROM chat_conversations WHERE id = :c"), {"c": conv.id})
+        db.commit()
+        for table in [k for _l, k in kc.KEPT] + ["held_chat_texts"]:
+            assert _all(db, table, conv) == [], table
+    # Released: nothing more is kept.
+    db.execute(text("UPDATE legal_hold_vaults SET released_at = now() WHERE case_id = :c"), {"c": case.id})
+    msg = _say(db, held[2], olga, "x")
+    db.execute(text("DELETE FROM chat_messages WHERE id = :m"), {"m": msg.id})
+    db.commit()
+    assert _all(db, "held_chat_messages", held[2]) == []
+
+
+def _parts(db, case, conv):
+    return sorted((r.from_seq, r.to_seq) for r in db.query(m.ComplianceCaseChat).filter_by(
+        case_id=case.id, conversation_id=conv.id).populate_existing())
+
+
+def test_the_case_follows_the_person_into_conversations_and_out_of_them(db, held):
+    olga, bob, _conv, case = held
+    later = _talk(db, bob)
+    before = _say(db, later, bob, "before her").seq
+    db.add(m.ChatMember(conversation_id=later.id, user_id=olga.id, joined_seq=before))
+    db.commit()
+    assert _parts(db, case, later) == [(before, None)]
+    last = _say(db, later, bob, "with her").seq
+    db.query(m.ChatMember).filter_by(conversation_id=later.id, user_id=olga.id).delete()
+    db.commit()
+    assert _parts(db, case, later) == [(before, last)]
+    after = _say(db, later, bob, "without her").seq
+    db.add(m.ChatMember(conversation_id=later.id, user_id=olga.id, joined_seq=after))
+    db.commit()
+    assert _parts(db, case, later) == [(before, last), (after, None)]
+    end = _say(db, later, bob, "with her again").seq
+    db.query(m.ChatMember).filter_by(conversation_id=later.id, user_id=olga.id).delete()
+    db.commit()
+    assert _parts(db, case, later) == [(before, last), (after, end)], "her first time there keeps its own end"
+    # A case that asked for no hold follows her as long as its access is open.
+    reading = _case(db, (kc.PERSON_CHATS, olga.id), hold=False)
+    assert _parts(db, reading, _talk(db, olga)) == [(0, None)]
+    # Bob's own conversations are nobody's business here, nor are hers once the case is closed and its hold released.
+    assert _parts(db, case, _talk(db, bob)) == []
+    db.execute(text("UPDATE compliance_cases SET status = 'closed' WHERE id = :c"), {"c": case.id})
+    db.commit()
+    assert _parts(db, case, _talk(db, olga)) != [], "its hold still stands"
+    db.execute(text("UPDATE legal_hold_vaults SET released_at = now() WHERE case_id = :c"), {"c": case.id})
+    db.commit()
+    assert _parts(db, case, _talk(db, olga)) == []
+
+
+def test_a_new_channel_of_a_covered_room_is_covered_from_its_start(db):
+    ada = _person(db, "ada")
+    rooms = [m.Room(id=uuid.uuid4(), enc_name="x", created_by=ada.id) for _ in range(2)]
+    db.add_all(rooms)
+    db.commit()
+    case = _case(db, (kc.ROOM_CHATS, rooms[0].id))
+    mine, other = (_talk(db, ada, room_id=r.id) for r in rooms)
+    assert _parts(db, case, mine) == [(0, None)] and _parts(db, case, other) == []
+    assert db.query(m.ComplianceCaseChat).filter_by(conversation_id=mine.id).one().through == "room"
+
+
+def test_a_message_deleted_while_the_hold_is_being_placed_waits_for_it_and_is_kept(engine, db):
+    olga, bob = _person(db, "olga"), _person(db, "bob")
+    conv = _talk(db, olga, bob)
+    mid, cid = _say(db, conv, bob, "quick").id, conv.id
+    case = _case(db, (kc.PERSON_CHATS, olga.id), hold=False, status="pending")
+    # The approval: the conversation's row locked, the cover and the hold written, not yet committed.
+    db.execute(text("SELECT 1 FROM chat_conversations WHERE id = :c FOR UPDATE"), {"c": cid})
+    db.add(m.ComplianceCaseChat(case_id=case.id, conversation_id=cid, through_id=olga.id, from_seq=0,
+                                through="person"))
+    db.add(m.LegalHoldVault(case_id=case.id, vault_id=uuid.uuid4(), placed_by_username="a", placed_at=NOW))
+    db.flush()
+    done = []
+
+    def delete():
+        with engine.begin() as c:
+            c.execute(text("DELETE FROM chat_messages WHERE id = :m"), {"m": mid})
+        done.append(True)
+    t = threading.Thread(target=delete)
+    t.start()
+    time.sleep(1)
+    assert not done, "the deletion did not wait for the approval"
+    db.commit()
+    t.join(20)
+    assert done and [r["id"] for r in _all(db, "held_chat_messages", conv)] == [mid]
+
+
+def test_the_chat_tables_cannot_be_emptied_while_a_hold_stands_or_kept_rows_wait(db, held):
+    olga, _bob, conv, case = held
+    msg = _say(db, conv, olga, "x")
+    for release in (False, True):
+        if release:
+            db.execute(text("DELETE FROM chat_messages WHERE id = :m"), {"m": msg.id})
+            db.execute(text("UPDATE legal_hold_vaults SET released_at = now()"))
+            db.commit()
+        for table in ("chat_messages", "chat_members", "chat_attachments", "chat_conversations"):
+            with pytest.raises(DBAPIError) as refused:
+                db.execute(text(f"TRUNCATE {table} CASCADE"))
+            assert refused.value.orig.diag.message_hint == "dockvault-legal-hold"
+            db.rollback()
+
+
+@pytest.mark.parametrize("change, says", [
+    ("DROP TRIGGER trg_chat_messages_keep ON chat_messages", "trg_chat_messages_keep is missing"),
+    ("ALTER TABLE chat_messages DISABLE TRIGGER trg_chat_messages_keep_text", "not ENABLE ALWAYS"),
+    ("ALTER TABLE chat_members ENABLE TRIGGER trg_chat_members_cover", "not ENABLE ALWAYS"),
+    ("CREATE OR REPLACE FUNCTION dv_keep_chat_text() RETURNS trigger LANGUAGE plpgsql AS "
+     "$$ BEGIN RETURN NEW; END $$", "dv_keep_chat_text is missing, or was not made"),
+    ("ALTER TABLE chat_messages ADD COLUMN later TEXT", "held_chat_messages.later is missing"),
+    ("DROP TABLE held_chat_texts CASCADE", "the table held_chat_texts is missing"),
+])
+def test_the_starts_check_refuses_what_is_missing_or_changed(db, change, says):
+    db.execute(text(change))
+    with pytest.raises(RuntimeError) as refused:
+        kc.verify(db)
+    assert says in str(refused.value)
+    db.rollback()
+    kc.verify(db)
+
+
+def test_a_column_added_later_is_kept_too(db, held):
+    olga, _bob, conv, _case_ = held
+    msg = _say(db, conv, olga, "x")
+    db.execute(text("ALTER TABLE chat_messages ADD COLUMN later TEXT"))
+    kc.install(db)
+    kc.verify(db)
+    db.execute(text("UPDATE chat_messages SET later = 'kept' WHERE id = :m"), {"m": msg.id})
+    db.execute(text("DELETE FROM chat_messages WHERE id = :m"), {"m": msg.id})
+    assert db.execute(text("SELECT later FROM held_chat_messages WHERE id = :m"), {"m": msg.id}).scalar() == "kept"
+    db.rollback()
+
+
+def test_the_purge_waits_for_every_hold_and_its_delay_then_takes_everything_and_says_so(engine, db, held):
+    from datetime import timedelta
+    olga, bob, conv, case = held
+    other = _case(db, (kc.PERSON_CHATS, bob.id))
+    _cover(db, other, conv, bob)
+    for who in (olga, bob):
+        msg = _say(db, conv, who, "words", files=(bob,))
+        db.execute(text("UPDATE chat_messages SET enc_body = 'other words' WHERE id = :m"), {"m": msg.id})
+    db.execute(text("DELETE FROM chat_conversations WHERE id = :c"), {"c": conv.id})
+    db.commit()
+    factory, counted = sessionmaker(bind=engine), []
+
+    def purge(now):
+        return kc.purge(factory, now=now, record=lambda _db, n, table: counted.append((table, n)))
+
+    def release(which, purge_after):
+        db.execute(text("UPDATE legal_hold_vaults SET released_at = :n, purge_after = :p WHERE case_id = :c"),
+                   {"n": NOW, "p": purge_after, "c": which.id})
+        db.commit()
+    assert purge(NOW) == 0                                          # both stand
+    release(case, NOW + timedelta(days=1))
+    assert purge(NOW + timedelta(days=2)) == 0                      # the other case's still does
+    release(other, NOW + timedelta(days=30))
+    assert purge(NOW + timedelta(days=29)) == 0 and counted == []   # released, the delay not over
+    assert len(_all(db, "held_chat_messages", conv)) == 2
+    db.commit()
+    assert purge(NOW + timedelta(days=31)) == 1
+    for table in [k for _l, k in kc.KEPT] + ["held_chat_texts"]:
+        assert _all(db, table, conv) == [], table
+    assert dict(counted)["held_chat_messages"] == 2
+    (row,) = db.query(m.AuditLog).filter_by(action="held_chat_purged").all()
+    assert row.resource_id == str(conv.id) and row.details["messages"] == 2 and row.details["texts"] == 2
+
+
+def test_the_purge_leaves_a_conversation_an_approval_has_locked(engine, db, held):
+    olga, _bob, conv, _case_ = held
+    db.execute(text("DELETE FROM chat_messages WHERE id = :m"), {"m": _say(db, conv, olga, "x").id})
+    db.execute(text("UPDATE legal_hold_vaults SET released_at = :n, purge_after = :n"), {"n": NOW})
+    db.commit()
+    db.execute(text("SELECT 1 FROM chat_conversations WHERE id = :c FOR UPDATE"), {"c": conv.id})
+    assert kc.purge(sessionmaker(bind=engine), now=datetime(2027, 6, 1)) == 0
+    db.rollback()
+    assert kc.purge(sessionmaker(bind=engine), now=datetime(2027, 6, 1)) == 1

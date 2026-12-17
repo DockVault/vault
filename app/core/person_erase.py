@@ -740,6 +740,8 @@ COVERAGE: Dict[str, str] = {
     "compliance_exports": IDS_ONLY, "compliance_case_people": IDS_ONLY, "compliance_case_scopes": IDS_ONLY,
     "compliance_case_vaults": IDS_ONLY, "compliance_case_counters": NO_PERSON,
     "held_files": HELD, "held_folders": HELD, "held_name_history": HELD,
+    "compliance_case_chats": IDS_ONLY, "held_chat_messages": HELD, "held_chat_texts": HELD,
+    "held_chat_attachments": HELD, "held_chat_conversations": HELD, "held_chat_members": HELD,
     # Outside the database (the data inventory's other sections).
     "cache": "entries about a person expire on their own within a day (a lock on a name that is no account: 30 "
              "days), and those about names typed at sign-in hold only a keyed stand-in; the one entry with no "
