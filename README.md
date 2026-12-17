@@ -368,7 +368,9 @@ run's temporary administrators; anyone else is refused as a wrong password is, a
 Sign in there with your password and a code from your authenticator app, or a recovery code, whatever the sign-in
 settings ask at the web address. An account with no authenticator app sets one up at that sign-in. A passkey works
 only at the address it was made at, and a sign-in through a provider returns to the web address, so neither is
-taken there. An account whose only second factor is a passkey adds an authenticator app at the web address first.
+taken there. Put three kinds of account right at the web address first: one whose only second factor is a passkey
+(add an authenticator app), one with no password of its own, and one whose role must hold a passkey and whose time
+to make it is over.
 
 **A temporary administrator for one run.** When nobody who can sign in there is at hand (a new server, or its
 administrators away), `python dockvault.py admin account` makes an administrator for the running administration
@@ -532,7 +534,10 @@ The account's username has to be typed twice. A password reset link (or, with `-
 or when reset links are not configured, a temporary password) is shown once on your terminal and
 nowhere else. Each change is recorded and audited as the host operator's (`operator@host`), and the
 user is told. Under `DEPLOYMENT_PROFILE=personal` an administrator's password and second factor are never
-reset from the host: make a temporary administrator instead (`python dockvault.py admin account`).
+reset from the host, and a temporary administrator (`python dockvault.py admin account`) does the
+administration's work but cannot reset them either. Only the person, or another administrator with an account of
+their own, can. So keep recovery codes there, and have two administrators: with one, losing the password, or both
+the authenticator app and the recovery codes, can leave that account closed for good.
 
 When a role must hold a passkey (Roles that must have a passkey, under Settings, Sign-in methods) and
 someone's browser cannot make one, `clear-passkey-requirement` lets that account sign in without it:
@@ -1294,6 +1299,8 @@ them, but a README-only reader can miss them (the off-host key backup is always 
 - **Pass requests through unchanged.** A reverse proxy must forward the `X-ZK-Key-Proof` request header and
   the request body as they are (no re-encoding of JSON bodies): changes to a zero-knowledge vault's keys carry a
   proof over the body's exact bytes, and are refused without it. Stock nginx and HAProxy do this by default.
+  Nothing in front of the vault may rewrite its pages, scripts or styles (minify them, or add code to them)
+  either: the pages name the hash of each, and a browser refuses one that differs.
 - **Restrict network exposure:** publish only the web/API (and SFTP if used) ports; keep Postgres/Redis on the
   internal network. Set `REDIS_PASSWORD` for defense-in-depth.
 - **Set `ALLOWED_HOSTS`** to the name people reach the vault by. It rejects a forged `Host` header, and every

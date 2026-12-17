@@ -478,8 +478,8 @@ def test_an_enrollment_that_is_not_an_authenticator_app_is_refused_there(monkeyp
     assert status == 403 and body["detail"] == _sentence("ADMINISTRATION_OTHER_FACTOR"), body
     assert body["detail"] == (
         "The administration asks for a code from an authenticator app, and this account's second factor is of "
-        "another kind. The server's operator can reset it on the host (reset-second-factor); then sign in here and "
-        "set up an authenticator app.")
+        "another kind. Turn it off under Your account at the web address, or have another administrator reset it; "
+        "then sign in here and set up an authenticator app.")
     assert _sessions(a) == [] and _pending(a.db) == [] and a.counted() == []
 
 

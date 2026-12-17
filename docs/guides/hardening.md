@@ -41,7 +41,8 @@ Two things help you check:
   "Cannot check" when it has no signed list for the release the server runs, which is not a verdict either way.
 - **The pages carry their scripts' hashes.** Every script and stylesheet a page loads from the vault itself has a
   Subresource Integrity hash, so the browser refuses one whose bytes are not those the page names; the extension
-  checks that the page itself, with those hashes, is the release's.
+  checks that the page itself, with those hashes, is the release's. A proxy or a content network in front of the
+  vault that rewrites pages, scripts or styles stops the web app from loading.
 
 Two things such a check does not tell you:
 
@@ -201,7 +202,8 @@ The README's [Administration on its own address](../../README.md#administration-
 it up, start it and reach it. At its sign-in every account gives its password and then a code from an authenticator
 app, or a recovery code, whatever the sign-in settings ask at the web address; an account with no authenticator app
 sets one up at that sign-in. A passkey is not taken there, so an account whose only second factor is a passkey adds
-an authenticator app at the web address first.
+an authenticator app at the web address first. An account with no password of its own, or whose role must hold a
+passkey and whose time to make it is over, is refused there too, until that is put right at the web address.
 
 **A temporary administrator** is for a run when nobody who can sign in there is at hand. `python dockvault.py admin
 account` makes one, named `run-admin-` and 20 random hex characters; its one-time link goes to the terminal only,
@@ -271,8 +273,8 @@ While a temporary administrator is active or holds the administrator role, a rel
 start and `dockvault.py update` refuses the rollback: stop the administration and remove them first
 (`python dockvault.py admin account remove`), or wait for the vault to delete them. 0.38.2 asks there what the
 sign-in settings ask, so an account without an authenticator app gets in there with what the web address asks of
-it, the password alone where no second factor is asked. Each of the release's upgrade conditions gives a query that
-finds the accounts concerned.
+it, the password alone where no second factor is asked. Each of the release's upgrade conditions that concerns
+accounts gives a query that finds them.
 
 ## Compliance access
 

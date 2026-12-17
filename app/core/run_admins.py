@@ -83,6 +83,11 @@ NO_LOG_TOKEN = ("A temporary administrator cannot make a log-pull token. An admi
                 "can.")
 NO_SIGN_IN_DETAILS = (f"A temporary administrator cannot change the sign-in details of {MANAGERS}. The server's "
                       "operator can, on the host (reset-password, reset-second-factor).")
+# The same for an administrator under the personal profile, where the host refuses it too
+# (host_operator.NOT_FROM_THE_HOST).
+NO_SIGN_IN_DETAILS_HERE = ("A temporary administrator cannot change an administrator's sign-in details, and on this "
+                           "deployment the host cannot either. The person can (a recovery code signs in without the "
+                           "authenticator app), or another administrator with an account of its own.")
 # After "<who> already changed <name>'s sign-in details on <date>. " (api_server._credential_change): refused at once,
 # never held, since nobody could approve it before its run ends.
 NO_SECOND_CHANGE = ("A temporary administrator cannot ask for a second change within 14 days: no one could approve it "
@@ -194,8 +199,13 @@ def refuse_its_sign_in_details(target) -> None:
 
 def refuse_sign_in_details(db, actor, target) -> None:
     """Refuse a temporary administrator ``actor`` a change to the sign-in details of ``target`` when the administration
-    admits it (403, NO_SIGN_IN_DETAILS)."""
+    admits it (403, NO_SIGN_IN_DETAILS; NO_SIGN_IN_DETAILS_HERE for an administrator under the personal profile, whose
+    details the host refuses to change too)."""
     if is_one(actor) and reaches_a_manager(db, target):
+        from app.core import deployment_profile
+        from app.core.admin_power import holds_admin_role
+        if deployment_profile.is_personal() and holds_admin_role(target):
+            raise _refused(NO_SIGN_IN_DETAILS_HERE)
         raise _refused(NO_SIGN_IN_DETAILS)
 
 

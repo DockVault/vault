@@ -100,8 +100,8 @@ ADMINISTRATION_PASSKEY_ROLE = (
     "Your role must hold a passkey, and one can be made only at the web address. Make it there, then sign in here.")
 ADMINISTRATION_OTHER_FACTOR = (
     "The administration asks for a code from an authenticator app, and this account's second factor is of another "
-    "kind. The server's operator can reset it on the host (reset-second-factor); then sign in here and set up an "
-    "authenticator app.")
+    "kind. Turn it off under Your account at the web address, or have another administrator reset it; then sign in "
+    "here and set up an authenticator app.")
 ADMINISTRATION_PASSKEY_SET_UP = "A passkey is added at the web address; set up an authenticator app here."
 
 # The order of the locks.
@@ -1057,7 +1057,7 @@ def administration_owes_a_set_up(db, user, passkey) -> bool:
     password it can type; its only second factor is a passkey, which serves only at the web address (setting an
     authenticator up after the password alone would ask less than its passkey does there); its role must hold a
     passkey and its time to make one is over (one is made only at the web address); its second factor is of another
-    kind than an authenticator app (its set-up is refused while it stands: the host's reset-second-factor clears it).
+    kind than an authenticator app (its set-up is refused while it stands, until the account turns it off or someone resets it).
     ``passkey`` is the account's passkey requirement as finish read it."""
     from app.core.active_factors import active_factors
     if not has_a_password_it_can_type(user):

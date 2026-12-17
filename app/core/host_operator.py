@@ -368,9 +368,12 @@ PROVIDER_ONLY = ("{name} signs in only through its organisation's provider and h
 
 # reset-password and reset-second-factor under the personal profile (app/core/deployment_profile.py), for an account
 # with the administrator role: there the administration is run by a temporary administrator, made for its run
-# (app/core/run_admins.py), never by an account whose password the host could hand out.
-NOT_FROM_THE_HOST = ("On this deployment an administrator's sign-in details are never set from the host. Make a "
-                     "temporary administrator instead (admin-account make).")
+# (app/core/run_admins.py), never by an account whose password the host could hand out. That one cannot set them
+# either (run_admins.NO_SIGN_IN_DETAILS_HERE), so neither sentence names the other as the way.
+NOT_FROM_THE_HOST = ("On this deployment an administrator's sign-in details are never set from the host, and a "
+                     "temporary administrator cannot set them either. The person can (a recovery code signs in "
+                     "without the authenticator app), or another administrator with an account of its own. To do the "
+                     "administration's work meanwhile, make a temporary administrator (admin-account make).")
 
 
 def linked_providers(db, user) -> list:

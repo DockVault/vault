@@ -42,6 +42,40 @@ def test_reset_of_an_administrator_is_refused_from_the_host_under_the_personal_p
     assert len(_rows(w, "credential_changes", target_user_id=boss)) == 2
 
 
+def test_the_host_and_a_temporary_administrator_never_send_each_other_the_work(monkeypatch):
+    """An administrator's sign-in details: under the personal profile the host refuses them, and so does a temporary
+    administrator. Neither answer names the other as the way: each names the person and another administrator. On a
+    standard deployment the temporary administrator's answer names the host, which does it there; and so it does, under
+    either profile, for an account that only holds a grant, which the host resets."""
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from app.core import run_admins
+
+    temporary = SimpleNamespace(admin_run_id="a" * 32)
+    monkeypatch.setattr(run_admins, "reaches_a_manager", lambda db, target: True)
+    boss, viewer = SimpleNamespace(role=m.RoleEnum.ADMIN), SimpleNamespace(role=m.RoleEnum.USER)
+
+    def refused(target):
+        with pytest.raises(HTTPException) as said:
+            run_admins.refuse_sign_in_details(None, temporary, target)
+        assert said.value.status_code == 403
+        return said.value.detail
+
+    _profile(monkeypatch, "personal")
+    here, host = refused(boss), host_operator.NOT_FROM_THE_HOST
+    assert here == run_admins.NO_SIGN_IN_DETAILS_HERE
+    for command in RESETS:
+        assert command not in here and command not in host
+    assert "the host cannot either" in here and "temporary administrator cannot set them either" in host
+    for said in (here, host):
+        assert "The person can (a recovery code" in said and "another administrator with an account of its own" in said
+    assert refused(viewer) == run_admins.NO_SIGN_IN_DETAILS
+    _profile(monkeypatch, "standard")
+    assert refused(boss) == refused(viewer) == run_admins.NO_SIGN_IN_DETAILS
+    for command in RESETS:
+        assert command in run_admins.NO_SIGN_IN_DETAILS
+
+
 def test_reset_of_a_person_still_works_from_the_host_under_the_personal_profile(world, capsys, monkeypatch):
     """A person's password and second factor, each reset from the host under the personal profile: made and
     recorded as the server's operator's, as on a standard deployment."""
