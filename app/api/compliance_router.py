@@ -425,8 +425,14 @@ def revoke_auditor_right(user_id: uuid.UUID, body: Optional[OptionalReason] = Bo
 #     POST /compliance/cases/{id}/hold/release            {reason}: the case's auditor or an independent administrator
 #     POST /compliance/cases/{id}/hold/undo-release       an independent administrator, before the purge
 
+class ScopeItemIn(BaseModel):
+    kind: str = Field(..., max_length=16)
+    target_id: uuid.UUID
+
+
 class HoldPlacement(BaseModel):
     vault_ids: list[uuid.UUID] = Field(..., min_length=1, max_length=1000)
+    chats: list[ScopeItemIn] = Field(default_factory=list, max_length=1000)      # person_chats, room_chats
     purpose: str = Field(..., max_length=32)
     legal_basis: str = Field(..., max_length=32)
     lia_reference: Optional[str] = Field(default=None, max_length=255)
@@ -532,6 +538,7 @@ def _hold_view(db, case, viewer, now) -> dict:
     """A case's holds, counts and sizes only: per vault its id and the hold's dates and people; what the hold keeps
     of all its vaults (for its auditor, only what it kept itself); and what ``viewer`` may do now (with why not)."""
     from sqlalchemy import func
+    from app.core import case_chats
     from app.core import legal_holds as holds
     from app.core.models import HeldFile, HeldFolder, LegalHoldVault
     rows = (db.query(LegalHoldVault).filter(LegalHoldVault.case_id == case.id)
@@ -540,6 +547,8 @@ def _hold_view(db, case, viewer, now) -> dict:
                               .filter(_kept_by(HeldFile, rows, viewer)).one()) if rows else (0, 0)
     kept_folders = (db.query(func.count(HeldFolder.id)).filter(_kept_by(HeldFolder, rows, viewer)).scalar()
                     if rows else 0)
+
+    chats = case_chats.asked(db, case)
 
     def may(refusal):
         why = refusal(db, case, viewer, now)
@@ -557,7 +566,9 @@ def _hold_view(db, case, viewer, now) -> dict:
                    "last_reviewed_at": rights._iso(r.last_reviewed_at),
                    "review_asked_at": rights._iso(r.review_prompted_at),
                    "standing": r.released_at is None} for r in rows],
-        "kept": {"files": int(kept_files or 0), "bytes": int(kept_bytes or 0), "folders": int(kept_folders or 0)},
+        "kept": {"files": int(kept_files or 0), "bytes": int(kept_bytes or 0), "folders": int(kept_folders or 0),
+                 **({"messages": case_chats.kept_messages(db, case)} if chats else {})},
+        "chats_of": case_chats.whose_names(db, case, viewer) if chats else None,
         "you_may": {"confirm": may(_confirm_refusal), "review": may(_review_refusal),
                     "release": may(_release_refusal), "undo_release": may(_undo_refusal)},
     }
@@ -636,6 +647,7 @@ def place_hold(body: HoldPlacement, request: Request, current_user: User = Depen
             STEP_UP_HOLD_PLACE(own, current_user, request)     # the code used once the step has the turn
     try:
         case = holds.place_hold_only(db, current_user, body.vault_ids, purpose=body.purpose,
+                                     chats=[{"kind": c.kind, "target_id": c.target_id} for c in body.chats],
                                      legal_basis=body.legal_basis, lia_reference=body.lia_reference,
                                      justification=body.justification, owner_note=body.owner_note)
         db.commit()
@@ -762,12 +774,8 @@ def undo_hold_release(case_id: uuid.UUID, request: Request, current_user: User =
 #     POST  /compliance/cases/{id}/close              {reason}: the auditor or an independent administrator
 #     POST  /compliance/cases/{id}/objection          {text}: an owner of one of its vaults, or an administrator
 #     PATCH /compliance/cases/{id}/scope              narrow only: the auditor or an independent administrator
-#     GET   /compliance/vault-picker?owner=           one owner's vaults, names only where already readable
-
-class ScopeItemIn(BaseModel):
-    kind: str = Field(..., max_length=16)
-    target_id: uuid.UUID
-
+#     GET   /compliance/vault-picker?owner=           one owner's vaults, and the secure rooms they are in and how many
+#                                                     conversations; names only where already readable
 
 class CaseRequest(BaseModel):
     purpose: str = Field(..., max_length=32)
@@ -800,7 +808,9 @@ class ObjectionIn(BaseModel):
 
 
 class Narrowing(BaseModel):
-    scope: list[ScopeItemIn] = Field(..., min_length=1, max_length=1000)
+    # What stays. Left out: the vaults stay as they are; likewise ``chats`` (an empty list leaves every chat out).
+    scope: Optional[list[ScopeItemIn]] = Field(default=None, min_length=1, max_length=1000)
+    chats: Optional[list[ScopeItemIn]] = Field(default=None, max_length=1000)
     files_from: Optional[datetime] = None
     files_to: Optional[datetime] = None
 
@@ -1093,9 +1103,10 @@ def narrow_case(case_id: uuid.UUID, body: Narrowing, current_user: User = Depend
     it needs a new case."""
     from app.core import cases
     fields = body.model_fields_set
-    scope = [{"kind": s.kind, "target_id": s.target_id} for s in body.scope]
+    scope, chats = [None if given is None else [{"kind": s.kind, "target_id": s.target_id} for s in given]
+                    for given in (body.scope, body.chats)]
     return _take_case_step(case_id, current_user, db, action="case_scope_narrowed", refusal=cases.narrow_refusal,
-                           step=lambda case: cases.narrow(db, case, by=current_user, scope=scope,
+                           step=lambda case: cases.narrow(db, case, by=current_user, scope=scope, chats=chats,
                                                           files_from=_naive(body.files_from),
                                                           files_to=_naive(body.files_to),
                                                           keep_range=not ({"files_from", "files_to"} & fields)))
@@ -1138,7 +1149,9 @@ def vault_picker(owner: str = Query(..., min_length=1, max_length=255),
                                          resource_type="user", resource_id=str(person.id),
                                          details={"vaults": len(out)}))
         db.commit()
-    return {"owner": {"id": str(person.id), "username": person.username}, "vaults": out}
+    from app.core import case_chats
+    return {"owner": {"id": str(person.id), "username": person.username}, "vaults": out,
+            **case_chats.to_pick(db, current_user, person)}
 
 
 # --------------------------------------------------------------------------- a vault's owner
@@ -1248,6 +1261,8 @@ def unlock_my_vault_names(vault_id: uuid.UUID, body: OwnerUnlock, request: Reque
 #     GET  /compliance/cases/{id}/files/{file_id}/content       its bytes: Range, Cache-Control: no-store
 #     GET  /compliance/cases/{id}/files/{file_id}/preview-render  Markdown, HTML or code, rendered and sanitised
 #     POST /compliance/cases/{id}/vaults/{vault_id}/unlock      {password}: a 15-minute receipt for that vault
+#     GET  /compliance/cases/{id}/chats                         the conversations the case covers
+#     GET  /compliance/cases/{id}/chats/{chat_id}?after=&before=  a page of one (app/core/case_chat_access.py)
 #     POST /compliance/cases/{id}/search                        {q, mode?, vault_id?}: file names
 #
 # The receipts of unlocked vaults come back in X-Case-Unlock ("<vault id>=<receipt>", comma-separated). Every
@@ -1306,6 +1321,36 @@ def case_tree(case_id: uuid.UUID, request: Request, vault_id: Optional[uuid.UUID
     except case_access.Refused as refused:
         _read_refused(db, case_id, current_user, refused, resource_type="folder" if folder_id else "vault",
                       resource_id=folder_id or vault_id)
+
+
+@router.get("/compliance/cases/{case_id}/chats")
+def case_chat_list(case_id: uuid.UUID, response: Response, current_user: User = Depends(get_current_user),
+                   db: Session = Depends(get_db)):
+    """The conversations the case covers: who is in each, and how many messages the case reads of it."""
+    from app.core import case_access, case_chat_access
+    limit_statements(db)
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return case_chat_access.listing(db, case_id, current_user)
+    except case_access.Refused as refused:
+        _read_refused(db, case_id, current_user, refused)
+
+
+@router.get("/compliance/cases/{case_id}/chats/{chat_id}")
+def case_chat_page(case_id: uuid.UUID, chat_id: uuid.UUID, response: Response,
+                   after: Optional[int] = Query(None, ge=0), before: Optional[int] = Query(None, ge=1),
+                   limit: int = Query(100, ge=1, le=200), current_user: User = Depends(get_current_user),
+                   db: Session = Depends(get_db)):
+    """A page of one conversation of the case, live and kept messages together, oldest first: the first after
+    ``after``, or the last before ``before``. Every page is recorded, and counts as a file opened does against the
+    hourly limit."""
+    from app.core import case_access, case_chat_access
+    limit_statements(db)
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return case_chat_access.page(db, case_id, current_user, chat_id, after=after, before=before, limit=limit)
+    except case_access.Refused as refused:
+        _read_refused(db, case_id, current_user, refused, resource_type="chat", resource_id=chat_id)
 
 
 @router.get("/compliance/cases/{case_id}/files/{file_id}")
@@ -1541,13 +1586,16 @@ def search_case(case_id: uuid.UUID, body: CaseSearch, request: Request,
 # --------------------------------------------------------------------------- exporting from a case
 # (app/core/case_export.py)
 #
-#     POST /compliance/cases/{id}/exports                {file_ids} or {all: true}, with the step-up: an export id
+#     POST /compliance/cases/{id}/exports                {file_ids} or {all: true}, {chat_ids} or {all_chats: true}, with the
+#                                                       step-up: an export id
 #     GET  /compliance/cases/{id}/exports/{export_id}    the archive, streamed, once, by the auditor who made it
 
 
 class ExportRequest(BaseModel):
     file_ids: Optional[list[uuid.UUID]] = Field(default=None, max_length=10_000)
-    all: bool = False
+    all: bool = False                       # every file of the case
+    chat_ids: Optional[list[uuid.UUID]] = Field(default=None, max_length=2_000)
+    all_chats: bool = False                 # every conversation of the case
 
 
 @router.post("/compliance/cases/{case_id}/exports", status_code=201)
@@ -1563,8 +1611,12 @@ def prepare_case_export(case_id: uuid.UUID, body: ExportRequest, request: Reques
     def chosen():
         case, unlocked = _reader(case_id, current_user, db, request, x_case_unlock)
         case_export.check(case)
-        return case, unlocked, case_export.choose(db, case, file_ids=body.file_ids, every=body.all,
-                                                  unlocked=unlocked)
+        chats = []
+        if body.chat_ids or body.all_chats:
+            chats = case_export.choose_chats(db, case, chat_ids=body.chat_ids, every=body.all_chats)
+        files = [] if chats and not (body.file_ids or body.all) else case_export.choose(
+            db, case, file_ids=body.file_ids, every=body.all, unlocked=unlocked, alone=not chats)
+        return case, unlocked, files, chats
 
     limit_statements(db)
     try:
@@ -1575,12 +1627,13 @@ def prepare_case_export(case_id: uuid.UUID, body: ExportRequest, request: Reques
     STEP_UP_CASE_EXPORT(db, current_user, request)
     limit_statements(db)
     try:
-        case, unlocked, found = chosen()
-        export = case_export.prepare(db, case, current_user, found, unlocked=unlocked)
+        case, unlocked, found, chats = chosen()
+        export = case_export.prepare(db, case, current_user, found, chats=chats, unlocked=unlocked)
         db.commit()
     except case_access.Refused as refused:
         _read_refused(db, case_id, current_user, refused, resource_type="case", resource_id=case_id)
     return {"export_id": str(export.id), "files": export.file_count, "bytes": export.total_bytes,
+            "chats": len(export.chat_ids or []),
             "expires_at": export.expires_at.isoformat() + "Z"}
 
 
@@ -1610,13 +1663,14 @@ def fetch_case_export(case_id: uuid.UUID, export_id: uuid.UUID, request: Request
     from app.core import case_export
     limit_statements(db)
     try:
-        case, export, entries = case_export.claim(db, case_id, export_id, current_user,
+        case, export, entries, chats = case_export.claim(db, case_id, export_id, current_user,
                                                   unlocked_given=case_access.parse_unlock_header(x_case_unlock),
                                                   session_hash=_current_session_hash(request))
     except case_access.Refused as refused:
         _read_refused(db, case_id, current_user, refused, resource_type="case", resource_id=case_id)
     name = f"case-{case.number or 'export'}-{str(export.id)[:8]}.zip"
-    parts = case_export.ExportStream(_stream_sessions(db), case.id, export.id, current_user.id, entries)
+    parts = case_export.ExportStream(_stream_sessions(db), case.id, export.id, current_user.id, entries,
+                                     chats=chats)
 
     async def body():
         try:

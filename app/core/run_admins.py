@@ -417,8 +417,8 @@ CHANGES_NOTHING = frozenset((
     # Under compliance access: what was refused, looked at or read out, the notice to an owner written, sent or seen,
     # and a held file the server kept from its deletion.
     "auditor_grant_refused", "case_access_refused", "hold_blocked_delete", "auditor_events_viewed",
-    "case_picker_viewed", "case_folder_listed", "case_file_viewed", "case_search", "case_names_viewed",
-    "case_vault_unlocked", "audit_name_revealed", "owner_access_unlocked", "case_export_started",
+    "case_picker_viewed", "case_folder_listed", "case_file_viewed", "case_chat_viewed", "case_search",
+    "case_chats_listed", "case_names_viewed", "case_vault_unlocked", "audit_name_revealed", "owner_access_unlocked", "case_export_started",
     "case_export_completed", "case_export_aborted", "owner_notice_written", "owner_notice_email_sent",
     "owner_notice_email_failed", "owner_notice_seen", "held_file_kept",
 ))

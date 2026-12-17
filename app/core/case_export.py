@@ -18,7 +18,11 @@ is told ("N files exported from your vaults"), in the app and through the email 
                                             the manifest, never trusted as a path
     manifest.json, manifest.csv             per file: id, vault, original path and name, size, uploaded and
                                             changed (when, by whom), status, the SHA-256 of the bytes exported
-                                            and whether it matches the checksum stored for the file
+                                            and whether it matches the checksum stored for the file;
+                                            per conversation (manifest.json): id, title, people, how many
+                                            messages, from when to when, and the SHA-256 of its two files
+    chats/<title> <id>.json, .txt           each conversation the export carries, as the case reads it
+                                            (app/core/case_chat_access.py): every field, and as text
     case.json                               number, purpose, legal basis, scope, auditor, approver, dates (never
                                             the justification, the owners' note or the people named)
     README.txt                              how to check it, and that it is personal data
@@ -31,7 +35,7 @@ or in a vault that has a password the fetch did not open (a password changed sin
 and listed as having left the case, by its id and status alone. Files are decrypted piece by piece and written
 straight into the archive, so memory stays bounded whatever their size. The stored checksum is used only to compare
 and is never written out. When the stream ends, ``case_export_completed`` records the manifest's SHA-256, the
-number of files and the bytes; a stream that stops early (the client went away, the case's access ended, a file
+number of files and conversations and the bytes; a stream that stops early (the client went away, the case's access ended, a file
 could not be read to its end) records ``case_export_aborted``, once, whether or not a byte was sent: a new export
 is then needed, and is recorded too.
 """
@@ -49,16 +53,21 @@ from datetime import datetime, timedelta
 from typing import Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 
 from app.core import case_access as ca
+from app.core import case_chat_access as cca
+from app.core import case_chats
 from app.core import case_rules as rules
 from app.core import compliance_settings as cs
 
 # The most files one export carries.
 MAX_FILES = 10_000
+# The most conversations one export carries.
+MAX_CHATS = 2_000
 
 CASE_NO_EXPORT = "case_no_export"
 EXPORT_OFF = rules.EXPORT_OFF
 NO_FILES = "no_files"
 TOO_MANY_FILES = "too_many_files"
+TOO_MANY_CHATS = "too_many_chats"
 NO_SUCH_EXPORT = "no_such_export"
 FETCHED = "export_fetched"
 EXPIRED = "export_expired"
@@ -66,14 +75,15 @@ EXPIRED = "export_expired"
 TEXTS = {
     CASE_NO_EXPORT: "This case was not approved to export.",
     EXPORT_OFF: "Exports are turned off on this deployment.",
-    NO_FILES: "Choose the files to export, or every file of the case.",
+    NO_FILES: "Choose the files or the conversations to export, or all of the case's.",
+    TOO_MANY_CHATS: f"An export carries at most {MAX_CHATS:,} conversations: choose fewer.",
     TOO_MANY_FILES: f"An export carries at most {MAX_FILES:,} files: choose fewer.",
     NO_SUCH_EXPORT: "No such export.",
     FETCHED: "This export was fetched already: prepare a new one.",
     EXPIRED: "This export waited too long to be fetched: prepare a new one.",
 }
 ca.TEXTS.update(TEXTS)
-ca.STATUS.update({NO_SUCH_EXPORT: 404, FETCHED: 410, EXPIRED: 410, NO_FILES: 422, TOO_MANY_FILES: 413,
+ca.STATUS.update({NO_SUCH_EXPORT: 404, FETCHED: 410, EXPIRED: 410, NO_FILES: 422, TOO_MANY_FILES: 413, TOO_MANY_CHATS: 413,
                   CASE_NO_EXPORT: 403, EXPORT_OFF: 403})
 
 # A path segment in the archive: at most this many characters.
@@ -149,14 +159,15 @@ def _all_files(db, case, unlocked, now) -> List[str]:
 
 
 def choose(db, case, *, file_ids: Optional[Iterable] = None, every: bool = False, unlocked: Iterable = (),
-           now: Optional[datetime] = None) -> List[ca.Found]:
+           alone: bool = True, now: Optional[datetime] = None) -> List[ca.Found]:
     """The files an export of ``case`` carries: ``file_ids``, or ``every`` file the case covers. Each passes the
-    checks of reading one. Raises Refused."""
+    checks of reading one. Raises Refused, also when there is none (unless conversations go with them: not
+    ``alone``)."""
     now = now or ca.utcnow()
     if every == bool(file_ids):
         raise ca.Refused(NO_FILES, record=False)
     ids = _all_files(db, case, unlocked, now) if every else list(dict.fromkeys(str(i) for i in file_ids))
-    if not ids:
+    if not ids and alone:
         raise ca.Refused(NO_FILES, record=False)
     if len(ids) > MAX_FILES:
         raise ca.Refused(TOO_MANY_FILES, record=False)
@@ -168,20 +179,41 @@ def choose(db, case, *, file_ids: Optional[Iterable] = None, every: bool = False
     return found
 
 
+def choose_chats(db, case, *, chat_ids: Optional[Iterable] = None, every: bool = False,
+                 now: Optional[datetime] = None) -> List[str]:
+    """The ids of the conversations an export of ``case`` carries: ``chat_ids``, or ``every`` one the case reads.
+    Raises Refused."""
+    now = now or ca.utcnow()
+    covered = cca.parts(db, case)
+    if every:
+        ids = sorted((c for c in covered if cca.there(db, c, now)), key=str)
+    else:
+        ids = list(dict.fromkeys(rules.as_id(i) for i in chat_ids or ()))
+        if any(i not in covered or not cca.there(db, i, now) for i in ids):
+            raise ca.Refused(cca.NO_SUCH_CHAT)
+    if len(ids) > MAX_CHATS:
+        raise ca.Refused(TOO_MANY_CHATS, record=False)
+    return [str(i) for i in ids]
+
+
 # --------------------------------------------------------------------------- preparing
 
-def prepare(db, case, user, found: List[ca.Found], *, unlocked: Iterable = (), now: Optional[datetime] = None):
-    """The export row for ``found``, with its ``case_export_started`` row, in the caller's transaction."""
+def prepare(db, case, user, found: List[ca.Found], *, chats: Iterable[str] = (), unlocked: Iterable = (),
+            now: Optional[datetime] = None):
+    """The export row for ``found`` and the conversations ``chats``, with its ``case_export_started`` row, in the caller's transaction."""
     from app.core.models import ComplianceExport
     now = now or ca.utcnow()
     ttl = int(cs.case_value(cs.EXPORT_TTL_HOURS, case.settings_at_approval))
     export = ComplianceExport(id=uuid.uuid4(), case_id=case.id, created_by=user.id, created_at=now,
                               expires_at=now + timedelta(hours=ttl), status="ready",
                               file_ids=[str(f.item.id) for f in found], file_count=len(found),
+                              chat_ids=list(chats) or None,
                               total_bytes=sum(int(f.item.size_bytes or 0) for f in found))
     db.add(export)
     details = {"export_id": str(export.id), "file_count": len(found), "total_bytes": export.total_bytes,
                "vault_ids": sorted({str(f.vault.id) for f in found}), "expires_at": ca._iso(export.expires_at)}
+    if export.chat_ids:
+        details["chats"] = len(export.chat_ids)
     if any(ca.content_opening(case, f, unlocked).override for f in found):
         details["password_override"] = True
     ca._row(db, case, user, "case_export_started", resource_type="case", resource_id=case.id, details=details)
@@ -215,6 +247,19 @@ class Entry:
     credential: Optional[bytes] = None
 
 
+@dataclass
+class Chat:
+    """One conversation of the export: what the manifest says of it, once it is written."""
+    id: str
+    status: str = MISSING
+    about: Optional[dict] = None            # as a listing shows it
+    messages: int = 0
+    first: Optional[str] = None
+    last: Optional[str] = None
+    arcname: Optional[str] = None           # without its ending
+    sums: Dict[str, str] = field(default_factory=dict)
+
+
 def owners_counted(db, files) -> dict:
     """{owner: {files, vaults, rooms}} of ``files`` (each vault with how many of its files): who is told of an export.
     A secure room's vault counts for each of the room's admins."""
@@ -231,8 +276,9 @@ def owners_counted(db, files) -> dict:
 
 
 def claim(db, case_id, export_id, user, *, unlocked_given=None, session_hash=None, now: Optional[datetime] = None):
-    """(case, export, entries) for fetching ``export_id``: the case and every file checked again, then, in one
-    transaction, the export marked fetched (only once, only by its maker, before it expires) and each owner told.
+    """(case, export, entries, chats) for fetching ``export_id``: the case and every file checked again, then, in one
+    transaction, the export marked fetched (only once, only by its maker, before it expires) and each owner, and each
+    person whose conversations it carries, told.
     Raises Refused before anything changes."""
     from sqlalchemy import update
     from app.core import owner_notices
@@ -267,6 +313,12 @@ def claim(db, case_id, export_id, user, *, unlocked_given=None, session_hash=Non
                              credential=receipts.credential_digest(found.vault.password_hash) if opened else None))
         _vault, n = files.get(found.vault.id, (found.vault, 0))
         files[found.vault.id] = (found.vault, n + 1)
+    chats = []
+    covered = cca.parts(db, case) if export.chat_ids else {}
+    for cid in export.chat_ids or ():
+        if rules.as_id(cid) not in covered:
+            raise ca.Refused(cca.NO_SUCH_CHAT)
+        chats.append(Chat(id=str(cid)))
     taken = db.execute(update(ComplianceExport).where(
         ComplianceExport.id == export.id, ComplianceExport.fetched_at.is_(None),
         ComplianceExport.created_by == user.id, ComplianceExport.expires_at > now)
@@ -274,10 +326,13 @@ def claim(db, case_id, export_id, user, *, unlocked_given=None, session_hash=Non
     if taken != 1:
         db.rollback()
         raise ca.Refused(FETCHED)
-    owner_notices.tell_owners(db, case, owner_notices.EXPORT, owners_counted(db, files.values()), now=now, details={"by": case.auditor_username})
+    counts = owners_counted(db, files.values())
+    for person, (whose, n) in case_chats.told_of(db, case, [uuid.UUID(c.id) for c in chats]).items():
+        counts.setdefault(person, {"files": 0, "vaults": 0}).update(chats=whose, conversations=n)
+    owner_notices.tell_owners(db, case, owner_notices.EXPORT, counts, now=now, details={"by": case.auditor_username})
     db.commit()
     db.refresh(export)
-    return case, export, entries
+    return case, export, entries, chats
 
 
 # --------------------------------------------------------------------------- the archive's names
@@ -418,9 +473,65 @@ def manifest_rows(entries: List[Entry]) -> List[dict]:
              "status": e.status, "sha256": e.sha256, "integrity": e.integrity} for e in entries]
 
 
+def chat_rows(chats: List[Chat]) -> List[dict]:
+    out = []
+    for c in chats:
+        about = c.about or {}
+        out.append({"conversation_id": c.id, "status": c.status, "kind": about.get("kind"), "title": about.get("title"),
+                    "room": about.get("room"), "people": about.get("people"), "messages": c.messages,
+                    "first": c.first, "last": c.last,
+                    "entries": [{"entry": name, "sha256": digest} for name, digest in c.sums.items()]})
+    return out
+
+
+def _chat_name(about: dict) -> str:
+    """What a conversation's files are called: its title, else who is in it."""
+    people = ", ".join(p["username"] or "someone" for p in about["people"][:4])
+    return _one_line(about["title"] or (f"{about['room']} - channel" if about["room"] else people)) or "conversation"
+
+
+def _one_line(text: Optional[str]) -> str:
+    """Text of someone's own (a name, a title) on one line: it cannot look like another message's first line."""
+    return " ".join((text or "").split())
+
+
+def _line(value: Optional[str]) -> str:
+    """A time as the text of a conversation shows it."""
+    return f"{value[:10]} {value[11:19]} UTC" if value else "?"
+
+
+def _system_text(system: Optional[dict]) -> str:
+    """What the server wrote into the conversation: who did what to whom, in its own words for the event."""
+    if not system:
+        return "(a line that does not open)"
+    people = ", ".join(t["username"] or "someone who has gone" for t in system.get("targets") or [])
+    who = system.get("actor_name") or "someone"
+    return " ".join(x for x in (who, str(system.get("event") or "").replace("_", " "), people,
+                                system.get("title") and f'"{_one_line(system["title"])}"') if x)
+
+
+def message_text(row: dict) -> str:
+    """One message as a conversation's text file shows it."""
+    if row["kind"] == "system":
+        return f"[{_line(row['at'])}] * {_system_text(row['system'])}\n"
+    notes = [f"edited {_line(row['edited_at'])}" if row["edited_at"] else None,
+             f"deleted for everyone {_line(row['deleted_at'])}" if row["deleted_at"] else None,
+             f"removed {_line(row['removed_at'])}" if row["removed_at"] else None]
+    head = f"[{_line(row['at'])}] {(row['sender'] or {}).get('username') or 'an account that has gone'}"
+    said = "(deleted before a legal hold: what it said was not kept)" if row["text_gone"] else (row["text"] or "")
+    body = "\n    ".join(said.split("\n"))
+    out = [head + "".join(f" ({n})" for n in notes if n) + ":", "    " + body]
+    out += ["    before %s: %s" % (_line(e["until"]), "\n    ".join((e["text"] or "").split("\n")))
+            for e in row["earlier"]]
+    out += [f"    file: {_one_line(f['name'])} ({f['size']} bytes)" + (f", file id {f['file_id']}" if f["file_id"] else "")
+            for f in row["files"]]
+    return "\n".join(out) + "\n"
+
+
 def case_document(db, case, export) -> dict:
     """case.json: what the export is of. Never the justification, the owners' note or the people named."""
     rows = ca.covering_rows(db, case)
+    whose = case_chats.subjects(db, case)
     return {"case": {"id": str(case.id), "number": case.number, "purpose": case.purpose,
                      "legal_basis": case.legal_basis, "lia_reference": case.lia_reference,
                      "art9_condition": case.art9_condition if case.special_category else None,
@@ -431,9 +542,11 @@ def case_document(db, case, export) -> dict:
                      "files_to": ca._iso(case.files_to), "password_policy": ca.policy(case),
                      "scope": [{"vault_id": str(v), "covers": "whole" if r.folder_ids is None else "folders",
                                 "folders": list(r.folder_ids or [])}
-                               for v, r in sorted(rows.items(), key=lambda x: str(x[0]))]},
+                               for v, r in sorted(rows.items(), key=lambda x: str(x[0]))],
+                     "chats": {"people": len(whose[case_chats.PERSON]), "rooms": len(whose[case_chats.ROOM])}},
             "export": {"id": str(export.id), "prepared_at": ca._iso(export.created_at),
-                       "fetched_at": ca._iso(export.fetched_at), "files": len(export.file_ids or [])}}
+                       "fetched_at": ca._iso(export.fetched_at), "files": len(export.file_ids or []),
+                       "conversations": len(export.chat_ids or [])}}
 
 
 README = """This archive is an export of files from a compliance case of a DockVault deployment.
@@ -453,6 +566,12 @@ What it holds
                                      changed, for example), and is listed by its id and status alone; none of
                                      them is in files/. In the CSV, a value a spreadsheet
                                      would read as a formula starts with an apostrophe.
+  chats/<title> <id>.json, .txt      the conversations, if the export carries any: every message the case covers,
+                                     with who wrote it and when, what it said before it was edited or deleted while
+                                     a legal hold kept it, and the files sent with it (a file the case covers is in
+                                     files/ when it was exported too: find it by its id). The .txt is the same, to
+                                     read. manifest.json lists each with its people, dates and SHA-256; one listed
+                                     as "missing" or "left_case" is not here, as for files.
   case.json                          the case: its number, purpose, legal basis, scope, auditor, approver and dates.
   SHA256SUMS                         the SHA-256 of every file above.
 
@@ -506,10 +625,12 @@ class ExportStream:
     end (the client went away, a step failed, it never started), ``case_export_aborted`` is recorded, once."""
 
     def __init__(self, db_factory: Callable, case_id, export_id, user_id, entries: List[Entry], *,
-                 now: Optional[datetime] = None):
+                 chats: Iterable[Chat] = (), now: Optional[datetime] = None):
         self._db_factory = db_factory
         self.case_id, self.export_id, self.user_id = case_id, export_id, user_id
         self.entries = entries
+        self.chats = list(chats)
+        self.chats_done = 0
         self.now = now or ca.utcnow()
         self.files_done = 0
         self.bytes_done = 0
@@ -554,11 +675,96 @@ class ExportStream:
             if not self.ended:
                 self.ended = True
                 details = {"export_id": str(self.export_id), "file_count": self.files_done,
-                           "bytes": self.bytes_done, "reason": self.reason or "stopped"}
+                           "bytes": self.bytes_done, "reason": self.reason or "stopped",
+                           **({"chats": self.chats_done} if self.chats else {})}
                 _finish(self._db_factory, self.case_id, self.export_id, self.user_id, completed=False,
                         details=details)
 
     # -- the steps
+
+    def _case(self, db, now):
+        """The case, when it still gives its auditor access, and export; else the export stops (Stopped)."""
+        from app.core.models import User
+        user = db.get(User, self.user_id)
+        if user is None:
+            raise Stopped(ca.NOT_AUDITOR)
+        try:
+            case = ca.case_for(db, self.case_id, user, now=now)
+        except ca.Refused as refused:
+            raise Stopped(refused.reason)
+        why = refusal(case)
+        if why is not None:
+            raise Stopped(why)
+        return case
+
+    def _chat_pages(self, chat: Chat) -> Iterator[List[dict]]:
+        """The conversation's messages as the case reads them now, a page at a time, the case and what it covers
+        checked before each; none when it is no longer one the case reads (listed LEFT_CASE, or MISSING when it is
+        gone)."""
+        cid, after = uuid.UUID(chat.id), None
+        while True:
+            db = self._db_factory()
+            try:
+                now = ca.utcnow()
+                case = self._case(db, now)
+                spans = cca.parts(db, case, cid).get(cid)
+                about = cca.about(db, cid, now) if spans else None
+                if about is None:
+                    if after is None:
+                        chat.status = MISSING if spans else LEFT_CASE
+                    elif not spans:
+                        raise Stopped(LEFT_CASE)      # part of it is written: the export does not end as if whole
+                    return
+                chat.about = about
+                rows = cca.read_rows(db, case, cid, spans, now, after=after, limit=cca.PAGE_MAX)
+                page = cca.shown(db, case, rows, now)
+            finally:
+                db.close()
+            yield page
+            if len(page) < cca.PAGE_MAX:
+                return
+            after = page[-1]["seq"]
+
+    def _write_chat(self, archive, sink, chat: Chat, taken: set) -> Iterator[bytes]:
+        """The conversation's two files: every field (.json), then as text (.txt)."""
+        for ending in ("json", "txt"):
+            pages = self._chat_pages(chat)
+            page = next(pages, None)
+            if page is None:
+                return
+            if chat.arcname is None:
+                name = safe_segment(_chat_name(chat.about), "conversation").replace(".", "_")
+                chat.arcname = unique_path(f"chats/{name} {chat.id[:8]}", taken)
+            info = zipfile.ZipInfo(f"{chat.arcname}.{ending}", date_time=_zip_time(self.now))
+            info.external_attr = 0o644 << 16
+            hasher, count = hashlib.sha256(), 0
+            with archive.open(info, mode="w", force_zip64=True) as out:
+                def put(text: str) -> None:
+                    data = text.encode("utf-8")
+                    out.write(data)
+                    hasher.update(data)
+                    self.bytes_done += len(data)
+                if ending == "json":
+                    put('{"conversation": ' + json.dumps(chat.about, ensure_ascii=False) + ', "messages": [')
+                else:
+                    people = ", ".join(p["username"] or "an account that has gone" for p in chat.about["people"])
+                    put(f"{_chat_name(chat.about)}\nConversation {chat.id}\nPeople: {people}\n\n")
+                while page is not None:
+                    for row in page:
+                        put((",\n" if count else "\n") + json.dumps(row, ensure_ascii=False) if ending == "json"
+                            else message_text(row))
+                        count += 1
+                        chat.first = chat.first or row["at"]
+                        chat.last = row["at"]
+                    yield sink.take()
+                    page = next(pages, None)
+                if ending == "json":
+                    put("\n]}\n")
+                    chat.messages = count
+            chat.sums[info.filename] = hasher.hexdigest()
+            yield sink.take()
+        chat.status = ca.LIVE if not chat.about["deleted"] else ca.KEPT_DELETED
+        self.chats_done += 1
 
     def _may_read(self, entry: Entry) -> bool:
         """Before each file: the case still gives its auditor access, and export (else the export stops: Stopped);
@@ -569,20 +775,10 @@ class ExportStream:
         interactive read checks its receipt against the password on every read: once it is changed, its files left
         the case. A file that left the case is listed by its id and status alone: its name, folder path and who
         uploaded or changed it, and when, are left out of the manifest."""
-        from app.core.models import User
         db = self._db_factory()
         try:
-            user = db.get(User, self.user_id)
-            if user is None:
-                raise Stopped(ca.NOT_AUDITOR)
             now = ca.utcnow()
-            try:
-                case = ca.case_for(db, self.case_id, user, now=now)
-            except ca.Refused as refused:
-                raise Stopped(refused.reason)
-            why = refusal(case)
-            if why is not None:
-                raise Stopped(why)
+            case = self._case(db, now)
             try:
                 found = ca.file_for(db, case, entry.file_id, now=now)
                 ca.content_opening(case, found, {entry.vault_id} if _opened_as_fetched(entry, found.vault) else ())
@@ -645,9 +841,14 @@ class ExportStream:
                 self.files_done += 1
                 self.bytes_done += size
                 yield sink.take()
+            taken: set = set()
+            for chat in self.chats:
+                yield from self._write_chat(archive, sink, chat, taken)
+                sums += [(digest, name) for name, digest in chat.sums.items()]
             rows = manifest_rows(self.entries)
             manifest = json.dumps({"case_number": number, "case_id": str(self.case_id),
-                                   "export_id": str(self.export_id), "fields": list(MANIFEST_FIELDS), "files": rows},
+                                   "export_id": str(self.export_id), "fields": list(MANIFEST_FIELDS), "files": rows,
+                                   **({"chats": chat_rows(self.chats)} if self.chats else {})},
                                   indent=2, ensure_ascii=False).encode("utf-8") + b"\n"
             table = io.StringIO()
             writer = csv.writer(table, lineterminator="\r\n")
@@ -675,7 +876,9 @@ class ExportStream:
             "bytes": self.bytes_done, "missing": sum(1 for e in self.entries if e.status == MISSING),
             "unreadable": sum(1 for e in self.entries if e.status == UNREADABLE),
             "left_case": sum(1 for e in self.entries if e.status == LEFT_CASE),
-            "mismatched": sum(1 for e in self.entries if e.integrity == MISMATCH)},
+            "mismatched": sum(1 for e in self.entries if e.integrity == MISMATCH),
+            **({"chats": self.chats_done, "messages": sum(c.messages for c in self.chats),
+                "chats_missing": len(self.chats) - self.chats_done} if self.chats else {})},
             manifest_sha256=manifest_sha256)
 
 

@@ -422,7 +422,8 @@ def test_a_deleted_vault_is_named_as_since_deleted_after_a_space(page: Page, act
     created = rows(page).filter(has_text="Vault created")
     expect(created).to_have_count(1, timeout=10000)
     expect(created.locator(".act-ev-names")).to_have_text("\u00a0· (vault since deleted)")
-    for row in (created, rows(page).filter(has_text="Vault deleted")):
+    # An account's main vault goes with the account, so the tests before this one left rows like it: the newest.
+    for row in (created, rows(page).filter(has_text="Vault deleted").first):
         assert row.locator(".act-ev").evaluate(_GAP_BEFORE_NAMES) >= 2
 
 

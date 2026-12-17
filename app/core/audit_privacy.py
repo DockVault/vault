@@ -194,7 +194,7 @@ _IDENTIFIER_KEYS = (
     "mapping_id", "department",
     # legal holds: the case's number, a hold's dates, and what it kept and why (never a name)
     "case_number", "confirm_by", "hold_only", "purge_after", "by_release", "kept_reason", "kept_at", "held_by_case",
-    "texts",
+    "texts", "chats", "chats_missing", "first_seq", "last_seq",
     # an owner's notice: how many of its vaults are secure rooms'; a guest's address taken from a sign-up that never
     # confirmed it (the id of the account it was on)
     "rooms", "address_taken_from",

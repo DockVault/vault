@@ -44,7 +44,7 @@ def test_the_rail_is_the_settings_menu_under_six_headings(page: Page, admin_cred
     titles = [t.strip() for t in menu.locator(".sidebar-settings-group:not([hidden]) .nav-group-label").all_text_contents()]
     assert [t.lower() for t in titles] == [g.lower() for g in GROUPS], titles   # drawn in capitals
     expect(settings_item(page, "signin")).to_have_text("Sign-in methods")
-    expect(menu.locator(".sidebar-settings-item")).to_have_count(13)
+    expect(menu.locator(".sidebar-settings-item")).to_have_count(14)
     # The items have no icons, and the open page is marked.
     expect(menu.locator(".sidebar-settings-item .sidebar-icon")).to_have_count(0)
     expect(settings_item(page, "general")).to_have_class(re.compile(r"\bactive\b"))
@@ -207,7 +207,7 @@ def test_a_phone_shows_the_same_menu_in_the_drawer(page: Page, admin_creds):
     menu = page.locator(MENU)
     expect(menu).to_be_visible()
     expect(page.locator('.sidebar-item[data-section="dashboard"]')).to_be_hidden()
-    expect(menu.locator(".sidebar-settings-item")).to_have_count(13)
+    expect(menu.locator(".sidebar-settings-item")).to_have_count(14)
     for part in ("#sidebar-settings-back", "#settings-advanced-switch"):
         expect(page.locator(part)).to_be_visible()
     # Choosing a page opens it and closes the drawer.

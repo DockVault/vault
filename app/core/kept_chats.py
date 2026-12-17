@@ -27,7 +27,7 @@ Every trigger is ENABLE ALWAYS and checked at the start, as the files' are. Post
 """
 from __future__ import annotations
 
-from typing import Iterable, Optional
+from typing import Iterable
 
 from sqlalchemy import text
 

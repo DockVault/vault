@@ -521,7 +521,11 @@ def test_only_the_compliance_routes_import_the_resolver():
         if any(i.endswith("case_access") for i in _imports(path)):
             users.append(str(path.relative_to(ROOT)).replace("\\", "/"))
     assert set(users) <= {"app/api/compliance_router.py", "app/services/activity_names.py",
-                          "app/core/case_export.py", "app/services/activity_case.py"}, users
+                          "app/core/case_export.py", "app/core/case_chat_access.py",
+                          "app/services/activity_case.py"}, users
+    readers = {str(p.relative_to(ROOT)).replace("\\", "/") for p in (ROOT / "app").rglob("*.py")
+               if any(i.endswith("case_chat_access") for i in _imports(p))}
+    assert readers <= {"app/api/compliance_router.py", "app/core/case_export.py"}, readers
 
 
 def test_no_permission_and_no_endpoint_group_names_a_compliance_capability():

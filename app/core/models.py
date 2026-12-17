@@ -4085,6 +4085,7 @@ class ComplianceExport(Base):
     completed_at = Column(DateTime, nullable=True)
     status = Column(String(16), nullable=False, default='ready')
     file_ids = Column(JSON, nullable=True)                # NULL: every file in the case's scope
+    chat_ids = Column(JSON, nullable=True)                # the conversations it carries; NULL: none
     file_count = Column(Integer, nullable=True)
     total_bytes = Column(BigInteger, nullable=True)
     manifest_sha256 = Column(String(64), nullable=True)

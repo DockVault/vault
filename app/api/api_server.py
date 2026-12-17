@@ -32489,6 +32489,8 @@ END $$;""",
             # credential was made (see both in models.py). Nullable, no default; an older release ignores them.
             "ALTER TABLE active_sessions ADD COLUMN IF NOT EXISTS surface VARCHAR(8)",
             "ALTER TABLE temporary_credentials ADD COLUMN IF NOT EXISTS minted_with_admin_power BOOLEAN",
+            # A case's export may carry conversations (app/core/case_export.py).
+            "ALTER TABLE compliance_exports ADD COLUMN IF NOT EXISTS chat_ids JSON",
         ]
         with get_db_context() as db:
             recorder = _SchemaStepRecorder(db)

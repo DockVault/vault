@@ -307,6 +307,20 @@ def test_a_message_deleted_while_the_hold_is_being_placed_waits_for_it_and_is_ke
     assert done and [r["id"] for r in _all(db, "held_chat_messages", conv)] == [mid]
 
 
+def test_an_approval_locks_the_conversations_it_is_about_to_cover(engine, db):
+    from app.core import case_chats
+    olga, bob, carl = (_person(db, n) for n in ("olga", "bob", "carl"))
+    hers, his = _talk(db, olga, bob), _talk(db, bob, carl)
+    case = _case(db, (kc.PERSON_CHATS, olga.id), hold=False, status="pending")
+    case_chats.lock(db, case)
+
+    def free(conv):
+        with engine.begin() as c:
+            return c.execute(text("SELECT 1 FROM chat_conversations WHERE id = :c FOR NO KEY UPDATE SKIP LOCKED"),
+                             {"c": conv.id}).first() is not None
+    assert not free(hers) and free(his)
+
+
 def test_the_chat_tables_cannot_be_emptied_while_a_hold_stands_or_kept_rows_wait(db, held):
     olga, _bob, conv, case = held
     msg = _say(db, conv, olga, "x")

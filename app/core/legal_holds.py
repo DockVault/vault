@@ -102,7 +102,8 @@ TEXTS = {
     NO_VAULTS: "name at least one vault",
     TOO_MANY_VAULTS: "that is more vaults than one case may hold (COMPLIANCE_MAX_CASE_VAULTS)",
     NO_SUCH_VAULT: "one of those vaults does not exist",
-    PLACER_CONCERNED: "you own one of those vaults, or are an admin of its secure room: a hold on it must be placed by someone it does not concern",
+    PLACER_CONCERNED: ("you own one of those vaults, or are an admin of its secure room, or those are your chats: a hold "
+                       "on it must be placed by someone it does not concern"),
     PLACE_BLOCKED: (f"a hold you placed on one of those vaults ended unconfirmed (it lapsed, or it was released) "
                     f"less than {PLACE_BLOCK_DAYS} days ago: another person must place the next one"),
     TOO_MANY_UNCONFIRMED: (f"{MAX_UNCONFIRMED_CASES} legal holds you placed are waiting for another person to "
@@ -538,9 +539,10 @@ def _owner_notices(db, case, vault_owner_pairs, kind: str, now: datetime, **deta
     for vault_id, owner_id in vault_owner_pairs:
         for owner in owners_of(db, vault_id, owner_id):
             by_owner.setdefault(str(owner), {})[str(vault_id)] = owner_id is None
-    owner_notices.tell_owners(db, case, kind, {
+    from app.core import case_chats
+    owner_notices.tell_owners(db, case, kind, case_chats.with_chats(db, case, {
         owner: {"vaults": len(vaults), **({"rooms": sum(vaults.values())} if any(vaults.values()) else {})}
-        for owner, vaults in by_owner.items()}, now=now, details=details)
+        for owner, vaults in by_owner.items()}, whose=case_chats.ever(db, case)), now=now, details=details)
 
 
 def queue(db, notice: dict) -> None:
@@ -633,14 +635,19 @@ def _lock_vaults(db, vault_ids: List[uuid.UUID], *, missing_ok: bool = False) ->
     return rows
 
 
-def _check_block(db, placer, vault_ids, now: datetime) -> None:
-    """Refuse a placing by whoever placed a hold on one of ``vault_ids`` that ended unconfirmed (it lapsed, or it
+def _check_block(db, placer, vault_ids, now: datetime, chats: Iterable = ()) -> None:
+    """Refuse a placing by whoever placed a hold on one of ``vault_ids``, or covering one of ``chats``, that ended unconfirmed (it lapsed, or it
     was released before anyone confirmed it) less than PLACE_BLOCK_DAYS ago. Releasing one's own unconfirmed hold
     and placing another would otherwise keep deleted data for good with no second person ever agreeing."""
-    from app.core.models import LegalHoldVault
+    from sqlalchemy import and_, or_
+    from app.core.models import ComplianceCaseScope, LegalHoldVault
     since = now - timedelta(days=PLACE_BLOCK_DAYS)
+    same_chats = [and_(ComplianceCaseScope.kind == c.kind, ComplianceCaseScope.target_id == c.target_id) for c in chats]
+    covering = [LegalHoldVault.vault_id.in_(vault_ids)]
+    if same_chats:
+        covering.append(LegalHoldVault.case_id.in_(db.query(ComplianceCaseScope.case_id).filter(or_(*same_chats))))
     blocked = (db.query(LegalHoldVault.vault_id)
-               .filter(LegalHoldVault.vault_id.in_(vault_ids), LegalHoldVault.placed_by == placer.id,
+               .filter(or_(*covering), LegalHoldVault.placed_by == placer.id,
                        LegalHoldVault.confirmed_at.is_(None), LegalHoldVault.released_at.isnot(None),
                        LegalHoldVault.released_at > since).first())
     if blocked is not None:
@@ -664,10 +671,12 @@ def _check_unconfirmed(db, placer, now: datetime) -> None:
 
 
 def place_hold_only(db, placer, vault_ids: Iterable, *, purpose: str, legal_basis: str, justification: str,
-                    owner_note: str, lia_reference: Optional[str] = None, now: Optional[datetime] = None):
-    """Open a hold-only case holding ``vault_ids`` at once, placed by ``placer``, in the caller's transaction (the
-    caller commits). Raises HoldRefused."""
-    from app.core import auditor_rights, case_numbers
+                    owner_note: str, chats: Iterable = (), lia_reference: Optional[str] = None,
+                    now: Optional[datetime] = None):
+    """Open a hold-only case holding ``vault_ids`` at once, and with them ``chats`` (the chat items of a case's
+    scope: a person's chats, a secure room's channels), placed by ``placer``, in the caller's transaction (the caller
+    commits). Raises HoldRefused."""
+    from app.core import auditor_rights, case_chats, case_numbers, cases
     from app.core.case_eligibility import owners_of
     from app.core.models import (ComplianceCase, ComplianceCasePerson, ComplianceCaseScope, ComplianceCaseVault,
                                  LegalHoldVault)
@@ -690,16 +699,26 @@ def place_hold_only(db, placer, vault_ids: Iterable, *, purpose: str, legal_basi
     if len(ids) > int(cs.current(cs.MAX_CASE_VAULTS)):
         raise HoldRefused(TOO_MANY_VAULTS, code=422)
     take_turn(db, shared=False)
+    try:
+        chats = case_rules.parse_scope(chats) if chats else []
+        if any(c.kind not in case_rules.CHAT_KINDS for c in chats):
+            raise case_rules.CaseRuleRefused(case_rules.BAD_SCOPE_KIND)
+        whose = cases.resolve(db, chats)
+    except case_rules.CaseRuleRefused as refused:
+        raise HoldRefused(refused.reason, code=422 if refused.reason == case_rules.BAD_SCOPE_KIND else 404,
+                          detail=cases.text(refused.reason))
     # The placer is the case's auditor: their account, deleted while the step waited for the turn, is refused here
     # rather than met by the database as an error (accounts_gone).
     if accounts_gone(db, [placer.id]):
         raise HoldRefused(NOT_ALLOWED, code=403)
     vaults = _lock_vaults(db, ids)
     owners = {str(person) for v in vaults for person in owners_of(db, v.id, v.owner_id)}
-    if str(placer.id) in owners:
+    people = {str(person): why for person, why in case_rules.persons_concerned(whose, ()).items()}
+    people = {**{owner: "owner" for owner in owners}, **people}
+    if str(placer.id) in people:
         raise HoldRefused(PLACER_CONCERNED, code=403)
     sftp_guard(db)
-    _check_block(db, placer, ids, now)
+    _check_block(db, placer, ids, now, chats)
     _check_unconfirmed(db, placer, now)
 
     standing_grant = auditor_rights.auditor_live(db, placer)
@@ -724,12 +743,20 @@ def place_hold_only(db, placer, vault_ids: Iterable, *, purpose: str, legal_basi
                               placed_by_username=placer.username, placed_at=now, confirm_by_deadline=deadline))
         _audit(db, "hold_placed", case, actor=placer, vault_id=v.id,
                details={"confirm_by": _iso(deadline), "hold_only": True})
-    for owner in owners:
-        db.add(ComplianceCasePerson(case_id=case.id, user_id=uuid.UUID(owner), why="owner"))
+    for c in chats:
+        db.add(ComplianceCaseScope(case_id=case.id, kind=c.kind, target_id=c.target_id))
+    for person, why in people.items():
+        db.add(ComplianceCasePerson(case_id=case.id, user_id=uuid.UUID(person), why=why))
+    db.flush()
+    if chats:
+        case.notice_written_at = now
+        case_chats.lock(db, case)
+        _audit(db, "hold_placed", case, actor=placer, details={"chats": case_chats.cover(db, case), "hold_only": True,
+                                                               "confirm_by": _iso(deadline)})
     _owner_notices(db, case, [(v.id, v.owner_id) for v in vaults], "hold_placed", now)
     _tell(db, case, "Legal hold placed",
           f"{placer.username} placed a legal hold under case {case.number} on {len(vaults)} vault"
-          f"{'' if len(vaults) == 1 else 's'}. Another administrator must confirm it by {deadline:%Y-%m-%d}, "
+          f"{'' if len(vaults) == 1 else 's'}{' and chats' if chats else ''}. Another administrator must confirm it by {deadline:%Y-%m-%d}, "
           "or it lapses.")
     _sync_marker(db)
     return case

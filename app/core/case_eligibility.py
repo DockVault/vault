@@ -16,6 +16,7 @@ approval asks for its code), refused by nothing. When there is none, the server'
 """
 from __future__ import annotations
 
+import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -52,7 +53,9 @@ def in_rooms_of(db, user_id) -> set:
 def concerned(db, case) -> list:
     """The ids of the people the case concerns: the owners of its vaults (as recorded, and whoever owns one now: a
     vault that changed hands concerns its new owner at once, before the approval reads the owners again; a secure
-    room's vault: the room's admins, likewise), custodians, and people named."""
+    room's vault: the room's admins, likewise), custodians, people whose chats it covers and the admins of the rooms
+    whose channels it does, and people named."""
+    from app.core import case_chats
     from app.core.models import ComplianceCasePerson, ComplianceCaseVault, Vault
     people = [row[0] for row in db.query(ComplianceCasePerson.user_id).filter(ComplianceCasePerson.case_id == case.id)]
     owners = [row[0] for row in db.query(Vault.owner_id)
@@ -61,6 +64,7 @@ def concerned(db, case) -> list:
     for (vault_id,) in (db.query(Vault.id).join(ComplianceCaseVault, ComplianceCaseVault.vault_id == Vault.id)
                         .filter(ComplianceCaseVault.case_id == case.id, Vault.owner_id.is_(None))):
         owners += owners_of(db, vault_id, None)
+    owners += [uuid.UUID(p) for p in case_chats.told(db, case_chats.subjects(db, case))]
     return list(dict.fromkeys(people + owners))
 
 

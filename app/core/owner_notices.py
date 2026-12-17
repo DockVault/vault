@@ -175,6 +175,9 @@ class Facts:
     files: int = 0
     contact: Optional[str] = None
     reason: Optional[str] = None
+    chats: Optional[str] = None     # whose chats the case covers, to the person told (app/core/case_chats.py)
+    chats_read: int = 0     # conversations
+    conversations: int = 0  # exported
     rooms: int = 0          # how many of ``vaults`` are a secure room's, whose admins are told as an owner is
 
 
@@ -196,8 +199,23 @@ def _day(value: Optional[datetime]) -> str:
     return f"{value:%Y-%m-%d}" if value is not None else "-"
 
 
+CHAT_WORDS = {"own": "your chats", "rooms": "the channels of your secure rooms",
+              "both": "your chats and the channels of your secure rooms"}
+
+
+def _subject(f: Facts) -> str:
+    """"your vaults", "your chats", or both."""
+    chats = CHAT_WORDS.get(f.chats)
+    return _and("your vaults", chats) if chats and f.vaults else chats or "your vaults"
+
+
+def _and(first: str, chats: str) -> str:
+    """``first`` and the chats, as one list: "your vaults, your chats and the channels of your secure rooms"."""
+    return f"{first}{', ' if ' and ' in chats else ' and '}{chats}"
+
+
 def notice_text(f: Facts) -> tuple:
-    """(title, sentences) of a notice to a vault's owner. Never a vault, file or folder name, the justification or
+    """(title, sentences) of a notice to a vault's owner, or to someone whose chats a case covers. Never a vault, file or folder name, the justification or
     a person named: it is built from ``f`` alone."""
     case = f"Case {f.number}" if f.number else "A case"
     your = f"{f.vaults} of your vaults"
@@ -205,13 +223,23 @@ def notice_text(f: Facts) -> tuple:
     if f.rooms:
         your = owned = _plural(f.vaults, "vault") + (" of your secure rooms" if f.rooms >= f.vaults
                                                      else " you own or of your secure rooms")
+    chats, subject = CHAT_WORDS.get(f.chats), _subject(f)
+    kept = f"deleted from {owned}"
+    if chats:
+        your, owned = (_and(your, chats), _and(owned, chats)) if f.vaults else (chats, chats)
+        kept = (f"{kept}, and what is deleted or changed in {chats}," if f.vaults
+                else f"deleted or changed in {chats}")
     contact = f"Questions or objections: {f.contact}." if f.contact else "Questions or objections: your administrator."
     if f.kind == ACTIVATION:
         lines = [f"{case} · Purpose: {PURPOSE_WORDS.get(f.purpose, '-')} · Legal basis: "
                  f"{BASIS_WORDS.get(f.legal_basis, '-')}.",
-                 f"{_who(f.auditor)} (auditor) can view files{' and export copies' if f.can_export else ''} until "
+                 f"{_who(f.auditor)} (auditor) can {_can(f)}{_copies(f)} until "
                  f"{_when(f.ends_at)}. Approved by {_who(f.approver)}."]
-        if f.hold:
+        if f.hold and chats:
+            lines.append(f"A legal hold keeps what is deleted or changed in {chats} until the case ends"
+                         + (", and the files deleted from "
+                            f"{'that vault' if f.vaults == 1 else 'those vaults'}." if f.vaults else "."))
+        elif f.hold:
             lines.append("A legal hold keeps files deleted from "
                          f"{'that vault' if f.vaults == 1 else 'those vaults'} until the case ends.")
         if f.zero_knowledge:
@@ -222,27 +250,30 @@ def notice_text(f: Facts) -> tuple:
                          + ("an approved investigation may open "
                             f"{'it' if f.with_password == 1 else 'them'} without the password."
                             if f.password_override else "the auditor must type it."))
-        lines += ["Every file opened is listed on Access to my vaults, as it happens.", contact]
+        lines += [("Every file opened and every time a conversation is read" if f.vaults and chats else
+                   "Every time a conversation is read" if chats else "Every file opened")
+                  + " is listed on Access to my vaults, as it happens.", contact]
         return f"An investigation can open {your}", lines
     if f.kind == EXTENSION:
-        return ("An investigation of your vaults was extended",
-                [f"{case}: {_who(f.auditor)} (auditor) can view files until {_when(f.ends_at)}. Extended by "
+        return (f"An investigation of {subject} was extended",
+                [f"{case}: {_who(f.auditor)} (auditor) can {_can(f)} until {_when(f.ends_at)}. Extended by "
                  f"{_who(f.by)}.", contact])
     if f.kind == SCOPE_REMOVED:
         return (f"An investigation no longer covers {your}",
                 [f"{case} no longer covers {owned}. Nothing more is opened there under it."])
     if f.kind in (ACCESS_ENDED, CLOSED):
-        lines = [f"{case}: access to your vaults ended."
+        lines = [f"{case}: access to {subject} ended."
                  if f.kind == ACCESS_ENDED else f"{case} was closed by {_who(f.by)}.",
-                 f"Files opened: {f.files_opened}. Exports: {f.exports}."]
-        lines.append(f"A legal hold still keeps files deleted from {owned} until it is released."
-                     if f.hold else "No legal hold of it remains on your vaults.")
+                 f"Files opened: {f.files_opened}. "
+                 + (f"Conversations read: {f.chats_read}. " if chats else "") + f"Exports: {f.exports}."]
+        lines.append(f"A legal hold still keeps {'what is ' if chats else 'files '}{kept} until it is released."
+                     if f.hold else f"No legal hold of it remains on {subject}.")
         lines.append(contact)
-        return ("An investigation's access to your vaults ended" if f.kind == ACCESS_ENDED
-                else "An investigation of your vaults was closed"), lines
+        return (f"An investigation's access to {subject} ended" if f.kind == ACCESS_ENDED
+                else f"An investigation of {subject} was closed"), lines
     if f.kind == HOLD_PLACED:
-        return ("Legal hold on your vaults",
-                [f"A legal hold under case {f.number} keeps what is deleted from {owned}, until it is released.",
+        return (f"Legal hold on {subject}",
+                [f"A legal hold under case {f.number} keeps what is {kept.rstrip(',')}, until it is released.",
                  "You can go on using them as before. See Access to my vaults.", contact])
     if f.kind == HOLD_CONFIRMED:
         return ("Legal hold confirmed",
@@ -259,6 +290,11 @@ def notice_text(f: Facts) -> tuple:
     if f.kind == HOLD_LAPSED:
         return ("Legal hold lapsed",
                 [f"The legal hold under case {f.number} on {owned} lapsed: nobody confirmed it in time."])
+    if f.kind == EXPORT and chats:
+        copies = [_plural(f.files, "file") + " from your vaults"] if f.files else []
+        copies.append(_plural(f.conversations, "conversation") + f" of {chats}")
+        return (f"Copies of {subject} were exported",
+                [f"{case}: {_who(f.by)} (auditor) exported copies of {' and '.join(copies)}.", contact])
     if f.kind == EXPORT:
         return ("Files exported from your vaults",
                 [f"{case}: {_who(f.by)} (auditor) exported copies of {_plural(f.files, 'file')} from your vaults.",
@@ -270,6 +306,15 @@ def notice_text(f: Facts) -> tuple:
                  f"{REASON_WORDS.get(f.reason, 'a stated reason')}. Each reveal is recorded with its reason; further "
                  "reveals by them in that vault today are recorded without another notice.", contact])
     return ("Compliance access to your vaults", [f"{case} changed."])
+
+
+def _can(f: Facts) -> str:
+    chats = CHAT_WORDS.get(f.chats)
+    return " and ".join((["view files"] if f.vaults or not chats else []) + ([f"read {chats}"] if chats else []))
+
+
+def _copies(f: Facts) -> str:
+    return (", and export copies," if f.chats else " and export copies") if f.can_export else ""
 
 
 def contact(db) -> Optional[str]:
@@ -305,7 +350,9 @@ def facts(db, case, kind: str, details: Optional[Mapping] = None) -> Facts:
                  ends_at=when("ends_at") or case.access_ends_at, can_export=bool(case.can_export),
                  password_override=bool(case.password_override), vaults=int(d.get("vaults") or 0),
                  zero_knowledge=int(d.get("zero_knowledge") or 0), with_password=int(d.get("with_password") or 0),
-                 hold=bool(d.get("hold")), rooms=int(d.get("rooms") or 0), purge_after=when("purge_after"), files_opened=int(d.get("files_opened") or 0),
+                 hold=bool(d.get("hold")), rooms=int(d.get("rooms") or 0), chats=d.get("chats"),
+                 chats_read=int(d.get("chats_read") or 0), conversations=int(d.get("conversations") or 0),
+                 purge_after=when("purge_after"), files_opened=int(d.get("files_opened") or 0),
                  exports=int(d.get("exports") or 0), files=int(d.get("files") or 0), contact=contact(db))
 
 

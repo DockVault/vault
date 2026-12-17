@@ -113,7 +113,9 @@ BAD_SCOPE_KIND = "bad_scope_kind"
 NO_SUCH_VAULT = "no_such_vault"
 NO_SUCH_FOLDER = "no_such_folder"
 NO_SUCH_PERSON = "no_such_person"
+NO_SUCH_ROOM = "no_such_room"
 NO_VAULTS = "no_vaults"
+HOLD_NEEDS_VAULT = "hold_needs_vault"
 TOO_MANY_VAULTS = "too_many_vaults"
 TOO_MANY_CASES = "too_many_cases"
 AUDITOR_CONCERNED = "auditor_concerned"
@@ -224,9 +226,10 @@ def open_cases_refusal(open_count: int) -> Optional[str]:
     return TOO_MANY_CASES if open_count >= MAX_OPEN_CASES else None
 
 
-def vault_count_refusal(count: int, max_vaults: int) -> Optional[str]:
+def vault_count_refusal(count: int, max_vaults: int, *, chats: bool = False) -> Optional[str]:
+    """A case covers vaults, or chats (``chats``), or both, and no more vaults than the deployment allows."""
     if count < 1:
-        return NO_VAULTS
+        return None if chats else NO_VAULTS
     return TOO_MANY_VAULTS if count > max_vaults else None
 
 
@@ -276,8 +279,12 @@ def range_refusal(files_from: Optional[datetime], files_to: Optional[datetime]) 
 
 # --------------------------------------------------------------------------- scope
 
-VAULT, FOLDER, CUSTODIAN = "vault", "folder", "custodian"
-SCOPE_KINDS = (VAULT, FOLDER, CUSTODIAN)
+VAULT, FOLDER, CUSTODIAN, ROOM = "vault", "folder", "custodian", "room"
+# Chats are asked for by themselves, never because a vault or a person is in the scope (app/core/case_chats.py).
+PERSON_CHATS, ROOM_CHATS = "person_chats", "room_chats"
+CHAT_KINDS = (PERSON_CHATS, ROOM_CHATS)
+SCOPE_KINDS = (VAULT, FOLDER, CUSTODIAN, ROOM) + CHAT_KINDS
+_NOT_THERE = {VAULT: NO_SUCH_VAULT, FOLDER: NO_SUCH_FOLDER, ROOM: NO_SUCH_ROOM, ROOM_CHATS: NO_SUCH_ROOM}
 
 
 @dataclass(frozen=True)
@@ -297,13 +304,27 @@ class VaultFacts:
     stewards: Tuple[uuid.UUID, ...] = ()
 
 
+@dataclass(frozen=True)
+class RoomFacts:
+    """What the rules need of a secure room: never its name."""
+    id: uuid.UUID
+    admins: Tuple[uuid.UUID, ...] = ()
+    vaults: Tuple[VaultFacts, ...] = ()
+
+
 @dataclass
 class Resolution:
     """What a scope covers: per vault, None (the whole vault) or the folders it covers; the vaults' facts; the
-    custodians asked for."""
+    custodians asked for; and the chats: whose, and of which secure rooms (with their admins)."""
     vaults: Dict[uuid.UUID, Optional[FrozenSet[uuid.UUID]]] = field(default_factory=dict)
     facts: Dict[uuid.UUID, VaultFacts] = field(default_factory=dict)
     custodians: List[uuid.UUID] = field(default_factory=list)
+    chats_of: List[uuid.UUID] = field(default_factory=list)
+    chats_in: Dict[uuid.UUID, RoomFacts] = field(default_factory=dict)
+
+    @property
+    def chats(self) -> bool:
+        return bool(self.chats_of or self.chats_in)
 
     def owners(self) -> Dict[uuid.UUID, Optional[uuid.UUID]]:
         return {vid: self.facts[vid].owner_id for vid in self.vaults}
@@ -326,7 +347,7 @@ def parse_scope(raw: Iterable) -> List[ScopeItem]:
             raise CaseRuleRefused(BAD_SCOPE_KIND)
         tid = as_id(target)
         if tid is None:
-            raise CaseRuleRefused({VAULT: NO_SUCH_VAULT, FOLDER: NO_SUCH_FOLDER, CUSTODIAN: NO_SUCH_PERSON}[kind])
+            raise CaseRuleRefused(_NOT_THERE.get(kind, NO_SUCH_PERSON))
         item = ScopeItem(kind, tid)
         if item not in items:
             items.append(item)
@@ -338,10 +359,12 @@ def parse_scope(raw: Iterable) -> List[ScopeItem]:
 def resolve_scope(items: Iterable[ScopeItem], *, vault: Callable[[uuid.UUID], Optional[VaultFacts]],
                   folder_vault: Callable[[uuid.UUID], Optional[uuid.UUID]],
                   owned_by: Callable[[uuid.UUID], Iterable[VaultFacts]],
-                  person_exists: Callable[[uuid.UUID], bool]) -> Resolution:
+                  person_exists: Callable[[uuid.UUID], bool],
+                  room: Callable[[uuid.UUID], Optional[RoomFacts]] = lambda _id: None) -> Resolution:
     """What ``items`` cover, read through the given lookups (``vault``: a vault's facts or None; ``folder_vault``:
-    the vault a folder is in, or None; ``owned_by``: the vaults a person owns now; ``person_exists``). A whole vault
-    wins over folders of it; folders of one vault add up. Raises CaseRuleRefused for anything that does not exist."""
+    the vault a folder is in, or None; ``owned_by``: the vaults a person owns now; ``person_exists``; ``room``: a
+    secure room's facts or None). A whole vault over
+    folders of it; folders of one vault add up. Raises CaseRuleRefused for anything that does not exist."""
     out = Resolution()
     for item in items:
         if item.kind == VAULT:
@@ -359,9 +382,23 @@ def resolve_scope(items: Iterable[ScopeItem], *, vault: Callable[[uuid.UUID], Op
             if facts.id in out.vaults and out.vaults[facts.id] is None:
                 continue
             out.vaults[facts.id] = frozenset((out.vaults.get(facts.id) or frozenset()) | {item.target_id})
+        elif item.kind in (ROOM, ROOM_CHATS):
+            found = room(item.target_id)
+            if found is None:
+                raise CaseRuleRefused(NO_SUCH_ROOM)
+            if item.kind == ROOM_CHATS:
+                out.chats_in[found.id] = found
+                continue
+            for facts in found.vaults:
+                out.facts[facts.id] = facts
+                out.vaults[facts.id] = None
         else:
             if not person_exists(item.target_id):
                 raise CaseRuleRefused(NO_SUCH_PERSON)
+            if item.kind == PERSON_CHATS:
+                if item.target_id not in out.chats_of:
+                    out.chats_of.append(item.target_id)
+                continue
             if item.target_id not in out.custodians:
                 out.custodians.append(item.target_id)
             for facts in owned_by(item.target_id):
@@ -384,8 +421,11 @@ def persons_concerned(resolution: Resolution, named: Iterable[uuid.UUID]) -> Dic
         if person not in out or WHY_ORDER.index(why) < WHY_ORDER.index(out[person]):
             out[person] = why
 
-    for person in resolution.custodians:
+    for person in [*resolution.custodians, *resolution.chats_of]:
         add(person, "custodian")
+    for found in resolution.chats_in.values():
+        for person in found.admins:
+            add(person, "owner")
     for vid in resolution.vaults:
         for person in (resolution.facts[vid].owner_id, *resolution.facts[vid].stewards):
             add(person, "owner")

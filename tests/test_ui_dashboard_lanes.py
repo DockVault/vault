@@ -87,12 +87,14 @@ def test_clicking_a_favourite_lane_row_opens_the_vault(page: Page, admin):
 
 
 def test_empty_lanes_show_their_guidance(page: Page, admin):
-    """A brand-new account has nothing in any lane — each shows its own empty message, not a blank."""
+    """A brand-new account has nothing pinned and nothing waiting — each lane shows its own empty message, not a
+    blank. The recent lane holds the one vault every account starts with, not opened yet."""
     user = admin.create_user(role="user")
     try:
         _login(page, user["_username"], user["_password"])
         expect(page.locator(f"{FAV} .dashboard-lane-empty")).to_be_visible(timeout=10000)
-        expect(page.locator(f"{RECENT} .dashboard-lane-empty")).to_be_visible()
+        expect(page.locator(f"{RECENT} .dashboard-lane-item")).to_have_count(1)
+        expect(page.locator(f"{RECENT} .dashboard-lane-item")).to_contain_text("Not opened yet")
         expect(page.locator(f"{WAITING} .dashboard-lane-empty")).to_be_visible()
         # Non-vacuous: the waiting lane says "caught up", not a generic blank.
         expect(page.locator(f"{WAITING} .dashboard-lane-empty")).to_contain_text("caught up")
