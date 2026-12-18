@@ -312,6 +312,12 @@
         bar.appendChild(el('span', 'text-secondary text-sm', `${(channel.members || []).length} people`));
         const acts = el('div', 'rooms-actions');
         acts.appendChild(btn('btn btn-ghost btn-sm', 'Files', () => channelFiles(channel)));
+        // Add files: the channel's vault, its upload picker open. Only for someone who may add files there (not
+        // someone from outside in a vault marked read-only, nor anyone in a closed room): shown once that is known.
+        const add = btn('btn btn-ghost btn-sm', 'Add files', () => channelFiles(channel, true));
+        add.hidden = true;
+        acts.appendChild(add);
+        mayAddFiles(channel).then((may) => { add.hidden = !may; });
         if (channel.channel !== 'general') {
             if (manages() && R.room.state !== 'closed') {
                 acts.appendChild(btn('btn btn-ghost btn-sm', 'Add people', () => addToChannel(channel)));
@@ -451,11 +457,28 @@
         } catch (e) { fail(e, 'The people could not be added'); }
     }
 
-    async function channelFiles(channel) {
+    // Whether this account may add files to the channel's vault: as the room says for the vault (can_add), or, before
+    // the vault is made (at the first ask), while the room is open.
+    async function mayAddFiles(channel) {
+        if (!R.room || R.room.state !== 'active') return false;
+        let rows;
+        try { rows = (await api(`/rooms/${enc(R.room.id)}/vaults`)).vaults || []; } catch (_) { return false; }
+        const vault = rows.find((v) => v.channel_id === channel.id);
+        return vault ? !!vault.can_add : true;
+    }
+
+    // The channel's vault in the Files view (made the first time it is asked for). With ``upload``, its upload picker
+    // opens as the vault's own Upload button opens it: only where that button is offered to this account.
+    async function channelFiles(channel, upload) {
+        let vault;
         try {
-            const vault = await post(`/rooms/${enc(R.room.id)}/channels/${enc(channel.id)}/vault`, {});
-            openFiles(vault.id);
-        } catch (e) { fail(e, 'The channel\'s files could not be opened'); }
+            vault = await post(`/rooms/${enc(R.room.id)}/channels/${enc(channel.id)}/vault`, {});
+        } catch (e) { fail(e, 'The channel\'s files could not be opened'); return; }
+        await openFiles(vault.id);
+        if (!upload || typeof state === 'undefined' || !state.currentVault
+            || String(state.currentVault.id) !== String(vault.id)) return;
+        const pick = document.getElementById('upload-file-btn');
+        if (pick && pick.style.display !== 'none' && !pick.disabled) pick.click();
     }
 
     // A dialog of check boxes: the ids picked, or null.

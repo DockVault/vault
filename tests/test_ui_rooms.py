@@ -385,3 +385,48 @@ def test_a_manager_from_outside_is_offered_no_internal_only_channel(page: Page, 
     expect(page.locator(".rooms-channel-item.active")).to_contain_text("Ours")
     expect(_channel_bar_button(page, "Make internal")).to_have_count(0)
     assert errors == []
+
+
+def test_add_files_opens_the_channels_vault_at_its_upload_picker(page: Page, people, errors):
+    ada, ada_u = people("ada")
+    room = _ok(ada.post("/rooms", json={"name": "Berth room"}))
+    rid = room["id"]
+    _channel(ada, rid, "Manifests")
+    _login(page, ada_u["_username"], ada_u["_password"])
+    _open_rooms(page)
+    page.locator(".rooms-card", has_text="Berth room").click()
+    page.locator(".rooms-channel-item", has_text="Manifests").click()
+    add = _channel_bar_button(page, "Add files")
+    expect(add).to_be_visible()
+    # Before the channel has a vault: the click makes it, opens it, and starts its upload picker.
+    with page.expect_file_chooser(timeout=10000) as chosen:
+        add.click()
+    expect(page.locator("#vault-view-section")).to_be_visible()
+    chosen.value.set_files([{"name": "manifest.txt", "mimeType": "text/plain", "buffer": b"made-up cargo list"}])
+    expect(page.locator("#vault-view-section", has_text="manifest.txt")).to_be_visible(timeout=15000)
+    assert errors == []
+
+
+def test_add_files_is_not_offered_to_a_guest_in_a_read_only_vault(page: Page, people, errors):
+    ada, _ = people("ada")
+    dom = _domain()
+    eve, eve_u = people("eve", role="external", domain=dom)
+    room = _ok(ada.post("/rooms", json={"name": "Pier room"}))
+    rid = room["id"]
+    _ok(ada.post(f"/rooms/{rid}/allow", json={"kind": "domain", "value": dom}))
+    _ok(ada.post(f"/rooms/{rid}/members", json={"user_id": eve_u["id"], "role": "member"}))
+    vault = _ok(ada.post(f"/rooms/{rid}/channels/{room['general_id']}/vault", json={}))
+    _ok(ada.patch(f"/rooms/{rid}/vaults/{vault['id']}", json={"read_only": True}))
+    _login(page, eve_u["_username"], eve_u["_password"])
+    _open_rooms(page)
+    page.locator(".rooms-card", has_text="Pier room").click()
+    expect(page.locator(".rooms-channel-item.active")).to_contain_text("General")
+    expect(_channel_bar_button(page, "Files")).to_be_visible()
+    page.wait_for_load_state("networkidle")
+    expect(_channel_bar_button(page, "Add files")).to_be_hidden()
+    # Where the vault is not read-only, the same guest is offered it.
+    _ok(ada.patch(f"/rooms/{rid}/vaults/{vault['id']}", json={"read_only": False}))
+    page.reload()
+    expect(page.locator(".rooms-channel-item.active")).to_contain_text("General", timeout=15000)
+    expect(_channel_bar_button(page, "Add files")).to_be_visible()
+    assert errors == []
