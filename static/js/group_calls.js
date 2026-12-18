@@ -292,7 +292,7 @@
             id: null, conversationId: String(conversationId), kind, people: new Map(), local: null, muted: false,
             camOn: false, ice: cfg.ice_servers || [], timers: [], startedAt: Date.now(), view: 'full', root: null,
             tiles: new Map(), selfTile: null, gen: Math.random(), released: new Map(), early: new Map(),
-            queue: [], warned: false,
+            queue: [], queueFull: false, warned: false,
         };
         G.call = call;
         try {
@@ -867,7 +867,16 @@
         // the answer's list of people is newer than any of them, and replayed over it they would close a fresh
         // connection, or this tab itself. A change after the answer comes as an offer or through alive.
         if (call && call.id === null && String(ev.conversation_id) === call.conversationId) {
-            if (ev.call_event === 'signal' && ev.to_device === DEVICE && call.queue.length < QUEUE_MAX) call.queue.push(ev);
+            if (ev.call_event !== 'signal' || ev.to_device !== DEVICE) return;
+            // Full: the oldest go (the newest are the ones still current), and the console says so once a call.
+            if (call.queue.length >= QUEUE_MAX) {
+                call.queue.shift();
+                if (!call.queueFull) {
+                    call.queueFull = true;
+                    console.warn('Group call: too many setup messages came while joining; the oldest were dropped.');
+                }
+            }
+            call.queue.push(ev);
             return;
         }
         dispatch(ev);

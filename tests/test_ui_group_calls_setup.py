@@ -247,6 +247,41 @@ def test_an_offer_that_lost_when_two_crossed_and_comes_late_is_not_applied(brows
     assert errors == [], errors
 
 
+def test_a_full_queue_of_early_messages_keeps_the_newest_and_says_so_once(browsers, trio):
+    """While bob's join is on its way, more setup messages come for him than the page keeps. The newest are kept
+    (they are the ones still current), and the console says once that some were dropped, naming nobody."""
+    ada, bob, _ = trio
+    title, conv_id = _team(trio)
+    errors = []
+    a, b = (_page(br, u, errors) for br, u in zip(browsers[:2], trio[:2]))
+    for p in (a, b):
+        _open(p, title)
+    warnings = []
+    b.on("console", lambda m: warnings.append(m.text) if m.type == "warning" else None)
+    _start(a)
+    held = []
+    b.route("**/chat/group-calls/*/join", lambda route: held.append(route))
+    _join_button(b).click()
+    end = time.monotonic() + 15
+    while not held:
+        assert time.monotonic() < end, "bob's join was never sent"
+        b.wait_for_timeout(100)
+    kept = b.evaluate("""([cid, from]) => {
+        const call = window.GroupCalls._state.call;
+        for (let i = 0; i < 205; i++) {
+            window.dispatchEvent(new CustomEvent('dockvault:group-call', { detail: {
+                call_event: 'signal', conversation_id: cid, call_id: 'x', actor_id: from, device: 'd',
+                to_device: window.GroupCalls._device, signal: { type: 'candidates', candidates: [], n: i } } }));
+        }
+        return call.queue.map((ev) => ev.signal.n);
+    }""", [str(conv_id), ada["id"]])
+    assert kept == list(range(5, 205))
+    noted = [t for t in warnings if "setup messages" in t]
+    assert len(noted) == 1 and ada["_username"] not in noted[0] and str(conv_id) not in noted[0]
+    held.pop().abort()
+    assert [e for e in errors if "Failed to load resource" not in e and "group call" not in e.lower()] == [], errors
+
+
 def test_a_lost_offer_is_offered_again_until_the_pair_connects(browsers, trio):
     """bob's first two offers to ada are lost on the way; the third gets through (about 40 s later)."""
     ada, bob, _ = trio
