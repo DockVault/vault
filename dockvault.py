@@ -945,6 +945,19 @@ def relay_quota_problems(env):
             "relays at once." % (given, CALL_RELAY_USER_QUOTA)]
 
 
+def relay_external_ip_problems(env):
+    """What the call relay's start script says of CALL_RELAY_EXTERNAL_IP in ``env``: anything but one IPv4 address
+    written plainly (four numbers from 0 to 255 without leading zeros, not 0.x.x.x) is logged and not used, as its
+    compose file does (coturn would stop on it)."""
+    given = str(env.get("CALL_RELAY_EXTERNAL_IP") or "").strip()
+    parts = given.split(".")
+    if not given or (len(parts) == 4 and parts[0] != "0"
+                     and all(re.fullmatch(r"0|[1-9][0-9]{0,2}", part) and int(part) <= 255 for part in parts)):
+        return []
+    return ["CALL_RELAY_EXTERNAL_IP is not one IPv4 address (%s): the relay does not use it, and hands browsers "
+            "this host's own address." % given]
+
+
 def relay_ports(env):
     """The call relay's listening port and its range of relay ports, as its compose file reads them from ``env``
     (relay_port_problems: what it does not take is replaced by the default there too)."""
@@ -1050,8 +1063,8 @@ def host_ipv4_addresses(fib_text):
 
 
 def call_relay_status_lines(env, udp_text, udp6_text, fib_text=None, primary=lambda: None, ports_text=lambda: None):
-    """What `status` says of the call relay while .env runs it, as (text, colour): a port or quota setting it does not
-    take and what it uses instead (yellow), how many of its ports are in use (yellow from three quarters of its range),
+    """What `status` says of the call relay while .env runs it, as (text, colour): a port, quota or external address
+    it does not take and what it uses instead (yellow), how many of its ports are in use (yellow from three quarters of its range),
     whether it relays to this host's own address, and what listens for UDP there (yellow when anything but the relay
     does, or that could not be read). Nothing when the relay is off; the ports in use only where /proc could be read
     (``udp_text`` None: not said). It relays to CALL_RELAY_OWN_ADDRESS only as its start script decides: when that is one of this
@@ -1061,7 +1074,8 @@ def call_relay_status_lines(env, udp_text, udp6_text, fib_text=None, primary=lam
     nothing of Docker for a relay with no own address, and connects to nothing."""
     if not call_relay_on(env):
         return []
-    lines = [(words, "yellow") for words in relay_port_problems(env)[0] + relay_quota_problems(env)]
+    lines = [(words, "yellow") for words in
+             relay_port_problems(env)[0] + relay_quota_problems(env) + relay_external_ip_problems(env)]
     if udp_text is not None:
         _listen, lo, hi = relay_ports(env)
         used, ports = relay_sockets_in_use(env, udp_text, udp6_text), hi - lo + 1

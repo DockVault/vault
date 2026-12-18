@@ -552,7 +552,8 @@ def test_the_relay_never_relays_to_private_or_loopback_addresses_and_drops_privi
                    "172.16.0.0-172.31.255.255", "192.168.0.0-192.168.255.255", " ::1 ", "fc00::-",
                    "fe80::-", "64:ff9b:1::-", "fec0::-", "2001:db8::-", "100.64.0.0-100.127.255.255"):
         assert denied in script
-    assert 'hosts="$$hosts $${CALL_RELAY_EXTERNAL_IP}"' in script         # nor to the host's own address
+    assert "ext=$${CALL_RELAY_EXTERNAL_IP}" in script                     # nor to the host's own address
+    assert 'hosts="$$hosts $$ext"' in script
     assert 'for own in $$hosts; do echo "denied-peer-ip=$$own"; done' in script
     assert "/proc/net/fib_trie" in script and "/proc/net/if_inet6" in script   # nor any address of its interfaces
     assert 'awk -v hosts="$$hosts"' in script                             # allowed ranges lose the host's addresses

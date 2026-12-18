@@ -602,6 +602,35 @@ def test_status_says_nothing_of_a_quota_the_relay_takes(quota):
     assert not [line for line in dv.call_relay_status_lines(on, None, None) if "QUOTA" in line[0]]
 
 
+# coturn stops on each of these (measured on the pinned image): the address it is given to hand out is also written as
+# a refused peer, and coturn reads that line strictly. Docker would restart it, over and over. coturn's own
+# public/private form is refused too: coturn then relays to the private address, this host's own.
+BAD_EXTERNAL = ["garbage", "999.1.1.1", "203.0.113.7/10.0.0.5", "203.0.113.7/", "203.0.113.7 198.51.100.7",
+                "relay.example.com", "203.0.113.07", "203.0.113", "0.0.0.0", "2001:db8::7"]
+
+
+@needs_sh
+@pytest.mark.parametrize("ext", BAD_EXTERNAL)
+def test_an_external_address_the_relay_cannot_take_is_logged_and_not_used(tmp_path, ext):
+    lines, warned = _relay_conf(tmp_path, CALL_RELAY_EXTERNAL_IP=ext)
+    assert "CALL_RELAY_EXTERNAL_IP is not one IPv4 address, not used: " + ext in warned, warned
+    assert not [line for line in lines if line.startswith("external-ip=")
+                or line in ["denied-peer-ip=" + word for word in ext.split()]], lines
+    lines, warned = _relay_conf(tmp_path, CALL_RELAY_EXTERNAL_IP="203.0.113.7")
+    assert {"external-ip=203.0.113.7", "denied-peer-ip=203.0.113.7"} <= set(lines) and "EXTERNAL" not in warned
+
+
+@pytest.mark.parametrize("ext", BAD_EXTERNAL)
+def test_status_repeats_an_external_address_the_relay_does_not_take(ext):
+    said = [line for line in dv.call_relay_status_lines(dict(RELAY_ON, CALL_RELAY_EXTERNAL_IP=ext), None, None)
+            if "EXTERNAL" in line[0]]
+    assert said == [("CALL_RELAY_EXTERNAL_IP is not one IPv4 address (%s): the relay does not use it, and hands "
+                     "browsers this host's own address." % ext, "yellow")]
+    for good in ("", "203.0.113.7", "10.0.0.1"):
+        assert not [line for line in dv.call_relay_status_lines(dict(RELAY_ON, CALL_RELAY_EXTERNAL_IP=good), None,
+                                                                None) if "EXTERNAL" in line[0]]
+
+
 def test_setup_writes_the_relays_range_and_quota_only_as_given(tmp_path):
     cfg = _setup(tmp_path)
     env = dv.parse_env("\n".join(dv.build_env_lines(cfg)))

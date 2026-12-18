@@ -92,6 +92,17 @@ services:
           echo "call relay: CALL_RELAY_USER_QUOTA is not a whole number from 1 to 65535, 30 used: $$quota" >&2
           quota=30
         fi
+        # One IPv4 address written plainly, or none: coturn stops on anything else (it is also written as a refused
+        # peer, which coturn reads strictly), and Docker restarts it, over and over. coturn's public/private form is
+        # not taken either: coturn then relays to the private address, which is this host's own.
+        ext=$${CALL_RELAY_EXTERNAL_IP}
+        if [ -n "$$ext" ] && ! awk -v a="$$ext" 'BEGIN {
+              ok = split(a, p, ".") == 4 && a !~ /^0[.]/
+              for (i = 1; i <= 4; i++) if (p[i] !~ /^(0|[1-9][0-9]?[0-9]?)$$/ || p[i] + 0 > 255) ok = 0
+              exit !ok }'; then
+          echo "call relay: CALL_RELAY_EXTERNAL_IP is not one IPv4 address, not used: $$ext" >&2
+          ext=
+        fi
         {
           echo "listening-port=$$port"
           echo "min-port=$$lo"
@@ -99,7 +110,7 @@ services:
           echo "realm=$${CALL_RELAY_HOST}"
           echo "use-auth-secret"
           echo "static-auth-secret=$${CALL_TURN_SECRET}"
-          if [ -n "$${CALL_RELAY_EXTERNAL_IP}" ]; then echo "external-ip=$${CALL_RELAY_EXTERNAL_IP}"; fi
+          if [ -n "$$ext" ]; then echo "external-ip=$$ext"; fi
           echo "fingerprint"
           echo "no-tls"
           echo "no-tcp-relay"
@@ -144,7 +155,7 @@ services:
           ifaces=$$(awk '/32 host LOCAL/ { print prev } { prev = $$2 }' /proc/net/fib_trie 2>/dev/null | sort -u | tr '\n' ' ')
           if [ -z "$$ifaces" ]; then echo "call relay: this host's IPv4 addresses could not be read" >&2; fi
           hosts=$$ifaces
-          if [ -n "$${CALL_RELAY_EXTERNAL_IP}" ]; then hosts="$$hosts $${CALL_RELAY_EXTERNAL_IP}"; fi
+          if [ -n "$$ext" ]; then hosts="$$hosts $$ext"; fi
           for own in $$hosts; do echo "denied-peer-ip=$$own"; done
           own6=$$(awk '{ print $$1 }' /proc/net/if_inet6 2>/dev/null | sed 's/\(....\)/\1:/g; s/:$$//' | sort -u)
           if [ -z "$$own6" ]; then echo "call relay: this host's IPv6 addresses could not be read" >&2; fi

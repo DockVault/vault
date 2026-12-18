@@ -277,6 +277,19 @@ def _relayed_at(server, secret, ipv6=False):
         return allocated.relayed[0]
 
 
+def test_an_external_address_the_relay_cannot_take_does_not_stop_it(network):
+    # coturn stopped on each (and Docker restarted it, over and over); the public/private form also made coturn relay
+    # to the private address, this host's own.
+    public = str(network["v4"].network_address + 6)
+    for ext in ("999.1.1.1", f"{public}/{network['relay']}"):
+        with relay(network, CALL_RELAY_EXTERNAL_IP=ext) as (secret, logs):
+            assert f"CALL_RELAY_EXTERNAL_IP is not one IPv4 address, not used: {ext}" in logs()
+            assert _refused(network, secret, network["relay"]), ext
+            with _client(network, secret) as c:
+                assert c.allocate().relayed[0] == network["relay"], ext
+                c.refresh(0)
+
+
 @contextmanager
 def _second_network():
     """A network of the test's own with no route out (Docker's --internal): (its name, an address on it)."""
