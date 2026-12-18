@@ -231,7 +231,11 @@ def test_status_says_whether_the_relay_reaches_its_own_address_and_what_listens_
     def primary():
         return "10.0.0.5"
     assert dv.call_relay_status_lines(on, "\n".join(only_relay), "", FIB, primary, lambda: "")[2][1] == "grey"
-    assert len(dv.call_relay_status_lines(on, None, None, FIB, lambda: "10.0.0.5")) == 1
+    # Where /proc/net/udp cannot be read, the ports in use go unsaid, but what listens on the address is never
+    # passed over in silence: the operator is told it could not be read.
+    unread = dv.call_relay_status_lines(on, None, None, FIB, lambda: "10.0.0.5")
+    assert unread[1:] == [("What listens for UDP on 10.0.0.5 (reachable through the relay) could not be read here "
+                           "(/proc/net/udp).", "yellow")] and len(unread) == 2
     (_used, bad) = dv.call_relay_status_lines(dict(RELAY_ON, CALL_RELAY_OWN_ADDRESS="127.0.0.1"), UDP, UDP6)
     assert bad[1] == "red" and "not used" in bad[0]
 

@@ -1053,8 +1053,8 @@ def call_relay_status_lines(env, udp_text, udp6_text, fib_text=None, primary=lam
     """What `status` says of the call relay while .env runs it, as (text, colour): a port or quota setting it does not
     take and what it uses instead (yellow), how many of its ports are in use (yellow from three quarters of its range),
     whether it relays to this host's own address, and what listens for UDP there (yellow when anything but the relay
-    does). Nothing when the relay is off; the ports and the listeners only where /proc could be read (``udp_text``
-    None: not said). It relays to CALL_RELAY_OWN_ADDRESS only as its start script decides: when that is one of this
+    does, or that could not be read). Nothing when the relay is off; the ports in use only where /proc could be read
+    (``udp_text`` None: not said). It relays to CALL_RELAY_OWN_ADDRESS only as its start script decides: when that is one of this
     host's addresses (``fib_text``, /proc/net/fib_trie) and its primary one (``primary``, as
     host_primary_ipv4_from_proc answers); red when it is not, and no claim either way where /proc does not tell.
     ``primary`` and ``ports_text`` (what containers publish, docker_ports_text) are asked only then: status asks
@@ -1096,6 +1096,9 @@ def call_relay_status_lines(env, udp_text, udp6_text, fib_text=None, primary=lam
         words, others, complete = own_address_listeners(own, env, udp_text, udp6_text, ports_text())
         lines.append(("UDP listening on %s now (reachable through the relay): %s." % (own, words),
                       "yellow" if others or not complete else "grey"))
+    else:
+        lines.append(("What listens for UDP on %s (reachable through the relay) could not be read here "
+                      "(/proc/net/udp)." % own, "yellow"))
     return lines
 
 
