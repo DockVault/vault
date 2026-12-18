@@ -226,6 +226,10 @@ could not hear the tabs: after a start, and when, having heard no tab for 30 s, 
 tab has 45 s from then to be heard again. A call that merely begins on a quiet vault is not taken for that. While the
 store that keeps the request counts is away, a tab's word that it is there is refused but a leave goes through: it
 ends only that tab's place (the others look silent, and are not swept by it), and the call only when no place is left.
+Left open: a start that is the first request after an outage of more than 45 s, before any tab of the call has said
+it is there (within about 15 s), speaks only for its own person; it finds the call's places silent, ends the call and
+begins a new one. The call's card shows nobody in it meanwhile, so a member who opens the conversation then is
+offered Start, not Join.
 
 The relay's quota is per person (the credential's name is the person's, for a while). Each connection takes one
 relay allocation for each relay address offered (UDP and TCP) and each network the device uses, for the whole call,
