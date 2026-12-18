@@ -284,10 +284,19 @@ def test_the_relay_grants_two_minutes_and_takes_its_quota_and_range_from_the_set
 
 @needs_sh
 @pytest.mark.parametrize("env, said", [
-    ({"CALL_RELAY_USER_QUOTA": "lots"}, "CALL_RELAY_USER_QUOTA is not a whole number above 0, 30 used: lots"),
+    ({"CALL_RELAY_USER_QUOTA": "lots"}, "CALL_RELAY_USER_QUOTA is not a whole number from 1 to 65535, 30 used: lots"),
     ({"CALL_RELAY_USER_QUOTA": "0"}, "30 used: 0"),
     ({"CALL_RELAY_USER_QUOTA": "-5"}, "30 used: -5"),
     ({"CALL_RELAY_USER_QUOTA": ""}, "30 used: "),
+    ({"CALL_RELAY_USER_QUOTA": "030"}, "30 used: 030"),
+    ({"CALL_RELAY_USER_QUOTA": "70000"}, "30 used: 70000"),
+    ({"CALL_RELAY_USER_QUOTA": "9" * 22}, "30 used: " + "9" * 22),
+    # A leading zero (sh reads the number as octal, and 049160 is none: the script stopped) or more than five digits
+    # (each comparison failed, and the value was written as it was).
+    ({"CALL_RELAY_MIN_PORT": "049160"}, "49160-49359 used: 049160-49359"),
+    ({"CALL_RELAY_MAX_PORT": "049359"}, "49160-49359 used: 49160-049359"),
+    ({"CALL_RELAY_MAX_PORT": "4" * 22}, "49160-49359 used: 49160-" + "4" * 22),
+    ({"CALL_RELAY_MIN_PORT": "1" * 22, "CALL_RELAY_MAX_PORT": "2" * 22}, "49160-49359 used: " + "1" * 22),
     ({"CALL_RELAY_MIN_PORT": "49400", "CALL_RELAY_MAX_PORT": "49300"}, "49160-49359 used: 49400-49300"),
     ({"CALL_RELAY_MIN_PORT": "80", "CALL_RELAY_MAX_PORT": "90"}, "49160-49359 used: 80-90"),
     ({"CALL_RELAY_MAX_PORT": "70000"}, "49160-49359 used: 49160-70000"),
@@ -314,7 +323,8 @@ def test_setup_writes_the_relays_range_and_quota_only_as_given(tmp_path):
     assert dv.relay_ports(env) == (3478, 50000, 50499)
     for flags in (("--call-relay-ports", "50000"), ("--call-relay-ports", "50499-50000"),
                   ("--call-relay-ports", "80-90"), ("--call-relay-ports", "3000-4000"),
-                  ("--call-relay-ports", "50000-70000"), ("--call-relay-user-quota", "0")):
+                  ("--call-relay-ports", "50000-70000"), ("--call-relay-ports", "050000-50499"),
+                  ("--call-relay-user-quota", "0")):
         with pytest.raises(SystemExit):
             _setup(tmp_path, *flags)
 
@@ -354,3 +364,19 @@ def test_status_counts_the_relays_ports_in_use():
     small = dict(RELAY_ON, CALL_RELAY_MIN_PORT="49160", CALL_RELAY_MAX_PORT="49161")
     assert dv.call_relay_status_lines(small, UDP, "")[0][1] == "yellow"          # 2 of 2
     assert len(dv.call_relay_status_lines(RELAY_ON, None, None)) == 1            # no /proc: the ports not said
+
+
+@pytest.mark.parametrize("text, span", [
+    ("49160-49359", (49160, 49359)), (" 50000 - 50499 ", (50000, 50499)), ("1024-65535", (1024, 65535)),
+    ("049160-49359", None), ("49160-049359", None), ("0-49359", None), ("1" * 22 + "-" + "2" * 22, None),
+    ("49160-4935900000000000000000", None), ("+49160-49359", None), ("\uff14\uff19\uff11\uff16\uff10-49359", None),
+    ("49160", None), ("49359-49160", None), ("1023-2000", None), ("50000-65536", None), ("", None), (None, None),
+])
+def test_a_port_range_is_read_as_the_relays_script_reads_it(text, span):
+    assert dv.relay_port_range(text) == span
+
+
+def test_status_takes_the_default_range_where_the_relay_does():
+    for env in ({"CALL_RELAY_MIN_PORT": "049160"}, {"CALL_RELAY_MAX_PORT": "4" * 22},
+                {"CALL_RELAY_MIN_PORT": "50000", "CALL_RELAY_MAX_PORT": "050499"}):
+        assert dv.relay_ports(env) == (3478, 49160, 49359), env

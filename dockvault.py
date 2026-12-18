@@ -839,14 +839,19 @@ def udp_ports_listening_on(address, udp_text, udp6_text):
     return sorted(ports)
 
 
+def relay_port_number(text):
+    """``text`` as a port the call relay's start script takes, or None: digits only, no leading zero, at most five
+    (the script refuses anything else rather than read 049160 as octal), from 1024 to 65535."""
+    found = re.fullmatch(r"\s*([1-9][0-9]{0,4})\s*", str(text or ""))
+    return int(found.group(1)) if found and 1024 <= int(found.group(1)) <= 65535 else None
+
+
 def relay_port_range(text):
-    """(lowest, highest) from ``text`` written MIN-MAX, when it is a range of ports the call relay takes (from 1024
-    to 65535, at least two ports), else None."""
-    lo, sep, hi = str(text or "").strip().partition("-")
-    if not (sep and lo.strip().isdigit() and hi.strip().isdigit()):
-        return None
-    lo, hi = int(lo), int(hi)
-    return (lo, hi) if 1024 <= lo < hi <= 65535 else None
+    """(lowest, highest) from ``text`` written MIN-MAX, when it is a range of ports the call relay takes (each one a
+    port relay_port_number takes, at least two ports), else None."""
+    lo, sep, hi = str(text or "").partition("-")
+    lo, hi = relay_port_number(lo), relay_port_number(hi)
+    return (lo, hi) if sep and lo and hi and lo < hi else None
 
 
 def relay_ports(env):

@@ -64,20 +64,21 @@ services:
         set -eu
         conf=/tmp/turnserver.conf
         umask 077
-        # Whole numbers, or the relay would not start (or would take no relays at all): a wrong value is logged and
-        # the default used.
+        # Whole numbers written plainly (digits only, no leading zero, at most five), or the relay would not start
+        # (sh reads 049160 as octal and stops) or would take no relays at all: a wrong value is logged and the
+        # default used.
+        number() { case "$$1" in '' | *[!0-9]* | 0* | ??????*) return 1 ;; esac; }
         lo=$${CALL_RELAY_MIN_PORT} hi=$${CALL_RELAY_MAX_PORT} quota=$${CALL_RELAY_USER_QUOTA}
-        case "$$lo$$hi" in *[!0-9]*) lo=x ;; esac
-        if [ -z "$$lo" ] || [ -z "$$hi" ] || [ "$$lo" = x ] || [ "$$lo" -lt 1024 ] || [ "$$hi" -gt 65535 ] \
+        if ! number "$$lo" || ! number "$$hi" || [ "$$lo" -lt 1024 ] || [ "$$hi" -gt 65535 ] \
             || [ "$$lo" -ge "$$hi" ]; then
           echo "call relay: CALL_RELAY_MIN_PORT-CALL_RELAY_MAX_PORT is not a range of ports from 1024 to 65535," \
             "49160-49359 used: $${CALL_RELAY_MIN_PORT}-$${CALL_RELAY_MAX_PORT}" >&2
           lo=49160 hi=49359
         fi
-        case "$$quota" in
-          '' | *[!0-9]* | 0*)
-            echo "call relay: CALL_RELAY_USER_QUOTA is not a whole number above 0, 30 used: $$quota" >&2; quota=30 ;;
-        esac
+        if ! number "$$quota" || [ "$$quota" -gt 65535 ]; then
+          echo "call relay: CALL_RELAY_USER_QUOTA is not a whole number from 1 to 65535, 30 used: $$quota" >&2
+          quota=30
+        fi
         {
           echo "listening-port=$${CALL_RELAY_PORT}"
           echo "min-port=$$lo"
