@@ -177,9 +177,10 @@ module absent rather than broken, and every other extension module of the standa
 (but `_tkinter`, which the base ships without the Tk library it needs).
 
 The reviewed OpenVEX template, `security/vex.openvex.json`, holds the findings the maintainers have
-reviewed as not affecting the image, each with its justification. It holds two statements now, for
-BusyBox's findings `CVE-2026-38754` and `CVE-2026-38753` in Alpine's `busybox`, `busybox-binsh` and
-`ssl_client` 1.37.0-r32 on arm64 (their paragraph is below). Fifteen
+reviewed as not affecting the image, each with its justification. It holds four statements now, for
+BusyBox's findings `CVE-2026-38754`, `CVE-2026-38753`, `CVE-2026-38755` and `CVE-2026-124747` in
+Alpine's `busybox`, `busybox-binsh` and `ssl_client` 1.37.0-r32 on arm64 (their paragraph is below).
+Fifteen
 statements were removed once they were bound to package versions the image no longer contained: one for
 `CVE-2026-119170`, a regression in Python 3.14.10 in how the `hashlib` module enforces the algorithms
 OpenSSL allows in FIPS mode, which could not run in the image (it ships no FIPS provider and nothing
@@ -223,26 +224,30 @@ template, its entry in `tests/test_supply_chain_contract.py`, and its paragraph 
 from all three, or, if the new version is still affected and the reasoning still holds, reviewed
 again and its version changed in all three.
 
-The two statements of December 2026 are bound to one platform. BusyBox 1.37.0-r32 has a heap
-overflow in the field splitting of its shell, ash (`CVE-2026-38754`, fixed in r33), and a
-use-after-free in the substitution of its awk (`CVE-2026-38753`, fixed in r34). When they were
-reviewed, on 18 December 2026, Alpine's build servers for ARM had built no package since 15
-December, so the arm64 image carried r32 while the amd64 image carried the fixed r35. Nothing in the
-image runs a shell or awk on input anyone else supplies. The entrypoint, the image's health check,
-the launcher of the web, SFTP and administration processes, the preview renderer and every command
-`dockvault.py` runs in the container start Python with a list of arguments, never through a shell;
-the application calls no shell, and no library it uses passes a shell anything anyone supplies. The SFTP server
-refuses SSH shell and exec requests, and nothing names awk. The only shell scripts in the image are
-Alpine's `/sbin/ldconfig` and `/usr/bin/ldd`, which the application does not run. A recording of
-every process the vault's Python started, across the tests of previews, uploads, SFTP, email, the
-host tools, sharing and the administration on this release's code, saw only the entrypoint handing
-over to Python and the preview renderer, itself Python. `CVE-2026-38754` is reviewed with the
-`vulnerable_code_cannot_be_controlled_by_adversary` justification and `CVE-2026-38753` with
+The four statements of December 2026 are bound to one platform. BusyBox 1.37.0-r32 has four High
+findings. Its shell, ash, has a heap overflow in field splitting (`CVE-2026-38754`, fixed in r33)
+and one in command evaluation (`CVE-2026-38755`, fixed in r35). Its awk has a use-after-free in
+substitution (`CVE-2026-38753`, fixed in r34), and its wget a heap overflow when it resumes a
+download over FTP (`CVE-2026-124747`, fixed in r35). When they were reviewed, on 18 December 2026,
+Alpine's build servers for ARM had built no package since 15 December, so the arm64 image carried
+r32 while the amd64 image carried the fixed r35. Nothing in the image runs a shell or awk on input
+anyone else supplies, and nothing runs wget. The entrypoint, the image's health checks, the launcher
+of the web, SFTP and administration processes, the preview renderer and every command `dockvault.py`
+runs in the container start Python with a list of arguments, never through a shell; the application
+calls no shell, and no library it uses passes a shell anything anyone supplies. The SFTP server
+refuses SSH shell and exec requests, nothing names awk, and no file of the application, of Python or
+of the libraries it uses calls wget, which is in the image only as a link to BusyBox. The only shell
+scripts in the image are Alpine's `/sbin/ldconfig` and `/usr/bin/ldd`, which the application does
+not run. A recording of every process the vault's Python started, across the tests of previews,
+uploads, SFTP, email, the host tools, sharing and the administration on this release's code, saw
+only the entrypoint handing over to Python and the preview renderer, itself Python. `CVE-2026-38754`
+and `CVE-2026-38755` are reviewed with the `vulnerable_code_cannot_be_controlled_by_adversary`
+justification, and `CVE-2026-38753` and `CVE-2026-124747` with
 `vulnerable_code_not_in_execute_path`. Each binds the `busybox`, `busybox-binsh` and `ssl_client`
 1.37.0-r32 subcomponents with `?arch=aarch64`, so it covers the arm64 image's packages and no other
 platform's. The image scan of pull requests and release candidates builds amd64 only, so no check
 there sees the pins go stale: they are removed by hand once the arm64 image is built with a fixed
-BusyBox. The two are published from 0.39.1.
+BusyBox. The four are published from 0.39.1.
 
 ### Base-package patching: a deliberate reproducibility exception
 

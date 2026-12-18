@@ -209,7 +209,7 @@ def test_the_command_refuses_an_sbom_it_cannot_read(tmp_path, capsys, sbom_text)
     assert capsys.readouterr().out.startswith("::error::")
 
 
-_BUSYBOX_FINDINGS = ("CVE-2026-38754", "CVE-2026-38753")
+_BUSYBOX_FINDINGS = ("CVE-2026-38754", "CVE-2026-38753", "CVE-2026-38755", "CVE-2026-124747")
 _BUSYBOX_PINS = tuple(f"pkg:apk/alpine/{name}@1.37.0-r32?arch=aarch64"
                       for name in ("busybox", "busybox-binsh", "ssl_client"))
 
@@ -220,7 +220,7 @@ def _busybox_image(arch: str, release: str) -> dict:
 
 
 def test_the_committed_template_pins_the_arm64_busybox_it_was_reviewed_for(tmp_path, capsys):
-    """The committed template holds two statements, both bound to BusyBox 1.37.0-r32 on aarch64 (busybox,
+    """The committed template holds four statements, all bound to BusyBox 1.37.0-r32 on aarch64 (busybox,
     busybox-binsh and ssl_client): the check passes for the arm64 image that carries it, is not applied to
     the amd64 image, which carries the fixed r35, and fails once the arm64 image has moved on, so the
     statements are removed instead of being carried forward."""
@@ -231,11 +231,11 @@ def test_the_committed_template_pins_the_arm64_busybox_it_was_reviewed_for(tmp_p
     sbom = tmp_path / "sbom.json"
     sbom.write_text(json.dumps(_busybox_image("aarch64", "r32")), encoding="utf-8")
     assert _CHECK.main(["--vex", str(_TEMPLATE), "--sbom", str(sbom)]) == 0
-    assert "every package version the VEX names for this image is in it (6 checked)" in capsys.readouterr().out
+    assert "every package version the VEX names for this image is in it (12 checked)" in capsys.readouterr().out
     sbom.write_text(json.dumps(_busybox_image("x86_64", "r35")), encoding="utf-8")
     assert _CHECK.main(["--vex", str(_TEMPLATE), "--sbom", str(sbom)]) == 0
     out = capsys.readouterr().out
-    assert out.count("is for another architecture's image; not checked against this one") == 6
+    assert out.count("is for another architecture's image; not checked against this one") == 12
     assert "(0 checked)" in out
     sbom.write_text(json.dumps(_busybox_image("aarch64", "r35")), encoding="utf-8")
     assert _CHECK.main(["--vex", str(_TEMPLATE), "--sbom", str(sbom)]) == 1
