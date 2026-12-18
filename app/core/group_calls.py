@@ -265,6 +265,21 @@ def live_place(db, user_id, now=None, *, but_call=None):
     return q.first()
 
 
+def going_on(db, conversation_id):
+    """The group call going on in ``conversation_id``, as a copy that outlives its row: (call, [(user_id, device)] of
+    its places, the members told of it), or None. Read only; for a conversation about to be deleted (with its calls)."""
+    from types import SimpleNamespace
+    from app.core.models import ChatGroupCall, ChatGroupCallParticipant as P
+    call = (db.query(ChatGroupCall).filter(ChatGroupCall.conversation_id == conversation_id,
+                                           ChatGroupCall.state == ACTIVE).first())
+    if call is None:
+        return None
+    places = [(r[0], r[1]) for r in db.query(P.user_id, P.device).filter(P.call_id == call.id, P.left_at.is_(None))]
+    copy = SimpleNamespace(id=call.id, conversation_id=call.conversation_id, kind=call.kind, state=ENDED,
+                           created_at=call.created_at, ended_at=None)
+    return copy, places, told(db, conversation_id)
+
+
 def places_of(db, user_id, *, conversations=None, room_id=None) -> list:
     """The places ``user_id`` holds in group calls going on: [(call_id, device)]; only in the conversations
     ``conversations``, or in the channels of the room ``room_id``, when given. Read only; for an account about to

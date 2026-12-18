@@ -1117,6 +1117,77 @@ def _in_call_of(w, conversation_id):
                                                 m.ChatGroupCall.state == gc.ACTIVE).one().id
 
 
+@pytest.fixture
+def channel(team, monkeypatch):
+    """A room by ada with bob (a manager and overseer: in every channel by his role) and cy, and its private channel
+    ``w.cid`` with cy added; ada, bob and cy in its group call ``w.call``. The room's routes as the group-call ones."""
+    from app.api import rooms_router
+    from app.core import room_settings as rs
+    from app.core import rooms as R
+    from app.core.config import settings
+    w = team
+    real = rs.value
+    monkeypatch.setattr(rs, "value", lambda key: {rs.ENABLED: True, rs.CREATORS: rs.CREATORS_PEOPLE}.get(key)
+                        if key in (rs.ENABLED, rs.CREATORS) else real(key))
+    for name in ("plan_max_rooms", "plan_max_guests_per_room", "plan_max_guests_total"):
+        monkeypatch.setattr(settings, name, -1)
+    monkeypatch.setattr(rooms_router, "_charge", lambda user, limits: None)
+    with _db(w) as db:
+        w.rid = R.create(db, _me(db, w.ada), "Deal room").id
+    with _db(w) as db:
+        R.add_member(db, _me(db, w.ada), w.rid, w.bob, role=R.MANAGER)
+    with _db(w) as db:
+        R.set_role(db, _me(db, w.ada), w.rid, w.bob, role=R.MANAGER, overseer=True)
+    with _db(w) as db:
+        R.add_member(db, _me(db, w.ada), w.rid, w.cy)
+    with _db(w) as db:
+        w.cid = R.create_channel(db, _me(db, w.ada), w.rid, "Due diligence", people=[w.cy]).id
+    w.call, _, _ = _start(w, w.ada, w.cid)
+    _join(w, w.bob, w.call)
+    _join(w, w.cy, w.call)
+    return w
+
+
+def test_a_role_change_that_closes_a_channel_takes_its_person_out_of_its_call_at_once(channel, monkeypatch):
+    """bob is in the channel by his role (an overseer). ada makes him a plain member: he is no longer in the channel,
+    and his place in its call ends in the same request (the others' pages drop him now); the call goes on."""
+    from app.api import rooms_router
+    w = channel
+    route, rows, sent = _routes(w, monkeypatch)
+    route(rooms_router.change_member, str(w.rid), str(w.bob), rooms_router.MemberChange(role="member"), who=w.ada)
+    assert _in(w, w.call) == sorted(str(u) for u in (w.ada, w.cy))
+    assert [(u, d["outcome"]) for u, _s, d in rows("chat_group_call_left")] == [("bob", "taken out")]
+    assert [kw["device"] for ev, _ids, kw in sent if ev == "left" and kw.get("device")] == [tab(str(w.bob)[:4])]
+
+
+def test_someone_taken_out_of_a_channel_or_leaving_it_is_out_of_its_call_at_once(channel, monkeypatch):
+    """ada takes cy out of the channel: cy's place in its call ends in that request. Then the call is still on for ada
+    and bob."""
+    from app.api import rooms_router
+    w = channel
+    route, rows, sent = _routes(w, monkeypatch)
+    route(rooms_router.remove_from_channel, str(w.rid), str(w.cid), str(w.cy), who=w.ada)
+    assert _in(w, w.call) == sorted(str(u) for u in (w.ada, w.bob))
+    assert [(u, d["outcome"]) for u, _s, d in rows("chat_group_call_left")] == [("cy", "taken out")]
+    with _db(w) as db:
+        assert db.get(m.ChatGroupCall, w.call).state == gc.ACTIVE
+
+
+def test_a_channel_deleted_during_a_call_ends_the_call_for_everyone_in_it_at_once(channel, monkeypatch):
+    """ada deletes the channel while its call goes on: the call goes with it, each of the people it had is told it
+    ended (their pages close it now), and the record says the server ended it because the channel was deleted."""
+    from app.api import rooms_router
+    w = channel
+    route, rows, sent = _routes(w, monkeypatch)
+    route(rooms_router.delete_channel, str(w.rid), str(w.cid), who=w.ada)
+    [(ids, kw)] = [(ids, kw) for ev, ids, kw in sent if ev == "ended"]
+    assert ids == {str(w.ada), str(w.bob), str(w.cy)} and kw.get("count") == 0
+    [(user, _status, details)] = rows("chat_group_call_closed")
+    assert user is None and details["outcome"] == "channel deleted"
+    assert sorted(u for u, _s, _d in rows("chat_group_call_left")) == ["ada", "bob", "cy"]
+    assert rows("chat_group_call") == []
+
+
 def test_someone_no_longer_in_the_conversation_looking_at_a_call_changes_nothing(team, monkeypatch):
     """cy was removed from the group and holds no place in its call. Her request about the call is refused as if it
     did not exist, before anything is locked or swept: the silent places stay for the people of the call to sweep,

@@ -342,6 +342,9 @@ def change_member(room_id: str, user_id: str, body: MemberChange, request: Reque
            details={"target_user_id": str(member.user_id), "from_role": before[0], "to_role": member.room_role,
                     "overseer": bool(member.overseer)})
     _nudge_room(db, room_id)
+    # A role that no longer opens a channel ends their place in its group call now, not at the next look.
+    from app.api import chat_router
+    chat_router.group_calls_member_gone(db, member.user_id, room_id=member.room_id, request=request)
     return {"members": rooms.members(db, current_user, room_id)}
 
 
@@ -509,6 +512,10 @@ def remove_from_channel(room_id: str, channel_id: str, user_id: str, request: Re
     _audit(db, request, current_user, "room_channel_person_removed", resource_id=room_id,
            details={"conversation_id": str(conv_id), "target_user_id": str(user_id), "left": leaving})
     _nudge_channel(db, conv_id, current_user, also=[user_id])
+    # Their place in the channel's group call ends now, not at the next look (the others' pages drop them at once).
+    from app.api import chat_router
+    chat_router.group_calls_member_gone(db, current_user.id if leaving else rooms._uuid_or_400(user_id),
+                                        conversations=[conv_id], request=request)
     return {"left": leaving}
 
 
@@ -522,6 +529,8 @@ def delete_channel(room_id: str, channel_id: str, request: Request, current_user
         _room, _mine, conv = rooms.find_channel(db, current_user, room_id, channel_id)
         conv_id = conv.id
         people = rooms.channel_member_ids(db, conv_id)
+        from app.core import group_calls
+        in_call = group_calls.going_on(db, conv_id)         # deleted with the channel
         rooms.delete_channel(db, current_user, room_id, channel_id)
     except rooms.RoomError as exc:
         _raise(exc)
@@ -529,6 +538,8 @@ def delete_channel(room_id: str, channel_id: str, request: Request, current_user
            details={"conversation_id": str(conv_id)})
     from app.core import chat
     chat.nudge([str(p) for p in people], conv_id, "members", actor=current_user.id)
+    from app.api import chat_router
+    chat_router.group_call_deleted(db, in_call, request=request)
     return {"deleted": True}
 
 

@@ -805,6 +805,25 @@ def group_calls_member_gone(db, user_id, *, conversations=None, room_id=None, re
         group_calls_lost_standing(db, user_id, places, request=request)
 
 
+def group_call_deleted(db, gone, request=None) -> None:
+    """After a room's channel was deleted with a group call going on in it (``gone``: group_calls.going_on, read before
+    the delete, which took the call and its places with it): each place and the call's end are recorded as the
+    server's, and the members it had are told it ended, so their pages close it now. Best-effort."""
+    if gone is None:
+        return
+    from datetime import datetime
+    call, places, members = gone
+    try:
+        call.ended_at = datetime.utcnow()
+        group_calls.audit_gone(db, call, places)
+        group_calls.audit(db, group_calls.CLOSED_ACTION, call, outcome="channel deleted",
+                          seconds=group_calls.summary(call)["seconds"])
+    except Exception as exc:  # noqa: BLE001 -- the channel is gone either way
+        db.rollback()
+        print(f"⚠ group call end not recorded: {type(exc).__name__}")
+    group_calls.nudge(members, call, "ended", count=0)
+
+
 def _group_joined(user, view) -> JSONResponse:
     """The answer to a start or join: the call as read under its locks (the people this tab offers to), and the relay's
     servers, only to someone that view has in the call."""
