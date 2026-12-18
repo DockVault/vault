@@ -19,7 +19,9 @@ Real browsers, each with a fake microphone and camera:
   * with network addresses hidden, a connection made while the settings are read again still uses the relay only,
     and so does a call begun with settings read before they were hidden, and each connection made once the vault's
     answers say they were hidden during the call;
-  * with video calls turned off, a group call still connects, with sound and no picture line sent;
+  * with video calls turned off, a group call still connects, with sound and no camera sent (the picture line stays
+    open while showing a screen is on, and is not sent at all with that off too); video and showing a screen turned
+    off during a video call: the next offer sends no picture, and the pair connects;
   * group calls turned off during a call: the pages leave, and the call ends rather than staying open;
   * a call that ended before its start's answer reached the page closes as the answer comes.
 """
@@ -375,15 +377,29 @@ def test_a_lost_offer_is_offered_again_until_the_pair_connects(browsers, trio):
     assert errors == [], errors
 
 
+def _wait_call_setting(admin, key, value, what):
+    """Wait until the vault answers with ``value`` for ``key`` four times in a row (each worker of the vault reads
+    settings on its own: a page loaded before every one has it may read the old one). The settings are read at most
+    30 times a minute per person, refused reads counted too: one read at a time, and a refused one waits as told."""
+    end = time.monotonic() + 90
+    seen = 0
+    while seen < 4:
+        assert time.monotonic() < end, f"{what} was not turned {'on' if value else 'off'}"
+        r = admin.get("/chat/calls/config")
+        if r.status_code == 429:
+            time.sleep(int(r.headers.get("Retry-After") or 5) + 1)
+            continue
+        assert r.status_code == 200, r.text
+        seen = seen + 1 if r.json().get(key) is value else 0
+        if not seen:
+            time.sleep(0.5)
+
+
 def _set_call_video(admin, value):
-    """Turn video calls on or off, and wait until the vault answers with the new value four times in a row (each
-    worker of the vault reads settings on its own: a page loaded before every one has it may read the old one)."""
+    """Turn video calls on or off, and wait until the vault answers with the new value."""
     r = put_chat_setting(admin, "chat_call_video", value)
     assert r.status_code == 200, r.text
-    end = time.monotonic() + 30
-    while sum(admin.get("/chat/calls/config").json().get("video") is value for _ in range(4)) < 4:
-        assert time.monotonic() < end, f"video calls were not turned {'on' if value else 'off'}"
-        time.sleep(0.5)
+    _wait_call_setting(admin, "video", value, "video calls")
 
 
 def _ufrag(sdp):
@@ -833,11 +849,11 @@ def test_one_network_outage_uses_one_try_and_the_pair_comes_back_by_itself(brows
 
 def test_with_network_addresses_hidden_a_connection_made_while_the_settings_are_read_again_uses_the_relay(
         browsers, trio):
-    """"Hide network addresses in calls" is on for ada's page. bob's page read video calls as off (an administrator
-    turned them off meanwhile), so he joins and offers with no picture; ada's page, which would send one, reads the
-    settings again before it answers, and that read takes a long time. Meanwhile cyd joins and offers: the connection
-    ada's page makes for her goes through the relay only, as every connection of the call does, never one that gives
-    away ada's addresses because the settings were being read."""
+    """"Hide network addresses in calls" is on for ada's page. bob's page read video calls and showing a screen as off
+    (an administrator turned them off meanwhile), so he joins and offers with no picture; ada's page, which would send
+    one, reads the settings again before it answers, and that read takes a long time. Meanwhile cyd joins and offers:
+    the connection ada's page makes for her goes through the relay only, as every connection of the call does, never one
+    that gives away ada's addresses because the settings were being read."""
     ada, bob, cyd = trio
     title, _ = _team(trio)
     errors = []
@@ -859,7 +875,7 @@ def test_with_network_addresses_hidden_a_connection_made_while_the_settings_are_
     def no_video(route):
         resp = route.fetch()
         body = resp.json()
-        body["video"] = False
+        body["video"], body["screen_share"] = False, False
         route.fulfill(response=resp, body=json.dumps(body))
     b.route("**/chat/calls/config", no_video)
     for p in (a, b):
@@ -1028,8 +1044,25 @@ def test_a_session_refused_while_in_a_call_ends_the_call_on_that_page(browsers, 
     assert [e for e in errors if not (e.startswith(ada["_username"] + ":") and "status of 409" in e)] == [], errors
 
 
-def test_with_video_calls_off_a_group_call_connects_with_sound(browsers, trio, admin):
+def _set_screen_share(admin, value):
+    """Turn showing a screen on or off, and wait until the vault answers with the new value."""
+    r = put_chat_setting(admin, "chat_call_screen_share", value)
+    assert r.status_code == 200, r.text
+    _wait_call_setting(admin, "screen_share", value, "showing a screen")
+
+
+# The picture each of this page's connections sends: what is on its picture line.
+SENT_PICTURES = """() => Array.from(window.GroupCalls._state.call.people.values(), (peer) => {
+    const t = peer.pc.getTransceivers().find((x) => x.receiver.track && x.receiver.track.kind === 'video');
+    return t && t.sender.track ? t.sender.track.kind : null;
+})"""
+
+
+@pytest.mark.parametrize("screen", [True, False], ids=["showing a screen on", "showing a screen off"])
+def test_with_video_calls_off_a_group_call_connects_with_sound(browsers, trio, admin, screen):
     _set_call_video(admin, False)
+    if not screen:
+        _set_screen_share(admin, False)
     try:
         title, _ = _team(trio)
         errors = []
@@ -1043,11 +1076,19 @@ def test_with_video_calls_off_a_group_call_connects_with_sound(browsers, trio, a
         _connected_within([a, b], 20)
         _sound_flows(a)
         _sound_flows(b)
+        for p in (a, b):              # no camera goes
+            assert p.evaluate(SENT_PICTURES) == [None]
+            assert p.evaluate("() => window.__tracks.filter((t) => t.kind === 'video' && t.readyState !== 'ended').length") == 0
         offers = [json.loads(x)["data"]["sdp"] for x in sent if x and '"offer"' in x]
-        assert offers and all("m=video" not in o or "a=sendrecv" not in o.split("m=video", 1)[1] for o in offers)
+        sendrecv = [o for o in offers if "m=video" in o and "a=sendrecv" in o.split("m=video", 1)[1]]
+        # Showing a screen on: the line is open both ways, so a screen shown later needs no new offer. Off too: no
+        # picture line that sends at all (the server would refuse it).
+        assert offers and (len(sendrecv) == len(offers) if screen else sendrecv == [])
         assert errors == [], errors
     finally:
         _set_call_video(admin, True)
+        if not screen:
+            _set_screen_share(admin, True)
 
 
 # The time a page waits for a connection before it offers again (CONNECT_MS in static/js/group_calls.js), in seconds.
@@ -1056,13 +1097,14 @@ CONNECT_S = 20
 
 def test_video_calls_turned_off_during_a_video_call_the_next_offer_has_no_picture_and_the_pair_connects(
         browsers, trio, admin):
-    """A video group call. bob's offers to ada are lost on the way while an administrator turns video calls off. His
-    next offer (a retry) must not carry a picture, which the server would refuse, and ada's answer neither: the pair
-    connects, with sound, and the cameras stop. Offers made while the switch is being made go once it is made, and the
-    server refuses those with a picture (the page then offers again without one): only offers and answers made after
-    the switch count. So the switch must be made before bob's page tries again, or the retry is not tested: the
-    password confirmations counted before this test are forgotten (at their limit the switch waits minutes), and the
-    test fails if the switch still took longer."""
+    """A video group call. bob's offers to ada are lost on the way while an administrator turns video calls and showing
+    a screen off (with either still on, a picture may go). His next offer (a retry) must not carry a picture, which the
+    server would refuse, and ada's answer neither: the pair connects, with sound, and the cameras stop. Offers made
+    while the switches are being made go once they are made, and the server refuses those with a picture (the page
+    then offers again without one): only offers and answers made after the switches count. So the switches must be
+    made before bob's page tries again, or the retry is not tested: the password confirmations counted before this
+    test are forgotten (at their limit a switch waits minutes), and the test fails if the switches still took
+    longer."""
     ada, bob, _ = trio
     title, _ = _team(trio)
     errors = []
@@ -1095,10 +1137,11 @@ def test_video_calls_turned_off_during_a_video_call_the_next_offer_has_no_pictur
             b.wait_for_timeout(100)
         forget_step_ups(admin)
         _set_call_video(admin, False)
+        _set_screen_share(admin, False)
         took = time.monotonic() - lost[0]
         switched = time.time() * 1000                   # the pages' clock (the computer's), before any offer goes
         off.append(1)
-        assert took < CONNECT_S - 2, f"retry not exercised: the switch was made {took:.1f} s after bob's first offer"
+        assert took < CONNECT_S - 2, f"retry not exercised: the switches were made {took:.1f} s after bob's first offer"
         _connected_within([a, b], 60)
         _sound_flows(a)
         _sound_flows(b)
@@ -1113,6 +1156,7 @@ def test_video_calls_turned_off_during_a_video_call_the_next_offer_has_no_pictur
             assert p.evaluate("() => window.__tracks.filter((t) => t.kind === 'video' && t.readyState !== 'ended').length") == 0
     finally:
         _set_call_video(admin, True)
+        _set_screen_share(admin, True)
     assert [e for e in errors if "Failed to load resource" not in e] == [], errors
 
 

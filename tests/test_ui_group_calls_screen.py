@@ -1,0 +1,192 @@
+"""UI: showing a screen in a group call (static/js/group_calls.js), with Chromium's own fake screen.
+
+Real browsers, each with a fake microphone and camera, and the browser's fake screen to show:
+
+  * someone shows their screen: everyone else sees it, also those who joined with sound only and a phone that cannot
+    show one itself (no Share button there); the screen takes the camera's place on each connection (one picture
+    line, nothing negotiated again), marked as detail, at most 1280 wide and 5 frames a second, at a capped rate;
+  * a second person pressing Share is told who shows theirs, and is never asked which screen; one whose page had not
+    heard yet is asked, then refused by the vault with the same words, and the screen chosen is let go at once;
+  * the browser's own Stop ends the share for everyone, and frees it for the next person;
+  * the sharer leaving ends their share for everyone, and frees it too;
+  * showing a screen turned off during a share stops it, and the button goes.
+"""
+import pytest
+from playwright.sync_api import expect
+
+from conftest import BASE_URL
+from test_api_calls import calls_on  # noqa: F401
+from test_api_group_calls import group_calls_on  # noqa: F401
+from test_ui_group_calls import TRACKS, _open, _sign_in, browsers, trio  # noqa: F401
+from test_ui_group_calls_setup import _connected_within, _join_button, _set_screen_share, _start, _team
+
+pytestmark = pytest.mark.ui
+
+# Counts each time the page asks the browser for a screen, and keeps the screens it was given.
+ASKED = """(() => {
+    window.__asked = 0;
+    window.__screens = [];
+    const md = navigator.mediaDevices;
+    if (!md || !md.getDisplayMedia) return;
+    const real = md.getDisplayMedia.bind(md);
+    md.getDisplayMedia = async (c) => {
+        window.__asked += 1;
+        const s = await real(c);
+        s.getTracks().forEach((t) => window.__screens.push(t));
+        return s;
+    };
+})();"""
+
+# A phone: the browser cannot show a screen.
+PHONE = """(() => {
+    Object.defineProperty(MediaDevices.prototype, 'getDisplayMedia', { value: undefined, configurable: true });
+})();"""
+
+# This page sees one person's screen: their tile first and across, with a picture.
+SEES_SCREEN = """(id) => {
+    const t = document.querySelector(`.group-call-tile[data-user="${id}"]`);
+    const v = t && t.querySelector('video');
+    return !!(t && t.classList.contains('is-screen') && v && !v.hidden && v.videoWidth > 0);
+}"""
+
+NO_SCREEN = "() => !document.querySelector('.group-call-tile.is-screen')"
+
+# What each of this page's connections sends on its picture line.
+PICTURE_LINES = """() => {
+    const c = window.GroupCalls._state.call;
+    const screen = c.screen && c.screen.getVideoTracks()[0];
+    return Array.from(c.people.values(), (peer) => {
+        const lines = peer.pc.getTransceivers().filter((t) => t.receiver.track && t.receiver.track.kind === 'video');
+        const s = lines[0].sender;
+        const e = (s.getParameters().encodings || [])[0] || {};
+        const st = s.track ? s.track.getSettings() : {};
+        return { lines: lines.length, screen: !!screen && s.track === screen, hint: s.track && s.track.contentHint,
+                 fps: e.maxFramerate, rate: e.maxBitrate, scale: e.scaleResolutionDownBy, width: st.width,
+                 frameRate: st.frameRate, direction: lines[0].currentDirection };
+    });
+}"""
+
+# The browser's own Stop (its bar): the track ends.
+BROWSER_STOP = """() => {
+    const t = window.GroupCalls._state.call.screen.getVideoTracks()[0];
+    t.stop();
+    t.dispatchEvent(new Event('ended'));
+}"""
+
+
+def _page(browser, user, errors, *scripts):
+    ctx = browser.new_context(base_url=BASE_URL, permissions=["microphone", "camera"])
+    # A page's own scripts first: one that takes away showing a screen comes before the counting wraps it.
+    for s in (TRACKS,) + scripts + (ASKED,):
+        ctx.add_init_script(s)
+    page = ctx.new_page()
+    page.on("pageerror", lambda e: errors.append(f"{user['_username']}: {e}"))
+    page.on("console", lambda m: errors.append(f"{user['_username']}: {m.text}")
+            if m.type == "error" and "Failed to load resource" not in m.text else None)
+    _sign_in(page, user)
+    return page
+
+
+def _share_button(page):
+    return page.locator(".group-call-stage").get_by_role("button", name="Show your screen")
+
+
+def _sees(page, user_id, timeout=20000):
+    page.wait_for_function(SEES_SCREEN, arg=user_id, timeout=timeout)
+
+
+def _toast(page, text):
+    expect(page.locator("#toast-container .toast", has_text=text).first).to_be_visible(timeout=10000)
+
+
+def test_a_screen_shown_reaches_everyone_one_at_a_time(browsers, trio):  # noqa: F811
+    ada, bob, cyd = trio
+    title, _ = _team(trio)
+    errors = []
+    a = _page(browsers[0], ada, errors)
+    b = _page(browsers[1], bob, errors)
+    d = _page(browsers[2], cyd, errors, PHONE)
+    for p in (a, b, d):
+        _open(p, title)
+    # Everyone with sound only.
+    _start(a)
+    _join_button(b).click()
+    _join_button(d).click()
+    _connected_within([a, b, d], 30)
+
+    # A phone watches: no Share button there.
+    expect(_share_button(a)).to_be_visible()
+    phone_share = d.locator(".group-call-stage .call-btn[aria-label='Show your screen']")
+    expect(phone_share).to_have_count(1)
+    expect(phone_share).to_be_hidden()
+
+    _share_button(a).click()
+    _sees(b, ada["id"])
+    _sees(d, ada["id"])
+    expect(a.locator(".group-call-stage").get_by_role("button", name="Stop showing your screen")).to_be_visible()
+    lines = a.evaluate(PICTURE_LINES)
+    assert len(lines) == 2, lines
+    for line in lines:
+        assert line["lines"] == 1 and line["screen"], line             # in the camera's place, on the one line
+        assert line["hint"] == "detail" and line["fps"] == 5 and line["rate"] == 500000, line
+        assert line["scale"] >= 1 and line["width"] <= 1280 and line["frameRate"] <= 5, line
+
+    # bob would show his: told who shows one, and never asked which screen.
+    _share_button(b).click()
+    _toast(b, f"{ada['_username']} is showing their screen")
+    assert b.evaluate("() => window.__asked") == 0
+    assert b.evaluate("() => window.GroupCalls._state.call.sharing") is False
+    # Had bob's page not heard yet that ada shows hers: he is asked which screen, the vault refuses with the same
+    # words, and the screen he chose is let go at once.
+    b.evaluate("(id) => { window.GroupCalls._state.call.people.get(id).state.screen = false; }", ada["id"])
+    b.locator("#toast-container .toast").evaluate_all("(nodes) => nodes.forEach((n) => n.remove())")
+    _share_button(b).click()
+    _toast(b, f"{ada['_username']} is showing their screen")
+    assert b.evaluate("() => window.__asked") == 1
+    b.wait_for_function("() => window.__screens.length === 1 && window.__screens.every((t) => t.readyState === 'ended')",
+                        timeout=10000)
+    assert b.evaluate("() => window.GroupCalls._state.call.sharing") is False
+
+    # The browser's own Stop: ended for everyone, and bob may show his now.
+    a.evaluate(BROWSER_STOP)
+    for p in (b, d):
+        p.wait_for_function(NO_SCREEN, timeout=15000)
+    expect(_share_button(a)).to_be_visible()
+    _share_button(b).click()
+    _sees(a, bob["id"])
+    _sees(d, bob["id"])
+
+    # bob leaves: his share ends with him, and ada may show hers again.
+    b.locator(".group-call-stage").get_by_role("button", name="Leave the call").click()
+    for p in (a, d):
+        p.wait_for_function(NO_SCREEN, timeout=15000)
+    assert b.evaluate("() => window.__tracks.filter((t) => t.readyState !== 'ended').length") == 0
+    _share_button(a).click()
+    _sees(d, ada["id"])
+    assert errors == [], errors
+
+
+def test_showing_a_screen_turned_off_during_a_share_stops_it(browsers, trio, admin):  # noqa: F811
+    ada, bob, _ = trio
+    title, _ = _team(trio)
+    errors = []
+    a = _page(browsers[0], ada, errors)
+    b = _page(browsers[1], bob, errors)
+    for p in (a, b):
+        _open(p, title)
+    _start(a)
+    _join_button(b).click()
+    _connected_within([a, b], 30)
+    _share_button(a).click()
+    _sees(b, ada["id"])
+    _set_screen_share(admin, False)
+    try:
+        # The next word the tab says it is there (every 15 s) learns it.
+        a.wait_for_function("() => !window.GroupCalls._state.call.sharing", timeout=25000)
+        _toast(a, "Showing a screen was turned off on this vault.")
+        b.wait_for_function(NO_SCREEN, timeout=15000)
+        expect(a.locator(".group-call-stage .call-btn[aria-label='Show your screen']")).to_be_hidden()
+        assert a.evaluate("() => window.GroupCalls._state.call.screen") is None
+    finally:
+        _set_screen_share(admin, True)
+    assert errors == [], errors

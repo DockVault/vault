@@ -200,17 +200,18 @@ with the chat's messages (`chat_retention_days`). Never the content. See `docs/d
 
 `chat_group_calls` and `chat_group_call_participants`: a group call (its conversation, who started it, audio or
 video, when it began and ended) and each person's place in it (their tab name, when they joined, were last heard
-from and left, and since when that tab showed its screen, while it did). Kept and deleted as `chat_calls`; a call everyone left without a word (every place silent for ten
-minutes) is ended by the pruner on every pass (it deletes nothing, so neither the chat's retention nor the hold switch
-stops it).
+from and left, and since when that tab showed its screen, while it did). Kept and deleted as `chat_calls`; a call
+everyone left without a word (every place silent for ten minutes) is ended by the pruner on every pass (it deletes
+nothing, so neither the chat's retention nor the hold switch stops it).
 
 The release that ships this adds three tables, `chat_calls`, `chat_group_calls` and `chat_group_call_participants`,
 made at the first start (new tables need no step of `_run_lightweight_migrations`, which adds columns to tables that
-exist; a column added since to `chat_group_call_participants`, `sharing_at`, is added there for a database an
-earlier build of this release made). Its entry in `docs/upgrade-matrix.json` (the version's notes, their "Schema:" sentence) and its release notes
-are written at the release. Going back to 0.39.1 needs no restore and no row in `data_requirements`: 0.39.1 serves no
-chats, so these rows are not read there and open nothing again, and the database's own cascades remove a deleted
-account's or conversation's rows; a call left going on is ended by the sweep once this release runs again.
+exist; a column added since to `chat_group_call_participants`, `sharing_at`, is added there for a database an earlier
+build of this release made). Its entry in `docs/upgrade-matrix.json` (the version's notes, their "Schema:" sentence)
+and its release notes are written at the release. Going back to 0.39.1 needs no restore and no row in
+`data_requirements`: 0.39.1 serves no chats, so these rows are not read there and open nothing again, and the
+database's own cascades remove a deleted account's or conversation's rows; a call left going on is ended by the sweep
+once this release runs again.
 
 ## 5a. Group calls (preview)
 
@@ -241,6 +242,29 @@ places went silent, a word from a tab with no place of its own (its place ended 
 leave from someone with no place left, is taken for the server hearing again. The places still silent then count 45 s more (the card shows them, and their people look busy), and
 nothing is ended as abandoned for 10 minutes. A member could do the same on purpose every 10 minutes; it takes a
 quiet vault, and any tab heard from in the 30 s before stops it.
+
+**Showing a screen.** One person at a time shows a screen, a window or a tab, while the administrator's "Showing a
+screen in calls" is on; the server refuses it while that is off, and refuses any picture only while video and showing
+a screen are both off. The browser asks which screen within the press (browsers ask only then), then the page asks
+the server (`POST /chat/group-calls/{id}/screen`), which notes it on the person's place (`sharing_at`) under the
+call's locks, so two people pressing at once cannot both show one: the second is told who shows theirs, and the
+screen they chose is let go. A page that already knows someone shows one says so without asking which screen. The
+share ends with the place (Leave, the tab closed, moved to another tab, silent for 45 s, its person removed or
+suspended, the call ended), when its person stops it, when the browser's own Stop ends the capture, and when the
+setting is turned off (the tab's next word that it is there learns it). Only the people in the call are told who
+shows a screen. Phones watch: the button is not shown where the browser cannot capture a screen.
+
+The screen takes the camera's place on each connection rather than going beside it, so each person still sends one
+picture, and the camera (or nothing) goes back when the share ends. It is sent once to each other person, so it is
+kept small: marked as detail (text stays sharp; the frame rate gives way first), at most 1280 wide, 5 frames a second
+and 500 kbit/s to each other person, so a six-person call takes at most 2.5 Mbit/s of the sharer's upload.
+
+Decided: every connection has a picture line open both ways from the start while pictures are allowed (video or
+showing a screen on), with nothing on it until there is a camera or a screen, so someone who joined with sound only
+sees a screen shown, and can show one, and a share only swaps what the line carries (`replaceTrack`). Offering again
+on each connection when a share starts and stops would take up to five offer and answer exchanges through the server
+each time, break the rule that one side of each pair offers (the sharer would offer to those who offered to them) and
+let offers cross; an empty line costs a few lines of each session description and nothing on the network.
 
 The relay's quota is per person (the credential's name is the person's, for a while). Each connection takes one
 relay allocation for each relay address offered (UDP and TCP) and each network the device uses, for the whole call,
@@ -273,7 +297,10 @@ What is in use: the relay's log records no allocation at the level it runs at (i
 ## 6. Not built, and why
 
 - **Group calls beyond six, and with less upload**: a mesh sends each picture once to each other person, so it stays
-  small (320x180, 15 frames a second); larger calls need a media server (SFU).
+  small (320x180, 15 frames a second; a screen at most 1280 wide, 5 frames a second); larger calls need a media server
+  (SFU).
+- **A media server for bigger calls**, when built, is optional per deployment; calls fall back to the mesh, up to six
+  people, while it is down.
 - **Post-quantum protection of the call's media.** WebRTC's keys are agreed by the browsers in DTLS. Post-quantum key
   agreement there needs DTLS 1.3 with ML-KEM in both browsers; browsers are adding it, but it is not yet on by
   default everywhere (Firefox turned it off by default for WebRTC after handshakes stalled through relays), and a

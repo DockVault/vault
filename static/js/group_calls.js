@@ -24,6 +24,12 @@
  * Pictures are small (320x180 at 15 frames a second, at most about 250 kbit/s to each other person), as each browser
  * sends its picture once to each other person.
  *
+ * One person at a time shows a screen (the server keeps who: POST /chat/group-calls/{id}/screen, once the browser has
+ * asked which screen; someone whose page knows another person shows one is told at once). It takes the camera's place on each connection's picture line, so nothing is
+ * negotiated again and nobody sends both; at most 1280 wide, 5 frames a second and about 500 kbit/s to each other
+ * person, marked as detail so text stays sharp. Every connection carries a picture line from the start, open both ways
+ * while pictures are allowed, so someone who joined with sound only sees a screen shown, and can show one.
+ *
  * Nothing here uses markup strings: every node is built with createElement and textContent.
  */
 (function () {
@@ -35,6 +41,10 @@
         return Array.from(a, (b) => ('0' + b.toString(16)).slice(-2)).join('');
     })();
     const MAX_VIDEO_BITRATE = 250000;
+    // A screen shown: sent once to each other person, so kept small (text stays sharp: it is marked as detail).
+    const SCREEN_BITRATE = 500000;
+    const SCREEN_FPS = 5;
+    const SCREEN_WIDTH = 1280;
     // How long a replaced connection is given to free its relay allocations before the new one gathers its own.
     const RELEASE_MS = 1200;
     // A connection not up this long after an offer is offered again (with new network addresses), at most this
@@ -359,6 +369,17 @@
         render(call);
     }
 
+    // A picture is allowed while video calls or showing a screen are on (the server refuses one with both off).
+    function pictureAllowed(cfg) {
+        const c = cfg || G.config || {};
+        return c.video !== false || c.screen_share !== false;
+    }
+
+    // Whether this browser can show a screen: phones have no getDisplayMedia (they watch one shown).
+    function canShowScreen() {
+        return !!(navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function');
+    }
+
     // Whether a session description sends a picture: an open video line that sends (as the server reads it).
     function sendsPicture(sdp) {
         let video = false, open = false, dir = null, sending = false;
@@ -381,23 +402,28 @@
         return sending;
     }
 
-    // Video calls were turned off during the call: the camera stops, and no connection sends a picture any more
-    // (the server refuses a setup message that would). The call goes on with sound.
-    function stopPictures(call) {
+    // Video calls, or showing a screen, turned off during the call (``cfg``: the settings as read again). Video off:
+    // the camera stops, and a screen shown goes on. Both off: the screen stops too, and no connection sends a picture
+    // any more (the server refuses a setup message that would). The call goes on with sound.
+    function stopPictures(call, cfg) {
         if (G.call !== call) return;
-        const cams = call.local.getVideoTracks();
-        call.people.forEach((peer) => {
-            peer.pc.getTransceivers().forEach((t) => {
-                const kind = t.receiver && t.receiver.track && t.receiver.track.kind;
-                if (kind !== 'video' || t.stopped || t.currentDirection === 'stopped') return;
+        const c = cfg || G.config || {};
+        const pictures = pictureAllowed(c);
+        if (!pictures && call.sharing) stopScreen(call, 'Showing a screen was turned off on this vault.');
+        if (!pictures) {
+            call.people.forEach((peer) => {
+                const t = pictureLine(peer);
+                if (!t) return;
                 if (t.sender.track) t.sender.replaceTrack(null).catch(() => {});
                 t.direction = 'recvonly';
             });
-        });
+        }
+        const cams = c.video === false ? call.local.getVideoTracks() : [];
         if (!cams.length) return;
         cams.forEach((t) => { try { t.stop(); } catch (_) { /* gone */ } call.local.removeTrack(t); });
         call.camOn = false;
         if (call.camBtn) call.camBtn.hidden = true;
+        if (pictures) swapPicture(call);
         sendState(call);
         render(call);
         toast('Video calls were turned off on this vault: the call goes on with sound.', 'info');
@@ -437,7 +463,7 @@
             id: null, conversationId: String(conversationId), kind, people: new Map(), local: null, muted: false,
             camOn: false, ice: cfg.ice_servers || [], timers: [], startedAt: Date.now(), view: 'full', root: null,
             tiles: new Map(), selfTile: null, gen: Math.random(), released: new Map(), early: new Map(),
-            queue: [], queueFull: false, warned: false, moves: [],
+            queue: [], queueFull: false, warned: false, moves: [], sharing: false, screen: null, screenBusy: false,
             // The calls of this conversation told as ended while the answer was on its way.
             ended: new Set(),
             // Network addresses hidden when the call began, or since (the answers to the join and to each word that
@@ -540,6 +566,9 @@
         call.people.forEach((peer) => closePeer(peer));
         call.people.clear();
         stopStream(call.local);
+        stopStream(call.screen);          // a screen shown ends with the call (the server ends it with the place)
+        call.screen = null;
+        call.sharing = false;
         if (call.root) call.root.remove();
         call.root = null;
         renderBars(call.conversationId);
@@ -575,7 +604,8 @@
         let out;
         const asked = Date.now();
         try {
-            out = await post(`/chat/group-calls/${encodeURIComponent(call.id)}/alive`, { device: DEVICE });
+            // Whether this tab shows its screen: a stop lost on the way is said again here.
+            out = await post(`/chat/group-calls/${encodeURIComponent(call.id)}/alive`, { device: DEVICE, sharing: !!call.sharing });
         } catch (e) {
             if (e && (e.status === 404 || e.status === 403)) {
                 // Turned off (403) or no longer a member (404, taken out already): leave, so the call ends with the
@@ -589,7 +619,20 @@
         }
         if (G.call !== call || !out || !out.call) return;
         if (out.relay_only) call.relayOnly = true;      // hidden during the call: the next connections use the relay
+        // Showing a screen turned off during the call: the screen shown stops, and the button goes.
+        if (G.config && typeof out.screen_share === 'boolean') G.config.screen_share = out.screen_share;
+        if (out.screen_share === false && call.sharing) stopScreen(call, 'Showing a screen was turned off on this vault.');
+        else if (out.screen_share === false) render(call);
         const c = out.call;
+        // Someone else shows a screen, by the vault's record, while this tab shows one: one at a time, so this one
+        // stops. The record shows none (a word of this tab's that it showed none, sent just before it began, came
+        // after): this tab asks again.
+        if (call.sharing && c.sharing && String(c.sharing) !== me()) stopScreen(call, 'Someone else is showing their screen now.');
+        else if (call.sharing && !c.sharing && out.screen_share !== false) {
+            post(screenPath(call), { device: DEVICE, on: true }).catch((e) => {
+                if (G.call === call && e && e.status === 409) stopScreen(call, e.message);
+            });
+        }
         if (c.state !== 'active') { finish(call); toast('The group call ended.', 'info'); return; }
         const mine = (c.people || []).find((p) => String(p.user_id) === me());
         if (!mine || mine.device !== DEVICE) {
@@ -611,26 +654,62 @@
 
     // ------------------------------------------------------------------ the connections
 
-    function limitPicture(t) {
+    // What the picture line of each connection may carry: the camera's small picture, or a screen shown.
+    function pictureLimits(call) {
+        const track = call.sharing && call.screen ? call.screen.getVideoTracks()[0] : null;
+        if (!track) return { maxBitrate: MAX_VIDEO_BITRATE, maxFramerate: 15, scaleResolutionDownBy: 1 };
+        const width = (track.getSettings && track.getSettings().width) || SCREEN_WIDTH;
+        return { maxBitrate: SCREEN_BITRATE, maxFramerate: SCREEN_FPS, scaleResolutionDownBy: Math.max(1, width / SCREEN_WIDTH) };
+    }
+
+    function limitPicture(call, sender) {
         try {
-            const p = t.sender.getParameters();
-            p.encodings = (p.encodings && p.encodings.length ? p.encodings : [{}]).map((x) => Object.assign(x, { maxBitrate: MAX_VIDEO_BITRATE, maxFramerate: 15 }));
-            t.sender.setParameters(p).catch(() => {});
+            const p = sender.getParameters();
+            const want = pictureLimits(call);
+            p.encodings = (p.encodings && p.encodings.length ? p.encodings : [{}]).map((x) => Object.assign(x, want));
+            sender.setParameters(p).catch(() => {});
         } catch (_) { /* the browser's own limits apply */ }
     }
 
-    // The answering side: its microphone and camera go on the lines of the offer it has just applied.
+    // The picture line of a connection (one per connection, made with it).
+    function pictureLine(peer) {
+        return peer.pc.getTransceivers().find((t) => t.receiver && t.receiver.track && t.receiver.track.kind === 'video'
+            && !t.stopped && t.currentDirection !== 'stopped') || null;
+    }
+
+    // What this page sends on the picture line: the screen it shows, else its camera while video calls are on.
+    function outgoingPicture(call) {
+        if (call.sharing && call.screen) return call.screen.getVideoTracks()[0] || null;
+        return (G.config || {}).video !== false ? (call.local.getVideoTracks()[0] || null) : null;
+    }
+
+    // The picture each connection sends changed (a screen shown or stopped, the camera gone): the line stays, only
+    // what goes on it changes (no new negotiation).
+    function swapPicture(call) {
+        const track = outgoingPicture(call);
+        call.people.forEach((peer) => {
+            const t = pictureLine(peer);
+            if (!t) return;
+            const set = t.sender.track === track ? Promise.resolve() : t.sender.replaceTrack(track);
+            set.then(() => limitPicture(call, t.sender)).catch(() => {});
+        });
+    }
+
+    // The answering side: its microphone and its picture (camera or screen) go on the lines of the offer it has just
+    // applied. The picture line is open both ways while pictures are allowed, even with nothing on it yet: a screen
+    // shown later, or by someone who joined with sound only, then needs no new negotiation.
     async function attachLocal(call, peer) {
         const mic = call.local.getAudioTracks()[0] || null;
-        const cam = (G.config || {}).video !== false ? (call.local.getVideoTracks()[0] || null) : null;
+        const pic = outgoingPicture(call);
+        const pictures = pictureAllowed();
         for (const t of peer.pc.getTransceivers()) {
             const kind = t.receiver && t.receiver.track && t.receiver.track.kind;
-            const track = kind === 'audio' ? mic : (kind === 'video' ? cam : null);
+            const track = kind === 'audio' ? mic : (kind === 'video' ? (pictures ? pic : null) : null);
             if (!kind || t.stopped || t.currentDirection === 'stopped') continue;
             if (t.sender.track !== track) { try { await t.sender.replaceTrack(track); } catch (_) { /* gone */ } }
             if (track && typeof t.sender.setStreams === 'function') { try { t.sender.setStreams(call.local); } catch (_) { /* older browser */ } }
-            t.direction = track ? 'sendrecv' : 'recvonly';
-            if (kind === 'video' && track) limitPicture(t);
+            t.direction = (kind === 'video' ? pictures : !!track) ? 'sendrecv' : 'recvonly';
+            if (kind === 'video' && pictures) limitPicture(call, t.sender);
         }
     }
 
@@ -646,7 +725,7 @@
         });
         const peer = {
             userId, device, pc, dc: null, stream: new MediaStream(), pending: [], chain: Promise.resolve(),
-            state: { mic: true, cam: false }, connected: false, retries: 0, offerer: false, outbox: [],
+            state: { mic: true, cam: false, screen: false }, connected: false, retries: 0, offerer: false, outbox: [],
             createdAt: Date.now(), gen: ++connections, remoteGen: null, unreachable: false,
             flushTimer: null, connectTimer: null, giveUpTimer: null, dropTimer: null,
         };
@@ -655,7 +734,7 @@
         peer.dc.onmessage = (e) => {
             let msg = null;
             try { msg = JSON.parse(e.data); } catch (_) { return; }
-            if (msg && msg.t === 'state') { peer.state = { mic: !!msg.mic, cam: !!msg.cam }; render(call); }
+            if (msg && msg.t === 'state') { peer.state = { mic: !!msg.mic, cam: !!msg.cam, screen: !!msg.screen }; render(call); }
         };
         // The candidates found in the same moment go together (one request for many), as a mesh finds many.
         pc.onicecandidate = (e) => {
@@ -706,12 +785,15 @@
             const mic = call.local.getAudioTracks()[0];
             // No microphone left (unplugged, and the browser has no other one): a sound line that only receives.
             pc.addTransceiver(mic || 'audio', mic ? { direction: 'sendrecv', streams: [call.local] } : { direction: 'recvonly' });
-            const cam = call.local.getVideoTracks()[0];
-            // A group call shares no screen: a picture line only while video calls are on (the server refuses
-            // an offer that sends one while they are off).
-            const pictures = (G.config || {}).video !== false;
-            if (pictures) limitPicture(pc.addTransceiver(cam || 'video', { direction: 'sendrecv', streams: [call.local] }));
-            else pc.addTransceiver('video', { direction: 'recvonly' });
+            // A picture line open both ways while pictures are allowed (video calls or showing a screen on: the
+            // server refuses an offer that sends one while both are off), with the camera or the screen shown on it,
+            // or nothing yet.
+            const pic = outgoingPicture(call);
+            if (pictureAllowed()) {
+                pc.addTransceiver(pic || 'video', { direction: 'sendrecv', streams: [call.local], sendEncodings: [pictureLimits(call)] });
+            } else {
+                pc.addTransceiver('video', { direction: 'recvonly' });
+            }
         }
         const early = call.early.get(userId + '|' + device);
         if (early) { peer.pending.push(...early); call.early.delete(userId + '|' + device); }
@@ -764,14 +846,14 @@
     async function pictureRefused(call, peer, type, e) {
         const cfg = await freshConfig();
         if (G.call !== call) return;
-        if (cfg.video !== false) {
+        if (pictureAllowed(cfg)) {
             if (!call.warned) {
                 call.warned = true;
                 toast((e && e.message) || 'The vault refused part of the call setup.', 'error');
             }
             return;
         }
-        stopPictures(call);
+        stopPictures(call, cfg);
         if (type !== 'offer' || !peer.offerer || peer.offeredWithoutPicture || call.people.get(peer.userId) !== peer) return;
         peer.offeredWithoutPicture = true;
         try {
@@ -785,7 +867,7 @@
         const list = peer ? [peer] : Array.from(call.people.values());
         list.forEach((p) => {
             if (p.dc && p.dc.readyState === 'open') {
-                try { p.dc.send(JSON.stringify({ t: 'state', mic: !call.muted, cam: call.camOn })); } catch (_) { /* closed */ }
+                try { p.dc.send(JSON.stringify({ t: 'state', mic: !call.muted, cam: call.camOn, screen: !!call.sharing })); } catch (_) { /* closed */ }
             }
         });
     }
@@ -846,7 +928,7 @@
             // The settings read again first: an offer with a picture, once video calls were turned off, is refused.
             const cfg = await freshConfig();
             if (G.call !== call || call.people.get(peer.userId) !== peer) return;
-            if (cfg.video === false) stopPictures(call);
+            if (cfg.video === false || !pictureAllowed(cfg)) stopPictures(call, cfg);
             const o = await peer.pc.createOffer({ iceRestart: true });
             await peer.pc.setLocalDescription(o);
             await send(call, peer, { type: 'offer', sdp: peer.pc.localDescription.sdp });
@@ -933,12 +1015,13 @@
                 if (!peer) peer = addPeer(call, from, ev.device, false);
             }
             if (gen !== null) peer.remoteGen = gen;
-            // An offer that sends no picture, while this side would send one: video calls may have been turned off
-            // since the settings were read (the server would refuse the answer). Read them again first.
-            if ((G.config || {}).video !== false && !sendsPicture(data.sdp)) {
+            // An offer that sends no picture, while this side would send one: video calls and showing a screen may
+            // have been turned off since the settings were read (the server would refuse the answer). Read them again
+            // first.
+            if (pictureAllowed() && !sendsPicture(data.sdp)) {
                 const cfg = await freshConfig();
                 if (G.call !== call) return;
-                if (cfg.video === false) stopPictures(call);
+                if (cfg.video === false || !pictureAllowed(cfg)) stopPictures(call, cfg);
             }
             try {
                 await peer.pc.setRemoteDescription({ type: 'offer', sdp: data.sdp });
@@ -1035,8 +1118,12 @@
         call.micBtn = roundButton('', 'mic', 'Mute', () => toggleMute(call));
         call.camBtn = roundButton('', 'video', 'Turn the camera off', () => toggleCam(call));
         if (!call.local.getVideoTracks().length) call.camBtn.hidden = true;
+        // Showing a screen: where the browser can (not on a phone) and while the vault allows it.
+        call.screenBtn = roundButton('', 'monitor', 'Show your screen', () => toggleScreen(call));
+        call.screenBtn.setAttribute('aria-pressed', 'false');
+        call.screenBtn.hidden = !canShowScreen() || (G.config || {}).screen_share === false;
         const hang = roundButton('is-danger is-wide', 'phone-off', 'Leave the call', () => leave());
-        controls.append(call.micBtn, call.camBtn, hang);
+        controls.append(call.micBtn, call.camBtn, call.screenBtn, hang);
         stage.append(top, main, controls);
         stage.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); shrinkStage(); } });
         root.appendChild(stage);
@@ -1078,7 +1165,11 @@
         mic.hidden = true;
         const weak = el('span', 'group-call-weak', 'Connecting');
         weak.hidden = true;
-        cap.append(name, mic, weak);
+        const shown = el('span', 'group-call-shown');
+        shown.appendChild(icon('monitor'));
+        shown.appendChild(el('span', null, self ? 'Your screen' : 'Screen'));
+        shown.hidden = true;
+        cap.append(name, mic, shown, weak);
         tile.append(video, avatar, cap);
         // The pair cannot connect: said plainly, with one button that tries that pair again.
         let note = null;
@@ -1100,7 +1191,7 @@
             tile.appendChild(audio);
         }
         call.grid.appendChild(tile);
-        const t = { tile, video, avatar, mic, weak, audio, note };
+        const t = { tile, video, avatar, mic, weak, audio, note, shown };
         if (self) {
             video.srcObject = call.local;
             video.classList.add('is-mirror');
@@ -1121,9 +1212,14 @@
             if (t.video.srcObject !== peer.stream) t.video.srcObject = peer.stream;
             if (t.audio && t.audio.srcObject !== peer.stream) t.audio.srcObject = peer.stream;
             const v = peer.stream.getVideoTracks().find((x) => x.readyState === 'live' && !x.muted);
-            const showPicture = !!v && peer.state.cam;
+            const showPicture = !!v && (peer.state.cam || peer.state.screen);
             t.video.hidden = !showPicture;
             t.avatar.hidden = showPicture;
+            // A screen shown: its tile first, across the call, the whole screen in view.
+            const screen = !!v && peer.state.screen;
+            t.tile.classList.toggle('is-screen', screen);
+            t.shown.hidden = !screen;
+            t.tile.setAttribute('aria-label', screen ? `${nameOf(call.conversationId, uid)} is showing their screen` : nameOf(call.conversationId, uid));
             t.mic.hidden = peer.state.mic;
             t.weak.hidden = peer.connected || peer.unreachable;
             t.note.hidden = !peer.unreachable;
@@ -1131,9 +1227,16 @@
         });
         const self = call.tiles.get('self');
         if (self) {
+            // While this page shows its screen, its own tile shows what the others see.
+            const showing = !!(call.sharing && call.screen);
+            const source = showing ? call.screen : call.local;
+            if (self.video.srcObject !== source) self.video.srcObject = source;
+            self.video.classList.toggle('is-mirror', !showing);
+            self.tile.classList.toggle('is-showing', showing);
+            self.shown.hidden = !showing;
             const camLive = call.camOn && call.local.getVideoTracks().some((x) => x.enabled && x.readyState === 'live');
-            self.video.hidden = !camLive;
-            self.avatar.hidden = camLive;
+            self.video.hidden = !(camLive || showing);
+            self.avatar.hidden = camLive || showing;
             self.mic.hidden = !call.muted;
         }
         const n = call.people.size + 1;
@@ -1158,6 +1261,13 @@
             call.camBtn.title = call.camOn ? 'Turn the camera off' : 'Turn the camera on';
             call.camBtn.setAttribute('aria-label', call.camBtn.title);
         }
+        if (call.screenBtn) {
+            call.screenBtn.hidden = !call.sharing && (!canShowScreen() || (G.config || {}).screen_share === false);
+            call.screenBtn.classList.toggle('is-active', !!call.sharing);
+            call.screenBtn.title = call.sharing ? 'Stop showing your screen' : 'Show your screen';
+            call.screenBtn.setAttribute('aria-label', call.screenBtn.title);
+            call.screenBtn.setAttribute('aria-pressed', String(!!call.sharing));
+        }
     }
 
     function tick(call) {
@@ -1171,6 +1281,79 @@
         call.local.getAudioTracks().forEach((t) => { t.enabled = !call.muted; });
         sendState(call);
         render(call);
+    }
+
+    // ------------------------------------------------------------------ showing a screen
+
+    // One press at a time: a second press while the vault or the browser asks would start a second capture.
+    async function toggleScreen(call) {
+        if (G.call !== call || !call.id || call.screenBusy) return;
+        call.screenBusy = true;
+        try {
+            if (call.sharing) await stopScreen(call);
+            else await startScreen(call);
+        } finally { call.screenBusy = false; }
+    }
+
+    function screenPath(call) { return `/chat/group-calls/${encodeURIComponent(call.id)}/screen`; }
+
+    async function startScreen(call) {
+        if (!canShowScreen()) { toast('This browser cannot show a screen.', 'info'); return; }
+        // Someone else shows theirs (their page said so): told at once, never asked which screen.
+        const other = Array.from(call.people.values()).find((p) => p.state.screen);
+        if (other) {
+            toast(`${nameOf(call.conversationId, other.userId)} is showing their screen. One person at a time can show a screen in a group call.`, 'info');
+            return;
+        }
+        // The browser asks which screen at once, within the press (browsers ask only then); the vault after, as it
+        // keeps who shows one.
+        let stream = null;
+        try {
+            stream = await navigator.mediaDevices.getDisplayMedia({
+                video: { width: { max: SCREEN_WIDTH }, height: { max: SCREEN_WIDTH }, frameRate: { max: SCREEN_FPS } },
+                audio: false,
+            });
+        } catch (_) { return; }                         // the person chose nothing
+        const track = stream.getVideoTracks()[0];
+        if (G.call !== call || !track) { stopStream(stream); return; }
+        try { track.contentHint = 'detail'; } catch (_) { /* not supported: the browser's own choice */ }
+        try {
+            await post(screenPath(call), { device: DEVICE, on: true });
+        } catch (e) {
+            stopStream(stream);
+            toast((e && e.message) || 'Your screen could not be shown.', e && e.status === 409 ? 'info' : 'error');
+            return;
+        }
+        // Left meanwhile (the place, and its share, ended with it), or stopped from the browser's own bar already.
+        if (G.call !== call || track.readyState === 'ended') {
+            stopStream(stream);
+            if (G.call === call) post(screenPath(call), { device: DEVICE, on: false }).catch(() => {});
+            return;
+        }
+        // The browser's own Stop (its bar, or the window shown closed) ends the share as the button does.
+        track.addEventListener('ended', () => { if (G.call === call && call.screen === stream) stopScreen(call); });
+        call.screen = stream;
+        call.sharing = true;
+        swapPicture(call);
+        sendState(call);
+        render(call);
+    }
+
+    // Stop showing the screen: the camera (or nothing) goes back on each connection, and the vault is told (a stop
+    // lost on the way is said again by the tab's next word that it is there). ``why``: said to the person, when the
+    // page stopped it itself.
+    async function stopScreen(call, why) {
+        if (!call.sharing && !call.screen) return;
+        const stream = call.screen;
+        call.screen = null;
+        call.sharing = false;
+        stopStream(stream);
+        if (G.call !== call) return;
+        swapPicture(call);
+        sendState(call);
+        render(call);
+        if (why) toast(why, 'info');
+        try { await post(screenPath(call), { device: DEVICE, on: false }); } catch (_) { /* said again when alive */ }
     }
 
     function toggleCam(call) {

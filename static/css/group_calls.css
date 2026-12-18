@@ -112,3 +112,13 @@
 .group-call-stage.is-mini .call-controls { padding: .45rem .6rem .6rem; }
 .group-call-stage.is-mini .call-controls .call-btn { width: 38px; height: 38px; }
 .group-call-stage.is-mini .call-controls .call-btn.is-wide { width: 54px; }
+
+/* A screen shown: its tile first, across the call, the whole screen in view (not cropped, not mirrored). One's own
+   screen shown stays in one's own tile. */
+.group-call-tile.is-screen { grid-column: 1 / -1; grid-row: span 2; order: -1; }
+.group-call-tile.is-screen .group-call-video, .group-call-tile.is-showing .group-call-video { object-fit: contain; }
+.group-call-shown { display: inline-flex; align-items: center; gap: .25rem; color: var(--call-dim); }
+.group-call-shown .icon { width: 12px; height: 12px; }
+.group-call-shown[hidden] { display: none; }
+/* A control this page does not offer (no camera, no way to show a screen): gone, not just inert. */
+.group-call-stage .call-btn[hidden] { display: none; }
