@@ -197,8 +197,9 @@ with the chat's messages (`chat_retention_days`). Never the content. See `docs/d
 
 `chat_group_calls` and `chat_group_call_participants`: a group call (its conversation, who started it, audio or
 video, when it began and ended) and each person's place in it (their tab name, when they joined, were last heard
-from and left). Kept and deleted as `chat_calls`; a call everyone left without a word is ended by the pruner on every
-pass (it deletes nothing, so neither the chat's retention nor the hold switch stops it).
+from and left). Kept and deleted as `chat_calls`; a call everyone left without a word (every place silent for ten
+minutes) is ended by the pruner on every pass (it deletes nothing, so neither the chat's retention nor the hold switch
+stops it).
 
 The release that ships this adds three tables, `chat_calls`, `chat_group_calls` and `chat_group_call_participants`,
 made at the first start (new tables need no step of `_run_lightweight_migrations`, which adds columns to tables that
@@ -216,7 +217,10 @@ sends their sound and picture to every other person in the call, so a phone on m
 may struggle as the call grows. Each browser connects to each other one (a mesh): the one
 who joins offers to each person already in the call, so for each two people exactly one side offers. A person holds
 one place at a time, across two-person and group calls; a reload or another window moves the place there. The place
-of someone removed from the conversation counts no more at once, and is ended by the next request that looks.
+of someone removed from the conversation counts no more at once, and is ended by the next request that looks. A tab
+says it is there every 15 s; a place silent for 45 s has left. No place is taken for silent for the time the server
+could not hear the tabs: after a start, or after it heard no tab for 30 s (its database away, its own network), each
+tab has 45 s from then to be heard again.
 
 The relay's quota is per person (the credential's name is the person's, for a while). Each connection takes one
 relay allocation for each relay address offered (UDP and TCP) and each network the device uses, for the whole call,

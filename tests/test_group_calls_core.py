@@ -46,6 +46,8 @@ def _server_up_for_long(monkeypatch):
     """The server has been up for longer than a place may stay silent (the time after a restart is tested on its
     own)."""
     monkeypatch.setattr(gc, "_STARTED", datetime(2000, 1, 1), raising=False)
+    monkeypatch.setattr(gc, "_LAST_HEARD", None, raising=False)
+    monkeypatch.setattr(gc, "_RESUMED", None, raising=False)
 
 
 SDP = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
@@ -262,18 +264,53 @@ def test_a_call_whose_people_all_went_silent_ends_when_it_is_next_looked_at(team
         assert db.get(m.ChatGroupCall, call_id).state == gc.ENDED
 
 
-def test_a_tab_heard_again_after_a_long_silence_keeps_its_place_and_the_call(team):
-    """Everyone's tab silent for a minute (no one could reach the server). ada's tab is heard first: her place is
-    kept and the call goes on; the places still silent end."""
+def test_a_tab_heard_again_after_a_long_silence_keeps_its_place_and_the_call(team, monkeypatch):
+    """ada's tab could not reach the server for a minute (her own network), and bob's tab was closed meanwhile; the
+    server heard other tabs all along. ada's tab is heard: her place is kept and the call goes on; bob's place ends."""
     w = team
     call_id, _, _ = _start(w, w.ada, w.gid)
     _join(w, w.bob, call_id)
     _age_places(w, call_id, seconds=60)
+    monkeypatch.setattr(gc, "_LAST_HEARD", datetime.utcnow() - timedelta(seconds=5), raising=False)
     out = _alive(w, w.ada, call_id)
     assert not out.ended_now and [str(u) for u, _d in out.gone] == [str(w.bob)]
     assert _in(w, call_id) == [str(w.ada)]
     with _db(w) as db:
         assert db.get(m.ChatGroupCall, call_id).state == gc.ACTIVE
+
+
+def test_a_database_outage_of_a_minute_with_no_restart_ends_no_place(team, monkeypatch):
+    """The database is away for a minute while ada, bob and cy talk browser to browser; the server itself goes on, and
+    hears no tab meanwhile, so every place looks silent. The pruner's pass just after ends nothing. ada's tab is heard
+    first: her place is kept and nobody else's ends; bob's is heard next, and cy's place is still there for hers. A
+    place still silent once the server has heard again for longer than a place may be silent ends as before, and a
+    second silence soon after (someone keeping quiet to keep a place that is gone) puts nothing off."""
+    w = team
+    call_id, _, _ = _start(w, w.ada, w.gid)
+    _join(w, w.bob, call_id)
+    _join(w, w.cy, call_id)
+    with w.engine.begin() as c:
+        t = w.md.tables["chat_group_calls"]
+        c.execute(t.update().where(t.c.id == call_id).values(created_at=datetime.utcnow() - timedelta(minutes=30)))
+    _age_places(w, call_id, seconds=60)
+    monkeypatch.setattr(gc, "_LAST_HEARD", datetime.utcnow() - timedelta(seconds=60), raising=False)
+    with _db(w) as db:
+        assert gc.end_abandoned(db, datetime.utcnow()) == 0
+    out = _alive(w, w.ada, call_id)
+    assert out.gone == () and not out.ended_now
+    assert _alive(w, w.bob, call_id).gone == ()
+    assert _in(w, call_id) == sorted(str(u) for u in (w.ada, w.bob, w.cy))
+    with _db(w) as db:
+        assert gc.live_place(db, w.cy) is not None                   # still in this call, not free for another
+        assert db.get(m.ChatGroupCall, call_id).state == gc.ACTIVE
+    # The server heard again longer ago than a place may be silent, and nobody has been heard since for a while: cy,
+    # never heard again, is out.
+    monkeypatch.setattr(gc, "_RESUMED", datetime.utcnow() - timedelta(seconds=gc.STALE_SECONDS + 5), raising=False)
+    monkeypatch.setattr(gc, "_LAST_HEARD", datetime.utcnow() - timedelta(seconds=gc.CUT_OFF_SECONDS + 5),
+                        raising=False)
+    _age_places(w, call_id, who=w.cy, seconds=120)
+    out = _alive(w, w.ada, call_id)
+    assert [str(u) for u, _d in out.gone] == [str(w.cy)] and not out.ended_now
 
 
 def test_a_server_restart_in_the_middle_of_a_call_ends_no_place(team, monkeypatch):
@@ -607,10 +644,13 @@ def test_a_call_everyone_left_without_a_word_is_ended_by_the_retention_sweep(tea
     _join(w, w.bob, call_id)
     with w.engine.begin() as c:
         t = w.md.tables["chat_group_calls"]
-        c.execute(t.update().values(created_at=datetime.utcnow() - timedelta(minutes=5)))
+        c.execute(t.update().values(created_at=datetime.utcnow() - timedelta(minutes=30)))
     with _db(w) as db:
         assert gc.end_abandoned(db, datetime.utcnow()) == 0           # still heard from: it goes on
-    _age_places(w, call_id)
+    _age_places(w, call_id, seconds=gc.ABANDONED_SECONDS - 60)
+    with _db(w) as db:
+        assert gc.end_abandoned(db, datetime.utcnow()) == 0           # silent, not for long: maybe the server's fault
+    _age_places(w, call_id, seconds=gc.ABANDONED_SECONDS + 5)
     with _db(w) as db:
         assert gc.end_abandoned(db, datetime.utcnow()) == 1
     with _db(w) as db:
@@ -634,8 +674,8 @@ def test_the_pruner_ends_an_abandoned_call_whatever_the_retention_and_while_the_
         with w.engine.begin() as c:
             t = w.md.tables["chat_group_calls"]
             c.execute(t.update().where(t.c.id == call_id)
-                      .values(created_at=datetime.utcnow() - timedelta(minutes=5)))
-        _age_places(w, call_id)
+                      .values(created_at=datetime.utcnow() - timedelta(minutes=30)))
+        _age_places(w, call_id, seconds=gc.ABANDONED_SECONDS + 5)
         done = dict(retention.run_pass(w.factory, engine=w.engine, now=datetime.utcnow(), batch_rows=100))
         assert done["chat_group_calls_ended"] is not None, (days, chain, hold)
         assert (done["chat_group_calls"] is None) == hold                   # the switch stops the deleting job
@@ -865,8 +905,8 @@ def test_every_join_leave_end_and_refusal_of_a_group_call_is_in_the_audit_log(te
     # Everyone left goes silent: the pruner ends the call, with a row for each place and the server's own end row.
     with w.engine.begin() as c:
         t = w.md.tables["chat_group_calls"]
-        c.execute(t.update().where(t.c.id == call_id).values(created_at=datetime.utcnow() - timedelta(minutes=5)))
-    _age_places(w, call_id)
+        c.execute(t.update().where(t.c.id == call_id).values(created_at=datetime.utcnow() - timedelta(minutes=30)))
+    _age_places(w, call_id, seconds=gc.ABANDONED_SECONDS + 5)
     [job] = [j for j in retention.JOBS if j.name == "chat_group_calls_ended"]
     job.run(retention.Pass(w.factory, batch_rows=100))
     assert sorted(u for u, _, d, _ in rows("chat_group_call_left")[3:]) == ["ada", "dee", "fay"]

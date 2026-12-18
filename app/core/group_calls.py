@@ -28,6 +28,7 @@ temporary credential and an administrator of the host are refused, as in a call 
 """
 from __future__ import annotations
 
+import threading
 import uuid
 from datetime import datetime, timedelta
 from typing import NamedTuple, Optional
@@ -58,6 +59,43 @@ def mark_started(now=None) -> None:
     """The server answers from now (called just before it starts to serve)."""
     global _STARTED
     _STARTED = now or datetime.utcnow()
+
+
+# When a tab of a group call last said it was there (alive), in this process; None before the first since the start.
+_LAST_HEARD = None
+# When the server last found it had been cut off from the tabs (alive), in this process; None if never since the start.
+_RESUMED = None
+_GRACE_LOCK = threading.Lock()
+# Each tab says it is there every ALIVE_SECONDS. When this process heard no tab for twice that and then hears one, it
+# was the server that could not hear them (its database away for a while, its own network), not everyone leaving every
+# call at once: the sound and picture went on between the browsers meanwhile. Then no place is taken for silent for the
+# time it could not hear, as after a start (_since). At most once in ABANDONED_SECONDS, so someone alone in a call with
+# a tab that is gone cannot keep that tab's place by keeping quiet a while, again and again.
+CUT_OFF_SECONDS = 2 * ALIVE_SECONDS
+
+# The pruner ends a call only once everyone in it has been silent this long: far longer than the server can fail to
+# hear the calls going on and have them go on, so a pass that comes as the server hears them again never ends them. A
+# member who looks at the call ends it sooner (STALE_SECONDS).
+ABANDONED_SECONDS = 10 * 60
+
+
+def _heard(now) -> None:
+    """A tab says it is there (alive), before its call is swept: the server hears again after it was cut off when no
+    tab was heard for CUT_OFF_SECONDS."""
+    global _LAST_HEARD, _RESUMED
+    with _GRACE_LOCK:
+        last, _LAST_HEARD = _LAST_HEARD, now
+        if (last is not None and now - last > timedelta(seconds=CUT_OFF_SECONDS)
+                and (_RESUMED is None or now - _RESUMED > timedelta(seconds=ABANDONED_SECONDS))):
+            _RESUMED = now
+
+
+def _since():
+    """From when places are counted silent at the earliest: the server's start (mark_started), or when it last heard
+    again after it was cut off from the tabs (_heard)."""
+    resumed = _RESUMED
+    return _STARTED if resumed is None else max(_STARTED, resumed)
+
 
 GROUP_CALLS_OFF = "Group calls are turned off on this vault."
 NOT_HERE = "Group calls are not offered on this deployment."
@@ -150,7 +188,7 @@ def _live_places(db, call_id):
 
 
 def _stale(place, now) -> bool:
-    return now - max(place.seen_at, _STARTED) > timedelta(seconds=STALE_SECONDS)
+    return now - max(place.seen_at, _since()) > timedelta(seconds=STALE_SECONDS)
 
 
 def _members(db, call) -> set:
@@ -220,7 +258,7 @@ def live_place(db, user_id, now=None, *, but_call=None):
     now = now or datetime.utcnow()
     q = (db.query(P).join(ChatGroupCall, ChatGroupCall.id == P.call_id)
          .filter(P.user_id == user_id, P.left_at.is_(None), ChatGroupCall.state == ACTIVE))
-    if now - _STARTED > timedelta(seconds=STALE_SECONDS):                  # as _stale
+    if now - _since() > timedelta(seconds=STALE_SECONDS):                  # as _stale
         q = q.filter(P.seen_at >= now - timedelta(seconds=STALE_SECONDS))
     if but_call is not None:
         q = q.filter(P.call_id != but_call)
@@ -426,7 +464,9 @@ def alive(db, me, call_id, device: str) -> Left:
                     out.gone + ((me.id, device),) if out.left_now else out.gone, outsider=True)
     was = call.state
     # This tab is heard from first, then the call is swept: a tab back after it could not reach the server (its own
-    # network, or the server away) keeps its place, and only the places still silent end.
+    # network, or the server away) keeps its place, and only the places still silent end. When the server had heard no
+    # tab for a while, it was the one cut off, and nothing is swept until the others could be heard again (_heard).
+    _heard(now)
     for place in _live_places(db, call.id):
         if str(place.user_id) == str(me.id) and place.device == device:
             place.seen_at = now
@@ -626,13 +666,18 @@ def end_abandoned(db, now) -> int:
 
 
 def abandoned(db, now) -> list:
-    """End the calls everyone left without a word (every tab closed or lost): their places silent for STALE_SECONDS,
-    so the call is ended (and later pruned) even when nobody comes back to it. Each place ended and each call ended
-    gets its audit row in the same transaction (the server's: no one acted). Returns the calls ended."""
-    from app.core.models import ChatGroupCall
+    """End the calls everyone left without a word (every tab closed or lost): every place silent for
+    ABANDONED_SECONDS, so the call is ended (and later pruned) even when nobody comes back to it. Each place ended and
+    each call ended gets its audit row in the same transaction (the server's: no one acted). Returns the calls
+    ended."""
+    from sqlalchemy import and_, exists
+    from app.core.models import ChatGroupCall, ChatGroupCallParticipant as P
     ended = []
-    old = now - timedelta(seconds=STALE_SECONDS)
-    for call in (db.query(ChatGroupCall).filter(ChatGroupCall.state == ACTIVE, ChatGroupCall.created_at < old)
+    old = now - timedelta(seconds=ABANDONED_SECONDS)
+    if _since() > old:
+        return ended
+    heard = exists().where(and_(P.call_id == ChatGroupCall.id, P.left_at.is_(None), P.seen_at >= old))
+    for call in (db.query(ChatGroupCall).filter(ChatGroupCall.state == ACTIVE, ChatGroupCall.created_at < old, ~heard)
                  .with_for_update(skip_locked=True).all()):
         gone = _sweep(db, call, now)
         audit_gone(db, call, gone, add_only=True)
