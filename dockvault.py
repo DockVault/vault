@@ -2783,6 +2783,9 @@ TLS_WARN_DAYS = 30
 # The words the compose files read as on (the case in their command), in any case.
 INTERNAL_TLS_ON_WORDS = ("on", "true", "1", "yes")
 INTERNAL_TLS_OFF_WORDS = ("off", "false", "0", "no", "")
+# Beside the certificates while update or tls on switches encryption on: what INTERNAL_TLS was before (null: no line),
+# so a start that finds it finishes the switch, or puts the line back, as the switch itself would have.
+SWITCH_MARK = "switching.json"
 
 
 def internal_tls_on(env):
@@ -7606,8 +7609,17 @@ class DockVault:
         if not uses_release_image(self._load_env()):
             self._refuse_older_build("start")
         profiles = self._load_env().get("COMPOSE_PROFILES", "combined")
+        unfinished = self._read_switch_mark() is not None
         print(pal.paint("  Starting the deployment ...", "cyan"))
-        if not self._start_secure_stack():
+        started = self._start_secure_stack()
+        if unfinished:
+            # A switch to encrypted connections stopped before it was proven: finish it the way it would have.
+            print(pal.paint("  An earlier switch to encrypted connections did not finish: checking it now.", "yellow"))
+            if self._finish_switch(started, profiles) == "down":
+                raise SystemExit(1)
+            self._print_status(profiles)
+            return
+        if not started:
             self._tail_logs(self._web_service(profiles))
             print(pal.paint("  Start failed - the last log lines are above.", "red"))
             raise SystemExit(1)
@@ -9339,6 +9351,126 @@ class DockVault:
                         "turn this off (python3 dockvault.py tls off)." % (TLS_DIR, base), "red"))
         return None
 
+    def _switch_mark_path(self):
+        return os.path.join(self.root, TLS_DIR, SWITCH_MARK)
+
+    def _read_switch_mark(self):
+        """The marker an unfinished switch to encrypted connections left ({"previous": INTERNAL_TLS before it, None
+        for no line}), or None."""
+        try:
+            with open(self._switch_mark_path(), encoding="utf-8") as handle:
+                doc = json.load(handle)
+        except (OSError, ValueError):
+            return None
+        return doc if isinstance(doc, dict) and "previous" in doc else None
+
+    def _drop_switch_mark(self):
+        try:
+            os.remove(self._switch_mark_path())
+        except OSError:
+            pass
+
+    def _put_back_internal_tls(self, previous):
+        """INTERNAL_TLS in .env as it was before a switch: ``previous``, or no line at all."""
+        if previous is None:
+            self._remove_env_keys(self._env_path(), ["INTERNAL_TLS"])
+        else:
+            self._set_env_key(self._env_path(), "INTERNAL_TLS", previous)
+
+    def _database_auth_report(self):
+        """(own, scram) of the running database, asked inside its container over its local socket: ``own``, the line
+        numbers of pg_hba.conf rules the image does not write itself (which do not apply while encryption is on: the
+        database then uses its own rules); ``scram``, whether the vault's role's password is stored for scram-sha-256,
+        the method the encrypted connections require. None when it cannot be asked. Line numbers and a boolean only."""
+        sql = ("select coalesce((select string_agg(line_number::text, ',' order by line_number) from pg_hba_file_rules "
+               "where error is null and not ((type = 'local' and auth_method = 'trust') "
+               "or (type = 'host' and address in ('127.0.0.1', '::1') and auth_method = 'trust') "
+               "or (type = 'host' and database = '{all}' and user_name = '{all}' and address = 'all' "
+               "and auth_method in ('scram-sha-256', 'md5')))), ''), "
+               "coalesce((select rolpassword like 'SCRAM-SHA-256$%' from pg_authid where rolname = current_user), "
+               "false)")
+        try:
+            r = subprocess.run(["docker", "exec", DB_CONTAINER, "psql", "-U", PG_USER, "-d", PG_DB, "-Atc", sql],
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        own, sep, scram = (r.stdout or "").strip().rpartition("|")
+        if r.returncode != 0 or not sep or scram not in ("t", "f"):
+            return None
+        return [line for line in own.split(",") if line], scram == "t"
+
+    def _vault_probe(self, profiles):
+        """What the vault itself reaches, asked inside its web container with its own settings (python -m
+        app.core.internal_tls probe): {"database": {"ok", "ssl"}, "cache": {"ok"}}, or None when it could not be
+        asked."""
+        try:
+            r = self._run_dc("exec", "-T", self._web_service(profiles), "python", "-m", TLS_MAKER, "probe", timeout=90)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        lines = [line for line in (getattr(r, "stdout", "") or "").splitlines() if line.startswith("{")]
+        try:
+            answer = json.loads(lines[-1])
+        except (IndexError, ValueError):
+            return None
+        return answer if isinstance(answer, dict) and isinstance(answer.get("database"), dict) else None
+
+    def _switch_unproven(self, profiles):
+        """Why the switch is not proven from the vault's side, or None when it is: a query reaches the database over a
+        connection the database says is encrypted, the cache answers, and every connection of the vault to the
+        database is encrypted. The health answer alone does not prove it: it stays up through a cache outage."""
+        answer = self._vault_probe(profiles)
+        if answer is None:
+            return "the vault could not be asked whether it reaches the database and the cache"
+        database, cache = answer.get("database") or {}, answer.get("cache") or {}
+        if not database.get("ok"):
+            return "the vault does not reach the database with it"
+        if not database.get("ssl"):
+            return "the vault's connection to the database is not encrypted"
+        if not cache.get("ok"):
+            return "the vault does not reach the cache with it"
+        counted = self._database_tls_count()
+        if counted is not None and counted[0] != counted[1]:
+            return "%d of the vault's %d connections to the database were not encrypted" % (
+                counted[1] - counted[0], counted[1])
+        return None
+
+    def _finish_switch(self, started, profiles):
+        """After the start a switch to encrypted connections made (or a later start that found its marker): proven
+        from the vault's side, the marker goes ("on"); otherwise INTERNAL_TLS is put back as the marker says, the
+        marker goes, and the deployment is started again without it ("back" when it came up, "down" when not). The
+        data is never touched: PostgreSQL keeps its data folder, and Redis holds only a cache."""
+        pal = self.pal
+        mark = self._read_switch_mark() or {}
+        problem = None
+        if not started:
+            problem = "the deployment did not start with it"
+        elif not internal_tls_on(self._load_env()):
+            # The image is from before 0.40.0 (_ensure_internal_tls said so and took the line out): started as it was.
+            self._drop_switch_mark()
+            return "back"
+        elif not self._wait_secure_healthy(profiles):
+            problem = "the vault did not report healthy with it"
+        if problem is None:
+            problem = self._switch_unproven(profiles)
+        if problem is None:
+            self._drop_switch_mark()
+            print(pal.paint("  Encrypted: the database and the cache serve TLS only, the vault checks their "
+                            "certificates, and it reaches both over TLS.", "green"))
+            return "on"
+        self._tail_logs(self._web_service(profiles))
+        self._put_back_internal_tls(mark.get("previous"))
+        self._drop_switch_mark()
+        print(pal.paint("  Not turned on: %s. INTERNAL_TLS in .env is as it was before (a REDIS_PASSWORD written for it "
+                        "is kept: it works without encryption too); starting the deployment again without it ..."
+                        % problem, "red"))
+        with self._before_recreate(checked=True):
+            back = self._recreate_stack(build=False) and self._wait_secure_healthy(profiles)
+        print(pal.paint("  %s The logs above say why; python3 dockvault.py tls on tries again."
+                        % ("The deployment is up again, unencrypted, as before." if back else
+                           "The deployment did NOT come back: python3 dockvault.py status and the logs say more."),
+                        "yellow" if back else "red"))
+        return "back" if back else "down"
+
     def _database_tls_count(self):
         """(encrypted, total) of the connections to the database over the network as its own user, from pg_stat_ssl,
         asked inside the database's container; None when it cannot be asked."""
@@ -9368,56 +9500,68 @@ class DockVault:
             return None
         return "PONG" in (r.stdout or "")
 
-    def _turn_internal_tls_on(self):
-        """INTERNAL_TLS=on for the deployment as it runs now (update moving to 0.40.0 or later, tls on): a random
-        REDIS_PASSWORD when .env has none, the certificates made, the stack recreated (the database and the cache first,
-        each healthy over TLS, then the vault), and the vault healthy again with every connection of its own to the
-        database encrypted. True then. Otherwise .env is put back byte for byte, the deployment is started again as it
-        was, and False: the data is never touched (PostgreSQL keeps its data folder, Redis holds only a cache)."""
+    def _turn_internal_tls_on(self, automatic=False):
+        """INTERNAL_TLS=on for the deployment as it runs now (update moving to 0.40.0 or later, tls on). First what
+        would make it fail or change something else: a vault password the database stores in the older md5 form stops
+        it; pg_hba.conf rules of the database's own (which do not apply while it is on) are said, and with
+        ``automatic`` (update's own turn-on) leave it off for the operator to decide. Then the certificates, made with
+        the image that runs now, before anything in .env changes; then a marker beside them (SWITCH_MARK, what
+        INTERNAL_TLS was), a random REDIS_PASSWORD where .env has none, INTERNAL_TLS=on, and the stack recreated (the
+        database and the cache first, each healthy, then the vault). _finish_switch proves it from the vault's side or
+        puts INTERNAL_TLS back and starts the deployment again; a start that finds the marker does the same. True when
+        it is on and proven."""
         pal = self.pal
-        path = self._env_path()
-        try:
-            with open(path, "rb") as handle:
-                kept = handle.read()
-        except OSError as exc:
-            print(pal.paint("  Could not read .env (%s): nothing was changed." % (exc.strerror or exc), "red"))
+        env = self._load_env()
+        profiles = env.get("COMPOSE_PROFILES", "combined")
+        auth = self._database_auth_report()
+        if auth is not None:
+            own, scram = auth
+            if not scram:
+                print(pal.paint("  Not turned on: the database stores the vault's password in an older form (md5), "
+                                "which encrypted connections do not accept (they require scram-sha-256). Store it "
+                                "again: docker exec -it %s psql -U %s -d %s -c '\\password %s', and enter "
+                                "VAULT_DB_PASSWORD from .env. Then python3 dockvault.py tls on. Nothing was changed."
+                                % (DB_CONTAINER, PG_USER, PG_DB, PG_USER), "yellow"))
+                return False
+            if own:
+                said = ("  The database's pg_hba.conf has rules of its own (lines %s). While encryption is on, the "
+                        "database uses its own rules instead: TLS and a password (scram-sha-256) for every network "
+                        "connection, and its local socket as before. A client those lines let in (a backup or a "
+                        "reporting role) must then connect that way." % ", ".join(own))
+                if automatic:
+                    print(pal.paint(said + " Left unencrypted for you to decide: python3 dockvault.py tls on turns "
+                                    "it on.", "yellow"))
+                    return False
+                print(pal.paint(said, "yellow"))
+        if not (env.get("REDIS_PASSWORD") or "").strip() and (env.get("REDIS_PASSWORD_FILE") or "").strip():
+            print(pal.paint("  Not turned on: .env gives REDIS_PASSWORD from a file (REDIS_PASSWORD_FILE), which the "
+                            "cache's container does not read. Put the password in REDIS_PASSWORD first. Nothing was "
+                            "changed.", "yellow"))
             return False
-        profiles = self._load_env().get("COMPOSE_PROFILES", "combined")
+        image = (env.get("DOCKVAULT_IMAGE") or "").strip() or LOCAL_IMAGE
+        tls_dir = self._tls_folder_ready(image)
+        if tls_dir is None:
+            print(pal.paint("  Not turned on; nothing was changed.", "red"))
+            return False
+        answer, why = run_tls_maker(image, tls_dir)
+        if why == "older image":
+            print(pal.paint("  Not turned on: %s is from before 0.40.0 and cannot encrypt these connections. Nothing "
+                            "was changed." % image, "yellow"))
+            return False
+        if why:
+            print(pal.paint("  Not turned on: the certificates could not be made (%s). Nothing was changed." % why,
+                            "red"))
+            return False
         print(pal.paint("  Turning on encrypted connections to the database and the cache ...", "cyan"))
-        if not (self._load_env().get("REDIS_PASSWORD") or "").strip():
+        replace_file_durably(self._switch_mark_path(), json.dumps({"previous": env.get("INTERNAL_TLS")}) + "\n")
+        path = self._env_path()
+        if not (env.get("REDIS_PASSWORD") or "").strip():
             self._set_env_key(path, "REDIS_PASSWORD", gen_hex(24))
             print(pal.paint("  .env now holds a random REDIS_PASSWORD (the cache had none).", "cyan"))
         self._set_env_key(path, "INTERNAL_TLS", "on")
-        problem = None
         with self._before_recreate(checked=True):
-            if not self._recreate_stack(build=False):
-                problem = "the deployment did not start with it"
-        if problem is None and not internal_tls_on(self._load_env()):
-            # The image is from before 0.40.0 (_ensure_internal_tls said so and set it off): started as it was.
-            return False
-        if problem is None and not self._wait_secure_healthy(profiles):
-            problem = "the vault did not report healthy with it"
-        counted = self._database_tls_count() if problem is None else None
-        if counted is not None and counted[0] != counted[1]:
-            problem = "%d of the vault's %d connections to the database were not encrypted" % (
-                counted[1] - counted[0], counted[1])
-        if problem is None:
-            print(pal.paint("  Encrypted: the database and the cache serve TLS only, and the vault checks their "
-                            "certificates%s." % ("" if not counted else " (%d of %d database connections over TLS)"
-                                                 % counted), "green"))
-            return True
-        self._tail_logs(self._web_service(profiles))
-        replace_file_durably(path, kept)
-        tighten_secret_file(path)
-        print(pal.paint("  Not turned on: %s. .env is as it was before (INTERNAL_TLS, REDIS_PASSWORD); starting the "
-                        "deployment again without it ..." % problem, "red"))
-        with self._before_recreate(checked=True):
-            back = self._recreate_stack(build=False) and self._wait_secure_healthy(profiles)
-        print(pal.paint("  %s The logs above say why; python3 dockvault.py tls on tries again."
-                        % ("The deployment is up again, unencrypted, as before." if back else
-                           "The deployment did NOT come back: python3 dockvault.py status and the logs say more."),
-                        "yellow" if back else "red"))
-        return False
+            started = self._recreate_stack(build=False)
+        return self._finish_switch(started, profiles) == "on"
 
     def tls(self, args=None):
         """Encrypted connections to the database and the cache: status (default), on, off, renew
@@ -9441,18 +9585,30 @@ class DockVault:
         running = self._app_running()
         if action == "on":
             if internal_tls_on(env) and running:
+                if self._read_switch_mark() is not None:
+                    # A switch that stopped before it was proven: finish it now.
+                    if self._finish_switch(True, env.get("COMPOSE_PROFILES", "combined")) != "on":
+                        raise SystemExit(1)
+                    return
                 print(pal.paint("  Already on. python3 dockvault.py tls status shows the certificates.", "green"))
                 return
             if not running:
+                # Nothing runs to prove it against: the certificates now, and the line only once they are made (put
+                # back as it was when they cannot be); the next start uses them.
+                previous = env.get("INTERNAL_TLS")
                 self._set_env_key(self._env_path(), "INTERNAL_TLS", "on")
                 if not self._ensure_internal_tls():
+                    if internal_tls_on(self._load_env()):
+                        self._put_back_internal_tls(previous)
                     raise SystemExit(1)
-                print(pal.paint("  INTERNAL_TLS=on in .env; the next start uses it.", "green"))
+                if internal_tls_on(self._load_env()):
+                    print(pal.paint("  INTERNAL_TLS=on in .env; the next start uses it.", "green"))
                 return
             if not self._turn_internal_tls_on():
                 raise SystemExit(1)
             return
         if action == "off":
+            self._drop_switch_mark()
             self._set_env_key(self._env_path(), "INTERNAL_TLS", "off")
             print(pal.paint("  INTERNAL_TLS=off in .env: the database and the cache take plain-text connections "
                             "again (the cache keeps its password). tls/ is kept.", "yellow"))
@@ -12041,6 +12197,7 @@ class DockVault:
                    " -> ".join(legs)), "cyan"))
 
         wrote_key = bool(self._offer_chain_key(args, interactive, legs[-1]))
+        self._redis_password_where_empty(legs[-1])
 
         for index, leg_version in enumerate(legs, start=1):
             leg_tag = leg_version if leg_version.startswith("v") else "v" + leg_version
@@ -12057,13 +12214,27 @@ class DockVault:
         # with them); an explicit off is kept, and said.
         env = self._load_env()
         if healthy and internal_tls_due(env, tag):
-            self._turn_internal_tls_on()
+            self._turn_internal_tls_on(automatic=True)
         elif healthy and parse_semver(tag) and parse_semver(tag) >= INTERNAL_TLS_SINCE and not internal_tls_on(env):
             print(pal.paint("  The connections to the database and the cache are not encrypted (INTERNAL_TLS=%s in "
                             ".env): python3 dockvault.py tls on turns them on." % env.get("INTERNAL_TLS", ""),
                             "yellow"))
         if healthy:
             self._print_sign_in_lines(self._load_env())
+
+    def _redis_password_where_empty(self, target):
+        """Before update recreates the deployment on ``target``, 0.40.0 or later: a random REDIS_PASSWORD where .env has
+        none and does not give one from a file, whether the connections are encrypted or not. The cache then answers
+        no one without it; every release reads the line, and the cache holds nothing that outlives a restart. True
+        when it wrote one."""
+        parsed = parse_semver(str(target).lstrip("vV"))
+        env = self._load_env()
+        if (not parsed or parsed < INTERNAL_TLS_SINCE or (env.get("REDIS_PASSWORD") or "").strip()
+                or (env.get("REDIS_PASSWORD_FILE") or "").strip()):
+            return False
+        self._set_env_key(self._env_path(), "REDIS_PASSWORD", gen_hex(24))
+        print(self.pal.paint("  .env now holds a random REDIS_PASSWORD: the cache answers no one without it.", "cyan"))
+        return True
 
     def _offer_chain_key(self, args, interactive, target):
         """Before a release with the audit log's integrity chain first starts: a chain key of its own. Without

@@ -2,7 +2,7 @@
 setup writes INTERNAL_TLS=on, every start makes tls/ and (with it on) the certificates with the image about to start
 before anything is taken down, an image from before 0.40.0 takes the line out, and the certificate maker runs with no
 network, no capability and the right user. Update turns it on where .env says nothing, once the new version is
-healthy, and puts .env and the deployment back when the vault does not come back with it; the tls command shows,
+healthy, and puts the line and the deployment back when the vault does not come back with it; the tls command shows,
 turns on or off and renews it. Docker is never run here: its answers are given.
 """
 import importlib.util
@@ -510,23 +510,38 @@ def test_update_turns_it_on_only_where_env_says_nothing(env, version, due):
     assert dv.internal_tls_due(env, version) is due
 
 
-def _turn_on_tool(tmp_path, monkeypatch, env_text, healthy=(True,), counted=(5, 5), started=(True,)):
+PROVEN = {"internal_tls": True, "database": {"ok": True, "ssl": True, "version": "TLSv1.3"}, "cache": {"ok": True}}
+
+
+def _turn_on_tool(tmp_path, monkeypatch, env_text, healthy=(True,), counted=(5, 5), started=(True,), probe=PROVEN,
+                  auth=([], True), maker=(USABLE, None)):
+    """A tool whose switch to encrypted connections runs with the given answers: the database's own rules and how it
+    stores the password (auth), the certificate maker, each recreate's start, each health wait, what the vault says it
+    reaches (probe), and the database's count of encrypted connections. Each recreate records .env and the marker."""
     tool = _tool(tmp_path, env_text)
-    seen = {"recreates": [], "waits": 0}
+    seen = {"recreates": [], "marks": [], "waits": 0, "made": 0}
     started, healthy = list(started), list(healthy)
 
     def recreate(build):
         seen["recreates"].append(dv.parse_env((tmp_path / ".env").read_text(encoding="utf-8")))
+        seen["marks"].append(tool._read_switch_mark())
         return started.pop(0) if started else True
 
     def wait(profiles):
         seen["waits"] += 1
         return healthy.pop(0) if healthy else True
 
+    def make(*a, **k):
+        seen["made"] += 1
+        return maker
+
     monkeypatch.setattr(tool, "_recreate_stack", recreate)
     monkeypatch.setattr(tool, "_wait_secure_healthy", wait)
     monkeypatch.setattr(tool, "_database_tls_count", lambda: counted)
+    monkeypatch.setattr(tool, "_database_auth_report", lambda: auth)
+    monkeypatch.setattr(tool, "_vault_probe", lambda profiles: probe)
     monkeypatch.setattr(tool, "_tail_logs", lambda *a, **k: None)
+    monkeypatch.setattr(dv, "run_tls_maker", make)
     return tool, seen
 
 
@@ -536,38 +551,180 @@ def test_turning_it_on_writes_a_password_and_starts_with_it(tmp_path, monkeypatc
     assert tool._turn_internal_tls_on() is True
     (started,) = seen["recreates"]
     assert started["INTERNAL_TLS"] == "on" and len(started["REDIS_PASSWORD"]) == 48
-    assert started["ENCRYPTION_KEY"] == "keep"
+    assert started["ENCRYPTION_KEY"] == "keep" and seen["made"] == 1
     out = capsys.readouterr().out
-    assert "5 of 5 database connections over TLS" in out and started["REDIS_PASSWORD"] not in out
+    assert "Encrypted:" in out and started["REDIS_PASSWORD"] not in out
+    # The marker was there while it started, and is gone once it is proven.
+    assert seen["marks"] == [{"previous": None}] and tool._read_switch_mark() is None
     # A password already there is kept.
     tool, seen = _turn_on_tool(tmp_path, monkeypatch, "REDIS_PASSWORD=mine\n")
     assert tool._turn_internal_tls_on() is True and seen["recreates"][0]["REDIS_PASSWORD"] == "mine"
 
 
-@pytest.mark.parametrize("case", ["not started", "not healthy", "plain connection left"])
+@pytest.mark.parametrize("why", ["older", "failed"])
+def test_certificates_that_cannot_be_made_change_nothing(tmp_path, monkeypatch, capsys, why):
+    # The certificates come before anything in .env, and before the marker.
+    text = "COMPOSE_PROFILES=combined\nREDIS_PASSWORD=\n"
+    maker = (None, "older image") if why == "older" else (None, "PermissionError: Permission denied")
+    tool, seen = _turn_on_tool(tmp_path, monkeypatch, text, maker=maker)
+    assert tool._turn_internal_tls_on() is False
+    assert (tmp_path / ".env").read_text(encoding="utf-8") == text
+    assert seen["recreates"] == [] and tool._read_switch_mark() is None
+    assert "Nothing was changed" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("case", ["not started", "not healthy", "plain connection left", "not asked",
+                                  "database not reached", "database not encrypted", "cache not reached"])
 def test_a_vault_that_does_not_come_back_with_it_is_put_back(tmp_path, monkeypatch, capsys, case):
-    text = "COMPOSE_PROFILES=combined\r\nREDIS_PASSWORD=\r\n# a comment kept\r\nENCRYPTION_KEY=keep\r\n"
+    text = "COMPOSE_PROFILES=combined\nREDIS_PASSWORD=\n# a comment kept\nENCRYPTION_KEY=keep\n"
     kwargs = {"not started": {"started": (False, True)}, "not healthy": {"healthy": (False, True)},
-              "plain connection left": {"counted": (4, 5)}}[case]
+              "plain connection left": {"counted": (4, 5)}, "not asked": {"probe": None},
+              "database not reached": {"probe": dict(PROVEN, database={"ok": False, "ssl": False})},
+              "database not encrypted": {"probe": dict(PROVEN, database={"ok": True, "ssl": False})},
+              "cache not reached": {"probe": dict(PROVEN, cache={"ok": False})}}[case]
     tool, seen = _turn_on_tool(tmp_path, monkeypatch, text, **kwargs)
     assert tool._turn_internal_tls_on() is False
-    # .env is byte for byte what it was, and the deployment was started again with it.
-    assert (tmp_path / ".env").read_bytes() == text.encode()
+    # The line is as it was (none), the password written for it stays (it works without encryption too), and the
+    # deployment was started again without it.
+    after = (tmp_path / ".env").read_text(encoding="utf-8")
+    env = dv.parse_env(after)
+    assert "INTERNAL_TLS" not in env and len(env["REDIS_PASSWORD"]) == 48 and env["ENCRYPTION_KEY"] == "keep"
+    assert "# a comment kept" in after
     assert len(seen["recreates"]) == 2 and "INTERNAL_TLS" not in seen["recreates"][1]
-    assert seen["recreates"][1]["REDIS_PASSWORD"] == ""
+    assert seen["recreates"][1]["REDIS_PASSWORD"] == env["REDIS_PASSWORD"]
+    assert tool._read_switch_mark() is None
     out = capsys.readouterr().out
     assert "Not turned on" in out and "up again, unencrypted" in out
+
+
+def test_an_explicit_off_is_put_back_as_off(tmp_path, monkeypatch):
+    tool, seen = _turn_on_tool(tmp_path, monkeypatch, "INTERNAL_TLS=off\nREDIS_PASSWORD=x\n", healthy=(False, True))
+    assert tool._turn_internal_tls_on() is False
+    assert seen["marks"][0] == {"previous": "off"}
+    assert dv.parse_env((tmp_path / ".env").read_text(encoding="utf-8"))["INTERNAL_TLS"] == "off"
 
 
 def test_an_image_from_before_it_is_not_reported_as_turned_on(tmp_path, monkeypatch, capsys):
     tool, seen = _turn_on_tool(tmp_path, monkeypatch, "REDIS_PASSWORD=x\n")
 
     def recreate(build):
-        tool._set_env_key(tool._env_path(), "INTERNAL_TLS", "off")       # what _ensure_internal_tls does for it
+        tool._remove_env_keys(tool._env_path(), ["INTERNAL_TLS"])       # what _ensure_internal_tls does for it
         return True
     monkeypatch.setattr(tool, "_recreate_stack", recreate)
     assert tool._turn_internal_tls_on() is False
     assert "Encrypted" not in capsys.readouterr().out and seen["waits"] == 0
+    assert tool._read_switch_mark() is None
+
+
+def test_a_password_stored_for_md5_stops_it_before_anything_changes(tmp_path, monkeypatch, capsys):
+    text = "COMPOSE_PROFILES=combined\nREDIS_PASSWORD=\n"
+    tool, seen = _turn_on_tool(tmp_path, monkeypatch, text, auth=([], False))
+    assert tool._turn_internal_tls_on() is False
+    assert (tmp_path / ".env").read_text(encoding="utf-8") == text
+    assert seen["recreates"] == [] and seen["made"] == 0
+    out = capsys.readouterr().out
+    assert "md5" in out and "\\password" in out
+
+
+def test_rules_of_the_database_s_own_are_said_and_leave_update_s_turn_on_to_the_operator(tmp_path, monkeypatch,
+                                                                                             capsys):
+    text = "COMPOSE_PROFILES=combined\nREDIS_PASSWORD=x\n"
+    tool, seen = _turn_on_tool(tmp_path, monkeypatch, text, auth=(["3", "9"], True))
+    assert tool._turn_internal_tls_on(automatic=True) is False
+    assert (tmp_path / ".env").read_text(encoding="utf-8") == text and seen["recreates"] == []
+    out = capsys.readouterr().out
+    assert "lines 3, 9" in out and "tls on turns it on" in out
+    # Asked for by name (tls on): said, and done.
+    assert tool._turn_internal_tls_on() is True
+    assert "lines 3, 9" in capsys.readouterr().out
+
+
+def test_the_database_s_answer_is_read_as_line_numbers_and_a_boolean(tmp_path, monkeypatch):
+    tool = _tool(tmp_path, "REDIS_PASSWORD=x\n")
+    for out, code, expected in (("3,9|t\n", 0, (["3", "9"], True)), ("|f\n", 0, ([], False)), ("|t", 0, ([], True)),
+                                ("", 1, None), ("ERROR\n", 0, None), ("1|x\n", 0, None)):
+        monkeypatch.setattr(dv.subprocess, "run", lambda *a, _o=out, _c=code, **k: _Proc(_c, _o))
+        assert tool._database_auth_report() == expected, out
+    seen = []
+    monkeypatch.setattr(dv.subprocess, "run", lambda argv, **k: seen.append(argv) or _Proc(0, "|t\n"))
+    tool._database_auth_report()
+    (argv,) = seen
+    assert argv[:4] == ["docker", "exec", dv.DB_CONTAINER, "psql"]
+    sql = argv[-1]
+    assert "pg_hba_file_rules" in sql and "SCRAM-SHA-256$" in sql and "rolpassword like" in sql
+
+
+def test_what_the_vault_says_it_reaches_is_the_proof(tmp_path, monkeypatch):
+    tool = _tool(tmp_path, "REDIS_PASSWORD=x\n")
+    monkeypatch.setattr(tool, "_database_tls_count", lambda: (5, 5))
+    for probe, problem in ((PROVEN, None), (None, "could not be asked"),
+                           (dict(PROVEN, database={"ok": False}), "does not reach the database"),
+                           (dict(PROVEN, database={"ok": True, "ssl": False}), "not encrypted"),
+                           (dict(PROVEN, cache={"ok": False}), "does not reach the cache")):
+        monkeypatch.setattr(tool, "_vault_probe", lambda profiles, _p=probe: _p)
+        said = tool._switch_unproven("combined")
+        assert (said is None) if problem is None else (problem in said), (probe, said)
+    monkeypatch.setattr(tool, "_vault_probe", lambda profiles: PROVEN)
+    monkeypatch.setattr(tool, "_database_tls_count", lambda: (4, 5))
+    assert "1 of the vault's 5 connections" in tool._switch_unproven("combined")
+    # Asked inside the web container, with python (the only program the vault's containers are asked to run).
+    seen = []
+    monkeypatch.setattr(tool, "_run_dc", lambda *a, **k: seen.append(a) or _Proc(0, "noise\n" + json.dumps(PROVEN)))
+    assert dv.DockVault._vault_probe(tool, "combined") == PROVEN
+    assert seen[0][:3] == ("exec", "-T", tool._web_service("combined"))
+    assert seen[0][3:] == ("python", "-m", dv.TLS_MAKER, "probe")
+    monkeypatch.setattr(tool, "_run_dc", lambda *a, **k: _Proc(1, "Traceback"))
+    assert dv.DockVault._vault_probe(tool, "combined") is None
+
+
+def _start_tool(tmp_path, monkeypatch, env_text, mark, started=True, probe=PROVEN):
+    tool, seen = _turn_on_tool(tmp_path, monkeypatch, env_text, probe=probe)
+    if mark is not None:
+        dv.prepare_tls_folders(str(tmp_path))
+        dv.replace_file_durably(tool._switch_mark_path(), json.dumps(mark) + "\n")
+    monkeypatch.setattr(dv, "docker_available", lambda: (True, ""))
+    for name in ("_refuse_incomplete_restore", "_refuse_a_taken_admin_port", "_refuse_older_build", "_print_status"):
+        monkeypatch.setattr(tool, name, lambda *a, **k: None)
+    monkeypatch.setattr(tool, "_start_secure_stack", lambda: seen["recreates"].append("start") or started)
+    return tool, seen
+
+
+def test_a_start_finishes_a_switch_that_stopped_before_it_was_proven(tmp_path, monkeypatch, capsys):
+    # Proven now: the marker goes, the line stays.
+    tool, seen = _start_tool(tmp_path, monkeypatch, "INTERNAL_TLS=on\nREDIS_PASSWORD=x\n", {"previous": None})
+    tool.start()
+    assert tool._read_switch_mark() is None and seen["recreates"] == ["start"]
+    assert dv.parse_env((tmp_path / ".env").read_text(encoding="utf-8"))["INTERNAL_TLS"] == "on"
+    assert "did not finish" in capsys.readouterr().out
+    # Not proven: the line goes back to what the marker says, and the deployment starts again without it.
+    tool, seen = _start_tool(tmp_path, monkeypatch, "INTERNAL_TLS=on\nREDIS_PASSWORD=x\n", {"previous": None},
+                             probe=dict(PROVEN, cache={"ok": False}))
+    tool.start()
+    env = dv.parse_env((tmp_path / ".env").read_text(encoding="utf-8"))
+    assert "INTERNAL_TLS" not in env and tool._read_switch_mark() is None
+    assert seen["recreates"][0] == "start" and len(seen["recreates"]) == 2
+    assert "INTERNAL_TLS" not in seen["recreates"][1]
+    # Without a marker, a start is a start.
+    tool, seen = _start_tool(tmp_path, monkeypatch, "INTERNAL_TLS=on\nREDIS_PASSWORD=x\n", None,
+                             probe=dict(PROVEN, cache={"ok": False}))
+    tool.start()
+    assert seen["recreates"] == ["start"] and "Up and healthy" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("target, env_text, written", [
+    ("v0.40.0", "REDIS_PASSWORD=\nINTERNAL_TLS=off\n", True), ("0.41.0", "", True),
+    ("v0.40.0", "REDIS_PASSWORD=mine\n", False), ("v0.40.0", "REDIS_PASSWORD_FILE=/run/secrets/r\n", False),
+    ("v0.39.9", "REDIS_PASSWORD=\n", False), ("latest", "REDIS_PASSWORD=\n", False),
+])
+def test_update_writes_a_cache_password_wherever_there_is_none(tmp_path, target, env_text, written):
+    tool = _tool(tmp_path, env_text)
+    before = dv.parse_env(env_text)
+    assert tool._redis_password_where_empty(target) is written
+    env = dv.parse_env((tmp_path / ".env").read_text(encoding="utf-8"))
+    if written:
+        assert len(env["REDIS_PASSWORD"]) == 48 and env.get("INTERNAL_TLS") == before.get("INTERNAL_TLS")
+    else:
+        assert env.get("REDIS_PASSWORD") == before.get("REDIS_PASSWORD")
 
 
 def _args(action):
@@ -588,18 +745,27 @@ def test_the_tls_command(tmp_path, monkeypatch, capsys):
     tool.tls(_args("on"))
     assert dv.parse_env((tmp_path / ".env").read_text(encoding="utf-8"))["INTERNAL_TLS"] == "on"
     assert calls == [("ensure", False)]
+    # Certificates that cannot be made: the line is put back as it was.
+    (tmp_path / ".env").write_text("INTERNAL_TLS=off\nREDIS_PASSWORD=x\n", encoding="utf-8")
+    monkeypatch.setattr(tool, "_ensure_internal_tls", lambda force=False: False)
+    with pytest.raises(SystemExit):
+        tool.tls(_args("on"))
+    assert dv.parse_env((tmp_path / ".env").read_text(encoding="utf-8"))["INTERNAL_TLS"] == "off"
+    monkeypatch.setattr(tool, "_ensure_internal_tls", lambda force=False: calls.append(("ensure", force)) or True)
     # Running: on goes through the path that puts things back.
     (tmp_path / ".env").write_text("INTERNAL_TLS=off\nREDIS_PASSWORD=x\n", encoding="utf-8")
     monkeypatch.setattr(tool, "_app_running", lambda: True)
     calls.clear()
     tool.tls(_args("on"))
     assert calls == [("turn on",)]
-    # off: written, and restarted.
+    # off: written, and restarted; an unfinished switch's marker goes with it.
     (tmp_path / ".env").write_text("INTERNAL_TLS=on\nREDIS_PASSWORD=x\n", encoding="utf-8")
+    dv.prepare_tls_folders(str(tmp_path))
+    dv.replace_file_durably(tool._switch_mark_path(), json.dumps({"previous": None}) + "\n")
     calls.clear()
     tool.tls(_args("off"))
     assert dv.parse_env((tmp_path / ".env").read_text(encoding="utf-8"))["INTERNAL_TLS"] == "off"
-    assert calls == [("restart",)]
+    assert calls == [("restart",)] and tool._read_switch_mark() is None
     # renew with it off is refused; with it on, everything is made again, and restarted.
     with pytest.raises(SystemExit):
         tool.tls(_args("renew"))
@@ -619,7 +785,9 @@ def test_update_turns_it_on_after_the_new_version_is_healthy():
     source = inspect.getsource(dv.DockVault.update)
     tree = ast.parse("class _X:\n" + "\n".join("    " + line for line in source.splitlines()))
     text = ast.unparse(tree)
+    password = text.index("self._redis_password_where_empty(legs[-1])")
+    legs = text.index("self._perform_leg(")
     healthy = text.index("healthy = self._wait_secure_healthy(")
     due = text.index("internal_tls_due(env, tag)")
-    turn = text.index("self._turn_internal_tls_on()")
-    assert healthy < due < turn
+    turn = text.index("self._turn_internal_tls_on(automatic=True)")
+    assert password < legs < healthy < due < turn

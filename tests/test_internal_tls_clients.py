@@ -7,8 +7,10 @@ with the certificate and the name checked. Off, nothing is added. A start with i
 refused. test_internal_tls_live.py proves the same on a running stack.
 """
 import ast
+import json
 import os
 import pathlib
+import types
 
 import pytest
 
@@ -176,3 +178,44 @@ def test_every_redis_client_in_the_app_takes_the_tls_options():
     src = (ROOT / "app" / "core" / "database.py").read_text(encoding="utf-8")
     body = src[src.index("def live_feed_redis"):src.index("def SessionLocal")]
     assert "options = _cache_settings()" in body
+
+
+def test_the_probe_says_what_the_vault_reaches_and_never_an_error_s_text(monkeypatch, capsys):
+    # dockvault.py runs it inside the vault after turning encryption on: the vault's own settings and clients, the
+    # database's own word on whether that connection is encrypted, and a ping of the cache.
+    from app.core import internal_tls
+    seen = []
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute(self, statement):
+            seen.append(str(statement))
+            return types.SimpleNamespace(first=lambda: row)
+
+    row = (True, "TLSv1.3")
+    monkeypatch.setattr(database, "_require_engine", lambda: types.SimpleNamespace(connect=Connection))
+    monkeypatch.setattr(database, "redis_client", types.SimpleNamespace(ping=lambda: True))
+    assert internal_tls.main(["probe"]) == 0
+    answer = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert answer["database"] == {"ok": True, "ssl": True, "version": "TLSv1.3"} and answer["cache"] == {"ok": True}
+    assert "pg_stat_ssl" in seen[0] and "pg_backend_pid()" in seen[0]
+    row = (False, None)
+    assert internal_tls.main(["probe"]) == 0
+    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["database"] == {
+        "ok": True, "ssl": False, "version": None}
+
+    def fails():
+        raise RuntimeError("password=not-for-the-log host=vault-db")
+    monkeypatch.setattr(database, "_require_engine", fails)
+    monkeypatch.setattr(database, "redis_client", types.SimpleNamespace(ping=fails))
+    assert internal_tls.main(["probe"]) == 1
+    out = capsys.readouterr().out
+    answer = json.loads(out.strip().splitlines()[-1])
+    assert "not-for-the-log" not in out and "vault-db" not in out
+    assert answer["database"] == {"ok": False, "ssl": False, "error": "RuntimeError"}
+    assert answer["cache"] == {"ok": False, "error": "RuntimeError"}

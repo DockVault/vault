@@ -2,11 +2,14 @@
 
     python -m app.core.internal_tls ensure DIR [--force]
     python -m app.core.internal_tls status DIR
+    python -m app.core.internal_tls probe
 
 dockvault.py runs this in a short-lived container of the deployment's own image, with no network and the host's
 folder for these files mounted at DIR, before it starts the containers (docs/design/database-and-cache-encryption.md).
 ``ensure`` makes what is missing and renews what is near its end; ``--force`` renews everything. ``status`` only
-reads. Each prints one JSON line; the exit status is 0 when the files are usable afterwards, 1 otherwise.
+reads. Each prints one JSON line; the exit status is 0 when the files are usable afterwards, 1 otherwise. ``probe``
+runs inside a vault container instead (dockvault.py asks it after turning encryption on): whether the vault reaches
+the database and the cache with its own settings, and whether the database says that connection is encrypted.
 
 The folder, as it is laid out:
 
@@ -470,12 +473,43 @@ def watch(ca_file: str, now=None, log=None) -> str:
     return state
 
 
+def probe() -> dict:
+    """From inside a vault container, with the vault's own settings and clients (app/core/database.py): whether a
+    query reaches the database and whether the database says that connection is encrypted (pg_stat_ssl), and whether
+    the cache answers a ping. The vault's health answer stays up through a cache outage, so it cannot prove this.
+    Booleans and the TLS version only; a failure is named by its type, never its text."""
+    out = {"internal_tls": None, "database": {"ok": False, "ssl": False}, "cache": {"ok": False}}
+    try:
+        from app.core.config import settings
+        out["internal_tls"] = bool(settings.internal_tls)
+        from sqlalchemy import text
+
+        from app.core import database
+        with database._require_engine().connect() as conn:
+            row = conn.execute(text("select ssl, version from pg_stat_ssl where pid = pg_backend_pid()")).first()
+        out["database"] = {"ok": True, "ssl": bool(row and row[0]), "version": (row[1] if row and row[0] else None)}
+    except Exception as exc:  # noqa: BLE001 - any failure is "not reached"; its type says which
+        out["database"]["error"] = type(exc).__name__
+    try:
+        from app.core import database
+        out["cache"] = {"ok": database.redis_client.ping() is True}
+    except Exception as exc:  # noqa: BLE001
+        out["cache"]["error"] = type(exc).__name__
+    return out
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.core.internal_tls")
-    parser.add_argument("action", choices=("ensure", "status"))
-    parser.add_argument("folder")
+    parser.add_argument("action", choices=("ensure", "status", "probe"))
+    parser.add_argument("folder", nargs="?")
     parser.add_argument("--force", action="store_true", help="renew the authority and both certificates now")
     args = parser.parse_args(argv)
+    if args.action == "probe":
+        result = probe()
+        print(json.dumps(result, sort_keys=True))
+        return 0 if result["database"]["ok"] and result["cache"]["ok"] else 1
+    if not args.folder:
+        parser.error("%s needs the folder" % args.action)
     try:
         if args.action == "ensure":
             result = ensure(args.folder, force=args.force)
