@@ -12,9 +12,15 @@ Two Chromium browsers, each with a fake microphone and camera, sign in as two pe
   * the keyboard: a ringing card never takes the focus from someone typing; an answered call takes it, keeps Tab
     inside, shrinks on Escape and gives the focus back where it was; a camera pressed twice at once opens one camera,
     and leaving closes every microphone and camera the page opened;
+  * no connection is left open once its call no longer holds it: the call button pressed twice while the settings
+    are read places one call; two rung calls answered at once, the first goes on and the other is declined; answering
+    a call while in another ends that one; leaving, the other side ending, a refused session and a closing tab each
+    close the call's connection;
   * nothing of this writes an error to the console.
 """
+import json
 import re
+import time
 
 import pytest
 from playwright.sync_api import Page, expect
@@ -375,3 +381,168 @@ def test_closing_the_tab_closes_the_calls_connection_at_once(media_browser, pair
     # and the browser notes every refused request on the console: the vault doing its job, not an error of the page.
     refused = "Failed to load resource: the server responded with a status of 409"
     assert [e for e in errors if refused not in e] == [], errors
+
+
+def _until(page: Page, fn, what, timeout=15):
+    """Waits, in real time, until ``fn()`` holds; the page's route handlers run meanwhile."""
+    end = time.monotonic() + timeout
+    while not fn():
+        assert time.monotonic() < end, what
+        page.wait_for_timeout(100)
+
+
+def test_no_connection_is_left_open_as_calls_are_placed_answered_and_ended(media_browser, pair, admin):
+    """A connection left open keeps what the relay holds for it (refreshed every minute) for as long as the tab stays
+    open, though no call uses it. Each page counts every connection it makes; after each step, a page in a call has
+    open only its call's connection, and a page in none has none open."""
+    ada, bob = pair
+    cy = admin.create_user(username=unique("cy"))
+    try:
+        _conversation(bob, ada)
+        caller = ApiClient(BASE_URL)
+        caller.login(cy["_username"], cy["_password"])
+        r = caller.post("/chat/conversations", json={"people": [ada["id"]]})
+        assert r.status_code in (200, 201), r.text
+        with_cy = r.json()["conversation"]["id"]
+
+        def ring_from_cy():
+            out = caller.post(f"/chat/conversations/{with_cy}/calls",
+                              json={"kind": "audio", "device": "liveTabCCCCCCCCC"})
+            assert out.status_code in (200, 201), out.text
+            assert out.json()["call"]["state"] == "ringing", out.text
+            return out.json()["call"]["id"]
+
+        def outcome_of(call_id):
+            messages = caller.get(f"/chat/conversations/{with_cy}/messages").json()["messages"]
+            calls = [(m.get("system") or {}).get("call") or {} for m in messages if m["kind"] == "system"]
+            return next((c.get("outcome") for c in calls if c.get("id") == call_id), None)
+
+        errors = []
+        a = _page(media_browser, ada, errors, init=(CONNECTIONS,))
+        b = _page(media_browser, bob, errors, init=(CONNECTIONS,))
+        _open_conversation(a, bob["_username"])
+        _open_conversation(b, ada["_username"])
+        a.wait_for_timeout(1500)        # the settings the page reads once its socket is up are read by now
+        a_call = a.locator("#chat-main-head .chat-call-btn[data-call=audio]")
+        b_call = b.locator("#chat-main-head .chat-call-btn[data-call=audio]")
+
+        # ada presses the call button twice while the settings are read: one call is placed, the second press goes
+        # no further. bob answers, and they talk.
+        held = []
+        a.route("**/chat/calls/config", lambda route: held.append(route))
+        a_call.evaluate("(button) => { button.click(); button.click(); }")
+        _until(a, lambda: len(held) >= 2, "the settings were not read for each press")
+        held.pop(0).continue_()
+        a.wait_for_function("() => !!(window.Calls._state.call && window.Calls._state.call.pc)", timeout=15000)
+        for route in held:
+            route.continue_()                          # the second press's settings come now
+        held.clear()
+        a.unroute("**/chat/calls/config")
+        a.wait_for_timeout(2000)
+        assert a.evaluate(OPEN) == 1                   # the count sees the connection the call holds
+        _none_stray(a)
+        card = b.locator(".call-incoming")
+        expect(card).to_be_visible(timeout=10000)
+        card.get_by_role("button", name="Accept", exact=True).click()
+        _connected(a)
+        _connected(b)
+        _none_stray(a)
+        _none_stray(b)
+
+        # ada leaves: both connections close.
+        a.locator(".call-stage").get_by_role("button", name="Leave").click()
+        b.wait_for_function("() => !window.Calls.inCall()", timeout=10000)
+        _none_stray(a)
+        _none_stray(b)
+
+        # bob and cy ring ada; she answers bob, then cy while in bob's call: bob's call ends, its connection closes
+        # on both sides, and cy's call holds the one connection ada has open. She leaves it.
+        b_call.click()
+        b.wait_for_function("() => !!(window.Calls._state.call && window.Calls._state.call.id)", timeout=15000)
+        from_bob = b.evaluate("() => window.Calls._state.call.id")
+        from_cy = ring_from_cy()
+        for call_id in (from_bob, from_cy):
+            expect(a.locator(f".call-incoming[data-call-id='{call_id}']")).to_be_visible(timeout=10000)
+        a.locator(f".call-incoming[data-call-id='{from_bob}']").get_by_role("button", name="Accept", exact=True).click()
+        _connected(a)
+        _connected(b)
+        a.locator(f".call-incoming[data-call-id='{from_cy}']").get_by_role("button", name="Accept", exact=True).click()
+        a.wait_for_function("(id) => { const c = window.Calls._state.call; return !!(c && c.id === id && c.pc); }",
+                            arg=from_cy, timeout=15000)
+        b.wait_for_function("() => !window.Calls.inCall()", timeout=10000)
+        _none_stray(a)
+        _none_stray(b)
+        assert a.evaluate(OPEN) == 1
+        a.locator(".call-stage").get_by_role("button", name="Leave").click()
+        a.wait_for_function("() => !window.Calls.inCall()", timeout=10000)
+        _none_stray(a)
+
+        # bob and cy ring ada again; she presses Accept on both while the settings are read: bob's call, answered
+        # first, goes on, and cy's is declined.
+        b_call.click()
+        b.wait_for_function("() => !!(window.Calls._state.call && window.Calls._state.call.id)", timeout=15000)
+        from_bob = b.evaluate("() => window.Calls._state.call.id")
+        from_cy = ring_from_cy()
+        for call_id in (from_bob, from_cy):
+            expect(a.locator(f".call-incoming[data-call-id='{call_id}']")).to_be_visible(timeout=10000)
+        a.route("**/chat/calls/config", lambda route: held.append(route))
+        a.evaluate("""(ids) => ids.forEach((id) =>
+            document.querySelector(`.call-incoming[data-call-id="${id}"] .call-btn[aria-label="Accept"]`).click())""",
+                   [from_bob, from_cy])
+        _until(a, lambda: len(held) >= 2, "the settings were not read for each answer")
+        held.pop(0).continue_()
+        a.wait_for_function("(id) => { const c = window.Calls._state.call; return !!(c && c.id === id && c.pc); }",
+                            arg=from_bob, timeout=15000)
+        for route in held:
+            route.continue_()                          # the second answer's settings come now
+        held.clear()
+        a.unroute("**/chat/calls/config")
+        a.wait_for_timeout(2000)
+        assert a.evaluate("() => window.Calls._state.call && window.Calls._state.call.id") == from_bob
+        _none_stray(a)
+        _connected(a)
+        _connected(b)
+        _none_stray(a)
+        _none_stray(b)
+        _until(a, lambda: outcome_of(from_cy) == "declined", "cy's call was not declined")
+
+        # bob leaves: ada's call ends, both connections close.
+        b.locator(".call-stage").get_by_role("button", name="Leave").click()
+        a.wait_for_function("() => !window.Calls.inCall()", timeout=10000)
+        _none_stray(a)
+        _none_stray(b)
+
+        # bob calls ada again, and they talk.
+        b_call.click()
+        card = a.locator(".call-incoming")
+        expect(card).to_be_visible(timeout=10000)
+        card.get_by_role("button", name="Accept", exact=True).click()
+        _connected(a)
+        _connected(b)
+        _none_stray(a)
+        _none_stray(b)
+
+        # ada's session is refused during the call: her page signs out, which ends the call and closes its
+        # connection, and bob's call ends. The page is kept (the sign-in page that would replace it waits).
+        refused = []
+
+        def session_ended(route):
+            refused.append(1)
+            route.fulfill(status=401, content_type="application/json",
+                          body=json.dumps({"detail": "Your session has ended."}))
+        a.route("**/health", lambda route: None)
+        a.evaluate("() => { window.__samePage = true; }")
+        a.route("**/chat/calls/*/alive", session_ended)
+        a.wait_for_function("() => !window.Calls.inCall()", timeout=20000)
+        assert refused, "the call ended before its page said it was there"
+        assert a.evaluate("() => window.__samePage === true")
+        assert a.evaluate(OPEN) == 0
+        b.wait_for_function("() => !window.Calls.inCall()", timeout=10000)
+        assert b.evaluate(OPEN) == 0
+    finally:
+        try:
+            admin.delete_user(cy["id"])
+        except Exception:  # noqa: BLE001
+            pass
+    signed_out = ("Failed to load resource", "Session expired, logging out")
+    assert [e for e in errors if not any(w in e for w in signed_out)] == [], errors

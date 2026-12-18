@@ -356,6 +356,9 @@
         if (!cfg.available) { toast(cfg.reason || 'Calls are not available.', 'error'); return; }
         if (kind === 'video' && !cfg.video) kind = 'audio';
         const conv = await conversation(conversationId);
+        // Called again (or a call taken) while the settings were read: the call begun first goes on, and this one
+        // goes no further. Both would be placed, and the connection of the one replaced would be left open.
+        if (C.call) return;
         const call = newCall({ role: 'caller', conversationId: String(conversationId), kind, peer: otherOf(conv) });
         C.call = call;
         render();
@@ -532,6 +535,12 @@
         stopTone();
         let cfg;
         try { cfg = await loadConfig(true); } catch (e) { toast((e && e.message) || 'Calls are not available.', 'error'); return; }
+        // A call placed meanwhile, while the settings were read: that one goes on, and this one is declined rather
+        // than left ringing (taken too, the connection of the one replaced would be left open).
+        if (C.call) {
+            post(`/chat/calls/${encodeURIComponent(id)}/decline`).catch(() => {});
+            return;
+        }
         const info = r.info;
         const call = newCall({ role: 'callee', id, conversationId: String(info.conversation_id), kind: info.kind, peer: info.peer, state: 'connecting' });
         C.call = call;
