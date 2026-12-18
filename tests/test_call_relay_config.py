@@ -183,9 +183,37 @@ def test_the_listeners_on_the_relays_own_address_are_read_from_proc():
     # a loopback socket, another address, the IPv6 loopback, or a socket connected to one peer.
     assert dv.udp_ports_listening_on("10.0.0.5", UDP, UDP6) == [68, 123, 3478, 5353, 49160, 49161]
     assert dv.udp_ports_listening_on("10.0.0.6", UDP, "") == [68, 514]
-    assert dv.describe_udp_ports([68, 3478, 49160, 49161], {}) == (
+    assert dv.udp_sockets_listening_on("10.0.0.5", UDP, "") == [(68, "0"), (3478, "65534"), (49160, "65534"),
+                                                                (49161, "65534")]
+    assert dv.describe_udp_ports({3478, 49160, 49161}, {68}, {}) == (
         "3478 (the relay), 2 in the relay's range 49160-49359 (its connections), 68")
-    assert dv.describe_udp_ports([], {}) == "nothing"
+    assert dv.describe_udp_ports(set(), set(), {}) == "nothing"
+
+
+# Another program's socket at a port of the relay's range (an outgoing resolver socket, a game server: the default
+# range sits inside Linux's range of ports handed out to any program), on every IPv4 address, uid 1000.
+OTHER_IN_RANGE = "\n  8: 00000000:C030 00000000:0000 07 00000000:00000000 00:00000000 00000000  1000 0 8 2 0 0\n"
+
+
+def test_a_port_in_the_relays_range_is_the_relays_only_when_the_relay_holds_it():
+    only_relay = "\n".join(UDP.splitlines()[:2] + UDP.splitlines()[4:6])
+    lines, unsafe = dv.own_address_listener_lines("10.0.0.5", (49160, 49359), only_relay + OTHER_IN_RANGE, "", "")
+    assert unsafe and lines[0][1] == "yellow", lines
+    assert ("3478 (the relay), 2 in the relay's range 49160-49359 (its connections), 49200 (a port of the relay's, "
+            "held by something else)") in lines[0][0]
+    # A container publishing a port of that range is not the relay either (the relay publishes nothing).
+    lines, unsafe = dv.own_address_listener_lines("10.0.0.5", (49160, 49359), only_relay, "",
+                                                  "0.0.0.0:49300->53/udp")
+    assert unsafe and lines[0][1] == "yellow" and "49300 (a container publishes it)" in lines[0][0], lines
+    # Nor the relay's own port held by another user.
+    lines, unsafe = dv.own_address_listener_lines("10.0.0.5", (49160, 49359), UDP.replace(" 65534 0 1 ", "  1000 0 1 "),
+                                                  "", "")
+    assert unsafe and "3478 (a port of the relay's, held by something else)" in lines[0][0], lines
+    # Status says so the same way.
+    on = dict(RELAY_ON, CALL_RELAY_OWN_ADDRESS="10.0.0.5")
+    text, colour = dv.call_relay_status_lines(on, only_relay + OTHER_IN_RANGE, "", FIB, lambda: "10.0.0.5",
+                                              lambda: "")[-1]
+    assert colour == "yellow" and "49200 (a port of the relay's, held by something else)" in text, text
 
 
 def test_status_says_whether_the_relay_reaches_its_own_address_and_what_listens_there():

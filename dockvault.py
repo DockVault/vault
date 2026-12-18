@@ -399,6 +399,8 @@ ADMIN_ON_DEMAND_COMPOSE = ("deploy", "docker-compose.admin-on-demand.yml")
 # .env sets is kept, as written, across a fresh volume set.
 CALL_RELAY_COMPOSE = ("deploy", "docker-compose.call-relay.yml")
 CALL_RELAY_DEFAULT_PORT = 3478
+# The user the call relay runs as (its compose file): its sockets in /proc/net/udp carry this uid.
+CALL_RELAY_UID = "65534"
 # The relay's range of relay ports and how many relays one person may hold at once, when .env names none (the defaults
 # of deploy/docker-compose.call-relay.yml). See docs/design/calls.md for sizing them.
 CALL_RELAY_PORTS = (49160, 49359)
@@ -827,16 +829,23 @@ def proc_udp_listeners(text, v6=False):
     return [(address, port) for address, port, _uid in proc_udp_sockets(text, v6)]
 
 
-def udp_ports_listening_on(address, udp_text, udp6_text):
-    """The UDP ports anything on this host takes packets on at ``address`` (an IPv4 address): bound to it, to every
-    IPv4 address, or to every address of an IPv6 socket (which takes IPv4 too unless it is IPv6-only, which /proc
-    does not say). Sorted, each once."""
+def udp_sockets_listening_on(address, udp_text, udp6_text):
+    """The (port, uid) of each UDP socket on this host that takes packets at ``address`` (an IPv4 address): bound to
+    it, to every IPv4 address, or to every address of an IPv6 socket (which takes IPv4 too unless it is IPv6-only,
+    which /proc does not say). Sorted, each pair once."""
     import ipaddress
     mine = ipaddress.IPv4Address(address)
-    ports = {port for bound, port in proc_udp_listeners(udp_text) if bound in (mine, ipaddress.IPv4Address(0))}
-    ports |= {port for bound, port in proc_udp_listeners(udp6_text, v6=True)
+    found = {(port, uid) for bound, port, uid in proc_udp_sockets(udp_text)
+             if bound in (mine, ipaddress.IPv4Address(0))}
+    found |= {(port, uid) for bound, port, uid in proc_udp_sockets(udp6_text, v6=True)
               if bound == ipaddress.IPv6Address(0) or bound.ipv4_mapped == mine}
-    return sorted(ports)
+    return sorted(found)
+
+
+def udp_ports_listening_on(address, udp_text, udp6_text):
+    """The UDP ports anything on this host takes packets on at ``address`` (udp_sockets_listening_on). Sorted, each
+    once."""
+    return sorted({port for port, _uid in udp_sockets_listening_on(address, udp_text, udp6_text)})
 
 
 def relay_port_number(text):
@@ -892,14 +901,7 @@ def relay_sockets_in_use(env, udp_text, udp6_text):
     is one browser's relay for one connection of a call, at one relay address and network of that browser."""
     _listen, lo, hi = relay_ports(env)
     return sum(1 for text, v6 in ((udp_text, False), (udp6_text, True))
-               for _address, port, uid in proc_udp_sockets(text, v6) if uid == "65534" and lo <= port <= hi)
-
-
-def relay_other_listeners(ports, env):
-    """Of ``ports`` (UDP ports listening on the relay's own address), those that are not the relay's own: neither
-    its listening port nor one of its range (relay_ports of ``env``)."""
-    listen, lo, hi = relay_ports(env)
-    return [p for p in ports if p != listen and not lo <= p <= hi]
+               for _address, port, uid in proc_udp_sockets(text, v6) if uid == CALL_RELAY_UID and lo <= port <= hi)
 
 
 def docker_ports_text(run=subprocess.run):
@@ -928,17 +930,23 @@ def published_udp_ports(ports_text, address):
 def own_address_listeners(address, env, udp_text, udp6_text, ports_text):
     """What takes UDP on this host's ``address`` (the relay's own address), as (words, others, complete): the host's
     sockets there and the ports running containers publish there (``ports_text``, docker_ports_text; None when Docker
-    could not be asked) in words (describe_udp_ports), those that are not the relay's own, and whether both could be
-    listed. A port another firewall rule forwards to somewhere else is never listed, and the words say so."""
-    ports = set(udp_ports_listening_on(address, udp_text, udp6_text))
+    could not be asked) in words (describe_udp_ports), the ports that are not the relay's own, and whether both could
+    be listed. A port is the relay's only where a socket of the user the relay runs as (CALL_RELAY_UID) holds its
+    listening port or one of its range (relay_ports of ``env``): another program's socket in that range, or a port a
+    container publishes there, is something else. A port another firewall rule forwards to somewhere else is never
+    listed, and the words say so."""
+    listen, lo, hi = relay_ports(env)
+    sockets = udp_sockets_listening_on(address, udp_text, udp6_text)
+    relays = {port for port, uid in sockets if uid == CALL_RELAY_UID and (port == listen or lo <= port <= hi)}
+    others = {port for port, uid in sockets if uid != CALL_RELAY_UID or not (port == listen or lo <= port <= hi)}
     published = set(published_udp_ports(ports_text, address)) if ports_text is not None else set()
-    every = sorted(ports | published)
-    words = describe_udp_ports(every, env, published - ports)
+    others |= published
+    words = describe_udp_ports(relays, others, env, published - {port for port, _uid in sockets})
     if ports_text is None:
         words += " (host sockets only: the ports containers publish could not be listed)"
     else:
         words += " (host sockets and the ports containers publish; a port another firewall rule forwards is not listed)"
-    return words, relay_other_listeners(every, env), ports_text is not None
+    return words, sorted(others), ports_text is not None
 
 
 def own_address_listener_lines(address, span, udp_text, udp6_text, ports_text):
@@ -953,16 +961,22 @@ def own_address_listener_lines(address, span, udp_text, udp6_text, ports_text):
     return [("UDP listening on %s now: %s." % (address, words), "yellow" if unsafe else "grey")], unsafe
 
 
-def describe_udp_ports(ports, env, published=()):
-    """``ports`` (UDP ports listening on the relay's own address) in words: the relay's own marked as such, the ports
-    of its range counted, every other one by number (one in ``published`` marked as a container's)."""
+def describe_udp_ports(relays, others, env, published=()):
+    """The UDP ports listening on the relay's own address in words: of ``relays`` (the relay's own sockets) its
+    listening port marked as such and the ports of its range counted; every one of ``others`` by number, one in
+    ``published`` marked as a container's and one at a port of the relay's as held by something else."""
     listen, lo, hi = relay_ports(env)
-    words = ["%d (the relay)" % listen] if listen in ports else []
-    in_range = sum(1 for p in ports if lo <= p <= hi)
+    words = ["%d (the relay)" % listen] if listen in relays else []
+    in_range = sum(1 for p in relays if lo <= p <= hi)
     if in_range:
         words.append("%d in the relay's range %d-%d (its connections)" % (in_range, lo, hi))
-    words += [("%d (a container publishes it)" if p in published else "%d") % p
-              for p in ports if p != listen and not lo <= p <= hi]
+    for p in sorted(others):
+        if p in published:
+            words.append("%d (a container publishes it)" % p)
+        elif p == listen or lo <= p <= hi:
+            words.append("%d (a port of the relay's, held by something else)" % p)
+        else:
+            words.append("%d" % p)
     return ", ".join(words) or "nothing"
 
 
