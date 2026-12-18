@@ -9515,23 +9515,24 @@ class DockVault:
         """(own, scram) of the running database, asked inside its container over its local socket: ``own``, the line
         numbers of pg_hba.conf rules the image does not write itself (which do not apply while encryption is on: the
         database then uses its own rules); ``scram``, whether the vault's role's password is stored for scram-sha-256,
-        the method the encrypted connections require. None when it cannot be asked. Line numbers and a boolean only."""
+        the method the encrypted connections require: True, False (an older form, md5), or None when the role has no
+        password stored at all. None when it cannot be asked. Line numbers and one word only."""
         sql = ("select coalesce((select string_agg(line_number::text, ',' order by line_number) from pg_hba_file_rules "
                "where error is null and not ((type = 'local' and auth_method = 'trust') "
                "or (type = 'host' and address in ('127.0.0.1', '::1') and auth_method = 'trust') "
                "or (type = 'host' and database = '{all}' and user_name = '{all}' and address = 'all' "
                "and auth_method in ('scram-sha-256', 'md5')))), ''), "
-               "coalesce((select rolpassword like 'SCRAM-SHA-256$%' from pg_authid where rolname = current_user), "
-               "false)")
+               "coalesce((select case when rolpassword is null then 'n' when rolpassword like 'SCRAM-SHA-256$%' "
+               "then 't' else 'f' end from pg_authid where rolname = current_user), 'n')")
         try:
             r = subprocess.run(["docker", "exec", DB_CONTAINER, "psql", "-U", PG_USER, "-d", PG_DB, "-Atc", sql],
                                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
         except (OSError, subprocess.SubprocessError):
             return None
         own, sep, scram = (r.stdout or "").strip().rpartition("|")
-        if r.returncode != 0 or not sep or scram not in ("t", "f"):
+        if r.returncode != 0 or not sep or scram not in ("t", "f", "n"):
             return None
-        return [line for line in own.split(",") if line], scram == "t"
+        return [line for line in own.split(",") if line], {"t": True, "f": False, "n": None}[scram]
 
     def _vault_probe(self, profiles):
         """What the vault itself reaches, asked inside its web container with its own settings (python -m
@@ -9670,11 +9671,13 @@ class DockVault:
         else:
             own, scram = auth
             if not scram:
-                print(pal.paint("  Not turned on: the database stores the vault's password in an older form (md5), "
-                                "which encrypted connections do not accept (they require scram-sha-256). Store it "
-                                "again: docker exec -it %s psql -U %s -d %s -c '\\password %s', and enter "
-                                "VAULT_DB_PASSWORD from .env. Then python3 dockvault.py tls on. Nothing was changed."
-                                % (DB_CONTAINER, PG_USER, PG_DB, PG_USER), "yellow"))
+                stored = ("stores no password for the vault's role (it signs in without one)" if scram is None else
+                          "stores the vault's password in an older form (md5)")
+                print(pal.paint("  Not turned on: the database %s, which encrypted connections do not accept (they "
+                                "require a password stored for scram-sha-256). Store it: docker exec -it %s psql -U %s "
+                                "-d %s -c '\\password %s', and enter VAULT_DB_PASSWORD from .env. Then python3 "
+                                "dockvault.py tls on. Nothing was changed." % (stored, DB_CONTAINER, PG_USER, PG_DB,
+                                                                               PG_USER), "yellow"))
                 return False
             if own:
                 said = ("  The database's pg_hba.conf has rules of its own (lines %s). While encryption is on, the "

@@ -792,14 +792,17 @@ def test_an_image_from_before_it_is_not_reported_as_turned_on(tmp_path, monkeypa
     assert tool._read_switch_mark() is None
 
 
-def test_a_password_stored_for_md5_stops_it_before_anything_changes(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("scram, said", [(False, "an older form (md5)"), (None, "stores no password")])
+def test_a_password_stored_for_md5_or_none_stops_it_before_anything_changes(tmp_path, monkeypatch, capsys, scram,
+                                                                              said):
     text = "COMPOSE_PROFILES=combined\nREDIS_PASSWORD=\n"
-    tool, seen = _turn_on_tool(tmp_path, monkeypatch, text, auth=([], False))
+    tool, seen = _turn_on_tool(tmp_path, monkeypatch, text, auth=([], scram))
     assert tool._turn_internal_tls_on() is False
     assert (tmp_path / ".env").read_text(encoding="utf-8") == text
     assert seen["recreates"] == [] and seen["made"] == 0
     out = capsys.readouterr().out
-    assert "md5" in out and "\\password" in out
+    assert said in out and "\\password" in out
+    assert ("md5" in out) is (scram is False)
 
 
 def test_rules_of_the_database_s_own_are_said_and_leave_update_s_turn_on_to_the_operator(tmp_path, monkeypatch,
@@ -831,7 +834,7 @@ def test_a_database_that_cannot_be_asked_leaves_update_s_turn_on_to_the_operator
 def test_the_database_s_answer_is_read_as_line_numbers_and_a_boolean(tmp_path, monkeypatch):
     tool = _tool(tmp_path, "REDIS_PASSWORD=cache-password-x16\n")
     for out, code, expected in (("3,9|t\n", 0, (["3", "9"], True)), ("|f\n", 0, ([], False)), ("|t", 0, ([], True)),
-                                ("", 1, None), ("ERROR\n", 0, None), ("1|x\n", 0, None)):
+                                ("|n\n", 0, ([], None)), ("", 1, None), ("ERROR\n", 0, None), ("1|x\n", 0, None)):
         monkeypatch.setattr(dv.subprocess, "run", lambda *a, _o=out, _c=code, **k: _Proc(_c, _o))
         assert tool._database_auth_report() == expected, out
     seen = []
@@ -841,6 +844,8 @@ def test_the_database_s_answer_is_read_as_line_numbers_and_a_boolean(tmp_path, m
     assert argv[:4] == ["docker", "exec", dv.DB_CONTAINER, "psql"]
     sql = argv[-1]
     assert "pg_hba_file_rules" in sql and "SCRAM-SHA-256$" in sql and "rolpassword like" in sql
+    # No password stored reads as none, not as md5.
+    assert "when rolpassword is null then 'n'" in sql and sql.endswith("'n')")
 
 
 def test_what_the_vault_says_it_reaches_is_the_proof(tmp_path, monkeypatch):
