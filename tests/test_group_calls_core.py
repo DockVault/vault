@@ -657,3 +657,81 @@ def test_the_join_route_answers_with_the_people_read_under_the_locks_not_after_t
     people = {p["user_id"] for p in json.loads(resp.body)["call"]["people"]}
     assert str(w.cy) in _in(w, call_id)                # cy did join meanwhile
     assert people == {str(w.ada), str(w.bob)}          # and is not in bob's answer: cy offers to bob, not both ways
+
+
+# --------------------------------------------------------------------------- the audit log
+
+def test_every_join_leave_end_and_refusal_of_a_group_call_is_in_the_audit_log(team, monkeypatch):
+    """Through the routes: a start, a join, a move to another tab, each refusal (an account from outside the vault, a
+    full call), a leave, a place found silent (the row names that person, with no address: it was not their request),
+    a member removed taking themself out, a call ended by its last person, and one the pruner ended with everyone in
+    it silent (the server's row: no one acted)."""
+    from fastapi import HTTPException
+    from test_host_accounts import _audit
+    from app.api import chat_router
+    from app.core import retention
+    w = team
+    monkeypatch.setattr(chat_router, "_charge", lambda user, limits: None)
+    monkeypatch.setattr(gc, "nudge", lambda *a, **k: None)
+
+    def route(fn, *args, who):
+        with _db(w) as db:
+            return fn(*args, None, current_user=_me(db, who), db=db)
+
+    def refused(fn, *args, who):
+        with pytest.raises(HTTPException) as e:
+            route(fn, *args, who=who)
+        return e.value.status_code
+
+    def rows(action):
+        return [(r["username"], r["status"], {k: v for k, v in (r["details"] or {}).items() if k != "call_id"},
+                 r["ip_address"]) for r in _audit(w, action)]
+
+    start = chat_router.CallStart(kind="audio", device=tab("adaa"))
+    route(chat_router.start_group_call, w.gid, start, who=w.ada)
+    call_id = _in_call(w)
+    for who in (w.bob, w.cy, w.dee, w.fay, w.gus):
+        route(chat_router.join_group_call, call_id, chat_router.CallDevice(device=tab(str(who)[:4])), who=who)
+    route(chat_router.join_group_call, call_id, chat_router.CallDevice(device=tab("bob2")), who=w.bob)
+    assert refused(chat_router.join_group_call, call_id, chat_router.CallDevice(device=tab("halh")), who=w.hal) == 409
+    assert refused(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("eve1")),
+                   who=w.eve) == 403
+    joined = rows("chat_group_call_joined")
+    assert [(u, d["outcome"]) for u, _, d, _ in joined] == [
+        ("ada", "started"), ("bob", "joined"), ("cy", "joined"), ("dee", "joined"), ("fay", "joined"),
+        ("gus", "joined"), ("bob", "moved")]
+    assert sorted((u, s, d["reason"]) for u, s, d, _ in rows("chat_group_call_refused")) == [
+        ("eve", "failure", "not allowed"), ("hal", "failure", "full")]
+    route(chat_router.leave_group_call, call_id, chat_router.CallDevice(device=tab("bob2")), who=w.bob)
+    _age_places(w, call_id, w.cy)
+    route(chat_router.group_call_alive, call_id, chat_router.CallDevice(device=tab(str(w.dee)[:4])), who=w.dee)
+    with _db(w) as db:
+        chat.remove_member(db, _me(db, w.ada), w.gid, w.gus)
+        db.commit()
+    assert refused(chat_router.group_call_alive, call_id, chat_router.CallDevice(device=tab(str(w.gus)[:4])),
+                   who=w.gus) == 404
+    left = rows("chat_group_call_left")
+    assert [(u, d["outcome"]) for u, _, d, _ in left] == [("bob", "left"), ("cy", "silent"), ("gus", "taken out")]
+    assert left[1][3] is None                       # cy's row: noticed in dee's request, so no address of dee's
+    # Everyone left goes silent: the pruner ends the call, with a row for each place and the server's own end row.
+    with w.engine.begin() as c:
+        t = w.md.tables["chat_group_calls"]
+        c.execute(t.update().where(t.c.id == call_id).values(created_at=datetime.utcnow() - timedelta(minutes=5)))
+    _age_places(w, call_id)
+    [job] = [j for j in retention.JOBS if j.name == "chat_group_calls_ended"]
+    job.run(retention.Pass(w.factory, batch_rows=100))
+    assert sorted(u for u, _, d, _ in rows("chat_group_call_left")[3:]) == ["ada", "dee", "fay"]
+    [closed] = _audit(w, "chat_group_call_closed")
+    assert closed["username"] is None and closed["user_id"] is None
+    assert closed["details"]["outcome"] == "everyone silent" and closed["resource_id"] == str(w.gid)
+    # A call its last person leaves: ended by that person.
+    route(chat_router.start_group_call, w.gid, start, who=w.ada)
+    route(chat_router.leave_group_call, _in_call(w), chat_router.CallDevice(device=tab("adaa")), who=w.ada)
+    assert [(u, d["kind"]) for u, _, d, _ in rows("chat_group_call")] == [("ada", "audio")]
+
+
+def _in_call(w):
+    """The id of the group call going on in the team's conversation."""
+    with _db(w) as db:
+        return db.query(m.ChatGroupCall).filter(m.ChatGroupCall.conversation_id == w.gid,
+                                                m.ChatGroupCall.state == gc.ACTIVE).one().id

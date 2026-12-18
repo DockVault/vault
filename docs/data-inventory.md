@@ -1081,8 +1081,13 @@ Chats and each person's main vault:
   administrator turns them on, and never in a personal workspace). The record is who took part, when they joined and
   left, and each one's tab name; each browser connects to each other one, encrypted, never through the server, and
   nothing is recorded. The setup messages go to the addressed tab only, and only between people in the same call; the
-  tabs are told only to the people in the call. The audit log records each group call's end (`chat_group_call`: the
-  conversation, audio or video, its length).
+  tabs are told only to the people in the call. The audit log records each person's join (`chat_group_call_joined`:
+  started, joined, or moved to another tab) and leave (`chat_group_call_left`: left, their tab gone silent, or taken
+  out once removed, suspended or locked; a row for a place someone else's request found ended names that person and
+  records no address), each start, join or relay credential refused (`chat_group_call_refused`: why, as a fixed
+  reason), and each call's end (`chat_group_call`: the conversation, audio or video, its length; or
+  `chat_group_call_closed`, the server's own row, when everyone in it had gone silent or the last person was taken
+  out).
 - `rooms`, `room_members`, `room_allow_entries`, `room_invitations` (see [Access and
   collaboration](#access-and-collaboration)): secure rooms, closed spaces where the vault's own people work with people
   from outside it. Nobody from outside joins a room unless its list lets in their address, or the domain of an address

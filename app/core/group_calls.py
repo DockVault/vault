@@ -51,6 +51,10 @@ GROUP_CALLS_OFF = "Group calls are turned off on this vault."
 NOT_HERE = "Group calls are not offered on this deployment."
 FULL = f"This call is full: at most {MAX_PEOPLE} people can be in it at once."
 NOT_FOUND = calls.NOT_FOUND
+BUSY_TWO = "You are in a call already, maybe in another window. Hang up there first."
+BUSY_GROUP = "You are in another group call. Leave it first."
+ENDED_TEXT = "This call has ended."
+NOT_IN_CALL = "You are not in this call."
 
 
 class Joined(NamedTuple):
@@ -60,6 +64,7 @@ class Joined(NamedTuple):
     ended: tuple = ()        # places found silent and left here: [(user_id, device)]
     swept: object = None     # a call found with everyone in it silent, ended here (to be told and audited as ended)
     view: Optional[dict] = None  # the call as this person sees it, read under the locks (who to connect to)
+    swept_gone: tuple = ()   # the places of the ``swept`` call ended here: [(user_id, device)]
 
 
 class Left(NamedTuple):
@@ -236,9 +241,9 @@ def _not_in_another_call(db, me, now, *, but_call=None) -> None:
         if calls._over(live, now):
             continue
         if live.state == calls.ACTIVE or str(live.caller_id) == str(me.id):
-            raise chat.ChatError(409, "You are in a call already, maybe in another window. Hang up there first.")
+            raise chat.ChatError(409, BUSY_TWO)
     if live_place(db, me.id, now, but_call=but_call) is not None:
-        raise chat.ChatError(409, "You are in another group call. Leave it first.")
+        raise chat.ChatError(409, BUSY_GROUP)
 
 
 def _current(db, conversation_id):
@@ -255,7 +260,7 @@ def _take_place(db, me, call, device, now) -> tuple:
     from app.core.models import ChatGroupCallParticipant as P
     gone = _sweep(db, call, now, end_empty=False)
     if call.state != ACTIVE:
-        raise chat.ChatError(409, "This call has ended.")
+        raise chat.ChatError(409, ENDED_TEXT)
     places = _live_places(db, call.id)
     mine = [p for p in places if str(p.user_id) == str(me.id)]
     if mine:
@@ -291,10 +296,12 @@ def start(db, me, conversation_id, kind: str, device: str) -> Joined:
     created = False
     swept = None
     gone = []
+    swept_gone = []
     if call is not None:
         old_gone = _sweep(db, call, now)
         if call.state != ACTIVE:
             swept, call = call, None          # it ended now, everyone in it silent: told and audited as ended
+            swept_gone = old_gone
         else:
             gone = old_gone
     _not_in_another_call(db, me, now, but_call=call.id if call is not None else None)
@@ -305,7 +312,8 @@ def start(db, me, conversation_id, kind: str, device: str) -> Joined:
         db.flush()
         created = True
     replaced, more = _take_place(db, me, call, device, now)
-    return Joined(call, created, replaced, tuple(gone) + tuple(more), swept, call_dict(db, call, me.id, now))
+    return Joined(call, created, replaced, tuple(gone) + tuple(more), swept, call_dict(db, call, me.id, now),
+                  tuple(swept_gone))
 
 
 def join(db, me, call_id, device: str) -> Joined:
@@ -428,7 +436,7 @@ def signal(db, me, call_id, device: str, to_user, to_device: str, data) -> Signa
     call = db.query(ChatGroupCall).filter(ChatGroupCall.id == calls._uuid(call_id)).first()
     _member_or_404(db, me, call)
     if call.state != ACTIVE:
-        raise chat.ChatError(409, "This call has ended.")
+        raise chat.ChatError(409, ENDED_TEXT)
     now = datetime.utcnow()
     places = _present(db, call, now)
     if not any(str(p.user_id) == str(me.id) and p.device == device for p in places):
@@ -449,9 +457,9 @@ def relay_for(db, me, call_id) -> list:
     call = db.query(ChatGroupCall).filter(ChatGroupCall.id == calls._uuid(call_id)).first()
     _member_or_404(db, me, call)
     if call.state != ACTIVE:
-        raise chat.ChatError(409, "This call has ended.")
+        raise chat.ChatError(409, ENDED_TEXT)
     if not any(str(p.user_id) == str(me.id) for p in _present(db, call, datetime.utcnow())):
-        raise chat.ChatError(409, "You are not in this call.")
+        raise chat.ChatError(409, NOT_IN_CALL)
     return calls.ice_servers(me, relay=True)
 
 
@@ -553,22 +561,114 @@ def prune_group_calls(p, *, model=None):
 
 def end_abandoned_job(p):
     """The pruner's job: end the calls everyone left without a word (end_abandoned). It deletes nothing, so it runs on
-    every pass: whatever the chat's retention (kept while it is 0, the default), and while the hold switch is on."""
+    every pass: whatever the chat's retention (kept while it is 0, the default), and while the hold switch is on.
+    After its commit, the members of each call ended are told (their cards close)."""
+    from types import SimpleNamespace
     from app.core import retention
     with p.transaction() as db:
-        end_abandoned(db, p.now)
+        told_of = [(SimpleNamespace(id=c.id, conversation_id=c.conversation_id, kind=c.kind, state=c.state),
+                    told(db, c.conversation_id)) for c in abandoned(db, p.now)]
+    for call, members in told_of:
+        nudge(members, call, "ended", count=0)
     return retention.JobResult()
 
 
 def end_abandoned(db, now) -> int:
+    """End the calls everyone left without a word, and commit. Returns how many (abandoned)."""
+    n = len(abandoned(db, now))
+    db.commit()
+    return n
+
+
+def abandoned(db, now) -> list:
     """End the calls everyone left without a word (every tab closed or lost): their places silent for STALE_SECONDS,
-    so the call is ended (and later pruned) even when nobody comes back to it. Returns how many."""
+    so the call is ended (and later pruned) even when nobody comes back to it. Each place ended and each call ended
+    gets its audit row in the same transaction (the server's: no one acted). Returns the calls ended."""
     from app.core.models import ChatGroupCall
-    n = 0
+    ended = []
     old = now - timedelta(seconds=STALE_SECONDS)
     for call in (db.query(ChatGroupCall).filter(ChatGroupCall.state == ACTIVE, ChatGroupCall.created_at < old)
                  .with_for_update(skip_locked=True).all()):
-        _sweep(db, call, now)
-        n += call.state == ENDED
-    db.commit()
-    return n
+        gone = _sweep(db, call, now)
+        audit_gone(db, call, gone, add_only=True)
+        if call.state == ENDED:
+            audit(db, CLOSED_ACTION, call, add_only=True, outcome="everyone silent", seconds=summary(call)["seconds"])
+            ended.append(call)
+    return ended
+
+
+# --------------------------------------------------------------------------- the audit log
+
+JOINED_ACTION = "chat_group_call_joined"
+LEFT_ACTION = "chat_group_call_left"
+ENDED_ACTION = "chat_group_call"
+CLOSED_ACTION = "chat_group_call_closed"      # ended by the server: no one acted
+REFUSED_ACTION = "chat_group_call_refused"
+
+
+def refusal_reason(exc) -> str:
+    """What an audit row says of a refused start, join or relay credential: a fixed reason, never the text shown."""
+    if exc.detail == FULL:
+        return "full"
+    if exc.detail in (BUSY_TWO, BUSY_GROUP):
+        return "in another call"
+    if exc.detail == ENDED_TEXT:
+        return "ended"
+    if exc.detail == NOT_IN_CALL:
+        return "not in the call"
+    if exc.status == 404:
+        return "not found"
+    if exc.status == 403:
+        return "not allowed"
+    return "invalid"
+
+
+def audit(db, action, call=None, *, user=None, person=None, ip=None, conversation_id=None, status="success",
+          add_only=False, **details) -> None:
+    """One audit row of a group call: its id and kind, and ``details``. Written by ``user``, the person whose own
+    request it records (at ``ip``); or naming ``person``, whose place ended in someone else's request or by the server
+    (written with no address, browser or route of the request that noticed it, and not at all once the account is
+    gone); or by the server (neither: no one acted). ``add_only``: added to ``db``'s transaction, to commit with the
+    change it records; else written and committed now. Best-effort: never raises."""
+    import contextvars
+    from app.core.models import User
+    try:
+        row = {}
+        if call is not None:
+            row = {"call_id": str(call.id), "kind": call.kind}
+            conversation_id = call.conversation_id
+        row.update(details)
+        resource_id = str(conversation_id) if conversation_id else None
+        if user is not None:
+            _audit_write(db, action, status, resource_id, row, user, None, ip, add_only)
+        elif person is None or db.get(User, person) is not None:
+            # Outside any request's context: nothing of whoever's request noticed is recorded on the row.
+            contextvars.Context().run(_audit_write, db, action, status, resource_id, row, None, person, None,
+                                      add_only)
+    except Exception as exc:  # noqa: BLE001 -- what was done stands without its row, as the chat's other rows
+        print(f"⚠ group call audit row not written: {type(exc).__name__}")
+
+
+def _audit_write(db, action, status, resource_id, details, user, person, ip, add_only) -> None:
+    from app.services.audit_logger import AuditLogger
+    logger = AuditLogger(db)
+    if add_only:
+        db.add(logger.build_row(action=action, status=status, user=user, user_id=person, ip_address=ip,
+                                resource_type="chat", resource_id=resource_id, details=details))
+    else:
+        logger.log_action(action=action, status=status, user=user, user_id=person, ip_address=ip,
+                          resource_type="chat", resource_id=resource_id, details=details)
+
+
+def audit_gone(db, call, gone, *, skip=None, add_only=False) -> None:
+    """A row for each person whose place ended in someone else's request or by the server (``gone``: [(user_id,
+    device)], but ``skip``, whose own request it is): their tab went silent, or they no longer count (removed from
+    the conversation, suspended, locked)."""
+    standing = {str(u) for u in told(db, call.conversation_id)}
+    done = set()
+    for uid, _device in gone:
+        if (skip is not None and str(uid) == str(skip)) or str(uid) in done:
+            continue
+        done.add(str(uid))
+        audit(db, LEFT_ACTION, call, person=uid, add_only=add_only,
+              outcome="silent" if str(uid) in standing else "taken out")
