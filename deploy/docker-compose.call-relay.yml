@@ -168,6 +168,12 @@ services:
             esac
             if [ -n "$$own_ok" ]; then
               echo "allowed-peer-ip=$$own_peer"
+              # Its IPv4 relays are made on that address only: without the line coturn makes one on whichever address
+              # a browser reached it at (or, reached over IPv6, on any), and one on another address could not reach
+              # the other side's. Its IPv6 relays stay on every global IPv6 address of the host, as without the line.
+              echo "relay-ip=$$own_peer"
+              awk '$$4 == "00" { print $$1 }' /proc/net/if_inet6 2>/dev/null \
+                | sed 's/\(....\)/\1:/g; s/:$$//; s/^/relay-ip=/' | sort -u
               echo "call relay: relays to this host's own address $$own_peer over UDP, so two people both held to the relay reach each other" >&2
             else
               echo "call relay: CALL_RELAY_OWN_ADDRESS is not this host's primary IPv4 address ($${primary:-none found}), not used: $$own_peer" >&2

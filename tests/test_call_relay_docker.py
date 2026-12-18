@@ -256,6 +256,25 @@ def test_two_people_both_held_to_the_relay_reach_each_other_only_through_its_own
             assert f"CALL_RELAY_OWN_ADDRESS is not this host's primary IPv4 address ({network['relay']})" in said, said
             assert _refused(network, secret, address)
             assert not _relay_to_relay(network, secret)
+        # With the primary address allowed, its IPv4 relays are made there only: a browser that reaches the relay at
+        # another of its addresses, or over IPv6 asking for an IPv4 relay, still gets one the other side can reach.
+        with relay(network, attach=(other, address), CALL_RELAY_OWN_ADDRESS=network["relay"]) as (secret, logs):
+            assert {_relayed_at(address, secret) for _ in range(4)} == {network["relay"]}, logs()[-1500:]
+            if network["v6"]:
+                assert {_relayed_at(network["relay6"], secret) for _ in range(6)} == {network["relay"]}
+                assert ipaddress.ip_address(_relayed_at(network["relay"], secret, ipv6=True)) == \
+                    ipaddress.ip_address(network["relay6"])        # its IPv6 relays as before
+            assert _relay_to_relay(network, secret), logs()[-1500:]
+
+
+def _relayed_at(server, secret, ipv6=False):
+    """The address of a relay made by a browser that reaches the relay at ``server``."""
+    name = f"{int(time.time()) + 3600}:{secrets.token_hex(6)}"
+    with TurnClient(server, PORT, name, rest_credential(secret, name)) as c:
+        allocated = c.allocate(ipv6=ipv6)
+        assert allocated.ok, allocated
+        c.refresh(0)
+        return allocated.relayed[0]
 
 
 @contextmanager
