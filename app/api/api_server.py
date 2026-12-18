@@ -14972,8 +14972,8 @@ def _discovery(db, me_id):
 
 async def _search_exact_username(request, q, group_id, current_user, db, pol):
     """GET /users/search under ``exact_username`` or ``off`` (app/core/contacts.py): never an email address, never a
-    prefix of a stranger's username. The account whose username is exactly ``q`` (byte for byte, as sign-in compares
-    it), when the caller may find it, then the caller's own contacts whose username starts with ``q`` as suggestions;
+    prefix of a stranger's username. The account whose username is exactly ``q`` (byte for byte, unlike a sign-in),
+    when the caller may find it, then the caller's own contacts whose username starts with ``q`` as suggestions;
     under ``off``, nothing. ``group_id`` narrows both to one department the caller is in, as the prefix search does
     (one they are not in, or that does not read, finds nothing). A temporary credential is refused. The lookup's
     limits are charged first, and the answer comes no sooner than the lookup's least time, whatever it is."""
@@ -22729,7 +22729,7 @@ async def lookup_contact(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """The account named exactly ``username`` (byte for byte, as sign-in compares it) that the caller may find, to
+    """The account named exactly ``username`` (byte for byte, unlike a sign-in) that the caller may find, to
     make a contact with: ``[{"id", "username"}]``, or ``[]``. Never an email address, never a prefix, and nobody
     under ``off``. Whether nobody has that name, or it is hidden from the caller, suspended or external, the answer
     is the same ``[]`` from the same one statement, no sooner than the lookup's least time; the caller need not
@@ -32300,6 +32300,8 @@ END $$;""",
             # Secure rooms (app/core/rooms.py): an account a room's invitation made, and a room's second-factor rule.
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS room_guest BOOLEAN",
             "CREATE INDEX IF NOT EXISTS ix_users_room_guest ON users (id) WHERE room_guest IS true",
+            # A username in any case, as a sign-in finds one (app/core/username_identity.py). Not unique.
+            "CREATE INDEX IF NOT EXISTS ix_users_username_lower ON users (lower(username))",
             "ALTER TABLE rooms ADD COLUMN IF NOT EXISTS require_second_factor BOOLEAN",
             # A room's life: how long it is kept after closing and when it was erased, and the state "erased", which a
             # database made by an earlier build of the rooms refuses (its check named only active and closed) or does

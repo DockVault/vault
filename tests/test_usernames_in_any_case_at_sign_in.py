@@ -1,0 +1,316 @@
+"""A username signs in whatever its case, offline, on a real database (app/core/username_identity.py
+find_user_by_username): the account whose username it is exactly, else the one account whose username it is in
+another case. Two accounts an earlier release let differ only in case each sign in under their own name typed
+exactly; typed in a third case, the name is no account's. A temporary administrator is found by its drawn name exactly
+as drawn, never in another case: its name is refused before any lookup wherever it may not sign in, and a case of it
+must not reach the account either, or anyone could count failures against it from outside.
+
+Every attempt counts against the account found, whatever case or form its name was typed in (auth_service
+counted_name): the sign-in throttle's count per name and address, and the automatic locks. A name that is no account
+is counted in lower case, so its cases are one name too, and a refusal still does not tell an account from a name that
+is none. SFTP signs in through the same lookup, by password and by key; the failure's audit row names the account the
+same way.
+
+The first part runs AuthService.authenticate_user on a throwaway SQLite database with the tables it uses (as
+tests/test_sign_in_lockout.py and tests/test_login_throttle_counts_failures.py do); the second the whole application
+and the SFTP server on tests/test_run_admin_doors.py's world.
+"""
+import tempfile
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+import sqlalchemy as sa
+from sqlalchemy.orm import sessionmaker
+
+from _bare_api_env import set_bare_api_env
+
+set_bare_api_env()
+
+from test_login_throttle_counts_failures import _Redis, _breaker_closed  # noqa: E402,F401
+from test_sign_in_lockout import _CacheDown, _Clock, _FakeStore  # noqa: E402
+from test_run_admin_doors import (  # noqa: E402,F401
+    NOTHING, REFUSED, _failures, _over_sftp, _password, _ready, _serve_the_web_address, _sftp_sign_ins, _traces,
+    linked, running, sftp, world,
+)
+from test_run_admin_doors import _sign_in as _web_sign_in  # noqa: E402
+from test_host_accounts import _person, _rows  # noqa: E402
+
+from app.core import rate_limiter as R  # noqa: E402
+from app.core import security_records  # noqa: E402
+from app.core import sign_in_lockout as L  # noqa: E402
+from app.core.models import AuditLog, RateLimitRecord, RoleEnum, SignInLockout, SignInPhantom, User  # noqa: E402
+from app.core.security import hash_password  # noqa: E402
+from app.core.username_identity import find_user_by_username, same_username  # noqa: E402
+from app.services import auth_service as A  # noqa: E402
+from app.services.audit_logger import account_named  # noqa: E402
+
+pytestmark = pytest.mark.unit
+
+THRESHOLD, MULTIPLE, MINUTES = 3, 2, 15
+HOME, ATTACKER, CAFE = "198.51.100.10", "203.0.113.66", "198.51.100.20"
+PASSWORD = "right-password-123"
+DRAWN = "run-admin-0123456789abcdef0123"
+
+
+@pytest.fixture
+def limits(monkeypatch):
+    values = {"max_login_attempts": THRESHOLD, "lockout_backstop_multiplier": MULTIPLE,
+              "rate_limit_login_window_seconds": 300, "lockout_duration": MINUTES}
+    monkeypatch.setattr(A.rate_limit_settings, "effective", lambda key: values[key])
+    return values
+
+
+@pytest.fixture
+def Session():
+    with tempfile.TemporaryDirectory() as tmp:
+        engine = sa.create_engine(f"sqlite:///{Path(tmp) / 'names.db'}", connect_args={"timeout": 60})
+        for model in (User, AuditLog, SignInLockout, SignInPhantom, RateLimitRecord):
+            model.__table__.create(engine)
+        yield sessionmaker(bind=engine, autocommit=False, autoflush=False)
+        engine.dispose()
+
+
+@pytest.fixture(params=["cache", "cache down"])
+def names(request, monkeypatch, Session):
+    """Where the counts of a name that is no account are kept: the cache, or, while it cannot be reached, the
+    database. Returns a function giving the keys they are kept under."""
+    store = _FakeStore(_Clock()) if request.param == "cache" else _CacheDown()
+    monkeypatch.setattr(L, "_phantom_store", lambda: store)
+    if request.param == "cache":
+        return lambda: set(store.values)
+
+    def rows():
+        s = Session()
+        try:
+            return {r.key for r in s.query(SignInPhantom).all()}
+        finally:
+            s.close()
+    return rows
+
+
+@pytest.fixture(params=["cache", "cache down"])
+def throttle(request, monkeypatch, limits, names):
+    """The sign-in throttle, in the cache (its sorted sets) or, while the cache cannot be reached, in the database's
+    fixed windows (kept in memory with the same rules). Returns a function giving the per-name counts that hold
+    attempts, keyed as each keeps them."""
+    if request.param == "cache":
+        redis = _Redis()
+        monkeypatch.setattr(R, "rate_limiter", R.RateLimiter(redis))
+        return lambda: {k[len("rate_limit:"):]: len(v) for k, v in redis.sets.items()
+                        if k.startswith("rate_limit:login_user:") and v}
+    counts = {}
+
+    def charge(identifier, action, limit, window):
+        counts[(identifier, action)] = counts.get((identifier, action), 0) + 1
+        if counts[(identifier, action)] > limit:
+            return False, 30, None
+        return True, 0, (identifier, action, datetime(2026, 9, 1))
+
+    class _Unavailable:
+        def check_rate_limit(self, *a, **k):
+            raise R.RateLimiterUnavailable("down")
+
+    monkeypatch.setattr(R, "rate_limiter", _Unavailable())
+    monkeypatch.setattr(A.AuthService, "_db_throttle_charge", staticmethod(charge))
+    monkeypatch.setattr(A.AuthService, "_db_throttle_release", staticmethod(lambda *a: None))
+    return lambda: {"login_user:" + ident: n for (ident, action), n in counts.items() if action == "login_user" and n}
+
+
+def _add(Session, name, *, email=None, admin_run_id=None):
+    s = Session()
+    u = User(username=name, email=email, password_hash=hash_password(PASSWORD), role=RoleEnum.USER,
+             admin_run_id=admin_run_id)
+    s.add(u)
+    s.commit()
+    uid = u.id
+    s.close()
+    return uid
+
+
+def _sign_in(Session, typed, password=PASSWORD, address=HOME, *, throttled=True, login_identifier="username"):
+    """What a password sign-in by ``typed`` answers: the id of the account it signed in to; 429 (the throttle);
+    ("locked", scope); or 401."""
+    s = Session()
+    svc = A.AuthService(s)
+    if not throttled:
+        svc._check_rate_limit = lambda *a, **k: None
+    svc._terminate_existing_sessions = lambda *a, **k: None
+    svc._create_session = lambda *a, **k: "session-token"
+    try:
+        user, _token = svc.authenticate_user(typed, password, address, login_identifier=login_identifier)
+        return user.id
+    except A.RateLimitExceededError:
+        return 429
+    except A.AccountLockedError as e:
+        return ("locked", e.scope)
+    except A.InvalidCredentialsError:
+        return 401
+    finally:
+        s.close()
+
+
+def _counted(Session, uid):
+    """The failures counted against the account: its total, and its counts by address."""
+    s = Session()
+    try:
+        total = s.get(User, uid).failed_login_attempts or 0
+        return total, {r.source: r.failed_attempts for r in s.query(SignInLockout).filter_by(user_id=uid).all()}
+    finally:
+        s.close()
+
+
+# --------------------------------------------------------------------------- which account
+
+def test_a_username_signs_in_in_any_case_to_the_one_account_that_has_it(Session, limits, names):
+    bob = _add(Session, "Bob")
+    for typed in ("Bob", "bob", "BOB", "bOB"):
+        assert _sign_in(Session, typed, throttled=False) == bob, typed
+        assert _sign_in(Session, typed, throttled=False, login_identifier="either") == bob, typed
+    for typed in ("Bobby", "Bo", "Bob ", ""):
+        assert _sign_in(Session, typed, throttled=False) == 401, typed
+
+
+def test_the_exact_name_wins_and_a_third_case_of_a_pair_is_no_account(Session, limits, names):
+    """A pair an earlier release made: each signs in under its own name typed exactly, and the right password typed
+    under a third case signs in to neither, answered and counted as a name that is no account."""
+    upper, lower = _add(Session, "Ann"), _add(Session, "ann")
+    assert _sign_in(Session, "Ann", throttled=False) == upper
+    assert _sign_in(Session, "ann", throttled=False) == lower
+    assert _sign_in(Session, "ANN", throttled=False) == 401
+    assert _counted(Session, upper) == _counted(Session, lower) == (0, {})
+
+
+def test_a_temporary_administrator_is_found_by_its_drawn_name_exactly(Session, limits, names):
+    """Its name in another case is no account's: a wrong password under it counts nothing against the account (from
+    the web address or SFTP a drawn name typed exactly is refused before any lookup; tests/test_run_admin_doors.py)."""
+    run_admin = _add(Session, DRAWN, admin_run_id="a" * 32)
+    s = Session()
+    try:
+        assert find_user_by_username(s, DRAWN).id == run_admin
+        assert find_user_by_username(s, DRAWN.upper()) is None
+        assert account_named(s, DRAWN.upper()) is None and account_named(s, DRAWN.upper(), "either") is None
+    finally:
+        s.close()
+    for _ in range(THRESHOLD + 1):
+        assert _sign_in(Session, DRAWN.upper(), "a-guess", ATTACKER, throttled=False) in (401, ("locked", "address"))
+    assert _counted(Session, run_admin) == (0, {})
+
+
+def test_the_failures_audit_row_names_the_account_as_the_sign_in_found_it(Session):
+    """account_named, which names the account in a failed sign-in's row: the same account the sign-in tried, by
+    username in any case, and by address under either; none for the third case of a pair. The failure's security
+    record (app/core/security_records.py) links the same account."""
+    bob = _add(Session, "Bob", email="bob@example.test")
+    _add(Session, "Ann")
+    _add(Session, "ann")
+    s = Session()
+    try:
+        for typed, method in (("bob", "username"), ("BOB", "either"), ("Bob@Example.test", "either"),
+                              ("bob@example.test", "email")):
+            assert getattr(account_named(s, typed, method), "id", None) == bob, (typed, method)
+        assert account_named(s, "bob@example.test", "username") is None
+        assert account_named(s, "ANN") is None and account_named(s, "Ann").username == "Ann"
+        # And the failure's security record, which keeps the name as typed, links the same account.
+        assert security_records._account_named(s, "BOB") == bob
+        assert security_records._account_named(s, "ANN") is None
+        assert security_records._account_named(s, "Bob@Example.test") == bob
+    finally:
+        s.close()
+
+
+def test_the_lookup_is_one_statement_through_the_index_of_the_name_in_any_case(Session):
+    """find_user_by_username reads the index on lower(username) the model declares (the start makes it on an
+    upgraded install: tests/test_columns_reach_an_upgraded_install.py)."""
+    _add(Session, "Bob")
+    s = Session()
+    try:
+        query = s.query(User).filter(same_username(User.username, "BOB"))
+        compiled = query.statement.compile(dialect=s.bind.dialect, compile_kwargs={"literal_binds": True})
+        plan = " ".join(str(row[-1]) for row in s.execute(sa.text(f"EXPLAIN QUERY PLAN {compiled}")))
+        assert "ix_users_username_lower" in plan, plan
+    finally:
+        s.close()
+
+
+# --------------------------------------------------------------------------- what it counts against
+
+def test_wrong_passwords_in_any_case_lock_the_account_found(Session, limits, names):
+    """The automatic locks: failures under each case of the name count on the one account, which is paused from that
+    address at the limit, the right password in yet another case refused there; from elsewhere it signs in."""
+    bob = _add(Session, "bob")
+    assert [_sign_in(Session, typed, "a-guess", ATTACKER, throttled=False) for typed in ("bob", "BOB", "Bob")] == [
+        401] * THRESHOLD
+    assert _counted(Session, bob) == (THRESHOLD, {ATTACKER: THRESHOLD, L.ACCOUNT_WIDE: THRESHOLD})
+    assert _sign_in(Session, "bOb", PASSWORD, ATTACKER, throttled=False) == ("locked", "address")
+    assert _sign_in(Session, "BOB", PASSWORD, HOME, throttled=False) == bob
+
+
+def test_a_name_that_is_no_account_is_paused_in_any_case_where_an_account_would_be(Session, limits, names):
+    """A refusal must not tell an account from a name that is none: the cases of each are one name, paused at the
+    same attempt, and the name's counts are kept under one key."""
+    _add(Session, "real-person")
+    seen = {}
+    for name in ("real-person", "nobody-here"):
+        typed = (name, name.upper(), name.title(), name.swapcase().title().swapcase())
+        seen[name] = [_sign_in(Session, t, "a-guess", ATTACKER, throttled=False) for t in typed]
+    assert seen["real-person"] == seen["nobody-here"] == [401] * THRESHOLD + [("locked", "address")], seen
+    assert names() == set(L._phantom_keys("nobody-here", ATTACKER)), names()
+
+
+def test_the_throttle_counts_every_case_and_form_of_a_name_against_the_account_found(Session, throttle):
+    """The sign-in throttle's per-name count: one count for the account, whatever case its username was typed in or
+    whether its address was; one for a name that is no account, whatever case. At the limit the next attempt is
+    refused by the throttle, the right password in another case too."""
+    _add(Session, "Bob")
+    _add(Session, "Carol", email="carol@example.test")
+    assert [_sign_in(Session, t, "a-guess", HOME) for t in ("bob", "BOB", "Bob")] == [401] * THRESHOLD
+    assert _sign_in(Session, "bOB", PASSWORD, HOME) == 429
+    assert [_sign_in(Session, t, "a-guess", CAFE) for t in ("zed", "ZED", "Zed")] == [401] * THRESHOLD
+    assert _sign_in(Session, "zEd", "a-guess", CAFE) == 429
+    either = [_sign_in(Session, t, "a-guess", ATTACKER, login_identifier="either")
+              for t in ("Carol@Example.test", "CAROL", "carol")]
+    assert either == [401] * THRESHOLD
+    assert _sign_in(Session, "carol@example.test", PASSWORD, ATTACKER, login_identifier="either") == 429
+    keys = {A.login_user_key(n, a) for n, a in (("Bob", HOME), ("zed", CAFE), ("Carol", ATTACKER))}
+    assert set(throttle()) == keys, (throttle(), keys)
+
+
+# --------------------------------------------------------------------------- the doors
+
+def test_the_web_and_sftp_sign_in_by_a_username_in_any_case(sftp, monkeypatch):
+    """The whole application at the web address, and the SFTP server by password and by key: "BOB" signs in to bob.
+    A wrong password under another case is recorded under bob's name and counted on bob's account; a key offered
+    under a case of the name is counted under the name in lower case."""
+    import paramiko
+    w = sftp
+    _serve_the_web_address()
+    bob = _person(w, "bob")
+    _password(w, bob)
+    _over_sftp(w, bob)
+    status, body = _web_sign_in(w, "BOB")
+    assert status == 200 and body["access_token"], body
+    assert _web_sign_in(w, "Bob", "not-its-password") == (401, REFUSED)
+    assert _failures(w)[-1] == ("bob", "Invalid username or password")
+    assert _traces(w, bob)["failed"] == 1
+    yes = paramiko.AUTH_SUCCESSFUL
+    assert _sftp_sign_ins("BoB") == (yes, yes)
+    assert w.key_offers == ["bob"]
+
+
+def test_a_temporary_administrators_name_in_another_case_reaches_nothing_at_any_door(sftp, capsys):
+    """Its drawn name in capitals is no drawn name, so no gate refuses it before the lookup; the lookup finds nothing,
+    so a wrong password under it, at the web address and over SFTP, counts nothing against the account and arms no
+    lock, and the row records a typed name."""
+    import paramiko
+    w = sftp
+    name = _ready(w, capsys)
+    (account,) = _rows(w, "users", username=name)
+    _over_sftp(w, account["id"])
+    _serve_the_web_address()
+    for _ in range(2):
+        assert _web_sign_in(w, name.upper(), "not-its-password") == (401, REFUSED)
+    assert _failures(w)[-1][0] != name
+    no = paramiko.AUTH_FAILED
+    assert _sftp_sign_ins(name.upper(), "not-its-password") == (no, no)
+    assert _traces(w, account["id"]) == NOTHING

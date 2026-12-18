@@ -64,7 +64,7 @@ class _DB:
     def __init__(self, settings, user=None, keys=(), execute_error=None):
         self.first = {SystemSetting: types.SimpleNamespace(value=settings), User: user,
                       SecondFactorEnrollment: None}
-        self.all = {UserSSHKey: list(keys)}
+        self.all = {UserSSHKey: list(keys), User: [] if user is None else [user]}
         self.execute_error = execute_error
         self.updates, self.rollbacks, self.commits = [], 0, 0
 

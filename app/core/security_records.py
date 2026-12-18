@@ -108,10 +108,13 @@ def record(db, *, kind: str, name: Optional[str], address: Optional[str], channe
 
 
 def _account_named(db, name: str):
-    """The id of the account ``name`` names: its username, or for a sign-in by email address its email address;
-    None when there is none."""
+    """The id of the account ``name`` names: its username, in any case as a sign-in takes it
+    (app/core/username_identity.py the_one_named), or for a sign-in by email address its email address; None when
+    there is none."""
     from app.core.models import User
-    account_id = db.query(User.id).filter(User.username == name).scalar()
+    from app.core.username_identity import same_username, the_one_named
+    found = the_one_named(db.query(User).filter(same_username(User.username, name)).all(), name)
+    account_id = found.id if found is not None else None
     if account_id is None and "@" in name:    # a sign-in by email address
         account_id = db.query(User.id).filter(func.lower(User.email) == name.strip().lower()).scalar()
     return account_id

@@ -561,7 +561,7 @@ def test_ssh_keys_of_a_lapsed_account_are_refused_at_authentication_and_at_the_c
             return alice if self.entity is User else stored
 
         def all(self):
-            return [stored]
+            return [alice] if self.entity is User else [stored]
 
     db = types.SimpleNamespace(query=lambda entity, *a: _Q(entity), commit=lambda: None)
 
@@ -675,7 +675,9 @@ class _Fixed:
         return self.value[0] if isinstance(self.value, list) else self.value
 
     def all(self):
-        return list(self.value or [])
+        if isinstance(self.value, list):
+            return list(self.value)
+        return [] if self.value is None else [self.value]
 
     def update(self, *a, **k):
         self.store.claims.append(1)

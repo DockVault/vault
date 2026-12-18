@@ -6,9 +6,9 @@ its .env value, whatever the store says, and PUT /settings refuses a change to i
 
 - ``directory_discovery`` (DIRECTORY_DISCOVERY): how one person finds another. ``prefix``, the default and what the
   vault always did: GET /users/search matches the start of a username or of an email address, two characters at
-  least. ``exact_username``: only a username typed exactly as it is, byte for byte as sign-in compares it, never an
-  email address, one account or none, with the person's own contacts as the only suggestions. ``off``: nobody is
-  found.
+  least. ``exact_username``: only a username typed exactly as it is, byte for byte (a sign-in takes one in any case;
+  finding a person does not), never an email address, one account or none, with the person's own contacts as the
+  only suggestions. ``off``: nobody is found.
 - ``share_with_contacts_only`` (SHARE_WITH_CONTACTS_ONLY): whether people may share only with their accepted
   contacts: every place one person reaches another asks it (may_reach), and a share to a department or to anyone
   inside by link, and a vault's access for a department, are refused (bound_to_contacts), as they are under
@@ -402,7 +402,7 @@ def in_my_department(me_id, group_id):
 
 
 def find_exact(db, me_id, username, pol: Policy, *, strangers=None, narrow=()):
-    """The account named exactly ``username`` (byte for byte, as sign-in compares it) that ``me_id`` may find, as
+    """The account named exactly ``username`` (byte for byte, unlike a sign-in) that ``me_id`` may find, as
     (id, username), or None. One statement, the rule in its WHERE: nobody by that name, one hidden from ``me_id``,
     suspended or external are the same None, read the same way. ``narrow``: more conditions (a search's department).
     Under ``off`` nothing is read."""

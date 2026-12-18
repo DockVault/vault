@@ -703,12 +703,15 @@ def test_a_failed_sign_in_for_an_account_names_the_account_at_every_level(factor
     db.close()
     row = _failed_sign_in(factory, channel, level, "whatever was typed", account=ada)
     assert row.username == "ada" and "signin_name" not in (row.recorded or {})
-    # A name that is no account follows the level, and so does one that differs from an account's only in case.
-    for typed in ("nobody-here", "ADA"):
-        row = _failed_sign_in(factory, channel, level, typed)
-        assert row.username == (typed if level == "full" else None), typed
-        kept = fp.fingerprint(fp.SIGNIN, typed) if level == "fingerprint" else None
-        assert (row.recorded or {}).get("signin_name") == kept
+    # One that differs from an account's only in case is that account's, as a sign-in takes it.
+    row = _failed_sign_in(factory, channel, level, "ADA")
+    assert row.username == "ada" and "signin_name" not in (row.recorded or {})
+    # A name that is no account follows the level.
+    typed = "nobody-here"
+    row = _failed_sign_in(factory, channel, level, typed)
+    assert row.username == (typed if level == "full" else None), typed
+    kept = fp.fingerprint(fp.SIGNIN, typed) if level == "fingerprint" else None
+    assert (row.recorded or {}).get("signin_name") == kept
 
 
 def test_an_address_two_accounts_share_names_neither(factory):

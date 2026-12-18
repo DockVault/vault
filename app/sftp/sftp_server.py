@@ -2624,15 +2624,20 @@ class SFTPServer(paramiko.ServerInterface):
         # Per-(IP, username) throttle: bound a flood of key offers / key-and-username
         # enumeration. Each offer counts; a successful auth clears this principal's counter
         # (below) so a healthy client never trips it. Fails CLOSED to a durable DB fallback on a
-        # Redis outage.
-        if _sftp_key_throttled(self.client_address, username):
+        # Redis outage. The name in lower case: a key signs in by a username in any case, as a password
+        # does, and the cases of one name are one budget.
+        offered_as = username.lower()
+        if _sftp_key_throttled(self.client_address, offered_as):
             return paramiko.AUTH_FAILED
         try:
             offered_b64 = key.get_base64()
             with get_db_context() as db:
                 from app.services.auth_service import account_locked
                 from app.core import sign_in_lockout
-                user = db.query(User).filter(User.username == username).first()
+                from app.core.username_identity import find_user_by_username
+                # The account the password sign-in would find (app/core/username_identity.py): the username in
+                # any case, the exact one first; two that differ only in case and neither typed exactly, none.
+                user = find_user_by_username(db, username)
                 from app.core import rooms
                 if (user is None or not user.is_active or account_locked(user) or not rooms.sftp_open_to(user)
                         or run_admins.is_one(user)):
@@ -2670,7 +2675,7 @@ class SFTPServer(paramiko.ServerInterface):
                 self.user._via_sftp = True  # a secure room's vaults: never over SFTP
                 self.user_id = user.id
                 self._key_id = matched.id
-                _sftp_key_clear(self.client_address, username)  # healthy client — reset its counter
+                _sftp_key_clear(self.client_address, offered_as)  # healthy client — reset its counter
                 return paramiko.AUTH_SUCCESSFUL
         except Exception:
             return paramiko.AUTH_FAILED

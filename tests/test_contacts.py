@@ -382,7 +382,7 @@ def test_under_exact_username_only_the_exact_name_is_found_and_contacts_are_the_
     _vault(w, w.bob, "Bob's")
     _policy(w, directory_discovery="exact_username")
     assert _search(w, w.bob, "ada") == [{"id": str(w.ada), "username": "ada"}]
-    assert _names(_search(w, w.bob, "Ada")) == ["Ada"], "byte for byte, as sign-in"
+    assert _names(_search(w, w.bob, "Ada")) == ["Ada"], "byte for byte"
     assert _search(w, w.bob, "ad") == [] and _search(w, w.bob, "ADA") == [] and _search(w, w.bob, "ada ") == []
     assert _search(w, w.bob, "ada@example.com") == [] and _search(w, w.bob, "other.ada") == [], "never an email"
     assert _search(w, w.bob, "sid") == [] and _search(w, w.bob, "eve") == []
@@ -1256,7 +1256,7 @@ def test_a_chosen_username_is_refused_when_taken_or_for_an_invitation_that_names
         with pytest.raises(ValidationError):
             api.SignupRequest(username=bad, password=PASSWORD)
     # In any case: "Bob" would read as bob's, so it is taken too, and so is "DORA", the name of an invitation still
-    # waiting (sign-in still compares byte for byte: app/core/username_identity.py).
+    # waiting (app/core/username_identity.py).
     with w.factory() as db:
         inv = db.query(m.AccountInvitation).filter(m.AccountInvitation.username == drawn["username"]).first()
         assert api._chosen_username_refusal(db, inv, "bob") == "username_taken"

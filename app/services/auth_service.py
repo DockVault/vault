@@ -24,6 +24,7 @@ from app.core.security import (
     verify_temporary_credential, generate_session_token, vault_password_fingerprint
 )
 from app.core.email_identity import email_in_use, normalize_email, find_user_by_email
+from app.core.username_identity import find_user_by_username
 from app.core.session_hash_utils import hash_session_token
 from app.core.database import redis_client, get_db_context
 from app.core.safe_log import safe_event
@@ -238,6 +239,17 @@ def login_user_key(identifier, ip_address, *, prefixed=True) -> str:
     from app.core.sign_in_lockout import source_of
     bucket = f"{name_key(identifier)}|{source_of(ip_address)}"
     return f"login_user:{bucket}" if prefixed else bucket[:255]
+
+
+def counted_name(typed, user) -> str:
+    """The name a password sign-in's attempt is counted under, by the sign-in throttle and, for a name that is no
+    account, by the locks that mimic an account's: the username of ``user``, the account the sign-in found, whatever
+    case or form ``typed`` was in; else ``typed`` in lower case, so that the cases of a name that is no account are one
+    name too, as an account's are, and a refusal does not tell the two apart. Never the account's id: the throttle's
+    count is per name and address, and its key a keyed stand-in for the name (login_user_key)."""
+    if user is not None:
+        return user.username
+    return typed.lower() if isinstance(typed, str) else typed
 
 
 # The reason an automatic lock's refusal carries into the audit log (the caller sees its own text).
@@ -605,9 +617,10 @@ class AuthService:
                 either, depending on `login_identifier` — the wire field is still called `username`.
             password: Plain text password
             ip_address: Client IP address
-            login_identifier: Org policy for how to resolve the identifier — "username" (default,
-                exact username), "email" (case-insensitive email), or "either" (username first,
-                then email). Defaulted so the SFTP caller and existing tests are unaffected.
+            login_identifier: Org policy for how to resolve the identifier — "username" (default:
+                the username in any case, app/core/username_identity.py find_user_by_username), "email"
+                (case-insensitive email), or "either" (username first, then email). Defaulted so the SFTP
+                caller and existing tests are unaffected.
             channel: Where the sign-in happens, WEB (the default) or SFTP. A web sign-in marks the
                 account's earlier web sessions inactive; an SFTP sign-in ends no other session.
             through_provider: The password is a further step of a sign-in that came through an identity
@@ -624,28 +637,30 @@ class AuthService:
             SignInThroughProviderError: The password is right and the account signs in through its
                 provider only, until it has signed in there again
         """
-        # Check rate limit. Keyed on the RAW submitted identifier (login_user:{identifier}), NOT the
-        # resolved username — the limiter must throttle a junk/never-resolving identifier too, and
-        # keying on the resolved username would let an attacker spread attempts across the two
-        # forms (username and email) of one account. The charge is taken before any password is checked,
-        # so parallel guesses cannot pass the limit; a sign-in that succeeds gives it back below, so the
-        # throttle counts failed attempts only.
-        throttle = self._check_rate_limit(username, ip_address)
-
         # Resolve the submitted identifier to AT MOST ONE account per org policy. This MUST return a
         # User or None and never raise or early-return: every no-match outcome — username miss,
-        # email miss, ambiguous `lower(email)` collision, blank/normalized-away, or a cross-user
-        # legacy ambiguity — has to fall through to the dummy-verify block below so response timing
-        # and the generic 401 stay identical (the username-enumeration oracle stays closed). Exactly
-        # one verify_password() fires per attempt in every mode.
+        # email miss, ambiguous `lower(email)` collision, two usernames that differ only in case and
+        # neither typed exactly, blank/normalized-away, or a cross-user legacy ambiguity — has to fall
+        # through to the dummy-verify block below so response timing and the generic 401 stay identical
+        # (the username-enumeration oracle stays closed). Exactly one verify_password() fires per attempt
+        # in every mode. A username is found in any case (app/core/username_identity.py).
         if login_identifier == "email":
             user = find_user_by_email(self.db, username)  # None on blank/miss/collision
         elif login_identifier == "either":
-            user = self.db.query(User).filter(User.username == username).first()
+            user = find_user_by_username(self.db, username)
             if user is None:
                 user = find_user_by_email(self.db, username)
-        else:  # "username" — exact, case-sensitive; unchanged behaviour
-            user = self.db.query(User).filter(User.username == username).first()
+        else:  # "username"
+            user = find_user_by_username(self.db, username)
+        # What the attempt counts under (counted_name): the account found, whatever case or form its name
+        # was typed in, else the name in lower case. So the cases of one name are one count, and a refusal
+        # does not tell an account from a name that is none.
+        counted = counted_name(username, user)
+
+        # Check rate limit, per name (as above) and address. The charge is taken before any password is
+        # checked, so parallel guesses cannot pass the limit; a sign-in that succeeds gives it back below, so
+        # the throttle counts failed attempts only. A junk or never-resolving identifier is throttled too.
+        throttle = self._check_rate_limit(counted, ip_address)
 
         if not user:
             # A name that is no account is taken as an account's attempt is: one attempt at a time,
@@ -659,8 +674,8 @@ class AuthService:
             # ending its turn.
             try:
                 phantom = sign_in_lockout.phantom_attempt(
-                    username, ip_address,
-                    lambda: verify_password(password, stand_in_hashes.for_name(username)), db=self.db)
+                    counted, ip_address,
+                    lambda: verify_password(password, stand_in_hashes.for_name(counted)), db=self.db)
             except sign_in_lockout.Busy as busy:
                 raise RateLimitExceededError(str(busy), retry_after=busy.retry_after)
             self.db.commit()

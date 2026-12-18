@@ -342,6 +342,9 @@ class User(Base):
 
     __table_args__ = (
         Index('idx_user_username', 'username'),
+        # A username in any case, as a sign-in finds one and every new name is judged (app/core/username_identity.py).
+        # Not unique: two accounts an earlier release let differ only in case keep their names.
+        Index('ix_users_username_lower', text('lower(username)')),
         Index('idx_user_email', 'email'),
         # The active accounts, which the plan's places count (app/core/host_accounts.py, PLACES_INDEXES).
         Index('idx_user_active', 'id', postgresql_where=text('is_active = true'),

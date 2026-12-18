@@ -9,7 +9,8 @@ judged again under the places' turn, taken for it even where the plan sets no li
 another case, between the first look and the write, is found there, and the path refuses as it refuses a name taken
 byte for byte at the same moment. tests/test_account_places_pg.py runs two at once on PostgreSQL.
 
-Sign-in still compares a username byte for byte, and accounts that already hold such a pair keep their names.
+Accounts that already hold such a pair keep their names. A sign-in takes a username in any case:
+tests/test_usernames_in_any_case_at_sign_in.py.
 """
 import uuid
 

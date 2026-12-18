@@ -119,6 +119,19 @@ def test_the_room_guests_index_reaches_an_upgraded_install():
     assert made == ["CREATE INDEX IF NOT EXISTS ix_users_room_guest ON users (id) WHERE room_guest IS true"]
 
 
+def test_the_index_of_a_username_in_any_case_reaches_an_upgraded_install():
+    """As the room guests' index above: a sign-in finds a username in any case through it, and every new name is
+    judged the same way (app/core/username_identity.py). Not unique: a pair an earlier release made stays."""
+    from sqlalchemy.dialects import postgresql
+    from sqlalchemy.schema import CreateIndex
+    (index,) = [i for i in m.User.__table__.indexes if i.name == "ix_users_username_lower"]
+    assert not index.unique
+    assert str(CreateIndex(index).compile(dialect=postgresql.dialect())) == (
+        "CREATE INDEX ix_users_username_lower ON users (lower(username))")
+    made = [s for s in _start_statements() if "ix_users_username_lower" in s]
+    assert made == ["CREATE INDEX IF NOT EXISTS ix_users_username_lower ON users (lower(username))"]
+
+
 def test_the_temporary_administrators_index_reaches_an_upgraded_install():
     """users is a table 0.33.5 had: the partial index the model declares on its admin_run_id (the close of a run and
     the sweeper look the accounts up through it) reaches an upgraded install only through a statement of the start,

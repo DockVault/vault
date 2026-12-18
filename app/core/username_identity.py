@@ -2,14 +2,17 @@
 that another account holds in another case, so "Bob" is not made beside "bob". On a page, in a record, said aloud,
 the two read as one person.
 
-Sign-in still compares a username byte for byte, as it always did, and so do the lookups that name one account (a
-contact found by its exact name, an erase). Accounts that already hold such a pair keep their names: nothing here
-renames or refuses them, and each still signs in under its own.
+A sign-in takes a username in any case (find_user_by_username): the account whose username it is exactly, else the
+one account whose username it is in another case. Accounts that already hold such a pair keep their names: nothing
+here renames or refuses them, and each still signs in under its own, typed exactly; typed in a third case, the name is
+no account's. A temporary administrator signs in by its drawn name exactly as drawn (app/core/run_admins.py): it is
+never found in another case. The lookups that name one account for other purposes (a contact found by its exact
+name, an erase) still compare a username byte for byte.
 
 Both sides are folded by the database (``lower()``), as app/core/email_identity.py folds an address: one meaning of
-"the same name", the database's, never Python's beside it. There is no unique index on ``lower(username)``; the
-check below runs under the places' turn every path that makes an account takes (app/core/host_accounts.py
-check_a_place), so two accounts made at once in two cases are told apart there.
+"the same name", the database's, never Python's beside it. The index on ``lower(username)`` is not unique (a pair
+made before stays); the check below runs under the places' turn every path that makes an account takes
+(app/core/host_accounts.py check_a_place), so two accounts made at once in two cases are told apart there.
 """
 from sqlalchemy import func
 
@@ -34,6 +37,28 @@ def username_holder(db, name, exclude_user_id=None):
     if not held:
         return None
     return name if name in held else held[0]
+
+
+def the_one_named(rows, name):
+    """Of ``rows``, the accounts whose username is ``name`` in some case, the one a sign-in by ``name`` is for, or
+    None: the one whose username is ``name`` exactly; else the only one, unless it is a temporary administrator
+    (found by its drawn name exactly, never in another case); None when none is, or when two or more are and none
+    exactly (two accounts that differ only in case, a pair made before: neither is chosen)."""
+    exact = [u for u in rows if u.username == name]
+    if exact:
+        return exact[0]
+    if len(rows) != 1:
+        return None
+    from app.core import run_admins
+    return None if run_admins.is_one(rows[0]) else rows[0]
+
+
+def find_user_by_username(db, name):
+    """The account a username typed at a sign-in names (the_one_named), or None. One statement, through the index on
+    ``lower(username)``, whether or not one matches and whatever case the name is typed in."""
+    if not isinstance(name, str) or not name:
+        return None
+    return the_one_named(db.query(User).filter(same_username(User.username, name)).all(), name)
 
 
 def username_in_use(db, name, exclude_user_id=None) -> bool:
