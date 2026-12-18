@@ -141,6 +141,14 @@
         return cfg;
     }
 
+    // The settings read again now (a retry, a refusal): an administrator may have changed one since. On a failed
+    // read the last ones stay.
+    async function freshConfig() {
+        const before = G.config;
+        G.config = null;
+        try { return await loadConfig(); } catch (_) { G.config = before; return before || {}; }
+    }
+
     // ------------------------------------------------------------------ the bar above a group conversation
 
     function attach(bar, conversationId) {
@@ -267,6 +275,50 @@
 
     function stopStream(stream) {
         if (stream) stream.getTracks().forEach((t) => { try { t.stop(); } catch (_) { /* gone */ } });
+    }
+
+    // Whether a session description sends a picture: an open video line that sends (as the server reads it).
+    function sendsPicture(sdp) {
+        let video = false, open = false, dir = null, sending = false;
+        const close = () => { if (video && open && (dir === null || dir === 'sendrecv' || dir === 'sendonly')) sending = true; };
+        String(sdp || '').split(/\r?\n/).forEach((raw) => {
+            const line = raw.trim();
+            if (line.startsWith('m=')) {
+                close();
+                const parts = line.slice(2).split(/\s+/);
+                video = parts[0] === 'video';
+                open = parts[1] !== '0';
+                dir = null;
+            } else if (line === 'a=bundle-only') {
+                open = true;
+            } else if (/^a=(sendrecv|sendonly|recvonly|inactive)$/.test(line)) {
+                dir = line.slice(2);
+            }
+        });
+        close();
+        return sending;
+    }
+
+    // Video calls were turned off during the call: the camera stops, and no connection sends a picture any more
+    // (the server refuses a setup message that would). The call goes on with sound.
+    function stopPictures(call) {
+        if (G.call !== call) return;
+        const cams = call.local.getVideoTracks();
+        call.people.forEach((peer) => {
+            peer.pc.getTransceivers().forEach((t) => {
+                const kind = t.receiver && t.receiver.track && t.receiver.track.kind;
+                if (kind !== 'video' || t.stopped || t.currentDirection === 'stopped') return;
+                if (t.sender.track) t.sender.replaceTrack(null).catch(() => {});
+                t.direction = 'recvonly';
+            });
+        });
+        if (!cams.length) return;
+        cams.forEach((t) => { try { t.stop(); } catch (_) { /* gone */ } call.local.removeTrack(t); });
+        call.camOn = false;
+        if (call.camBtn) call.camBtn.hidden = true;
+        sendState(call);
+        render(call);
+        toast('Video calls were turned off on this vault: the call goes on with sound.', 'info');
     }
 
     // ------------------------------------------------------------------ joining and leaving
@@ -534,6 +586,11 @@
             if (G.call !== call || call.people.get(peer.userId) !== peer) return null;
             return post(`/chat/group-calls/${encodeURIComponent(call.id)}/signal`,
                 { device: DEVICE, to_user: peer.userId, to_device: peer.device, data: Object.assign({}, data, { gen: peer.gen }) }).catch((e) => {
+                // An offer or answer refused: video calls may have been turned off since the settings were read.
+                if (e && e.status === 403 && (data.type === 'offer' || data.type === 'answer')) {
+                    pictureRefused(call, peer, data.type, e);
+                    return;
+                }
                 // Refused by the vault's rules (not a lost request, which a retry covers): say so, once a call.
                 if (e && e.status === 403 && !call.warned) {
                     call.warned = true;
@@ -542,6 +599,29 @@
             });
         });
         return peer.chain;
+    }
+
+    // An offer or answer refused (403). Video calls turned off meanwhile: the pictures stop, and an offer is made
+    // again at once, without one (an answer cannot be: the other side's next offer is answered without one). Refused
+    // for another reason: say so, once a call.
+    async function pictureRefused(call, peer, type, e) {
+        const cfg = await freshConfig();
+        if (G.call !== call) return;
+        if (cfg.video !== false) {
+            if (!call.warned) {
+                call.warned = true;
+                toast((e && e.message) || 'The vault refused part of the call setup.', 'error');
+            }
+            return;
+        }
+        stopPictures(call);
+        if (type !== 'offer' || !peer.offerer || peer.offeredWithoutPicture || call.people.get(peer.userId) !== peer) return;
+        peer.offeredWithoutPicture = true;
+        try {
+            const o = await peer.pc.createOffer();
+            await peer.pc.setLocalDescription(o);
+            await send(call, peer, { type: 'offer', sdp: peer.pc.localDescription.sdp });
+        } catch (_) { /* the next retry offers again */ }
     }
 
     function sendState(call, peer) {
@@ -584,8 +664,15 @@
         if (!peer.offerer || peer.retries >= MAX_RETRIES) return;
         if (G.call !== call || call.people.get(peer.userId) !== peer) return;
         peer.retries += 1;
-        peer.pc.createOffer({ iceRestart: true }).then((o) => peer.pc.setLocalDescription(o))
-            .then(() => send(call, peer, { type: 'offer', sdp: peer.pc.localDescription.sdp })).catch(() => {});
+        (async () => {
+            // The settings read again first: an offer with a picture, once video calls were turned off, is refused.
+            const cfg = await freshConfig();
+            if (G.call !== call || call.people.get(peer.userId) !== peer) return;
+            if (cfg.video === false) stopPictures(call);
+            const o = await peer.pc.createOffer({ iceRestart: true });
+            await peer.pc.setLocalDescription(o);
+            await send(call, peer, { type: 'offer', sdp: peer.pc.localDescription.sdp });
+        })().catch(() => {});
         watchConnect(call, peer);
     }
 
@@ -634,6 +721,13 @@
                 if (!peer) peer = addPeer(call, from, ev.device, false);
             }
             if (gen !== null) peer.remoteGen = gen;
+            // An offer that sends no picture, while this side would send one: video calls may have been turned off
+            // since the settings were read (the server would refuse the answer). Read them again first.
+            if ((G.config || {}).video !== false && !sendsPicture(data.sdp)) {
+                const cfg = await freshConfig();
+                if (G.call !== call) return;
+                if (cfg.video === false) stopPictures(call);
+            }
             try {
                 await peer.pc.setRemoteDescription({ type: 'offer', sdp: data.sdp });
                 await attachLocal(call, peer);

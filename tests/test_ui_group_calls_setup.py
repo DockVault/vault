@@ -345,6 +345,58 @@ def test_with_video_calls_off_a_group_call_connects_with_sound(browsers, trio, a
         _set_call_video(admin, True)
 
 
+def test_video_calls_turned_off_during_a_video_call_the_next_offer_has_no_picture_and_the_pair_connects(
+        browsers, trio, admin):
+    """A video group call. bob's offers to ada are lost on the way while an administrator turns video calls off. His
+    next offer (a retry) must not carry a picture, which the server would refuse, and ada's answer neither: the pair
+    connects, with sound, and the cameras stop."""
+    ada, bob, _ = trio
+    title, _ = _team(trio)
+    errors = []
+    a, b = (_page(br, u, errors) for br, u in zip(browsers[:2], trio[:2]))
+    for p in (a, b):
+        _open(p, title)
+    off = []
+    lost = []
+    answers = []
+
+    def drop_offers_until_off(route):
+        if _offer_in(route.request.post_data) and not off:
+            lost.append(1)
+            route.fulfill(status=200, content_type="application/json", body="{}")   # gone, as on a bad network
+            return
+        route.continue_()
+    b.route("**/chat/group-calls/*/signal", drop_offers_until_off)
+    for p in (a, b):          # what each page sends once video calls are off
+        p.on("response", lambda r: answers.append((r.request.post_data, r.status))
+             if r.url.endswith("/signal") and off else None)
+    try:
+        a.locator(".group-call-start-btn", has_text="With video").click()
+        expect(a.locator(".group-call-stage")).to_be_visible(timeout=15000)
+        _join_button(b)
+        b.locator(".group-call-card").get_by_role("button", name="Join with video").click()
+        expect(b.locator(".group-call-stage")).to_be_visible(timeout=15000)
+        end = time.monotonic() + 15
+        while not lost:
+            assert time.monotonic() < end, "bob never offered"
+            b.wait_for_timeout(100)
+        _set_call_video(admin, False)
+        off.append(1)
+        _connected_within([a, b], 60)
+        _sound_flows(a)
+        _sound_flows(b)
+        after = [(json.loads(body)["data"], status) for body, status in answers
+                 if body and json.loads(body).get("data", {}).get("type") in ("offer", "answer")]
+        assert after and all(status == 200 for _, status in after), [status for _, status in after]
+        assert not any(" sendrecv" in d["sdp"].split("m=video", 1)[-1].replace("a=", " ")
+                       for d, _ in after if "m=video" in d["sdp"])
+        for p in (a, b):
+            assert p.evaluate("() => window.__tracks.filter((t) => t.kind === 'video' && t.readyState !== 'ended').length") == 0
+    finally:
+        _set_call_video(admin, True)
+    assert [e for e in errors if "Failed to load resource" not in e] == [], errors
+
+
 def test_group_calls_turned_off_during_a_call_end_it(browsers, trio, admin):
     ada, bob, _ = trio
     title, conv_id = _team(trio)
