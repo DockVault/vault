@@ -170,3 +170,33 @@ def test_the_registry_has_no_stale_entries():
     stale = [f"{rel}::{func}" for rel, funcs in _REGISTRY.items() for func in funcs
              if (rel, func) not in live]
     assert not stale, f"registry lists functions with no Redis site any more: {stale}"
+
+
+# A script a test runs inside a container of the stack (python -c, docker exec) that makes its own Redis client:
+# the cache serves TLS only, with a password, while INTERNAL_TLS is on (a new setup's default), so such a client
+# must take the vault's options (app.core.database.cache_tls_args, after initialize_runtime) or it cannot connect.
+TESTS = ROOT / "tests"
+_MAKES_A_CLIENT = re.compile(r"\b(?:Strict)?Redis(?:\.from_url)?\(|\bredis\.(?:asyncio\.)?from_url\(")
+# Literals that are not scripts: a needle searched for in app/ (test_infra_hardening.py), and lines of
+# app/core/database.py its own scan is fed with (test_internal_tls_clients.py).
+_NOT_SCRIPTS = {"test_infra_hardening.py", "test_internal_tls_clients.py", Path(__file__).name}
+
+
+def _scripts_that_make_a_redis_client():
+    found = []
+    for path in sorted(TESTS.rglob("*.py")):
+        if path.name in _NOT_SCRIPTS:
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and _MAKES_A_CLIENT.search(node.value):
+                found.append((f"{path.relative_to(ROOT).as_posix()}:{node.lineno}", node.value))
+    return found
+
+
+def test_a_script_a_test_runs_in_the_stack_reaches_the_cache_the_vault_s_way():
+    scripts = _scripts_that_make_a_redis_client()
+    assert scripts, "no script in tests/ makes a Redis client: the scan would pass on nothing"
+    wrong = [where for where, text in scripts
+             if "cache_tls_args()" not in text or "initialize_runtime(" not in text]
+    assert not wrong, ("scripts in tests/ make a Redis client without the vault's options; build it with "
+                       "app.core.database.cache_tls_args() after initialize_runtime(): %s" % wrong)

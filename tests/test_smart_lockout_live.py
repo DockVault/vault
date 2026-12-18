@@ -275,9 +275,12 @@ def test_a_name_that_is_no_account_is_refused_at_the_same_point(admin, temp_user
 _BURST_SCRIPT = '''
 import json, os, sys, threading, time, urllib.error, urllib.request
 import redis
+from app.core.config import initialize_runtime, settings
+initialize_runtime(interactive=False)
+from app.core.database import cache_tls_args
 url, name, password, n, gate = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5]
-r = redis.Redis(host=os.environ.get("REDIS_HOST", "vault-redis"), port=int(os.environ.get("REDIS_PORT", "6379")),
-                password=os.environ.get("REDIS_PASSWORD") or None)
+r = redis.Redis(host=settings.redis_host, port=settings.redis_port, password=settings.redis_password or None,
+                **cache_tls_args())
 print("ready", flush=True)
 deadline = time.time() + 60
 while not r.get(gate):
@@ -371,10 +374,13 @@ def test_a_burst_of_guesses_from_several_addresses_gets_no_more_checks_than_the_
 _SFTP_AT_ONCE_SCRIPT = '''
 import json, os, sys, threading, time
 import paramiko, redis
+from app.core.config import initialize_runtime, settings
+initialize_runtime(interactive=False)
+from app.core.database import cache_tls_args
 host, port, name, password, n, gate = (sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], int(sys.argv[5]),
                                        sys.argv[6])
-r = redis.Redis(host=os.environ.get("REDIS_HOST", "vault-redis"), port=int(os.environ.get("REDIS_PORT", "6379")),
-                password=os.environ.get("REDIS_PASSWORD") or None)
+r = redis.Redis(host=settings.redis_host, port=settings.redis_port, password=settings.redis_password or None,
+                **cache_tls_args())
 transports = []
 for _ in range(n):
     t = paramiko.Transport((host, port))
