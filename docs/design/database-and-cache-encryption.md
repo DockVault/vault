@@ -204,8 +204,10 @@ does not reach the database or the cache, says nothing of that, so `tls on` then
 failure. With the deployment stopped, `tls on` first refuses what the running path refuses before anything is
 written (a cache password given from a file or too short, an image from before 0.40.0, certificates that cannot be
 made: step 2), and ends in failure with nothing changed (where the deployment builds this checkout, whose next start
-builds it again before it makes its certificates, a build that is missing or from before 0.40.0 is refused with the
-way on: start first, then `tls on`); then it writes a random `REDIS_PASSWORD` where `.env` has
+builds it again before it makes its certificates, a missing build is refused with the way on: start first, then
+`tls on`; a build from before 0.40.0 is older than the checkout, so building it is an upgrade, and the refusal names
+`update --tag v<the checkout's version> --source`, which does it with update's checks, before `start`, which does it
+without them); then it writes a random `REDIS_PASSWORD` where `.env` has
 none (the cache does not start without one), then the marker, then the line, so that however the run ends the next
 start proves it, or puts the line back. When `.env` already says on and no marker is left from an earlier switch,
 there is nothing for a start to prove or put back: `tls on` makes the certificates (and the password, where there

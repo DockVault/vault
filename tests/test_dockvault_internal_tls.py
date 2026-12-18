@@ -1051,21 +1051,31 @@ def _stopped_tls_on_tool(tmp_path, monkeypatch, text):
     return tool
 
 
-@pytest.mark.parametrize("image, present, why, said", [
-    ("", False, None, "this checkout has not been built on this host yet (there is no dockvault-vault:latest): "
-                      "python3 dockvault.py start first (it builds this checkout), then python3 dockvault.py tls on."),
-    ("", True, "older image", "dockvault-vault:latest is from before 0.40.0 and cannot encrypt these connections. It "
-                              "is this checkout's last build: python3 dockvault.py start first (it builds this "
-                              "checkout), then python3 dockvault.py tls on."),
-    ("ghcr.io/dockvault/vault:v0.39.1", False, "older image",
+@pytest.mark.parametrize("image, present, why, version, said", [
+    ("", False, None, "0.40.0",
+     "this checkout has not been built on this host yet (there is no dockvault-vault:latest): python3 dockvault.py "
+     "start first (it builds this checkout), then python3 dockvault.py tls on."),
+    ("", True, "older image", "0.40.0",
+     "dockvault-vault:latest is from before 0.40.0 and cannot encrypt these connections. It is this checkout's last "
+     "build, and the checkout is newer: python3 dockvault.py update --tag v0.40.0 --source checks out v0.40.0, builds "
+     "it and starts it with update's checks (python3 dockvault.py start builds this checkout as it is, without them), "
+     "then python3 dockvault.py tls on. Nothing was changed."),
+    ("", True, "older image", None,
+     "dockvault-vault:latest is from before 0.40.0 and cannot encrypt these connections. It is this checkout's last "
+     "build, and the checkout is newer: python3 dockvault.py start first (it builds this checkout), then python3 "
+     "dockvault.py tls on. Nothing was changed."),
+    ("ghcr.io/dockvault/vault:v0.39.1", False, "older image", "0.40.0",
      "ghcr.io/dockvault/vault:v0.39.1 is from before 0.40.0 and cannot encrypt these connections. Nothing was changed."),
 ])
 def test_tls_on_while_stopped_on_a_source_checkout_says_to_start_first(tmp_path, monkeypatch, capsys, image, present,
-                                                                        why, said):
+                                                                        why, version, said):
     # A deployment that builds this checkout is built again by its next start, before that start makes its
-    # certificates: what is built now may be older than the checkout, or missing, and then the way on is a start. A
-    # release image is used as it is, so its refusal says nothing of a build.
+    # certificates: what is built now may be older than the checkout, or missing. Missing, the way on is a start;
+    # older, building it is an upgrade, so update (with --source, and its checks) comes first, where the checkout's
+    # VERSION names one. A release image is used as it is, so its refusal says nothing of a build.
     text = "INTERNAL_TLS=off\nREDIS_PASSWORD=cache-password-x16\n" + ("DOCKVAULT_IMAGE=%s\n" % image if image else "")
+    if version:
+        (tmp_path / "VERSION").write_text(version + "\n", encoding="utf-8")
     tool = _stopped_tls_on_tool(tmp_path, monkeypatch, text)
     before = (tmp_path / ".env").read_bytes()
     monkeypatch.setattr(dv, "image_present", lambda image, run=None: present)
@@ -1471,9 +1481,11 @@ def test_the_design_note_says_where_it_is_not_proven_and_what_its_limits_are():
     assert ("then it writes a random `REDIS_PASSWORD` where `.env` has none (the cache does not start without one), "
             "then the marker, then the line") in existing
     assert "makes the certificates (and the password, where there is none)" in existing
-    # On a checkout that builds its own image, a missing or older build is refused with the way on.
-    assert ("a build that is missing or from before 0.40.0 is refused with the way on: start first, then `tls on`"
-            in existing)
+    # On a checkout that builds its own image, a missing build is refused with start as the way on, and an older one
+    # with update's checked path first.
+    assert "a missing build is refused with the way on: start first, then `tls on`;" in existing
+    assert ("the refusal names `update --tag v<the checkout's version> --source`, which does it with update's checks, "
+            "before `start`, which does it without them") in existing
     limits = _flat_section(design, "## What it does not cover")
     assert "so on NFS the engine refuses it (and `chcon` fails too)" in limits
     assert "with `DOCKER_HOST` naming another host's engine, that is not the engine's host" in limits

@@ -9844,7 +9844,8 @@ class DockVault:
                 # anything is written (the cache's password, then the certificates, made with the image the
                 # deployment has now: a release image, which the next start uses as it is, or this checkout's last
                 # build, which the next start builds again first, so that one may be older than the checkout or not
-                # there at all, and then the way on is a start); then the marker (where .env did not say on already),
+                # there at all, and then the way on is update or a start); then a random cache password where .env has
+                # none; then the marker (where .env did not say on already),
                 # so that however this run ends the next start proves the switch from the vault's side or puts the
                 # line back as it was (start finds the marker); then the line.
                 previous = env.get("INTERNAL_TLS")
@@ -9869,9 +9870,20 @@ class DockVault:
                 if tls_dir is None:
                     self._fail("tls/ could not be prepared. Nothing was changed.")
                 answer, why = run_tls_maker(image, tls_dir)
+                if why == "older image" and built_here:
+                    # This tool has tls, so the checkout is 0.40.0 or later and newer than its last build: building and
+                    # starting it is an upgrade, which update does with its checks (the backup prompt, the example
+                    # keys, the chain key, turning encryption on). start builds the checkout as it is, without them.
+                    version = read_version_file(self.root).lstrip("vV")
+                    way_on = start_first
+                    if parse_semver(version):
+                        way_on = ("python3 dockvault.py update --tag v%s --source checks out v%s, builds it and starts "
+                                  "it with update's checks (python3 dockvault.py start builds this checkout as it is, "
+                                  "without them), then python3 dockvault.py tls on." % (version, version))
+                    refuse("%s is from before 0.40.0 and cannot encrypt these connections. It is this checkout's last "
+                           "build, and the checkout is newer: %s" % (image, way_on))
                 if why == "older image":
-                    refuse("%s is from before 0.40.0 and cannot encrypt these connections.%s"
-                           % (image, " It is this checkout's last build: " + start_first if built_here else ""))
+                    refuse("%s is from before 0.40.0 and cannot encrypt these connections." % image)
                 if why:
                     refuse("the certificates could not be made (%s)." % why, "red")
                 self._say_made(answer)
