@@ -1208,6 +1208,55 @@ def test_a_call_ended_by_taking_someone_out_is_the_servers_and_only_the_conversa
     assert len(rows("chat_group_call_closed")) == 1 and rows("chat_group_call") == []
 
 
+def test_the_record_of_a_call_the_server_ended_says_what_ended_it(team, monkeypatch):
+    """The server's record of a call it ended says what ended it. ada left a call bob was in; bob was then removed from
+    the group, and no request has taken him out yet. dee, with no place in the call, presses Leave: the call ends
+    there because bob was taken out, not because everyone went silent. In a new call, ada's and cy's tabs both go
+    silent before an administrator suspends cy: that call ends because everyone in it was silent, not because cy was
+    taken out (her place had ended when it was last heard from). An account deleted while alone in a call takes its
+    place with it: that call ends with it, taken out."""
+    import inspect
+    from _async_run import run_coroutine
+    from test_host_accounts import _person as _account
+    from app.api import chat_router
+    from app.api import user_management_api as um
+    w = team
+    route, rows, _sent = _routes(w, monkeypatch)
+
+    def outcomes():
+        return [d["outcome"] for _u, _s, d in rows("chat_group_call_closed")]
+    route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("adaa")), who=w.ada)
+    call_id = _in_call(w)
+    route(chat_router.join_group_call, call_id, chat_router.CallDevice(device=tab("bobb")), who=w.bob)
+    route(chat_router.leave_group_call, call_id, chat_router.CallDevice(device=tab("adaa")), who=w.ada)
+    with _db(w) as db:
+        chat.remove_member(db, _me(db, w.ada), w.gid, w.bob)
+        db.commit()
+    route(chat_router.leave_group_call, call_id, chat_router.CallDevice(device=tab("deee")), who=w.dee)
+    with _db(w) as db:
+        assert db.get(m.ChatGroupCall, call_id).state == gc.ENDED
+    assert outcomes() == ["taken out"]
+    route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("adaa")), who=w.ada)
+    second = _in_call(w)
+    route(chat_router.join_group_call, second, chat_router.CallDevice(device=tab("cyyy")), who=w.cy)
+    _age_places(w, second, seconds=60)
+    admin = _account(w, "root", role=m.RoleEnum.ADMIN)
+    with _db(w) as db:
+        run_coroutine(inspect.unwrap(um.toggle_user_active)(user_id=w.cy, current_user=db.get(m.User, admin), db=db,
+                                                            request=None))
+    with _db(w) as db:
+        assert db.get(m.ChatGroupCall, second).state == gc.ENDED
+    assert outcomes() == ["taken out", "everyone silent"]
+    route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("dee1")), who=w.dee)
+    third = _in_call(w)
+    with w.engine.begin() as c:
+        t = w.md.tables["chat_group_call_participants"]
+        c.execute(t.delete().where(t.c.call_id == third))       # as an account's deletion takes its places with it
+    with _db(w) as db:
+        chat_router.group_calls_lost_standing(db, uuid.uuid4(), [(third, tab("dee1"))])
+    assert outcomes() == ["taken out", "everyone silent", "taken out"]
+
+
 def _in_call_of(w, conversation_id):
     """The id of the group call going on in a conversation."""
     with _db(w) as db:

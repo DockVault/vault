@@ -123,6 +123,7 @@ class Joined(NamedTuple):
     swept: object = None     # a call found with everyone in it silent, ended here (to be told and audited as ended)
     view: Optional[dict] = None  # the call as this person sees it, read under the locks (who to connect to)
     swept_gone: tuple = ()   # the places of the ``swept`` call ended here: [(user_id, device)]
+    swept_taken: bool = False  # the ``swept`` call ended by taking someone out, not everyone in it silent (_sweep_why)
 
 
 class Left(NamedTuple):
@@ -131,6 +132,7 @@ class Left(NamedTuple):
     ended_now: bool         # the call ended in this request
     gone: tuple = ()        # other places found silent and left here: [(user_id, device)]
     outsider: bool = False  # the person is no longer a member: taken out, and answered as anyone outside
+    taken: bool = False     # a call that ended here ended by taking someone out, not everyone in it silent (_sweep_why)
 
 
 class Signal(NamedTuple):
@@ -216,21 +218,35 @@ def _present(db, call, now) -> list:
 def _sweep(db, call, now, *, end_empty: bool = True) -> list:
     """End the places of ``call`` silent for STALE_SECONDS; end the call when nobody is left (``end_empty``: not
     while a place is about to be taken in it). The call must be locked. Returns [(user_id, device)] of the places
-    ended.
+    ended (_sweep_why)."""
+    return _sweep_why(db, call, now, end_empty=end_empty)[0]
+
+
+def _sweep_why(db, call, now, *, end_empty: bool = True) -> tuple:
+    """_sweep, and whether a place it ended was still heard from and of someone who no longer counts (removed,
+    suspended): a call it ended then ended as that place did, now, by taking its person out; else everyone in it had
+    gone silent, and it ended when the last of them was heard from. Returns ([(user_id, device)], taken).
 
     A silent place left when its tab was last heard from, not when the sweep noticed (which may be days later, when
     someone next looks at the call); a place of someone no longer a member left now. A call the sweep ends ended
     when its last place left, so its recorded length is the time people were in it."""
-    gone = []
+    gone, taken = [], False
     members = _members(db, call)
     for place in _live_places(db, call.id):
-        if _stale(place, now) or str(place.user_id) not in members:
-            place.left_at = min(place.seen_at, now) if _stale(place, now) else now
+        silent = _stale(place, now)
+        if silent or str(place.user_id) not in members:
+            place.left_at = min(place.seen_at, now) if silent else now
             gone.append((place.user_id, place.device))
+            taken = taken or not silent
     if end_empty and call.state == ACTIVE and not _live_places(db, call.id):
         call.state = ENDED
         call.ended_at = _last_left(db, call, now)
-    return gone
+    return gone, taken
+
+
+def closed_outcome(taken: bool) -> str:
+    """What the audit row of a call the server ended says ended it (Left.taken, Joined.swept_taken)."""
+    return "taken out" if taken else "everyone silent"
 
 
 def _last_left(db, call, now):
@@ -310,8 +326,8 @@ def take_out(db, call_id, now=None) -> Optional[Left]:
     call = _locked_call(db, call_id)
     if call is None or call.state != ACTIVE:
         return None
-    gone = _sweep(db, call, now or datetime.utcnow())
-    return Left(call, False, call.state == ENDED, tuple(gone))
+    gone, taken = _sweep_why(db, call, now or datetime.utcnow())
+    return Left(call, False, call.state == ENDED, tuple(gone), taken=taken)
 
 
 def _not_in_another_call(db, me, now, *, but_call=None) -> None:
@@ -383,6 +399,7 @@ def start(db, me, conversation_id, kind: str, device: str) -> Joined:
     call = _current(db, conv.id)
     created = False
     swept = None
+    swept_taken = False
     gone = []
     swept_gone = []
     if call is not None:
@@ -391,12 +408,12 @@ def start(db, me, conversation_id, kind: str, device: str) -> Joined:
         # word (its card showed nobody in it), not one the server could not hear.
         own = [p.seen_at for p in _live_places(db, call.id) if str(p.user_id) == str(me.id)]
         _heard(now, max(own, default=None), tab=False)
-        old_gone = _sweep(db, call, now)
+        old_gone, swept_taken = _sweep_why(db, call, now)
         if call.state != ACTIVE:
-            swept, call = call, None          # it ended now, everyone in it silent: told and audited as ended
+            swept, call = call, None          # it ended now, nobody in it who counts: told and audited as ended
             swept_gone = old_gone
         else:
-            gone = old_gone
+            gone, swept_taken = old_gone, False
     _not_in_another_call(db, me, now, but_call=call.id if call is not None else None)
     if call is None:
         call = ChatGroupCall(id=uuid.uuid4(), conversation_id=conv.id, started_by=me.id, kind=kind, state=ACTIVE,
@@ -406,7 +423,7 @@ def start(db, me, conversation_id, kind: str, device: str) -> Joined:
         created = True
     replaced, more = _take_place(db, me, call, device, now)
     return Joined(call, created, replaced, tuple(gone) + tuple(more), swept, call_dict(db, call, me.id, now),
-                  tuple(swept_gone))
+                  tuple(swept_gone), swept_taken)
 
 
 def join(db, me, call_id, device: str) -> Joined:
@@ -461,7 +478,8 @@ def leave(db, me, call_id, device: Optional[str] = None) -> Left:
 def _leave_locked(db, me, call, device, now) -> Left:
     was = call.state
     gone, left = [], False
-    for uid, d in _sweep(db, call, now):
+    swept, taken = _sweep_why(db, call, now)
+    for uid, d in swept:
         if str(uid) == str(me.id) and device is not None and d == device:
             # This tab's own place, ended as silent a moment ago (it could not reach the server for a while): the
             # leave is still this person's own (its time is when the tab was last heard from).
@@ -475,7 +493,7 @@ def _leave_locked(db, me, call, device, now) -> Left:
     if call.state == ACTIVE and not _live_places(db, call.id):
         call.state = ENDED
         call.ended_at = now
-    return Left(call, left, was == ACTIVE and call.state == ENDED, tuple(gone))
+    return Left(call, left, was == ACTIVE and call.state == ENDED, tuple(gone), taken=taken)
 
 
 def alive(db, me, call_id, device: str) -> Left:
@@ -506,8 +524,10 @@ def alive(db, me, call_id, device: str) -> Left:
         _conversation(db, me, call.conversation_id)
     except chat.ChatError:
         out = _leave_locked(db, me, call, None, now)
+        # Their own place, still heard from, ended here: taken out (a call it ends, ends so).
         return Left(out.call, out.left_now, out.ended_now,
-                    out.gone + ((me.id, device),) if out.left_now else out.gone, outsider=True)
+                    out.gone + ((me.id, device),) if out.left_now else out.gone, outsider=True,
+                    taken=out.taken or out.left_now)
     was = call.state
     # This tab is heard from first, then the call is swept: a tab back after it could not reach the server (its own
     # network, or the server away) keeps its place, and only the places still silent end. When the server had heard no
@@ -522,8 +542,8 @@ def alive(db, me, call_id, device: str) -> Left:
             # once no place is spared for silent any more).
             continue
         place.seen_at = now
-    gone = _sweep(db, call, now)
-    return Left(call, False, was == ACTIVE and call.state == ENDED, tuple(gone))
+    gone, taken = _sweep_why(db, call, now)
+    return Left(call, False, was == ACTIVE and call.state == ENDED, tuple(gone), taken=taken)
 
 
 # Network candidates in one setup message, at most: a page sends those it found in the last moment together, so a

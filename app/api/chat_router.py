@@ -822,8 +822,9 @@ def group_calls_lost_standing(db, user_id, places, *, request=None) -> None:
     told, so their pages drop its connection now rather than when its tab goes silent. Each call in a transaction of
     its own; best-effort (a call missed here is still swept at the next look, the account counting no more).
 
-    A call that ends here ends by the server ("taken out"): whoever's change it follows is not in the call, often not
-    a member of its conversation, and their own row records that change."""
+    A call that ends here ends by the server: whoever's change it follows is not in the call, often not a member of
+    its conversation, and their own row records that change. Its row says "taken out", or "everyone silent" when
+    everyone in it had gone silent before (this person too: their place had ended when it was last heard from)."""
     by_call = {}
     for call_id, device in places:
         by_call.setdefault(call_id, []).append(device)
@@ -833,13 +834,16 @@ def group_calls_lost_standing(db, user_id, places, *, request=None) -> None:
             db.commit()
             if out is None:
                 continue
-            left = list(out.gone)
+            left, taken = list(out.gone), out.taken
             if db.get(User, user_id) is None:
-                # A deleted account's places went with it, before any sweep could end them: told from what was read.
+                # A deleted account's places went with it, before any sweep could end them: told from what was read,
+                # and taken out (a call left with nobody in it ended with them).
                 seen = {(str(u), d) for u, d in left}
-                left += [(user_id, d) for d in devices if (str(user_id), d) not in seen]
+                deleted = [(user_id, d) for d in devices if (str(user_id), d) not in seen]
+                left, taken = left + deleted, taken or bool(deleted)
             group_calls.audit_gone(db, out.call, left)
-            _group_told(db, request, None, out.call, left=left, ended=out.ended_now, outcome="taken out")
+            _group_told(db, request, None, out.call, left=left, ended=out.ended_now,
+                        outcome=group_calls.closed_outcome(taken))
         except Exception as exc:  # noqa: BLE001 -- the account's change stands; the call is swept at its next look
             db.rollback()
             print(f"⚠ group call place not ended: {type(exc).__name__}")
@@ -906,9 +910,10 @@ def start_group_call(conversation_id: uuid.UUID, body: CallStart, request: Reque
     db.commit()
     call = out.call
     if out.swept is not None:
-        # The call going on here was found with everyone in it silent: ended by the server, not by this person.
+        # The call going on here was found with nobody in it who counts (silent, or no longer a member): ended by
+        # the server, not by this person.
         group_calls.audit_gone(db, out.swept, out.swept_gone)
-        _group_told(db, request, None, out.swept, ended=True, outcome="everyone silent")
+        _group_told(db, request, None, out.swept, ended=True, outcome=group_calls.closed_outcome(out.swept_taken))
     group_calls.audit(db, group_calls.JOINED_ACTION, call, user=current_user, ip=_ip(request),
                       outcome="started" if out.created else ("moved" if out.replaced else "joined"))
     group_calls.audit_gone(db, call, out.ended)
@@ -979,10 +984,11 @@ def leave_group_call(call_id: uuid.UUID, body: CallDevice, request: Request,
     left = list(out.gone)
     if out.left_now:
         left.append((current_user.id, body.device))
-    # A leave by someone with no place in the call (gone silent, or moved to another tab) that finds everyone in it
-    # silent ends the call as the server's, as alive does: this person's leave only noticed it.
+    # A leave by someone with no place in the call (gone silent, or moved to another tab) that finds nobody in it
+    # who counts (everyone silent, or the last ones no longer members) ends the call as the server's, as alive does:
+    # this person's leave only noticed it.
     _group_told(db, request, current_user if out.left_now else None, out.call, left=left, ended=out.ended_now,
-                outcome="everyone silent")
+                outcome=group_calls.closed_outcome(out.taken))
     return {"call": group_calls.call_dict(db, out.call, current_user.id)}
 
 
@@ -1006,10 +1012,10 @@ def group_call_alive(call_id: uuid.UUID, body: CallDevice, request: Request,
                           outcome="taken out")
     group_calls.audit_gone(db, out.call, out.gone, skip=current_user.id if out.outsider else None)
     if out.gone or out.ended_now:
-        # A call that ended here ended because its places went silent, or because this person no longer counts:
-        # the server's doing, not this person's (whose request only noticed it).
+        # A call that ended here ended because its places went silent, or because someone (this person, maybe) no
+        # longer counts: the server's doing, not this person's (whose request only noticed it).
         _group_told(db, request, None, out.call, left=list(out.gone), ended=out.ended_now,
-                    outcome="taken out" if out.outsider else "everyone silent")
+                    outcome=group_calls.closed_outcome(out.taken))
     if out.outsider:
         # No longer a member: taken out above, and told no more of the call than anyone outside it.
         _raise(chat.ChatError(404, group_calls.NOT_FOUND))
