@@ -9668,7 +9668,12 @@ class DockVault:
                         self._put_back_internal_tls(previous)
                     raise SystemExit(1)
                 if internal_tls_on(self._load_env()):
-                    print(pal.paint("  INTERNAL_TLS=on in .env; the next start uses it.", "green"))
+                    if not internal_tls_on({"INTERNAL_TLS": previous}):
+                        # As a switch on a running deployment: the next start proves it from the vault's side, or
+                        # puts the line back as it was (start finds the marker).
+                        replace_file_durably(self._switch_mark_path(), json.dumps({"previous": previous}) + "\n")
+                    print(pal.paint("  INTERNAL_TLS=on in .env; the next start uses it, checks it from the vault's "
+                                    "side, and puts the line back if the vault does not come up with it.", "green"))
                 return
             if self._turn_internal_tls_on() != "on":
                 raise SystemExit(1)

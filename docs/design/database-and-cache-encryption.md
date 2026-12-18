@@ -166,7 +166,8 @@ By hand, with the tool: `python3 dockvault.py tls on` does steps 1 to 6 for the 
 the line back the same way). When `.env` already says on and the deployment runs, it asks the vault (step 6) rather
 than `.env`: a deployment started before the line was written, or with `INTERNAL_TLS` set in the shell that runs
 Compose, runs unencrypted, and is then switched as above; if that fails, `INTERNAL_TLS=off` is written, since that is
-how it ran. `python3 dockvault.py tls off` turns it off and restarts, and `python3 dockvault.py tls status` shows
+how it ran. With the deployment stopped, `tls on` makes the certificates and writes the line and the marker (step
+3): the next start proves it, or puts the line back. `python3 dockvault.py tls off` turns it off and restarts, and `python3 dockvault.py tls status` shows
 where it stands.
 
 If the compose files were once run without the tool, Docker made the missing `tls` folders itself, owned by root.

@@ -807,11 +807,18 @@ def test_the_tls_command(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(tool, "_ensure_internal_tls", lambda force=False: calls.append(("ensure", force)) or True)
     monkeypatch.setattr(tool, "_turn_internal_tls_on", lambda: calls.append(("turn on",)) or "on")
     monkeypatch.setattr(tool, "_restart_for_tls", lambda: calls.append(("restart",)))
-    # Not running: on writes the line and makes the certificates for the next start.
+    # Not running: on writes the line and makes the certificates for the next start, and the marker that makes that
+    # start prove it (or put the line back as it was).
     monkeypatch.setattr(tool, "_app_running", lambda: False)
+    dv.prepare_tls_folders(str(tmp_path))
     tool.tls(_args("on"))
     assert dv.parse_env((tmp_path / ".env").read_text(encoding="utf-8"))["INTERNAL_TLS"] == "on"
     assert calls == [("ensure", False)]
+    assert tool._read_switch_mark() == {"previous": "off"}
+    # Already on in .env: nothing to put back, so no marker.
+    tool._drop_switch_mark()
+    tool.tls(_args("on"))
+    assert tool._read_switch_mark() is None
     # Certificates that cannot be made: the line is put back as it was.
     (tmp_path / ".env").write_text("INTERNAL_TLS=off\nREDIS_PASSWORD=x\n", encoding="utf-8")
     monkeypatch.setattr(tool, "_ensure_internal_tls", lambda force=False: False)
