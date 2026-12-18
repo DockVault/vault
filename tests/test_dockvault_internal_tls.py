@@ -845,6 +845,57 @@ def test_the_tls_command(tmp_path, monkeypatch, capsys):
     assert dv.build_parser().parse_args(["tls", "renew"]).tls_action == "renew"
 
 
+def test_two_internal_tls_lines_are_refused(tmp_path, monkeypatch, capsys):
+    # Compose reads the last line and this tool the first: the tool would say encrypted for a plain-text stack.
+    text = "INTERNAL_TLS=on\nREDIS_PASSWORD=x\n# INTERNAL_TLS=off\nINTERNAL_TLS_CA_FILE=/x\n INTERNAL_TLS = off\n"
+    assert dv.parse_env(text)["INTERNAL_TLS"] == "on" and dv.env_key_count(text, "INTERNAL_TLS") == 2
+    assert dv.env_key_count("INTERNAL_TLS_CA_FILE=/x\nINTERNAL_TLS=on\n", "INTERNAL_TLS") == 1
+    tool = _tool(tmp_path, text)
+    monkeypatch.setattr(dv.subprocess, "run", lambda *a, **k: pytest.fail("no Docker command may run"))
+    assert tool._ensure_internal_tls() is False
+    assert "INTERNAL_TLS is in .env 2 times" in capsys.readouterr().out
+    monkeypatch.setattr(dv, "docker_available", lambda: (True, ""))
+    for action in ("status", "on", "off", "renew"):
+        with pytest.raises(SystemExit):
+            tool.tls(_args(action))
+        assert "2 times" in capsys.readouterr().out
+    assert (tmp_path / ".env").read_text(encoding="utf-8") == text
+    ((said, colour),) = dv.internal_tls_status_lines(dv.parse_env(text), {}, lines=2)
+    assert colour == "red" and "2 times" in said
+
+
+def _on_tool(tmp_path, monkeypatch, probes, **kwargs):
+    monkeypatch.setattr(dv, "docker_available", lambda: (True, ""))
+    tool, seen = _turn_on_tool(tmp_path, monkeypatch, "INTERNAL_TLS=on\nREDIS_PASSWORD=x\nCOMPOSE_PROFILES=combined\n",
+                               **kwargs)
+    probes = list(probes)
+    monkeypatch.setattr(tool, "_vault_probe", lambda profiles: probes.pop(0))
+    monkeypatch.setattr(tool, "_app_running", lambda: True)
+    monkeypatch.setattr(tool, "_refuse_incomplete_restore", lambda *a, **k: None)
+    return tool, seen
+
+
+def test_tls_on_asks_the_running_vault_when_env_already_says_on(tmp_path, monkeypatch, capsys):
+    # A stack started before the line was written (or with INTERNAL_TLS from the shell) runs unencrypted while .env
+    # says on: tls on asks the vault, and turns it on when the vault does not run with it.
+    tool, seen = _on_tool(tmp_path, monkeypatch, [dict(PROVEN, internal_tls=False), PROVEN])
+    tool.tls(_args("on"))
+    out = capsys.readouterr().out
+    assert "Already on" not in out and "does not run with INTERNAL_TLS on" in out and "Encrypted:" in out
+    assert len(seen["recreates"]) == 1 and seen["marks"] == [{"previous": "off"}]
+    # Proven: said, and nothing is started again.
+    tool, seen = _on_tool(tmp_path, monkeypatch, [PROVEN])
+    tool.tls(_args("on"))
+    assert "Already on" in capsys.readouterr().out and seen["recreates"] == []
+    # Not proven, and the switch fails: put back as the deployment ran, unencrypted.
+    tool, seen = _on_tool(tmp_path, monkeypatch, [dict(PROVEN, internal_tls=False)], healthy=(False, True))
+    with pytest.raises(SystemExit):
+        tool.tls(_args("on"))
+    assert dv.parse_env((tmp_path / ".env").read_text(encoding="utf-8"))["INTERNAL_TLS"] == "off"
+    assert [r.get("INTERNAL_TLS") for r in seen["recreates"]] == ["on", "off"]
+    assert "(INTERNAL_TLS=off;" in capsys.readouterr().out
+
+
 def test_update_turns_it_on_after_the_new_version_is_healthy():
     """The turn-on comes after the update's own healthy check and only where internal_tls_due says so."""
     import ast

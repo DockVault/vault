@@ -2804,6 +2804,22 @@ def internal_tls_word_known(env):
     return str(env["INTERNAL_TLS"] or "").strip().lower() in INTERNAL_TLS_ON_WORDS + INTERNAL_TLS_OFF_WORDS
 
 
+def env_key_count(text, key):
+    """How many lines of the .env ``text`` set ``key``, each read as parse_env reads a line. Pure."""
+    count = 0
+    for raw in without_bom(text).splitlines():
+        line = raw.strip()
+        if line and not line.startswith("#") and "=" in line and line.partition("=")[0].strip() == key:
+            count += 1
+    return count
+
+
+def internal_tls_twice_said(count):
+    """What is said of a .env with ``count`` (more than one) INTERNAL_TLS lines. Pure."""
+    return ("INTERNAL_TLS is in .env %d times: Compose reads the last line and this tool the first, so the database, "
+            "the cache and the vault may not be what this tool says. Keep one line (on or off)." % count)
+
+
 def prepare_tls_folders(root):
     """Make tls/ beside .env and the three folders the compose files mount, with their modes, before any start,
     whatever INTERNAL_TLS says (the compose files mount them either way): Docker makes a missing bind-mount source
@@ -3000,9 +3016,12 @@ def tls_date_warnings(dates, now=None, days=TLS_WARN_DAYS):
     return out
 
 
-def internal_tls_status_lines(env, dates, now=None):
+def internal_tls_status_lines(env, dates, now=None, lines=1):
     """What `status` says about the connections to the database and the cache: (text, colour) lines, the switch first,
-    then a warning for each certificate that ends within TLS_WARN_DAYS. Pure."""
+    then a warning for each certificate that ends within TLS_WARN_DAYS. ``lines``: how many INTERNAL_TLS lines .env
+    has; with more than one, only that is said. Pure."""
+    if lines > 1:
+        return [(internal_tls_twice_said(lines), "red")]
     if not internal_tls_on(env):
         said = env.get("INTERNAL_TLS") if "INTERNAL_TLS" in (env or {}) else None
         return [("not encrypted (INTERNAL_TLS%s); python3 dockvault.py tls on turns it on"
@@ -7901,7 +7920,8 @@ class DockVault:
                 env, read_proc_text("/proc/net/udp"), read_proc_text("/proc/net/udp6"), fib,
                 lambda: host_primary_ipv4_from_proc(read_proc_text("/proc/net/route"), fib), docker_ports_text):
             print(pal.paint("  Call relay: " + relay_text, relay_colour))
-        for tls_text, tls_colour in internal_tls_status_lines(env, tls_dates(os.path.join(self.root, TLS_DIR))):
+        for tls_text, tls_colour in internal_tls_status_lines(env, tls_dates(os.path.join(self.root, TLS_DIR)),
+                                                              lines=self._internal_tls_line_count()):
             print(pal.paint("  Database and cache connections: " + tls_text, tls_colour))
         try:
             self._run_dc("ps", capture=False, timeout=30)
@@ -9281,6 +9301,10 @@ class DockVault:
         then nothing is taken down or started, and .env is unchanged."""
         pal = self.pal
         env = self._load_env()
+        lines = self._internal_tls_line_count()
+        if lines > 1:
+            print(pal.paint("  %s Nothing was started." % internal_tls_twice_said(lines), "red"))
+            return False
         if not internal_tls_word_known(env):
             print(pal.paint("  INTERNAL_TLS=%s in .env is neither on nor off: the database and the cache would read it "
                             "as off and the vault would not. Write on or off (also true, 1, yes; false, 0, no). "
@@ -9334,6 +9358,14 @@ class DockVault:
                      "vault-redis": "the cache's certificate"}
             print(pal.paint("  Made in %s/: %s." % (TLS_DIR, ", ".join(names.get(c, c) for c in changed)), "cyan"))
         return True
+
+    def _internal_tls_line_count(self):
+        """How many INTERNAL_TLS lines .env has (env_key_count); 0 when it cannot be read."""
+        try:
+            with open(self._env_path(), "rb") as handle:
+                return env_key_count(decode_env(handle.read()), "INTERNAL_TLS")
+        except (OSError, ValueError):
+            return 0
 
     def _tls_folder_ready(self, image):
         """tls/ prepared for the certificate maker, and this user's: parts another user owns (Docker makes a missing
@@ -9474,11 +9506,13 @@ class DockVault:
                             "certificates, and it reaches both over TLS.", "green"))
             return "on"
         self._tail_logs(self._web_service(profiles))
-        self._put_back_internal_tls(mark.get("previous"))
+        previous = mark.get("previous")
+        self._put_back_internal_tls(previous)
         self._drop_switch_mark()
-        print(pal.paint("  Not turned on: %s. INTERNAL_TLS in .env is as it was before (a REDIS_PASSWORD written for it "
-                        "is kept: it works without encryption too); starting the deployment again without it ..."
-                        % problem, "red"))
+        print(pal.paint("  Not turned on: %s. INTERNAL_TLS in .env is now as the deployment ran before (%s; a "
+                        "REDIS_PASSWORD written for it is kept: it works without encryption too); starting the "
+                        "deployment again without it ..." % (problem, "no line" if previous is None
+                                                             else "INTERNAL_TLS=%s" % previous), "red"))
         with self._before_recreate(checked=True):
             back = self._recreate_stack(build=False) and self._wait_secure_healthy(profiles)
         print(pal.paint("  %s The logs above say why; python3 dockvault.py tls on tries again."
@@ -9516,7 +9550,7 @@ class DockVault:
             return None
         return "PONG" in (r.stdout or "")
 
-    def _turn_internal_tls_on(self, automatic=False):
+    def _turn_internal_tls_on(self, automatic=False, unproven=False):
         """INTERNAL_TLS=on for the deployment as it runs now (update moving to 0.40.0 or later, tls on). First what
         would make it fail or change something else: a vault password the database stores in the older md5 form stops
         it; pg_hba.conf rules of the database's own (which do not apply while it is on) are said, and with
@@ -9524,8 +9558,9 @@ class DockVault:
         the image that runs now, before anything in .env changes; then a marker beside them (SWITCH_MARK, what
         INTERNAL_TLS was), a random REDIS_PASSWORD where .env has none, INTERNAL_TLS=on, and the stack recreated (the
         database and the cache first, each healthy, then the vault). _finish_switch proves it from the vault's side or
-        puts INTERNAL_TLS back and starts the deployment again; a start that finds the marker does the same. True when
-        it is on and proven."""
+        puts INTERNAL_TLS back and starts the deployment again; a start that finds the marker does the same. With
+        ``unproven`` (.env says on, and the running vault does not prove it), the deployment ran unencrypted: that is
+        what a failure puts back (INTERNAL_TLS=off). True when it is on and proven."""
         pal = self.pal
         env = self._load_env()
         profiles = env.get("COMPOSE_PROFILES", "combined")
@@ -9569,7 +9604,8 @@ class DockVault:
                             "red"))
             return False
         print(pal.paint("  Turning on encrypted connections to the database and the cache ...", "cyan"))
-        replace_file_durably(self._switch_mark_path(), json.dumps({"previous": env.get("INTERNAL_TLS")}) + "\n")
+        previous = "off" if unproven else env.get("INTERNAL_TLS")
+        replace_file_durably(self._switch_mark_path(), json.dumps({"previous": previous}) + "\n")
         path = self._env_path()
         if not (env.get("REDIS_PASSWORD") or "").strip():
             self._set_env_key(path, "REDIS_PASSWORD", gen_hex(24))
@@ -9591,6 +9627,9 @@ class DockVault:
             self._fail(".env is locked (sealed in .env.enc): unlock it first (python3 dockvault.py unlock).")
         if not os.path.exists(self._env_path()):
             self._fail("no .env: run setup first.")
+        lines = self._internal_tls_line_count()
+        if lines > 1:
+            self._fail(internal_tls_twice_said(lines) + " Nothing was changed.")
         if action == "status":
             return self._tls_status()
         ok, msg = docker_available()
@@ -9601,12 +9640,21 @@ class DockVault:
         running = self._app_running()
         if action == "on":
             if internal_tls_on(env) and running:
+                profiles = env.get("COMPOSE_PROFILES", "combined")
                 if self._read_switch_mark() is not None:
                     # A switch that stopped before it was proven: finish it now.
-                    if self._finish_switch(True, env.get("COMPOSE_PROFILES", "combined")) != "on":
+                    if self._finish_switch(True, profiles) != "on":
                         raise SystemExit(1)
                     return
-                print(pal.paint("  Already on. python3 dockvault.py tls status shows the certificates.", "green"))
+                # .env alone does not say what runs (a stack started before the line was written, an INTERNAL_TLS in
+                # the shell that runs Compose): the vault is asked.
+                problem = self._switch_unproven(profiles)
+                if problem is None:
+                    print(pal.paint("  Already on. python3 dockvault.py tls status shows the certificates.", "green"))
+                    return
+                print(pal.paint("  .env says on, but %s: turning it on ..." % problem, "yellow"))
+                if not self._turn_internal_tls_on(unproven=True):
+                    raise SystemExit(1)
                 return
             if not running:
                 # Nothing runs to prove it against: the certificates now, and the line only once they are made (put

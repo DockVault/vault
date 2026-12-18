@@ -150,7 +150,9 @@ back when not.
 An explicit `INTERNAL_TLS=off` is kept: update says the connections are not encrypted and how to turn them on. The
 words are those the compose files read: on, true, 1 or yes; off, false, 0 or no. Any other word (`y`, `enabled`) is
 refused by the vault at start and by the tool before it starts anything, since the database and the cache would
-read it as off.
+read it as off. So is a `.env` with more than one `INTERNAL_TLS` line: Compose reads the last one and the tool the
+first, and the tool would say the connections are encrypted when they are not. The tool refuses to start, change or
+renew anything until one line is left, and `status` says why.
 
 An image older than 0.40.0 (going back with update, or a `DOCKVAULT_IMAGE` set by hand) has no certificate maker and
 cannot speak TLS to Redis. The tool knows it by the version the image says it is (its version label; for a local
@@ -160,8 +162,11 @@ write `off`, which every later update would keep. An image that says it is 0.40.
 reported as broken, and nothing is started.
 
 By hand, with the tool: `python3 dockvault.py tls on` does steps 1 to 6 for the version already running (and puts
-the line back the same way), `python3 dockvault.py tls off` turns it off and restarts, and
-`python3 dockvault.py tls status` shows where it stands.
+the line back the same way). When `.env` already says on and the deployment runs, it asks the vault (step 6) rather
+than `.env`: a deployment started before the line was written, or with `INTERNAL_TLS` set in the shell that runs
+Compose, runs unencrypted, and is then switched as above; if that fails, `INTERNAL_TLS=off` is written, since that is
+how it ran. `python3 dockvault.py tls off` turns it off and restarts, and `python3 dockvault.py tls status` shows
+where it stands.
 
 If the compose files were once run without the tool, Docker made the missing `tls` folders itself, owned by root.
 With encryption off that stops nothing. With it on, the tool gives them back to the host user from a container of
