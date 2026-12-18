@@ -36,9 +36,10 @@ from app.core import auditor_rights as rights  # noqa: E402
 from app.core import compliance_settings as cs  # noqa: E402
 from app.core import credential_changes as cc  # noqa: E402
 from app.core import password_origin  # noqa: E402
-from app.core.models import (AccountInvitation, AdminGrant, AuditLog, AuditorGrant, CredentialChange,  # noqa: E402
-                             PasswordResetToken, RoleEnum, SecondFactorEnrollment, SecondFactorRecoveryCode, User,
-                             TripwireExpected, UserSSHKey, WebAuthnCredential)
+from app.core.models import (AccountInvitation, AdminGrant, AuditLog, AuditorGrant, ChatGroupCall,  # noqa: E402
+                             ChatGroupCallParticipant, CredentialChange, PasswordResetToken, RoleEnum,
+                             SecondFactorEnrollment, SecondFactorRecoveryCode, User, TripwireExpected, UserSSHKey,
+                             WebAuthnCredential)
 
 pytestmark = pytest.mark.unit
 
@@ -59,6 +60,9 @@ def db():
                 if column.server_default is not None and "now()" in str(getattr(column.server_default, "arg", "")):
                     column.server_default = sa.schema.DefaultClause(sa.text("CURRENT_TIMESTAMP"))
         copies.create_all(engine)
+        # An account that loses its standing has its places in group calls read too (ended after the commit).
+        for model in (ChatGroupCall, ChatGroupCallParticipant):
+            model.__table__.create(engine)
         session = sessionmaker(bind=engine, autocommit=False, autoflush=False)()
         yield session
         session.close()

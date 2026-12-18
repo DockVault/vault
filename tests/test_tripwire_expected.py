@@ -30,8 +30,9 @@ from app.core import audit_catalog, audit_privacy, audit_signal, fixed_step_up, 
 from app.core import retention, surfaces, tripwire  # noqa: E402
 from app.core import second_factor as sf  # noqa: E402
 from app.core import tripwire_expected as expected  # noqa: E402
-from app.core.models import (AuditLog, OtpCode, RoleEnum, SecondFactorAction, SecondFactorEnrollment,  # noqa: E402
-                             SecondFactorRecoveryCode, SecurityAlert, TripwireExpected, User)
+from app.core.models import (AuditLog, ChatGroupCall, ChatGroupCallParticipant, OtpCode, RoleEnum,  # noqa: E402
+                             SecondFactorAction, SecondFactorEnrollment, SecondFactorRecoveryCode, SecurityAlert,
+                             TripwireExpected, User)
 from test_tripwire import ADDRESS, DETECTOR, EVIDENCE, USER_ID, _rows, db_factory, wired  # noqa: E402,F401
 from _route_walk import served_routes  # noqa: E402
 
@@ -388,6 +389,9 @@ def db(monkeypatch):
                 if column.server_default is not None and "now()" in str(getattr(column.server_default, "arg", "")):
                     column.server_default = sa.schema.DefaultClause(sa.text("CURRENT_TIMESTAMP"))
         copies.create_all(engine)
+        # An account that loses its standing has its places in group calls read too (ended after the commit).
+        for model in (ChatGroupCall, ChatGroupCallParticipant):
+            model.__table__.create(engine)
         session = sessionmaker(bind=engine, autocommit=False, autoflush=False)()
         monkeypatch.setattr(otp_service, "_resolve_redis", lambda redis: None)
         from app.core import rate_limiter

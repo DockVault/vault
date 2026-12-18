@@ -24,8 +24,9 @@ set_bare_api_env()
 from app.api import api_server as api  # noqa: E402
 from app.core import credential_changes as cc  # noqa: E402
 from app.core import email_actions as ea  # noqa: E402
-from app.core.models import (AccountInvitation, AdminGrant, AuditLog, CredentialChange,  # noqa: E402
-                             PasswordResetToken, RoleEnum, TripwireExpected, User, UserSSHKey)
+from app.core.models import (AccountInvitation, AdminGrant, AuditLog, ChatGroupCall,  # noqa: E402
+                             ChatGroupCallParticipant, CredentialChange, PasswordResetToken, RoleEnum,
+                             TripwireExpected, User, UserSSHKey)
 
 pytestmark = pytest.mark.unit
 
@@ -37,9 +38,9 @@ def db():
     with tempfile.TemporaryDirectory() as tmp:
         engine = sa.create_engine(f"sqlite:///{Path(tmp) / 'keys.db'}")
         # Every table the hook run before an account loses its standing reads: a deletion also takes the
-        # detections marked expected that name the account.
+        # detections marked expected that name the account, and the account's places in group calls are read.
         for model in (User, UserSSHKey, AdminGrant, CredentialChange, AuditLog, AccountInvitation,
-                      PasswordResetToken, TripwireExpected):
+                      PasswordResetToken, TripwireExpected, ChatGroupCall, ChatGroupCallParticipant):
             model.__table__.create(engine)
         session = sessionmaker(bind=engine, autocommit=False, autoflush=False)()
         yield session

@@ -32,9 +32,9 @@ from app.api import user_management_api as um  # noqa: E402
 from app.core import account_authority as aa  # noqa: E402
 from app.core import endpoint_permissions as ep  # noqa: E402
 from app.core import password_reset  # noqa: E402
-from app.core.models import (AccountInvitation, AdminGrant, AuditLog, CredentialChange, Group,  # noqa: E402
-                             PasswordResetToken, RoleEnum, RoomMember, SystemSetting, User, UserEndpointPermission,
-                             UserSSHKey, user_groups)
+from app.core.models import (AccountInvitation, AdminGrant, AuditLog, ChatGroupCall,  # noqa: E402
+                             ChatGroupCallParticipant, CredentialChange, Group, PasswordResetToken, RoleEnum,
+                             RoomMember, SystemSetting, User, UserEndpointPermission, UserSSHKey, user_groups)
 
 pytestmark = pytest.mark.unit
 
@@ -49,8 +49,10 @@ def db():
     with tempfile.TemporaryDirectory() as tmp:
         engine = sa.create_engine(f"sqlite:///{Path(tmp) / 'roles.db'}")
         # UserSSHKey: an administrator demoted has the keys they added to other accounts reported.
+        # ChatGroupCall, ChatGroupCallParticipant: and the places in group calls they no longer count in ended.
         for model in (User, UserEndpointPermission, AuditLog, AdminGrant, CredentialChange, AccountInvitation,
-                      PasswordResetToken, SystemSetting, Group, UserSSHKey, RoomMember):
+                      PasswordResetToken, SystemSetting, Group, UserSSHKey, RoomMember, ChatGroupCall,
+                      ChatGroupCallParticipant):
             model.__table__.create(engine)
         user_groups.create(engine)          # PATCH /users/{id} answers with the account and its departments
         session = sessionmaker(bind=engine, autocommit=False, autoflush=False)()

@@ -32,7 +32,8 @@ set_bare_api_env()
 import app.api.api_server as S  # noqa: E402
 import app.api.user_management_api as UM  # noqa: E402
 from app.core.models import (  # noqa: E402
-    AccountInvitation, ActiveSession, CredentialChange, RoleEnum, User, Vault, VaultMemberKey,
+    AccountInvitation, ActiveSession, ChatGroupCall, ChatGroupCallParticipant, CredentialChange, RoleEnum, User,
+    Vault, VaultMemberKey,
 )
 from app.core.session_hash_utils import hash_session_token  # noqa: E402
 
@@ -61,9 +62,10 @@ def db(monkeypatch):
         engine = sa.create_engine(f"sqlite:///{Path(tmp) / 'users.db'}")
         # credential_changes: deactivating an account withdraws the requests it has open.
         # account_invitations: and revokes the invitations it made to be an administrator.
+        # chat_group_calls, chat_group_call_participants: and ends its places in group calls.
         for table in (User.__table__, Vault.__table__, VaultMemberKey.__table__,
                       ActiveSession.__table__, CredentialChange.__table__,
-                      AccountInvitation.__table__):
+                      AccountInvitation.__table__, ChatGroupCall.__table__, ChatGroupCallParticipant.__table__):
             table.create(engine)
         s = sessionmaker(bind=engine, autocommit=False, autoflush=False)()
         s.sent = sent
