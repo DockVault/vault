@@ -147,6 +147,29 @@ def _udp6(*rows):
 UDP6 = _udp6(("00000000000000000000000000000000:14E9", 0), ("0000000000000000FFFF00000500000A:007B", 0),
              ("00000000000000000000000001000000:0035", 101))
 RELAY_ON = {"CALL_RELAY": "on", "CALL_RELAY_HOST": "vault.example.com"}
+# /proc/net/fib_trie of that host: its own addresses 10.0.0.5 (primary), 127.0.0.1 and a Docker bridge's 172.17.0.1.
+FIB = """Main:
+  +-- 0.0.0.0/0 3 0 5
+     |-- 0.0.0.0
+        /0 universe UNICAST
+     +-- 10.0.0.0/24 2 0 2
+        +-- 10.0.0.0/29 2 0 2
+           |-- 10.0.0.0
+              /24 link UNICAST
+           |-- 10.0.0.5
+              /32 host LOCAL
+        |-- 10.0.0.255
+           /32 link BROADCAST
+     +-- 127.0.0.0/8 2 0 2
+        |-- 127.0.0.1
+           /32 host LOCAL
+     |-- 172.17.0.1
+        /32 host LOCAL
+Local:
+  +-- 0.0.0.0/0 3 0 5
+     |-- 10.0.0.5
+        /32 host LOCAL
+"""
 
 
 def test_the_listeners_on_the_relays_own_address_are_read_from_proc():
@@ -163,16 +186,31 @@ def test_status_says_whether_the_relay_reaches_its_own_address_and_what_listens_
     assert dv.call_relay_status_lines({}, UDP, UDP6) == []                          # no relay, nothing said
     (_used, off) = dv.call_relay_status_lines(RELAY_ON, UDP, UDP6)                # the ports in use, then this
     assert "cannot reach each other" in off[0] and "CALL_RELAY_OWN_ADDRESS is not set" in off[0]
-    _used, own, listening = dv.call_relay_status_lines(dict(RELAY_ON, CALL_RELAY_OWN_ADDRESS="10.0.0.5"), UDP, UDP6)
+    on = dict(RELAY_ON, CALL_RELAY_OWN_ADDRESS="10.0.0.5")
+    _used, own, listening = dv.call_relay_status_lines(on, UDP, UDP6, FIB, "10.0.0.5")
     assert "relays to this host's own address 10.0.0.5 over UDP" in own[0]
     assert listening == ("UDP listening on 10.0.0.5 now (reachable through the relay): 3478 (the relay), 2 in the "
                          "relay's range 49160-49359 (its connections), 68, 123, 5353.", "yellow")
     only_relay = UDP.splitlines()[:2] + UDP.splitlines()[4:6]
-    assert dv.call_relay_status_lines(dict(RELAY_ON, CALL_RELAY_OWN_ADDRESS="10.0.0.5"), "\n".join(only_relay),
-                                      "")[2][1] == "grey"
-    assert len(dv.call_relay_status_lines(dict(RELAY_ON, CALL_RELAY_OWN_ADDRESS="10.0.0.5"), None, None)) == 1
+    assert dv.call_relay_status_lines(on, "\n".join(only_relay), "", FIB, "10.0.0.5")[2][1] == "grey"
+    assert len(dv.call_relay_status_lines(on, None, None, FIB, "10.0.0.5")) == 1
     (_used, bad) = dv.call_relay_status_lines(dict(RELAY_ON, CALL_RELAY_OWN_ADDRESS="127.0.0.1"), UDP, UDP6)
     assert bad[1] == "red" and "not used" in bad[0]
+
+
+def test_status_claims_no_relaying_to_an_address_the_relay_does_not_take():
+    assert dv.host_ipv4_addresses(FIB) == {"10.0.0.5", "127.0.0.1", "172.17.0.1"}
+    assert dv.host_ipv4_addresses(None) is None
+    for own, primary, why in (("10.0.0.9", "10.0.0.5", "10.0.0.9 is not an address of this host"),
+                              ("172.17.0.1", "10.0.0.5", "is not this host's primary IPv4 address (10.0.0.5)"),
+                              ("10.0.0.5", None, "is not this host's primary IPv4 address (none found)")):
+        lines = dv.call_relay_status_lines(dict(RELAY_ON, CALL_RELAY_OWN_ADDRESS=own), UDP, UDP6, FIB, primary)
+        assert not [text for text, _colour in lines if "relays to this host's own address" in text], (own, lines)
+        assert lines[-1][1] == "red" and why in lines[-1][0] and "does not use it" in lines[-1][0], lines[-1]
+    # Where this host's addresses cannot be read (not Linux), nothing is claimed either way.
+    unread = dv.call_relay_status_lines(dict(RELAY_ON, CALL_RELAY_OWN_ADDRESS="10.0.0.5"), UDP, UDP6, None, "10.0.0.5")
+    assert not [text for text, _colour in unread if "relays to this host's own address" in text]
+    assert unread[-1][1] == "yellow" and "could not be checked" in unread[-1][0]
 
 
 @pytest.mark.parametrize("address, ok", [("10.0.0.5", True), ("192.168.1.20", True), ("8.8.4.4", True),

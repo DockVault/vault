@@ -907,12 +907,27 @@ def describe_udp_ports(ports, env):
     return ", ".join(words) or "nothing"
 
 
-def call_relay_status_lines(env, udp_text, udp6_text):
+def host_ipv4_addresses(fib_text):
+    """This host's own IPv4 addresses, read from ``fib_text`` (/proc/net/fib_trie) as the call relay's start script
+    reads them (each address the line ``/32 host LOCAL`` follows), or None where there is no such text."""
+    if fib_text is None:
+        return None
+    found, before = set(), []
+    for line in fib_text.splitlines():
+        if "/32 host LOCAL" in line and len(before) >= 2:
+            found.add(before[1])
+        before = line.split()
+    return found
+
+
+def call_relay_status_lines(env, udp_text, udp6_text, fib_text=None, primary=None):
     """What `status` says of the call relay while .env runs it, as (text, colour): a port setting it does not take
     and what it uses instead (yellow), how many of its ports are in use (yellow from three quarters of its range),
     whether it relays to this host's own address, and what listens for UDP there (yellow when anything but the relay
     does). Nothing when the relay is off; the ports and the listeners only where /proc could be read (``udp_text``
-    None: not said)."""
+    None: not said). It relays to CALL_RELAY_OWN_ADDRESS only as its start script decides: when that is one of this
+    host's addresses (``fib_text``, /proc/net/fib_trie) and its primary one (``primary``, host_primary_ipv4); red
+    when it is not, and no claim either way where the host's addresses could not be read."""
     if not call_relay_on(env):
         return []
     lines = [(words, "yellow") for words in relay_port_problems(env)[0]]
@@ -929,6 +944,15 @@ def call_relay_status_lines(env, udp_text, udp6_text):
     if not relay_own_address_ok(own):
         return lines + [("CALL_RELAY_OWN_ADDRESS is not an IPv4 address the relay uses (%s): it is not used." % own,
                          "red")]
+    addresses = host_ipv4_addresses(fib_text)
+    if addresses is None:
+        return lines + [("CALL_RELAY_OWN_ADDRESS is %s: whether the relay uses it could not be checked here (this "
+                         "host's addresses are read from /proc)." % own, "yellow")]
+    if own not in addresses or own != primary:
+        why = ("is not an address of this host" if own not in addresses else
+               "is not this host's primary IPv4 address (%s)" % (primary or "none found"))
+        return lines + [("CALL_RELAY_OWN_ADDRESS %s %s, so the relay does not use it: two people who both hide their "
+                         "network address cannot reach each other." % (own, why), "red")]
     lines.append(("relays to this host's own address %s over UDP, so two people who both hide their network address "
                   "reach each other." % own, "grey"))
     if udp_text is not None:
@@ -7441,7 +7465,9 @@ class DockVault:
         for crypto_text, crypto_colour in crypto_policy_status_lines(env):
             print(pal.paint("  Crypto policy: " + crypto_text, crypto_colour))
         for relay_text, relay_colour in call_relay_status_lines(env, read_proc_text("/proc/net/udp"),
-                                                                read_proc_text("/proc/net/udp6")):
+                                                                read_proc_text("/proc/net/udp6"),
+                                                                read_proc_text("/proc/net/fib_trie"),
+                                                                host_primary_ipv4()):
             print(pal.paint("  Call relay: " + relay_text, relay_colour))
         try:
             self._run_dc("ps", capture=False, timeout=30)
