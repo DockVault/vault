@@ -396,7 +396,9 @@ def test_with_encryption_on_the_vault_refuses_a_database_whose_certificate_names
     """INTERNAL_TLS on, and a database whose certificate comes from an authority the vault trusts but names another
     host: the vault checks the name (verify-full), so its start stops at once, with the client library's words, and
     never reaches the database. A client that only encrypts (prefer, require), or checks only the authority
-    (verify-ca), would connect and start."""
+    (verify-ca), would connect and keep running. A mismatch taken for a database that is not reachable yet would wait
+    and say so. The database is ready before the vault starts, so a vault that reaches it never waits: whether it
+    does is read from its state and exit code, not from the wait's own words."""
     folder = _tls_folder_or_skip(pair, "elsewhere")
     try:
         pair.create_database(tls=folder)
@@ -411,7 +413,7 @@ def test_with_encryption_on_the_vault_refuses_a_database_whose_certificate_names
         assert not state["Running"], "the vault reached the database, or is still trying:\n" + logs[-3000:]
         assert state["ExitCode"] != 0, logs[-3000:]
         assert "does not match host name" in logs, logs[-3000:]
-        assert "The database answered" not in logs and "cannot be reached yet" not in logs, logs[-3000:]
+        assert "cannot be reached yet" not in logs, logs[-3000:]
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
