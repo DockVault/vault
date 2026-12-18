@@ -369,7 +369,7 @@ def test_a_batch_of_candidates_is_rebuilt_one_by_one_and_bounded(team):
         calls.clean_signal({"type": "candidates", "candidates": [one]})
 
 
-# --------------------------------------------------------------------------- after the security review
+# --------------------------------------------------------------------------- removed members, the relay, abandoned calls, video off
 
 VIDEO_SDP = SDP + "m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=rtpmap:96 VP8/90000\r\na=sendrecv\r\n"
 
@@ -447,3 +447,76 @@ def test_a_member_who_may_message_none_of_the_others_may_still_start_a_group_cal
     monkeypatch.setattr(chat, "may_message", lambda *a, **k: False)
     call_id, created, _ = _start(w, w.ada, w.gid)
     assert created
+
+
+# --------------------------------------------------------------------------- who to connect to, and who is told
+
+def _start_view(w, who, cid, device=None):
+    with _db(w) as db:
+        out = gc.start(db, _me(db, who), cid, "audio", device or tab(str(who)[:4]))
+        db.commit()
+        return out.call.id, out.view
+
+
+def _join_view(w, who, call_id, device=None):
+    with _db(w) as db:
+        out = gc.join(db, _me(db, who), call_id, device or tab(str(who)[:4]))
+        db.commit()
+        return out.view
+
+
+def test_who_a_tab_connects_to_is_read_under_the_locks_so_two_joining_at_once_never_both_offer(team):
+    """The view start and join return (the people a new tab offers to) is the call as it stood under the locks: a
+    person who joins after it was taken is never in it, so for each two people only the later one offers."""
+    w = team
+    call_id, first = _start_view(w, w.ada, w.gid)
+    second = _join_view(w, w.bob, call_id)
+    third = _join_view(w, w.cy, call_id)
+
+    def others(view, me):
+        return {p["user_id"] for p in view["people"] if p["user_id"] != str(me)}
+    assert others(first, w.ada) == set()
+    assert others(second, w.bob) == {str(w.ada)}
+    assert others(third, w.cy) == {str(w.ada), str(w.bob)}
+    assert all(v["you_in"] and all("device" in p for p in v["people"]) for v in (first, second, third))
+
+
+def test_start_checks_membership_again_under_the_lock(team, monkeypatch):
+    """A removal that commits while the starter waits for the conversation's lock is seen: no call is made, no
+    place taken (and so no relay credential is given)."""
+    w = team
+    real_lock = chat._lock
+
+    def lock_then_removed(db, conversation_id):
+        got = real_lock(db, conversation_id)
+        db.query(m.ChatMember).filter(m.ChatMember.conversation_id == conversation_id,
+                                      m.ChatMember.user_id == w.bob).delete()
+        return got
+    monkeypatch.setattr(chat, "_lock", lock_then_removed)
+    with _db(w) as db:
+        with pytest.raises(chat.ChatError):
+            gc.start(db, _me(db, w.bob), w.gid, "audio", tab("bobb"))
+        db.rollback()
+    with _db(w) as db:
+        assert db.query(m.ChatGroupCall).filter(m.ChatGroupCall.conversation_id == w.gid).count() == 0
+
+
+def test_guests_and_suspended_members_are_told_nothing_of_a_group_call(team, monkeypatch):
+    from app.api import chat_router
+    w = team
+    with _db(w) as db:
+        for uid in (w.eve, w.sid):                       # a guest, and a suspended account, in the conversation
+            db.add(m.ChatMember(conversation_id=w.gid, user_id=uid))
+        db.commit()
+    told = []
+    monkeypatch.setattr(gc, "nudge", lambda ids, call, event, **kw: told.append((event, {str(i) for i in ids}, kw)))
+    call_id, _ = _start_view(w, w.ada, w.gid)
+    with _db(w) as db:
+        call = db.get(m.ChatGroupCall, call_id)
+        chat_router._group_told(db, None, _me(db, w.ada), call, joined=(w.ada, tab("adaa")))
+        chat_router._group_told(db, None, _me(db, w.ada), call, left=[(w.bob, tab("bobb"))])
+    everyone = set().union(*(ids for _, ids, _ in told))
+    assert str(w.eve) not in everyone and str(w.sid) not in everyone
+    assert str(w.bob) in everyone                       # the conversation's own people are told
+    outside_joined = [kw for ev, ids, kw in told if ev == "joined" and str(w.ada) not in ids]
+    assert outside_joined and all("actor" not in kw for kw in outside_joined)   # who joined, only to those inside

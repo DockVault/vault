@@ -30,6 +30,12 @@
     const MAX_VIDEO_BITRATE = 250000;
     // How long a replaced connection is given to free its relay allocations before the new one gathers its own.
     const RELEASE_MS = 1200;
+    // A connection not up this long after an offer is offered again (with new network addresses), at most this
+    // many times in a row; a connection that comes up starts the count again.
+    const CONNECT_MS = 20000;
+    const MAX_RETRIES = 3;
+    // Frames that arrive for the call this tab is joining, before the join's answer gives its id.
+    const QUEUE_MAX = 200;
 
     const G = {
         call: null,                 // the group call this tab is in
@@ -280,6 +286,7 @@
             id: null, conversationId: String(conversationId), kind, people: new Map(), local: null, muted: false,
             camOn: false, ice: cfg.ice_servers || [], timers: [], startedAt: Date.now(), view: 'full', root: null,
             tiles: new Map(), selfTile: null, gen: Math.random(), released: new Map(), early: new Map(),
+            queue: [], warned: false,
         };
         G.call = call;
         try {
@@ -324,6 +331,8 @@
         G.cards.set(call.conversationId, out.call);
         renderBars(call.conversationId);
         render(call);
+        // What came for this call while the join was on its way (an offer from someone who joined just after).
+        call.queue.splice(0).forEach((ev) => { if (ev.call_id === call.id) dispatch(ev); });
     }
 
     async function leave(why) {
@@ -373,7 +382,14 @@
         try {
             out = await post(`/chat/group-calls/${encodeURIComponent(call.id)}/alive`, { device: DEVICE });
         } catch (e) {
-            if (e && (e.status === 404 || e.status === 403)) { finish(call); toast('You are no longer in the group call.', 'info'); refreshCard(call.conversationId); }
+            if (e && (e.status === 404 || e.status === 403)) {
+                // Turned off (403) or no longer a member (404, taken out already): leave, so the call ends with the
+                // last one rather than staying open with nobody in it. Leaving is allowed while group calls are off.
+                if (e.status === 403) post(`/chat/group-calls/${encodeURIComponent(call.id)}/leave`, { device: DEVICE }).catch(() => {});
+                finish(call);
+                toast('You are no longer in the group call.', 'info');
+                refreshCard(call.conversationId);
+            }
             return;
         }
         if (G.call !== call || !out || !out.call) return;
@@ -410,7 +426,7 @@
     // The answering side: its microphone and camera go on the lines of the offer it has just applied.
     async function attachLocal(call, peer) {
         const mic = call.local.getAudioTracks()[0] || null;
-        const cam = call.local.getVideoTracks()[0] || null;
+        const cam = (G.config || {}).video !== false ? (call.local.getVideoTracks()[0] || null) : null;
         for (const t of peer.pc.getTransceivers()) {
             const kind = t.receiver && t.receiver.track && t.receiver.track.kind;
             const track = kind === 'audio' ? mic : (kind === 'video' ? cam : null);
@@ -434,9 +450,9 @@
         });
         const peer = {
             userId, device, pc, dc: null, stream: new MediaStream(), pending: [], chain: Promise.resolve(),
-            state: { mic: true, cam: false }, connected: false, restarted: false, offerer: false, outbox: [],
+            state: { mic: true, cam: false }, connected: false, retries: 0, offerer: false, outbox: [],
             createdAt: Date.now(),
-            flushTimer: null,
+            flushTimer: null, connectTimer: null,
         };
         peer.dc = pc.createDataChannel('state', { negotiated: true, id: 0 });
         peer.dc.onopen = () => sendState(call, peer);
@@ -466,11 +482,8 @@
         pc.onconnectionstatechange = () => {
             const s = pc.connectionState;
             peer.connected = s === 'connected';
-            if (s === 'failed' && peer.offerer && !peer.restarted) {
-                peer.restarted = true;
-                pc.createOffer({ iceRestart: true }).then((o) => pc.setLocalDescription(o))
-                    .then(() => send(call, peer, { type: 'offer', sdp: pc.localDescription.sdp })).catch(() => {});
-            }
+            if (s === 'connected') { peer.retries = 0; clearTimeout(peer.connectTimer); peer.connectTimer = null; }
+            if (s === 'failed') retry(call, peer);
             render(call);
         };
         // The side that offers adds the sound and picture lines; the side that answers puts its own sound and picture
@@ -481,7 +494,9 @@
             const mic = call.local.getAudioTracks()[0];
             pc.addTransceiver(mic, { direction: 'sendrecv', streams: [call.local] });
             const cam = call.local.getVideoTracks()[0];
-            const pictures = (G.config || {}).video !== false || (G.config || {}).screen_share !== false;
+            // A group call shares no screen: a picture line only while video calls are on (the server refuses
+            // an offer that sends one while they are off).
+            const pictures = (G.config || {}).video !== false;
             if (pictures) limitPicture(pc.addTransceiver(cam || 'video', { direction: 'sendrecv', streams: [call.local] }));
             else pc.addTransceiver('video', { direction: 'recvonly' });
         }
@@ -503,6 +518,7 @@
 
     function closePeer(peer) {
         if (peer.flushTimer) { clearTimeout(peer.flushTimer); peer.flushTimer = null; }
+        if (peer.connectTimer) { clearTimeout(peer.connectTimer); peer.connectTimer = null; }
         try { if (peer.dc) peer.dc.close(); } catch (_) { /* closed */ }
         try { if (peer.pc) peer.pc.close(); } catch (_) { /* closed */ }
     }
@@ -511,7 +527,13 @@
         peer.chain = peer.chain.then(() => {
             if (G.call !== call || call.people.get(peer.userId) !== peer) return null;
             return post(`/chat/group-calls/${encodeURIComponent(call.id)}/signal`,
-                { device: DEVICE, to_user: peer.userId, to_device: peer.device, data }).catch(() => { /* alive catches up */ });
+                { device: DEVICE, to_user: peer.userId, to_device: peer.device, data }).catch((e) => {
+                // Refused by the vault's rules (not a lost request, which a retry covers): say so, once a call.
+                if (e && e.status === 403 && !call.warned) {
+                    call.warned = true;
+                    toast((e && e.message) || 'The vault refused part of the call setup.', 'error');
+                }
+            });
         });
         return peer.chain;
     }
@@ -531,7 +553,29 @@
             const o = await peer.pc.createOffer();
             await peer.pc.setLocalDescription(o);
             await send(call, peer, { type: 'offer', sdp: peer.pc.localDescription.sdp });
-        } catch (_) { /* the alive loop drops a peer that never connects */ }
+        } catch (_) { /* offered again below */ }
+        watchConnect(call, peer);
+    }
+
+    // The side that offers sees the connection through: not up within CONNECT_MS (an offer or answer lost, or no
+    // route found), or failed later (a network change), it offers again with new addresses, at most MAX_RETRIES
+    // times in a row. The answering side never offers: it answers each offer that comes.
+    function watchConnect(call, peer) {
+        if (peer.connectTimer) clearTimeout(peer.connectTimer);
+        peer.connectTimer = setTimeout(() => {
+            peer.connectTimer = null;
+            if (G.call !== call || call.people.get(peer.userId) !== peer) return;
+            if (peer.pc.connectionState !== 'connected') retry(call, peer);
+        }, CONNECT_MS);
+    }
+
+    function retry(call, peer) {
+        if (!peer.offerer || peer.retries >= MAX_RETRIES) return;
+        if (G.call !== call || call.people.get(peer.userId) !== peer) return;
+        peer.retries += 1;
+        peer.pc.createOffer({ iceRestart: true }).then((o) => peer.pc.setLocalDescription(o))
+            .then(() => send(call, peer, { type: 'offer', sdp: peer.pc.localDescription.sdp })).catch(() => {});
+        watchConnect(call, peer);
     }
 
     async function onSignal(ev) {
@@ -542,6 +586,15 @@
         let peer = call.people.get(from);
         if (data.type === 'offer') {
             if (peer && peer.device !== ev.device) { releasePeer(call, from); peer = null; }
+            if (peer && peer.pc.signalingState === 'have-local-offer') {
+                // Both sides offered at once. Both apply the same rule, so exactly one offer stands: the one from
+                // the larger user id. This side's stands: theirs is dropped, and they answer this one. Theirs
+                // stands: this side's connection goes, and a new one answers theirs.
+                if (me() > from) return;
+                closePeer(peer);
+                call.people.delete(from);
+                peer = null;
+            }
             if (!peer) {
                 // A connection to that person was just closed (a reload, another window): its relay allocations are
                 // freed first, so the new connection's fit in the relay's quota for this person.
@@ -779,11 +832,22 @@
 
     window.addEventListener('dockvault:group-call', (e) => {
         const ev = e.detail || {};
+        const call = G.call;
+        // Joining, its answer not here yet: what comes for that conversation is kept until it is (an offer from
+        // someone who joined just after this tab arrives before this tab knows the call's id).
+        if (call && call.id === null && String(ev.conversation_id) === call.conversationId) {
+            if (call.queue.length < QUEUE_MAX) call.queue.push(ev);
+            return;
+        }
+        dispatch(ev);
+    });
+
+    function dispatch(ev) {
         if (ev.call_event === 'signal') onSignal(ev);
         else if (ev.call_event === 'joined' || ev.call_event === 'started') onJoined(ev);
         else if (ev.call_event === 'left') onLeft(ev);
         else if (ev.call_event === 'ended') onEnded(ev);
-    });
+    }
 
     function catchUp() {
         loadConfig().catch(() => {});

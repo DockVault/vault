@@ -1,0 +1,252 @@
+"""UI: how a group call's connections are set up when things do not go one at a time (static/js/group_calls.js).
+
+Real browsers, each with a fake microphone and camera:
+
+  * two people pressing Join at the same moment both end up connected to everyone, with sound;
+  * an offer that arrives before the join's own answer (someone joined just after) is kept and answered, not lost;
+  * when both sides of a pair offer at once, one offer stands (the same rule on both sides) and the pair connects;
+  * an offer that is lost is offered again, more than once, until the pair connects;
+  * with video calls turned off, a group call still connects, with sound and no picture line sent;
+  * group calls turned off during a call: the pages leave, and the call ends rather than staying open.
+"""
+import json
+import time
+
+import pytest
+from playwright.sync_api import expect
+
+from _chat_settings_live import put_chat_setting
+from conftest import ApiClient, BASE_URL, unique
+from test_api_calls import calls_on  # noqa: F401
+from test_api_group_calls import _set_group_calls, group_calls_on  # noqa: F401
+from test_ui_group_calls import _mesh, _open, _page, _sound_flows, browsers, trio  # noqa: F401
+
+pytestmark = pytest.mark.ui
+
+
+def _team(trio):
+    ada, bob, cyd = trio
+    c = ApiClient(BASE_URL)
+    c.login(ada["_username"], ada["_password"])
+    title = unique("Team")
+    r = c.post("/chat/conversations", json={"people": [bob["id"], cyd["id"]], "title": title})
+    assert r.status_code in (200, 201), r.text
+    return title, r.json().get("id") or (r.json().get("conversation") or {}).get("id")
+
+
+def _start(page):
+    page.locator(".group-call-start-btn", has_text="Start a group call").click()
+    expect(page.locator(".group-call-stage")).to_be_visible(timeout=15000)
+
+
+def _join_button(page):
+    card = page.locator(".group-call-card")
+    expect(card).to_be_visible(timeout=15000)
+    return card.get_by_role("button", name="Join", exact=True)
+
+
+def _connected_within(pages, seconds):
+    _mesh(pages, timeout=int(seconds * 1000))
+
+
+class _Held:
+    """Holds a page's answers to joining a group call until released (the join itself goes through at once)."""
+
+    def __init__(self, page):
+        self.routes = []
+        page.route("**/chat/group-calls/*/join", self._hold)
+
+    def _hold(self, route):
+        self.routes.append((route, route.fetch()))
+
+    def wait(self, page, timeout=15):
+        # The route's handler runs only while this thread is inside a Playwright call: wait in one.
+        end = time.monotonic() + timeout
+        while not self.routes:
+            assert time.monotonic() < end, "the join was never sent"
+            page.wait_for_timeout(100)
+
+    def release(self, page, add=None):
+        route, resp = self.routes.pop(0)
+        body = resp.json()
+        if add:
+            body["call"]["people"].append(add)
+        route.fulfill(response=resp, body=json.dumps(body))
+
+
+def test_two_people_pressing_join_at_the_same_moment_both_connect(browsers, trio):
+    title, _ = _team(trio)
+    errors = []
+    a, b, d = (_page(br, u, errors) for br, u in zip(browsers, trio))
+    for p in (a, b, d):
+        _open(p, title)
+    _start(a)
+    jb, jd = _join_button(b), _join_button(d)
+    jb.click()
+    jd.click()
+    _connected_within([a, b, d], 30)
+    for p in (a, b, d):
+        _sound_flows(p)
+    assert errors == [], errors
+
+
+def test_an_offer_that_comes_before_the_joins_own_answer_is_kept(browsers, trio):
+    """bob's answer to his join is held until cyd has joined after him and offered to him: cyd's offer reaches bob
+    first, and must be kept and answered (a retry would only come after 20 s; this must connect well before)."""
+    ada, bob, cyd = trio
+    title, _ = _team(trio)
+    errors = []
+    a, b, d = (_page(br, u, errors) for br, u in zip(browsers, trio))
+    for p in (a, b, d):
+        _open(p, title)
+    _start(a)
+    held = _Held(b)
+    _join_button(b).click()
+    held.wait(b)
+    _join_button(d).click()
+    d.wait_for_function("() => { const c = window.GroupCalls._state.call; return c && c.id && c.people.size === 2; }",
+                        timeout=15000)
+    b.wait_for_timeout(1500)                       # cyd's offer to bob is on bob's socket by now
+    held.release(b)
+    _connected_within([a, b, d], 12)
+    for p in (a, b, d):
+        _sound_flows(p)
+    assert errors == [], errors
+
+
+def _offer_in(post_data):
+    try:
+        return (json.loads(post_data or "{}").get("data") or {}).get("type") == "offer"
+    except ValueError:
+        return False
+
+
+def test_when_both_sides_of_a_pair_offer_one_offer_stands_and_they_connect(browsers, trio):
+    """True glare between bob and cyd. bob's join answer is held until cyd has joined, then given back with cyd in
+    it, so bob offers to cyd; cyd's own offer to bob is held until bob's has gone out. Each side then gets the
+    other's offer while holding its own. The same rule on both sides keeps one of the two."""
+    ada, bob, cyd = trio
+    title, _ = _team(trio)
+    errors = []
+    a, b, d = (_page(br, u, errors) for br, u in zip(browsers, trio))
+    for p in (a, b, d):
+        _open(p, title)
+    _start(a)
+    held = _Held(b)
+    _join_button(b).click()
+    held.wait(b)
+
+    cyd_offers = []
+
+    def hold_offer_to_bob(route):
+        body = json.loads(route.request.post_data or "{}")
+        if _offer_in(route.request.post_data) and body.get("to_user") == bob["id"] and not cyd_offers:
+            cyd_offers.append(route)
+            return
+        route.continue_()
+    d.route("**/chat/group-calls/*/signal", hold_offer_to_bob)
+    bob_offered = []
+    b.on("request", lambda r: bob_offered.append(1) if r.url.endswith("/signal") and _offer_in(r.post_data)
+         and json.loads(r.post_data).get("to_user") == cyd["id"] else None)
+
+    _join_button(d).click()
+    end = time.monotonic() + 15
+    while not cyd_offers:
+        assert time.monotonic() < end, "cyd never offered to bob"
+        d.wait_for_timeout(100)
+    held.release(b, add={"user_id": cyd["id"], "device": d.evaluate("() => window.GroupCalls._device"),
+                         "joined_at": None})
+    end = time.monotonic() + 15
+    while not bob_offered:
+        assert time.monotonic() < end, "bob never offered to cyd"
+        b.wait_for_timeout(100)
+    b.wait_for_function("(id) => { const c = window.GroupCalls._state.call; const p = c && c.people.get(id);"
+                        " return !!p; }", arg=cyd["id"], timeout=10000)
+    d.wait_for_timeout(1000)                       # bob's offer reached cyd while cyd held its own
+    cyd_offers.pop().continue_()
+    _connected_within([a, b, d], 12)
+    for p in (a, b, d):
+        _sound_flows(p)
+    assert errors == [], errors
+
+
+def test_a_lost_offer_is_offered_again_until_the_pair_connects(browsers, trio):
+    """bob's first two offers to ada are lost on the way; the third gets through (about 40 s later)."""
+    ada, bob, _ = trio
+    title, _ = _team(trio)
+    errors = []
+    a, b = (_page(br, u, errors) for br, u in zip(browsers[:2], trio[:2]))
+    for p in (a, b):
+        _open(p, title)
+    lost = []
+
+    def drop_two_offers(route):
+        try:
+            data = json.loads(route.request.post_data or "{}").get("data") or {}
+        except ValueError:
+            data = {}
+        if data.get("type") == "offer" and len(lost) < 2:
+            lost.append(time.monotonic())
+            route.fulfill(status=200, content_type="application/json", body="{}")   # gone, as on a bad network
+            return
+        route.continue_()
+    b.route("**/chat/group-calls/*/signal", drop_two_offers)
+    _start(a)
+    _join_button(b).click()
+    _connected_within([a, b], 70)
+    assert len(lost) == 2
+    _sound_flows(a)
+    _sound_flows(b)
+    assert errors == [], errors
+
+
+def test_with_video_calls_off_a_group_call_connects_with_sound(browsers, trio, admin):
+    assert put_chat_setting(admin, "chat_call_video", False).status_code == 200
+    try:
+        title, _ = _team(trio)
+        errors = []
+        a, b = (_page(br, u, errors) for br, u in zip(browsers[:2], trio[:2]))
+        for p in (a, b):
+            _open(p, title)
+        sent = []
+        b.on("request", lambda r: sent.append(r.post_data) if r.url.endswith("/signal") else None)
+        _start(a)
+        _join_button(b).click()
+        _connected_within([a, b], 20)
+        _sound_flows(a)
+        _sound_flows(b)
+        offers = [json.loads(x)["data"]["sdp"] for x in sent if x and '"offer"' in x]
+        assert offers and all("m=video" not in o or "a=sendrecv" not in o.split("m=video", 1)[1] for o in offers)
+        assert errors == [], errors
+    finally:
+        assert put_chat_setting(admin, "chat_call_video", True).status_code == 200
+
+
+def test_group_calls_turned_off_during_a_call_end_it(browsers, trio, admin):
+    ada, bob, _ = trio
+    title, conv_id = _team(trio)
+    errors = []
+    a, b = (_page(br, u, errors) for br, u in zip(browsers[:2], trio[:2]))
+    for p in (a, b):
+        _open(p, title)
+    _start(a)
+    _join_button(b).click()
+    _connected_within([a, b], 20)
+    _set_group_calls(admin, False)
+    try:
+        for p in (a, b):
+            p.wait_for_function("() => !window.GroupCalls.inCall()", timeout=25000)
+    finally:
+        _set_group_calls(admin, True)
+    # Back on at once (well inside the 45 s a silent place still counts): the call must have ended, not wait for that.
+    c = ApiClient(BASE_URL)
+    c.login(ada["_username"], ada["_password"])
+    end = time.monotonic() + 10
+    while True:
+        r = c.get(f"/chat/conversations/{conv_id}/group-call")
+        assert r.status_code == 200, r.text
+        if r.json().get("call") is None:
+            break
+        assert time.monotonic() < end, f"the call is still going on: {r.json()['call']['people']}"
+        time.sleep(0.5)
+    assert [e for e in errors if "Failed to load resource" not in e] == [], errors

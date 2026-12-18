@@ -709,9 +709,10 @@ def _group_ready(user) -> None:
 def _group_told(db, request, user, call, *, joined=None, left=(), ended=False) -> None:
     """After a group call changed (and the transaction committed), each member of its conversation is told. The tab
     of a person who joined or left is told only to the people in the call (who connect to it); the other members
-    learn only that the call goes on and how many are in it, for the card in the conversation."""
+    learn only that the call goes on and how many are in it, for the card in the conversation. Members who take no
+    part (a room's guests, suspended accounts) are told nothing."""
     from app.core.models import ChatGroupCallParticipant as P
-    members = chat.member_ids(db, call.conversation_id)
+    members = group_calls.told(db, call.conversation_id)
     inside = {str(r[0]) for r in db.query(P.user_id).filter(P.call_id == call.id, P.left_at.is_(None)).all()}
     count = len(inside)
     outside = [m for m in members if str(m) not in inside]
@@ -723,12 +724,19 @@ def _group_told(db, request, user, call, *, joined=None, left=(), ended=False) -
     if joined is not None:
         uid, device = joined
         group_calls.nudge(in_ids, call, "joined", actor=uid, device=device, count=count)
-        group_calls.nudge(outside, call, "joined", actor=uid, count=count)
+        group_calls.nudge(outside, call, "joined", count=count)
     if ended:
         summary = group_calls.summary(call)
         _audit(db, request, user, "chat_group_call", resource_id=call.conversation_id,
                details={"call_id": summary["id"], "kind": summary["kind"], "seconds": summary["seconds"]})
         group_calls.nudge(members, call, "ended", actor=user.id, count=0)
+
+
+def _group_joined(user, view) -> JSONResponse:
+    """The answer to a start or join: the call as read under its locks (the people this tab offers to), and the relay's
+    servers, only to someone that view has in the call."""
+    ice = calls.ice_servers(user, relay=True) if view and view.get("you_in") else []
+    return JSONResponse({"call": view, "ice_servers": ice}, headers={"Cache-Control": "no-store"})
 
 
 @router.post("/chat/conversations/{conversation_id}/group-call")
@@ -748,16 +756,14 @@ def start_group_call(conversation_id: uuid.UUID, body: CallStart, request: Reque
     if out.swept is not None:
         _group_told(db, request, current_user, out.swept, ended=True)
     if out.created:
-        members = chat.member_ids(db, call.conversation_id)
+        members = group_calls.told(db, call.conversation_id)
         group_calls.nudge([m for m in members if str(m) != str(current_user.id)], call, "started",
                           actor=current_user.id, count=1)
     left = list(out.ended)
     if out.replaced:
         left.append((current_user.id, out.replaced))
     _group_told(db, request, current_user, call, joined=(current_user.id, body.device), left=left)
-    return JSONResponse({"call": group_calls.call_dict(db, call, current_user.id),
-                         "ice_servers": calls.ice_servers(current_user, relay=True)},
-                        headers={"Cache-Control": "no-store"})
+    return _group_joined(current_user, out.view)
 
 
 @router.get("/chat/conversations/{conversation_id}/group-call")
@@ -791,9 +797,7 @@ def join_group_call(call_id: uuid.UUID, body: CallDevice, request: Request,
     if out.replaced:
         left.append((current_user.id, out.replaced))
     _group_told(db, request, current_user, out.call, joined=(current_user.id, body.device), left=left)
-    return JSONResponse({"call": group_calls.call_dict(db, out.call, current_user.id),
-                         "ice_servers": calls.ice_servers(current_user, relay=True)},
-                        headers={"Cache-Control": "no-store"})
+    return _group_joined(current_user, out.view)
 
 
 @router.post("/chat/group-calls/{call_id}/leave")

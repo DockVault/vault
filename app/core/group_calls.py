@@ -59,6 +59,7 @@ class Joined(NamedTuple):
     replaced: Optional[str]  # the tab this person's place moved from (a reload), or None
     ended: tuple = ()        # places found silent and left here: [(user_id, device)]
     swept: object = None     # a call found with everyone in it silent, ended here (to be told and audited as ended)
+    view: Optional[dict] = None  # the call as this person sees it, read under the locks (who to connect to)
 
 
 class Left(NamedTuple):
@@ -93,6 +94,15 @@ def require(user) -> None:
     why = refusal(user)
     if why:
         raise chat.ChatError(403, why)
+
+
+def told(db, conversation_id) -> list:
+    """The members of a conversation who hear of its group calls: active accounts that may use chats. A room's
+    guests, accounts from outside the vault and suspended accounts are told nothing (they take no part)."""
+    from app.core.models import ChatMember, User
+    rows = (db.query(User).join(ChatMember, ChatMember.user_id == User.id)
+            .filter(ChatMember.conversation_id == conversation_id).all())
+    return [u.id for u in rows if u.is_active and chat.refusal(u) is None]
 
 
 def _conversation(db, me, conversation_id):
@@ -228,6 +238,7 @@ def start(db, me, conversation_id, kind: str, device: str) -> Joined:
     conv = _conversation(db, me, conversation_id)
     calls._my_turn(db, me.id)
     chat._lock(db, conv.id)
+    _conversation(db, me, conv.id)          # again, under the lock a removal takes too
     now = datetime.utcnow()
     call = _current(db, conv.id)
     created = False
@@ -247,7 +258,7 @@ def start(db, me, conversation_id, kind: str, device: str) -> Joined:
         db.flush()
         created = True
     replaced, more = _take_place(db, me, call, device, now)
-    return Joined(call, created, replaced, tuple(gone) + tuple(more), swept)
+    return Joined(call, created, replaced, tuple(gone) + tuple(more), swept, call_dict(db, call, me.id, now))
 
 
 def join(db, me, call_id, device: str) -> Joined:
@@ -267,7 +278,10 @@ def join(db, me, call_id, device: str) -> Joined:
     now = datetime.utcnow()
     _not_in_another_call(db, me, now, but_call=call.id)
     replaced, gone = _take_place(db, me, call, device, now)
-    return Joined(call, False, replaced, tuple(gone))
+    # Who is in the call is read here, under the locks: a person who joins after this commits is not in it, and
+    # offers to this tab; this tab offers only to the people already in. Read after the commit, two people joining
+    # at once could each find the other and both offer.
+    return Joined(call, False, replaced, tuple(gone), None, call_dict(db, call, me.id, now))
 
 
 def _member_or_404(db, me, call):
