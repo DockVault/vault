@@ -108,7 +108,9 @@ services:
           echo "pidfile=/tmp/turnserver.pid"
           # No range starts or ends at an unspecified address (0.0.0.0 or ::): coturn reads such a bound as open and
           # then matches addresses of the other family too (written ::-::1, the IPv6 loopback refused every IPv4
-          # peer). coturn refuses 0.0.0.0 and :: themselves.
+          # peer). 0.0.0.0 and :: themselves (which reach this host) coturn refuses by itself, and no line here can
+          # refuse them instead: it reads a deny line naming either as every address. tests/test_call_relay_docker.py
+          # checks the pinned image refuses them.
           for range in 0.0.0.1-0.255.255.255 10.0.0.0-10.255.255.255 100.64.0.0-100.127.255.255 \
                        127.0.0.0-127.255.255.255 169.254.0.0-169.254.255.255 172.16.0.0-172.31.255.255 \
                        192.0.0.0-192.0.0.255 192.0.2.0-192.0.2.255 192.88.99.0-192.88.99.255 \

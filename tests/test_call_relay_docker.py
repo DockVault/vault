@@ -179,9 +179,12 @@ def _refused(network, secret, peer, *, v6=False) -> bool:
         return answer.code == 403
 
 
-IPV4_REFUSED = ("10.0.0.4", "172.16.0.1", "192.168.1.1", "100.64.0.1", "127.0.0.1", "169.254.169.254", "0.0.0.1",
-                "192.0.2.1", "198.18.0.1", "224.0.0.1")
-IPV6_REFUSED = ("::1", "fd00::1", "fe80::1", "2001:db8::1", "64:ff9b::808:808")
+# 0.0.0.0 and :: are refused by coturn itself, and no line of the file can refuse them instead (coturn reads a deny
+# line naming either as every address): a packet sent to either reaches this host, so an image that stopped refusing
+# them would open the host's own UDP services to every credential, and fails here.
+IPV4_REFUSED = ("0.0.0.0", "10.0.0.4", "172.16.0.1", "192.168.1.1", "100.64.0.1", "127.0.0.1", "169.254.169.254",
+                "0.0.0.1", "192.0.2.1", "198.18.0.1", "224.0.0.1")
+IPV6_REFUSED = ("::", "::1", "fd00::1", "fe80::1", "2001:db8::1", "64:ff9b::808:808")
 
 
 def test_the_relay_relays_to_a_public_peer_of_either_family_and_refuses_private_ones(network):
