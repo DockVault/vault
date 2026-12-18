@@ -844,15 +844,27 @@ def _audit_write(db, action, status, resource_id, details, user, person, ip, add
                           resource_type="chat", resource_id=resource_id, details=details)
 
 
+def ended_silent(db, call_id, user_id) -> Optional[bool]:
+    """Whether the place of ``user_id`` in ``call_id`` that ended last ended as silent (when its tab was last heard
+    from), not by taking them out or by their leaving; None when there is none (an account or a channel deleted:
+    its places went with it)."""
+    from app.core.models import ChatGroupCallParticipant as P
+    row = (db.query(P.left_at, P.seen_at).filter(P.call_id == call_id, P.user_id == user_id, P.left_at.isnot(None))
+           .order_by(P.left_at.desc()).first())
+    return None if row is None else row[0] <= row[1]
+
+
 def audit_gone(db, call, gone, *, skip=None, add_only=False) -> None:
     """A row for each person whose place ended in someone else's request or by the server (``gone``: [(user_id,
-    device)], but ``skip``, whose own request it is): their tab went silent, or they no longer count (removed from
-    the conversation, suspended, locked)."""
+    device)], but ``skip``, whose own request it is): their tab went silent ("silent", as the server's record of a
+    call that ends so), or they no longer count and their tab was still heard from ("taken out": removed from the
+    conversation, suspended, locked). A place no longer there is worded by whether its person still counts."""
     standing = {str(u) for u in told(db, call.conversation_id)}
     done = set()
     for uid, _device in gone:
         if (skip is not None and str(uid) == str(skip)) or str(uid) in done:
             continue
         done.add(str(uid))
+        silent = ended_silent(db, call.id, uid)
         audit(db, LEFT_ACTION, call, person=uid, add_only=add_only,
-              outcome="silent" if str(uid) in standing else "taken out")
+              outcome="silent" if (str(uid) in standing if silent is None else silent) else "taken out")

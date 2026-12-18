@@ -1010,9 +1010,11 @@ def group_call_alive(call_id: uuid.UUID, body: CallDevice, request: Request,
         _raise(exc)
     db.commit()
     if out.outsider and (out.left_now or any(str(u) == str(current_user.id) for u, _ in out.gone)):
-        # No longer a member (removed, the room left or closed): their own request took them out.
+        # No longer a member (removed, the room left or closed): their own request took them out, or found their
+        # place gone silent before (it ended when it was last heard from, as the call's record then says).
+        silent = group_calls.ended_silent(db, out.call.id, current_user.id)
         group_calls.audit(db, group_calls.LEFT_ACTION, out.call, user=current_user, ip=_ip(request),
-                          outcome="taken out")
+                          outcome="silent" if silent else "taken out")
     group_calls.audit_gone(db, out.call, out.gone, skip=current_user.id if out.outsider else None)
     if out.gone or out.ended_now:
         # A call that ended here ended because its places went silent, or because someone (this person, maybe) no

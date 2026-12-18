@@ -1281,6 +1281,40 @@ def test_the_record_of_a_call_the_server_ended_says_what_ended_it(team, monkeypa
     assert outcomes() == ["taken out", "everyone silent", "taken out"]
 
 
+def test_the_row_of_someone_no_longer_counting_whose_tab_had_gone_silent_says_so(team, monkeypatch):
+    """bob is alone in a call; his tab went silent a minute ago, and then he was removed from the group (no request
+    has looked at the call since). His tab comes back and says it is there: he is out of the call, and his row says
+    his place went silent, as the call's own record does (everyone in it was silent), not that he was taken out. The
+    same for cy, suspended by an administrator while her tab was silent, alone in the next call."""
+    import inspect
+    from fastapi import HTTPException
+    from _async_run import run_coroutine
+    from test_host_accounts import _person as _account
+    from app.api import chat_router
+    from app.api import user_management_api as um
+    w = team
+    route, rows, _sent = _routes(w, monkeypatch)
+    route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("bobb")), who=w.bob)
+    call_id = _in_call(w)
+    _age_places(w, call_id, seconds=60)
+    with _db(w) as db:
+        chat.remove_member(db, _me(db, w.ada), w.gid, w.bob)
+        db.commit()
+    with pytest.raises(HTTPException) as e:
+        route(chat_router.group_call_alive, call_id, chat_router.CallDevice(device=tab("bobb")), who=w.bob)
+    assert e.value.status_code == 404
+    assert [(u, d["outcome"]) for u, _s, d in rows("chat_group_call_left")] == [("bob", "silent")]
+    assert [d["outcome"] for _u, _s, d in rows("chat_group_call_closed")] == ["everyone silent"]
+    route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("cyyy")), who=w.cy)
+    _age_places(w, _in_call(w), seconds=60)
+    admin = _account(w, "root", role=m.RoleEnum.ADMIN)
+    with _db(w) as db:
+        run_coroutine(inspect.unwrap(um.toggle_user_active)(user_id=w.cy, current_user=db.get(m.User, admin), db=db,
+                                                            request=None))
+    assert [(u, d["outcome"]) for u, _s, d in rows("chat_group_call_left")] == [("bob", "silent"), ("cy", "silent")]
+    assert [d["outcome"] for _u, _s, d in rows("chat_group_call_closed")] == ["everyone silent", "everyone silent"]
+
+
 def _in_call_of(w, conversation_id):
     """The id of the group call going on in a conversation."""
     with _db(w) as db:
