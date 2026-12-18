@@ -11,7 +11,7 @@ Real browsers, each with a fake microphone and camera:
   * a pair that cannot connect says so on the tile, on both sides, and its button starts the pair over;
   * one network outage uses one try, so the pair comes back by itself when the network does;
   * a connection that drops (the network changed) is set up again within seconds;
-  * a camera the browser may not use: one joins with sound only;
+  * a camera the browser may not use, or one another app is using: one joins with sound only;
   * a microphone unplugged during the call gives way to the browser's other one; with none left, the pair can still
     be started over;
   * closing the tab frees the place at once, also while its join is on the way;
@@ -414,6 +414,33 @@ def test_a_camera_the_browser_may_not_use_still_lets_one_join_with_sound(browser
     b.locator(".group-call-card").get_by_role("button", name="Join with video").click()
     expect(b.locator(".group-call-stage")).to_be_visible(timeout=15000)
     expect(b.get_by_text("you join with sound only")).to_be_visible(timeout=5000)
+    _connected_within([a, b], 20)
+    _sound_flows(a)
+    _sound_flows(b)
+    assert b.evaluate("() => window.GroupCalls._state.call.local.getVideoTracks().length") == 0
+    assert errors == [], errors
+
+
+def test_a_camera_another_app_is_using_still_lets_one_join_with_sound(browsers, trio):
+    """bob presses Join with video while another app holds his camera: the browser cannot open it (NotReadableError),
+    though the microphone opens. He joins with sound only, is told why, and the pair connects."""
+    title, _ = _team(trio)
+    errors = []
+    a, b = (_page(br, u, errors) for br, u in zip(browsers[:2], trio[:2]))
+    for p in (a, b):
+        _open(p, title)
+    b.evaluate("""() => {
+        const md = navigator.mediaDevices;
+        const real = md.getUserMedia.bind(md);
+        md.getUserMedia = (c) => (c && c.video ? Promise.reject(new DOMException('Could not start video source',
+                                                                                 'NotReadableError'))
+                                               : real(c));
+    }""")
+    _start(a)
+    _join_button(b)
+    b.locator(".group-call-card").get_by_role("button", name="Join with video").click()
+    expect(b.locator(".group-call-stage")).to_be_visible(timeout=15000)
+    expect(b.get_by_text("Your camera could not be opened")).to_be_visible(timeout=5000)
     _connected_within([a, b], 20)
     _sound_flows(a)
     _sound_flows(b)

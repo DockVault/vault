@@ -300,6 +300,13 @@
                 }
                 throw new Error('The browser was not allowed to use your microphone. Allow it in the address bar and try again.');
             }
+            if (video) {
+                // The camera would not open (another app is using it: NotReadableError, AbortError): join with sound
+                // only, if the microphone opens.
+                const sound = await getMedia(false);
+                toast('Your camera could not be opened (another app may be using it): you join with sound only.', 'info');
+                return sound;
+            }
             if (e && e.name === 'NotFoundError') throw new Error('No microphone was found.');
             throw new Error('The microphone could not be opened.');
         }
