@@ -230,24 +230,26 @@ and one in command evaluation (`CVE-2026-38755`, fixed in r35). Its awk has a us
 substitution (`CVE-2026-38753`, fixed in r34), and its wget a heap overflow when it resumes a
 download over FTP (`CVE-2026-124747`, fixed in r35). When they were reviewed, on 18 December 2026,
 Alpine's build servers for ARM had built no package since 15 December, so the arm64 image carried
-r32 while the amd64 image carried the fixed r35. Nothing in the image runs a shell or awk on input
-anyone else supplies, and nothing runs wget. The entrypoint, the image's health checks, the launcher
-of the web, SFTP and administration processes, the preview renderer and every command `dockvault.py`
-runs in the container start Python with a list of arguments, never through a shell; the application
-calls no shell, and no library it uses passes a shell anything anyone supplies. The SFTP server
-refuses SSH shell and exec requests, nothing names awk, and no file of the application, of Python or
-of the libraries it uses calls wget, which is in the image only as a link to BusyBox. The only shell
-scripts in the image are Alpine's `/sbin/ldconfig` and `/usr/bin/ldd`, which the application does
-not run. A recording of every process the vault's Python started, across the tests of previews,
-uploads, SFTP, email, the host tools, sharing and the administration on this release's code, saw
-only the entrypoint handing over to Python and the preview renderer, itself Python. `CVE-2026-38754`
-and `CVE-2026-38755` are reviewed with the `vulnerable_code_cannot_be_controlled_by_adversary`
-justification, and `CVE-2026-38753` and `CVE-2026-124747` with
-`vulnerable_code_not_in_execute_path`. Each binds the `busybox`, `busybox-binsh` and `ssl_client`
-1.37.0-r32 subcomponents with `?arch=aarch64`, so it covers the arm64 image's packages and no other
-platform's. The image scan of pull requests and release candidates builds amd64 only, so no check
-there sees the pins go stale: they are removed by hand once the arm64 image is built with a fixed
-BusyBox. The four are published from 0.39.1.
+r32 while the amd64 image carried the fixed r35. Nothing in the image runs a shell on input anyone
+else supplies, the vault never runs awk, and nothing runs wget. The entrypoint, the image's health
+checks, the launcher of the web, SFTP and administration processes, the preview renderer and every
+command `dockvault.py` runs in the container start Python with a list of arguments, never through a
+shell; the application calls no shell, and no library it uses passes a shell anything anyone
+supplies. The SFTP server refuses SSH shell and exec requests. The application runs no shell script;
+the image's shell scripts are Alpine's and those of Python's own build tooling, and none of them
+calls awk or wget. Only a maintainer's benchmark, `scripts/measure_transfer_budget.py`, runs awk,
+from the host by `docker exec`, with fixed programs that read the kernel's cgroup files and use no
+`sub()` or `gsub()`, the only way to the flawed code. No file of the application, of Python or of
+the libraries it uses calls wget, which is in the image only as a link to BusyBox. A recording of
+every process the vault's Python started, across the tests of previews, uploads, SFTP, email, the
+host tools, sharing and the administration on this release's code, saw only the entrypoint handing
+over to Python and the preview renderer, itself Python. `CVE-2026-38754` and `CVE-2026-38755` are
+reviewed with the `vulnerable_code_cannot_be_controlled_by_adversary` justification, and
+`CVE-2026-38753` and `CVE-2026-124747` with `vulnerable_code_not_in_execute_path`. Each binds the
+`busybox`, `busybox-binsh` and `ssl_client` 1.37.0-r32 subcomponents with `?arch=aarch64`, so it
+covers the arm64 image's packages and no other platform's. The image scan of pull requests and
+release candidates builds amd64 only, so no check there sees the pins go stale: they are removed by
+hand once the arm64 image is built with a fixed BusyBox. The four are published from 0.39.1.
 
 ### Base-package patching: a deliberate reproducibility exception
 

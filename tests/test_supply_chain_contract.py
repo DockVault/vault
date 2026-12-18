@@ -478,34 +478,39 @@ _BUSYBOX_ASH = (
     'command dockvault.py runs in the container start Python with a list of arguments, never through '
     'a shell. The application calls no shell: no shell=True, os.system or os.popen in it, and no '
     'library it uses passes a shell anything anyone supplies. The SFTP server refuses SSH shell and '
-    "exec requests (paramiko's defaults, which it does not override). The only shell scripts in the "
-    "image are Alpine's /sbin/ldconfig and /usr/bin/ldd, which the application does not run; a "
-    'library that looks a shared library up by name may run ldconfig -p, which takes no input from '
-    "anyone and on Alpine does nothing. A recording of every process the vault's Python started (an "
-    'audit hook loaded into every Python process of the web and SFTP containers of a deployment of '
-    "this release's code), across 493 passing tests of previews, uploads, SFTP, email, the host "
-    'tools, sharing and the administration, saw only the entrypoint handing over to Python and the '
-    "preview renderer, itself Python; the health checks and the host tools' commands started nothing."
-    ' A shell is otherwise run only by someone with access to the host (docker exec), on their own '
-    'input. The statement is bound to BusyBox 1.37.0-r32 on aarch64 (the busybox, busybox-binsh and '
-    "ssl_client packages), which the arm64 image carries because Alpine's build servers for ARM have "
-    'built no package since 2026-12-15; the amd64 image carries the fixed 1.37.0-r35. It ends when '
-    'the arm64 image is built with a fixed BusyBox. Verified for source revision __SOURCE_REVISION__.'
+    "exec requests (paramiko's defaults, which it does not override). The application runs no shell "
+    "script. The image's shell scripts are Alpine's (among them /sbin/ldconfig and /usr/bin/ldd) and "
+    "those of Python's own build tooling; the only one a library might run is ldconfig -p, when it "
+    'looks a shared library up by name, which takes no input from anyone and on Alpine does nothing. '
+    "A recording of every process the vault's Python started (an audit hook loaded into every Python "
+    "process of the web and SFTP containers of a deployment of this release's code), across 493 "
+    'passing tests of previews, uploads, SFTP, email, the host tools, sharing and the administration,'
+    ' saw only the entrypoint handing over to Python and the preview renderer, itself Python; the '
+    "health checks and the host tools' commands started nothing. A shell is otherwise run only from "
+    'the host by docker exec: by someone with access to the host, on their own input, or by a '
+    "maintainer's benchmark (scripts/measure_transfer_budget.py), with fixed commands that read the "
+    "kernel's cgroup files. The statement is bound to BusyBox 1.37.0-r32 on aarch64 (the busybox, "
+    "busybox-binsh and ssl_client packages), which the arm64 image carries because Alpine's build "
+    'servers for ARM have built no package since 2026-12-15; the amd64 image carries the fixed '
+    '1.37.0-r35. It ends when the arm64 image is built with a fixed BusyBox. Verified for source '
+    'revision __SOURCE_REVISION__.'
 )
 _BUSYBOX_AWK = (
     "CVE-2026-38753 is a use-after-free in BusyBox awk's substitution (awk_sub() in editors/awk.c), "
-    'reached by an awk program an attacker crafted. Nothing in the image runs awk: no file of the '
-    'application, its entrypoint, its health checks or the commands dockvault.py runs in the '
-    "container names it, and the image's only shell scripts, Alpine's /sbin/ldconfig and "
-    "/usr/bin/ldd, do not call it. A recording of every process the vault's Python started (an audit "
-    'hook loaded into every Python process of the web and SFTP containers of a deployment of this '
-    "release's code), across 493 passing tests of previews, uploads, SFTP, email, the host tools, "
-    'sharing and the administration, saw only the entrypoint handing over to Python and the preview '
-    "renderer, itself Python; the health checks and the host tools' commands started nothing. The "
-    'statement is bound to BusyBox 1.37.0-r32 on aarch64 (the busybox, busybox-binsh and ssl_client '
-    "packages), which the arm64 image carries because Alpine's build servers for ARM have built no "
-    'package since 2026-12-15; the amd64 image carries the fixed 1.37.0-r35. It ends when the arm64 '
-    'image is built with a fixed BusyBox. Verified for source revision __SOURCE_REVISION__.'
+    "which runs only for an awk program's sub() and gsub(). Nothing runs those. The vault never runs "
+    'awk: neither the application, its entrypoint, its health checks nor the commands dockvault.py '
+    "runs in the container, and no shell script in the image calls it. Only a maintainer's benchmark "
+    '(scripts/measure_transfer_budget.py) runs it, from the host by docker exec, with fixed programs '
+    "that use no sub() or gsub(), on the kernel's cgroup files. A recording of every process the "
+    "vault's Python started (an audit hook loaded into every Python process of the web and SFTP "
+    "containers of a deployment of this release's code), across 493 passing tests of previews, "
+    'uploads, SFTP, email, the host tools, sharing and the administration, saw only the entrypoint '
+    'handing over to Python and the preview renderer, itself Python; the health checks and the host '
+    "tools' commands started nothing. The statement is bound to BusyBox 1.37.0-r32 on aarch64 (the "
+    "busybox, busybox-binsh and ssl_client packages), which the arm64 image carries because Alpine's "
+    'build servers for ARM have built no package since 2026-12-15; the amd64 image carries the fixed '
+    '1.37.0-r35. It ends when the arm64 image is built with a fixed BusyBox. Verified for source '
+    'revision __SOURCE_REVISION__.'
 )
 _BUSYBOX_ASH_EVAL = (
     "CVE-2026-38755 is a heap overflow in the command evaluation of BusyBox's shell, ash "
@@ -516,19 +521,22 @@ _BUSYBOX_ASH_EVAL = (
     'command dockvault.py runs in the container start Python with a list of arguments, never through '
     'a shell. The application calls no shell: no shell=True, os.system or os.popen in it, and no '
     'library it uses passes a shell anything anyone supplies. The SFTP server refuses SSH shell and '
-    "exec requests (paramiko's defaults, which it does not override). The only shell scripts in the "
-    "image are Alpine's /sbin/ldconfig and /usr/bin/ldd, which the application does not run; a "
-    'library that looks a shared library up by name may run ldconfig -p, which takes no input from '
-    "anyone and on Alpine does nothing. A recording of every process the vault's Python started (an "
-    'audit hook loaded into every Python process of the web and SFTP containers of a deployment of '
-    "this release's code), across 493 passing tests of previews, uploads, SFTP, email, the host "
-    'tools, sharing and the administration, saw only the entrypoint handing over to Python and the '
-    "preview renderer, itself Python; the health checks and the host tools' commands started nothing."
-    ' A shell is otherwise run only by someone with access to the host (docker exec), on their own '
-    'input. The statement is bound to BusyBox 1.37.0-r32 on aarch64 (the busybox, busybox-binsh and '
-    "ssl_client packages), which the arm64 image carries because Alpine's build servers for ARM have "
-    'built no package since 2026-12-15; the amd64 image carries the fixed 1.37.0-r35. It ends when '
-    'the arm64 image is built with a fixed BusyBox. Verified for source revision __SOURCE_REVISION__.'
+    "exec requests (paramiko's defaults, which it does not override). The application runs no shell "
+    "script. The image's shell scripts are Alpine's (among them /sbin/ldconfig and /usr/bin/ldd) and "
+    "those of Python's own build tooling; the only one a library might run is ldconfig -p, when it "
+    'looks a shared library up by name, which takes no input from anyone and on Alpine does nothing. '
+    "A recording of every process the vault's Python started (an audit hook loaded into every Python "
+    "process of the web and SFTP containers of a deployment of this release's code), across 493 "
+    'passing tests of previews, uploads, SFTP, email, the host tools, sharing and the administration,'
+    ' saw only the entrypoint handing over to Python and the preview renderer, itself Python; the '
+    "health checks and the host tools' commands started nothing. A shell is otherwise run only from "
+    'the host by docker exec: by someone with access to the host, on their own input, or by a '
+    "maintainer's benchmark (scripts/measure_transfer_budget.py), with fixed commands that read the "
+    "kernel's cgroup files. The statement is bound to BusyBox 1.37.0-r32 on aarch64 (the busybox, "
+    "busybox-binsh and ssl_client packages), which the arm64 image carries because Alpine's build "
+    'servers for ARM have built no package since 2026-12-15; the amd64 image carries the fixed '
+    '1.37.0-r35. It ends when the arm64 image is built with a fixed BusyBox. Verified for source '
+    'revision __SOURCE_REVISION__.'
 )
 _BUSYBOX_WGET = (
     "CVE-2026-124747 is a heap overflow in BusyBox's wget (networking/wget.c), reached when wget "
@@ -536,17 +544,17 @@ _BUSYBOX_WGET = (
     ' Nothing in the image runs wget, which is there only as a link to BusyBox: no file of the '
     'application, of Python or of the libraries it uses calls it, nor do its entrypoint, its health '
     'checks (python -B -m app.core.healthcheck, and python -B -m app.sftp.heartbeat for an SFTP '
-    "server in its own container) or the commands dockvault.py runs in the container, and the image's"
-    " only shell scripts, Alpine's /sbin/ldconfig and /usr/bin/ldd, do not call it. The application "
-    "starts no program but Python. A recording of every process the vault's Python started (an audit "
-    'hook loaded into every Python process of the web and SFTP containers of a deployment of this '
-    "release's code), across 493 passing tests of previews, uploads, SFTP, email, the host tools, "
-    'sharing and the administration, saw only the entrypoint handing over to Python and the preview '
-    "renderer, itself Python; the health checks and the host tools' commands started nothing. The "
-    'statement is bound to BusyBox 1.37.0-r32 on aarch64 (the busybox, busybox-binsh and ssl_client '
-    "packages), which the arm64 image carries because Alpine's build servers for ARM have built no "
-    'package since 2026-12-15; the amd64 image carries the fixed 1.37.0-r35. It ends when the arm64 '
-    'image is built with a fixed BusyBox. Verified for source revision __SOURCE_REVISION__.'
+    'server in its own container) or the commands dockvault.py runs in the container, and no shell '
+    'script in the image calls it. The application starts no program but Python. A recording of every'
+    " process the vault's Python started (an audit hook loaded into every Python process of the web "
+    "and SFTP containers of a deployment of this release's code), across 493 passing tests of "
+    'previews, uploads, SFTP, email, the host tools, sharing and the administration, saw only the '
+    'entrypoint handing over to Python and the preview renderer, itself Python; the health checks and'
+    " the host tools' commands started nothing. The statement is bound to BusyBox 1.37.0-r32 on "
+    'aarch64 (the busybox, busybox-binsh and ssl_client packages), which the arm64 image carries '
+    "because Alpine's build servers for ARM have built no package since 2026-12-15; the amd64 image "
+    'carries the fixed 1.37.0-r35. It ends when the arm64 image is built with a fixed BusyBox. '
+    'Verified for source revision __SOURCE_REVISION__.'
 )
 _BUSYBOX_PARAGRAPH = (
     'The four statements of December 2026 are bound to one platform. BusyBox 1.37.0-r32 has four High'
@@ -556,24 +564,26 @@ _BUSYBOX_PARAGRAPH = (
     'when it resumes a download over FTP (`CVE-2026-124747`, fixed in r35). When they were reviewed, '
     "on 18 December 2026, Alpine's build servers for ARM had built no package since 15 December, so "
     'the arm64 image carried r32 while the amd64 image carried the fixed r35. Nothing in the image '
-    'runs a shell or awk on input anyone else supplies, and nothing runs wget. The entrypoint, the '
-    "image's health checks, the launcher of the web, SFTP and administration processes, the preview "
-    'renderer and every command `dockvault.py` runs in the container start Python with a list of '
-    'arguments, never through a shell; the application calls no shell, and no library it uses passes '
-    'a shell anything anyone supplies. The SFTP server refuses SSH shell and exec requests, nothing '
-    'names awk, and no file of the application, of Python or of the libraries it uses calls wget, '
-    'which is in the image only as a link to BusyBox. The only shell scripts in the image are '
-    "Alpine's `/sbin/ldconfig` and `/usr/bin/ldd`, which the application does not run. A recording of"
-    " every process the vault's Python started, across the tests of previews, uploads, SFTP, email, "
-    "the host tools, sharing and the administration on this release's code, saw only the entrypoint "
-    'handing over to Python and the preview renderer, itself Python. `CVE-2026-38754` and '
-    '`CVE-2026-38755` are reviewed with the `vulnerable_code_cannot_be_controlled_by_adversary` '
-    'justification, and `CVE-2026-38753` and `CVE-2026-124747` with '
-    '`vulnerable_code_not_in_execute_path`. Each binds the `busybox`, `busybox-binsh` and '
-    "`ssl_client` 1.37.0-r32 subcomponents with `?arch=aarch64`, so it covers the arm64 image's "
-    "packages and no other platform's. The image scan of pull requests and release candidates builds "
-    'amd64 only, so no check there sees the pins go stale: they are removed by hand once the arm64 '
-    'image is built with a fixed BusyBox. The four are published from 0.39.1.'
+    'runs a shell on input anyone else supplies, the vault never runs awk, and nothing runs wget. The'
+    " entrypoint, the image's health checks, the launcher of the web, SFTP and administration "
+    'processes, the preview renderer and every command `dockvault.py` runs in the container start '
+    'Python with a list of arguments, never through a shell; the application calls no shell, and no '
+    'library it uses passes a shell anything anyone supplies. The SFTP server refuses SSH shell and '
+    "exec requests. The application runs no shell script; the image's shell scripts are Alpine's and "
+    "those of Python's own build tooling, and none of them calls awk or wget. Only a maintainer's "
+    'benchmark, `scripts/measure_transfer_budget.py`, runs awk, from the host by `docker exec`, with '
+    "fixed programs that read the kernel's cgroup files and use no `sub()` or `gsub()`, the only way "
+    'to the flawed code. No file of the application, of Python or of the libraries it uses calls '
+    "wget, which is in the image only as a link to BusyBox. A recording of every process the vault's "
+    'Python started, across the tests of previews, uploads, SFTP, email, the host tools, sharing and '
+    "the administration on this release's code, saw only the entrypoint handing over to Python and "
+    'the preview renderer, itself Python. `CVE-2026-38754` and `CVE-2026-38755` are reviewed with the'
+    ' `vulnerable_code_cannot_be_controlled_by_adversary` justification, and `CVE-2026-38753` and '
+    '`CVE-2026-124747` with `vulnerable_code_not_in_execute_path`. Each binds the `busybox`, '
+    '`busybox-binsh` and `ssl_client` 1.37.0-r32 subcomponents with `?arch=aarch64`, so it covers the'
+    " arm64 image's packages and no other platform's. The image scan of pull requests and release "
+    'candidates builds amd64 only, so no check there sees the pins go stale: they are removed by hand'
+    ' once the arm64 image is built with a fixed BusyBox. The four are published from 0.39.1.'
 )
 _BUSYBOX_SUBS = [{"@id": f"pkg:apk/alpine/{name}@1.37.0-r32?arch=aarch64"}
                  for name in ("busybox", "busybox-binsh", "ssl_client")]
