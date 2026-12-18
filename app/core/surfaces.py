@@ -139,6 +139,14 @@ ROUTES = {
     "POST /chat/calls/{call_id}/end": USER,
     "POST /chat/calls/{call_id}/alive": USER,
     "POST /chat/calls/{call_id}/signal": USER,
+    # Group calls (app/core/group_calls.py): people's own calls in their conversations and rooms' channels.
+    "POST /chat/conversations/{conversation_id}/group-call": USER,
+    "GET /chat/conversations/{conversation_id}/group-call": USER,
+    "POST /chat/group-calls/{call_id}/join": USER,
+    "POST /chat/group-calls/{call_id}/leave": USER,
+    "POST /chat/group-calls/{call_id}/alive": USER,
+    "GET /chat/group-calls/{call_id}/ice": USER,
+    "POST /chat/group-calls/{call_id}/signal": USER,
     # Secure rooms (app/core/rooms.py).
     "GET /rooms/config": USER,
     "GET /rooms": USER,
