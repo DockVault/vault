@@ -14,6 +14,14 @@ back. The top of the call says how long it has lasted and "Encrypted between you
 call takes the focus when it fills the window, Tab goes round its controls without leaving it, Escape shrinks it, and
 the focus goes back where it was when the call shrinks or ends; a control keeps the focus while the call redraws.
 
+**How the connection is doing.** The top of the call shows a sign for the other person: three bars and "Good", two and
+"Fair", one and "Poor" (never colour alone), with a plain tooltip ("Connection with ada: poor: the sound and picture
+may break up."). When it is this person's own side that struggles, the call says so above the controls, in plain
+words that say what will help ("Your connection is struggling: turning video off will help."; "Your device is
+struggling" when the processor cannot keep up); it is read out once when it changes. Meanwhile the camera's picture
+is sent smaller and slower (a screen shown only slower, so its text stays readable), and as before once the
+connection is good again. See "How the connection is doing" in §2 for how it is measured.
+
 **Being called.** A card appears in the corner of whatever page the person is on, with who is calling, a ring tone
 (made by the page, no sound files), and Decline / Accept (and, for a video call, Accept with video). The page's title
 blinks while it rings. The card never takes the focus, so a person typing goes on typing. Every tab of the person rings; answering in one stops the others. A page opened while a call
@@ -27,6 +35,24 @@ conversations shows "Call" or "Missed call" as the last message.
 addresses in calls" (every call through the relay). The deployment's call relay is set up by `dockvault.py setup`.
 
 ## 2. How it works
+
+**How the connection is doing** (static/js/call_quality.js). Every 2.5 s the page reads each of
+its connections' statistics (`getStats`): the time there and back of the pair in use, what the other side reports
+lost of what this side sent (`remote-inbound-rtp`), what this side lost of what came in, its jitter and the pictures
+that froze since the reading before, what holds back the picture sent (`qualityLimitationReason`: the upload or the
+processor) and the room the browser sees on the way out (`availableOutgoingBitrate`). A reading is poor at 0.5 s
+there and back, 8 % lost, 100 ms of jitter or two frozen pictures; fair at 0.25 s, 2 %, 30 ms, one frozen picture,
+a picture held back, or under 100 kbit/s of room while sending one; else good. The level shown moves only when
+readings say so twice in a row to worse, or three times in a row to better, so it does not flicker; the first two
+readings of a connection only start the counts (a connection starting is still finding how much it can send). A
+connection whose picture is held back by this side's upload or processor (or whose other side loses 8 % of what it
+sends) two readings in a row is lowered a step, at most two: the camera's picture half the size and half the frames,
+then a quarter of the size and a third of the frames (never under 5 a second), with the rate cut alike; a screen shown
+keeps its size and drops to half, then a quarter, of its frames. Four good readings with nothing holding it back raise
+it a step. The hint about this person's own side shows when what they send is held back on most of their connections
+while lowered for it, or, in a call with two connections or more, when all of them are poor; one poor connection
+among good ones is the other person's side, and is only shown on their sign. The statistics stay in the browser:
+nothing of them is sent to the server or written to the console.
 
 The call runs between the two browsers over WebRTC. The sound, the picture and a shared screen go from one browser to
 the other, encrypted by the browsers (DTLS-SRTP), and never through the vault's server. The server:

@@ -157,7 +157,6 @@
     font-size: var(--text-xs, .75rem); color: var(--call-text); backdrop-filter: blur(6px);
 }
 .call-badge .icon { width: 12px; height: 12px; }
-.call-badge.is-warn { color: #fbbf24; }
 
 .call-controls {
     position: relative;
@@ -261,3 +260,26 @@ body:has(.chat-float:not([hidden])) .call-mini { right: calc(360px + 2.25rem); }
     .call-avatar.is-ringing::before, .call-avatar.is-ringing::after { animation: none; opacity: .35; transform: scale(1.12); }
     .call-avatar { transition: none; }
 }
+
+/* ---- how a connection is doing (static/js/call_quality.js) ------------------------------- */
+/* Bars and a word, never colour alone: three bars good, two fair, one poor. */
+.call-signal {
+    display: inline-flex; align-items: center; gap: .25rem;
+    font-size: .75rem; line-height: 1; color: var(--call-dim); white-space: nowrap;
+}
+.call-signal[hidden] { display: none; }
+.call-signal svg { width: 12px; height: 12px; flex: none; }
+.call-signal rect { fill: currentColor; opacity: .3; }
+.call-signal rect.is-on { opacity: 1; }
+.call-signal[data-level="fair"] { color: #fbbf24; }
+.call-signal[data-level="poor"] { color: #f87171; }
+/* What this person is told about their own side: one line just above the controls, read out once when it changes. */
+.call-hint {
+    position: absolute; left: 50%; bottom: 100%; transform: translateX(-50%); z-index: 1;
+    width: max-content; max-width: min(36rem, calc(100% - 1rem)); margin-bottom: .25rem;
+    padding: .4rem .8rem; border-radius: .5rem; font-size: .85rem; line-height: 1.3; text-align: center;
+    background: rgba(41, 33, 12, .92); border: 1px solid rgba(251, 191, 36, .45); color: var(--call-text);
+}
+/* Empty, it stays in the page (a live region shown only when it speaks may not be read out), but takes no room. */
+.call-hint:empty { padding: 0; border: 0; background: none; }
+.call-mini .call-hint, .group-call-stage.is-mini .call-hint { font-size: .75rem; padding: .3rem .55rem; }

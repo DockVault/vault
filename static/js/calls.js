@@ -17,6 +17,11 @@
  * and showing a screen only swap what is sent (replaceTrack), with no renegotiation. Mute, camera and screen states
  * travel on a data channel between the two browsers.
  *
+ * How the connection is doing (static/js/call_quality.js) is read every few seconds, in this browser only (nothing is
+ * sent to the server or logged): the call shows good, fair or poor, this person is told in plain words when their own
+ * side struggles, and while their upload or processor cannot keep up the camera's picture is sent smaller and slower
+ * (a screen shown only slower) until the connection is good again.
+ *
  * Nothing here uses markup strings: every node is built with createElement and textContent.
  */
 (function () {
@@ -230,8 +235,8 @@
             state: 'preparing', view: 'full', pc: null, dc: null, local: null, cam: null, screen: null,
             remote: new MediaStream(), remoteDevice: null, sendChain: Promise.resolve(), pendingLocal: [],
             pendingRemote: [], startedAt: 0, timers: [], muted: false, camOn: false, sharing: false,
-            peerState: { mic: true, cam: false, screen: false }, restarted: false, weak: false, ready: null,
-            lastStats: null, offerSent: false,
+            peerState: { mic: true, cam: false, screen: false }, restarted: false, ready: null,
+            quality: null, lowered: false, offerSent: false,
         }, o);
     }
 
@@ -652,7 +657,7 @@
             }
         }, ms);
         every(call, () => { if (C.call === call) tick(call); }, 1000);
-        every(call, () => { if (C.call === call) quality(call); }, 4000);
+        every(call, () => { if (C.call === call) quality(call); }, (window.CallQuality && window.CallQuality.INTERVAL_MS) || 4000);
     }
 
     async function hangUp(why) {
@@ -703,6 +708,7 @@
         stopStream(call.local);
         stopStream(call.screen);
         if (call.cam && call.local && !call.local.getTracks().includes(call.cam)) { try { call.cam.stop(); } catch (_) { /* gone */ } }
+        if (C.hint) C.hint.textContent = '';
         if (why === 'elsewhere') toast('The call was answered in another window.', 'info');
         renderEnded(call, why);
         if (C.incoming.size) playTone('ring');
@@ -758,7 +764,7 @@
             call.cam = stream.getVideoTracks()[0];
             call.local.addTrack(call.cam);
             call.camOn = true;
-            if (!call.sharing) { const s = videoSender(call); if (s) await s.replaceTrack(call.cam); }
+            if (!call.sharing) { const s = videoSender(call); if (s) { await s.replaceTrack(call.cam); adaptPicture(call); } }
         }
         sendState(call);
         render();
@@ -790,7 +796,7 @@
         call.screen = stream;
         call.sharing = true;
         const s = videoSender(call);
-        if (s) await s.replaceTrack(track);
+        if (s) { await s.replaceTrack(track); adaptPicture(call); }
         sendState(call);
         render();
     }
@@ -800,7 +806,7 @@
         call.screen = null;
         call.sharing = false;
         const s = videoSender(call);
-        if (s) await s.replaceTrack(call.camOn ? call.cam : null);
+        if (s) { await s.replaceTrack(call.camOn ? call.cam : null); adaptPicture(call); }
         sendState(call);
         render();
     }
@@ -1001,7 +1007,6 @@
             b.appendChild(document.createTextNode(' Muted'));
             badges.appendChild(b);
         }
-        if (call.weak && call.state === 'connected') badges.appendChild(el('span', 'call-badge is-warn', 'Weak connection'));
         if (call.peerState.screen) {
             const b = el('span', 'call-badge');
             b.appendChild(icon('monitor', 'icon-xs'));
@@ -1026,6 +1031,10 @@
         if (call.view === 'full') main.appendChild(selfWrap);
         frame.appendChild(main);
 
+        // How the connection is doing, once connected: bars and a word.
+        const signal = call.state === 'connected' && window.CallQuality
+            ? window.CallQuality.mark(call.quality ? call.quality.shown : 'good', call.peer.username) : null;
+
         // The bar above (full view): who, how long, and the button that shrinks the call.
         if (call.view === 'full') {
             const bar = el('div', 'call-top');
@@ -1034,6 +1043,7 @@
             const st = el('span', 'call-top-status', statusText(call));
             st.id = 'call-status';
             who.appendChild(st);
+            if (signal) who.appendChild(signal);
             bar.appendChild(who);
             const lock = el('span', 'call-top-secure');
             lock.appendChild(icon('lock', 'icon-xs'));
@@ -1048,11 +1058,13 @@
             const st = el('span', 'call-mini-status', statusText(call));
             st.id = 'call-status';
             cap.appendChild(st);
+            if (signal) cap.appendChild(signal);
             frame.appendChild(cap);
         }
 
-        // The controls.
+        // The controls, and above them what this person is told about their own side.
         const controls = el('div', 'call-controls');
+        controls.appendChild(hintNode());
         const live = call.state !== 'preparing';
         const mic = roundButton(call.muted ? 'is-off' : '', call.muted ? 'mic-off' : 'mic', call.muted ? 'Unmute' : 'Mute', toggleMic);
         mic.setAttribute('aria-pressed', String(call.muted));
@@ -1184,24 +1196,58 @@
         call.speech = { stop: () => { cancelAnimationFrame(raf); try { source.disconnect(); } catch (_) { /* gone */ } } };
     }
 
-    // A connection losing packets or slow to answer shows "Weak connection".
+    // How the connection is doing, read in this browser only (nothing goes to the server, nothing is logged): the
+    // other person's sign, what this person is told about their own side, and how far the picture sent is lowered
+    // while this side's upload or processor cannot keep up (then raised again).
     async function quality(call) {
-        if (!call.pc || call.state !== 'connected') return;
-        let stats;
-        try { stats = await call.pc.getStats(); } catch (_) { return; }
-        let rtt = 0;
-        let lost = 0;
-        let got = 0;
-        stats.forEach((s) => {
-            if (s.type === 'candidate-pair' && s.state === 'succeeded' && s.nominated && s.currentRoundTripTime) rtt = s.currentRoundTripTime;
-            if (s.type === 'inbound-rtp' && !s.isRemote) { lost += s.packetsLost || 0; got += s.packetsReceived || 0; }
-        });
-        const prev = call.lastStats || { lost: 0, got: 0 };
-        const dl = lost - prev.lost;
-        const dg = got - prev.got;
-        call.lastStats = { lost, got };
-        const weak = rtt > 0.45 || (dg + dl > 50 && dl / (dg + dl) > 0.05);
-        if (weak !== call.weak) { call.weak = weak; render(); }
+        const Q = window.CallQuality;
+        if (!Q || !call.pc || call.state !== 'connected' || call.reading) return;
+        call.reading = true;
+        let report = null;
+        try { report = await call.pc.getStats(); } catch (_) { /* closed */ } finally { call.reading = false; }
+        if (!report || C.call !== call) return;
+        const before = call.quality;
+        call.quality = Q.follow(before, report);
+        if (call.quality.step !== (before ? before.step : 0)) adaptPicture(call);
+        const hint = Q.hint([{ shown: call.quality.shown, limited: call.quality.strained }],
+            { camera: call.camOn && !call.sharing, screen: call.sharing });
+        // Said once as it changes (the region is read out politely), not again at each reading.
+        if (hintNode().textContent !== hint) hintNode().textContent = hint;
+        if (!before || before.shown !== call.quality.shown) render();
+    }
+
+    // The picture sent, lowered by the step the connection is at (a camera smaller and slower, a screen only slower);
+    // back at the first step, as the browser sends it on its own.
+    function adaptPicture(call) {
+        const Q = window.CallQuality;
+        const s = videoSender(call);
+        if (!Q || !s) return;
+        const step = call.quality ? call.quality.step : 0;
+        if (!step && !call.lowered) return;
+        call.lowered = step > 0;
+        try {
+            const p = s.getParameters();
+            const want = Q.lowered(call.sharing ? 'screen' : 'camera', step, {});
+            p.encodings = (p.encodings && p.encodings.length ? p.encodings : [{}]).map((x) => {
+                delete x.maxFramerate;
+                delete x.maxBitrate;
+                x.scaleResolutionDownBy = 1;
+                return Object.assign(x, want);
+            });
+            s.setParameters(p).catch(() => {});
+        } catch (_) { /* the browser's own limits apply */ }
+    }
+
+    // What this person is told about their own side: one region, kept from one drawing of the call to the next, so it
+    // is read out when what it says changes and not each time the call is drawn.
+    function hintNode() {
+        if (!C.hint) {
+            C.hint = el('div', 'call-hint');
+            C.hint.id = 'call-hint';
+            C.hint.setAttribute('role', 'status');
+            C.hint.setAttribute('aria-live', 'polite');
+        }
+        return C.hint;
     }
 
     // ------------------------------------------------------------------ the socket and sign-in
