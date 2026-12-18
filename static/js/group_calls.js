@@ -800,7 +800,10 @@
         if (!peer.offerer) return;
         if (G.call !== call || call.people.get(peer.userId) !== peer) return;
         // An offer made for this drop is still on its way, unanswered and recent: the browser saying the same drop
-        // again (disconnected, then failed) is not a new try. One network outage uses one try, not all of them.
+        // again (disconnected, then failed) is not a new try, so one drop uses one try, not all of them. While this
+        // device's own network stays down, each unanswered offer still uses a try every CONNECT_MS: an outage longer
+        // than about 44 s ends at "Can't reach" at about 64 s, by when the others have swept this place (45 s) and
+        // the page leaves anyway.
         if (peer.offeredAt && Date.now() - peer.offeredAt < CONNECT_MS && peer.pc.signalingState === 'have-local-offer') {
             if (!peer.connectTimer) watchConnect(call, peer);
             return;
