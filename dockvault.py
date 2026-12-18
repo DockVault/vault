@@ -9560,7 +9560,9 @@ class DockVault:
         database and the cache first, each healthy, then the vault). _finish_switch proves it from the vault's side or
         puts INTERNAL_TLS back and starts the deployment again; a start that finds the marker does the same. With
         ``unproven`` (.env says on, and the running vault does not prove it), the deployment ran unencrypted: that is
-        what a failure puts back (INTERNAL_TLS=off). True when it is on and proven."""
+        what a failure puts back (INTERNAL_TLS=off). Returns _finish_switch's answer once anything changed: "on"
+        (proven), "back" (put back, and the deployment came up again) or "down" (put back, and it did not); False when
+        nothing was changed."""
         pal = self.pal
         env = self._load_env()
         profiles = env.get("COMPOSE_PROFILES", "combined")
@@ -9613,7 +9615,7 @@ class DockVault:
         self._set_env_key(path, "INTERNAL_TLS", "on")
         with self._before_recreate(checked=True):
             started = self._recreate_stack(build=False)
-        return self._finish_switch(started, profiles) == "on"
+        return self._finish_switch(started, profiles)
 
     def tls(self, args=None):
         """Encrypted connections to the database and the cache: status (default), on, off, renew
@@ -9653,7 +9655,7 @@ class DockVault:
                     print(pal.paint("  Already on. python3 dockvault.py tls status shows the certificates.", "green"))
                     return
                 print(pal.paint("  .env says on, but %s: turning it on ..." % problem, "yellow"))
-                if not self._turn_internal_tls_on(unproven=True):
+                if self._turn_internal_tls_on(unproven=True) != "on":
                     raise SystemExit(1)
                 return
             if not running:
@@ -9668,7 +9670,7 @@ class DockVault:
                 if internal_tls_on(self._load_env()):
                     print(pal.paint("  INTERNAL_TLS=on in .env; the next start uses it.", "green"))
                 return
-            if not self._turn_internal_tls_on():
+            if self._turn_internal_tls_on() != "on":
                 raise SystemExit(1)
             return
         if action == "off":
@@ -12295,15 +12297,22 @@ class DockVault:
             if not self._perform_leg(leg_tag, from_source, index, len(legs), wrote_key=wrote_key):
                 return
 
+        self._finish_update(tag)
+
+    def _finish_update(self, tag):
+        """The end of update, once every stage ran: whether the new version is healthy; then encrypted connections to
+        the database and the cache, turned on where .env has no line for them (_turn_internal_tls_on puts .env and
+        the deployment back if the vault does not come back with them), an explicit off kept and said; then where to
+        sign in. A deployment that a failed turn-on left down is said in red by _finish_switch: no sign-in address,
+        and SystemExit 1."""
+        pal = self.pal
         healthy = self._wait_secure_healthy(self._load_env().get("COMPOSE_PROFILES", "combined"))
         print(pal.paint("\n  Update to %s: %s.\n" % (tag, "healthy" if healthy else "NOT healthy - check the logs"),
                         "green" if healthy else "red"))
-        # Encrypted connections to the database and the cache, once the new version is up: turned on where .env has
-        # no line for them (_turn_internal_tls_on puts .env and the deployment back if the vault does not come back
-        # with them); an explicit off is kept, and said.
         env = self._load_env()
         if healthy and internal_tls_due(env, tag):
-            self._turn_internal_tls_on(automatic=True)
+            if self._turn_internal_tls_on(automatic=True) == "down":
+                raise SystemExit(1)
         elif healthy and parse_semver(tag) and parse_semver(tag) >= INTERNAL_TLS_SINCE and not internal_tls_on(env):
             print(pal.paint("  The connections to the database and the cache are not encrypted (INTERNAL_TLS=%s in "
                             ".env): python3 dockvault.py tls on turns them on." % env.get("INTERNAL_TLS", ""),

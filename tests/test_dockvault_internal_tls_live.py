@@ -361,7 +361,7 @@ def _walk(tmp_path_factory):
 def test_update_s_turn_on_encrypts_and_keeps_the_data(walk):
     before, on = walk["before"], walk["on"]
     result, said = walk["turn_on"]
-    assert result is True, said[-2000:]
+    assert result == "on", said[-2000:]
     assert "Encrypted:" in said and "random REDIS_PASSWORD" in said, said[-2000:]
     assert before["ssl"] == "off" and before["env"].get("INTERNAL_TLS") is None
     assert on["env"]["INTERNAL_TLS"] == "on" and len(on["env"]["REDIS_PASSWORD"]) == 48
@@ -408,7 +408,7 @@ def test_off_turns_it_off_and_keeps_the_password(walk):
 
 def test_a_turn_on_the_vault_cannot_prove_is_put_back(walk):
     result, said = walk["failed_on"]
-    assert result is False, said[-2000:]
+    assert result == "back", said[-2000:]
     assert "Not turned on:" in said and "The deployment is up again, unencrypted" in said, said[-2000:]
     back = walk["put_back"]
     assert back["env"]["INTERNAL_TLS"] == "off" and not back["marker"], back

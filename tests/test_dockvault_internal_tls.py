@@ -613,7 +613,7 @@ def _turn_on_tool(tmp_path, monkeypatch, env_text, healthy=(True,), counted=(5, 
 def test_turning_it_on_writes_a_password_and_starts_with_it(tmp_path, monkeypatch, capsys):
     text = "COMPOSE_PROFILES=combined\nREDIS_PASSWORD=\nENCRYPTION_KEY=keep\n"
     tool, seen = _turn_on_tool(tmp_path, monkeypatch, text)
-    assert tool._turn_internal_tls_on() is True
+    assert tool._turn_internal_tls_on() == "on"
     (started,) = seen["recreates"]
     assert started["INTERNAL_TLS"] == "on" and len(started["REDIS_PASSWORD"]) == 48
     assert started["ENCRYPTION_KEY"] == "keep" and seen["made"] == 1
@@ -623,7 +623,7 @@ def test_turning_it_on_writes_a_password_and_starts_with_it(tmp_path, monkeypatc
     assert seen["marks"] == [{"previous": None}] and tool._read_switch_mark() is None
     # A password already there is kept.
     tool, seen = _turn_on_tool(tmp_path, monkeypatch, "REDIS_PASSWORD=mine\n")
-    assert tool._turn_internal_tls_on() is True and seen["recreates"][0]["REDIS_PASSWORD"] == "mine"
+    assert tool._turn_internal_tls_on() == "on" and seen["recreates"][0]["REDIS_PASSWORD"] == "mine"
 
 
 @pytest.mark.parametrize("why", ["older", "failed"])
@@ -648,7 +648,7 @@ def test_a_vault_that_does_not_come_back_with_it_is_put_back(tmp_path, monkeypat
               "database not encrypted": {"probe": dict(PROVEN, database={"ok": True, "ssl": False})},
               "cache not reached": {"probe": dict(PROVEN, cache={"ok": False})}}[case]
     tool, seen = _turn_on_tool(tmp_path, monkeypatch, text, **kwargs)
-    assert tool._turn_internal_tls_on() is False
+    assert tool._turn_internal_tls_on() == "back"
     # The line is as it was (none), the password written for it stays (it works without encryption too), and the
     # deployment was started again without it.
     after = (tmp_path / ".env").read_text(encoding="utf-8")
@@ -664,7 +664,7 @@ def test_a_vault_that_does_not_come_back_with_it_is_put_back(tmp_path, monkeypat
 
 def test_an_explicit_off_is_put_back_as_off(tmp_path, monkeypatch):
     tool, seen = _turn_on_tool(tmp_path, monkeypatch, "INTERNAL_TLS=off\nREDIS_PASSWORD=x\n", healthy=(False, True))
-    assert tool._turn_internal_tls_on() is False
+    assert tool._turn_internal_tls_on() == "back"
     assert seen["marks"][0] == {"previous": "off"}
     assert dv.parse_env((tmp_path / ".env").read_text(encoding="utf-8"))["INTERNAL_TLS"] == "off"
 
@@ -676,7 +676,7 @@ def test_an_image_from_before_it_is_not_reported_as_turned_on(tmp_path, monkeypa
         tool._remove_env_keys(tool._env_path(), ["INTERNAL_TLS"])       # what _ensure_internal_tls does for it
         return True
     monkeypatch.setattr(tool, "_recreate_stack", recreate)
-    assert tool._turn_internal_tls_on() is False
+    assert tool._turn_internal_tls_on() == "back"
     assert "Encrypted" not in capsys.readouterr().out and seen["waits"] == 0
     assert tool._read_switch_mark() is None
 
@@ -700,7 +700,7 @@ def test_rules_of_the_database_s_own_are_said_and_leave_update_s_turn_on_to_the_
     out = capsys.readouterr().out
     assert "lines 3, 9" in out and "tls on turns it on" in out
     # Asked for by name (tls on): said, and done.
-    assert tool._turn_internal_tls_on() is True
+    assert tool._turn_internal_tls_on() == "on"
     assert "lines 3, 9" in capsys.readouterr().out
 
 
@@ -805,7 +805,7 @@ def test_the_tls_command(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(tool, "_refuse_incomplete_restore", lambda *a, **k: None)
     calls = []
     monkeypatch.setattr(tool, "_ensure_internal_tls", lambda force=False: calls.append(("ensure", force)) or True)
-    monkeypatch.setattr(tool, "_turn_internal_tls_on", lambda: calls.append(("turn on",)) or True)
+    monkeypatch.setattr(tool, "_turn_internal_tls_on", lambda: calls.append(("turn on",)) or "on")
     monkeypatch.setattr(tool, "_restart_for_tls", lambda: calls.append(("restart",)))
     # Not running: on writes the line and makes the certificates for the next start.
     monkeypatch.setattr(tool, "_app_running", lambda: False)
@@ -896,8 +896,7 @@ def test_tls_on_asks_the_running_vault_when_env_already_says_on(tmp_path, monkey
     assert "(INTERNAL_TLS=off;" in capsys.readouterr().out
 
 
-def test_update_turns_it_on_after_the_new_version_is_healthy():
-    """The turn-on comes after the update's own healthy check and only where internal_tls_due says so."""
+def test_update_writes_the_cache_password_before_its_stages_and_finishes_after_them():
     import ast
     import inspect
     source = inspect.getsource(dv.DockVault.update)
@@ -905,7 +904,42 @@ def test_update_turns_it_on_after_the_new_version_is_healthy():
     text = ast.unparse(tree)
     password = text.index("self._redis_password_where_empty(legs[-1])")
     legs = text.index("self._perform_leg(")
-    healthy = text.index("healthy = self._wait_secure_healthy(")
-    due = text.index("internal_tls_due(env, tag)")
-    turn = text.index("self._turn_internal_tls_on(automatic=True)")
-    assert password < legs < healthy < due < turn
+    assert password < legs < text.index("self._finish_update(tag)")
+
+
+def _finish_update_tool(tmp_path, monkeypatch, env_text, healthy=True, outcome="on"):
+    tool = _tool(tmp_path, env_text)
+    seen = []
+    monkeypatch.setattr(tool, "_wait_secure_healthy", lambda profiles: seen.append("healthy?") or healthy)
+    monkeypatch.setattr(tool, "_turn_internal_tls_on",
+                        lambda automatic=False, unproven=False: seen.append(("turn on", automatic)) or outcome)
+    monkeypatch.setattr(tool, "_print_sign_in_lines", lambda env: seen.append("sign in"))
+    return tool, seen
+
+
+@pytest.mark.parametrize("outcome", ["on", "back", False])
+def test_update_turns_it_on_once_the_new_version_is_healthy_and_then_says_where_to_sign_in(tmp_path, monkeypatch,
+                                                                                         outcome):
+    tool, seen = _finish_update_tool(tmp_path, monkeypatch, "REDIS_PASSWORD=x\n", outcome=outcome)
+    tool._finish_update("v0.40.0")
+    assert seen == ["healthy?", ("turn on", True), "sign in"]
+
+
+def test_a_turn_on_that_leaves_the_deployment_down_ends_update_in_failure(tmp_path, monkeypatch):
+    tool, seen = _finish_update_tool(tmp_path, monkeypatch, "REDIS_PASSWORD=x\n", outcome="down")
+    with pytest.raises(SystemExit) as raised:
+        tool._finish_update("v0.40.0")
+    assert raised.value.code == 1
+    assert seen == ["healthy?", ("turn on", True)], "no sign-in address for a deployment that is down"
+
+
+@pytest.mark.parametrize("env_text, tag, healthy, said", [
+    ("INTERNAL_TLS=off\nREDIS_PASSWORD=x\n", "v0.40.0", True, True),     # an explicit off: kept, and said
+    ("REDIS_PASSWORD=x\n", "v0.39.1", True, False),                       # a release without it
+    ("REDIS_PASSWORD=x\n", "v0.40.0", False, False),                      # not healthy: nothing is turned on
+])
+def test_update_does_not_turn_it_on_where_it_must_not(tmp_path, monkeypatch, capsys, env_text, tag, healthy, said):
+    tool, seen = _finish_update_tool(tmp_path, monkeypatch, env_text, healthy=healthy)
+    tool._finish_update(tag)
+    assert ("turn on", True) not in seen and ("sign in" in seen) is healthy
+    assert ("tls on turns them on" in capsys.readouterr().out) is said
