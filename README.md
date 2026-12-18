@@ -882,8 +882,9 @@ able to do.
   of your own, stop the automatic switch with what to do. A deployment upgraded by hand runs unencrypted until it is
   turned on (`python dockvault.py tls on`, or the steps in
   [the design note](docs/design/database-and-cache-encryption.md#existing-deployments)). Going back below 0.40.0
-  takes the `INTERNAL_TLS` line out, so the next update to 0.40.0 or later turns it on again, once the checkout is
-  0.40.0 or later too (`git pull` first); with an older checkout, `python dockvault.py tls on` afterwards.
+  takes the `INTERNAL_TLS` line out, so the next update to 0.40.0 or later turns it on again (not on Docker
+  Desktop), once the checkout is 0.40.0 or later too (`git pull` first); with an older checkout,
+  `python dockvault.py tls on` afterwards.
 
 ### Upgrading to 0.34.0
 

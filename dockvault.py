@@ -9397,7 +9397,7 @@ class DockVault:
         is replaced by a random one (the cache holds nothing that outlives a
         restart, and the vault reads the same line). An image from before 0.40.0 has no certificate maker and cannot
         speak TLS to the cache: the INTERNAL_TLS line is taken out of .env (no line means off, and the next update to
-        0.40.0 or later turns it on again), and that is said. False, having said why, when the stack must not start:
+        0.40.0 or later turns it on again, except on Docker Desktop), and that is said. False, having said why, when the stack must not start:
         then nothing is taken down or started, and .env is unchanged."""
         pal = self.pal
         env = self._load_env()
@@ -9443,9 +9443,11 @@ class DockVault:
         answer, why = run_tls_maker(image, tls_dir, force=force, kind=kind)
         if why == "older image":
             self._remove_env_keys(self._env_path(), ["INTERNAL_TLS"])
+            again = ("on Docker Desktop update leaves it off, and python3 dockvault.py tls on turns it on once 0.40.0 "
+                     "or later runs" if docker_desktop(kind) else "the next update to 0.40.0 or later turns it on again")
             print(pal.paint("  %s is from before 0.40.0: it cannot encrypt its connections to the database and the "
-                            "cache. The INTERNAL_TLS line is taken out of .env (no line means off); the next update "
-                            "to 0.40.0 or later turns it on again." % image, "yellow"))
+                            "cache. The INTERNAL_TLS line is taken out of .env (no line means off); %s." % (image, again),
+                            "yellow"))
             return True
         if why:
             print(pal.paint("  The certificates for the database and the cache could not be made (%s). Nothing was "
@@ -9658,9 +9660,13 @@ class DockVault:
         with self._before_recreate(checked=True):
             back = self._recreate_stack(build=False) and self._wait_secure_healthy(profiles)
         # No line means each update to 0.40.0 or later tries again (it may have been the version's fault); an
-        # explicit off is what stops that, and the operator is told so.
-        retried = (" Each update tries again while .env has no INTERNAL_TLS line; python3 dockvault.py tls off "
-                   "stops that (it writes INTERNAL_TLS=off)." if previous is None else "")
+        # explicit off is what stops that, and the operator is told so. Not on Docker Desktop, where update never
+        # turns it on by itself.
+        retried = ""
+        if previous is None:
+            retried = (" On Docker Desktop update does not try it by itself." if docker_desktop(docker_engine_kind())
+                       else " Each update tries again while .env has no INTERNAL_TLS line; python3 dockvault.py tls "
+                       "off stops that (it writes INTERNAL_TLS=off).")
         print(pal.paint("  %s The logs above say why; python3 dockvault.py tls on tries again.%s"
                         % ("The deployment is up again, unencrypted, as before." if back else
                            "The deployment did NOT come back: python3 dockvault.py status and the logs say more.",

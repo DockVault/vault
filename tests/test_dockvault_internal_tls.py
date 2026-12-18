@@ -392,16 +392,20 @@ def test_an_image_from_before_it_takes_the_line_out_and_says_so(tmp_path, monkey
     # means off for the older image, and the next update to 0.40.0 or later turns it on again.
     old = _Proc(1, "", "/usr/local/bin/python: No module named app.core.internal_tls\n")
     answers = [(INFO, _Proc(0, "Linux|\n")), (MAKER, old), (("docker", "image", "inspect"), _Proc(0, "0.39.0\n"))]
-    for password in ("abc", "cache-password-abc", ""):
+    for password, desktop in (("abc", False), ("cache-password-abc", False), ("", False), ("", True)):
         tool = _tool(tmp_path, "INTERNAL_TLS=on\nREDIS_PASSWORD=%s\nDOCKVAULT_IMAGE=ghcr.io/dockvault/vault:v0.39.0\n"
                      % password)
         monkeypatch.setattr(dv.subprocess, "run", _docker(answers, []))
+        monkeypatch.setattr(dv, "docker_desktop", lambda kind, _d=desktop: _d)
         assert tool._ensure_internal_tls() is True
         env = dv.parse_env((tmp_path / ".env").read_text(encoding="utf-8"))
         assert "INTERNAL_TLS" not in env and env["REDIS_PASSWORD"] == password
         assert dv.internal_tls_due(env, "v0.40.0")
-        out = capsys.readouterr().out
-        assert "from before 0.40.0" in out and "turns it on again" in out
+        out = " ".join(capsys.readouterr().out.split())
+        assert "from before 0.40.0" in out
+        # On Docker Desktop update does not turn it on by itself: tls on does, and that is what is said.
+        assert ("turns it on again" in out) is not desktop
+        assert ("on Docker Desktop update leaves it off, and python3 dockvault.py tls on turns it on" in out) is desktop
 
 
 def test_a_cache_password_that_is_short_or_has_a_control_character_is_refused(tmp_path, monkeypatch, capsys):
@@ -692,11 +696,14 @@ PROVEN = {"internal_tls": True, "database": {"ok": True, "ssl": True, "version":
 
 
 def _turn_on_tool(tmp_path, monkeypatch, env_text, healthy=(True,), counted=(5, 5), started=(True,), probe=PROVEN,
-                  auth=([], True), maker=(USABLE, None)):
+                  auth=([], True), maker=(USABLE, None), engine="plain"):
     """A tool whose switch to encrypted connections runs with the given answers: the database's own rules and how it
     stores the password (auth), the certificate maker, each recreate's start, each health wait, what the vault says it
-    reaches (probe), and the database's count of encrypted connections. Each recreate records .env and the marker."""
+    reaches (probe), the database's count of encrypted connections, and what the Docker engine is (on every host
+    alike). Each recreate records .env and the marker."""
     tool = _tool(tmp_path, env_text)
+    monkeypatch.setattr(dv, "docker_engine_kind", lambda *a, _k=engine, **k: _k)
+    monkeypatch.setattr(dv, "docker_desktop", lambda kind: kind == "desktop")
     seen = {"recreates": [], "marks": [], "waits": 0, "made": 0}
     started, healthy = list(started), list(healthy)
 
@@ -775,6 +782,17 @@ def test_a_vault_that_does_not_come_back_with_it_is_put_back(tmp_path, monkeypat
     assert "Not turned on" in out and "up again, unencrypted" in out
     # With no line, each update tries again: said, with the command that stops it.
     assert "Each update tries again" in out and "tls off stops that" in out
+
+
+def test_on_docker_desktop_a_switch_put_back_promises_no_retry_from_update(tmp_path, monkeypatch, capsys):
+    # Update never turns it on by itself on Docker Desktop: a failed tls on there must not say that each update tries.
+    tool, seen = _turn_on_tool(tmp_path, monkeypatch, "REDIS_PASSWORD=cache-password-x16\n", healthy=(False, True),
+                               engine="desktop")
+    assert tool._turn_internal_tls_on() == "back"
+    assert "INTERNAL_TLS" not in dv.parse_env((tmp_path / ".env").read_text(encoding="utf-8"))
+    out = capsys.readouterr().out
+    assert "Each update tries again" not in out and "tls off stops that" not in out
+    assert "On Docker Desktop update does not try it by itself." in out and "tls on tries again" in out
 
 
 def test_an_explicit_off_is_put_back_as_off(tmp_path, monkeypatch, capsys):
@@ -1362,6 +1380,15 @@ def test_the_design_note_says_where_it_is_not_proven_and_what_its_limits_are():
     assert "A line that begins with `export ` (a `.env` also sourced by a shell) is read as Compose reads it" in (
         _flat_section(design, "## Existing deployments"))
     assert "(not on Docker Desktop, where they are not proven yet: update leaves them off there and says so)" in (
+        _flat_section("README.md", "### Upgrading to 0.40.0"))
+    # Update does not turn it on by itself on Docker Desktop, so nothing says it retries there.
+    assert "turns it on with `python3 dockvault.py update` (not on Docker Desktop) or" in _flat_section(
+        design, "# Encrypted connections")
+    assert "every later update tries again (not on Docker Desktop, where update never turns it on by itself;" in (
+        _flat_section(design, "## Existing deployments"))
+    assert "the next update to 0.40.0 or later turns it on again (not on Docker Desktop), run with a checkout" in (
+        _flat_section(design, "## Existing deployments"))
+    assert "the next update to 0.40.0 or later turns it on again (not on Docker Desktop), once the checkout" in (
         _flat_section("README.md", "### Upgrading to 0.40.0"))
     # Stopped tls on: md5 is covered by the next start's proof, rules of the database's own in pg_hba.conf are not.
     existing = _flat_section(design, "## Existing deployments")

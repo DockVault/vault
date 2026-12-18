@@ -1,8 +1,8 @@
 # Encrypted connections to the database and the cache
 
 Status: built for 0.40.0. On by default for a new setup (except on Docker Desktop, where it is not proven yet, and on
-an engine that remaps users); an existing deployment turns it on with `python3 dockvault.py update` (or
-`python3 dockvault.py tls on`).
+an engine that remaps users); an existing deployment turns it on with `python3 dockvault.py update` (not on Docker
+Desktop) or `python3 dockvault.py tls on`.
 
 ## What is encrypted
 
@@ -165,9 +165,9 @@ encryption on:
 If any of it fails, the tool puts the `INTERNAL_TLS` line back as the marker says (removed, or `off`), removes the
 marker, starts the deployment again without encryption, says why with the last log lines, and leaves the new
 version in place. If the deployment does not come back even then, it says so in red, and update ends in failure
-(exit status 1) without the sign-in address. With no line put back, every later update tries again (a fault may
-have been the version's), which the message says, with what stops it: `python3 dockvault.py tls off` writes
-`INTERNAL_TLS=off`. A `REDIS_PASSWORD` it wrote stays: it works without encryption too. The data is never touched:
+(exit status 1) without the sign-in address. With no line put back, every later update tries again (not on Docker
+Desktop, where update never turns it on by itself; a fault may have been the version's), which the message says,
+with what stops it: `python3 dockvault.py tls off` writes `INTERNAL_TLS=off`. A `REDIS_PASSWORD` it wrote stays: it works without encryption too. The data is never touched:
 PostgreSQL keeps its data folder (only how it accepts connections changes), and Redis holds only a cache. If the run
 is interrupted after step 3 (the terminal closed, the host restarted), the next `python3 dockvault.py start`,
 `restart` or `update` finds the marker and finishes the same check, keeping encryption on when it is proven and
@@ -185,8 +185,8 @@ sourced by a shell) is read as Compose reads it, as the key after `export`.
 An image older than 0.40.0 (going back with update, or a `DOCKVAULT_IMAGE` set by hand) has no certificate maker and
 cannot speak TLS to Redis. The tool knows it by the version the image says it is (its version label; for a local
 build, which says none, by the maker's absence). The start then takes the `INTERNAL_TLS` line out of `.env` (no line
-means off), says so, and starts it unencrypted; the next update to 0.40.0 or later turns it on again, run with a
-checkout of 0.40.0 or later (with an older one, `python3 dockvault.py tls on` afterwards). It does not
+means off), says so, and starts it unencrypted; the next update to 0.40.0 or later turns it on again (not on
+Docker Desktop), run with a checkout of 0.40.0 or later (with an older one, `python3 dockvault.py tls on` afterwards). It does not
 write `off`, which every later update would keep. An image that says it is 0.40.0 or later and has no maker is
 reported as broken, and nothing is started.
 
