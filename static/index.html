@@ -39,6 +39,7 @@
     <link rel="stylesheet" href="/static/css/rooms.css?v=20261211a" integrity="sha384-9xhE7FNCl5cai7uAaNlNtjsZSR8Yp+IYq+ATV/6h4TGL96f3ccgwTR3lS8b0UKSJ">
     <link rel="stylesheet" href="/static/css/calls.css?v=20261210b" integrity="sha384-l00Yb0yLnKv+HiVoNecw56qyBgEJtumQJgEHjbq36ZoLwSu56odO39PEbnQUB4n8">
     <link rel="stylesheet" href="/static/css/group_calls.css?v=20261218a" integrity="sha384-Qb1+HKi3S0IKa/zBMMP97CBWP4ErrjsotFrHJ7D+3pJsLpu1NOnklZJGkuL/qb7g">
+    <link rel="stylesheet" href="/static/css/search.css?v=20261218a" integrity="sha384-LtnRUjxTaNmfrp5Zgo3z/hhNoj/hqcZihQQDX+ck83wD3OTlrGpQDKZIiAbkiAlA">
     <!-- Phone-width layout shared by both skins; after them so it wins at the same specificity. -->
     <link rel="stylesheet" href="/static/css/mobile.css?v=20261207a" integrity="sha384-J5zVyomDvi9yOSgyj9aQqDWWbLd2/q+WE25pDvMJnQEJKg/jC32FSHNt/lhVM6pU">
     <script src="/static/js/ui-boot.js?v=20260703a" integrity="sha384-ZN1x31dIEuvoLZ7WsGuRpGi4QuyOE4Hgre2n88OKdtvq5NaIqAXnYwTAsZyoZz3U"></script>
@@ -299,6 +300,22 @@
                 </button>
                 <img src="/static/assets/logo-small.png" data-brand-logo alt="" style="height: 32px; margin-right: var(--space-xs);">
                 <span data-brand-name>DockVault</span>
+            </div>
+            <!-- The search box: people to message, the channels of one's rooms (static/js/search.js); shown once the
+                 chat says it serves this account. -->
+            <div class="topsearch" id="topsearch" hidden>
+                <button type="button" class="topsearch-open" id="topsearch-open" aria-label="Search" title="Search" aria-controls="topsearch-panel" aria-expanded="false">
+                    <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+                </button>
+                <div class="topsearch-panel" id="topsearch-panel">
+                    <svg class="icon icon-sm topsearch-icon" aria-hidden="true"><use href="#i-search"/></svg>
+                    <input type="search" id="topsearch-input" class="topsearch-input" placeholder="Search" aria-label="Search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="topsearch-results" autocomplete="off" spellcheck="false" maxlength="255">
+                    <kbd class="topsearch-key" aria-hidden="true">/</kbd>
+                    <button type="button" class="topsearch-close" id="topsearch-close" aria-label="Close search" title="Close search">
+                        <svg class="icon icon-sm" aria-hidden="true"><use href="#i-x"/></svg>
+                    </button>
+                    <div class="topsearch-results" id="topsearch-results" role="listbox" aria-label="Search results" hidden></div>
+                </div>
             </div>
             <div class="navbar-menu">
                 <button id="theme-toggle" class="theme-toggle mr-md" aria-label="Toggle theme">
@@ -4628,7 +4645,7 @@
     <script src="/static/js/client_tasks.js?v=20261217a" integrity="sha384-WBZ1lGhtNAQb8MpoKJe0KSOrUhxa5+4jx0gxknWq/IrBHzeZxA5rvaRXphNW3L6a"></script>
     <script src="/static/js/client_task_views.js?v=20261213a" integrity="sha384-McLG/RydKnobXn07mcq8xjw7D33ElirJkTZMS4rE0p2O2G7xDUSiOv1hmBpMqCxy"></script>
     <script src="/static/js/client_task_admin.js?v=20261217a" integrity="sha384-lOCvSgBRXhMLXysIGmTrhwkuuMqkjtwsXeWBlzMSmZmdwMkxtyEuPzvyKanKN2o9"></script>
-    <script src="/static/js/app.js?v=20261217a" integrity="sha384-lYb5CGhSm7MhVa1TA3FQ3nPBPD9iIsyvyKICWZO5bZgjQFLQUYpATFFuYwqLi53b"></script>
+    <script src="/static/js/app.js?v=20261217a" integrity="sha384-4J5LmIICdYoA/+uXE1fWmr48LnaTvHBMdq6DDYnV1W0tK/cSzhudKKKQCjiW53EK"></script>
     <script src="/static/js/dashboard-actions.js?v=20261213a" integrity="sha384-HtF0pfVKPxGp84lh1uHrRVEXU+cR6YtNMi2GaHdpaJXI/bA1Pz/wqmIL5oTEL/or"></script>
     <script src="/static/js/session-watch.js?v=20261126c" integrity="sha384-BrR3Lxl5DEE/Z5tYog6svLmUlgD8QJHPTLCBf61K6nhb4v1r5K63MxiwPctZ3ooi"></script>
     <script src="/static/js/settings-help.js?v=20261207a" integrity="sha384-gvthdrdHyiU9iwpq7PrNdT3YcxAp67FQ8o5fu2a/yQsegNOq7IhiT6ubza68rP2c"></script>
@@ -4652,10 +4669,11 @@
     <script src="/static/js/main-vault.js?v=20261210c" integrity="sha384-qnGmb14h1WHzpisWE5E6+XTqLlA6U07T5/9Y8udNyHkAape5DNmqmuHUkQx8Y8zV"></script>
     <script src="/static/js/chat-picker.js?v=20261210a" integrity="sha384-B9M/8RQBxgfaP6aTixnbIA7ARBwLcpqDivWzrKDpVCxlTuziSblRpS4qs0Dud3Rm"></script>
     <script src="/static/js/chat-emoji.js?v=20261210a" integrity="sha384-jpUB/1NTs17tWBuKYTyVYt4RJGCixoP74yhE8otjxL+0B8VuiccWK/3V32aCQkfg"></script>
-    <script src="/static/js/chat.js?v=20261211a" integrity="sha384-ZNUqely+CIa0aR9kqjwsP/sfuriCxLGihNXJBOaFBgnTrXG2VlGB7mbUvov2SIoN"></script>
-    <script src="/static/js/rooms.js?v=20261211b" integrity="sha384-yqUEaR9IKtnA9DLFMW7TqhxQLg6LyJ5K6f43vhSgvEdWwmpAEhppAsZYhSKEYnQo"></script>
+    <script src="/static/js/chat.js?v=20261211a" integrity="sha384-0wFoP4rDoQOjj+oklr7OygzNlHtXxai1cnRitGZr2L6D0ghH78dBGHEskwQP2jh+"></script>
+    <script src="/static/js/rooms.js?v=20261211b" integrity="sha384-WvUhSLzwSiKtSbyXm6HZc58x7cq6cxHJygMg+ZR9Jp0C2g8KylJaxBkUES0JHzJV"></script>
     <script src="/static/js/calls.js?v=20261210f" integrity="sha384-ctPjmjFDTgj8C/JirmA4onATI+MVWEqCH75uvWdjfXva3Sb5biDTi0uSC0vh1Pf6"></script>
     <script src="/static/js/group_calls.js?v=20261218g" integrity="sha384-m9JHLSOZhzABvjmIilhY+qhMVMbEOH7CfACW8zx6Fi4ko4CVQpbJ7njgLJfQVV/y"></script>
+    <script src="/static/js/search.js?v=20261218a" integrity="sha384-qfFia7lhEuv0FACNlqb9AuvENP0J2ItMfY2CvRv1oaV/Eq/EH+uCDlVxfS6QPmkw"></script>
 </body>
 </html>
 

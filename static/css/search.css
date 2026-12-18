@@ -1,0 +1,119 @@
+/* The search box at the top of the web app (static/js/search.js): a field in the top bar, its list of people and
+   channels, and a person's card. The field is the skin's own text field, with the search mark and the "/" hint
+   inside it; on a phone the box is a button that opens the field across the top bar. */
+
+.topsearch { flex: 1 1 auto; display: flex; justify-content: center; min-width: 0; margin: 0 var(--space-lg); }
+.topsearch[hidden] { display: none; }
+
+.topsearch-open { display: none; }
+
+.topsearch-panel { position: relative; display: flex; align-items: center; gap: var(--space-xs); width: 100%; max-width: 480px; }
+
+.topsearch-icon {
+    position: absolute; left: 10px; top: 50%; transform: translateY(-50%); pointer-events: none;
+    color: var(--text-tertiary, var(--text-secondary));
+}
+
+/* Two classes, to win over the skin's rule for every search field while keeping its border, radius and focus. */
+.topsearch-panel .topsearch-input {
+    flex: 1 1 auto; min-width: 0; height: 34px; min-height: 34px; padding-left: 32px; padding-right: 34px;
+    background: var(--surface-1);
+}
+.topsearch-panel .topsearch-input:focus { background: var(--surface-0); }
+/* The browser's own clear button would sit beside ours. */
+.topsearch-input::-webkit-search-cancel-button { display: none; }
+
+.topsearch-key {
+    position: absolute; right: 8px; top: 50%; transform: translateY(-50%); pointer-events: none;
+    min-width: 20px; padding: 0 5px; border: 1px solid var(--line, var(--border-color));
+    border-radius: var(--radius-sm); color: var(--text-tertiary, var(--text-secondary));
+    font: 500 11px/18px var(--font-mono, monospace); text-align: center;
+}
+.topsearch-panel:focus-within .topsearch-key { display: none; }
+
+.topsearch-close { display: none; }
+
+.topsearch-open, .topsearch-close, .topsearch-card-close {
+    flex: none; align-items: center; justify-content: center; width: 36px; height: 36px; padding: 0;
+    background: none; border: none; border-radius: var(--radius-full, 999px); color: var(--text-secondary);
+    cursor: pointer;
+}
+.topsearch-open:hover, .topsearch-close:hover, .topsearch-card-close:hover {
+    background: var(--hover-overlay, var(--surface-2)); color: var(--text-primary);
+}
+.topsearch-open:focus-visible, .topsearch-close:focus-visible, .topsearch-card-close:focus-visible {
+    outline: none; box-shadow: var(--focus-ring);
+}
+
+/* The list of results, under the field. */
+.topsearch-results {
+    position: absolute; top: calc(100% + 6px); left: 0; right: 0; min-width: 300px;
+    max-height: min(420px, calc(100dvh - var(--navbar-height) - 24px)); overflow-y: auto;
+    padding: var(--space-xs) 0; background: var(--surface-0); border: 1px solid var(--line, var(--border-color));
+    border-radius: var(--radius-lg); box-shadow: var(--shadow-lg); z-index: 1000;
+}
+.topsearch-results[hidden] { display: none; }
+
+.topsearch-group + .topsearch-group {
+    border-top: 1px solid var(--line, var(--border-color)); margin-top: var(--space-xs); padding-top: var(--space-xs);
+}
+.topsearch-group-title {
+    padding: var(--space-xs) var(--space-md); color: var(--text-tertiary, var(--text-secondary));
+    font-size: var(--text-xs); font-weight: 600; letter-spacing: .04em; text-transform: uppercase;
+}
+
+.topsearch-item {
+    display: flex; align-items: center; gap: var(--space-sm); padding: 6px var(--space-md); cursor: pointer;
+    color: var(--text-primary);
+}
+.topsearch-item.is-active { background: var(--hover-overlay, var(--surface-2)); }
+.topsearch-item.is-active .topsearch-item-title { color: var(--brand-accent); }
+.topsearch-item-avatar {
+    flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px;
+}
+.topsearch-hash { border-radius: var(--radius-md); background: var(--surface-2); color: var(--text-secondary); }
+.topsearch-item-text { display: flex; flex-direction: column; min-width: 0; }
+.topsearch-item-title, .topsearch-item-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.topsearch-item-title { font-size: var(--text-sm); font-weight: 500; }
+.topsearch-item-sub { font-size: var(--text-xs); color: var(--text-secondary); }
+.topsearch-empty { padding: var(--space-sm) var(--space-md); color: var(--text-secondary); font-size: var(--text-sm); }
+
+/* A person's card. */
+.topsearch-card-modal .topsearch-card { position: relative; max-width: 340px; padding: var(--space-lg); }
+.topsearch-card-close { position: absolute; top: var(--space-sm); right: var(--space-sm); display: inline-flex; }
+.topsearch-card-head { display: flex; align-items: center; gap: var(--space-md); padding-right: var(--space-lg); }
+.topsearch-card-head .person-avatar { width: 52px; height: 52px; font-size: 1.15rem; }
+.topsearch-card-who { min-width: 0; }
+.topsearch-card-name {
+    margin: 0; font-size: var(--text-lg); font-weight: 600; color: var(--text-primary); overflow-wrap: anywhere;
+}
+.topsearch-card-sub { margin-top: 2px; font-size: var(--text-sm); color: var(--text-secondary); }
+.topsearch-card-actions { display: flex; flex-wrap: wrap; gap: var(--space-sm); margin-top: var(--space-lg); }
+.topsearch-card-actions .btn { display: inline-flex; align-items: center; gap: 6px; }
+
+@media (max-width: 860px) {
+    .topsearch { margin: 0 var(--space-sm); }
+    .topsearch-key { display: none; }
+    .topsearch-panel .topsearch-input { padding-right: var(--space-sm); }
+}
+
+/* A phone: a button in the top bar; pressed, the field covers the bar from edge to edge, with Close. */
+@media (max-width: 640px) {
+    .topsearch { flex: 0 0 auto; justify-content: flex-end; margin: 0 var(--space-xs) 0 auto; }
+    .topsearch-open { display: inline-flex; }
+    .topsearch-panel { display: none; }
+    .topsearch.is-open .topsearch-panel {
+        display: flex; position: fixed; top: 0; left: 0; right: 0; height: var(--navbar-height); max-width: none;
+        padding: 0 var(--space-xs) 0 var(--space-sm); background: var(--surface-0);
+        border-bottom: 1px solid var(--line, var(--border-color)); z-index: 980;
+    }
+    .topsearch-icon { left: calc(var(--space-sm) + 10px); }
+    .topsearch.is-open .topsearch-close { display: inline-flex; }
+    .topsearch-panel .topsearch-input { height: 38px; font-size: 16px; }   /* a smaller one makes the phone zoom in */
+    .topsearch-results {
+        position: fixed; top: var(--navbar-height); left: 0; right: 0; min-width: 0;
+        max-height: calc(100dvh - var(--navbar-height)); border-radius: 0; border-left: none; border-right: none;
+    }
+    .topsearch-item { min-height: 48px; }
+    .topsearch-card-actions .btn { flex: 1 1 auto; justify-content: center; min-height: 40px; }
+}

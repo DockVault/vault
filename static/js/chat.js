@@ -2877,4 +2877,46 @@
     }
 
     window.Chat = { start, openPage, reset, openFloat, openConversation, want, mountChannel, unmountChannel, _state: S };
+
+    // ------------------------------------------------------------------ for the search box (static/js/search.js)
+
+    // The chat's answer for this account (GET /chat/config) once start has asked it: whether the chat serves it
+    // (``available``) and whether its secure rooms' channels do (``channels``). Null until then.
+    function config() { return S.config; }
+
+    // A person the search box found: their conversation with the caller, the one there is or a new one (as the side
+    // search's result opens it), shown on the Chats page. Rejects with the server's words.
+    async function messagePerson(userId) {
+        await start();
+        if (!S.ready || S.roomsOnly) throw new Error('Chats are not available to this account.');
+        const out = await api('/chat/conversations', { method: 'POST', body: JSON.stringify({ people: [String(userId)] }) });
+        putConversation(out.conversation);
+        want(out.conversation.id);
+        if (typeof navigateToSection === 'function') navigateToSection('chats');
+        return out.conversation;
+    }
+
+    // Whether calls are offered to this account now: the chat's calls setting, and the calls' own answer once asked.
+    function callsOffered() {
+        if (!S.ready || S.roomsOnly || !window.Calls || !setting('calls', false)) return false;
+        return !window.Calls.config() || window.Calls.available();
+    }
+
+    // An audio call to a person the search box found, from their conversation, as its head's call button starts one.
+    async function callPerson(userId) {
+        const c = await messagePerson(userId);
+        if (window.Calls) window.Calls.start(c.id, 'audio');
+        return c;
+    }
+
+    // What the chat shows of whether ``id`` is online: 'online' or 'offline' for someone the caller shares a
+    // conversation with while presence is shown (the chat shows nobody else's), else null.
+    function presenceOf(id) {
+        if (!S.ready || S.roomsOnly || !presenceShown()) return null;
+        const key = String(id);
+        if (S.online.has(key)) return 'online';
+        return S.conversations.some((c) => (c.members || []).some((p) => p.id === key)) ? 'offline' : null;
+    }
+
+    Object.assign(window.Chat, { config, messagePerson, callsOffered, callPerson, presenceOf });
 })();

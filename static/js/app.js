@@ -4338,6 +4338,8 @@ function logout(how, reason) {
     if (window.GroupCalls && typeof window.GroupCalls.reset === 'function') { try { window.GroupCalls.reset(); } catch (_) {} }
     if (window.Chat && typeof window.Chat.reset === 'function') { try { window.Chat.reset(); } catch (_) {} }
     if (window.Rooms && typeof window.Rooms.reset === 'function') { try { window.Rooms.reset(); } catch (_) {} }
+    // The search box: what was typed, the results and a person's card go too (static/js/search.js).
+    if (window.TopSearch && typeof window.TopSearch.reset === 'function') { try { window.TopSearch.reset(); } catch (_) {} }
     if (window.MainVault && typeof window.MainVault.reset === 'function') { try { window.MainVault.reset(); } catch (_) {} }
     // The erase form (Settings): the name typed and its preview, with the near-miss names the records hold.
     if (window.EraseSettings && typeof window.EraseSettings.reset === 'function') {

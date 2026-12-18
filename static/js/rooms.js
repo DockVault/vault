@@ -1378,4 +1378,16 @@
 
     window.addEventListener('dockvault:signed-in', () => { start(); });
     window.Rooms = { start, openPage, reset, initInviteFlow, titleRestored };
+
+    // A room asked for from outside its page (the search box, static/js/search.js): the Rooms page, opened next, opens
+    // it on that channel. Whether the room is one of the person's is the server's to say, as for any room opened: one
+    // it does not find shows the list, and a channel the room does not list shows General.
+    function want(roomId, channelId) {
+        const id = /^[0-9a-f-]{36}$/i;
+        if (!id.test(String(roomId || ''))) return;
+        R.room = { id: String(roomId).toLowerCase() };
+        R.tab = 'channels';
+        R.channelId = id.test(String(channelId || '')) ? String(channelId).toLowerCase() : null;
+    }
+    window.Rooms.want = want;
 })();

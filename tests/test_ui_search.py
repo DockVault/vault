@@ -1,0 +1,280 @@
+"""UI: the search box at the top of the web app (static/js/search.js).
+
+  * the keyboard: "/" and Ctrl+K put the cursor in the box, the arrows move through the results, Enter opens one,
+    Escape closes the card, then the list, then leaves the box;
+  * a person found opens a small card with their name and Message (Call only while calls are on); Message opens
+    their conversation on the Chats page;
+  * a channel found opens its room on that channel;
+  * on a phone the box is a button that opens a field across the top bar;
+  * a person from outside the vault is offered the channels of their rooms only;
+  * nothing of this writes an error to the console.
+
+Screenshots of the box and the card, at a desktop and a phone size, are saved where SEARCH_SHOTS names, when set.
+"""
+import os
+import time
+import uuid
+
+import pytest
+from playwright.sync_api import Page, expect
+
+from _chat_settings_live import put_chat_setting
+from conftest import ApiClient, BASE_URL, unique
+
+pytestmark = pytest.mark.ui
+
+SHOTS = os.environ.get("SEARCH_SHOTS")
+
+
+def _shot(page: Page, name: str):
+    if SHOTS:
+        os.makedirs(SHOTS, exist_ok=True)
+        page.wait_for_timeout(600)                                     # past the dialog's fade and slide
+        page.screenshot(path=os.path.join(SHOTS, name))
+
+
+def _login(page: Page, username: str, password: str):
+    page.goto("/")
+    expect(page.locator("#login-screen")).to_be_visible()
+    page.fill("#username", username)
+    page.fill("#password", password)
+    page.click("#login-form button[type=submit]")
+    expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
+
+
+def _ok(r, code=200):
+    assert r.status_code == code, (r.status_code, r.text)
+    return r.json()
+
+
+@pytest.fixture
+def people(admin):
+    made = []
+
+    def make(first="ada", *, role="user", domain="example.com"):
+        name = unique(first)
+        user = admin.create_user(username=name, role=role, email=f"{name}@{domain}")
+        made.append(user["id"])
+        if role == "user":
+            r = admin.post(f"/permissions/users/{user['id']}/grant", json={"endpoint_group": "ROOM_CREATE"})
+            assert r.status_code == 200, (r.status_code, r.text)
+        c = ApiClient(BASE_URL)
+        c.login(user["_username"], user["_password"])
+        return c, user
+
+    yield make
+    for uid in made:
+        try:
+            admin.delete_user(uid)
+        except Exception:  # noqa: BLE001 -- best-effort cleanup
+            pass
+
+
+@pytest.fixture
+def calls_turned_on(admin):
+    """Calls are off until an administrator turns them on: on for one test, then put back as they were. Each web
+    process reads a changed setting within its refresh interval, so wait until the answers say so."""
+    key = "chat_calls_enabled"
+    body = admin.get("/settings/managed").json()
+    rows = body if isinstance(body, list) else body.get("settings", [])
+    before = next(row.get("stored") for row in rows if row.get("key") == key)
+    r = put_chat_setting(admin, key, True)
+    assert r.status_code == 200, r.text
+    end = time.monotonic() + 30
+    while sum(admin.get("/chat/calls/config").json().get("available") is True for _ in range(4)) < 4:
+        assert time.monotonic() < end, "calls were not turned on"
+        time.sleep(0.5)
+    yield
+    put_chat_setting(admin, key, before)
+
+
+@pytest.fixture
+def errors(page: Page):
+    seen = []
+    page.on("console", lambda m: seen.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: seen.append(str(e)))
+    return seen
+
+
+def _word():
+    return "sx" + uuid.uuid4().hex[:6]
+
+
+BOX = "#topsearch-input"
+RESULTS = "#topsearch-results"
+CARD = ".topsearch-card-modal"
+
+
+def _focused_is_box(page: Page) -> bool:
+    return page.evaluate("() => document.activeElement && document.activeElement.id === 'topsearch-input'")
+
+
+def _active_text(page: Page) -> str:
+    return page.evaluate("""() => {
+        const id = document.getElementById('topsearch-input').getAttribute('aria-activedescendant');
+        const node = id && document.getElementById(id);
+        return node ? node.textContent : '';
+    }""")
+
+
+def test_the_keyboard_the_card_and_message(page: Page, people, errors):
+    word = _word()
+    ada, ada_u = people("ada")
+    _, one = people(word + "a")
+    _, two = people(word + "b")
+    page.set_viewport_size({"width": 1440, "height": 900})
+    _login(page, ada_u["_username"], ada_u["_password"])
+    box = page.locator(BOX)
+    expect(box).to_be_visible(timeout=10000)
+    expect(box).to_have_attribute("placeholder", "Search people and channels")
+    # "/" puts the cursor in the box; typed in a field, it is a character.
+    page.evaluate("() => document.activeElement && document.activeElement.blur()")
+    page.keyboard.press("/")
+    assert _focused_is_box(page)
+    expect(box).to_have_value("")                                      # the "/" was the shortcut, not text
+    box.fill(word)
+    people_found = page.locator(f'{RESULTS} .topsearch-item[data-kind="person"]')
+    expect(people_found).to_have_count(2, timeout=10000)
+    assert one["_username"] in _active_text(page)                     # the first one is ready for Enter
+    page.keyboard.press("ArrowDown")
+    assert two["_username"] in _active_text(page)
+    page.keyboard.press("ArrowDown")
+    assert two["_username"] in _active_text(page)                     # stays on the last
+    page.keyboard.press("ArrowUp")
+    assert one["_username"] in _active_text(page)
+    _shot(page, "desktop-results.png")
+    # Enter opens the card: the name, Message, and no Call while calls are off.
+    page.keyboard.press("ArrowDown")
+    page.keyboard.press("Enter")
+    card = page.locator(CARD)
+    expect(card).to_be_visible()
+    expect(card.locator(".topsearch-card-name")).to_have_text(two["_username"])
+    expect(card.locator('[data-action="message"]')).to_be_focused()
+    calls = page.evaluate("() => !!(window.Chat.config().settings || {}).calls")      # off unless turned on
+    expect(card.locator('[data-action="call"]')).to_have_count(1 if calls else 0)
+    _shot(page, "desktop-card.png")
+    # Escape: the card closes and the cursor is back in the box with its list; again, the list; again, the box.
+    page.keyboard.press("Escape")
+    expect(card).to_have_count(0)
+    assert _focused_is_box(page)
+    expect(page.locator(RESULTS)).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(page.locator(RESULTS)).to_be_hidden()
+    page.keyboard.press("Escape")
+    assert not _focused_is_box(page)
+    # Ctrl+K comes back to it; Message opens the conversation on the Chats page.
+    page.keyboard.press("Control+k")
+    assert _focused_is_box(page)
+    expect(people_found).to_have_count(2)                              # the list again, with the text kept
+    assert one["_username"] in _active_text(page)
+    page.keyboard.press("Enter")
+    expect(card.locator(".topsearch-card-name")).to_have_text(one["_username"])
+    card.locator('[data-action="message"]').click()
+    expect(card).to_have_count(0)
+    expect(page.locator("#chats-section")).to_be_visible(timeout=10000)
+    expect(page.locator(".chat-head-title")).to_have_text(one["_username"], timeout=10000)
+    expect(box).to_have_value("")
+    # The conversation is the one the API knows between the two, made once.
+    convs = _ok(ada.get("/chat/conversations"))["conversations"]
+    direct = [c for c in convs if c["kind"] == "direct" and one["id"] in {m["id"] for m in c["members"]}]
+    assert len(direct) == 1
+    expect(page.locator(".chat-item.is-active")).to_have_attribute("data-conversation-id", direct[0]["id"])
+    assert errors == []
+
+
+def test_call_is_offered_while_calls_are_on(page: Page, people, errors, calls_turned_on):
+    word = _word()
+    _, ada_u = people("ada")
+    _, bob_u = people(word)
+    page.set_viewport_size({"width": 1440, "height": 900})
+    _login(page, ada_u["_username"], ada_u["_password"])
+    box = page.locator(BOX)
+    expect(box).to_be_visible(timeout=10000)
+    box.fill(word)
+    expect(page.locator(f'{RESULTS} .topsearch-item[data-kind="person"]')).to_have_count(1, timeout=10000)
+    box.press("Enter")
+    expect(page.locator(f'{CARD} .topsearch-card-name')).to_have_text(bob_u["_username"])
+    expect(page.locator(f'{CARD} [data-action="call"]')).to_be_visible()
+    _shot(page, "desktop-card-calls-on.png")
+    assert errors == []
+
+
+def test_a_channel_found_opens_its_room_on_it(page: Page, people, errors):
+    word = _word()
+    ada, ada_u = people("ada")
+    room = _ok(ada.post("/rooms", json={"name": f"Falcon {word}"}))
+    rid = room["id"]
+    _ok(ada.post(f"/rooms/{rid}/channels", json={"name": f"Plans {word}", "people": []}))
+    _ok(ada.post(f"/rooms/{rid}/channels", json={"name": f"Board {word}", "people": []}))
+    _login(page, ada_u["_username"], ada_u["_password"])
+    box = page.locator(BOX)
+    expect(box).to_be_visible(timeout=10000)
+    box.fill(f"plans {word}")
+    found = page.locator(f'{RESULTS} .topsearch-item[data-kind="channel"]')
+    expect(found).to_have_count(1, timeout=10000)
+    expect(found).to_contain_text(f"Falcon {word}")
+    box.press("Enter")
+    expect(page.locator("#rooms-section")).to_be_visible(timeout=10000)
+    expect(page.locator(".rooms-room-name")).to_have_text(f"Falcon {word}", timeout=10000)
+    expect(page.locator(".rooms-channel-item.active")).to_contain_text(f"Plans {word}", timeout=10000)
+    # Another channel of the same room, from the Rooms page itself.
+    box.fill(f"board {word}")
+    expect(found).to_have_count(1, timeout=10000)
+    found.click()
+    expect(page.locator(".rooms-channel-item.active")).to_contain_text(f"Board {word}", timeout=10000)
+    assert errors == []
+
+
+def test_on_a_phone_the_box_opens_across_the_top_bar(page: Page, people, errors):
+    word = _word()
+    _, ada_u = people("ada")
+    _, bob_u = people(word)
+    host, _ = people(word + "x")
+    room = _ok(host.post("/rooms", json={"name": "Harbour"}))
+    _ok(host.post(f"/rooms/{room['id']}/members", json={"user_id": ada_u["id"], "role": "member"}))
+    _ok(host.post(f"/rooms/{room['id']}/channels", json={"name": f"Deck {word}", "people": [ada_u["id"]]}))
+    page.set_viewport_size({"width": 390, "height": 844})
+    _login(page, ada_u["_username"], ada_u["_password"])
+    opener = page.locator("#topsearch-open")
+    expect(opener).to_be_visible(timeout=10000)
+    expect(page.locator(BOX)).to_be_hidden()
+    opener.click()
+    box = page.locator(BOX)
+    expect(box).to_be_visible()
+    assert _focused_is_box(page)
+    width = page.evaluate("() => document.getElementById('topsearch-panel').getBoundingClientRect().width")
+    assert width >= 389, width                                         # edge to edge
+    box.fill(word)
+    expect(page.locator(f'{RESULTS} .topsearch-item')).to_have_count(3, timeout=10000)   # two people, one channel
+    _shot(page, "phone-results.png")
+    page.locator(f'{RESULTS} .topsearch-item[data-kind="person"]', has_text=bob_u["_username"]).click()
+    expect(page.locator(f"{CARD} .topsearch-card-name")).to_have_text(bob_u["_username"])
+    _shot(page, "phone-card.png")
+    page.locator(f"{CARD} .topsearch-card-close").click()
+    expect(page.locator(CARD)).to_have_count(0)
+    page.locator("#topsearch-close").click()
+    expect(box).to_be_hidden()
+    expect(opener).to_be_visible()
+    assert errors == []
+
+
+def test_someone_from_outside_is_offered_their_rooms_channels_only(page: Page, people, errors):
+    word = _word()
+    ada, _ = people("ada")
+    dom = f"{uuid.uuid4().hex[:10]}.example"
+    _, eve_u = people("eve", role="external", domain=dom)
+    _, bob_u = people(word)
+    room = _ok(ada.post("/rooms", json={"name": f"Supplier {word}"}))
+    rid = room["id"]
+    _ok(ada.post(f"/rooms/{rid}/allow", json={"kind": "domain", "value": dom}))
+    _ok(ada.post(f"/rooms/{rid}/members", json={"user_id": eve_u["id"], "role": "member"}))
+    _ok(ada.post(f"/rooms/{rid}/channels", json={"name": f"Quotes {word}", "people": [eve_u["id"]]}))
+    _login(page, eve_u["_username"], eve_u["_password"])
+    box = page.locator(BOX)
+    expect(box).to_be_visible(timeout=10000)
+    expect(box).to_have_attribute("placeholder", "Search channels")
+    box.fill(word)
+    expect(page.locator(f'{RESULTS} .topsearch-item[data-kind="channel"]')).to_have_count(1, timeout=10000)
+    expect(page.locator(f'{RESULTS} .topsearch-item[data-kind="person"]')).to_have_count(0)
+    assert bob_u["_username"] not in page.locator(RESULTS).text_content()
+    assert errors == []
