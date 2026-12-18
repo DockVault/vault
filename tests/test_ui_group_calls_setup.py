@@ -8,6 +8,7 @@ Real browsers, each with a fake microphone and camera:
     the offer that lost, reaching the other side late, is not applied;
   * an offer that is lost is offered again, more than once, until the pair connects;
   * a pair that cannot connect says so on the tile, on both sides, and its button starts the pair over;
+  * one network outage uses one try, so the pair comes back by itself when the network does;
   * a connection that drops (the network changed) is set up again within seconds;
   * a camera the browser may not use: one joins with sound only;
   * a microphone unplugged during the call gives way to the browser's other one;
@@ -540,6 +541,61 @@ def test_a_pair_that_cannot_connect_says_so_on_the_tile_and_its_button_tries_aga
     _sound_flows(b)
     assert [e for e in errors if "Failed to load resource" not in e] == [], errors
 
+
+SET_STATE = """([id, state]) => {
+    const pc = window.GroupCalls._state.call.people.get(id).pc;
+    if (state) Object.defineProperty(pc, 'connectionState', { get: () => state, configurable: true });
+    else delete pc.connectionState;                     // the real state again
+    pc.dispatchEvent(new Event('connectionstatechange'));
+}"""
+
+
+def test_one_network_outage_uses_one_try_and_the_pair_comes_back_by_itself(browsers, trio):
+    """bob's connection to ada drops (reported disconnected, then failed a moment later, by the same change of
+    network) and nothing bob sends gets through for about 45 s. bob's page offers again once for that drop, not once
+    for each report, so it has a try left when the network is back: the pair comes back without anyone pressing
+    anything, and the tile never says it cannot reach ada."""
+    ada, bob, _ = trio
+    title, _ = _team(trio)
+    errors = []
+    a, b = (_clocked_page(br, u, errors) for br, u in zip(browsers[:2], trio[:2]))
+    for p in (a, b):
+        _open(p, title)
+    _start(a)
+    _join_button(b).click()
+    _connected_within([a, b], 20)
+    offers = []
+
+    def lost(route):                                 # the network is down: nothing bob sends arrives
+        route.fulfill(status=200, content_type="application/json", body="{}")
+    b.route("**/chat/group-calls/*/signal", lost)
+    note = b.locator(f".group-call-tile[data-user='{ada['id']}'] .group-call-unreachable")
+    tries = "(id) => window.GroupCalls._state.call.people.get(id).retries"
+    b.evaluate(SET_STATE, [ada["id"], "disconnected"])
+    b.clock.fast_forward(4100)
+    b.wait_for_timeout(1500)
+    assert b.evaluate(tries, ada["id"]) == 1          # offered again for the drop
+    b.evaluate(SET_STATE, [ada["id"], "failed"])      # the browser's own verdict on the same drop
+    b.wait_for_timeout(1500)
+    assert b.evaluate(tries, ada["id"]) == 1
+    b.clock.fast_forward(21000)                       # that offer unanswered: one more try
+    b.wait_for_timeout(1500)
+    b.unroute("**/chat/group-calls/*/signal")         # the network is back
+    b.on("request", lambda r: offers.append(1) if r.url.endswith("/signal") and _offer_in(r.post_data) else None)
+    b.clock.fast_forward(21000)
+    end = time.monotonic() + 15
+    while b.evaluate("(id) => window.GroupCalls._state.call.people.get(id).pc.signalingState", ada["id"]) != "stable":
+        assert time.monotonic() < end, "no offer was answered once the network was back"
+        b.wait_for_timeout(200)
+    assert offers
+    expect(note).to_be_hidden()
+    b.evaluate(SET_STATE, [ada["id"], None])
+    _connected_within([a, b], 20)
+    before = a.evaluate(INBOUND_AUDIO, bob["id"])
+    a.wait_for_timeout(3000)
+    assert a.evaluate(INBOUND_AUDIO, bob["id"]) > before + 2000      # bob is heard again
+    expect(note).to_be_hidden()
+    assert errors == [], errors
 
 def test_with_video_calls_off_a_group_call_connects_with_sound(browsers, trio, admin):
     _set_call_video(admin, False)

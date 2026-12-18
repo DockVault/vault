@@ -716,6 +716,7 @@
 
     async function offer(call, peer) {
         peer.offerer = true;
+        peer.offeredAt = Date.now();
         try {
             const o = await peer.pc.createOffer();
             await peer.pc.setLocalDescription(o);
@@ -734,8 +735,13 @@
             if (G.call !== call || call.people.get(peer.userId) !== peer) return;
             const s = peer.pc.connectionState;
             if (s === 'connected') return;
-            // Still finding its way (a slow relay path): one more period before starting over.
-            if (s === 'connecting' && !peer.waitedOnce) { peer.waitedOnce = true; watchConnect(call, peer); return; }
+            // Answered and still finding its way (a slow relay path): one more period before starting over. An
+            // offer never answered is not waited on twice.
+            if (s === 'connecting' && peer.pc.signalingState === 'stable' && !peer.waitedOnce) {
+                peer.waitedOnce = true;
+                watchConnect(call, peer);
+                return;
+            }
             peer.waitedOnce = false;
             retry(call, peer);
         }, CONNECT_MS);
@@ -744,12 +750,19 @@
     function retry(call, peer) {
         if (!peer.offerer) return;
         if (G.call !== call || call.people.get(peer.userId) !== peer) return;
+        // An offer made for this drop is still on its way, unanswered and recent: the browser saying the same drop
+        // again (disconnected, then failed) is not a new try. One network outage uses one try, not all of them.
+        if (peer.offeredAt && Date.now() - peer.offeredAt < CONNECT_MS && peer.pc.signalingState === 'have-local-offer') {
+            if (!peer.connectTimer) watchConnect(call, peer);
+            return;
+        }
         if (peer.retries >= MAX_RETRIES) {
             // Tried enough: the tile says so, with a button to start the pair over.
             if (!peer.connected) { peer.unreachable = true; render(call); }
             return;
         }
         peer.retries += 1;
+        peer.offeredAt = Date.now();
         (async () => {
             // The settings read again first: an offer with a picture, once video calls were turned off, is refused.
             const cfg = await freshConfig();
