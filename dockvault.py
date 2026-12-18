@@ -2808,6 +2808,22 @@ def internal_tls_word_known(env):
     return value == value.strip() and value.lower() in INTERNAL_TLS_ON_WORDS + INTERNAL_TLS_OFF_WORDS
 
 
+# The shortest REDIS_PASSWORD the tool accepts with encryption on (its own are 48 hexadecimal characters).
+REDIS_PASSWORD_MIN = 16
+
+
+def redis_password_problem(password):
+    """Why ``password`` (.env's REDIS_PASSWORD, not empty) cannot guard the cache with encryption on, or None: a
+    control character (a line break would end the cache's configuration line), or fewer than REDIS_PASSWORD_MIN
+    characters (anyone who reaches the cache could guess it). Never says the password. Pure."""
+    text = str(password or "")
+    if any(ord(c) < 32 or ord(c) == 127 for c in text):
+        return "has a control character in it (a tab or a line break, for example)"
+    if len(text) < REDIS_PASSWORD_MIN:
+        return "is shorter than %d characters" % REDIS_PASSWORD_MIN
+    return None
+
+
 def env_key_count(text, key):
     """How many lines of the .env ``text`` set ``key``, each read as parse_env reads a line. Pure."""
     count = 0
@@ -9391,6 +9407,12 @@ class DockVault:
                                 "folders to the mapped user, or turn this off (python3 dockvault.py tls off)."
                                 % (TLS_DIR, TLS_DIR), "yellow"))
             return False
+        weak = None if password_missing else redis_password_problem(env.get("REDIS_PASSWORD"))
+        if weak:
+            print(pal.paint("  INTERNAL_TLS is on, and REDIS_PASSWORD in .env %s. Set a longer one (an empty line gets "
+                            "a random one), or turn this off (python3 dockvault.py tls off). Nothing was started."
+                            % weak, "red"))
+            return False
         if password_missing:
             self._set_env_key(self._env_path(), "REDIS_PASSWORD", gen_hex(24))
             print(pal.paint("  INTERNAL_TLS is on and REDIS_PASSWORD was empty: .env now holds a random one (the cache "
@@ -9645,6 +9667,12 @@ class DockVault:
             print(pal.paint("  Not turned on: .env gives REDIS_PASSWORD from a file (REDIS_PASSWORD_FILE), which the "
                             "cache's container does not read. Put the password in REDIS_PASSWORD first. Nothing was "
                             "changed.", "yellow"))
+            return False
+        weak = (env.get("REDIS_PASSWORD") or "").strip() and redis_password_problem(env.get("REDIS_PASSWORD"))
+        if weak:
+            print(pal.paint("  Not turned on: REDIS_PASSWORD in .env %s, and with encryption on it is all that keeps "
+                            "the cache from anyone who reaches it. Set a longer one (an empty line gets a random "
+                            "one) first. Nothing was changed." % weak, "yellow"))
             return False
         image = (env.get("DOCKVAULT_IMAGE") or "").strip() or LOCAL_IMAGE
         tls_dir = self._tls_folder_ready(image)

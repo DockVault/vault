@@ -189,7 +189,8 @@ With encryption off that stops nothing. With it on, the tool gives them back to 
 the deployment's own image (no network, only the capabilities that takes), or, where it cannot (a rootless engine),
 says the command: `sudo chown -R "$(id -u):$(id -g)" tls`.
 
-By hand, without the tool: put `INTERNAL_TLS=on` and a `REDIS_PASSWORD` (any long random string) in `.env`, make the
+By hand, without the tool: put `INTERNAL_TLS=on` and a `REDIS_PASSWORD` (any long random string; the tool refuses
+one under 16 characters or with a control character in it, such as a line break) in `.env`, make the
 files with the deployment's image, and recreate:
 
 ```bash
