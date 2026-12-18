@@ -167,7 +167,8 @@ jobs:
           JWT_SECRET_KEY="$(openssl rand -hex 32)"
           VAULT_DB_PASSWORD="$(openssl rand -hex 16)"
           ADMIN_PASSWORD="$(openssl rand -base64 24)"
-          for value in "$ENCRYPTION_KEY" "$JWT_SECRET_KEY" "$VAULT_DB_PASSWORD" "$ADMIN_PASSWORD"; do
+          REDIS_PASSWORD="$(openssl rand -hex 24)"
+          for value in "$ENCRYPTION_KEY" "$JWT_SECRET_KEY" "$VAULT_DB_PASSWORD" "$ADMIN_PASSWORD" "$REDIS_PASSWORD"; do
             echo "::add-mask::${value}"
           done
           {
@@ -197,6 +198,10 @@ jobs:
             # A real storage ceiling, so the suite exercises the bounded admin limit
             # (the panel offers 0..MAX_STORAGE_GB) rather than only the unlimited default.
             echo "MAX_STORAGE_GB=64"
+            # As a new setup runs: the database and the cache serve TLS only, the vault checks their
+            # certificates, and the cache requires its password.
+            echo "INTERNAL_TLS=on"
+            echo "REDIS_PASSWORD=${REDIS_PASSWORD}"
           } > .env
           {
             echo "VAULT_ADMIN_USER=admin"
@@ -213,7 +218,18 @@ jobs:
         # Measured at 42 seconds. Same reasoning as the step below: a stalled pull or build should
         # say so rather than being read later as a slow test suite.
         timeout-minutes: 20
-        run: docker compose up -d --build
+        run: |
+          set -euo pipefail
+          docker compose build
+          # The database's and the cache's certificates (INTERNAL_TLS=on), made by the image just built, the
+          # way dockvault.py makes them.
+          mkdir -p tls/ca tls/db tls/redis
+          chmod 700 tls tls/db tls/redis
+          chmod 755 tls/ca
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --user "$(id -u):$(id -g)" -v "$PWD/tls:/tls" --entrypoint python dockvault-vault:latest \
+            -m app.core.internal_tls ensure /tls
+          docker compose up -d --build
 
       - name: Wait for the API health gate
         shell: bash
@@ -429,7 +445,8 @@ jobs:
           JWT_SECRET_KEY="$(openssl rand -hex 32)"
           VAULT_DB_PASSWORD="$(openssl rand -hex 16)"
           ADMIN_PASSWORD="$(openssl rand -base64 24)"
-          for value in "$ENCRYPTION_KEY" "$JWT_SECRET_KEY" "$VAULT_DB_PASSWORD" "$ADMIN_PASSWORD"; do
+          REDIS_PASSWORD="$(openssl rand -hex 24)"
+          for value in "$ENCRYPTION_KEY" "$JWT_SECRET_KEY" "$VAULT_DB_PASSWORD" "$ADMIN_PASSWORD" "$REDIS_PASSWORD"; do
             echo "::add-mask::${value}"
           done
           {
@@ -459,6 +476,10 @@ jobs:
             # A real storage ceiling, so the suite exercises the bounded admin limit
             # (the panel offers 0..MAX_STORAGE_GB) rather than only the unlimited default.
             echo "MAX_STORAGE_GB=64"
+            # As a new setup runs: the database and the cache serve TLS only, the vault checks their
+            # certificates, and the cache requires its password.
+            echo "INTERNAL_TLS=on"
+            echo "REDIS_PASSWORD=${REDIS_PASSWORD}"
           } > .env
           {
             echo "VAULT_ADMIN_USER=admin"
@@ -475,7 +496,18 @@ jobs:
         # Measured at 42 seconds. Same reasoning as the step below: a stalled pull or build should
         # say so rather than being read later as a slow test suite.
         timeout-minutes: 20
-        run: docker compose up -d --build
+        run: |
+          set -euo pipefail
+          docker compose build
+          # The database's and the cache's certificates (INTERNAL_TLS=on), made by the image just built, the
+          # way dockvault.py makes them.
+          mkdir -p tls/ca tls/db tls/redis
+          chmod 700 tls tls/db tls/redis
+          chmod 755 tls/ca
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --user "$(id -u):$(id -g)" -v "$PWD/tls:/tls" --entrypoint python dockvault-vault:latest \
+            -m app.core.internal_tls ensure /tls
+          docker compose up -d --build
 
       - name: Wait for the API health gate
         shell: bash

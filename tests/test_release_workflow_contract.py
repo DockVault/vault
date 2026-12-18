@@ -284,6 +284,33 @@ def test_publication_needs_the_suite_and_the_configuration_scenarios():
         assert scenario_file in scenario_runs, scenario_file
 
 
+def test_the_full_suite_runs_with_encrypted_database_and_cache_connections():
+    """The suite's stack, the shards' and the configuration scenarios' alike, runs as a new setup does: INTERNAL_TLS=on
+    with a cache password (masked like the other credentials), and the certificates made by the image just built, with
+    no network and no capabilities, before the stack starts. A stack with it off still runs in the tests that boot an
+    install from before it (the upgrade drills, the encryption's own live tests)."""
+    import yaml
+
+    jobs = yaml.safe_load(_TESTS)["jobs"]
+
+    for job in ("integration", "scenarios"):
+        runs = [step.get("run", "") for step in jobs[job]["steps"]]
+        written = next(run for run in runs if "} > .env" in run)
+        lines = [line.strip() for line in written.splitlines()]
+        assert 'echo "INTERNAL_TLS=on"' in lines and 'echo "REDIS_PASSWORD=${REDIS_PASSWORD}"' in lines, job
+        masked = next(line for line in lines if line.startswith("for value in"))
+        assert '"$REDIS_PASSWORD"' in masked.split("; do")[0].split(), job
+        start = next(run for run in runs if "docker compose up -d --build" in run)
+        commands = [line.strip() for line in start.replace("\\\n", " ").splitlines() if line.strip()]
+        maker = next(i for i, line in enumerate(commands) if "-m app.core.internal_tls ensure /tls" in line)
+        up = commands.index("docker compose up -d --build")
+        assert commands.index("docker compose build") < maker < up, (job, commands)
+        words = commands[maker].split()
+        for flag in (["--network", "none"], ["--cap-drop", "ALL"], ["--read-only"], ["--entrypoint", "python"]):
+            assert any(words[i:i + len(flag)] == flag for i in range(len(words))), (job, flag, words)
+        assert "dockvault-vault:latest" in words, job
+
+
 def test_each_reusable_gate_checks_out_and_verifies_the_requested_sha():
     preflight = (_WORKFLOWS / "preflight.yml").read_text(encoding="utf-8")
     # Called by Tests on a candidate and inside a release, so it gates the published commit too.
