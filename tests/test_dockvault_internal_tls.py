@@ -1081,9 +1081,11 @@ def test_update_writes_the_cache_password_before_its_stages_and_finishes_after_t
     assert password < legs < text.index("self._finish_update(tag)")
 
 
-def _finish_update_tool(tmp_path, monkeypatch, env_text, healthy=True, outcome="on"):
+def _finish_update_tool(tmp_path, monkeypatch, env_text, healthy=True, outcome="on", engine="plain"):
     tool = _tool(tmp_path, env_text)
     seen = []
+    monkeypatch.setattr(dv, "docker_engine_kind", lambda *a, _k=engine, **k: _k)
+    monkeypatch.setattr(dv, "docker_desktop", lambda kind: kind == "desktop")
     monkeypatch.setattr(tool, "_wait_secure_healthy", lambda profiles: seen.append("healthy?") or healthy)
     monkeypatch.setattr(tool, "_turn_internal_tls_on",
                         lambda automatic=False, unproven=False: seen.append(("turn on", automatic)) or outcome)
@@ -1123,16 +1125,46 @@ def test_update_finishes_or_undoes_a_switch_an_earlier_run_left(tmp_path, monkey
     assert seen == [("finish", True), "sign in"]
 
 
-@pytest.mark.parametrize("env_text, tag, healthy, said", [
-    ("INTERNAL_TLS=off\nREDIS_PASSWORD=cache-password-x16\n", "v0.40.0", True, True),     # an explicit off: kept, and said
-    ("REDIS_PASSWORD=cache-password-x16\n", "v0.39.1", True, False),                       # a release without it
-    ("REDIS_PASSWORD=cache-password-x16\n", "v0.40.0", False, False),                      # not healthy: nothing is turned on
+@pytest.mark.parametrize("env_text, tag, healthy, said, engine", [
+    ("INTERNAL_TLS=off\nREDIS_PASSWORD=cache-password-x16\n", "v0.40.0", True, True, "plain"),   # an explicit off: kept, and said
+    ("REDIS_PASSWORD=cache-password-x16\n", "v0.39.1", True, False, "plain"),                     # a release without it
+    ("REDIS_PASSWORD=cache-password-x16\n", "v0.40.0", False, False, "plain"),                    # not healthy: nothing is turned on
+    ("REDIS_PASSWORD=cache-password-x16\n", "v0.40.0", True, True, "desktop"),                    # Docker Desktop: not proven there
 ])
-def test_update_does_not_turn_it_on_where_it_must_not(tmp_path, monkeypatch, capsys, env_text, tag, healthy, said):
-    tool, seen = _finish_update_tool(tmp_path, monkeypatch, env_text, healthy=healthy)
+def test_update_does_not_turn_it_on_where_it_must_not(tmp_path, monkeypatch, capsys, env_text, tag, healthy, said,
+                                                      engine):
+    tool, seen = _finish_update_tool(tmp_path, monkeypatch, env_text, healthy=healthy, engine=engine)
     tool._finish_update(tag)
     assert ("turn on", True) not in seen and ("sign in" in seen) is healthy
-    assert ("tls on turns them on" in capsys.readouterr().out) is said
+    out = capsys.readouterr().out
+    assert ("tls on turns them on" in out) is said
+    assert ("Docker Desktop" in out) is (engine == "desktop")
+    if engine == "desktop":
+        assert "INTERNAL_TLS" not in dv.parse_env((tmp_path / ".env").read_text(encoding="utf-8")), "left with no line"
+
+
+@pytest.mark.parametrize("env_text, engine, expected, asked", [
+    ("", "desktop", "off", True),                       # no line, Docker Desktop: off, as setup, and said
+    ("", "plain", "on", True),                          # no line elsewhere: on
+    ("INTERNAL_TLS=on\n", "desktop", "on", False),      # the source's own word is kept; the engine is not asked
+    ("INTERNAL_TLS=off\n", "plain", "off", False),
+])
+def test_a_new_volume_set_leaves_it_off_on_docker_desktop_as_setup_does(tmp_path, monkeypatch, capsys, env_text,
+                                                                       engine, expected, asked):
+    tool = _tool(tmp_path, env_text)
+    seen = []
+    monkeypatch.setattr(dv, "docker_engine_kind", lambda *a, **k: seen.append("asked") or engine)
+    monkeypatch.setattr(dv, "docker_desktop", lambda kind: kind == "desktop")
+    cfg = tool._new_set_config(dv.parse_env(env_text), "dockvault-x1", "x1")
+    assert cfg["internal_tls"] == expected and (seen == ["asked"]) is asked
+    assert ("Docker Desktop" in capsys.readouterr().out) is (expected == "off" and asked)
+    assert dv.new_set_config({}, "dockvault-x1", "x1")["internal_tls"] == "on"
+    assert dv.new_set_config({}, "dockvault-x1", "x1", desktop=True)["internal_tls"] == "off"
+    # Both places that make a new set go through the helper that asks.
+    import re
+    source = (ROOT / "dockvault.py").read_text(encoding="utf-8")
+    assert len(re.findall(r"self\._new_set_config\(", source)) == 2
+    assert re.findall(r"[^\w]new_set_config\(", source) == [" new_set_config(", " new_set_config("], "def and helper only"
 
 
 def _flat_section(path, heading):

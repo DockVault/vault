@@ -3110,6 +3110,13 @@ def internal_tls_status_lines(env, dates, now=None, lines=1):
     return lines
 
 
+# What setup, update and a new volume set say on Docker Desktop, where encrypted connections to the database and the
+# cache are not proven yet: they are not turned on there by this tool alone.
+DESKTOP_TLS_OFF = ("This is Docker Desktop, where encrypted connections to the database and the cache are not proven "
+                   "yet: they stay off for now (INTERNAL_TLS=off). python3 dockvault.py tls on turns them on once the "
+                   "deployment runs (and puts them back off if the vault does not come up with them).")
+
+
 def internal_tls_due(env, version):
     """Whether update turns INTERNAL_TLS on: the deployment has moved to ``version``, 0.40.0 or later, and .env has no
     INTERNAL_TLS line (an explicit one, on or off, is the operator's and kept). Pure."""
@@ -4154,11 +4161,12 @@ def refuse_an_admin_surface_that_is_none(env, pal):
         raise SystemExit(2)
 
 
-def new_set_config(current_env, new_prefix, new_id):
+def new_set_config(current_env, new_prefix, new_id, desktop=False):
     """Config for a FRESH set (born together with its own .env): keep the current .env's NON-secret
     settings (server, admin, ports, mode, flags) but generate BRAND-NEW secrets - a new set is new
     data, so it must get its own ENCRYPTION_KEY / DB password - and stamp the new volume prefix +
-    deployment id. The paired secrets and volumes are created together, upholding the bundle invariant."""
+    deployment id. The paired secrets and volumes are created together, upholding the bundle invariant.
+    ``desktop``: Docker runs as Docker Desktop, where a source .env with no INTERNAL_TLS line gives off (as setup)."""
     def truthy(k):
         return (current_env.get(k) or "").strip().lower() in ("1", "true", "yes", "on")
     # A new set is a new admin. Carry the source .env's admin password if it still has one, but a
@@ -4170,9 +4178,10 @@ def new_set_config(current_env, new_prefix, new_id):
         "server_name": current_env.get("SERVER_NAME") or _allowed_hosts_name(current_env.get("ALLOWED_HOSTS")) or "localhost",
         "encryption_key": gen_fernet_key(), "jwt_secret_key": gen_hex(32),
         "vault_db_password": gen_hex(16), "redis_password": gen_hex(24),
-        # Encrypted database and cache connections: as the source .env has them, on when it says nothing.
-        "internal_tls": "on" if internal_tls_on(current_env) or not (current_env.get("INTERNAL_TLS") or "").strip()
-        else "off",
+        # Encrypted database and cache connections: as the source .env has them; when it says nothing, on, except on
+        # Docker Desktop (not proven there yet, as setup).
+        "internal_tls": "on" if internal_tls_on(current_env) or (
+            not (current_env.get("INTERNAL_TLS") or "").strip() and not desktop) else "off",
         "admin_username": current_env.get("ADMIN_USERNAME") or "admin",
         "admin_email": current_env.get("ADMIN_EMAIL") or "admin@example.com",
         "admin_password": src_admin_pw or gen_hex(12),
@@ -8674,10 +8683,7 @@ class DockVault:
                             "yellow"))
         elif docker_desktop(kind):
             internal_tls = "off"
-            print(pal.paint("  This is Docker Desktop, where encrypted connections to the database and the cache are not "
-                            "proven yet: they stay off for now (INTERNAL_TLS=off). python3 dockvault.py tls on turns "
-                            "them on once the deployment runs (and puts them back off if the vault does not come up "
-                            "with them).", "yellow"))
+            print(pal.paint("  " + DESKTOP_TLS_OFF, "yellow"))
 
         return {
             "server_name": server,
@@ -10240,7 +10246,7 @@ class DockVault:
         new_id = gen_deployment_id()
         new_prefix = "%s-%s" % (DEFAULT_PROJECT, new_id)
         archived = None if current_env_is_fresh else self._archive_env(volume_prefix(env))
-        cfg = new_set_config(env, new_prefix, new_id)
+        cfg = self._new_set_config(env, new_prefix, new_id)
         if write_env(self._env_path(), build_env_lines(cfg)):
             note = "  Authored a fresh set '%s' (new volumes + secrets); starting it." % new_prefix
             if archived:
@@ -11808,7 +11814,7 @@ class DockVault:
         new_id = gen_deployment_id()
         new_prefix = "%s-%s" % (DEFAULT_PROJECT, new_id)
         archived = self._archive_env(volume_prefix(env)) if env else None
-        cfg = new_set_config(env, new_prefix, new_id)
+        cfg = self._new_set_config(env, new_prefix, new_id)
         if write_env(self._env_path(), build_env_lines(cfg)):
             print(pal.paint("  Wrote a fresh .env for set '%s' (restricted to your user)." % new_prefix, "green"))
         else:
@@ -12424,6 +12430,14 @@ class DockVault:
 
         self._finish_update(tag)
 
+    def _new_set_config(self, env, new_prefix, new_id):
+        """new_set_config for this host: where the source .env has no INTERNAL_TLS line, whether Docker runs as Docker
+        Desktop is asked (only then), and an off for that reason is said."""
+        desktop = not (env.get("INTERNAL_TLS") or "").strip() and docker_desktop(docker_engine_kind())
+        if desktop:
+            print(self.pal.paint("  " + DESKTOP_TLS_OFF, "yellow"))
+        return new_set_config(env, new_prefix, new_id, desktop=desktop)
+
     def _finish_update(self, tag):
         """The end of update, once every stage ran: whether the new version is healthy; then encrypted connections to
         the database and the cache, turned on where .env has no line for them (_turn_internal_tls_on puts .env and
@@ -12448,7 +12462,10 @@ class DockVault:
         print(pal.paint("\n  Update to %s: %s.\n" % (tag, "healthy" if healthy else "NOT healthy - check the logs"),
                         "green" if healthy else "red"))
         env = self._load_env()
-        if healthy and internal_tls_due(env, tag):
+        if healthy and internal_tls_due(env, tag) and docker_desktop(docker_engine_kind()):
+            # Not proven on Docker Desktop: not switched by update alone, as setup leaves it off there.
+            print(pal.paint("  " + DESKTOP_TLS_OFF.replace(" (INTERNAL_TLS=off)", ""), "yellow"))
+        elif healthy and internal_tls_due(env, tag):
             if self._turn_internal_tls_on(automatic=True) == "down":
                 raise SystemExit(1)
         elif healthy and parse_semver(tag) and parse_semver(tag) >= INTERNAL_TLS_SINCE and not internal_tls_on(env):
