@@ -896,7 +896,10 @@ def leave_group_call(call_id: uuid.UUID, body: CallDevice, request: Request,
     left = list(out.gone)
     if out.left_now:
         left.append((current_user.id, body.device))
-    _group_told(db, request, current_user, out.call, left=left, ended=out.ended_now)
+    # A leave by someone with no place in the call (gone silent, or moved to another tab) that finds everyone in it
+    # silent ends the call as the server's, as alive does: this person's leave only noticed it.
+    _group_told(db, request, current_user if out.left_now else None, out.call, left=left, ended=out.ended_now,
+                outcome="everyone silent")
     return {"call": group_calls.call_dict(db, out.call, current_user.id)}
 
 

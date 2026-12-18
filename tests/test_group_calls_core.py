@@ -922,6 +922,29 @@ def test_a_call_found_with_everyone_silent_in_a_members_request_is_ended_by_the_
     assert kw["actor"] is None
 
 
+def test_a_leave_by_someone_with_no_place_that_finds_everyone_silent_is_recorded_as_the_servers_end(
+        team, monkeypatch):
+    """ada left; bob's tab then went silent. dee, a member whose page still shows the call though she holds no place
+    in it, presses Leave: the call ends there, and the record says the server ended it (everyone silent), not dee."""
+    from app.api import chat_router
+    w = team
+    route, rows, sent = _routes(w, monkeypatch)
+    route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("adaa")), who=w.ada)
+    call_id = _in_call(w)
+    route(chat_router.join_group_call, call_id, chat_router.CallDevice(device=tab("bobb")), who=w.bob)
+    route(chat_router.leave_group_call, call_id, chat_router.CallDevice(device=tab("adaa")), who=w.ada)
+    _age_places(w, call_id, w.bob, seconds=60)
+    sent.clear()
+    route(chat_router.leave_group_call, call_id, chat_router.CallDevice(device=tab("deee")), who=w.dee)
+    with _db(w) as db:
+        assert db.get(m.ChatGroupCall, call_id).state == gc.ENDED
+    assert rows("chat_group_call") == []
+    [(user, _status, details)] = rows("chat_group_call_closed")
+    assert user is None and details["outcome"] == "everyone silent"
+    [kw] = [kw for ev, _ids, kw in sent if ev == "ended"]
+    assert kw["actor"] is None
+
+
 def test_someone_removed_from_the_group_or_leaving_it_is_out_of_its_call_at_once(team, monkeypatch):
     """ada removes cy from the group, then bob leaves it, during a call: each is out of the call in that same
     request (the others are told which tab to drop), not when someone's tab next says it is there."""
