@@ -918,6 +918,28 @@ def test_a_call_found_with_everyone_silent_in_a_members_request_is_ended_by_the_
     assert kw["actor"] is None
 
 
+def test_someone_removed_from_the_group_or_leaving_it_is_out_of_its_call_at_once(team, monkeypatch):
+    """ada removes cy from the group, then bob leaves it, during a call: each is out of the call in that same
+    request (the others are told which tab to drop), not when someone's tab next says it is there."""
+    from app.api import chat_router
+    w = team
+    route, rows, sent = _routes(w, monkeypatch)
+    route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("adaa")), who=w.ada)
+    call_id = _in_call(w)
+    for who in (w.bob, w.cy, w.dee):
+        route(chat_router.join_group_call, call_id, chat_router.CallDevice(device=tab(str(who)[:4])), who=who)
+    sent.clear()
+    with _db(w) as db:
+        chat_router.remove_person(w.gid, w.cy, None, current_user=_me(db, w.ada), db=db)
+    assert _in(w, call_id) == sorted(str(u) for u in (w.ada, w.bob, w.dee))
+    assert [(ids, kw["device"]) for ev, ids, kw in sent if ev == "left" and kw.get("device")] == [
+        ({str(u) for u in (w.ada, w.bob, w.dee)}, tab(str(w.cy)[:4]))]
+    with _db(w) as db:
+        chat_router.leave_conversation(w.gid, None, current_user=_me(db, w.bob), db=db)
+    assert _in(w, call_id) == sorted(str(u) for u in (w.ada, w.dee))
+    assert [(u, d["outcome"]) for u, _, d in rows("chat_group_call_left")] == [("cy", "taken out"), ("bob", "taken out")]
+
+
 def test_someone_no_longer_in_the_conversation_looking_at_a_call_changes_nothing(team, monkeypatch):
     """cy was removed from the group and holds no place in its call. Her request about the call is refused as if it
     did not exist, before anything is locked or swept: the silent places stay for the people of the call to sweep,

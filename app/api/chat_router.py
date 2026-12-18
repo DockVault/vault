@@ -277,6 +277,7 @@ def remove_person(conversation_id: uuid.UUID, user_id: uuid.UUID, request: Reque
     _audit(db, request, current_user, "chat_person_removed", resource_id=conversation_id,
            details={"target_user_id": str(user_id)})
     chat.nudge(before, conversation_id, "members", actor=current_user.id)
+    group_calls_member_gone(db, user_id, actor=current_user, request=request)
     return {"status": "removed"}
 
 
@@ -293,6 +294,7 @@ def leave_conversation(conversation_id: uuid.UUID, request: Request, current_use
         _raise(exc)
     _audit(db, request, current_user, "chat_left", resource_id=conversation_id)
     chat.nudge(before, conversation_id, "members", actor=current_user.id)
+    group_calls_member_gone(db, current_user.id, actor=current_user, request=request)
     return {"status": "left"}
 
 
@@ -773,13 +775,30 @@ def group_calls_lost_standing(db, user_id, places, *, actor=None, request=None) 
             if out is None:
                 continue
             left = list(out.gone)
-            seen = {(str(u), d) for u, d in left}
-            left += [(user_id, d) for d in devices if (str(user_id), d) not in seen]   # a deleted account's places
+            if db.get(User, user_id) is None:
+                # A deleted account's places went with it, before any sweep could end them: told from what was read.
+                seen = {(str(u), d) for u, d in left}
+                left += [(user_id, d) for d in devices if (str(user_id), d) not in seen]
             group_calls.audit_gone(db, out.call, left)
             _group_told(db, request, actor, out.call, left=left, ended=out.ended_now)
         except Exception as exc:  # noqa: BLE001 -- the account's change stands; the call is swept at its next look
             db.rollback()
             print(f"⚠ group call place not ended: {type(exc).__name__}")
+
+
+def group_calls_member_gone(db, user_id, *, actor=None, request=None) -> None:
+    """After someone was removed from a group or a room, or left one, and that was committed: their places in group
+    calls where they no longer count end at once and the others are told (group_calls_lost_standing), so the others'
+    pages drop their connection now rather than at the next look. A place where they still count stays.
+    Best-effort."""
+    try:
+        places = group_calls.places_of(db, user_id)
+    except Exception as exc:  # noqa: BLE001 -- the change stands; the call is swept at its next look
+        db.rollback()
+        print(f"⚠ group call places not read: {type(exc).__name__}")
+        return
+    if places:
+        group_calls_lost_standing(db, user_id, places, actor=actor, request=request)
 
 
 def _group_joined(user, view) -> JSONResponse:

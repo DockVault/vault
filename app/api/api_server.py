@@ -8479,9 +8479,10 @@ def _account_lost_standing(db, user, *, actor, because) -> _LostStanding:
         from app.core import tripwire_expected
         tripwire_expected.drop_for_account(db, user.id, actor=actor)
     # Its places in group calls, read now (a deleted account's go with it): ended after the commit, so the others'
-    # pages drop its connection at once rather than when its tab goes silent (_announce_lost_standing).
+    # pages drop its connection at once rather than when its tab goes silent (_announce_lost_standing). A demotion
+    # ends only a place it no longer counts in (made an account from outside the vault, which uses no chat).
     in_calls = []
-    if because in ("deactivated", "locked", "deleted") and getattr(user, "id", None) is not None:
+    if because in ("demoted", "deactivated", "locked", "deleted") and getattr(user, "id", None) is not None:
         from app.core import group_calls
         in_calls = group_calls.places_of(db, user.id)
     return _LostStanding(withdrawn, keys, in_calls, getattr(user, "id", None), actor)
