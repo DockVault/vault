@@ -156,7 +156,7 @@ def test_a_guest_views_a_read_only_rooms_file_and_is_offered_no_download(page: P
     rid = room["id"]
     _ok(ada.post(f"/rooms/{rid}/allow", json={"kind": "domain", "value": dom}))
     _ok(ada.post(f"/rooms/{rid}/members", json={"user_id": eve_u["id"], "role": "member"}))
-    vault = _ok(ada.post(f"/rooms/{rid}/vaults", json={"name": "Term sheets"}))
+    vault = _ok(ada.post(f"/rooms/{rid}/vaults", json={"name": "Term sheets"}))["vaults"][0]
     r = ada.post(f"/vaults/{vault['id']}/files", files=[("files", ("terms.txt", b"the price is 12", "text/plain"))])
     assert r.status_code in (200, 201), r.text
     _ok(ada.patch(f"/rooms/{rid}/vaults/{vault['id']}", json={"read_only": True}))
@@ -168,6 +168,8 @@ def test_a_guest_views_a_read_only_rooms_file_and_is_offered_no_download(page: P
     expect(card).to_contain_text("view in the browser, no downloads")
     card.locator("button", has_text="Open").click()
     expect(page.locator("#vault-view-title")).to_have_text("Term sheets", timeout=10000)
+    # The header is drawn before the vault's access is known; its files only once it is. Ask after they are listed.
+    expect(page.get_by_text("terms.txt", exact=True).first).to_be_visible(timeout=10000)
     assert page.evaluate("() => [vaultCapAllowed('file.download'), allowBulkSelect()]") == [False, False]
     page.get_by_text("terms.txt", exact=True).first.click()
     expect(page.locator("#file-preview-body")).to_contain_text("the price is 12", timeout=10000)
