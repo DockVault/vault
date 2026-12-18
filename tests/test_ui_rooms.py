@@ -145,7 +145,7 @@ def test_someone_from_outside_sees_only_their_rooms(page: Page, people, errors, 
     expect(page.locator(".rooms-tabs .tab-btn", has_text="Invitations")).to_have_count(0)
     expect(page.locator(".rooms-tabs .tab-btn", has_text="Settings")).to_have_count(0)
     page.locator(".rooms-tabs .tab-btn", has_text="Files").click()
-    card = page.locator(".rooms-card", has_text=vault["name"])
+    card = page.locator(".rooms-card", has_text="Files of #General")      # the channel's vault, named for it
     expect(card).to_be_visible()
     # Back from the files is the room again, never the vault list, which is not a page of theirs: nothing asks for it.
     asked = []
