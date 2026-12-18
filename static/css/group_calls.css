@@ -24,6 +24,11 @@
 .group-call-card-icon .icon { width: 17px; height: 17px; }
 .group-call-card-words { min-width: 0; flex: 1; }
 .group-call-card-title { font-weight: 600; font-size: var(--text-sm, .875rem); }
+.group-call-preview {
+    display: inline-block; margin-left: .5rem; padding: 0 .375rem; border-radius: 999px; vertical-align: middle;
+    font-size: var(--text-xs, .75rem); font-weight: 500; line-height: 1.25rem; white-space: nowrap;
+    color: var(--text-secondary); border: 1px solid var(--border-color, currentColor);
+}
 .group-call-card-sub {
     color: var(--text-secondary); font-size: var(--text-xs, .75rem);
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;

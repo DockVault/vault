@@ -207,10 +207,13 @@ are written at the release. Going back to 0.39.0 needs no restore and no row in 
 chats, so these rows are not read there and open nothing again, and the database's own cascades remove a deleted
 account's or conversation's rows; a call left going on is ended by the sweep once this release runs again.
 
-## 5a. Group calls (experimental)
+## 5a. Group calls (preview)
 
-Off by default (`chat_group_calls_enabled`, which needs calls on), and never offered in a personal workspace. Up to
-six people, in a group conversation or a room's channel. Each browser connects to each other one (a mesh): the one
+A preview in 0.40.0: the setting reads "Group calls (preview)", and the start buttons and the call's card carry a
+"Preview" mark. Off by default (`chat_group_calls_enabled`, which needs calls on), and never offered in a personal
+workspace. At most six people, in a group conversation or a room's channel. There is no media server: each person
+sends their sound and picture to every other person in the call, so a phone on mobile data, or any slow connection,
+may struggle as the call grows. Each browser connects to each other one (a mesh): the one
 who joins offers to each person already in the call, so for each two people exactly one side offers. A person holds
 one place at a time, across two-person and group calls; a reload or another window moves the place there. The place
 of someone removed from the conversation counts no more at once, and is ended by the next request that looks.

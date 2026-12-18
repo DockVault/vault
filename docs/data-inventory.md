@@ -1077,8 +1077,9 @@ Chats and each person's main vault:
   other's address. The audit log records each call's end (`chat_call`: the conversation, audio or video, how it ended
   and its length).
 - `chat_group_calls`, `chat_group_call_participants` (see [Access and collaboration](#access-and-collaboration)):
-  group calls of up to six people in a group conversation or a room's channel (experimental: off until an
-  administrator turns them on, and never in a personal workspace). The record is who took part, when they joined and
+  group calls of up to six people in a group conversation or a room's channel (a preview: off until an
+  administrator turns them on, and never in a personal workspace; each person sends their sound and picture to
+  every other person, so a phone on mobile data may struggle). The record is who took part, when they joined and
   left, and each one's tab name; each browser connects to each other one, encrypted, never through the server, and
   nothing is recorded. The setup messages go to the addressed tab only, and only between people in the same call; the
   tabs are told only to the people in the call. The audit log records each person's join (`chat_group_call_joined`:

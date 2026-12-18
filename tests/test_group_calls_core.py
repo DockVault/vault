@@ -127,12 +127,14 @@ def _age_places(w, call_id, who=None, seconds=gc.STALE_SECONDS + 5):
 
 # --------------------------------------------------------------------------- who may take part
 
-def test_group_calls_are_experimental_off_by_default_and_pinned_off_in_personal_workspaces():
+def test_group_calls_are_a_preview_off_by_default_and_pinned_off_in_personal_workspaces():
     from app.core import deployment_profile as dp
     from app.core import settings_registry as reg
     reg.all_specs()
     spec = reg.spec_for(cs.GROUP_CALLS)
-    assert spec.default is False and spec.label == "Group calls (experimental)" and spec.page == cs.PAGE
+    assert spec.default is False and spec.label == "Group calls (preview)" and spec.page == cs.PAGE
+    # What an administrator reads before turning it on: the cap, and what a mesh asks of each person's connection.
+    assert "at most 6" in spec.help and "every other person" in spec.help and "mobile data" in spec.help
     assert spec.step_up == cs.STEP_UP
     assert dp.REGISTERED[cs.GROUP_CALLS] is False
 

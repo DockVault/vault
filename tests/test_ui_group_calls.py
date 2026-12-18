@@ -130,14 +130,16 @@ def test_three_people_call_reload_and_leave(browsers, trio):
     for p in (a, b, d):
         _open(p, title)
 
-    # ada starts; the others see the card and join.
+    # ada starts; the others see the card and join. Group calls are a preview, and both say so.
     expect(a.locator(".group-call-start-btn", has_text="Start a group call")).to_be_visible()
+    expect(a.locator(".group-call-start .group-call-preview")).to_have_text("Preview")
     a.locator(".group-call-start-btn", has_text="Start a group call").click()
     expect(a.locator(".group-call-stage")).to_be_visible(timeout=15000)
     for p in (b, d):
         card = p.locator(".group-call-card")
         expect(card).to_be_visible(timeout=15000)
         expect(card).to_contain_text("A group call is going on")
+        expect(card.locator(".group-call-card-title .group-call-preview")).to_have_text("Preview")
         card.get_by_role("button", name="Join", exact=True).click()
         expect(p.locator(".group-call-stage")).to_be_visible(timeout=15000)
     _mesh([a, b, d])

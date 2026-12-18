@@ -216,7 +216,9 @@
             ic.appendChild(icon(card && card.kind === 'video' ? 'video' : 'phone'));
             const words = el('div', 'group-call-card-words');
             const count = card ? card.people.length : (G.call ? G.call.people.size + 1 : 1);
-            words.appendChild(el('div', 'group-call-card-title', mine ? 'You are in this group call' : 'A group call is going on'));
+            const title = el('div', 'group-call-card-title', mine ? 'You are in this group call' : 'A group call is going on');
+            title.appendChild(previewMark());
+            words.appendChild(title);
             const names = card ? card.people.map((p) => (String(p.user_id) === me() ? 'You' : nameOf(cid, p.user_id))) : [];
             words.appendChild(el('div', 'group-call-card-sub',
                 `${count} of ${(card && card.max_people) || 6}` + (names.length ? ' · ' + names.join(', ') : '')));
@@ -255,7 +257,15 @@
             start.appendChild(smallButton('btn btn-sm btn-ghost group-call-start-btn', 'With video', 'video',
                 () => startCall(cid, 'video')));
         }
+        start.appendChild(previewMark());
         bar.appendChild(start);
+    }
+
+    // Group calls are a preview: said beside the start buttons and on the card.
+    function previewMark() {
+        const m = el('span', 'group-call-preview', 'Preview');
+        m.title = 'Group calls are a preview: at most 6 people, and each one sends their sound and picture to every other one.';
+        return m;
     }
 
     // ------------------------------------------------------------------ media

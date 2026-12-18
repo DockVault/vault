@@ -100,11 +100,11 @@ _spec(CALL_SCREEN, "bool", True, "Showing a screen in calls",
 _spec(CALL_RELAY_ONLY, "bool", False, "Hide network addresses in calls",
       "Every call goes through the call relay, so neither side learns the other's network address. Needs the call "
       "relay (CALL_TURN_URLS); while it is not set up, this changes nothing.", level=registry.ADVANCED)
-_spec(GROUP_CALLS, "bool", False, "Group calls (experimental)",
-      "Whether the people of a group conversation or a room's channel may call together, up to 6 at once. Needs "
-      "calls turned on. Each browser connects to each of the others, so every person sends their sound and picture "
-      "once per other person: on a slow connection, keep group calls small. Off until an administrator turns it "
-      "on.")
+_spec(GROUP_CALLS, "bool", False, "Group calls (preview)",
+      "A preview: whether the people of a group conversation or a room's channel may call together, at most 6 at "
+      "once. Needs calls turned on. There is no media server: each person sends their sound and picture to every "
+      "other person in the call, so a phone on mobile data, or any slow connection, may struggle as the call grows. "
+      "Off until an administrator turns it on.")
 _spec(GROUPS, "bool", True, "Group chats",
       "Whether people may make group conversations.", level=registry.ADVANCED)
 _spec(MAX_GROUP, "int", 50, "Most people in a group",
