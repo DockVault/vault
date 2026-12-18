@@ -18,6 +18,10 @@ browsers' setup messages, each from one participant's tab to another participant
   whenever the call is next looked at, under its lock, so no timer runs on the server).
 - ``signal``: a setup message from the sender's tab to one other participant's tab, only while both are in the call
   and still members of its conversation, of the shapes WebRTC writes (app/core/calls.py clean_signal).
+- ``share``: the tab of a person in the call begins or stops showing its screen. One person at a time, read under the
+  call's locks, so two people pressing at once cannot both begin; refused while showing a screen is turned off. The
+  share ends with the place: the tab stops, moves to another tab, leaves, goes silent, or its person no longer counts
+  (removed, suspended), and with the call. The screen itself goes between the browsers, as the picture does.
 
 One call at a time for a person, across both kinds: a group call is refused to someone in a two-person call or
 calling someone, and app/core/calls.py refuses a two-person call to someone in a group call. Both take the person's
@@ -117,6 +121,13 @@ BUSY_TWO = "You are in a call already, maybe in another window. Hang up there fi
 BUSY_GROUP = "You are in another group call. Leave it first."
 ENDED_TEXT = "This call has ended."
 NOT_IN_CALL = "You are not in this call."
+NOT_FROM_HERE = "You are not in this call from this window."
+SHARING_OFF = "Showing a screen is turned off on this vault."
+
+
+def sharing_taken(name: str) -> str:
+    """The refusal to someone who would show their screen while ``name`` shows theirs."""
+    return f"{name} is showing their screen. One person at a time can show a screen in a group call."
 
 
 class Joined(NamedTuple):
@@ -387,6 +398,8 @@ def _take_place(db, me, call, device, now) -> tuple:
         old = place.device
         for extra in mine[1:]:
             extra.left_at = now
+        if old != device:
+            place.sharing_at = None             # the screen was shown from the tab the place moves from
         place.device = device
         place.seen_at = now
         return (old if old != device else None), gone
@@ -523,9 +536,11 @@ def _leave_locked(db, me, call, device, now, *, sweep: bool = True) -> Left:
     return Left(call, left, was == ACTIVE and call.state == ENDED, tuple(gone), taken=taken)
 
 
-def alive(db, me, call_id, device: str) -> Left:
+def alive(db, me, call_id, device: str, *, sharing: Optional[bool] = None) -> Left:
     """This tab is still in the call. Answers the call as it stands; a person no longer a member of the conversation
-    (removed, the room left or closed) is taken out of the call here."""
+    (removed, the room left or closed) is taken out of the call here. ``sharing`` False: the tab shows no screen
+    (its stop may have been lost on the way), and its place shows none from now; also so while showing a screen is
+    turned off."""
     require(me)
     device = calls._device(device)
     from app.core.models import ChatGroupCall, ChatGroupCallParticipant as P
@@ -576,6 +591,8 @@ def alive(db, me, call_id, device: str) -> Left:
             # or once no place is spared for silent any more).
             continue
         place.seen_at = now
+        if sharing is False or not cs.value(cs.CALL_SCREEN):
+            place.sharing_at = None
     gone, taken = _sweep_why(db, call, now)
     return Left(call, False, was == ACTIVE and call.state == ENDED, tuple(gone), taken=taken)
 
@@ -633,13 +650,59 @@ def signal(db, me, call_id, device: str, to_user, to_device: str, data) -> Signa
     now = datetime.utcnow()
     places = _present(db, call, now)
     if not any(str(p.user_id) == str(me.id) and p.device == device for p in places):
-        raise chat.ChatError(409, "You are not in this call from this window.")
+        raise chat.ChatError(409, NOT_FROM_HERE)
     target = calls._uuid(to_user, "No such person in this call.")
     if str(target) == str(me.id):
         raise chat.ChatError(400, "A setup message goes to another person in the call.")
     if not any(str(p.user_id) == str(target) and p.device == to_device for p in places):
         raise chat.ChatError(409, "That person is not in this call from that window.")
     return Signal(call, target, to_device, cleaned)
+
+
+def _sharer(places):
+    """The place showing its screen among ``places`` (those that count now), or None; none while showing a screen is
+    turned off."""
+    if not cs.value(cs.CALL_SCREEN):
+        return None
+    shown = [p for p in places if p.sharing_at is not None]
+    return min(shown, key=lambda p: p.sharing_at) if shown else None
+
+
+def share(db, me, call_id, device: str, on: bool, *, ip=None):
+    """This tab begins (``on``) or stops showing its screen in the call. Begun only while showing a screen is on,
+    and only while nobody else in the call shows one (409, naming them), read under the call's locks (the
+    conversation's, then the call's row) so two people pressing at once cannot both begin. Stopping is always allowed
+    to a member, as leaving is. Each time a person begins, an audit row (``SCREEN_ACTION``, by them, at ``ip``) commits
+    with it; not again while it goes on, and not when it ends (it ends with their place, or when they stop). Answers
+    the call."""
+    from app.core.models import ChatGroupCall
+    if on:
+        require(me)
+    device = calls._device(device)
+    peek = db.get(ChatGroupCall, calls._uuid(call_id))
+    _member_or_404(db, me, peek)
+    call = _locked_call(db, call_id)
+    _member_or_404(db, me, call)                          # again, under the locks
+    if call.state != ACTIVE:
+        raise chat.ChatError(409, ENDED_TEXT)
+    now = datetime.utcnow()
+    places = _present(db, call, now)
+    mine = next((p for p in places if str(p.user_id) == str(me.id) and p.device == device), None)
+    if mine is None:
+        raise chat.ChatError(409, NOT_FROM_HERE)
+    if not on:
+        mine.sharing_at = None
+        return call
+    if not cs.value(cs.CALL_SCREEN):
+        raise chat.ChatError(403, SHARING_OFF)
+    other = _sharer([p for p in places if p is not mine])
+    if other is not None:
+        name = chat._usernames(db, [other.user_id]).get(str(other.user_id)) or "Someone"
+        raise chat.ChatError(409, sharing_taken(name))
+    if mine.sharing_at is None:
+        mine.sharing_at = now
+        audit(db, SCREEN_ACTION, call, user=me, ip=ip, add_only=True)
+    return call
 
 
 def relay_for(db, me, call_id) -> list:
@@ -667,10 +730,11 @@ def current_for(db, me, conversation_id):
 
 def call_dict(db, call, me_id=None, now=None) -> dict:
     """The call as a member of its conversation sees it. The tabs of the people in it (needed to address setup
-    messages) are given only to someone in the call."""
+    messages), and who shows their screen, are given only to someone in the call."""
     now = now or datetime.utcnow()
     places = _present(db, call, now) if call.state == ACTIVE else []
     inside = me_id is not None and any(str(p.user_id) == str(me_id) for p in places)
+    shown = _sharer(places) if inside else None
     people = []
     for p in places:
         row = {"user_id": str(p.user_id), "joined_at": chat._iso(p.joined_at)}
@@ -688,6 +752,7 @@ def call_dict(db, call, me_id=None, now=None) -> dict:
         "people": people,
         "max_people": MAX_PEOPLE,
         "you_in": inside,
+        "sharing": str(shown.user_id) if shown is not None else None,
         "alive_seconds": ALIVE_SECONDS,
     }
 
@@ -809,6 +874,7 @@ LEFT_ACTION = "chat_group_call_left"
 ENDED_ACTION = "chat_group_call"
 CLOSED_ACTION = "chat_group_call_closed"      # ended by the server: no one acted
 REFUSED_ACTION = "chat_group_call_refused"
+SCREEN_ACTION = "chat_group_call_screen_shown"
 
 
 def refusal_reason(exc) -> str:

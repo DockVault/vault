@@ -16,7 +16,10 @@
     start holds, then sees the call it deletes with the channel, so its people can be told it ended. Read before
     that lock, the call was not there yet, went with the channel all the same, and nobody was told;
   * a post to a room's channel while the channel is being deleted: the post waits for the channel's lock the deletion
-    holds, then finds the channel gone and is answered that it is no such conversation, not with a server error.
+    holds, then finds the channel gone and is answered that it is no such conversation, not with a server error;
+  * two people press to show their screen at once: one shows it, the other is told who does. The first marks its
+    place and holds until the second is seen waiting for a row lock; the second then finds the first's share and is
+    refused. Without the locks both found none and both showed a screen.
 
 Each race fails the same way if the second request is never seen waiting: it is let through to take its place, and
 the counts show what it did. Run as processes of their own, as two web workers would.
@@ -204,6 +207,8 @@ _RUN = textwrap.dedent('''
             gone = rooms.delete_channel(db, user, room_id, channel_id)
             out = {{"call": str(gone.call[0].id) if gone.call else None,
                    "told": sorted(str(u) for u in gone.call[2]) if gone.call else []}}
+        elif action == "share":
+            out = {{"call": str(group_calls.share(db, user, uuid.UUID(arg), device, True).id)}}
         else:
             j = group_calls.join(db, user, uuid.UUID(arg), device)
             out = {{"call": str(j.call.id), "created": j.created}}
@@ -298,6 +303,26 @@ def test_two_people_taking_the_last_place_at_once_one_has_it(pg_url, tmp_path):
     assert a == {"call": str(call), "created": False}
     assert b == {"status": 409, "detail": group_calls.FULL}
     assert fay in live and gus not in live
+    assert how == "waiting"                                              # the interleaving was forced
+
+
+@pytest.mark.docker
+def test_two_people_showing_a_screen_at_once_one_does(pg_url, tmp_path):
+    engine = create_engine(pg_url)
+    with engine.begin() as c:
+        ann, ben, cy = _people(c, "ann", "ben", "cy")
+        conv = _group(c, ann, ben, cy)
+        call = _call_with(c, conv, ann, [ann, ben, cy])
+        name = c.execute(text("SELECT username FROM users WHERE id = :u"), {"u": ann}).scalar()
+    a, b, how = _race(pg_url, tmp_path, ("share", ann, call, "tab-" + ann.hex[:8]),
+                      ("share", ben, call, "tab-" + ben.hex[:8]), _ROW_WAIT)
+    with engine.begin() as c:
+        shown = c.execute(text("SELECT user_id FROM chat_group_call_participants WHERE call_id = :c "
+                               "AND sharing_at IS NOT NULL"), {"c": call}).scalars().all()
+    engine.dispose()
+    assert shown == [ann]                                                # one screen, not two
+    assert a == {"call": str(call)}
+    assert b == {"status": 409, "detail": group_calls.sharing_taken(name)}
     assert how == "waiting"                                              # the interleaving was forced
 
 

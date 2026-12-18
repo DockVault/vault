@@ -200,13 +200,14 @@ with the chat's messages (`chat_retention_days`). Never the content. See `docs/d
 
 `chat_group_calls` and `chat_group_call_participants`: a group call (its conversation, who started it, audio or
 video, when it began and ended) and each person's place in it (their tab name, when they joined, were last heard
-from and left). Kept and deleted as `chat_calls`; a call everyone left without a word (every place silent for ten
+from and left, and since when that tab showed its screen, while it did). Kept and deleted as `chat_calls`; a call everyone left without a word (every place silent for ten
 minutes) is ended by the pruner on every pass (it deletes nothing, so neither the chat's retention nor the hold switch
 stops it).
 
 The release that ships this adds three tables, `chat_calls`, `chat_group_calls` and `chat_group_call_participants`,
 made at the first start (new tables need no step of `_run_lightweight_migrations`, which adds columns to tables that
-exist). Its entry in `docs/upgrade-matrix.json` (the version's notes, their "Schema:" sentence) and its release notes
+exist; a column added since to `chat_group_call_participants`, `sharing_at`, is added there for a database an
+earlier build of this release made). Its entry in `docs/upgrade-matrix.json` (the version's notes, their "Schema:" sentence) and its release notes
 are written at the release. Going back to 0.39.1 needs no restore and no row in `data_requirements`: 0.39.1 serves no
 chats, so these rows are not read there and open nothing again, and the database's own cascades remove a deleted
 account's or conversation's rows; a call left going on is ended by the sweep once this release runs again.

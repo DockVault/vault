@@ -2226,8 +2226,9 @@ class ChatGroupCall(Base):
 class ChatGroupCallParticipant(Base):
     """One person's place in a group call: the browser tab they are in it from (``device``, a random name the tab
     picked, so setup messages reach that tab only), when they joined, their tab's last sign of life (``seen_at``:
-    a tab silent for group_calls.STALE_SECONDS has left) and when they left. Deleted with the call and with the
-    account."""
+    a tab silent for group_calls.STALE_SECONDS has left), since when that tab shows its screen (``sharing_at``: one
+    person at a time in a call; the share ends with the place) and when they left. Deleted with the call and with
+    the account."""
     __tablename__ = 'chat_group_call_participants'
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -2236,6 +2237,7 @@ class ChatGroupCallParticipant(Base):
     device = Column(String(32), nullable=False)
     joined_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     seen_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    sharing_at = Column(DateTime, nullable=True)
     left_at = Column(DateTime, nullable=True)
 
     __table_args__ = (

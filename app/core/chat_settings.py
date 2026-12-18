@@ -97,7 +97,8 @@ _spec(CALLS, "bool", False, "Calls (experimental)",
 _spec(CALL_VIDEO, "bool", True, "Video in calls",
       "Whether calls may carry the camera's picture. Off: audio calls only.")
 _spec(CALL_SCREEN, "bool", True, "Showing a screen in calls",
-      "Whether people may show their screen, a window or a browser tab during a call.")
+      "Whether people may show their screen, a window or a browser tab during a call, between two people and in "
+      "group calls. In a group call one person at a time shows a screen, sent once to each other person.")
 _spec(CALL_RELAY_ONLY, "bool", False, "Hide network addresses in calls",
       "Every call goes through the call relay, so neither side learns the other's network address. Needs the call "
       "relay (CALL_TURN_URLS); while it is not set up, this changes nothing.", level=registry.ADVANCED)

@@ -32383,6 +32383,8 @@ END $$;""",
             # Files in a room's channel: the state "ref" and each row's sent_file_id (CHAT_ATTACHMENT_REFERENCES_DDL).
             # Before the kept tables' install below, which gives held_chat_attachments the same column.
             *CHAT_ATTACHMENT_REFERENCES_DDL,
+            # A group call's screen being shown (app/core/group_calls.py share), on a table an earlier build made.
+            "ALTER TABLE chat_group_call_participants ADD COLUMN IF NOT EXISTS sharing_at TIMESTAMP",
             # A secure room's vaults (app/core/rooms.py): no owner, the room's id, the channel's for a channel's vault.
             # The owner stays required for every other vault: the check constraint, added once.
             # Each foreign key in a guarded statement of its own, as for the channels' room_id above.

@@ -5,6 +5,8 @@
     target is refused, the alive answer lists who is in, and the call ends when the last one leaves;
   * refusals: group calls off (the setting), a direct conversation, someone not in the conversation (answered as if
     the call did not exist), a call joined from a second tab moves the place there.
+  * showing a screen: one person at a time (the next is told who), the alive answer says who and whether showing a
+    screen is still on, a stop frees it for the next, and it is refused while turned off.
 """
 import subprocess
 import time
@@ -154,3 +156,42 @@ def test_forgetting_the_step_ups_forgets_only_the_test_administrators(admin):
     finally:
         subprocess.run(["docker", "exec", REDIS, "redis-cli", "del", key], capture_output=True, text=True,
                        timeout=30)
+
+
+SCREEN_KEY = "chat_call_screen_share"
+
+
+def _set_screen(admin, c, value):
+    r = put_chat_setting(admin, SCREEN_KEY, value)
+    assert r.status_code == 200, r.text
+    end = time.monotonic() + 30
+    while sum(_ok(c.get("/chat/calls/config")).get("screen_share") is value for _ in range(4)) < 4:
+        assert time.monotonic() < end, f"showing a screen was not turned {'on' if value else 'off'}"
+        time.sleep(0.5)
+
+
+def test_one_person_at_a_time_shows_a_screen(admin, people):
+    ca, ada = people("Ada")
+    cb, bob = people("Bob")
+    cid = _start(ca, bob["id"], title="Screens")["id"]
+    call = _ok(_start_call(ca, cid))["call"]
+    _ok(cb.post(f"/chat/group-calls/{call['id']}/join", json={"device": TAB_B}))
+    screen = f"/chat/group-calls/{call['id']}/screen"
+    try:
+        assert _ok(ca.post(screen, json={"device": TAB_A, "on": True}))["call"]["sharing"] == str(ada["id"])
+        r = cb.post(screen, json={"device": TAB_B, "on": True})
+        assert r.status_code == 409 and r.json()["detail"].startswith(ada["_username"] + " is showing their screen")
+        seen = _ok(cb.post(f"/chat/group-calls/{call['id']}/alive", json={"device": TAB_B}))
+        assert seen["call"]["sharing"] == str(ada["id"]) and seen["screen_share"] is True
+        # Her stop was lost on the way: her tab's next word says it shows none.
+        _ok(ca.post(f"/chat/group-calls/{call['id']}/alive", json={"device": TAB_A, "sharing": False}))
+        assert _ok(cb.post(screen, json={"device": TAB_B, "on": True}))["call"]["sharing"] == str(bob["id"])
+        _ok(cb.post(screen, json={"device": TAB_B, "on": False}))
+        _set_screen(admin, ca, False)
+        r = ca.post(screen, json={"device": TAB_A, "on": True})
+        assert r.status_code == 403, r.text
+        assert _ok(ca.post(f"/chat/group-calls/{call['id']}/alive", json={"device": TAB_A}))["screen_share"] is False
+    finally:
+        _set_screen(admin, ca, True)
+        for c, tab in ((ca, TAB_A), (cb, TAB_B)):
+            c.post(f"/chat/group-calls/{call['id']}/leave", json={"device": tab})

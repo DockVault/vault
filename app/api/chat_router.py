@@ -757,6 +757,16 @@ class GroupSignal(BaseModel):
     data: dict
 
 
+class GroupAlive(CallDevice):
+    # False: this tab shows no screen (its stop may have been lost on the way).
+    sharing: Optional[bool] = None
+
+
+class GroupScreen(BaseModel):
+    device: str = Field(max_length=32)
+    on: bool
+
+
 def _group_ready(user) -> None:
     try:
         group_calls.require(user)
@@ -996,15 +1006,16 @@ def leave_group_call(call_id: uuid.UUID, body: CallDevice, request: Request,
 
 
 @router.post("/chat/group-calls/{call_id}/alive")
-def group_call_alive(call_id: uuid.UUID, body: CallDevice, request: Request,
+def group_call_alive(call_id: uuid.UUID, body: GroupAlive, request: Request,
                      current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """This tab is still in the call. Answers the call as it stands (who is in it), so a tab that missed a frame
-    catches up, and whether every connection goes through the relay now (turned on during the call: the page's next
-    connections do)."""
+    """This tab is still in the call. Answers the call as it stands (who is in it, who shows their screen), so a tab
+    that missed a frame catches up; whether every connection goes through the relay now (turned on during the call:
+    the page's next connections do); and whether showing a screen is still on (turned off: the page stops showing
+    one)."""
     _group_ready(current_user)
     _charge(current_user, calls.ALIVE_LIMIT)
     try:
-        out = group_calls.alive(db, current_user, call_id, body.device or "")
+        out = group_calls.alive(db, current_user, call_id, body.device or "", sharing=body.sharing)
     except chat.ChatError as exc:
         db.rollback()
         _raise(exc)
@@ -1024,7 +1035,26 @@ def group_call_alive(call_id: uuid.UUID, body: CallDevice, request: Request,
     if out.outsider:
         # No longer a member: taken out above, and told no more of the call than anyone outside it.
         _raise(chat.ChatError(404, group_calls.NOT_FOUND))
-    return {"call": group_calls.call_dict(db, out.call, current_user.id), "relay_only": calls.relay_only()}
+    return {"call": group_calls.call_dict(db, out.call, current_user.id), "relay_only": calls.relay_only(),
+            "screen_share": bool(cs.value(cs.CALL_SCREEN))}
+
+
+@router.post("/chat/group-calls/{call_id}/screen")
+def group_call_screen(call_id: uuid.UUID, body: GroupScreen, request: Request,
+                      current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """This tab begins (``on``) or stops showing its screen in the group call: one person at a time, refused while
+    someone else shows theirs (naming them) or while showing a screen is turned off. Asked once the person has chosen
+    a screen (browsers ask which only within the press); a refused person's choice is let go by the page. The screen
+    goes between the browsers; the others learn it from the sharer's page. Stopping goes through while the counts
+    cannot be kept, as a leave does."""
+    _charge(current_user, calls.ALIVE_LIMIT, frees=not body.on)
+    try:
+        call = group_calls.share(db, current_user, call_id, body.device, body.on, ip=_ip(request))
+    except chat.ChatError as exc:
+        db.rollback()
+        _raise(exc)
+    db.commit()
+    return {"call": group_calls.call_dict(db, call, current_user.id)}
 
 
 @router.get("/chat/group-calls/{call_id}/ice")
