@@ -118,13 +118,18 @@ def _in(w, call_id):
         return sorted(str(p.user_id) for p in gc._live_places(db, call_id))
 
 
-def _age_places(w, call_id, who=None, seconds=gc.STALE_SECONDS + 5):
+def _age_places(w, call_id, who=None, seconds=gc.STALE_SECONDS + 5, joined=None):
+    """Make the places of ``call_id`` (of ``who`` only, when given) last heard from ``seconds`` ago, and joined
+    ``joined`` seconds ago when given."""
     with w.engine.begin() as c:
         t = w.md.tables["chat_group_call_participants"]
         q = t.update().where(t.c.call_id == call_id)
         if who is not None:
             q = q.where(t.c.user_id == who)
-        c.execute(q.values(seen_at=datetime.utcnow() - timedelta(seconds=seconds)))
+        values = {"seen_at": datetime.utcnow() - timedelta(seconds=seconds)}
+        if joined is not None:
+            values["joined_at"] = datetime.utcnow() - timedelta(seconds=joined)
+        c.execute(q.values(**values))
 
 
 # --------------------------------------------------------------------------- who may take part
@@ -483,24 +488,43 @@ def test_a_tab_back_after_its_place_went_silent_does_not_put_its_person_in_two_c
 def test_a_tab_back_just_after_a_restart_does_not_put_its_person_in_two_calls_either(team, monkeypatch):
     """As above, but the vault restarts before ada's old tab comes back: just after a start no place is taken for
     silent, yet her old tab's place is not taken up again, since she went into another call while it was silent. It
-    ends once places are taken for silent again, and she is in one call."""
+    ends once places are taken for silent again, and she is in one call.
+
+    The other way round: her old place is still there (nobody looked at that call), and the vault is down for a
+    minute while she is in the call she went into, with bob. After the restart her tab in that call says it is there:
+    its place is taken up again, since the one elsewhere was joined before it fell silent (it says nothing about where
+    she went since). Her old tab's place is not. Once places are taken for silent again, bob's tab saying it is there
+    leaves her in his call."""
+    from app.core.models import ChatGroupCallParticipant as P
     w = team
     x, _, _ = _start(w, w.ada, w.gid, device=tab("adaold"))
     _age_places(w, x, w.ada, seconds=60)
     other = _group(w, w.ada, "other", [w.bob])
     y, _, _ = _start(w, w.ada, other, device=tab("adanew"))
+    _join(w, w.bob, y)
 
-    def seen():
+    def seen(call_id):
         with _db(w) as db:
-            return db.query(m.ChatGroupCallParticipant.seen_at).filter(
-                m.ChatGroupCallParticipant.call_id == x, m.ChatGroupCallParticipant.left_at.is_(None)).scalar()
-    before = seen()
+            return db.query(P.seen_at).filter(P.call_id == call_id, P.user_id == w.ada, P.left_at.is_(None)).scalar()
+    before = seen(x)
     gc.mark_started()                                    # the server starts again (put back after the test)
     _alive(w, w.ada, x, device=tab("adaold"))
-    assert seen() == before
+    assert seen(x) == before
     monkeypatch.setattr(gc, "_STARTED", datetime.utcnow() - timedelta(seconds=gc.STALE_SECONDS + 5), raising=False)
     with _db(w) as db:
         assert gc.live_place(db, w.ada).call_id == y and gc.live_place(db, w.ada, but_call=y) is None
+    # The other way round: x joined 4 minutes ago and silent for 3, y joined 2 minutes ago and silent for one.
+    _age_places(w, x, w.ada, seconds=180, joined=240)
+    _age_places(w, y, seconds=60, joined=120)
+    gc.mark_started()
+    before_x, before_y = seen(x), seen(y)
+    _alive(w, w.ada, y, device=tab("adanew"))
+    assert seen(y) > before_y
+    _alive(w, w.ada, x, device=tab("adaold"))
+    assert seen(x) == before_x
+    monkeypatch.setattr(gc, "_STARTED", datetime.utcnow() - timedelta(seconds=gc.STALE_SECONDS + 5), raising=False)
+    _alive(w, w.bob, y)
+    assert _in(w, y) == sorted(str(u) for u in (w.ada, w.bob))
 
 
 # --------------------------------------------------------------------------- setup messages and who sees what

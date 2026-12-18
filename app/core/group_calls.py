@@ -276,8 +276,9 @@ def _locked_call(db, call_id):
     return q.first()
 
 
-def live_place(db, user_id, now=None, *, but_call=None):
-    """The place ``user_id`` holds in a group call going on (not silent for STALE_SECONDS), or None. Read only."""
+def live_place(db, user_id, now=None, *, but_call=None, joined_after=None):
+    """The place ``user_id`` holds in a group call going on (not silent for STALE_SECONDS), or None; with
+    ``joined_after``, only one joined after that time. Read only."""
     from app.core.models import ChatGroupCall, ChatGroupCallParticipant as P
     now = now or datetime.utcnow()
     q = (db.query(P).join(ChatGroupCall, ChatGroupCall.id == P.call_id)
@@ -286,6 +287,8 @@ def live_place(db, user_id, now=None, *, but_call=None):
         q = q.filter(P.seen_at >= now - timedelta(seconds=STALE_SECONDS))
     if but_call is not None:
         q = q.filter(P.call_id != but_call)
+    if joined_after is not None:
+        q = q.filter(P.joined_at > joined_after)
     return q.first()
 
 
@@ -330,24 +333,31 @@ def take_out(db, call_id, now=None) -> Optional[Left]:
     return Left(call, False, call.state == ENDED, tuple(gone), taken=taken)
 
 
-def _not_in_another_call(db, me, now, *, but_call=None) -> None:
-    """Refused (409) while ``me`` is in a two-person call that goes on, calling someone, or in another group call.
-    Read under ``me``'s turn."""
+def _in_two_person_call(db, me, now) -> bool:
+    """Whether ``me`` is in a two-person call that goes on, or calling someone."""
     for live in calls._live(db, user_ids=[me.id]):
         if calls._over(live, now):
             continue
         if live.state == calls.ACTIVE or str(live.caller_id) == str(me.id):
-            raise chat.ChatError(409, BUSY_TWO)
+            return True
+    return False
+
+
+def _not_in_another_call(db, me, now, *, but_call=None) -> None:
+    """Refused (409) while ``me`` is in a two-person call that goes on, calling someone, or in another group call.
+    Read under ``me``'s turn."""
+    if _in_two_person_call(db, me, now):
+        raise chat.ChatError(409, BUSY_TWO)
     if live_place(db, me.id, now, but_call=but_call) is not None:
         raise chat.ChatError(409, BUSY_GROUP)
 
 
-def _in_another_call(db, me, now, *, but_call=None) -> bool:
-    try:
-        _not_in_another_call(db, me, now, but_call=but_call)
-    except chat.ChatError:
-        return True
-    return False
+def _went_into_another_call(db, me, now, *, but_call, since) -> bool:
+    """Whether ``me`` went into another call after ``since`` (when a tab of theirs fell silent): a two-person call
+    that goes on, or a place in another group call joined after it. A place held from before says nothing about where
+    they went since (a dead tab's, still there while no place is taken for silent). Read under ``me``'s turn."""
+    return (_in_two_person_call(db, me, now)
+            or live_place(db, me.id, now, but_call=but_call, joined_after=since) is not None)
 
 
 def _current(db, conversation_id):
@@ -539,9 +549,9 @@ def alive(db, me, call_id, device: str) -> Left:
     _heard(now, max((p.seen_at for p in mine), default=None))
     for place in mine:
         if (now - place.seen_at > timedelta(seconds=STALE_SECONDS)
-                and (not late or _in_another_call(db, me, now, but_call=call.id))):
-            # Gone silent, and in another call meanwhile: not heard from here, it ends as any silent place (below, or
-            # once no place is spared for silent any more).
+                and (not late or _went_into_another_call(db, me, now, but_call=call.id, since=place.seen_at))):
+            # Gone silent, and into another call meanwhile: not heard from here, it ends as any silent place (below,
+            # or once no place is spared for silent any more).
             continue
         place.seen_at = now
     gone, taken = _sweep_why(db, call, now)
