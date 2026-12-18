@@ -51,6 +51,19 @@ def run(args, **kw):
     return _spawn(args, **kw)
 
 
+def make_tls_folders(workdir):
+    """tls/ca, tls/db and tls/redis beside the stack's .env, made by the test's own user before the stack starts.
+
+    The compose files mount them, read-only, into the database, the cache and the vault (they hold the certificates of
+    the encrypted connections between them, and stay empty while INTERNAL_TLS is off). Docker makes a missing one
+    itself, as root, and the test's temporary folder could then not be removed."""
+    for name in TLS_FOLDERS:
+        os.makedirs(os.path.join(workdir, "tls", name), exist_ok=True)
+
+
+TLS_FOLDERS = ("ca", "db", "redis")
+
+
 def compose_command(project, workdir, override_name):
     """The docker compose command line for the stack in `workdir`, before its subcommand."""
     return ["docker", "compose", "-p", project, "--env-file", os.path.join(workdir, ".env"),

@@ -294,3 +294,57 @@ def test_the_rollback_drills_deadline_never_reaches_its_teardown():
     assert deadline.kwargs.get("func_only") is True, "the deadline must bound the walk alone"
     assert deadline.kwargs.get("method") == "signal", (
         "the thread method ends the process when it fires, so nothing is torn down at all")
+
+
+def _tls_mounts():
+    """The folders under tls/ that the compose files mount, by name."""
+    import pathlib
+    import re
+    deploy = pathlib.Path(__file__).resolve().parents[1] / "deploy"
+    found = set()
+    for compose in sorted(deploy.glob("docker-compose*.yml")):
+        found |= set(re.findall(r"^\s+- \.\./tls/([a-z]+):", compose.read_text(encoding="utf-8"), re.M))
+    return found
+
+
+def test_a_throwaway_stack_makes_every_tls_folder_the_compose_files_mount(tmp_path):
+    """A folder a stack mounts that is missing, Docker makes as root, and the test's temporary folder can then not be
+    removed: the stack's own user makes each of them first."""
+    mounted = _tls_mounts()
+    assert mounted == {"ca", "db", "redis"}, mounted
+    _throwaway_stack.make_tls_folders(str(tmp_path))
+    _throwaway_stack.make_tls_folders(str(tmp_path))  # again: a stack booted twice in one folder
+    assert {p.name for p in (tmp_path / "tls").iterdir() if p.is_dir()} == mounted
+
+
+# A stack this test boots lets Docker make the folders as root on purpose (an install that started its stack by hand),
+# and dockvault.py's own code then gives them back to their owner.
+_DOCKER_MAKES_THEM = {"test_dockvault_internal_tls_live.py"}
+
+
+def test_every_test_that_copies_the_compose_files_makes_the_tls_folders_before_its_stack_starts():
+    import ast
+    import pathlib
+    tests = pathlib.Path(__file__).resolve().parent
+    copying = {}
+    for path in sorted(tests.glob("*.py")):
+        source = path.read_text(encoding="utf-8")
+        if "copytree" not in source:
+            continue
+        for node in ast.walk(ast.parse(source)):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            calls = [c for c in ast.walk(node) if isinstance(c, ast.Call)]
+
+            def name(call):
+                f = call.func
+                return f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", "")
+
+            copies = [c for c in calls if name(c) == "copytree" and "deploy" in ast.unparse(c.args[0])]
+            if not copies:
+                continue
+            made = [c for c in calls if name(c) in ("make_tls_folders", "prepare_tls_folders")]
+            copying[(path.name, node.name)] = bool(made) and min(c.lineno for c in made) > copies[0].lineno
+    assert copying, "no test copies the compose files: the scan found nothing to check"
+    missing = sorted(k for k, ok in copying.items() if not ok and k[0] not in _DOCKER_MAKES_THEM)
+    assert not missing, missing

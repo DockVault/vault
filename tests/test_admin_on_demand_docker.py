@@ -55,7 +55,8 @@ from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
 
-from _throwaway_stack import compose_environment, refuse_volumes_in_use, run, stack_volumes, tear_down  # noqa: E402
+from _throwaway_stack import (compose_environment, make_tls_folders, refuse_volumes_in_use, run,  # noqa: E402
+                              stack_volumes, tear_down)
 from conftest import host_cannot_take_a_stack  # noqa: E402
 
 pytestmark = [pytest.mark.integration, pytest.mark.docker, pytest.mark.disruptive,
@@ -490,6 +491,7 @@ def _boot(tmp_path_factory):
     workdir = str(tmp_path_factory.mktemp(project))     # outside the repository: it holds the stack's secrets
     try:
         shutil.copytree(os.path.join(REPO, "deploy"), os.path.join(workdir, "deploy"))
+        make_tls_folders(workdir)
         state = Stack(workdir, project, candidate)
         volumes = stack_volumes(state.compose)
         # Refused when one of its volumes exists already: nothing was made then, and nothing is removed.

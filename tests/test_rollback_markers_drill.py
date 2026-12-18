@@ -59,7 +59,7 @@ from _bare_api_env import set_bare_api_env
 set_bare_api_env()
 
 import _release_conditions_0_37 as conditions  # noqa: E402
-from _throwaway_stack import refuse_volumes_in_use, run, stack_volumes, tear_down  # noqa: E402
+from _throwaway_stack import make_tls_folders, refuse_volumes_in_use, run, stack_volumes, tear_down  # noqa: E402
 from app.core import recording_marker  # noqa: E402
 from app.core import rollback_markers as rbm  # noqa: E402
 from conftest import ApiClient, host_cannot_take_a_stack  # noqa: E402
@@ -309,6 +309,7 @@ def _boot(tmp_path_factory):
     workdir = str(tmp_path_factory.mktemp(project))   # outside the repository: it holds the stack's secrets
     port = _free_port()
     shutil.copytree(os.path.join(REPO, "deploy"), os.path.join(workdir, "deploy"))
+    make_tls_folders(workdir)
     os.makedirs(os.path.join(workdir, "certs"))       # the layout mounts it; this stack serves plain http
     own = run(["docker", "run", "--rm", "--name", f"{project}-version", "--entrypoint", "cat", candidate,
                "/app/VERSION"], timeout=180)

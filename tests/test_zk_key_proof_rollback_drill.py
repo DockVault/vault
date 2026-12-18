@@ -35,7 +35,8 @@ import uuid
 import pytest
 
 import zk_proof_harness as harness
-from _throwaway_stack import compose_command, refuse_volumes_in_use, run, stack_volumes, tear_down
+from _throwaway_stack import (compose_command, make_tls_folders, refuse_volumes_in_use, run, stack_volumes,
+                              tear_down)
 from conftest import (
     ApiClient, ZK_ENC_NAME_STUB, ZK_EPHEMERAL_STUB, ZK_WRAPPED_DEK_STUB, ensure_ecc_keypair,
     host_cannot_take_a_stack, post_zk, put_zk, zk_chunked_upload,
@@ -84,6 +85,7 @@ def _boot_on_the_candidate(tmp_path_factory):
     workdir = str(tmp_path_factory.mktemp(project))   # outside the repository: it holds the stack's secrets
     port = 30900 + (int(uuid.uuid4().hex[:4], 16) % 200)
     shutil.copytree(os.path.join(REPO, "deploy"), os.path.join(workdir, "deploy"))
+    make_tls_folders(workdir)
     env = {
         "VAULT_DB_PASSWORD": secrets.token_hex(16),
         "ENCRYPTION_KEY": base64.urlsafe_b64encode(secrets.token_bytes(32)).decode(),

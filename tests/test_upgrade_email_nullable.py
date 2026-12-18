@@ -33,7 +33,7 @@ import pytest
 from conftest import host_cannot_take_a_stack
 import requests
 
-from _throwaway_stack import (compose_command, refuse_volumes_in_use, run, stack_volumes,
+from _throwaway_stack import (compose_command, make_tls_folders, refuse_volumes_in_use, run, stack_volumes,
                               tear_down)
 
 pytestmark = [pytest.mark.integration, pytest.mark.docker, pytest.mark.slow,
@@ -133,6 +133,7 @@ def _boot_stack(tmp_path_factory, image, prefix):
 
     # Copy the deploy compose out of the repo so the test never writes into the worktree.
     shutil.copytree(os.path.join(REPO, "deploy"), os.path.join(workdir, "deploy"))
+    make_tls_folders(workdir)
 
     env = {
         "VAULT_DB_PASSWORD": secrets.token_hex(16),
