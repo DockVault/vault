@@ -300,3 +300,30 @@ def test_the_second_factor_rule_needs_the_admins_own_second_factor(page: Page, p
     expect(switch).not_to_be_checked()
     # The browser itself reports the refused request; nothing else is written.
     assert [e for e in errors if "Failed to load resource" not in e] == []
+
+
+def test_each_room_setting_and_its_button_sit_on_one_line(page: Page, people, errors):
+    ada, ada_u = people("ada")
+    _ok(ada.post("/rooms", json={"name": "Quay room"}))
+    page.set_viewport_size({"width": 1440, "height": 900})
+    _login(page, ada_u["_username"], ada_u["_password"])
+    _open_rooms(page)
+    page.locator(".rooms-card", has_text="Quay room").click()
+    page.locator(".rooms-tabs .tab-btn", has_text="Settings").click()
+    pairs = (("Name of the room", "Rename", False), ("Most guests in this room", "Save", True),
+             ("Domain or address to let in", "Let in", False), ("Close the room by itself at", "Save the date", False),
+             ("Days to keep the room after closing", "Save the days", True))
+    for label, button, number in pairs:
+        field = page.get_by_label(label, exact=True)
+        expect(field).to_be_visible()
+        save = field.locator("xpath=following-sibling::button[1]")
+        expect(save).to_have_text(button)
+        f, b = field.bounding_box(), save.bounding_box()
+        # The button beside its field, on the field's line, at its own size (not stretched across the card) ...
+        assert abs((f["y"] + f["height"] / 2) - (b["y"] + b["height"] / 2)) < 4, (label, f, b)
+        assert b["x"] >= f["x"] + f["width"], (label, f, b)
+        assert b["width"] < 200, (label, b)
+        # ... and a number field narrow.
+        if number:
+            assert f["width"] <= 200, (label, f)
+    assert errors == []

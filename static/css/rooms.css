@@ -69,6 +69,12 @@ button.rooms-card:focus-visible { outline: 2px solid var(--brand-secondary); out
 .rooms-link { display: flex; flex-direction: column; gap: 6px; max-width: 640px; margin: 8px 0 16px; }
 .rooms-section { padding: var(--space-md, 16px); margin-bottom: var(--space-md, 16px); display: flex; flex-direction: column; gap: 8px; }
 .rooms-section .form-control { max-width: 360px; }
+.rooms-section > .btn { align-self: flex-start; }
+/* A field and its button on one line (static/js/rooms.js fieldRow), as Settings' own rows: the button its own size. */
+.rooms-field { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.rooms-field .form-control { flex: 1 1 240px; min-width: 0; }
+.rooms-field .form-control.rooms-number { flex: 0 0 auto; width: 10rem; }
+.rooms-field .btn { flex: none; }
 .rooms-section-title { margin: 0; font-size: 1.05rem; font-weight: 600; }
 .rooms-allow { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 4px; }
 .rooms-allow li { display: flex; align-items: center; gap: 8px; }

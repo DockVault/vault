@@ -747,19 +747,20 @@
         const nameInput = el('input', 'form-control');
         nameInput.value = room.name;
         nameInput.setAttribute('aria-label', 'Name of the room');
-        name.append(nameInput, btn('btn btn-secondary btn-sm', 'Rename', () => patchRoom({ name: nameInput.value.trim() })));
+        name.append(fieldRow(nameInput, btn('btn btn-secondary btn-sm', 'Rename',
+            () => patchRoom({ name: nameInput.value.trim() }))));
 
         const guests = section('Guests');
         guests.appendChild(el('p', 'text-secondary text-sm',
             `${room.guests} from outside now. The plan allows ${room.plan_guest_maximum === null || room.plan_guest_maximum === undefined ? 'any number' : room.plan_guest_maximum} in a room.`));
-        const max = el('input', 'form-control');
+        const max = el('input', 'form-control rooms-number');
         max.type = 'number';
         max.min = '0';
         max.value = room.own_guest_maximum === null || room.own_guest_maximum === undefined ? '' : String(room.own_guest_maximum);
         max.placeholder = 'The plan\'s';
         max.setAttribute('aria-label', 'Most guests in this room');
-        guests.append(max, btn('btn btn-secondary btn-sm', 'Save', () =>
-            patchRoom({ guest_maximum: max.value === '' ? 'plan' : parseInt(max.value, 10) })));
+        guests.append(fieldRow(max, btn('btn btn-secondary btn-sm', 'Save', () =>
+            patchRoom({ guest_maximum: max.value === '' ? 'plan' : parseInt(max.value, 10) }))));
 
         const allow = section('Who from outside may come in');
         allow.appendChild(el('p', 'text-secondary text-sm',
@@ -774,7 +775,7 @@
         const value = el('input', 'form-control');
         value.placeholder = 'company.example or name@company.example';
         value.setAttribute('aria-label', 'Domain or address to let in');
-        allow.append(list, value, btn('btn btn-secondary btn-sm', 'Let in', () => addAllow(value.value.trim())));
+        allow.append(list, fieldRow(value, btn('btn btn-secondary btn-sm', 'Let in', () => addAllow(value.value.trim()))));
 
         const factor = section('Second factor');
         factor.appendChild(el('p', 'text-secondary text-sm',
@@ -825,20 +826,20 @@
             when.type = 'datetime-local';
             when.value = localInput(room.closes_at);
             when.setAttribute('aria-label', 'Close the room by itself at');
-            box.append(el('label', 'text-sm', 'Close by itself at (empty: only when an admin closes it)'), when,
-                btn('btn btn-secondary btn-sm', 'Save the date', () => putLife({
-                    closes_at: when.value ? new Date(when.value).toISOString() : null })));
+            box.append(el('label', 'text-sm', 'Close by itself at (empty: only when an admin closes it)'),
+                fieldRow(when, btn('btn btn-secondary btn-sm', 'Save the date', () => putLife({
+                    closes_at: when.value ? new Date(when.value).toISOString() : null }))));
         }
-        const keep = el('input', 'form-control');
+        const keep = el('input', 'form-control rooms-number');
         keep.type = 'number';
         keep.min = '1';
         if (ceiling) keep.max = String(ceiling);
         keep.value = room.retention_days === null || room.retention_days === undefined ? '' : String(room.retention_days);
         keep.placeholder = ceiling ? `${ceiling} (this vault's longest)` : 'Until an admin deletes it';
         keep.setAttribute('aria-label', 'Days to keep the room after closing');
-        box.append(el('label', 'text-sm', 'Days to keep it after closing, then erase it'), keep,
-            btn('btn btn-secondary btn-sm', 'Save the days', () => putLife({
-                retention_days: keep.value === '' ? null : parseInt(keep.value, 10) })));
+        box.append(el('label', 'text-sm', 'Days to keep it after closing, then erase it'),
+            fieldRow(keep, btn('btn btn-secondary btn-sm', 'Save the days', () => putLife({
+                retention_days: keep.value === '' ? null : parseInt(keep.value, 10) }))));
         if (room.erasure_due_at) {
             box.appendChild(el('p', 'text-secondary text-sm', `To be erased after ${shownTime(room.erasure_due_at)}, unless a legal hold keeps it.`));
         }
@@ -930,6 +931,14 @@
             done('You are an admin of the room.');
             await openRoom(room.id);
         } catch (e) { fail(e, 'The room could not be taken over'); }
+    }
+
+    // A field and the button that saves it, on one line as the rest of Settings has them: the button keeps its own
+    // size (a card stretches what it holds), a number field is narrow.
+    function fieldRow(field, button) {
+        const row = el('div', 'rooms-field');
+        row.append(field, button);
+        return row;
     }
 
     function section(title) {
