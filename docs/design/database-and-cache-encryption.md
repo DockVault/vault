@@ -134,7 +134,9 @@ encryption on:
    `.env`). If the data folder's `pg_hba.conf` has rules the image does not write itself, it names their lines: while
    encryption is on the database uses its own rules instead (TLS and a password for every network connection, its
    local socket as before), so a client those lines let in (a backup or reporting role) must then connect that way.
-   Update leaves the switch to the operator in that case; `tls on` says the same and goes ahead.
+   Update leaves the switch to the operator in that case; `tls on` says the same and goes ahead. The same when the
+   database cannot be asked at all (it is not running, or its local socket asks for a password): update says so and
+   changes nothing, and `tls on` says it goes ahead without those two checks.
 2. **The certificates,** made with the image that runs, before anything in `.env` changes. If they cannot be made,
    nothing is changed.
 3. **A marker** beside them, `tls/switching.json`, holding what `INTERNAL_TLS` was (no line, or `off`).

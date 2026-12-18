@@ -9609,7 +9609,17 @@ class DockVault:
         env = self._load_env()
         profiles = env.get("COMPOSE_PROFILES", "combined")
         auth = self._database_auth_report()
-        if auth is not None:
+        if auth is None:
+            # Neither the md5 check nor the one for rules of the database's own could run (the database is not up, or
+            # its local socket asks for a password): update leaves it to the operator, as for rules of its own.
+            said = ("  The database could not be asked how it stores the vault's password or whether its pg_hba.conf "
+                    "has rules of its own (is it running, and does its local socket let %s in?)" % PG_USER)
+            if automatic:
+                print(pal.paint(said + ". Left unencrypted for you to decide: python3 dockvault.py tls on turns it "
+                                "on. Nothing was changed.", "yellow"))
+                return False
+            print(pal.paint(said + ": turning it on without those checks.", "yellow"))
+        else:
             own, scram = auth
             if not scram:
                 print(pal.paint("  Not turned on: the database stores the vault's password in an older form (md5), "

@@ -766,6 +766,19 @@ def test_rules_of_the_database_s_own_are_said_and_leave_update_s_turn_on_to_the_
     assert "lines 3, 9" in capsys.readouterr().out
 
 
+def test_a_database_that_cannot_be_asked_leaves_update_s_turn_on_to_the_operator(tmp_path, monkeypatch, capsys):
+    text = "COMPOSE_PROFILES=combined\nREDIS_PASSWORD=x\n"
+    tool, seen = _turn_on_tool(tmp_path, monkeypatch, text, auth=None)
+    assert tool._turn_internal_tls_on(automatic=True) is False
+    assert (tmp_path / ".env").read_text(encoding="utf-8") == text
+    assert seen["recreates"] == [] and seen["made"] == 0 and tool._read_switch_mark() is None
+    out = capsys.readouterr().out
+    assert "could not be asked" in out and "tls on turns it on" in out
+    # Asked for by name (tls on): said, and done (the vault's own proof still decides).
+    assert tool._turn_internal_tls_on() == "on"
+    assert "without those checks" in capsys.readouterr().out
+
+
 def test_the_database_s_answer_is_read_as_line_numbers_and_a_boolean(tmp_path, monkeypatch):
     tool = _tool(tmp_path, "REDIS_PASSWORD=x\n")
     for out, code, expected in (("3,9|t\n", 0, (["3", "9"], True)), ("|f\n", 0, ([], False)), ("|t", 0, ([], True)),
