@@ -1268,7 +1268,8 @@ def test_dev_compose_hardening():
     assert dc.count("- ALL") >= 2, "cap_drop [ALL] expected on both app services"
     assert "mem_limit:" in dc, "container memory ceilings expected"
     assert "pids_limit:" in dc
-    assert "--requirepass" in dc, "redis requirepass wiring expected"
+    # The cache's password goes into a settings file in memory, never on a command line (ps, docker inspect).
+    assert "requirepass" in dc and "--requirepass" not in dc, "redis requirepass wiring expected"
 
 
 @pytest.mark.unit
@@ -1276,7 +1277,7 @@ def test_secure_compose_hardening():
     sc = _read("deploy/docker-compose.secure.yml")
     assert sc.count("- ALL") >= 2, "cap_drop [ALL] expected on both app services"
     assert "mem_limit:" in sc
-    assert "--requirepass" in sc
+    assert "requirepass" in sc and "--requirepass" not in sc
 
 
 def test_audit_retention_set_in_env_deletes_nothing_without_the_audit_chain():
