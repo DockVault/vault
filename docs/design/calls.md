@@ -219,8 +219,9 @@ who joins offers to each person already in the call, so for each two people exac
 one place at a time, across two-person and group calls; a reload or another window moves the place there. The place
 of someone removed from the conversation counts no more at once, and is ended by the next request that looks. A tab
 says it is there every 15 s; a place silent for 45 s has left. No place is taken for silent for the time the server
-could not hear the tabs: after a start, or after it heard no tab for 30 s (its database away, its own network), each
-tab has 45 s from then to be heard again.
+could not hear the tabs: after a start, and when, having heard no tab for 30 s, it hears one that was silent as long
+(its database away, its own network; a join speaks for the call's places, a start only for the person's own). Each
+tab has 45 s from then to be heard again. A call that merely begins on a quiet vault is not taken for that.
 
 The relay's quota is per person (the credential's name is the person's, for a while). Each connection takes one
 relay allocation for each relay address offered (UDP and TCP) and each network the device uses, for the whole call,

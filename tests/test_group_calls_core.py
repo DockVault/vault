@@ -313,6 +313,50 @@ def test_a_database_outage_of_a_minute_with_no_restart_ends_no_place(team, monke
     assert [str(u) for u, _d in out.gone] == [str(w.cy)] and not out.ended_now
 
 
+def test_a_call_beginning_on_a_quiet_vault_is_not_taken_for_the_server_hearing_again(team, monkeypatch):
+    """No tab of a group call was heard for a minute (nobody was in one), then ada starts a call. Her page's first word
+    that it is there is not taken for the server hearing again after it was cut off: her tab spoke a moment before, as
+    it started the call. So a real outage soon after is still covered, and silent places elsewhere count as before.
+    Nor is a start where the call found has everyone in it silent (they left without a word): that call ends, and a
+    new one begins."""
+    w = team
+    monkeypatch.setattr(gc, "_LAST_HEARD", datetime.utcnow() - timedelta(seconds=60), raising=False)
+    call_id, created, _ = _start(w, w.ada, w.gid)
+    _age_places(w, call_id, seconds=gc.ALIVE_SECONDS)
+    _alive(w, w.ada, call_id)
+    assert created and gc._RESUMED is None
+    _join(w, w.bob, call_id)
+    _age_places(w, call_id, seconds=60)
+    monkeypatch.setattr(gc, "_LAST_HEARD", datetime.utcnow() - timedelta(seconds=60), raising=False)
+    new_id, created, _ = _start(w, w.cy, w.gid)
+    assert created and new_id != call_id and gc._RESUMED is None
+    with _db(w) as db:
+        assert db.get(m.ChatGroupCall, call_id).state == gc.ENDED
+
+
+def test_a_join_or_a_start_that_is_the_first_request_after_an_outage_takes_nobodys_place(team, monkeypatch):
+    """The database is away for a minute while ada and bob talk browser to browser. The first request the server hears
+    after it is dee joining from the call's card: nobody's place is taken for silent, and she finds both in the call.
+    Again in another group, where cy's page was reloaded meanwhile: the first request after is cy starting there, and
+    fay, silent as long, is still in the call."""
+    w = team
+    call_id, _, _ = _start(w, w.ada, w.gid)
+    _join(w, w.bob, call_id)
+    _age_places(w, call_id, seconds=60)
+    monkeypatch.setattr(gc, "_LAST_HEARD", datetime.utcnow() - timedelta(seconds=60), raising=False)
+    _replaced, gone = _join(w, w.dee, call_id)
+    assert gone == () and _in(w, call_id) == sorted(str(u) for u in (w.ada, w.bob, w.dee))
+    other = _group(w, w.cy, "other", [w.fay])
+    monkeypatch.setattr(gc, "_RESUMED", None, raising=False)
+    other_id, _, _ = _start(w, w.cy, other, device=tab("cyold"))
+    _join(w, w.fay, other_id)
+    _age_places(w, other_id, seconds=60)
+    monkeypatch.setattr(gc, "_LAST_HEARD", datetime.utcnow() - timedelta(seconds=60), raising=False)
+    again, created, replaced = _start(w, w.cy, other, device=tab("cynew"))
+    assert again == other_id and not created and replaced == tab("cyold")
+    assert _in(w, other_id) == sorted(str(u) for u in (w.cy, w.fay))
+
+
 def test_a_server_restart_in_the_middle_of_a_call_ends_no_place(team, monkeypatch):
     """The server is away for a minute (a restart, an upgrade) while ada, bob and cy talk browser to browser. Once
     it is back, nobody is taken for silent for the time it was away: ada's tab is heard first and bob's and cy's

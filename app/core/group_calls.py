@@ -68,11 +68,12 @@ _LAST_HEARD = None
 # When the server last found it had been cut off from the tabs (alive), in this process; None if never since the start.
 _RESUMED = None
 _GRACE_LOCK = threading.Lock()
-# Each tab says it is there every ALIVE_SECONDS. When this process heard no tab for twice that and then hears one, it
-# was the server that could not hear them (its database away for a while, its own network), not everyone leaving every
-# call at once: the sound and picture went on between the browsers meanwhile. Then no place is taken for silent for the
-# time it could not hear, as after a start (_since). At most once in ABANDONED_SECONDS, so someone alone in a call with
-# a tab that is gone cannot keep that tab's place by keeping quiet a while, again and again.
+# Each tab says it is there every ALIVE_SECONDS. When this process heard no tab for twice that, and then hears one that
+# was itself silent that long, it was the server that could not hear them (its database away for a while, its own
+# network), not everyone leaving every call at once: the sound and picture went on between the browsers meanwhile. Then
+# no place is taken for silent for the time it could not hear, as after a start (_since). A call that merely begins on
+# a quiet vault is not that: its first tab was heard a moment before. At most once in ABANDONED_SECONDS, so someone
+# alone in a call with a tab that is gone cannot keep that tab's place by keeping quiet a while, again and again.
 CUT_OFF_SECONDS = 2 * ALIVE_SECONDS
 
 # The pruner ends a call only once everyone in it has been silent this long: far longer than the server can fail to
@@ -81,13 +82,18 @@ CUT_OFF_SECONDS = 2 * ALIVE_SECONDS
 ABANDONED_SECONDS = 10 * 60
 
 
-def _heard(now) -> None:
-    """A tab says it is there (alive), before its call is swept: the server hears again after it was cut off when no
-    tab was heard for CUT_OFF_SECONDS."""
+def _heard(now, silent_since, *, tab: bool = True) -> None:
+    """The server hears from a group call, before the call is swept. It hears again after it was cut off when no tab
+    was heard for CUT_OFF_SECONDS and the places this request speaks for were silent that long too (``silent_since``:
+    when the newest of them was last heard from; None when it speaks for none). ``tab``: a tab saying it is there
+    (alive), from which the next silence is counted; a join or a start only tells that the server hears again."""
     global _LAST_HEARD, _RESUMED
+    cut = timedelta(seconds=CUT_OFF_SECONDS)
     with _GRACE_LOCK:
-        last, _LAST_HEARD = _LAST_HEARD, now
-        if (last is not None and now - last > timedelta(seconds=CUT_OFF_SECONDS)
+        last = _LAST_HEARD
+        if tab:
+            _LAST_HEARD = now
+        if (last is not None and now - last > cut and silent_since is not None and now - silent_since > cut
                 and (_RESUMED is None or now - _RESUMED > timedelta(seconds=ABANDONED_SECONDS))):
             _RESUMED = now
 
@@ -380,6 +386,11 @@ def start(db, me, conversation_id, kind: str, device: str) -> Joined:
     gone = []
     swept_gone = []
     if call is not None:
+        # Only the person's own place speaks for the server hearing again here (a page reloaded meanwhile): a call
+        # found where someone starts one, with nobody in it heard from for a while, is one its people left without a
+        # word (its card showed nobody in it), not one the server could not hear.
+        own = [p.seen_at for p in _live_places(db, call.id) if str(p.user_id) == str(me.id)]
+        _heard(now, max(own, default=None), tab=False)
         old_gone = _sweep(db, call, now)
         if call.state != ACTIVE:
             swept, call = call, None          # it ended now, everyone in it silent: told and audited as ended
@@ -413,6 +424,10 @@ def join(db, me, call_id, device: str) -> Joined:
         raise chat.ChatError(404, NOT_FOUND)
     _conversation(db, me, call.conversation_id)          # again, under the locks
     now = datetime.utcnow()
+    # The people of the call this person saw going on (its card shows only a call someone is in), nobody heard from
+    # for a while, when the server heard no tab either: the server was the one cut off (_heard), and a join that is the
+    # first request it hears after takes nobody's place for silent.
+    _heard(now, max((p.seen_at for p in _live_places(db, call.id)), default=None), tab=False)
     _not_in_another_call(db, me, now, but_call=call.id)
     replaced, gone = _take_place(db, me, call, device, now)
     # Who is in the call is read here, under the locks: a person who joins after this commits is not in it, and
@@ -496,13 +511,14 @@ def alive(db, me, call_id, device: str) -> Left:
     was = call.state
     # This tab is heard from first, then the call is swept: a tab back after it could not reach the server (its own
     # network, or the server away) keeps its place, and only the places still silent end. When the server had heard no
-    # tab for a while, it was the one cut off, and nothing is swept until the others could be heard again (_heard).
-    _heard(now)
-    for place in _live_places(db, call.id):
-        if str(place.user_id) == str(me.id) and place.device == device:
-            if _stale(place, now) and (not late or _in_another_call(db, me, now, but_call=call.id)):
-                continue            # gone silent, and in another call meanwhile: it ends below, as any silent place
-            place.seen_at = now
+    # tab for a while, and this tab was silent as long, it was the one cut off, and nothing is swept until the others
+    # could be heard again (_heard).
+    mine = [p for p in _live_places(db, call.id) if str(p.user_id) == str(me.id) and p.device == device]
+    _heard(now, max((p.seen_at for p in mine), default=None))
+    for place in mine:
+        if _stale(place, now) and (not late or _in_another_call(db, me, now, but_call=call.id)):
+            continue            # gone silent, and in another call meanwhile: it ends below, as any silent place
+        place.seen_at = now
     gone = _sweep(db, call, now)
     return Left(call, False, was == ACTIVE and call.state == ENDED, tuple(gone))
 
