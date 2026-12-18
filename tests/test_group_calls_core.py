@@ -492,7 +492,7 @@ def test_a_tab_back_just_after_a_restart_does_not_put_its_person_in_two_calls_ei
 
     The other way round: her old place is still there (nobody looked at that call), and the vault is down for a
     minute while she is in the call she went into, with bob. After the restart her tab in that call says it is there:
-    its place is taken up again, since the one elsewhere was joined before it fell silent (it says nothing about where
+    its place is taken up again, since the one elsewhere was last heard before it fell silent (it says nothing about where
     she went since). Her old tab's place is not. Once places are taken for silent again, bob's tab saying it is there
     leaves her in his call."""
     from app.core.models import ChatGroupCallParticipant as P
@@ -525,6 +525,23 @@ def test_a_tab_back_just_after_a_restart_does_not_put_its_person_in_two_calls_ei
     monkeypatch.setattr(gc, "_STARTED", datetime.utcnow() - timedelta(seconds=gc.STALE_SECONDS + 5), raising=False)
     _alive(w, w.bob, y)
     assert _in(w, y) == sorted(str(u) for u in (w.ada, w.bob))
+
+
+def test_a_place_taken_up_again_counts_as_heard_then_so_its_person_is_in_one_call(team):
+    """ada was alone in a call on her laptop, which went silent; she started a call elsewhere on her phone, which went
+    silent too. The laptop comes back, and its place is taken up again (the phone's is silent). Then the phone comes
+    back: the laptop's place, joined long before, was heard from since the phone fell silent, so the phone's place is
+    not taken up again, and ada is in one call."""
+    w = team
+    x, _, _ = _start(w, w.ada, w.gid, device=tab("adalap"))
+    _age_places(w, x, w.ada, seconds=200, joined=300)
+    other = _group(w, w.ada, "other", [w.bob])
+    z, _, _ = _start(w, w.ada, other, device=tab("adapho"))          # allowed: the laptop's place is silent
+    _age_places(w, z, w.ada, seconds=60, joined=100)
+    _alive(w, w.ada, x, device=tab("adalap"))                         # taken up again
+    assert _in(w, x) == [str(w.ada)]
+    _alive(w, w.ada, z, device=tab("adapho"))
+    assert _in(w, z) == [] and _in(w, x) == [str(w.ada)]
 
 
 # --------------------------------------------------------------------------- setup messages and who sees what

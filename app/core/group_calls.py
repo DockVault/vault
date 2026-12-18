@@ -276,9 +276,9 @@ def _locked_call(db, call_id):
     return q.first()
 
 
-def live_place(db, user_id, now=None, *, but_call=None, joined_after=None):
+def live_place(db, user_id, now=None, *, but_call=None, heard_after=None):
     """The place ``user_id`` holds in a group call going on (not silent for STALE_SECONDS), or None; with
-    ``joined_after``, only one joined after that time. Read only."""
+    ``heard_after``, only one heard from after that time. Read only."""
     from app.core.models import ChatGroupCall, ChatGroupCallParticipant as P
     now = now or datetime.utcnow()
     q = (db.query(P).join(ChatGroupCall, ChatGroupCall.id == P.call_id)
@@ -287,8 +287,8 @@ def live_place(db, user_id, now=None, *, but_call=None, joined_after=None):
         q = q.filter(P.seen_at >= now - timedelta(seconds=STALE_SECONDS))
     if but_call is not None:
         q = q.filter(P.call_id != but_call)
-    if joined_after is not None:
-        q = q.filter(P.joined_at > joined_after)
+    if heard_after is not None:
+        q = q.filter(P.seen_at > heard_after)
     return q.first()
 
 
@@ -354,10 +354,11 @@ def _not_in_another_call(db, me, now, *, but_call=None) -> None:
 
 def _went_into_another_call(db, me, now, *, but_call, since) -> bool:
     """Whether ``me`` went into another call after ``since`` (when a tab of theirs fell silent): a two-person call
-    that goes on, or a place in another group call joined after it. A place held from before says nothing about where
-    they went since (a dead tab's, still there while no place is taken for silent). Read under ``me``'s turn."""
+    that goes on, or a place in another group call heard from after it (joined, moved to a tab, or taken up again
+    then). A place last heard from before says nothing about where they went since (a dead tab's, still there while no
+    place is taken for silent). Read under ``me``'s turn."""
     return (_in_two_person_call(db, me, now)
-            or live_place(db, me.id, now, but_call=but_call, joined_after=since) is not None)
+            or live_place(db, me.id, now, but_call=but_call, heard_after=since) is not None)
 
 
 def _current(db, conversation_id):
