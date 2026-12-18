@@ -582,6 +582,40 @@ def test_closing_the_tab_while_its_join_is_on_the_way_frees_the_place_too(browse
         a.wait_for_timeout(200)
     assert errors == [], errors
 
+def test_a_join_waiting_on_the_microphone_can_be_left_at_once(browsers, trio):
+    """bob presses Join and his browser takes its time to open the microphone. The bar says at once that he is joining
+    the call, with Leave; he presses it, and when the microphone opens at last the join goes no further: nothing is
+    sent and the microphone is closed again."""
+    title, _ = _team(trio)
+    errors = []
+    a, b = (_page(br, u, errors) for br, u in zip(browsers[:2], trio[:2]))
+    for p in (a, b):
+        _open(p, title)
+    b.evaluate("""() => {
+        const md = navigator.mediaDevices;
+        const real = md.getUserMedia.bind(md);
+        md.getUserMedia = (c) => new Promise((resolve, reject) => {
+            window.__openMicrophone = () => real(c).then(resolve, reject);
+        });
+    }""")
+    joins = []
+    b.on("request", lambda r: joins.append(1) if r.url.endswith("/join") else None)
+    _start(a)
+    _join_button(b).click()
+    b.wait_for_function("() => !!window.__openMicrophone", timeout=10000)
+    leave = b.locator(".group-call-card").get_by_role("button", name="Leave")
+    expect(leave).to_be_visible(timeout=3000)
+    leave.click()
+    b.wait_for_function("() => !window.GroupCalls.inCall()", timeout=5000)
+    b.evaluate("() => window.__openMicrophone()")
+    b.wait_for_function("() => window.__tracks && window.__tracks.length > 0 && "
+                        "window.__tracks.every((t) => t.readyState === 'ended')", timeout=5000)
+    b.wait_for_timeout(1000)
+    assert joins == []
+    expect(_join_button(b)).to_be_visible()
+    assert errors == [], errors
+
+
 def _clocked_page(browser, user, errors):
     """A page as _page makes it, whose own clock the test can move forward (time also flows as usual). The clock is a
     script the test puts in every frame of the page; the page's sandboxed frames refuse it, as they refuse any script,

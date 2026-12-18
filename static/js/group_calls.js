@@ -436,6 +436,7 @@
             relayOnly: !!cfg.relay_only,
         };
         G.call = call;
+        renderBars(call.conversationId);           // Leave, at once: the browser may take a while to ask
         try {
             call.local = await getMedia(wantVideo);
         } catch (e) {
@@ -448,6 +449,7 @@
         if (G.call !== call) { stopStream(call.local); return; }
         call.camOn = call.local.getVideoTracks().length > 0;
         call.local.getTracks().forEach((t) => watchDevice(call, t));
+        renderBars(call.conversationId);
         let out;
         try {
             call.asked = known || null;
