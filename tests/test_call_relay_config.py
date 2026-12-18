@@ -330,6 +330,19 @@ def _setup(tmp_path, *flags):
     return tool._collect_setup_config(args)
 
 
+@pytest.mark.parametrize("own", ["auto", "10.0.0.9"])
+def test_an_unattended_setup_without_the_relay_ignores_its_own_address(tmp_path, monkeypatch, own):
+    def no_lookup():
+        raise AssertionError("looked up the primary address for a relay that is not run")
+
+    monkeypatch.setattr(dv, "host_primary_ipv4", no_lookup)
+    tool = dv.DockVault(dv.Palette(False), root=str(tmp_path))
+    args = dv.build_parser().parse_args(["setup", "--non-interactive", "--server-name", "vault.example.com",
+                                         "--admin-password", "Strong-Pass-1234", "--call-relay-own-address", own])
+    cfg = tool._collect_setup_config(args)
+    assert not cfg.get("call_relay") and cfg["call_relay_own_address"] is None
+
+
 def test_an_unattended_setup_allows_the_relays_own_address_only_when_named(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(dv, "host_primary_ipv4", lambda: "10.0.0.5")
     monkeypatch.setattr(dv, "read_proc_text", lambda path: UDP6 if path.endswith("6") else UDP)

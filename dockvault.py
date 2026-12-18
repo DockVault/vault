@@ -8110,8 +8110,9 @@ class DockVault:
         # relay's own address, which it refuses unless CALL_RELAY_OWN_ADDRESS names it. Allowed, whatever listens for
         # UDP on that address can be reached through the relay: what does now is shown before the question.
         # The relay takes only this host's primary IPv4 address there (where its allocations are made), no other.
+        # Without the relay the flag means nothing: no lookup, no refusal, nothing written.
         relay_own = (a("call_relay_own_address") or "").strip() or None
-        if relay_own:
+        if relay and relay_own:
             primary = host_primary_ipv4()
             if primary is None:
                 self._fail("--call-relay-own-address: this host's primary IPv4 address (the one it sends from toward "
