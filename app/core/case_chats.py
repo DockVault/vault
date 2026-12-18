@@ -247,7 +247,7 @@ def lock(db, case, *, conversations: bool = True) -> None:
     Nothing outside PostgreSQL."""
     from sqlalchemy import text
     from sqlalchemy.exc import DBAPIError
-    from app.core import kept_chats
+    from app.core import kept_chats, settings_store
     from app.core.models import ChatConversation
     bind = db.get_bind()
     if bind is None or bind.dialect.name != "postgresql":
@@ -260,6 +260,7 @@ def lock(db, case, *, conversations: bool = True) -> None:
         try:
             db.execute(limit, {"wait": f"{LOCK_WAIT_MS}ms"})
             db.execute(text("SELECT pg_advisory_xact_lock(:c, :k)"), dict(zip("ck", kept_chats.TURN)))
+            settings_store.forget(db)
             wanted = {p[0] for p in _places(db, whose)} if conversations else ()
             if wanted:
                 (db.query(ChatConversation.id).filter(ChatConversation.id.in_(wanted)).order_by(ChatConversation.id)
