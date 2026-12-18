@@ -368,8 +368,14 @@ def leave(db, me, call_id, device: Optional[str] = None) -> Left:
 
 def _leave_locked(db, me, call, device, now) -> Left:
     was = call.state
-    gone = _sweep(db, call, now)
-    left = False
+    gone, left = [], False
+    for uid, d in _sweep(db, call, now):
+        if str(uid) == str(me.id) and device is not None and d == device:
+            # This tab's own place, ended as silent a moment ago (it could not reach the server for a while): the
+            # leave is still this person's own (its time is when the tab was last heard from).
+            left = True
+        else:
+            gone.append((uid, d))
     for place in _live_places(db, call.id):
         if str(place.user_id) == str(me.id) and (device is None or place.device == device):
             place.left_at = now

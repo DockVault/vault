@@ -860,3 +860,40 @@ def _in_call(w):
     with _db(w) as db:
         return db.query(m.ChatGroupCall).filter(m.ChatGroupCall.conversation_id == w.gid,
                                                 m.ChatGroupCall.state == gc.ACTIVE).one().id
+
+
+def _routes(w, monkeypatch):
+    """(route, rows, sent): call a group-call route as someone (no request: no address), the audit rows of an
+    action as (username, status, details without the call's id), and the frames sent as (event, ids, fields)."""
+    from test_host_accounts import _audit
+    from app.api import chat_router
+    monkeypatch.setattr(chat_router, "_charge", lambda user, limits: None)
+    sent = []
+    monkeypatch.setattr(gc, "nudge", lambda ids, call, event, **kw: sent.append((event, {str(i) for i in ids}, kw)))
+
+    def route(fn, *args, who):
+        with _db(w) as db:
+            return fn(*args, None, current_user=_me(db, who), db=db)
+
+    def rows(action):
+        return [(r["username"], r["status"], {k: v for k, v in (r["details"] or {}).items() if k != "call_id"})
+                for r in _audit(w, action)]
+    return route, rows, sent
+
+
+def test_a_leave_after_the_tab_could_not_reach_the_server_is_in_the_audit_log(team, monkeypatch):
+    """bob's tab could not reach the server for a minute, then bob presses Leave. His place had already gone silent,
+    but the leave is his: one row says bob left, and ada's page is told his tab is gone."""
+    from app.api import chat_router
+    w = team
+    route, rows, sent = _routes(w, monkeypatch)
+    route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("adaa")), who=w.ada)
+    call_id = _in_call(w)
+    route(chat_router.join_group_call, call_id, chat_router.CallDevice(device=tab("bobb")), who=w.bob)
+    _age_places(w, call_id, w.bob, seconds=60)
+    sent.clear()
+    route(chat_router.leave_group_call, call_id, chat_router.CallDevice(device=tab("bobb")), who=w.bob)
+    assert [(u, d["outcome"]) for u, _, d in rows("chat_group_call_left")] == [("bob", "left")]
+    assert [(ids, kw["device"]) for ev, ids, kw in sent if ev == "left" and kw.get("device")] == [
+        ({str(w.ada)}, tab("bobb"))]
+    assert _in(w, call_id) == [str(w.ada)]

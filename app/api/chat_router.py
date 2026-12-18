@@ -869,7 +869,7 @@ def leave_group_call(call_id: uuid.UUID, body: CallDevice, request: Request,
     db.commit()
     if out.left_now:
         group_calls.audit(db, group_calls.LEFT_ACTION, out.call, user=current_user, ip=_ip(request), outcome="left")
-    group_calls.audit_gone(db, out.call, out.gone, skip=current_user.id)
+    group_calls.audit_gone(db, out.call, out.gone, skip=current_user.id if out.left_now else None)
     left = list(out.gone)
     if out.left_now:
         left.append((current_user.id, body.device))
