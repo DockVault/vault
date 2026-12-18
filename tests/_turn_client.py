@@ -16,7 +16,7 @@ import struct
 
 MAGIC = 0x2112A442
 
-ALLOCATE, REFRESH, SEND, CREATE_PERMISSION = 0x0003, 0x0004, 0x0006, 0x0008
+ALLOCATE, REFRESH, SEND, DATA_METHOD, CREATE_PERMISSION = 0x0003, 0x0004, 0x0006, 0x0007, 0x0008
 SUCCESS_CLASS, ERROR_CLASS, INDICATION_CLASS = 0x0100, 0x0110, 0x0010
 
 USERNAME, MESSAGE_INTEGRITY, ERROR_CODE, LIFETIME = 0x0006, 0x0008, 0x0009, 0x000D
@@ -162,3 +162,15 @@ class TurnClient:
         attrs = _attr(XOR_PEER_ADDRESS, _xor_address(peer, port, tid)) + _attr(DATA, payload)
         self.sock.sendto(struct.pack("!HHI", SEND | INDICATION_CLASS, len(attrs), MAGIC) + tid + attrs,
                          self.server)
+
+    def receive(self):
+        """The next packet the relay passes on from a peer (a Data indication): ((peer address, port), data).
+        TimeoutError when none comes within the socket's timeout."""
+        while True:
+            try:
+                raw = self.sock.recv(65535)
+            except socket.timeout:
+                raise TimeoutError("nothing was relayed") from None
+            kind, tid, attrs = _parse(raw)
+            if kind == DATA_METHOD | INDICATION_CLASS and DATA in attrs and XOR_PEER_ADDRESS in attrs:
+                return _read_xor_address(attrs[XOR_PEER_ADDRESS], tid), attrs[DATA]

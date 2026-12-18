@@ -187,3 +187,49 @@ def test_the_relay_relays_to_a_public_peer_of_either_family_and_refuses_private_
             assert _delivered(network, secret, network["gateway6"], v6=True), logs()[-1500:]
             for peer in (*IPV6_REFUSED, network["relay6"]):
                 assert _refused(network, secret, peer, v6=True), peer
+
+
+def _relay_to_relay(network, secret) -> bool:
+    """Whether two allocations on the relay reach each other (two people both held to it): each asks permission
+    for the other's relayed address, and a packet one sends arrives at the other, from the first one's address."""
+    with _client(network, secret) as a, _client(network, secret) as b:
+        ra, rb = a.allocate(), b.allocate()
+        assert ra.ok and rb.ok, (ra, rb)
+        if not (a.permit(rb.relayed[0]).ok and b.permit(ra.relayed[0]).ok):
+            return False
+        payload = secrets.token_bytes(16)
+        a.send(rb.relayed[0], rb.relayed[1], payload)
+        source, data = b.receive()
+        assert data == payload and source[1] == ra.relayed[1]
+        a.refresh(0)
+        b.refresh(0)
+        return True
+
+
+def test_two_people_both_held_to_the_relay_reach_each_other_only_through_its_own_address(network):
+    with relay(network) as (secret, logs):                 # not set: the relay refuses its own address
+        assert not _relay_to_relay(network, secret)
+    with relay(network, CALL_RELAY_OWN_ADDRESS=network["relay"]) as (secret, logs):
+        assert _relay_to_relay(network, secret), logs()[-1500:]
+        assert f"relays to this host's own address {network['relay']} over UDP" in logs()
+        # That address and nothing more: a public peer still relayed, every private one still refused.
+        assert _delivered(network, secret, network["gateway"])
+        for peer in IPV4_REFUSED:
+            assert _refused(network, secret, peer), peer
+        if network["v6"]:
+            for peer in (*IPV6_REFUSED, network["relay6"]):
+                assert _refused(network, secret, peer, v6=True), peer
+    # Behind a 1:1 NAT the relay hands out its public address, and coturn reads a peer there as its own address.
+    public = str(network["v4"].network_address + 6)
+    with relay(network, CALL_RELAY_OWN_ADDRESS=network["relay"], CALL_RELAY_EXTERNAL_IP=public) as (secret, logs):
+        with _client(network, secret) as c:
+            assert c.allocate().relayed[0] == public
+            c.refresh(0)
+        assert _relay_to_relay(network, secret), logs()[-1500:]
+    # Anything but one address of the relay's own interfaces is not used, and says so.
+    for wrong in ("10.0.0.9", "127.0.0.1", f"{network['relay']} 10.0.0.4", "10.0.0.0-10.255.255.255", public):
+        with relay(network, CALL_RELAY_OWN_ADDRESS=wrong) as (secret, logs):
+            assert not _relay_to_relay(network, secret), wrong
+            assert _refused(network, secret, "10.0.0.4"), wrong
+            assert "CALL_RELAY_OWN_ADDRESS is not an IPv4 address of this host" in logs(), wrong
+

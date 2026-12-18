@@ -21,6 +21,11 @@
 # the network behind it. A deployment used only inside a private network, whose relay addresses are
 # private ones, names the ranges it may relay to in CALL_RELAY_ALLOWED_PEERS (comma-separated, e.g.
 # 10.0.0.0-10.255.255.255).
+#
+# Two people who both hide their network addresses (both held to the relay) reach each other only through the
+# relay's own address, which it refuses unless CALL_RELAY_OWN_ADDRESS names it (one IPv4 address of this host, the
+# one its allocations are made on; dockvault.py setup offers this host's primary address). Anything listening for
+# UDP on that address can then be reached through the relay: `python3 dockvault.py status` lists it.
 
 services:
   call-relay:
@@ -49,6 +54,7 @@ services:
       CALL_RELAY_MAX_PORT: ${CALL_RELAY_MAX_PORT:-49359}
       CALL_RELAY_EXTERNAL_IP: ${CALL_RELAY_EXTERNAL_IP:-}
       CALL_RELAY_ALLOWED_PEERS: ${CALL_RELAY_ALLOWED_PEERS:-}
+      CALL_RELAY_OWN_ADDRESS: ${CALL_RELAY_OWN_ADDRESS:-}
     # The settings are written into a file in memory, so the secret is in no process's command line.
     entrypoint: ["/bin/sh", "-c"]
     command:
@@ -99,13 +105,32 @@ services:
           # Nor to the host itself: the relay runs on the host's network, so an address of the host would reach the
           # host's other services from inside its firewall. Every address of the host's interfaces, read as the relay
           # starts (a new address needs a restart of the relay), and the public address of a 1:1 NAT.
-          hosts=$$(awk '/32 host LOCAL/ { print prev } { prev = $$2 }' /proc/net/fib_trie 2>/dev/null | sort -u | tr '\n' ' ')
-          if [ -z "$$hosts" ]; then echo "call relay: this host's IPv4 addresses could not be read" >&2; fi
+          ifaces=$$(awk '/32 host LOCAL/ { print prev } { prev = $$2 }' /proc/net/fib_trie 2>/dev/null | sort -u | tr '\n' ' ')
+          if [ -z "$$ifaces" ]; then echo "call relay: this host's IPv4 addresses could not be read" >&2; fi
+          hosts=$$ifaces
           if [ -n "$${CALL_RELAY_EXTERNAL_IP}" ]; then hosts="$$hosts $${CALL_RELAY_EXTERNAL_IP}"; fi
           for own in $$hosts; do echo "denied-peer-ip=$$own"; done
           own6=$$(awk '{ print $$1 }' /proc/net/if_inet6 2>/dev/null | sed 's/\(....\)/\1:/g; s/:$$//' | sort -u)
           if [ -z "$$own6" ]; then echo "call relay: this host's IPv6 addresses could not be read" >&2; fi
           for own in $$own6; do echo "denied-peer-ip=$$own"; done
+          # Two people both held to the relay: each one's peer is then the relay itself, at the address its
+          # allocations are made on (coturn takes CALL_RELAY_EXTERNAL_IP for that address), which is refused above.
+          # CALL_RELAY_OWN_ADDRESS allows that one address and nothing else, over UDP only (no-tcp-relay), and only
+          # when it is an IPv4 address of this host's interfaces other than a loopback one. Whatever listens for UDP
+          # on it, or on every address, can then be reached through the relay (python3 dockvault.py status lists it).
+          own_peer=$${CALL_RELAY_OWN_ADDRESS}
+          if [ -n "$$own_peer" ]; then
+            case "$$own_peer" in
+              *[!0-9.]* | 127.*) own_ok= ;;
+              *) case " $$ifaces " in *" $$own_peer "*) own_ok=1 ;; *) own_ok= ;; esac ;;
+            esac
+            if [ -n "$$own_ok" ]; then
+              echo "allowed-peer-ip=$$own_peer"
+              echo "call relay: relays to this host's own address $$own_peer over UDP, so two people both held to the relay reach each other" >&2
+            else
+              echo "call relay: CALL_RELAY_OWN_ADDRESS is not an IPv4 address of this host (other than a loopback one), not used: $$own_peer" >&2
+            fi
+          fi
           # The ranges CALL_RELAY_ALLOWED_PEERS opens (IPv4 only), less every address of the host: in coturn an
           # address both allowed and denied is allowed, so a private range holding the host would open the host again.
           echo "$${CALL_RELAY_ALLOWED_PEERS}" | tr ',' '\n' | awk -v hosts="$$hosts" '

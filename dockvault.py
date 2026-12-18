@@ -401,7 +401,7 @@ CALL_RELAY_COMPOSE = ("deploy", "docker-compose.call-relay.yml")
 CALL_RELAY_DEFAULT_PORT = 3478
 CALL_ENV_KEYS = ("CALL_RELAY", "CALL_RELAY_HOST", "CALL_TURN_URLS", "CALL_TURN_SECRET", "CALL_TURN_TTL_SECONDS",
                  "CALL_STUN_URLS", "CALL_RELAY_PORT", "CALL_RELAY_MIN_PORT", "CALL_RELAY_MAX_PORT",
-                 "CALL_RELAY_EXTERNAL_IP", "CALL_RELAY_ALLOWED_PEERS")
+                 "CALL_RELAY_EXTERNAL_IP", "CALL_RELAY_ALLOWED_PEERS", "CALL_RELAY_OWN_ADDRESS")
 ADMIN_BIND = "127.0.0.1"
 # dockvault.py admin start: the minutes when none are named (never more than ADMIN_ON_DEMAND_MAX_MINUTES), and how long
 # it waits for a start the vault answered "starting" to serve, asking every few seconds.
@@ -757,6 +757,117 @@ def relay_address_guess(host):
         if relay_public_ipv4(entry[4][0]):
             return entry[4][0]
     return None
+
+
+def relay_own_address_ok(text):
+    """True if ``text`` may be CALL_RELAY_OWN_ADDRESS: one IPv4 address that is not a loopback, link-local, multicast,
+    reserved or unspecified one. (The relay itself uses it only when it is an address of this host's interfaces.)"""
+    import ipaddress
+    try:
+        address = ipaddress.IPv4Address((text or "").strip())
+    except ValueError:
+        return False
+    return not (address.is_loopback or address.is_link_local or address.is_multicast or address.is_reserved
+                or address.is_unspecified)
+
+
+def host_primary_ipv4():
+    """This host's primary IPv4 address, the one it sends from toward the internet (asked of the routing table; no
+    packet is sent), or None. Browsers that reach a call relay on this host from outside reach it there (through a
+    1:1 NAT too), so it is the address the relay makes its allocations on: CALL_RELAY_OWN_ADDRESS's offer."""
+    import socket
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("192.0.2.1", 9))
+            address = probe.getsockname()[0]
+    except OSError:
+        return None
+    return address if relay_own_address_ok(address) else None
+
+
+def read_proc_text(path):
+    """The text of a /proc file, or None where there is none (not Linux) or it cannot be read."""
+    try:
+        with open(path, encoding="ascii", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def proc_udp_listeners(text, v6=False):
+    """The (address, port) of each UDP socket in ``text`` (/proc/net/udp, or /proc/net/udp6 with ``v6``) that takes
+    packets from anyone (not connected to one peer), the address as an ipaddress object. The kernel prints each
+    32-bit word of an address in the host's byte order: little-endian on the hosts the relay runs on (amd64, arm64)."""
+    import ipaddress
+    out = []
+    for line in (text or "").splitlines()[1:]:
+        parts = line.split()
+        if len(parts) < 4 or ":" not in parts[1] or parts[3] != "07":
+            continue
+        hexaddr, hexport = parts[1].rsplit(":", 1)
+        try:
+            raw, port = bytes.fromhex(hexaddr), int(hexport, 16)
+        except ValueError:
+            continue
+        if len(raw) != (16 if v6 else 4):
+            continue
+        raw = b"".join(raw[i:i + 4][::-1] for i in range(0, len(raw), 4))
+        out.append((ipaddress.ip_address(raw), port))
+    return out
+
+
+def udp_ports_listening_on(address, udp_text, udp6_text):
+    """The UDP ports anything on this host takes packets on at ``address`` (an IPv4 address): bound to it, to every
+    IPv4 address, or to every address of an IPv6 socket (which takes IPv4 too unless it is IPv6-only, which /proc
+    does not say). Sorted, each once."""
+    import ipaddress
+    mine = ipaddress.IPv4Address(address)
+    ports = {port for bound, port in proc_udp_listeners(udp_text) if bound in (mine, ipaddress.IPv4Address(0))}
+    ports |= {port for bound, port in proc_udp_listeners(udp6_text, v6=True)
+              if bound == ipaddress.IPv6Address(0) or bound.ipv4_mapped == mine}
+    return sorted(ports)
+
+
+def relay_ports(env):
+    """The call relay's listening port and its range of relay ports, as its compose file reads them from ``env``."""
+    lo = _port_or(env.get("CALL_RELAY_MIN_PORT"), 49160)
+    hi = _port_or(env.get("CALL_RELAY_MAX_PORT"), 49359)
+    return _port_or(env.get("CALL_RELAY_PORT"), CALL_RELAY_DEFAULT_PORT), lo, max(lo, hi)
+
+
+def describe_udp_ports(ports, env):
+    """``ports`` (UDP ports listening on the relay's own address) in words: the relay's own marked as such, the ports
+    of its range counted, every other one by number."""
+    listen, lo, hi = relay_ports(env)
+    words = ["%d (the relay)" % listen] if listen in ports else []
+    in_range = sum(1 for p in ports if lo <= p <= hi)
+    if in_range:
+        words.append("%d in the relay's range %d-%d (its connections)" % (in_range, lo, hi))
+    words += [str(p) for p in ports if p != listen and not lo <= p <= hi]
+    return ", ".join(words) or "nothing"
+
+
+def call_relay_status_lines(env, udp_text, udp6_text):
+    """What `status` says of the call relay while .env runs it, as (text, colour): whether it relays to this host's own
+    address, and what listens for UDP there (yellow when anything but the relay does). Nothing when the relay is off;
+    the listeners only where /proc could be read (``udp_text`` None: not said)."""
+    if not call_relay_on(env):
+        return []
+    own = str(env.get("CALL_RELAY_OWN_ADDRESS") or "").strip()
+    if not own:
+        return [("two people who both hide their network address cannot reach each other: CALL_RELAY_OWN_ADDRESS "
+                 "is not set (python3 dockvault.py setup offers it).", "grey")]
+    if not relay_own_address_ok(own):
+        return [("CALL_RELAY_OWN_ADDRESS is not an IPv4 address the relay uses (%s): it is not used." % own, "red")]
+    lines = [("relays to this host's own address %s over UDP, so two people who both hide their network address "
+              "reach each other." % own, "grey")]
+    if udp_text is not None:
+        ports = udp_ports_listening_on(own, udp_text, udp6_text)
+        listen, lo, hi = relay_ports(env)
+        others = [p for p in ports if p != listen and not lo <= p <= hi]
+        lines.append(("UDP listening on %s now (reachable through the relay): %s."
+                      % (own, describe_udp_ports(ports, env)), "yellow" if others else "grey"))
+    return lines
 
 
 def plain_host_name(name):
@@ -7259,6 +7370,9 @@ class DockVault:
                 print(pal.paint("  Administration now: " + running[0], running[1]))
         for crypto_text, crypto_colour in crypto_policy_status_lines(env):
             print(pal.paint("  Crypto policy: " + crypto_text, crypto_colour))
+        for relay_text, relay_colour in call_relay_status_lines(env, read_proc_text("/proc/net/udp"),
+                                                                read_proc_text("/proc/net/udp6")):
+            print(pal.paint("  Call relay: " + relay_text, relay_colour))
         try:
             self._run_dc("ps", capture=False, timeout=30)
         except (OSError, subprocess.SubprocessError):
@@ -7792,6 +7906,39 @@ class DockVault:
                     break
                 print(pal.paint("  a public IPv4 address, or empty", "red"))
             relay_external = relay_external or None
+        # Two people who both hide their network address are both held to the relay, and each one's peer is then the
+        # relay's own address, which it refuses unless CALL_RELAY_OWN_ADDRESS names it. Allowed, whatever listens for
+        # UDP on that address can be reached through the relay: what does now is shown before the question.
+        relay_own = (a("call_relay_own_address") or "").strip() or None
+        if relay_own == "auto":
+            relay_own = host_primary_ipv4()
+            if relay_own is None:
+                self._fail("--call-relay-own-address auto: this host's primary IPv4 address could not be found; "
+                           "name the address")
+        if relay_own and not relay_own_address_ok(relay_own):
+            self._fail("--call-relay-own-address must be an IPv4 address of this host (not a loopback, link-local or "
+                       "reserved one), or auto")
+        if relay and interactive and not relay_own:
+            guess = host_primary_ipv4()
+            if guess:
+                listening = udp_ports_listening_on(guess, read_proc_text("/proc/net/udp"),
+                                                   read_proc_text("/proc/net/udp6"))
+                print(pal.paint("  UDP listening on %s now: %s." % (guess, describe_udp_ports(listening, {})),
+                                "grey"))
+            if confirm("Let two people who both hide their network address in calls reach each other? The relay "
+                       "then also relays to this host's own address, over UDP only: whatever listens for UDP there "
+                       "can be reached through it.", pal, default=bool(guess)):
+                while True:
+                    relay_own = ask("This host's address the relay works on (its primary IPv4 address)", pal,
+                                    guess or "").strip()
+                    if relay_own_address_ok(relay_own):
+                        break
+                    print(pal.paint("  an IPv4 address of this host (not a loopback, link-local or reserved one)",
+                                    "red"))
+        if relay and not relay_own and not interactive:
+            print(pal.paint("  Note: two people who both hide their network address in calls cannot reach each other "
+                            "until the relay may relay to this host's own address (--call-relay-own-address auto).",
+                            "yellow"))
 
         # What the audit log may record of personal data at most (RECORDING_PRESETS).
         preset, lock_levels = a("recording_preset"), bool(a("lock_recording_levels"))
@@ -7883,6 +8030,7 @@ class DockVault:
             "call_turn_secret": gen_hex(32) if relay else None,
             "call_turn_urls": call_relay_urls(relay_host) if relay else None,
             "call_relay_external_ip": relay_external if relay else None,
+            "call_relay_own_address": relay_own if relay else None,
             # SFTP staging tmpfs size — install-time only (a deploy-time infra knob, not a live
             # limit, so it is not in the Limits menu). --sftp-staging-tmpfs-mb or hand-edit .env.
             "sftp_staging_tmpfs_mb": (getattr(args, "sftp_staging_tmpfs_mb", None) if args else None),
@@ -13114,6 +13262,11 @@ def build_parser():
     sp.add_argument("--call-relay-external-ip", dest="call_relay_external_ip",
                     help="with --call-relay: this host's public IPv4 address when the host does not see it itself "
                          "(a cloud server behind 1:1 NAT); written as CALL_RELAY_EXTERNAL_IP")
+    sp.add_argument("--call-relay-own-address", dest="call_relay_own_address",
+                    help="with --call-relay: let two people who both hide their network address reach each other: "
+                         "the relay may relay to this host's own address (UDP only; whatever listens for UDP there "
+                         "can then be reached through it). An IPv4 address of this host, or auto for its primary "
+                         "one; written as CALL_RELAY_OWN_ADDRESS")
     sp.add_argument("--admin-api-port", dest="admin_api_port", type=int,
                     help="the port inside the container the administration listens on while it runs on demand "
                          "(8001 by default)")

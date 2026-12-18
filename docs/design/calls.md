@@ -126,6 +126,24 @@ again within 15 s.
   line. Quotas: 12 relays per person at once, no more relays in all than the ports of its range, each at most 5 Mbit/s
   each way. Turning `CALL_RELAY` off in `.env` makes `dockvault.py` stop naming the relay's compose file, which leaves
   a running relay behind: remove it with `docker rm -f vault-call-relay`.
+- **Two people both held to the relay** (both hide their network address): each one's peer is then the relay
+  itself, at the address it makes its allocations on (behind a 1:1 NAT coturn reads a peer at
+  `CALL_RELAY_EXTERNAL_IP` as that address), which the relay refuses as an address of the host (and, inside a private
+  network, as a private range). Such a call connects only when `CALL_RELAY_OWN_ADDRESS` names that one address. The
+  relay uses it only when it is an IPv4 address of the host's interfaces other than a loopback one: one address, never
+  a range. Decided: a setting, empty in the compose file, so an upgrade opens nothing by itself; `dockvault.py setup`
+  offers the host's primary IPv4 address (the one it sends from toward the internet, where browsers that reach the
+  relay from outside reach it), shows first what listens for UDP there, and answers yes by default when it found an
+  address, since hiding addresses does not work without it; an unattended setup leaves it off unless
+  `--call-relay-own-address` names the address (or `auto`), and says so. The threat it opens: anyone holding a relay
+  credential (a person in a call, for a while after it) can send UDP from the relay to any port of that address: the
+  relay's own listener and its connections (what such calls need), and whatever else of the host takes UDP there or on
+  every address (a DNS resolver, an NTP or VPN server, mDNS, a DHCP client, a UDP port a container publishes). Those
+  packets come from the host's own address, so a service that trusts its own host takes them as the host's. TCP is
+  never relayed (`no-tcp-relay`), no other address of the host or its network is opened, and the quotas and the
+  5 Mbit/s cap still bound it. `python3 dockvault.py status` lists the UDP ports listening on that address (the relay's
+  own named as such, yellow when anything else listens); an operator who finds a service there moves it off that
+  address, firewalls it from the relay's ports, or leaves the setting empty.
 - **The page** may use the microphone, the camera and the screen, for itself only: `Permissions-Policy:
   microphone=(self), camera=(self), display-capture=(self)`; no frame of another origin may.
 - **Privacy**: peer to peer, each browser learns the other's network address (the candidates it is told). Turn on
