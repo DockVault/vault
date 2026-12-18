@@ -479,19 +479,75 @@ def test_the_authority_cannot_sign_for_another_name(tmp_path):
         _handshake(str(tmp_path), "outside", "bank.example", os.path.join(root, "ca", "ca.pem"))
 
 
+def _posix_mode_tests_and_their_windows_skips(source):
+    """For each test in ``source`` (at the top level or in a class): whether it reads or sets a POSIX mode (S_IMODE(,
+    any .chmod(, or a call to a helper of the module that does), and how many skips on Windows it carries (a skipif on
+    os.name or sys.platform, written out or through a name the module binds to one)."""
+    import ast
+
+    def text(node):
+        return ast.unparse(node)
+
+    def windows_skip(expr):
+        said = text(expr)
+        return "skipif" in said and ("os.name ==" in said or "sys.platform" in said)
+
+    tree = ast.parse(source)
+    named = {target.id for node in tree.body if isinstance(node, ast.Assign) and windows_skip(node.value)
+             for target in node.targets if isinstance(target, ast.Name)}
+    helpers = {node.name for node in tree.body if isinstance(node, ast.FunctionDef)
+               and not node.name.startswith("test_") and ("S_IMODE(" in text(node) or ".chmod(" in text(node))}
+    tests = [node for node in tree.body if isinstance(node, ast.FunctionDef)]
+    tests += [item for node in tree.body if isinstance(node, ast.ClassDef) for item in node.body
+              if isinstance(item, ast.FunctionDef)]
+    found = {}
+    for node in tests:
+        if not node.name.startswith("test_"):
+            continue
+        body = text(ast.Module(body=node.body, type_ignores=[]))
+        modes = "S_IMODE(" in body or ".chmod(" in body or any("%s(" % name in body for name in helpers)
+        skips = [d for d in node.decorator_list if windows_skip(d) or (isinstance(d, ast.Name) and d.id in named)]
+        found[node.name] = (modes, len(skips))
+    return found
+
+
 def test_each_test_of_posix_file_modes_is_skipped_on_windows_once():
     # Windows has no POSIX modes (os.chmod sets only the read-only flag there), so a test that reads or sets them
-    # carries the skip, and once: a second copy is noise that hides which test lost its own.
-    import ast
+    # carries the skip, and once: a second copy is noise that hides which test lost its own. An early warning on this
+    # machine; the Windows lane (unit tests on windows-latest) is the guard that runs them.
     import inspect
     import sys
-    tree = ast.parse(inspect.getsource(sys.modules[__name__]))
-    this = test_each_test_of_posix_file_modes_is_skipped_on_windows_once.__name__
-    for node in tree.body:
-        if not (isinstance(node, ast.FunctionDef) and node.name.startswith("test_")) or node.name == this:
+    these = {test_each_test_of_posix_file_modes_is_skipped_on_windows_once.__name__,
+             test_the_windows_skip_check_reads_every_form_of_mode_and_of_skip.__name__}   # their sample text
+    for name, (modes, skips) in _posix_mode_tests_and_their_windows_skips(
+            inspect.getsource(sys.modules[__name__])).items():
+        if name in these:
             continue
-        body = ast.unparse(ast.Module(body=node.body, type_ignores=[]))
-        skips = [d for d in node.decorator_list if "skipif" in ast.unparse(d) and "os.name == 'nt'" in ast.unparse(d)]
-        assert len(skips) <= 1, node.name
-        if "S_IMODE(" in body or "os.chmod(" in body:
-            assert len(skips) == 1, node.name
+        assert skips <= 1, name
+        assert skips == 1 or not modes, name
+
+
+def test_the_windows_skip_check_reads_every_form_of_mode_and_of_skip():
+    found = _posix_mode_tests_and_their_windows_skips('''
+import os, stat, sys, pytest
+_POSIX = pytest.mark.skipif(os.name == "nt", reason="modes")
+def _mode(path):
+    return stat.S_IMODE(os.stat(path).st_mode)
+def test_path_chmod(tmp_path):
+    (tmp_path / "k").chmod(0o600)
+def test_helper(tmp_path):
+    assert _mode(tmp_path) == 0o700
+@_POSIX
+def test_named(tmp_path):
+    os.chmod(tmp_path, 0o700)
+@pytest.mark.skipif(sys.platform.startswith("win"), reason="modes")
+def test_platform(tmp_path):
+    os.chmod(tmp_path, 0o700)
+class TestModes:
+    def test_in_a_class(self, tmp_path):
+        os.chmod(tmp_path, 0o700)
+def test_no_mode():
+    real = os.chmod
+''')
+    assert found == {"test_path_chmod": (True, 0), "test_helper": (True, 0), "test_named": (True, 1),
+                     "test_platform": (True, 1), "test_in_a_class": (True, 0), "test_no_mode": (False, 0)}
