@@ -7,8 +7,8 @@ Docker itself, owned by root. Data goes in. Then the tool, unchanged, does what 
 and what tls on, tls renew and tls off do, and each step is checked from outside: the data, the folders' owner, .env,
 the marker, and what the database says about the vault's connections.
 
-The steps, in order: the automatic turn-on; tls status; tls renew (the authority it replaced stays trusted beside the
-new one); tls off; a turn-on whose vault cannot verify the servers (another authority in the file it trusts), which
+The steps, in order: the automatic turn-on; tls status; tls renew (once the restart is healthy, the authority it replaced
+is trusted no more); tls off; a turn-on whose vault cannot verify the servers (another authority in the file it trusts), which
 must put INTERNAL_TLS back and start the deployment again unencrypted; and a switch interrupted after the recreate,
 which tls on finishes.
 
@@ -25,7 +25,10 @@ import json
 import os
 import secrets
 import shutil
+import socket
+import ssl
 import subprocess
+import threading
 import time
 import types
 import uuid
@@ -80,6 +83,38 @@ def _web_certificate(folder):
         handle.write(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
                                        serialization.NoEncryption()))
     os.chmod(os.path.join(folder, "key.pem"), 0o644)
+
+
+def _refused_by(cafile, cert, key):
+    """Whether a client that trusts ``cafile`` and checks the name vault-db refuses a TLS server presenting ``cert``
+    (with its ``key``): True when the handshake fails on verification, False when it completes."""
+    server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server.load_cert_chain(cert, key)
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    listener.settimeout(15)
+
+    def serve():
+        try:
+            conn, _ = listener.accept()
+            with conn, server.wrap_socket(conn, server_side=True) as tls:
+                tls.sendall(b"ok")
+        except (ssl.SSLError, OSError):
+            pass
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    client = ssl.create_default_context(cafile=cafile)
+    try:
+        with socket.create_connection(listener.getsockname(), timeout=15) as raw:
+            with client.wrap_socket(raw, server_hostname="vault-db") as tls:
+                tls.recv(2)
+        return False
+    except ssl.SSLCertVerificationError:
+        return True
+    finally:
+        thread.join(20)
+        listener.close()
 
 
 def _say(tool, step):
@@ -258,14 +293,23 @@ def _walk(tmp_path_factory):
 
         with open(os.path.join(root, "tls", "ca", "ca.pem"), encoding="ascii") as handle:
             first_authority = handle.read()
+        old_server = os.path.join(root, "old-db-server")
+        os.makedirs(old_server, mode=0o700)
+        for name in ("server.pem", "server-key.pem"):
+            shutil.copy(os.path.join(root, "tls", "db", name), os.path.join(old_server, name))
+        ca_file = os.path.join(root, "tls", "ca", "ca.pem")
+        seen["old_server_refused_before"] = _refused_by(ca_file, os.path.join(old_server, "server.pem"),
+                                                        os.path.join(old_server, "server-key.pem"))
         started_before = started_at()
         seen["renew"] = _say(tool, lambda t: t.tls(types.SimpleNamespace(tls_action="renew")))
         with open(os.path.join(root, "tls", "ca", "ca.pem"), encoding="ascii") as handle:
             bundle = handle.read()
         new_authority = bundle.split("-----END CERTIFICATE-----\n", 1)[0] + "-----END CERTIFICATE-----\n"
-        seen["bundle"] = {"count": bundle.count("BEGIN CERTIFICATE"),
-                          "old_kept_second": bundle.split("-----END CERTIFICATE-----\n", 1)[-1] == first_authority,
+        seen["bundle"] = {"count": bundle.count("BEGIN CERTIFICATE"), "old_in_it": first_authority in bundle,
                           "changed": bundle != first_authority}
+        # A server holding a key of the replaced authority (the reason to renew) is refused by what the vault trusts.
+        seen["old_server_refused"] = _refused_by(ca_file, os.path.join(old_server, "server.pem"),
+                                                 os.path.join(old_server, "server-key.pem"))
         seen["restarted"] = {name: started_before[name] != after for name, after in started_at().items()}
         seen["renewed"] = look("renewed")
         # The servers present certificates of the new authority: each verifies against it alone.
@@ -343,10 +387,12 @@ def test_status_says_what_the_database_and_the_cache_answer(walk):
     assert int(counted[0][1]) == int(counted[0][5]) > 0, said
 
 
-def test_renew_keeps_the_authority_it_replaced_trusted(walk):
+def test_renew_and_a_healthy_restart_end_the_authority_it_replaced(walk):
     result, said = walk["renew"]
     assert result is None, said[-2000:]
-    assert walk["bundle"] == {"count": 2, "old_kept_second": True, "changed": True}, walk["bundle"]
+    assert walk["bundle"] == {"count": 1, "old_in_it": False, "changed": True}, walk["bundle"]
+    assert walk["old_server_refused_before"] is False and walk["old_server_refused"] is True
+    assert "no longer trusted" in said
     assert walk["restarted"] == {"db": True, "redis": True, "api": True, "sftp": True}, walk["restarted"]
     assert walk["new_only"] == {"db": True, "redis": True} and walk["old_only"] == {"db": False, "redis": False}
     renewed = walk["renewed"]

@@ -485,8 +485,10 @@ python dockvault.py tls        # whether the connections to the database and the
 
 `python dockvault.py tls on` turns that encryption on for a running deployment (and puts the line back if the
 vault does not come back with it), `tls off` turns it off, and `tls renew` makes a new authority and certificates
-now. Every `setup`, `start`, `restart` and `update` already makes what is missing and renews what has less than half
-its life left; the vault's administration pages and `status` warn 60 days before one ends.
+now: once the deployment is healthy on them, the old authority is no longer trusted, so a key it signed (one you
+think was copied, say) stops working. Every `setup`, `start`, `restart` and `update` already makes what is missing
+and renews what has less than half its life left; the vault's administration pages and `status` warn 60 days before
+one ends.
 
 `stop` mirrors `docker compose stop` (the containers stay, so their secrets stay in Docker's on-disk
 config); `down` mirrors `docker compose down` (the containers are removed, clearing those secrets — it

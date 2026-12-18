@@ -202,6 +202,30 @@ def test_a_replaced_authority_is_dropped_once_the_new_one_has_settled(tmp_path):
     assert _bytes(root, "db", "ca.pem") == _bytes(root, "ca", "ca.pem")
 
 
+def test_once_the_deployment_runs_on_the_new_authority_only_it_is_trusted(tmp_path):
+    # A renewal ends a key someone took only when the authority it replaced stops being trusted: dockvault.py asks for
+    # that (drop_previous) once a start after the renewal is healthy, well before PREVIOUS_KEPT_DAYS.
+    root = str(tmp_path / "tls")
+    it.ensure(root, now=NOW)
+    it.ensure(root, now=NOW, force=True)
+    assert len(_authorities(root)) == 2
+    current = _authorities(root)[0]
+    result = it.ensure(root, now=NOW + datetime.timedelta(minutes=5), drop_previous=True)
+    assert result["changed"] == [] and result["usable"], result
+    assert _authorities(root) == [current]
+    for folder in ("db", "redis"):
+        assert _bytes(root, folder, "ca.pem") == _bytes(root, "ca", "ca.pem")
+
+
+def test_a_run_that_renews_the_authority_keeps_the_one_it_replaced_even_when_asked_to_drop(tmp_path):
+    # The servers that run still present the replaced authority's certificates until they are started again.
+    root = str(tmp_path / "tls")
+    it.ensure(root, now=NOW)
+    before = _authorities(root)[0]
+    it.ensure(root, now=NOW, force=True, drop_previous=True)
+    assert _authorities(root)[1:] == [before]
+
+
 def test_what_a_stopped_run_left_half_written_is_removed_and_nothing_else(tmp_path):
     # _write writes a new file beside the old one and moves it over; a run killed between the two leaves the new file,
     # which may hold a whole private key, under a name only _write makes.
@@ -281,6 +305,17 @@ def test_the_command_prints_one_json_line_and_says_whether_the_files_are_usable(
     assert out["ok"] is True and out["usable"] is True and out["changed"]
     # What it prints never holds a key.
     assert "PRIVATE KEY" not in json.dumps(out)
+
+
+def test_the_command_drops_a_replaced_authority_when_asked(tmp_path, capsys):
+    root = str(tmp_path / "tls")
+    assert it.main(["ensure", root]) == 0
+    assert it.main(["ensure", root, "--force"]) == 0
+    assert len(_authorities(root)) == 2
+    capsys.readouterr()
+    assert it.main(["ensure", root, "--drop-previous"]) == 0
+    assert json.loads(capsys.readouterr().out)["changed"] == []
+    assert len(_authorities(root)) == 1
 
 
 def test_ensure_leaves_the_dates_for_status_and_nothing_else(tmp_path):

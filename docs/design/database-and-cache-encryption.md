@@ -51,7 +51,7 @@ public authority is involved.
 | File (beside `.env`) | What | Mode | Mounted into |
 | --- | --- | --- | --- |
 | `tls/ca-key.pem` | the authority's private key | 600 | nothing (only the one-shot container that issues) |
-| `tls/ca/ca.pem` | the authority's certificate, then any it replaced lately (below) | 644 | the vault containers, read-only, at `/app/tls` |
+| `tls/ca/ca.pem` | the authority's certificate, then, until a start runs on it, any it replaced (below) | 644 | the vault containers, read-only, at `/app/tls` |
 | `tls/ca/vault-db.pem`, `vault-redis.pem` | copies of the two server certificates (no key), so the vault can warn before one ends | 644 | the same |
 | `tls/db/server.pem`, `server-key.pem`, `ca.pem` | the database's certificate and key | 644 / 600 | `vault-db`, read-only, at `/tls` |
 | `tls/redis/server.pem`, `server-key.pem`, `ca.pem` | the cache's certificate and key | 644 / 600 | `vault-redis`, read-only, at `/tls` |
@@ -75,21 +75,29 @@ which the next run removes; every file is written whole and then moved into plac
   (a critical name constraint), and only end certificates (path length 0).
 - **The database and cache certificates:** valid 5 years, for their service name plus `localhost` and `127.0.0.1`
   (the checks inside the container), for server authentication only.
-- **Why so long.** Nothing revokes these certificates (there is no revocation list and no responder), so a short
-  life would not end a stolen key any sooner than a renewal does. The authority can sign only for the two service
-  names and the local names, its key never leaves `tls/` on the host, and the servers are reached only on the
-  deployment's own network: whoever could take the key from there already holds `.env`. What a short life adds is an
-  outage. Docker restarts the containers after a reboot without running the renewal, so a deployment that is left
-  alone would lose its database the day a certificate ends.
+- **Why so long.** Nothing revokes these certificates (there is no revocation list and no responder). What ends a
+  key someone took is a new authority: `python3 dockvault.py tls renew`, and once the restart is healthy the authority
+  it replaced is no longer trusted (below), so nothing it signed passes any more. A short life would also end a key
+  nobody knows was taken, sooner. But the authority can sign only for the two service names and the local names, its
+  key never leaves `tls/` on the host, and the servers are reached only on the deployment's own network: whoever
+  could take the key from there already holds `.env`. What a short life adds is an outage. Docker restarts the
+  containers after a reboot without running the renewal, so a deployment that is left alone would lose its database
+  the day a certificate ends.
 - **Renewal:** every `setup`, `start`, `restart` and `update` runs the issuer before it starts the containers. It
   makes what is missing and renews a certificate once less than half of its life is left (the servers' after two and
   a half years, the authority, and with it both servers, after five); the containers it then starts read the new
   files. `python3 dockvault.py tls renew` renews everything now and restarts.
-- **A renewed authority never breaks a running deployment.** The renewal writes before anything is restarted, and
-  the start after it can fail or be stopped. So `tls/ca/ca.pem` holds the new authority first and then the one it
-  replaced, for as long as that one is in date and the new one is younger than 90 days (at most three in all). The
-  running vault reads that file at each new connection and trusts both the certificates the running database and
-  cache still present and the new ones; after 90 days the old authority is left out.
+- **A renewed authority never breaks a running deployment, and ends the old one once it runs.** The renewal writes
+  before anything is restarted, and the start after it can fail or be stopped. So `tls/ca/ca.pem` holds the new
+  authority first and then the one it replaced (at most three in all). The running vault reads that file at each new
+  connection and trusts both the certificates the running database and cache still present and the new ones. Once a
+  start, restart, update or `tls renew` that started every container again on the new certificates has come back
+  healthy, `dockvault.py` runs the issuer once more (`ensure --drop-previous`): every `ca.pem` then holds the current
+  authority alone, with nothing restarted, since the servers already present its certificates. A deployment that is
+  never started by the tool after a renewal (Docker restarts it by itself) drops the old authority at the first
+  start after 90 days, or when it is no longer in date. To end every earlier authority at once without the tool's
+  start, stop the deployment, delete `tls/`, and start it with `python3 dockvault.py start`: a new folder keeps
+  nothing.
 - **Warnings.** The vault warns its administrators 60 days before any of the three ends: a banner on the
   administration pages with the date and what to run, and a warning in its log once a day. `/health` carries one word
   for it (`ok`, `ending`, `ended`, `not yet valid` or `unreadable`), never a date. `python3 dockvault.py tls status`

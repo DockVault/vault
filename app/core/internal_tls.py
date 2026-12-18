@@ -37,20 +37,24 @@ import secrets
 import sys
 
 # How long each lives, and how close to its end a start renews it: once less than half is left. The lives are long on
-# purpose. Nothing revokes these certificates, so a short life would not end a stolen key sooner than renewal does;
-# the authority may sign only for the two service names and the local names, its key never leaves the host's tls/
-# folder, and the servers are reached only on the deployment's own network. What a short life would add is an outage:
-# Docker restarts the containers after a reboot without running the renewal, so a deployment left alone would lose its
-# database the day a certificate ends. The vault warns WARN_DAYS before any of them ends (trust_report).
+# purpose. Nothing revokes these certificates: what ends a key someone took is a new authority (python3 dockvault.py
+# tls renew). Once the deployment has started healthy on it, the authority it replaced is taken out of every ca.pem
+# (ensure with drop_previous), and nothing that authority signed is trusted any more. A short life would also end a
+# key nobody knows was taken, sooner; the authority may sign only for the two service names and the local names, its
+# key never leaves the host's tls/ folder, and the servers are reached only on the deployment's own network. What a
+# short life would add is an outage: Docker restarts the containers after a reboot without running the renewal, so a
+# deployment left alone would lose its database the day a certificate ends. The vault warns WARN_DAYS before any of
+# them ends (trust_report).
 CA_DAYS = 10 * 365
 SERVER_DAYS = 5 * 365
 CA_RENEW_DAYS = CA_DAYS // 2
 SERVER_RENEW_DAYS = SERVER_DAYS // 2
 WARN_DAYS = 60
 # An authority that was replaced stays in ca/ca.pem, after the new one, while it is in date and the new one is younger
-# than this. The running vault reads that file at each new connection, and the running database and cache still
-# present certificates of the old authority until they are started again: a renewal followed by a start that fails, or
-# is stopped, then leaves the running deployment working.
+# than this, or until ensure runs with drop_previous (dockvault.py does, once a start after the renewal is healthy).
+# The running vault reads that file at each new connection, and the running database and cache still present
+# certificates of the old authority until they are started again: a renewal followed by a start that fails, or is
+# stopped, then leaves the running deployment working.
 PREVIOUS_KEPT_DAYS = 90
 
 # The service folder and the name the vault connects to it by (the compose files' service names).
@@ -331,24 +335,28 @@ def status(root: str, now=None) -> dict:
     return out
 
 
-def _trusted(ca_cert, earlier, now) -> list:
-    """What ca/ca.pem holds: ``ca_cert`` first, then each of ``earlier`` (what the file held before) that is another
-    certificate, still in date, while ``ca_cert`` is younger than PREVIOUS_KEPT_DAYS; at most three in all."""
+def _trusted(ca_cert, earlier, now, keep=True) -> list:
+    """What ca/ca.pem holds: ``ca_cert`` first, then, with ``keep``, each of ``earlier`` (what the file held before)
+    that is another certificate, still in date, while ``ca_cert`` is younger than PREVIOUS_KEPT_DAYS; at most three in
+    all."""
     out = [ca_cert]
-    if now - _not_before(ca_cert) < datetime.timedelta(days=PREVIOUS_KEPT_DAYS):
+    if keep and now - _not_before(ca_cert) < datetime.timedelta(days=PREVIOUS_KEPT_DAYS):
         for cert in earlier:
             if len(out) < 3 and _not_after(cert) > now and all(cert != kept for kept in out):
                 out.append(cert)
     return out
 
 
-def ensure(root: str, now=None, force: bool = False) -> dict:
+def ensure(root: str, now=None, force: bool = False, drop_previous: bool = False) -> dict:
     """Make in ``root`` what is missing, and renew what is near its end (everything with ``force``): the authority
     when it is missing, unusable or has fewer than CA_RENEW_DAYS left, and with it both server certificates; a server
     certificate when it is missing, unusable, not the authority's, names other names, or has fewer than
-    SERVER_RENEW_DAYS left. A renewed authority's predecessor stays trusted for a while (_trusted). Returns
-    {"changed": [what was made], **status(root)}. Each file is replaced whole (_write), and what an interrupted run
-    left half-written is removed first (_sweep); nothing else in ``root`` is touched."""
+    SERVER_RENEW_DAYS left. A renewed authority's predecessor stays trusted for a while (_trusted). With
+    ``drop_previous`` (once the deployment runs on the current authority) every ca.pem holds the current authority
+    only, unless this run renews the authority itself: then the running servers still present the replaced one's
+    certificates, and it stays. Returns {"changed": [what was made], **status(root)}. Each file is replaced whole
+    (_write), and what an interrupted run left half-written is removed first (_sweep); nothing else in ``root`` is
+    touched."""
     now = _now(now)
     changed = []
     _folder(root, PRIVATE_FOLDER)
@@ -367,7 +375,7 @@ def ensure(root: str, now=None, force: bool = False) -> dict:
         changed.append("authority")
     else:
         held = held[1:]
-    ca_pem = b"".join(_cert_pem(cert) for cert in _trusted(ca_cert, held, now))
+    ca_pem = b"".join(_cert_pem(cert) for cert in _trusted(ca_cert, held, now, keep=renew_ca or not drop_previous))
     if _read(ca_cert_path) != ca_pem:
         _write(ca_cert_path, ca_pem, CERT_MODE)
     for folder, service in SERVERS.items():
@@ -506,6 +514,8 @@ def main(argv=None) -> int:
     parser.add_argument("action", choices=("ensure", "status", "probe"))
     parser.add_argument("folder", nargs="?")
     parser.add_argument("--force", action="store_true", help="renew the authority and both certificates now")
+    parser.add_argument("--drop-previous", action="store_true",
+                        help="trust only the current authority (the deployment runs on it)")
     args = parser.parse_args(argv)
     if args.action == "probe":
         result = probe()
@@ -515,7 +525,7 @@ def main(argv=None) -> int:
         parser.error("%s needs the folder" % args.action)
     try:
         if args.action == "ensure":
-            result = ensure(args.folder, force=args.force)
+            result = ensure(args.folder, force=args.force, drop_previous=args.drop_previous)
         else:
             result = status(args.folder)
     except OSError as exc:

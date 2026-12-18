@@ -439,7 +439,8 @@ def _real_maker(tls_dir, calls):
             at = list(argv).index(dv.TLS_MAKER)
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
-                code = issuer.main([argv[at + 1], tls_dir] + (["--force"] if "--force" in argv else []))
+                code = issuer.main([argv[at + 1], tls_dir] + [flag for flag in ("--force", "--drop-previous")
+                                                               if flag in argv])
             return _Proc(code, out.getvalue())
         raise AssertionError("unexpected command: %s" % argv)
     return run
@@ -476,6 +477,61 @@ def test_a_renewal_that_a_failed_restart_follows_leaves_the_running_deployment_t
         assert renewed != running[folder]
         verifier.verify(x509.load_pem_x509_certificate(running[folder]), [])     # what still runs
         verifier.verify(x509.load_pem_x509_certificate(renewed), [])             # what the next start serves
+
+
+def _verifies(tls, folder, pem):
+    import datetime
+
+    from cryptography import x509
+    from cryptography.x509 import verification
+    store = verification.Store(x509.load_pem_x509_certificates((tls / "ca" / "ca.pem").read_bytes()))
+    now = datetime.datetime.now(datetime.timezone.utc)
+    verifier = verification.PolicyBuilder().store(store).time(now).build_server_verifier(
+        x509.DNSName({"db": "vault-db", "redis": "vault-redis"}[folder]))
+    try:
+        verifier.verify(x509.load_pem_x509_certificate(pem), [])
+        return True
+    except verification.VerificationError:
+        return False
+
+
+@pytest.mark.parametrize("recreated", [True, False])
+def test_renew_and_a_healthy_restart_leave_only_the_new_authority_trusted(tmp_path, monkeypatch, capsys, recreated):
+    # A renewal ends a key someone took only once the authority it replaced is no longer trusted: when the restart
+    # that recreated every container on the new certificates is healthy. A restart that did not come up keeps it.
+    import argparse
+    tool = _tool(tmp_path, "INTERNAL_TLS=on\nREDIS_PASSWORD=abc\nCOMPOSE_PROFILES=combined\n")
+    tls = tmp_path / "tls"
+    calls = []
+    maker = _real_maker(str(tls), calls)
+
+    def run(argv, *a, **k):
+        if list(argv[:2]) == ["docker", "inspect"]:
+            calls.append(list(argv))
+            return _Proc(0, "healthy\n")
+        return maker(argv, *a, **k)
+    monkeypatch.setattr(dv.subprocess, "run", run)
+    assert tool._ensure_internal_tls() is True
+    before = {folder: (tls / folder / "server.pem").read_bytes() for folder in ("db", "redis")}
+    for name, value in (("_app_running", True), ("_container_logs_readable", True),
+                        ("_normalize_compose_profile", "combined"), ("_remove_inactive_profile", True)):
+        monkeypatch.setattr(tool, name, lambda *a, _v=value, **k: _v)
+    monkeypatch.setattr(tool, "_refuse_incomplete_restore", lambda *a, **k: None)
+    monkeypatch.setattr(tool, "_tail_logs", lambda *a, **k: None)
+    monkeypatch.setattr(dv, "docker_available", lambda: (True, ""))
+    monkeypatch.setattr(tool, "_run_dc", lambda *a, **k: _Proc(0 if recreated else 1))
+    if recreated:
+        tool.tls(argparse.Namespace(tls_action="renew"))
+    else:
+        with pytest.raises(SystemExit):
+            tool.tls(argparse.Namespace(tls_action="renew"))
+    held = (tls / "ca" / "ca.pem").read_bytes().count(b"BEGIN CERTIFICATE")
+    for folder in ("db", "redis"):
+        assert _verifies(tls, folder, (tls / folder / "server.pem").read_bytes())
+        assert _verifies(tls, folder, before[folder]) is not recreated, folder
+        assert (tls / folder / "ca.pem").read_bytes() == (tls / "ca" / "ca.pem").read_bytes()
+    assert held == (1 if recreated else 2)
+    assert ("no longer trusted" in capsys.readouterr().out) is recreated
 
 
 def test_a_release_image_is_made_present_before_its_certificate_maker_runs(tmp_path, monkeypatch):

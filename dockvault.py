@@ -2905,10 +2905,10 @@ def tls_maker_user(kind, tls_dir, stat=os.stat):
     return None
 
 
-def tls_maker_argv(image, tls_dir, action="ensure", force=False, user=None, desktop=False):
+def tls_maker_argv(image, tls_dir, action="ensure", force=False, user=None, desktop=False, drop_previous=False):
     """The `docker run` of ``image``'s certificate maker over ``tls_dir``: no network, a read-only root, no new
     privileges and no capability (on Docker Desktop only the two its file sharing needs to write as root), mounted
-    read-only for status. Pure."""
+    read-only for status. ``drop_previous``: trust only the current authority (the deployment runs on it). Pure."""
     argv = ["docker", "run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL",
             "--security-opt", "no-new-privileges"]
     if desktop:
@@ -2919,10 +2919,12 @@ def tls_maker_argv(image, tls_dir, action="ensure", force=False, user=None, desk
              "--entrypoint", "python", image, "-m", TLS_MAKER, action, "/tls"]
     if force:
         argv.append("--force")
+    if drop_previous:
+        argv.append("--drop-previous")
     return argv
 
 
-def run_tls_maker(image, tls_dir, action="ensure", force=False, kind=None, run=None):
+def run_tls_maker(image, tls_dir, action="ensure", force=False, kind=None, run=None, drop_previous=False):
     """(answer, why) from ``image``'s certificate maker (python -m app.core.internal_tls) over ``tls_dir``: its JSON
     answer, and None when the files are usable afterwards, else why not. ``why`` is "older image" when the image has
     no certificate maker (a release before 0.40.0), with answer None. ``kind``: docker_engine_kind's answer, asked when
@@ -2933,7 +2935,8 @@ def run_tls_maker(image, tls_dir, action="ensure", force=False, kind=None, run=N
         user = tls_maker_user(kind, tls_dir)
     except OSError as exc:
         return None, "tls/ could not be read (%s)" % (exc.strerror or exc)
-    argv = tls_maker_argv(image, tls_dir, action, force, user, desktop=(kind == "desktop" or os.name == "nt"))
+    argv = tls_maker_argv(image, tls_dir, action, force, user, desktop=(kind == "desktop" or os.name == "nt"),
+                          drop_previous=drop_previous)
     try:
         r = run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
@@ -7152,6 +7155,8 @@ class DockVault:
     # What the next recreate is told by the command that runs it (_before_recreate): the image was asked already
     # (restart before its teardown, the chain key's change before .env), and the words a refusal ends with.
     _start_checked = False
+    # Set by _recreate_stack when it started every container with INTERNAL_TLS on; _wait_secure_healthy acts on it.
+    _tls_restarted = False
     _refusal_words = None
 
     def __init__(self, pal, root=APP_ROOT):
@@ -9253,7 +9258,11 @@ class DockVault:
             r = self._run_dc(*args, capture=False, timeout=600)
         except (OSError, subprocess.SubprocessError):
             return False
-        return getattr(r, "returncode", 1) == 0
+        up = getattr(r, "returncode", 1) == 0
+        # Every container was started again on the certificates just made: once the vault is healthy on them, an
+        # authority a renewal replaced is no longer needed (_wait_secure_healthy, _drop_replaced_authorities).
+        self._tls_restarted = up and internal_tls_on(self._load_env())
+        return up
 
     def _ensure_internal_tls(self, force=False):
         """Before a start: tls/ and the three folders the compose files mount (prepare_tls_folders), whatever
@@ -9319,6 +9328,8 @@ class DockVault:
                             "holds nothing that outlives a restart).", "cyan"))
         changed = answer.get("changed") or []
         if changed:
+            # What runs now was not started on these: a healthy answer no longer says the servers present them.
+            self._tls_restarted = False
             names = {"authority": "the authority", "vault-db": "the database's certificate",
                      "vault-redis": "the cache's certificate"}
             print(pal.paint("  Made in %s/: %s." % (TLS_DIR, ", ".join(names.get(c, c) for c in changed)), "cyan"))
@@ -10146,11 +10157,36 @@ class DockVault:
                 continue
             state = (r.stdout or "").strip()
             if state == "healthy":
+                if self._tls_restarted:
+                    self._tls_restarted = False
+                    self._drop_replaced_authorities()
                 return True
             if state in ("exited", "dead"):
                 return False
             time.sleep(3)
         return False
+
+    def _drop_replaced_authorities(self):
+        """After a start that recreated every container on the current certificates came back healthy: an authority a
+        renewal replaced is taken out of every ca.pem (the certificate maker's ensure --drop-previous), so a key it
+        signed, which may be why it was renewed, is trusted no more. The running servers already present the new
+        certificates, and the vault reads the file at each new connection: nothing is restarted. When it cannot be
+        done, that is said; the next healthy start tries again."""
+        tls_dir = os.path.join(self.root, TLS_DIR)
+        try:
+            with open(os.path.join(tls_dir, "ca", "ca.pem"), encoding="ascii", errors="replace") as handle:
+                held = handle.read().count("-----BEGIN CERTIFICATE-----")
+        except OSError:
+            return
+        if held <= 1:
+            return
+        image = (self._load_env().get("DOCKVAULT_IMAGE") or "").strip() or LOCAL_IMAGE
+        _answer, why = run_tls_maker(image, tls_dir, drop_previous=True)
+        if why:
+            print(self.pal.paint("  The authority a renewal replaced is still trusted (%s); the next start takes it out."
+                                 % why, "yellow"))
+        else:
+            print(self.pal.paint("  The authority the renewal replaced is no longer trusted.", "cyan"))
 
     def _print_setup_summary(self, summary, healthy, logs_shown=False):
         pal = self.pal
