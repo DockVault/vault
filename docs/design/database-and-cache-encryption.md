@@ -52,7 +52,7 @@ public authority is involved.
 
 | File (beside `.env`) | What | Mode | Mounted into |
 | --- | --- | --- | --- |
-| `tls/ca-key.pem` | the authority's private key | 600 | nothing (only the one-shot container that issues) |
+| `tls/ca-key.pem` | the authority's private key | 600 | nothing that runs (only the one-shot containers that issue, and that give `tls/` back to the host user) |
 | `tls/ca/ca.pem` | the authority's certificate, then, until a start runs on it, any it replaced (below) | 644 | the vault containers, read-only, at `/app/tls` |
 | `tls/ca/vault-db.pem`, `vault-redis.pem` | copies of the two server certificates (no key), so the vault can warn before one ends | 644 | the same |
 | `tls/db/server.pem`, `server-key.pem`, `ca.pem` | the database's certificate and key | 644 / 600 | `vault-db`, read-only, at `/tls` |
@@ -70,8 +70,11 @@ until then.
 The certificates are made by a short-lived container of the deployment's own image
 (`python -m app.core.internal_tls ensure`), with no network, a read-only root, every capability dropped and the
 image's `cryptography` library. On a rootful engine it runs as the owner of `tls/`, so the files are the host
-user's (an engine that cannot be asked is taken for a rootful one, except on Windows); on a rootless engine as the engine's own user; on Docker Desktop, whose file sharing maps owners itself, as
-the image's user with only the two capabilities it needs to write into the shared folder. The host needs only
+user's (an engine that cannot be asked is taken for a rootful one, except on Windows); on a rootless engine as the
+engine's own user; on Docker Desktop, whose file sharing maps owners itself, as root (the image names no user of its
+own) with only the two capabilities it needs to write into the shared folder. Where Docker made a `tls` folder
+itself, owned by root, a second one-shot container of the same image gives `tls/` back to the host user (below):
+it mounts `tls/` too, and only changes owners. The host needs only
 Docker, on Linux, macOS and Windows alike. A run that is stopped halfway leaves at most a hidden temporary file,
 which the next run removes; every file is written whole and then moved into place. A shared folder that refuses to
 set a file's mode does not stop it: each file is made with its mode, which the umask can only narrow.
@@ -241,6 +244,10 @@ a certificate is half way through its life (it renews what is due), then recreat
   `REDIS_HOST`.
 - **A host that is already compromised.** Whoever is root on the host reads `.env` and `tls/` and the containers'
   memory. This protects the network between the containers, not the host.
+- **Windows file permissions.** On Windows the tool sets no file modes on `tls/` (Windows has none), and Docker
+  Desktop's file sharing shows every file as readable inside the containers. Who on the host can read `tls/` and its
+  keys is then up to the folder's Windows permissions (its access control list), which the tool does not set: keep
+  the deployment's folder where only the account that runs it can read it.
 - **User-namespace-remapped Docker engines.** There, root inside a container is not root on the host and cannot read
   a key the host's root owns. `dockvault.py` says so when it finds such an engine; give `tls/db` and `tls/redis` to
   the mapped user, or turn this off.

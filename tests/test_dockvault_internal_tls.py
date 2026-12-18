@@ -1155,3 +1155,17 @@ def test_the_upgrade_notes_say_to_update_the_checkout_first():
         # Going back below 0.40.0, then forward again: the update that turns it on again is the new tool's.
         assert re.search(r"turns it on again[^.]*checkout (is|of) 0\.40\.0 or later[^.]*dockvault\.py tls on` "
                          r"afterwards", said), path
+
+
+def test_the_design_note_says_who_mounts_tls_and_what_windows_leaves_to_the_operator():
+    design = "docs/design/database-and-cache-encryption.md"
+    table = [line for line in (ROOT / design).read_text(encoding="utf-8").splitlines()
+             if line.startswith("| `tls/ca-key.pem`")]
+    assert len(table) == 1 and "give `tls/` back to the host user" in table[0]
+    certificates = _flat_section(design, "## Certificates")
+    # The image names no user: on Docker Desktop the maker runs as root.
+    assert "on Docker Desktop, whose file sharing maps owners itself, as root" in certificates
+    assert "as the image's user" not in certificates
+    assert "a second one-shot container of the same image gives `tls/` back to the host user" in certificates
+    assert "Windows permissions (its access control list), which the tool does not set" in _flat_section(
+        design, "## What it does not cover")
