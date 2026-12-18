@@ -1113,11 +1113,14 @@
             call.titleNode.textContent = `${(c && c.title) || 'Group call'} · ${n} ${n === 1 ? 'person' : 'people'}`;
         }
         if (call.micBtn) {
-            call.micBtn.classList.toggle('is-off', call.muted);
-            call.micBtn.replaceChildren(icon(call.muted ? 'mic-off' : 'mic'));
-            call.micBtn.title = call.muted ? 'Unmute' : 'Mute';
+            // No microphone left: nothing to unmute (the others would be told this side speaks, and hear nothing).
+            const none = !call.local || call.local.getAudioTracks().length === 0;
+            call.micBtn.disabled = none;
+            call.micBtn.classList.toggle('is-off', call.muted || none);
+            call.micBtn.replaceChildren(icon(call.muted || none ? 'mic-off' : 'mic'));
+            call.micBtn.title = none ? 'No microphone' : (call.muted ? 'Unmute' : 'Mute');
             call.micBtn.setAttribute('aria-label', call.micBtn.title);
-            call.micBtn.setAttribute('aria-pressed', String(call.muted));
+            call.micBtn.setAttribute('aria-pressed', String(call.muted || none));
         }
         if (call.camBtn) {
             call.camBtn.classList.toggle('is-off', !call.camOn);
@@ -1133,6 +1136,7 @@
     }
 
     function toggleMute(call) {
+        if (!call.local || call.local.getAudioTracks().length === 0) return;
         call.muted = !call.muted;
         call.local.getAudioTracks().forEach((t) => { t.enabled = !call.muted; });
         sendState(call);

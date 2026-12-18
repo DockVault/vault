@@ -481,8 +481,9 @@ def test_a_microphone_unplugged_during_the_call_gives_way_to_another_one(browser
 
 
 def test_with_no_microphone_left_the_try_again_button_still_connects_the_pair(browsers, trio):
-    """bob's microphone goes and the browser has no other one: he stays in the call, muted. He then presses Try again
-    on ada's tile: his page connects to her again (receiving only), keeps her tile, and he hears her."""
+    """bob's microphone goes and the browser has no other one: he stays in the call, muted, and the microphone button
+    says there is none and cannot unmute. He then presses Try again on ada's tile: his page connects to her again
+    (receiving only), keeps her tile, and he hears her."""
     ada, bob, _ = trio
     title, _ = _team(trio)
     errors = []
@@ -499,6 +500,11 @@ def test_with_no_microphone_left_the_try_again_button_still_connects_the_pair(br
         t.dispatchEvent(new Event('ended'));
     }""")
     expect(b.get_by_text("the browser has no other one")).to_be_visible(timeout=10000)
+    # Nothing to unmute: the button says so and does nothing (the others would be told he speaks, and hear nothing).
+    mic = b.get_by_role("button", name="No microphone")
+    expect(mic).to_be_disabled()
+    mic.evaluate("(btn) => btn.click()")
+    assert b.evaluate("() => window.GroupCalls._state.call.muted") is True
     old = b.evaluate("(id) => window.GroupCalls._state.call.people.get(id).gen", ada["id"])
     tile = b.locator(f".group-call-tile[data-user='{ada['id']}']")
     tile.locator(".group-call-unreachable button").evaluate("(btn) => btn.click()")       # Try again
