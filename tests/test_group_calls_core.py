@@ -200,7 +200,7 @@ def test_a_seventh_person_is_told_the_call_is_full_and_gets_no_relay_credential(
     call_id, _, _ = _start(w, w.ada, w.gid)
     for who in (w.bob, w.cy, w.dee, w.fay, w.gus):
         _join(w, who, call_id)
-    monkeypatch.setattr(chat_router, "_charge", lambda user, limits, **kw: None)
+    monkeypatch.setattr(chat_router, "_charge", lambda user, limits, **kw: True)
     monkeypatch.setattr(gc, "nudge", lambda *a, **k: None)
     made = []
     real = calls.ice_servers
@@ -951,7 +951,7 @@ def test_the_started_frame_from_the_route_goes_to_the_members_who_may_take_part_
     with w.engine.begin() as c:
         t = w.md.tables["users"]
         c.execute(t.update().where(t.c.id == w.hal).values(is_locked=True, locked_until=None))
-    monkeypatch.setattr(chat_router, "_charge", lambda user, limits, **kw: None)
+    monkeypatch.setattr(chat_router, "_charge", lambda user, limits, **kw: True)
     sent = []
     monkeypatch.setattr(gc, "nudge", lambda ids, call, event, **kw: sent.append((event, {str(i) for i in ids}, kw)))
     with _db(w) as db:
@@ -969,7 +969,7 @@ def test_the_join_route_answers_with_the_people_read_under_the_locks_not_after_t
     from app.api import chat_router
     w = team
     call_id, _ = _start_view(w, w.ada, w.gid)
-    monkeypatch.setattr(chat_router, "_charge", lambda user, limits, **kw: None)
+    monkeypatch.setattr(chat_router, "_charge", lambda user, limits, **kw: True)
 
     def cy_joins_meanwhile(db, request, user, call, **kw):
         _join_view(w, w.cy, call_id)                 # another session, committed before the answer is built
@@ -994,7 +994,7 @@ def test_every_join_leave_end_and_refusal_of_a_group_call_is_in_the_audit_log(te
     from app.api import chat_router
     from app.core import retention
     w = team
-    monkeypatch.setattr(chat_router, "_charge", lambda user, limits, **kw: None)
+    monkeypatch.setattr(chat_router, "_charge", lambda user, limits, **kw: True)
     monkeypatch.setattr(gc, "nudge", lambda *a, **k: None)
 
     def route(fn, *args, who):
@@ -1065,7 +1065,7 @@ def _routes(w, monkeypatch):
     action as (username, status, details without the call's id), and the frames sent as (event, ids, fields)."""
     from test_host_accounts import _audit
     from app.api import chat_router
-    monkeypatch.setattr(chat_router, "_charge", lambda user, limits, **kw: None)
+    monkeypatch.setattr(chat_router, "_charge", lambda user, limits, **kw: True)
     sent = []
     monkeypatch.setattr(gc, "nudge", lambda ids, call, event, **kw: sent.append((event, {str(i) for i in ids}, kw)))
 
@@ -1382,6 +1382,33 @@ def test_leaving_a_call_goes_through_while_the_limits_cannot_be_counted(team, mo
     with pytest.raises(HTTPException) as e:
         route(chat_router.group_call_alive, call_id, chat_router.CallDevice(device=tab("adaa")), who=w.ada)
     assert e.value.status_code == 503 and _in(w, call_id) == [str(w.ada)]
+
+
+def test_a_leave_while_the_limits_cannot_be_counted_ends_only_that_place(team, monkeypatch):
+    """The store that keeps the request counts has been away for a minute: every tab's word that it is there was
+    refused meanwhile, so all three places look silent. bob closes his tab. His leave still goes through, but it ends
+    only his place: ada and cy are still in, and the call goes on (swept, their places would have ended it)."""
+    from app.api import chat_router
+    from app.core import rate_limiter as rl
+    w = team
+    charge = chat_router._charge
+    route, _rows, _sent = _routes(w, monkeypatch)
+    route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("adaa")), who=w.ada)
+    call_id = _in_call(w)
+    for who in (w.bob, w.cy):
+        route(chat_router.join_group_call, call_id, chat_router.CallDevice(device=tab(str(who)[:4])), who=who)
+    _age_places(w, call_id, seconds=60)
+    monkeypatch.setattr(chat_router, "_charge", charge)
+
+    def away(*a, **kw):
+        if kw.get("fail_open", True):
+            return True, 0, 0
+        raise rl.RateLimiterUnavailable("away")
+    monkeypatch.setattr(rl.rate_limiter, "check_rate_limit", away)
+    route(chat_router.leave_group_call, call_id, chat_router.CallDevice(device=tab(str(w.bob)[:4])), who=w.bob)
+    assert _in(w, call_id) == sorted(str(u) for u in (w.ada, w.cy))
+    with _db(w) as db:
+        assert db.get(m.ChatGroupCall, call_id).state == gc.ACTIVE
 
 
 def test_a_join_refused_because_the_room_was_closed_says_so_in_the_audit_log(channel, monkeypatch):

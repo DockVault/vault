@@ -49,10 +49,10 @@ def _ready_in(user) -> None:
         raise HTTPException(status_code=403, detail="This account is not active.")
 
 
-def _charge(user, limits, *, frees: bool = False) -> None:
-    """Count a request against ``limits``; refused (503) while the counts cannot be kept (their store away), but a
-    request that only frees something (``frees``: a leave) then goes through uncounted, since refusing it would only
-    keep taken what it frees."""
+def _charge(user, limits, *, frees: bool = False) -> bool:
+    """Count a request against ``limits``, and say whether it was counted. Refused (503) while the counts cannot be
+    kept (their store away), but a request that only frees something (``frees``: a leave) then goes through uncounted
+    (False), since refusing it would only keep taken what it frees."""
     from app.core.rate_limiter import RateLimiterUnavailable, rate_limiter, retry_after_seconds
     limit, window, prefix = limits
     try:
@@ -60,11 +60,12 @@ def _charge(user, limits, *, frees: bool = False) -> None:
                                                           prefix=prefix, fail_open=False)
     except RateLimiterUnavailable:
         if frees:
-            return
+            return False
         raise HTTPException(status_code=503, detail="The chat is temporarily unavailable.")
     if not allowed:
         raise HTTPException(status_code=429, detail="Too many requests; please slow down.",
                             headers={"Retry-After": str(retry_after_seconds(reset, window))})
+    return True
 
 
 def _audit(db, request, user, action: str, *, resource_id=None, details=None) -> None:
@@ -970,10 +971,12 @@ def leave_group_call(call_id: uuid.UUID, body: CallDevice, request: Request,
                      current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     # Counted as a tab saying it is there: generous for a page, but a member posting it in a loop does not hold the
     # conversation's lock (the one a message takes) over and over. Let through while the counts cannot be kept: a
-    # leave only frees a place, which would otherwise stay until it goes silent.
-    _charge(current_user, calls.ALIVE_LIMIT, frees=True)
+    # leave only frees a place, which would otherwise stay until it goes silent. Such a leave ends only this tab's
+    # place, though: the tabs saying they are there are refused meanwhile, so the others' places look silent and are
+    # not swept out by it.
+    counted = _charge(current_user, calls.ALIVE_LIMIT, frees=True)
     try:
-        out = group_calls.leave(db, current_user, call_id, body.device)
+        out = group_calls.leave(db, current_user, call_id, body.device, sweep=counted)
     except chat.ChatError as exc:
         db.rollback()
         _raise(exc)

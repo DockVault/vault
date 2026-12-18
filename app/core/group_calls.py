@@ -461,9 +461,11 @@ def _member_or_404(db, me, call):
     return _conversation(db, me, call.conversation_id)
 
 
-def leave(db, me, call_id, device: Optional[str] = None) -> Left:
+def leave(db, me, call_id, device: Optional[str] = None, *, sweep: bool = True) -> Left:
     """End this person's place (from the tab in it; without a tab's name, any of theirs). Always allowed while the
-    person is a member, so a call can be left after group calls were turned off."""
+    person is a member, so a call can be left after group calls were turned off. Without ``sweep`` (a leave let
+    through while the tabs saying they are there are refused) only this person's place ends: places gone silent
+    meanwhile stay, and the call ends only when no place at all is left."""
     from app.core.models import ChatGroupCall
     peek = db.get(ChatGroupCall, calls._uuid(call_id))
     if peek is None:
@@ -472,13 +474,13 @@ def leave(db, me, call_id, device: Optional[str] = None) -> Left:
     call = _locked_call(db, call_id)
     if call is None:
         raise chat.ChatError(404, NOT_FOUND)
-    return _leave_locked(db, me, call, device, datetime.utcnow())
+    return _leave_locked(db, me, call, device, datetime.utcnow(), sweep=sweep)
 
 
-def _leave_locked(db, me, call, device, now) -> Left:
+def _leave_locked(db, me, call, device, now, *, sweep: bool = True) -> Left:
     was = call.state
     gone, left = [], False
-    swept, taken = _sweep_why(db, call, now)
+    swept, taken = _sweep_why(db, call, now) if sweep else ((), False)
     for uid, d in swept:
         if str(uid) == str(me.id) and device is not None and d == device:
             # This tab's own place, ended as silent a moment ago (it could not reach the server for a while): the

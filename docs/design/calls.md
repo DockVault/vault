@@ -223,7 +223,9 @@ of someone removed from the conversation counts no more at once, and is ended by
 says it is there every 15 s; a place silent for 45 s has left. No place is taken for silent for the time the server
 could not hear the tabs: after a start, and when, having heard no tab for 30 s, it hears one that was silent as long
 (its database away, its own network; a join speaks for the call's places, a start only for the person's own). Each
-tab has 45 s from then to be heard again. A call that merely begins on a quiet vault is not taken for that.
+tab has 45 s from then to be heard again. A call that merely begins on a quiet vault is not taken for that. While the
+store that keeps the request counts is away, a tab's word that it is there is refused but a leave goes through: it
+ends only that tab's place (the others look silent, and are not swept by it), and the call only when no place is left.
 
 The relay's quota is per person (the credential's name is the person's, for a while). Each connection takes one
 relay allocation for each relay address offered (UDP and TCP) and each network the device uses, for the whole call,
