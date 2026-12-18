@@ -165,8 +165,15 @@ again within 15 s.
   "Hide network addresses in calls" (with the relay) to stop that. Each browser applies it to itself (it gathers and
   sends relay addresses only); the server does not inspect candidates for it. A person who changes their own page can
   reveal their own address, never learn the other's: the other's page still sends only the relay's. The audit log records each call's end: the
-  conversation, audio or video, how it ended and its length. The relay's container log records no session at the
-  level it runs at: no address, no account, no amount; see `docs/data-inventory.md`.
+  conversation, audio or video, how it ended and its length. The relay's container log records no session, no
+  allocation and no amount at the level it runs at. It does record, as errors, two kinds of line (read from the
+  relay's log): a peer it refused (`A peer IP <address> denied in the range: <range> ... (session <number>)`), which
+  holds the address a browser asked to reach, often the other person's private network address since a browser asks
+  for each address the other side offers, and a session number nothing else in the log ties to a person, but no
+  account; and a credential it refused as wrong or expired (`credentials of user <name> ...`), which holds the
+  credential's name and so the account's id. A peer refused as a loopback address, and a person past the quota, leave
+  no line. Docker keeps that log within `DOCKER_LOG_MAX_SIZE` x `DOCKER_LOG_MAX_FILE` (50 MB by default) and deletes
+  it with the container; see `docs/data-inventory.md`.
 - **What "encrypted between your browsers" means.** The media is encrypted by keys the two browsers agree; neither
   the vault nor the relay can read it. The browsers check each other's keys by fingerprints carried in the setup
   messages, which pass through the vault's server: someone who controls the server (or its Redis) could put
