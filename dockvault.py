@@ -2778,8 +2778,9 @@ TLS_FOLDERS = (("", 0o700), ("ca", 0o755), ("db", 0o700), ("redis", 0o700))
 TLS_MAKER = "app.core.internal_tls"
 # The first release that reads INTERNAL_TLS and carries the certificate maker.
 INTERNAL_TLS_SINCE = (0, 40, 0)
-# status warns this many days before a certificate's end.
-TLS_WARN_DAYS = 30
+# status warns this many days before a certificate's end: from the same day as the vault's own warning (WARN_DAYS in
+# app/core/internal_tls.py), so the two never disagree about whether one is near its end.
+TLS_WARN_DAYS = 60
 # The words the compose files read as on (the case in their command), in any case.
 INTERNAL_TLS_ON_WORDS = ("on", "true", "1", "yes")
 INTERNAL_TLS_OFF_WORDS = ("off", "false", "0", "no", "")

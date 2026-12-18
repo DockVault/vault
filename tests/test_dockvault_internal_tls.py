@@ -384,6 +384,15 @@ def test_the_dates_and_the_warnings(tmp_path):
     assert dv.tls_dates(str(tmp_path / "none")) == {}
 
 
+def test_the_tool_and_the_vault_warn_from_the_same_day():
+    from app.core import internal_tls
+    assert dv.TLS_WARN_DAYS == internal_tls.WARN_DAYS
+    import datetime
+    now = datetime.datetime(2026, 12, 18, tzinfo=datetime.timezone.utc)
+    in_45 = {"vault-db": now + datetime.timedelta(days=45)}
+    assert len(dv.tls_date_warnings(in_45, now=now)) == 1
+
+
 def _restart_tool(tmp_path, monkeypatch, maker):
     tool = _tool(tmp_path, "INTERNAL_TLS=on\nREDIS_PASSWORD=abc\nCOMPOSE_PROFILES=combined\n"
                            "DOCKVAULT_IMAGE=ghcr.io/dockvault/vault:v0.40.0\n")
