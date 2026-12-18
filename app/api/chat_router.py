@@ -896,7 +896,10 @@ def group_call_alive(call_id: uuid.UUID, body: CallDevice, request: Request,
                           outcome="taken out")
     group_calls.audit_gone(db, out.call, out.gone, skip=current_user.id if out.outsider else None)
     if out.gone or out.ended_now:
-        _group_told(db, request, current_user, out.call, left=list(out.gone), ended=out.ended_now)
+        # A call that ended here ended because its places went silent, or because this person no longer counts:
+        # the server's doing, not this person's (whose request only noticed it).
+        _group_told(db, request, None, out.call, left=list(out.gone), ended=out.ended_now,
+                    outcome="taken out" if out.outsider else "everyone silent")
     if out.outsider:
         # No longer a member: taken out above, and told no more of the call than anyone outside it.
         _raise(chat.ChatError(404, group_calls.NOT_FOUND))

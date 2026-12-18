@@ -391,10 +391,15 @@ def alive(db, me, call_id, device: str) -> Left:
     (removed, the room left or closed) is taken out of the call here."""
     require(me)
     device = calls._device(device)
-    from app.core.models import ChatGroupCall
+    from app.core.models import ChatGroupCall, ChatGroupCallParticipant as P
     peek = db.get(ChatGroupCall, calls._uuid(call_id))
     if peek is None:
         raise chat.ChatError(404, NOT_FOUND)
+    holds = (db.query(P.id).filter(P.call_id == peek.id, P.user_id == me.id, P.left_at.is_(None)).first()
+             is not None)
+    if not holds:
+        # Someone with no place in the call: a member, or nothing is done (no lock is taken, nothing swept).
+        chat.membership(db, peek.conversation_id, me.id)
     call = _locked_call(db, call_id)
     if call is None:
         raise chat.ChatError(404, NOT_FOUND)

@@ -489,11 +489,8 @@ def test_a_removed_member_counts_no_more_before_any_sweep_and_alive_tells_them_n
     # The next request that looks ends bob's place, and the others are told he left.
     out = _alive(w, w.cy, call_id)
     assert (w.bob, tab(str(w.bob)[:4])) in [(u, d) for u, d in out.gone]
-    # bob's own alive takes him out (if still there) and is answered as an outsider: nothing about the call.
-    with _db(w) as db:
-        mine = gc.alive(db, _me(db, w.bob), call_id, tab(str(w.bob)[:4]))
-        db.commit()
-    assert mine.outsider is True
+    # bob's own alive, his place ended already, is answered as anyone outside: as if the call did not exist.
+    assert _status(_alive, w, w.bob, call_id)[0] == 404
 
 
 def test_a_suspended_or_locked_account_counts_no_more_at_once_and_is_told_nothing(team):
@@ -897,3 +894,50 @@ def test_a_leave_after_the_tab_could_not_reach_the_server_is_in_the_audit_log(te
     assert [(ids, kw["device"]) for ev, ids, kw in sent if ev == "left" and kw.get("device")] == [
         ({str(w.ada)}, tab("bobb"))]
     assert _in(w, call_id) == [str(w.ada)]
+
+
+def test_a_call_found_with_everyone_silent_in_a_members_request_is_ended_by_the_server(team, monkeypatch):
+    """ada left; bob's tab then went silent. dee, a member with no place in the call, looks at it (her page asks
+    whether it goes on): the call ends there, and the record says the server ended it (everyone silent), not dee."""
+    from app.api import chat_router
+    w = team
+    route, rows, sent = _routes(w, monkeypatch)
+    route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("adaa")), who=w.ada)
+    call_id = _in_call(w)
+    route(chat_router.join_group_call, call_id, chat_router.CallDevice(device=tab("bobb")), who=w.bob)
+    route(chat_router.leave_group_call, call_id, chat_router.CallDevice(device=tab("adaa")), who=w.ada)
+    _age_places(w, call_id, w.bob, seconds=60)
+    sent.clear()
+    route(chat_router.group_call_alive, call_id, chat_router.CallDevice(device=tab("deee")), who=w.dee)
+    with _db(w) as db:
+        assert db.get(m.ChatGroupCall, call_id).state == gc.ENDED
+    assert rows("chat_group_call") == []
+    [(user, _status, details)] = rows("chat_group_call_closed")
+    assert user is None and details["outcome"] == "everyone silent"
+    [kw] = [kw for ev, _ids, kw in sent if ev == "ended"]
+    assert kw["actor"] is None
+
+
+def test_someone_no_longer_in_the_conversation_looking_at_a_call_changes_nothing(team, monkeypatch):
+    """cy was removed from the group and holds no place in its call. Her request about the call is refused as if it
+    did not exist, before anything is locked or swept: the silent places stay for the people of the call to sweep,
+    and no row names her."""
+    from fastapi import HTTPException
+    from app.api import chat_router
+    w = team
+    route, rows, sent = _routes(w, monkeypatch)
+    route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("adaa")), who=w.ada)
+    call_id = _in_call(w)
+    route(chat_router.join_group_call, call_id, chat_router.CallDevice(device=tab("bobb")), who=w.bob)
+    with _db(w) as db:
+        chat.remove_member(db, _me(db, w.ada), w.gid, w.cy)
+        db.commit()
+    _age_places(w, call_id, seconds=60)
+    sent.clear()
+    with pytest.raises(HTTPException) as e:
+        route(chat_router.group_call_alive, call_id, chat_router.CallDevice(device=tab("cyyy")), who=w.cy)
+    assert e.value.status_code == 404
+    assert _in(w, call_id) == sorted(str(u) for u in (w.ada, w.bob))
+    with _db(w) as db:
+        assert db.get(m.ChatGroupCall, call_id).state == gc.ACTIVE
+    assert rows("chat_group_call_left") == [] and rows("chat_group_call") == [] and sent == []
