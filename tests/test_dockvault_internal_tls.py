@@ -8,6 +8,7 @@ turns on or off and renews it. Docker is never run here: its answers are given.
 import importlib.util
 import json
 import os
+import re
 import stat
 from pathlib import Path
 
@@ -1421,6 +1422,32 @@ def test_the_design_note_says_where_it_is_not_proven_and_what_its_limits_are():
     assert "(step 3)" not in existing and "checks (step 2)" not in existing
     assert ("When `.env` already says on and no marker is left from an earlier switch, there is nothing for a start to "
             "prove or put back") in existing
+    # Stopped too, a cache password is written where .env has none: the cache does not start without one.
+    assert ("then it writes a random `REDIS_PASSWORD` where `.env` has none (the cache does not start without one), "
+            "then the marker, then the line") in existing
+    assert "makes the certificates (and the password, where there is none)" in existing
     limits = _flat_section(design, "## What it does not cover")
     assert "so on NFS the engine refuses it (and `chcon` fails too)" in limits
     assert "with `DOCKER_HOST` naming another host's engine, that is not the engine's host" in limits
+
+
+@pytest.mark.parametrize("already", [False, True])
+def test_tls_on_while_stopped_writes_a_cache_password_where_env_has_none(tmp_path, monkeypatch, capsys, already):
+    # .env.example ships REDIS_PASSWORD= empty, and the cache refuses to start with encryption on and no password,
+    # saying that tls on writes one: so it does, with .env off and with .env already on.
+    text = "INTERNAL_TLS=%s\nREDIS_PASSWORD=\n" % ("on" if already else "off")
+    tool = _stopped_tls_on_tool(tmp_path, monkeypatch, text)
+    monkeypatch.setattr(dv, "run_tls_maker", lambda image, tls_dir, **k: ({"changed": ["vault-db"]}, None))
+    tool.tls(_args("on"))
+    env = dv.parse_env((tmp_path / ".env").read_text(encoding="utf-8"))
+    assert re.fullmatch(r"[0-9a-f]{48}", env["REDIS_PASSWORD"]), "no random password written"
+    assert env["INTERNAL_TLS"] == "on"
+    assert ".env now holds a random REDIS_PASSWORD" in capsys.readouterr().out
+
+
+def test_tls_on_while_stopped_keeps_a_cache_password_env_has(tmp_path, monkeypatch):
+    text = "INTERNAL_TLS=off\nREDIS_PASSWORD=cache-password-x16\n"
+    tool = _stopped_tls_on_tool(tmp_path, monkeypatch, text)
+    monkeypatch.setattr(dv, "run_tls_maker", lambda image, tls_dir, **k: ({"changed": []}, None))
+    tool.tls(_args("on"))
+    assert dv.parse_env((tmp_path / ".env").read_text(encoding="utf-8"))["REDIS_PASSWORD"] == "cache-password-x16"

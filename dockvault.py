@@ -9863,6 +9863,12 @@ class DockVault:
                 if why:
                     refuse("the certificates could not be made (%s)." % why, "red")
                 self._say_made(answer)
+                if not (env.get("REDIS_PASSWORD") or "").strip() and not (env.get("REDIS_PASSWORD_FILE") or "").strip():
+                    # With encryption on the cache will not start without a password, and its refusal points here
+                    # ("tls on writes one"): a random one, as the running path writes, now that nothing refused.
+                    self._set_env_key(self._env_path(), "REDIS_PASSWORD", gen_hex(24))
+                    print(pal.paint("  .env now holds a random REDIS_PASSWORD (the cache had none; it holds nothing that "
+                                    "outlives a restart).", "cyan"))
                 if marked:
                     replace_file_durably(self._switch_mark_path(), json.dumps({"previous": previous}) + "\n")
                     self._set_env_key(self._env_path(), "INTERNAL_TLS", "on")
