@@ -9789,21 +9789,33 @@ class DockVault:
                     raise SystemExit(1)
                 return
             if not running:
-                # Nothing runs to prove it against: the certificates now, and the line only once they are made (put
-                # back as it was when they cannot be); the next start uses them.
+                # Nothing runs to prove it against. The marker first (where .env did not say on already), so that
+                # however this run ends, the next start proves the switch from the vault's side or puts the line
+                # back as it was (start finds the marker); then the line; then the certificates for the next start
+                # (the line and the marker go back as they were when those cannot be made).
                 previous = env.get("INTERNAL_TLS")
+                marked = not internal_tls_on(env)
+                if self._tls_folder_ready((env.get("DOCKVAULT_IMAGE") or "").strip() or LOCAL_IMAGE) is None:
+                    self._fail("tls/ could not be prepared. Nothing was changed.")
+                if marked:
+                    replace_file_durably(self._switch_mark_path(), json.dumps({"previous": previous}) + "\n")
                 self._set_env_key(self._env_path(), "INTERNAL_TLS", "on")
                 if not self._ensure_internal_tls():
                     if internal_tls_on(self._load_env()):
                         self._put_back_internal_tls(previous)
+                    if marked:
+                        self._drop_switch_mark()
                     raise SystemExit(1)
-                if internal_tls_on(self._load_env()):
-                    if not internal_tls_on({"INTERNAL_TLS": previous}):
-                        # As a switch on a running deployment: the next start proves it from the vault's side, or
-                        # puts the line back as it was (start finds the marker).
-                        replace_file_durably(self._switch_mark_path(), json.dumps({"previous": previous}) + "\n")
-                    print(pal.paint("  INTERNAL_TLS=on in .env; the next start uses it, checks it from the vault's "
-                                    "side, and puts the line back if the vault does not come up with it.", "green"))
+                if not internal_tls_on(self._load_env()):
+                    # An image from before 0.40.0: _ensure_internal_tls said so and took the line out.
+                    if marked:
+                        self._drop_switch_mark()
+                    return
+                print(pal.paint("  INTERNAL_TLS=on in .env; the next start uses it, checks it from the vault's side, "
+                                "and puts the line back if the vault does not come up with it. The checks of how the "
+                                "database stores the vault's password (md5) and of rules of its own in pg_hba.conf "
+                                "need a running database, so they were not made: the next start's proof stands for "
+                                "them.", "green"))
                 return
             if self._turn_internal_tls_on() != "on":
                 raise SystemExit(1)

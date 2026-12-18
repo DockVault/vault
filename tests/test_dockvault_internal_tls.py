@@ -1003,6 +1003,35 @@ def test_the_tls_command(tmp_path, monkeypatch, capsys):
     assert dv.build_parser().parse_args(["tls", "renew"]).tls_action == "renew"
 
 
+def test_tls_on_while_stopped_marks_the_switch_before_it_writes_the_line(tmp_path, monkeypatch, capsys):
+    # However the run ends (Ctrl-C while the certificate maker runs), the next start finds the marker and proves the
+    # switch or puts the line back: the marker is there before the line is.
+    monkeypatch.setattr(dv, "docker_available", lambda: (True, ""))
+    text = "INTERNAL_TLS=off\nREDIS_PASSWORD=cache-password-x16\n"
+    tool = _tool(tmp_path, text)
+    monkeypatch.setattr(tool, "_refuse_incomplete_restore", lambda *a, **k: None)
+    monkeypatch.setattr(tool, "_app_running", lambda: False)
+    order = []
+    set_key = tool._set_env_key
+    monkeypatch.setattr(tool, "_set_env_key", lambda path, key, value: order.append(
+        ("line", value, tool._read_switch_mark())) or set_key(path, key, value))
+    monkeypatch.setattr(tool, "_ensure_internal_tls", lambda force=False: order.append(
+        ("ensure", dv.parse_env((tmp_path / ".env").read_text(encoding="utf-8"))["INTERNAL_TLS"],
+         tool._read_switch_mark())) or True)
+    tool.tls(_args("on"))
+    assert order[:2] == [("line", "on", {"previous": "off"}), ("ensure", "on", {"previous": "off"})]
+    out = capsys.readouterr().out
+    assert "md5" in out and "pg_hba.conf" in out and "were not made" in out
+    # Certificates that cannot be made: the line and the marker both go back as they were.
+    (tmp_path / ".env").write_text(text, encoding="utf-8")
+    tool._drop_switch_mark()
+    monkeypatch.setattr(tool, "_ensure_internal_tls", lambda force=False: False)
+    with pytest.raises(SystemExit):
+        tool.tls(_args("on"))
+    assert dv.parse_env((tmp_path / ".env").read_text(encoding="utf-8"))["INTERNAL_TLS"] == "off"
+    assert tool._read_switch_mark() is None
+
+
 @pytest.mark.parametrize("action", ["on", "off", "renew"])
 def test_the_tls_command_does_not_guess_whether_the_deployment_runs(tmp_path, monkeypatch, capsys, action):
     # Compose could not say: whether to restart, or to prove the switch against a running vault, depends on it.
