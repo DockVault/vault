@@ -1502,7 +1502,31 @@ def test_tls_on_while_stopped_writes_a_cache_password_where_env_has_none(tmp_pat
     env = dv.parse_env((tmp_path / ".env").read_text(encoding="utf-8"))
     assert re.fullmatch(r"[0-9a-f]{48}", env["REDIS_PASSWORD"]), "no random password written"
     assert env["INTERNAL_TLS"] == "on"
-    assert ".env now holds a random REDIS_PASSWORD" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert ".env now holds a random REDIS_PASSWORD" in out
+    # Named, never shown.
+    assert env["REDIS_PASSWORD"] not in out
+
+
+@pytest.mark.parametrize("case", ["older image", "maker failed", "source missing", "source older"])
+@pytest.mark.parametrize("already", [False, True])
+def test_tls_on_while_stopped_writes_no_cache_password_when_it_refuses(tmp_path, monkeypatch, capsys, case, already):
+    # The password is written only once nothing refused: an empty REDIS_PASSWORD (as .env.example ships it) stays
+    # empty, and .env byte for byte as it was, when the image, the certificates or the build refuse the switch.
+    image = {"older image": "ghcr.io/dockvault/vault:v0.39.1", "maker failed": "ghcr.io/dockvault/vault:v0.40.0"}.get(case)
+    text = "INTERNAL_TLS=%s\nREDIS_PASSWORD=\n%s" % ("on" if already else "off",
+                                                     "DOCKVAULT_IMAGE=%s\n" % image if image else "")
+    (tmp_path / "VERSION").write_text("0.40.0\n", encoding="utf-8")
+    tool = _stopped_tls_on_tool(tmp_path, monkeypatch, text)
+    before = (tmp_path / ".env").read_bytes()
+    monkeypatch.setattr(dv, "image_present", lambda image, run=None: case != "source missing")
+    why = "the maker failed" if case == "maker failed" else "older image"
+    monkeypatch.setattr(dv, "run_tls_maker", lambda image, tls_dir, **k: (None, why))
+    with pytest.raises(SystemExit) as raised:
+        tool.tls(_args("on"))
+    assert raised.value.code == 1 and "Nothing was changed." in capsys.readouterr().out
+    assert (tmp_path / ".env").read_bytes() == before
+    assert tool._read_switch_mark() is None
 
 
 def test_tls_on_while_stopped_keeps_a_cache_password_env_has(tmp_path, monkeypatch):
