@@ -380,3 +380,35 @@ def test_status_takes_the_default_range_where_the_relay_does():
     for env in ({"CALL_RELAY_MIN_PORT": "049160"}, {"CALL_RELAY_MAX_PORT": "4" * 22},
                 {"CALL_RELAY_MIN_PORT": "50000", "CALL_RELAY_MAX_PORT": "050499"}):
         assert dv.relay_ports(env) == (3478, 49160, 49359), env
+
+
+@needs_sh
+@pytest.mark.parametrize("env, said", [
+    ({"CALL_RELAY_MIN_PORT": "3000", "CALL_RELAY_MAX_PORT": "4000"},
+     "CALL_RELAY_MIN_PORT-CALL_RELAY_MAX_PORT holds the relay's own port 3478, 49160-49359 used: 3000-4000"),
+    ({"CALL_RELAY_PORT": "50100", "CALL_RELAY_MIN_PORT": "50000", "CALL_RELAY_MAX_PORT": "50499"},
+     "holds the relay's own port 50100, 49160-49359 used: 50000-50499"),
+    ({"CALL_RELAY_PORT": "49200"}, "CALL_RELAY_PORT 49200 is one of the relay ports 49160-49359: set a port outside"),
+    ({"CALL_RELAY_PORT": "03478"}, "CALL_RELAY_PORT is not a port from 1024 to 65535, 3478 used: 03478"),
+    ({"CALL_RELAY_PORT": "443"}, "CALL_RELAY_PORT is not a port from 1024 to 65535, 3478 used: 443"),
+    ({"CALL_RELAY_PORT": "5" * 22}, "3478 used: " + "5" * 22),
+])
+def test_the_relays_own_port_is_a_port_and_none_of_its_relay_ports(tmp_path, env, said):
+    lines, warned = _relay_conf(tmp_path, **env)
+    assert said in warned, warned
+    written = {line.split("=", 1)[0]: line.split("=", 1)[1] for line in lines if "=" in line}
+    used = (int(written["listening-port"]), int(written["min-port"]), int(written["max-port"]))
+    assert used[0] == {"50100": 50100, "49200": 49200}.get(env.get("CALL_RELAY_PORT"), 3478)
+    assert used[1:] == (49160, 49359)
+    # Status reads the same ports from .env, counts in the range the relay uses, and says what it does not take.
+    assert dv.relay_ports(env) == used
+    first = dv.call_relay_status_lines(dict(RELAY_ON, **env), None, None)[0]
+    assert first[1] == "yellow" and str(used[0]) in first[0], first
+
+
+@needs_sh
+def test_a_listening_port_outside_the_range_is_taken_as_set(tmp_path):
+    lines, warned = _relay_conf(tmp_path, CALL_RELAY_PORT="50000")
+    assert "listening-port=50000" in lines and "min-port=49160" in lines and "used" not in warned
+    assert dv.relay_port_problems({"CALL_RELAY_PORT": "50000"}) == ([], 50000, 49160, 49359)
+    assert dv.relay_port_problems({}) == ([], 3478, 49160, 49359)

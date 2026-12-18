@@ -854,13 +854,36 @@ def relay_port_range(text):
     return (lo, hi) if sep and lo and hi and lo < hi else None
 
 
+def relay_port_problems(env):
+    """What the call relay's start script says of the ports in ``env`` and uses instead, as (words, the listening
+    port, the lowest and the highest relay port it uses): a listening port it does not take is replaced by 3478, a
+    range it does not take (or one that holds the listening port) by the default range, as its compose file does."""
+    said = []
+    given_port = str(env.get("CALL_RELAY_PORT") or CALL_RELAY_DEFAULT_PORT)
+    listen = relay_port_number(given_port)
+    if listen is None:
+        said.append("CALL_RELAY_PORT is not a port from 1024 to 65535 (%s): the relay listens on %d."
+                    % (given_port.strip(), CALL_RELAY_DEFAULT_PORT))
+        listen = CALL_RELAY_DEFAULT_PORT
+    given = "%s-%s" % (str(env.get("CALL_RELAY_MIN_PORT") or CALL_RELAY_PORTS[0]).strip(),
+                       str(env.get("CALL_RELAY_MAX_PORT") or CALL_RELAY_PORTS[1]).strip())
+    span = relay_port_range(given)
+    if span is None:
+        said.append("CALL_RELAY_MIN_PORT-CALL_RELAY_MAX_PORT is not a range of ports from 1024 to 65535 (%s): the "
+                    "relay uses %d-%d." % ((given,) + CALL_RELAY_PORTS))
+    elif span[0] <= listen <= span[1]:
+        said.append("CALL_RELAY_MIN_PORT-CALL_RELAY_MAX_PORT (%s) holds the relay's own port %d: the relay uses "
+                    "%d-%d." % ((given, listen) + CALL_RELAY_PORTS))
+    lo, hi = span if span and not span[0] <= listen <= span[1] else CALL_RELAY_PORTS
+    if lo <= listen <= hi:
+        said.append("CALL_RELAY_PORT %d is one of the relay ports %d-%d: set a port outside them." % (listen, lo, hi))
+    return said, listen, lo, hi
+
+
 def relay_ports(env):
-    """The call relay's listening port and its range of relay ports, as its compose file reads them from ``env`` (a
-    range it does not take is replaced by the default there too)."""
-    span = relay_port_range("%s-%s" % (str(env.get("CALL_RELAY_MIN_PORT") or CALL_RELAY_PORTS[0]).strip(),
-                                       str(env.get("CALL_RELAY_MAX_PORT") or CALL_RELAY_PORTS[1]).strip()))
-    lo, hi = span or CALL_RELAY_PORTS
-    return _port_or(env.get("CALL_RELAY_PORT"), CALL_RELAY_DEFAULT_PORT), lo, hi
+    """The call relay's listening port and its range of relay ports, as its compose file reads them from ``env``
+    (relay_port_problems: what it does not take is replaced by the default there too)."""
+    return relay_port_problems(env)[1:]
 
 
 def relay_sockets_in_use(env, udp_text, udp6_text):
@@ -885,13 +908,14 @@ def describe_udp_ports(ports, env):
 
 
 def call_relay_status_lines(env, udp_text, udp6_text):
-    """What `status` says of the call relay while .env runs it, as (text, colour): how many of its ports are in use
-    (yellow from three quarters of its range), whether it relays to this host's own address, and what listens for UDP
-    there (yellow when anything but the relay does). Nothing when the relay is off; the ports and the listeners only
-    where /proc could be read (``udp_text`` None: not said)."""
+    """What `status` says of the call relay while .env runs it, as (text, colour): a port setting it does not take
+    and what it uses instead (yellow), how many of its ports are in use (yellow from three quarters of its range),
+    whether it relays to this host's own address, and what listens for UDP there (yellow when anything but the relay
+    does). Nothing when the relay is off; the ports and the listeners only where /proc could be read (``udp_text``
+    None: not said)."""
     if not call_relay_on(env):
         return []
-    lines = []
+    lines = [(words, "yellow") for words in relay_port_problems(env)[0]]
     if udp_text is not None:
         _listen, lo, hi = relay_ports(env)
         used, ports = relay_sockets_in_use(env, udp_text, udp6_text), hi - lo + 1

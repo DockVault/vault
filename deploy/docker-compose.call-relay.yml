@@ -68,19 +68,31 @@ services:
         # (sh reads 049160 as octal and stops) or would take no relays at all: a wrong value is logged and the
         # default used.
         number() { case "$$1" in '' | *[!0-9]* | 0* | ??????*) return 1 ;; esac; }
-        lo=$${CALL_RELAY_MIN_PORT} hi=$${CALL_RELAY_MAX_PORT} quota=$${CALL_RELAY_USER_QUOTA}
+        port=$${CALL_RELAY_PORT} lo=$${CALL_RELAY_MIN_PORT} hi=$${CALL_RELAY_MAX_PORT} quota=$${CALL_RELAY_USER_QUOTA}
+        if ! number "$$port" || [ "$$port" -lt 1024 ] || [ "$$port" -gt 65535 ]; then
+          echo "call relay: CALL_RELAY_PORT is not a port from 1024 to 65535, 3478 used: $$port" >&2
+          port=3478
+        fi
+        # The relay's own port is never one of its relay ports.
         if ! number "$$lo" || ! number "$$hi" || [ "$$lo" -lt 1024 ] || [ "$$hi" -gt 65535 ] \
             || [ "$$lo" -ge "$$hi" ]; then
           echo "call relay: CALL_RELAY_MIN_PORT-CALL_RELAY_MAX_PORT is not a range of ports from 1024 to 65535," \
             "49160-49359 used: $${CALL_RELAY_MIN_PORT}-$${CALL_RELAY_MAX_PORT}" >&2
           lo=49160 hi=49359
+        elif [ "$$lo" -le "$$port" ] && [ "$$port" -le "$$hi" ]; then
+          echo "call relay: CALL_RELAY_MIN_PORT-CALL_RELAY_MAX_PORT holds the relay's own port $$port," \
+            "49160-49359 used: $$lo-$$hi" >&2
+          lo=49160 hi=49359
+        fi
+        if [ "$$lo" -le "$$port" ] && [ "$$port" -le "$$hi" ]; then
+          echo "call relay: CALL_RELAY_PORT $$port is one of the relay ports $$lo-$$hi: set a port outside them" >&2
         fi
         if ! number "$$quota" || [ "$$quota" -gt 65535 ]; then
           echo "call relay: CALL_RELAY_USER_QUOTA is not a whole number from 1 to 65535, 30 used: $$quota" >&2
           quota=30
         fi
         {
-          echo "listening-port=$${CALL_RELAY_PORT}"
+          echo "listening-port=$$port"
           echo "min-port=$$lo"
           echo "max-port=$$hi"
           echo "realm=$${CALL_RELAY_HOST}"
