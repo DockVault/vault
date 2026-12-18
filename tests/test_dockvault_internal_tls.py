@@ -985,6 +985,7 @@ def test_the_tls_command(tmp_path, monkeypatch, capsys):
     # Not running: on makes the certificates for the next start, then writes the marker that makes that start prove
     # it (or put the line back as it was), then the line.
     monkeypatch.setattr(tool, "_app_running", lambda: False)
+    monkeypatch.setattr(dv, "image_present", lambda image, run=None: True)
     dv.prepare_tls_folders(str(tmp_path))
     tool.tls(_args("on"))
     assert dv.parse_env((tmp_path / ".env").read_text(encoding="utf-8"))["INTERNAL_TLS"] == "on"
@@ -1045,8 +1046,37 @@ def _stopped_tls_on_tool(tmp_path, monkeypatch, text):
     tool = _tool(tmp_path, text)
     monkeypatch.setattr(tool, "_refuse_incomplete_restore", lambda *a, **k: None)
     monkeypatch.setattr(tool, "_app_running", lambda: False)
+    monkeypatch.setattr(dv, "image_present", lambda image, run=None: True)
     dv.prepare_tls_folders(str(tmp_path))
     return tool
+
+
+@pytest.mark.parametrize("image, present, why, said", [
+    ("", False, None, "this checkout has not been built on this host yet (there is no dockvault-vault:latest): "
+                      "python3 dockvault.py start first (it builds this checkout), then python3 dockvault.py tls on."),
+    ("", True, "older image", "dockvault-vault:latest is from before 0.40.0 and cannot encrypt these connections. It "
+                              "is this checkout's last build: python3 dockvault.py start first (it builds this "
+                              "checkout), then python3 dockvault.py tls on."),
+    ("ghcr.io/dockvault/vault:v0.39.1", False, "older image",
+     "ghcr.io/dockvault/vault:v0.39.1 is from before 0.40.0 and cannot encrypt these connections. Nothing was changed."),
+])
+def test_tls_on_while_stopped_on_a_source_checkout_says_to_start_first(tmp_path, monkeypatch, capsys, image, present,
+                                                                        why, said):
+    # A deployment that builds this checkout is built again by its next start, before that start makes its
+    # certificates: what is built now may be older than the checkout, or missing, and then the way on is a start. A
+    # release image is used as it is, so its refusal says nothing of a build.
+    text = "INTERNAL_TLS=off\nREDIS_PASSWORD=cache-password-x16\n" + ("DOCKVAULT_IMAGE=%s\n" % image if image else "")
+    tool = _stopped_tls_on_tool(tmp_path, monkeypatch, text)
+    before = (tmp_path / ".env").read_bytes()
+    monkeypatch.setattr(dv, "image_present", lambda image, run=None: present)
+    made = []
+    monkeypatch.setattr(dv, "run_tls_maker", lambda image, tls_dir, **k: made.append(image) or (None, why))
+    with pytest.raises(SystemExit) as raised:
+        tool.tls(_args("on"))
+    out = " ".join(capsys.readouterr().out.split())
+    assert raised.value.code == 1 and said in out
+    assert (tmp_path / ".env").read_bytes() == before and tool._read_switch_mark() is None
+    assert made == ([] if not (present or image) else [image or "dockvault-vault:latest"])
 
 
 def test_tls_on_while_stopped_marks_the_switch_before_it_writes_the_line(tmp_path, monkeypatch, capsys):
@@ -1410,6 +1440,10 @@ def test_the_design_note_says_where_it_is_not_proven_and_what_its_limits_are():
         _flat_section(design, "## Existing deployments"))
     assert "(not on Docker Desktop, where they are not proven yet: update leaves them off there and says so)" in (
         _flat_section("README.md", "### Upgrading to 0.40.0"))
+    # The security policy says the same of setup and update.
+    policy = " ".join((ROOT / ".github" / "SECURITY.md").read_text(encoding="utf-8").split())
+    assert ("turns on from 0.40.0; neither does on Docker Desktop for now, nor setup on an engine that remaps users)"
+            in policy)
     # A new volume set follows setup where the source .env has no line, and keeps an empty one as off.
     assert ("with no line it follows setup: on, except on Docker Desktop and on an engine that remaps users, where it "
             "is off and that is said") in _flat_section(design, "## Defaults")
@@ -1437,6 +1471,9 @@ def test_the_design_note_says_where_it_is_not_proven_and_what_its_limits_are():
     assert ("then it writes a random `REDIS_PASSWORD` where `.env` has none (the cache does not start without one), "
             "then the marker, then the line") in existing
     assert "makes the certificates (and the password, where there is none)" in existing
+    # On a checkout that builds its own image, a missing or older build is refused with the way on.
+    assert ("a build that is missing or from before 0.40.0 is refused with the way on: start first, then `tls on`"
+            in existing)
     limits = _flat_section(design, "## What it does not cover")
     assert "so on NFS the engine refuses it (and `chcon` fails too)" in limits
     assert "with `DOCKER_HOST` naming another host's engine, that is not the engine's host" in limits
