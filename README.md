@@ -877,7 +877,7 @@ able to do.
   if there is none (update writes one wherever there is none, encrypted or not), and a restart, which the vault
   itself must then prove (it reaches the database over an encrypted connection, and the cache). If it does not, the
   `INTERNAL_TLS` line is put back and the deployment restarted unencrypted, on 0.40.0; an interrupted switch is
-  finished or undone by the next `start`. A vault password the database still stores for md5, or `pg_hba.conf` rules
+  finished or undone by the next `start` or `update`. A vault password the database still stores for md5, or `pg_hba.conf` rules
   of your own, stop the automatic switch with what to do. A deployment upgraded by hand runs unencrypted until it is
   turned on (`python dockvault.py tls on`, or the steps in
   [the design note](docs/design/database-and-cache-encryption.md#existing-deployments)). Going back below 0.40.0

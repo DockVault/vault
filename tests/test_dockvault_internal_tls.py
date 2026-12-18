@@ -1068,6 +1068,22 @@ def test_a_turn_on_that_leaves_the_deployment_down_ends_update_in_failure(tmp_pa
     assert seen == ["healthy?", ("turn on", True)], "no sign-in address for a deployment that is down"
 
 
+@pytest.mark.parametrize("outcome", ["on", "back", "down"])
+def test_update_finishes_or_undoes_a_switch_an_earlier_run_left(tmp_path, monkeypatch, outcome):
+    tool, seen = _finish_update_tool(tmp_path, monkeypatch, "INTERNAL_TLS=on\nREDIS_PASSWORD=cache-password-x16\n")
+    dv.prepare_tls_folders(str(tmp_path))
+    dv.replace_file_durably(tool._switch_mark_path(), json.dumps({"previous": None}) + "\n")
+    monkeypatch.setattr(tool, "_finish_switch", lambda started, profiles: seen.append(("finish", started)) or outcome)
+    if outcome == "down":
+        with pytest.raises(SystemExit) as raised:
+            tool._finish_update("v0.40.0")
+        assert raised.value.code == 1 and seen == [("finish", True)]
+        return
+    tool._finish_update("v0.40.0")
+    # Decided either way: no second turn-on in the same update.
+    assert seen == [("finish", True), "sign in"]
+
+
 @pytest.mark.parametrize("env_text, tag, healthy, said", [
     ("INTERNAL_TLS=off\nREDIS_PASSWORD=cache-password-x16\n", "v0.40.0", True, True),     # an explicit off: kept, and said
     ("REDIS_PASSWORD=cache-password-x16\n", "v0.39.1", True, False),                       # a release without it

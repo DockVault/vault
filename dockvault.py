@@ -12417,9 +12417,22 @@ class DockVault:
         the database and the cache, turned on where .env has no line for them (_turn_internal_tls_on puts .env and
         the deployment back if the vault does not come back with them), an explicit off kept and said; then where to
         sign in. A deployment that a failed turn-on left down is said in red by _finish_switch: no sign-in address,
-        and SystemExit 1."""
+        and SystemExit 1. A switch an earlier run left unfinished (its marker) is finished or undone first, as a
+        start does."""
         pal = self.pal
-        healthy = self._wait_secure_healthy(self._load_env().get("COMPOSE_PROFILES", "combined"))
+        profiles = self._load_env().get("COMPOSE_PROFILES", "combined")
+        if self._read_switch_mark() is not None:
+            # A switch to encrypted connections that stopped before it was proven (as start does): proven now, on the
+            # new version, or put back. Either way it was decided: no second try in this update.
+            print(pal.paint("  An earlier switch to encrypted connections did not finish: checking it now.", "yellow"))
+            outcome = self._finish_switch(True, profiles)
+            print(pal.paint("\n  Update to %s: %s.\n" % (tag, "NOT healthy - check the logs" if outcome == "down"
+                                                          else "healthy"), "red" if outcome == "down" else "green"))
+            if outcome == "down":
+                raise SystemExit(1)
+            self._print_sign_in_lines(self._load_env())
+            return
+        healthy = self._wait_secure_healthy(profiles)
         print(pal.paint("\n  Update to %s: %s.\n" % (tag, "healthy" if healthy else "NOT healthy - check the logs"),
                         "green" if healthy else "red"))
         env = self._load_env()

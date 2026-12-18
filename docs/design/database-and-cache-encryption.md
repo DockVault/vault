@@ -159,9 +159,9 @@ marker, starts the deployment again without encryption, says why with the last l
 version in place. If the deployment does not come back even then, it says so in red, and update ends in failure
 (exit status 1) without the sign-in address. A `REDIS_PASSWORD` it wrote stays: it works without encryption too. The data is never touched:
 PostgreSQL keeps its data folder (only how it accepts connections changes), and Redis holds only a cache. If the run
-is interrupted after step 3 (the terminal closed, the host restarted), the next `python3 dockvault.py start` or
-`restart` finds the marker and finishes the same check, keeping encryption on when it is proven and putting the line
-back when not.
+is interrupted after step 3 (the terminal closed, the host restarted), the next `python3 dockvault.py start`,
+`restart` or `update` finds the marker and finishes the same check, keeping encryption on when it is proven and
+putting the line back when not (an update that does so tries nothing more about it that run).
 
 An explicit `INTERNAL_TLS=off` is kept: update says the connections are not encrypted and how to turn them on. The
 words are those the compose files read: on, true, 1 or yes; off, false, 0 or no. Any other word (`y`, `enabled`) is
