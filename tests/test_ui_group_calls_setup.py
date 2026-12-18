@@ -524,9 +524,10 @@ def test_with_no_microphone_left_the_try_again_button_still_connects_the_pair(br
     }""")
     expect(b.get_by_text("the browser has no other one")).to_be_visible(timeout=10000)
     # Nothing to unmute: the button says so and does nothing (the others would be told he speaks, and hear nothing).
+    # Pressed even so (made pressable here), it leaves him muted: the mute itself checks there is a microphone.
     mic = b.get_by_role("button", name="No microphone")
     expect(mic).to_be_disabled()
-    mic.evaluate("(btn) => btn.click()")
+    mic.evaluate("(btn) => { btn.disabled = false; btn.click(); }")
     assert b.evaluate("() => window.GroupCalls._state.call.muted") is True
     old = b.evaluate("(id) => window.GroupCalls._state.call.people.get(id).gen", ada["id"])
     tile = b.locator(f".group-call-tile[data-user='{ada['id']}']")
