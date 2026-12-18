@@ -10,6 +10,7 @@ Real browsers, each with a fake microphone and camera:
   * a pair that cannot connect says so on the tile, on both sides, and its button starts the pair over;
   * a connection that drops (the network changed) is set up again within seconds;
   * a camera the browser may not use: one joins with sound only;
+  * a microphone unplugged during the call gives way to the browser's other one;
   * with video calls turned off, a group call still connects, with sound and no picture line sent;
   * group calls turned off during a call: the pages leave, and the call ends rather than staying open.
 """
@@ -406,6 +407,37 @@ def test_a_camera_the_browser_may_not_use_still_lets_one_join_with_sound(browser
     _sound_flows(a)
     _sound_flows(b)
     assert b.evaluate("() => window.GroupCalls._state.call.local.getVideoTracks().length") == 0
+    assert errors == [], errors
+
+
+def test_a_microphone_unplugged_during_the_call_gives_way_to_another_one(browsers, trio):
+    """ada and bob talk. bob's microphone goes (a headset unplugged): his page takes the browser's other microphone
+    on the connection, says so, and ada keeps hearing him."""
+    ada, bob, _ = trio
+    title, _ = _team(trio)
+    errors = []
+    a, b = (_page(br, u, errors) for br, u in zip(browsers[:2], trio[:2]))
+    for p in (a, b):
+        _open(p, title)
+    _start(a)
+    _join_button(b).click()
+    _connected_within([a, b], 20)
+    _sound_flows(a)
+    b.evaluate("""() => {
+        const t = window.GroupCalls._state.call.local.getAudioTracks()[0];
+        window.__unplugged = t;
+        t.stop();                                      // the device is gone: the track ends
+        t.dispatchEvent(new Event('ended'));
+    }""")
+    expect(b.get_by_text("the call goes on with another one")).to_be_visible(timeout=10000)
+    sent = b.evaluate("""(id) => {
+        const s = window.GroupCalls._state.call.people.get(id).pc.getSenders().find((x) => x.track && x.track.kind === 'audio');
+        return s ? [s.track.readyState, s.track === window.__unplugged] : null;
+    }""", ada["id"])
+    assert sent == ["live", False]
+    before = a.evaluate(INBOUND_AUDIO, bob["id"])
+    a.wait_for_timeout(3000)
+    assert a.evaluate(INBOUND_AUDIO, bob["id"]) > before + 2000      # bob is heard still
     assert errors == [], errors
 
 

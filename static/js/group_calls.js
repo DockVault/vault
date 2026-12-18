@@ -296,6 +296,49 @@
         if (stream) stream.getTracks().forEach((t) => { try { t.stop(); } catch (_) { /* gone */ } });
     }
 
+    // A microphone or camera unplugged (or taken by another program) during the call. The microphone: another one,
+    // if the browser has one, takes its place on every connection; else the others see this side muted. The camera:
+    // the picture stops. Each time the page says so. (A track this page stops itself fires nothing.)
+    function watchDevice(call, track) {
+        track.addEventListener('ended', () => deviceGone(call, track));
+    }
+
+    async function deviceGone(call, track) {
+        if (G.call !== call || !call.local.getTracks().includes(track)) return;
+        const swap = (fresh) => call.people.forEach((peer) => peer.pc.getSenders().forEach((sender) => {
+            if (sender.track === track) sender.replaceTrack(fresh).catch(() => {});
+        }));
+        call.local.removeTrack(track);
+        if (track.kind === 'video') {
+            swap(null);
+            call.camOn = false;
+            if (call.camBtn) call.camBtn.hidden = true;
+            sendState(call);
+            render(call);
+            toast('Your camera was disconnected: the call goes on with sound.', 'info');
+            return;
+        }
+        let fresh = null;
+        try {
+            const s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+            fresh = s.getAudioTracks()[0] || null;
+        } catch (_) { fresh = null; }
+        if (G.call !== call) { if (fresh) fresh.stop(); return; }
+        if (fresh) {
+            fresh.enabled = !call.muted;
+            call.local.addTrack(fresh);
+            watchDevice(call, fresh);
+            swap(fresh);
+            toast('Your microphone was disconnected: the call goes on with another one.', 'info');
+        } else {
+            swap(null);
+            call.muted = true;
+            sendState(call);
+            toast('Your microphone was disconnected, and the browser has no other one. Leave and join again once one is back.', 'error');
+        }
+        render(call);
+    }
+
     // Whether a session description sends a picture: an open video line that sends (as the server reads it).
     function sendsPicture(sdp) {
         let video = false, open = false, dir = null, sending = false;
@@ -377,6 +420,7 @@
         // Left (or another call begun) while the browser asked for the microphone: this attempt goes no further.
         if (G.call !== call) { stopStream(call.local); return; }
         call.camOn = call.local.getVideoTracks().length > 0;
+        call.local.getTracks().forEach((t) => watchDevice(call, t));
         let out;
         try {
             out = await request();
