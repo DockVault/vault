@@ -18,6 +18,7 @@ import re
 
 import pytest
 from playwright.sync_api import Page, expect
+from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
 from conftest import ApiClient, BASE_URL, unique
 from test_api_calls import calls_on  # noqa: F401 -- calls are off until an administrator turns them on
@@ -58,9 +59,37 @@ TRACKS = """(() => {
 })();"""
 
 
-def _page(browser, user, errors):
+# Every connection the page makes, so a test can see whether any is left open.
+CONNECTIONS = """(() => {
+    window.__pcs = [];
+    const Real = window.RTCPeerConnection;
+    window.RTCPeerConnection = class extends Real {
+        constructor(...args) { super(...args); window.__pcs.push(this); }
+    };
+})();"""
+
+# The connections the page has open.
+OPEN = "() => window.__pcs.filter((pc) => pc.signalingState !== 'closed').length"
+
+# The connections the page has open that its call does not hold (every open one while it is in no call).
+STRAY = """() => {
+    const c = window.Calls._state.call;
+    return window.__pcs.filter((pc) => pc.signalingState !== 'closed' && !(c && c.pc === pc)).length;
+}"""
+
+
+def _none_stray(page: Page, timeout=10000):
+    try:
+        page.wait_for_function(f"() => ({STRAY})() === 0", timeout=timeout)
+    except PlaywrightTimeout:
+        raise AssertionError(f"{page.evaluate(STRAY)} connection(s) left open") from None
+
+
+def _page(browser, user, errors, init=()):
     ctx = browser.new_context(base_url=BASE_URL, permissions=["microphone", "camera"])
     ctx.add_init_script(TRACKS)
+    for script in init:
+        ctx.add_init_script(script)
     page = ctx.new_page()
     page.on("console", lambda m: errors.append(f"{user['_username']}: {m.text}") if m.type == "error" else None)
     page.on("pageerror", lambda e: errors.append(f"{user['_username']}: {e}"))
@@ -321,3 +350,28 @@ def test_the_call_keeps_the_keyboard_and_leaves_no_device_open(media_browser, pa
         page.wait_for_function("() => window.__tracks.length && window.__tracks.every((t) => t.readyState === 'ended')",
                                timeout=5000)
     assert errors == [], errors
+
+
+def test_closing_the_tab_closes_the_calls_connection_at_once(media_browser, pair):
+    """bob closes his tab during a call: his page closes its connection there and then (the relay frees what it held
+    for it at once, as a group call's page does), and ada's call ends."""
+    ada, bob = pair
+    _conversation(bob, ada)
+    errors = []
+    a = _page(media_browser, ada, errors, init=(CONNECTIONS,))
+    b = _page(media_browser, bob, errors, init=(CONNECTIONS,))
+    _open_conversation(a, bob["_username"])
+    a.locator("#chat-main-head .chat-call-btn[data-call=audio]").click()
+    card = b.locator(".call-incoming")
+    expect(card).to_be_visible(timeout=10000)
+    card.get_by_role("button", name="Accept", exact=True).click()
+    _connected(a)
+    _connected(b)
+    b.evaluate("() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false }))")
+    assert b.evaluate(OPEN) == 0
+    a.wait_for_function("() => !window.Calls.inCall()", timeout=10000)
+    _none_stray(a)
+    # A setup message still on its way as the call ended (a late network address) is refused (409: the call is over),
+    # and the browser notes every refused request on the console: the vault doing its job, not an error of the page.
+    refused = "Failed to load resource: the server responded with a status of 409"
+    assert [e for e in errors if refused not in e] == [], errors

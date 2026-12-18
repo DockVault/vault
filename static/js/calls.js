@@ -657,10 +657,14 @@
         if (why === 'no-answer') toast(`${call.peer.username} did not answer.`, 'info');
     }
 
-    // The tab is closing: tell the server, so the other side is not left waiting for the call to go silent.
+    // The tab is closing: close the connection now (the relay frees what it holds for it at once, as for a group
+    // call), and tell the server, so the other side is not left waiting for the call to go silent.
     window.addEventListener('pagehide', () => {
         const call = C.call;
-        if (!call || !call.id || typeof API_BASE === 'undefined' || typeof authToken === 'undefined' || !authToken) return;
+        if (!call) return;
+        try { if (call.dc) call.dc.close(); } catch (_) { /* closed */ }
+        try { if (call.pc) call.pc.close(); } catch (_) { /* closed */ }
+        if (!call.id || typeof API_BASE === 'undefined' || typeof authToken === 'undefined' || !authToken) return;
         try {
             fetch(`${API_BASE}/chat/calls/${encodeURIComponent(call.id)}/end`, {
                 method: 'POST', keepalive: true,

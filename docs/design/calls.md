@@ -236,10 +236,11 @@ relay allocation for each relay address offered (UDP and TCP) and each network t
 whether or not the connection goes through the relay: a person in a call of n people holds (n - 1) × 2 × networks, a
 call of n people takes n × (n - 1) × 2 × networks of the relay's ports. A six-person call: 10 a person on one network,
 20 or more on a computer with two networks (or virtual adapters), 60 to 120 ports in all; a two-person call 4 to 8.
-Closing a connection frees its allocations at once. A tab that is reloaded or crashes frees nothing; its allocations
-hold the quota until they expire, and a new allocation over the quota is refused (486) meanwhile. So the relay grants
-2 minutes at most (`max-allocate-lifetime=120`; browsers renew a minute before the end), not coturn's 10 minutes to
-an hour: a dead tab gives its relays back within 2 minutes, at the cost of a renewal a minute for each relay.
+Closing a connection frees its allocations at once, and a page being closed or reloaded closes its connections first
+(a group call's and a two-person call's alike). A tab that crashes, or whose last word is lost, frees nothing; its
+allocations hold the quota until they expire, and a new allocation over the quota is refused (486) meanwhile. So the
+relay grants 2 minutes at most (`max-allocate-lifetime=120`; browsers renew a minute before the end), not coturn's 10
+minutes to an hour: a dead tab gives its relays back within 2 minutes, at the cost of a renewal a minute for each relay.
 
 `CALL_RELAY_USER_QUOTA` (30 by default) holds a six-person call on one network (10), a reload during it (10 more) and
 a two-person call; where devices have two networks an operator raises it (50 or so). The port range
