@@ -4817,7 +4817,7 @@ def env_upgrade_notes(env, current, target):
         origins = (env.get("CORS_ALLOW_ORIGINS") or "").strip().strip("'\"")
         if "*" in [origin.strip() for origin in origins.split(",")]:
             notes.append(
-                "CORS_ALLOW_ORIGINS in .env lists *: from 0.39.0 every origin may still call the API, but none may "
+                "CORS_ALLOW_ORIGINS in .env lists *: from 0.39.1 every origin may still call the API, but none may "
                 "send credentials with the call. If one must, name it there and take the * out. The web app is not "
                 "affected.")
     return notes

@@ -92,7 +92,7 @@ is nothing to fill in: keep the matrix right, as the release gate asks anyway.
 - **A release found not secure later is named by the next release's file**, not by an edited one. So a
   security problem is announced by releasing its fix.
 - **The fix has to be released from `main` too.** The extension does not go back to a lower number, so a
-  patch of an older line (0.38.3 after 0.39.0) tells it nothing, whatever its file names. Where only an older
+  patch of an older line (0.38.3 after 0.39.1) tells it nothing, whatever its file names. Where only an older
   line needs the fix, the next release from `main` is the first whose file names the older releases.
 - **Its number is the release's version** (0.39.1 is 39001), and the extension never goes back to a lower
   one. Running the same release again writes the same bytes: its time is the tagged commit's.

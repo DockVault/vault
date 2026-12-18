@@ -159,7 +159,7 @@ def test_the_guide_says_what_the_administration_on_demand_asks_and_what_a_tempor
             "found only when the operator says it did not work",
             "stays active until a sweep switches it off",
             # going back
-            "a release before 0.39.0 refuses to start", "0.38.2 asks there what the sign-in settings ask"):
+            "a release before 0.39.1 refuses to start", "0.38.2 asks there what the sign-in settings ask"):
         assert words in section, words
     assert "leaves behind no credential that signs in" not in section
     assert "but an account it made signs in with the password it chose" not in section

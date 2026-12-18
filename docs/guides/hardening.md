@@ -267,9 +267,9 @@ reset. Look for these after each support session:
 - An account of a run that the database twice refused to switch off stays active until a sweep switches it off
   (one runs every 300 seconds), and signs in nowhere once the run's process has stopped.
 
-### Going back below 0.39.0
+### Going back below 0.39.1
 
-While a temporary administrator is active or holds the administrator role, a release before 0.39.0 refuses to
+While a temporary administrator is active or holds the administrator role, a release before 0.39.1 refuses to
 start and `dockvault.py update` refuses the rollback: stop the administration and remove them first
 (`python dockvault.py admin account remove`), or wait for the vault to delete them. 0.38.2 asks there what the
 sign-in settings ask, so an account without an authenticator app gets in there with what the web address asks of

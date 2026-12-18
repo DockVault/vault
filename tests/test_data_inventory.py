@@ -448,9 +448,9 @@ def test_what_0_39_0_adds_says_a_temporary_administrator_ends_with_its_run_and_n
     # A temporary administrator's account (app/core/run_admins.py) is deleted when its run ends, so its row says so;
     # and the release's list names the rows the audit log keeps of it, each an action the catalogue knows.
     from app.core import audit_catalog, run_admins
-    row = _row_of("users").split("**New in 0.39.0:**", 1)[1]
+    row = _row_of("users").split("**New in 0.39.1:**", 1)[1]
     assert "`admin_run_id`" in row and "such an account is switched off and deleted when its run ends" in row
-    release = _text().split("\n## What 0.39.0 added\n", 1)[1].split("\n## ", 1)[0]
+    release = _text().split("\n## What 0.39.1 added\n", 1)[1].split("\n## ", 1)[0]
     actions = ("run_administrator_created", "run_administrator_switch_off_failed", "run_administrator_removed",
                "run_administrator_link_taken")
     assert run_admins.CREATED == actions[0] and run_admins.LINK_TAKEN_ACTION == actions[3]

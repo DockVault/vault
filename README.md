@@ -397,7 +397,7 @@ remove now (run it again, or the sweep will). `admin account remove --username N
 too, once you type its name again (`--confirm-username NAME` when no one is there to type); its sessions end at
 once. If its link did not work and a password you did not choose was set, or the one you chose does not sign you in,
 someone else used the link first: add `--link-taken`, and Activity records it as a security warning. Then make
-another. While a temporary administrator is active or holds the administrator role, a release before 0.39.0
+another. While a temporary administrator is active or holds the administrator role, a release before 0.39.1
 refuses to start and `dockvault.py update` refuses to go back: stop the administration and remove them first.
 
 **What it may do.** What an administrator does, for its run: settings, Activity, people's accounts. It may reset a

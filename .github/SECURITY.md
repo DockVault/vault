@@ -192,12 +192,12 @@ What this does not cover:
   name-index key is recorded, as `zk_index_key_wrapped`, only from 0.33.0; before that it left no
   entry.
 
-## Post-quantum protection: what 0.39.0 covers and what it does not
+## Post-quantum protection: what 0.39.1 covers and what it does not
 
 A computer that can break today's public-key cryptography (a large enough quantum computer) does not
 exist yet. If one is built, whoever kept a recording of today's traffic, or a copy of today's database,
 could decrypt what only that cryptography protected. This section says which parts of the vault resist
-that in 0.39.0, which do not yet, how to check, and what we do not claim.
+that in 0.39.1, which do not yet, how to check, and what we do not claim.
 
 The formats named here are suites of the registry in `docs/crypto-suites.json`, each given with its
 status there: `preferred` is what this release writes, `allowed` is read (and written only where
@@ -278,13 +278,13 @@ What this means, and its limits:
 ### Formats read before they are written
 
 A new stored format is read by a release before any release writes it, so a release that starts writing
-it can still be rolled back to one that reads it. 0.39.0 reads two such formats and writes neither:
+it can still be rolled back to one that reads it. 0.39.1 reads two such formats and writes neither:
 
 - **The server's sealed secrets.** The server keeps a few secrets it must read back: a mail relay's
   password, authenticator seeds, a sign-in provider's client secret and the ID token it keeps to end a
   session there, the one-time private keys of the key challenges, and the value that checks
   `ENCRYPTION_KEY` at start. They are sealed with Fernet, which is AES-128-CBC with HMAC-SHA256, under
-  `ENCRYPTION_KEY` (`dv-sealed-secret-fernet` (`preferred`)), and 0.39.0 still writes every one of
+  `ENCRYPTION_KEY` (`dv-sealed-secret-fernet` (`preferred`)), and 0.39.1 still writes every one of
   them that way. It also reads secrets sealed with AES-256-GCM under a key derived from
   `ENCRYPTION_KEY` for each key version and bound to the place the value is kept
   (`dv-sealed-secret-aes256gcm-v1` (`allowed`),
