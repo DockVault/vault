@@ -77,8 +77,10 @@ user's (an engine that cannot be asked is taken for a rootful one, except on Win
 engine's own user; on Docker Desktop, whose file sharing maps owners itself, as root (the image names no user of its
 own) with only the two capabilities it needs to write into the shared folder. Colima, OrbStack and Rancher Desktop
 report themselves as a plain Linux engine, so they are treated as one and get encryption on, as a server does,
-without having been tried; what covers them is the switch's proof from the vault's side and its way back. Where Docker made a `tls` folder
-itself, owned by root, a second one-shot container of the same image gives `tls/` back to the host user (below):
+without having been tried. The switch's proof from the vault's side and its way back cover them for update and
+`tls on` only: a fresh setup writes `on` with no marker, so a first start that fails is not put back, and
+`python3 dockvault.py tls off` then turns it off. On Windows every engine counts as Docker Desktop, Rancher Desktop
+included. Where Docker made a `tls` folder itself, owned by root, a second one-shot container of the same image gives `tls/` back to the host user (below):
 it mounts `tls/` too, and only changes owners. The host needs only
 Docker, on Linux, macOS and Windows alike. A run that is stopped halfway leaves at most a hidden temporary file,
 which the next run removes; every file is written whole and then moved into place. A shared folder that refuses to

@@ -1383,6 +1383,11 @@ def test_the_design_note_says_where_it_is_not_proven_and_what_its_limits_are():
     certificates = _flat_section(design, "## Certificates")
     # Engines that report themselves as a plain Linux engine get it on, unproven.
     assert "Colima, OrbStack and Rancher Desktop report themselves as a plain Linux engine" in certificates
+    # What covers them is the switch's proof, which update and tls on run, not a fresh setup; Windows is Desktop.
+    assert ("cover them for update and `tls on` only: a fresh setup writes `on` with no marker, so a first start that "
+            "fails is not put back") in certificates
+    assert "On Windows every engine counts as Docker Desktop, Rancher Desktop included." in certificates
+    assert "what covers them is the switch's proof" not in certificates
     # Docker Desktop: setup, update and a new volume set leave it off.
     assert ("setup there writes `INTERNAL_TLS=off`, update leaves a `.env` with no `INTERNAL_TLS` line as it is, and "
             "a new volume set made from such a `.env` gets off") in certificates
@@ -1411,6 +1416,9 @@ def test_the_design_note_says_where_it_is_not_proven_and_what_its_limits_are():
     assert ("Rules of the database's own in `pg_hba.conf` are not: nothing at the start looks for them, and while "
             "encryption is on they stop applying") in existing
     assert "stands for them" not in existing
+    # The stopped path's step numbers are those of the numbered list: checks 1, certificates 2, marker 3.
+    assert "certificates that cannot be made: step 2)" in existing and "The checks of step 1 need a" in existing
+    assert "(step 3)" not in existing and "checks (step 2)" not in existing
     assert ("When `.env` already says on and no marker is left from an earlier switch, there is nothing for a start to "
             "prove or put back") in existing
     limits = _flat_section(design, "## What it does not cover")
