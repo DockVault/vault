@@ -52,11 +52,12 @@ def database():
         if pulled.returncode != 0:
             pytest.skip("the pinned database image cannot be had: %s" % pulled.stderr.strip()[-200:])
     name = "vault-auth-check-%s" % secrets.token_hex(4)
-    started = run(["docker", "run", "-d", "--name", name, "--network", "none",
-                   "-e", "POSTGRES_USER=%s" % dv.PG_USER, "-e", "POSTGRES_PASSWORD=%s" % secrets.token_hex(16),
-                   "-e", "POSTGRES_DB=%s" % dv.PG_DB, image], timeout=120)
-    assert started.returncode == 0, started.stderr[-400:]
     try:
+        # Inside the try: a run that fails to start the container, or times out, can still leave it made.
+        started = run(["docker", "run", "-d", "--name", name, "--network", "none",
+                       "-e", "POSTGRES_USER=%s" % dv.PG_USER, "-e", "POSTGRES_PASSWORD=%s" % secrets.token_hex(16),
+                       "-e", "POSTGRES_DB=%s" % dv.PG_DB, image], timeout=120)
+        assert started.returncode == 0, started.stderr[-400:]
         deadline = time.monotonic() + 120
         while True:
             logs = run(["docker", "logs", name], timeout=30)

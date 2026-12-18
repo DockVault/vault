@@ -100,6 +100,7 @@ class _Pair:
         extra = []
         if tls:
             extra = [*read_only_bind(tls, "/tls-probe"), "--entrypoint", "/bin/sh"]
+        self.made.append(self.db_name)                 # before: a create that fails or times out can leave it made
         try:
             r = _docker("create", "--name", self.db_name, "--env-file", env,
                         "--network", self.network, *extra, self.db["Config"]["Image"],
@@ -107,7 +108,6 @@ class _Pair:
         finally:
             os.unlink(env)
         assert r.returncode == 0, r.stderr[:300]
-        self.made.append(self.db_name)
 
     def start_database(self):
         r = _docker("start", self.db_name)
@@ -140,6 +140,7 @@ class _Pair:
             env.append("INTERNAL_TLS=off")              # the throwaway database has no certificate
         env.extend(extra_env)
         path = _env_file(env)
+        self.made.append(self.vault_name)              # before: a run that fails to start it still made it
         try:
             r = _docker("run", "-d", "--name", self.vault_name, "--restart", restart,
                         "--env-file", path, "--network", self.network, *mounts, self.api["Config"]["Image"],
@@ -147,7 +148,6 @@ class _Pair:
         finally:
             os.unlink(path)
         assert r.returncode == 0, r.stderr[:300]
-        self.made.append(self.vault_name)
         self.started_at = self.state()["StartedAt"]
 
     def state(self):
@@ -414,3 +414,19 @@ def test_with_encryption_on_the_vault_refuses_a_database_whose_certificate_names
         assert "The database answered" not in logs and "cannot be reached yet" not in logs, logs[-3000:]
     finally:
         shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_a_container_whose_docker_command_fails_is_still_removed(monkeypatch):
+    """docker create, or a docker run whose container then fails to start, can leave the container made; a timeout
+    can too. So each name is recorded for removal before its command runs."""
+    import sys
+    pair = _Pair.__new__(_Pair)
+    pair.made, pair.network, pair.db_name, pair.vault_name = [], "wait-net", "wait-db", "wait-vault"
+    pair.db = {"Config": {"Env": [], "Image": "database-image"}}
+    pair.api = {"Config": {"Env": [], "Image": "vault-image"}}
+    monkeypatch.setattr(sys.modules[__name__], "_docker",
+                        lambda *a, **k: subprocess.CompletedProcess(list(a), 125, "", "failed to start"))
+    for make in (pair.create_database, pair.run_vault):
+        with pytest.raises(AssertionError):
+            make()
+    assert pair.made == ["wait-db", "wait-vault"]
