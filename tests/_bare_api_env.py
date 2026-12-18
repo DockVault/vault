@@ -19,6 +19,11 @@ address no connection can use; Linux takes it for this host, as it took localhos
 
 tests/conftest.py calls this too, once, before it starts the application's runtime for the run: the
 settings every test starts from are the ones that start read from this environment.
+
+INTERNAL_TLS is off. A test that starts the runtime in a process of its own reads the checkout's .env (a host
+process reads cwd/.env), and the .env of a stack set up by dockvault.py, or of a CI stack, says INTERNAL_TLS=on: that
+line is for the stack's containers, which hold the authority at /app/tls. A process on the host has no authority there,
+and the databases such a test opens are its own, without TLS; with the line it was refused at start.
 """
 import base64
 import os
@@ -34,5 +39,6 @@ def set_bare_api_env():
         "SECRET_KEY": "t" * 32,
         "ENCRYPTION_KEY": _FERNET_KEY,
         "JWT_SECRET_KEY": "t" * 32,
+        "INTERNAL_TLS": "off",
     }.items():
         os.environ.setdefault(key, value)

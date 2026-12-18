@@ -65,6 +65,28 @@ def test_the_setting_is_off_without_a_line_and_reads_on(monkeypatch):
         assert Settings().internal_tls is False, value
 
 
+def test_a_process_a_test_starts_on_the_host_runs_without_it_whatever_the_checkout_s_env_says(tmp_path):
+    """A test that starts the runtime in a process of its own (as the account-deletion tests do, against a database of
+    their own) reads cwd/.env; the .env of a stack set up with encryption on must not make it demand the authority the
+    stack's containers hold."""
+    import subprocess
+    import sys
+    (tmp_path / ".env").write_text("INTERNAL_TLS=on\n", encoding="utf-8")
+    code = (
+        "import os, sys\n"
+        "sys.path[:0] = [%r, %r]\n"
+        "for key in [k for k in os.environ if k.startswith('INTERNAL_TLS')]: del os.environ[key]\n"
+        "from _bare_api_env import set_bare_api_env\n"
+        "set_bare_api_env()\n"
+        "from app.core.config import initialize_runtime, settings\n"
+        "initialize_runtime(interactive=False)\n"
+        "print('INTERNAL_TLS', settings.internal_tls)\n" % (str(ROOT), str(ROOT / "tests")))
+    done = subprocess.run([sys.executable, "-c", code], cwd=str(tmp_path), capture_output=True, text=True,
+                          timeout=120, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert done.stdout.strip().splitlines()[-1] == "INTERNAL_TLS False", done.stdout[-500:]
+
+
 @pytest.mark.parametrize("value", ["y", "t", "n", "f", "enabled"])
 def test_a_word_the_compose_files_read_otherwise_is_refused(monkeypatch, value):
     # The compose files read on, true, 1 and yes as on, and anything else as off: y or t would start the database and
