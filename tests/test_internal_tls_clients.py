@@ -315,11 +315,22 @@ def test_the_probe_says_what_the_vault_reaches_and_never_an_error_s_text(monkeyp
             return types.SimpleNamespace(first=lambda: row)
 
     row = (True, "TLSv1.3")
+    from app.core import config
+
+    def initialize_runtime(**kw):
+        # As the runtime does: the settings read from the environment, put into the shared object in place.
+        assert kw == {"interactive": False}
+        monkeypatch.setattr(config.settings, "internal_tls", True)
+
+    monkeypatch.setattr(config.settings, "internal_tls", False)
+    monkeypatch.setattr(config, "initialize_runtime", initialize_runtime)
     monkeypatch.setattr(database, "_require_engine", lambda: types.SimpleNamespace(connect=Connection))
     monkeypatch.setattr(database, "redis_client", types.SimpleNamespace(ping=lambda: True))
     assert internal_tls.main(["probe"]) == 0
     answer = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert answer["database"] == {"ok": True, "ssl": True, "version": "TLSv1.3"} and answer["cache"] == {"ok": True}
+    # What the running vault has, not the import-time default.
+    assert answer["internal_tls"] is True
     assert "pg_stat_ssl" in seen[0] and "pg_backend_pid()" in seen[0]
     row = (False, None)
     assert internal_tls.main(["probe"]) == 0

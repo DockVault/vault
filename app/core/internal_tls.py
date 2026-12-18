@@ -480,7 +480,10 @@ def probe() -> dict:
     Booleans and the TLS version only; a failure is named by its type, never its text."""
     out = {"internal_tls": None, "database": {"ok": False, "ssl": False}, "cache": {"ok": False}}
     try:
-        from app.core.config import settings
+        # The settings as the vault's own processes read them: until the runtime is initialized they are the
+        # import-time defaults (INTERNAL_TLS off whatever the environment says).
+        from app.core.config import initialize_runtime, settings
+        initialize_runtime(interactive=False)
         out["internal_tls"] = bool(settings.internal_tls)
         from sqlalchemy import text
 

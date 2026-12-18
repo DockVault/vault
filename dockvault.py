@@ -9422,6 +9422,10 @@ class DockVault:
         answer = self._vault_probe(profiles)
         if answer is None:
             return "the vault could not be asked whether it reaches the database and the cache"
+        if answer.get("internal_tls") is not True:
+            # An encrypted connection alone does not say the server was checked: with it off the database's driver
+            # still encrypts when the server offers it, without checking whose certificate that is.
+            return "the vault does not run with INTERNAL_TLS on"
         database, cache = answer.get("database") or {}, answer.get("cache") or {}
         if not database.get("ok"):
             return "the vault does not reach the database with it"

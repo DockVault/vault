@@ -667,6 +667,8 @@ def test_what_the_vault_says_it_reaches_is_the_proof(tmp_path, monkeypatch):
     tool = _tool(tmp_path, "REDIS_PASSWORD=x\n")
     monkeypatch.setattr(tool, "_database_tls_count", lambda: (5, 5))
     for probe, problem in ((PROVEN, None), (None, "could not be asked"),
+                           (dict(PROVEN, internal_tls=False), "does not run with INTERNAL_TLS on"),
+                           (dict(PROVEN, internal_tls=None), "does not run with INTERNAL_TLS on"),
                            (dict(PROVEN, database={"ok": False}), "does not reach the database"),
                            (dict(PROVEN, database={"ok": True, "ssl": False}), "not encrypted"),
                            (dict(PROVEN, cache={"ok": False}), "does not reach the cache")):
