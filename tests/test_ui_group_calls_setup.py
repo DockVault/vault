@@ -836,9 +836,11 @@ def test_with_network_addresses_hidden_a_connection_made_while_the_settings_are_
 
 def test_a_session_refused_while_in_a_call_ends_the_call_on_that_page(browsers, trio):
     """bob's session is refused (it ended, or his account was suspended) during a call: his page's next word that it
-    is there is answered 401. The page signs out, which ends the call there: no connection, timer or word that it is
-    there is left running. (The others drop him when the leave sent as it signs out gets through, else when his place
-    goes silent: a session the vault refused cannot say it leaves.)"""
+    is there is answered 401. The page signs out, which ends the call there: no connection, microphone, timer or word
+    that it is there is left running. (The others drop him when the leave sent as it signs out gets through, else when
+    his place goes silent: a session the vault refused cannot say it leaves.) The page would then be replaced by the
+    sign-in page once the vault answers; that answer is held, so all of this is seen on the page that was in the
+    call."""
     ada, bob, _ = trio
     title, _ = _team(trio)
     errors = []
@@ -846,20 +848,35 @@ def test_a_session_refused_while_in_a_call_ends_the_call_on_that_page(browsers, 
     b = _clocked_page(browsers[1], bob, errors)
     for p in (a, b):
         _open(p, title)
+    refused = []
+    a.on("response", lambda r: refused.append(r.url) if r.status == 409 else None)
     _start(a)
     _join_button(b).click()
     _connected_within([a, b], 20)
+    held = []
+    b.route("**/health", lambda route: held.append(route))      # the page is not replaced meanwhile
+    b.evaluate("() => { window.__samePage = true; }")
     b.route("**/chat/group-calls/*/alive", lambda route: route.fulfill(
         status=401, content_type="application/json", body=json.dumps({"detail": "Your session has ended."})))
     b.clock.fast_forward(16000)
     b.wait_for_function("() => !window.GroupCalls.inCall()", timeout=10000)
     expect(b.locator(".group-call-stage")).to_have_count(0)
+    b.wait_for_function("() => window.__tracks.length > 0 && window.__tracks.every((t) => t.readyState === 'ended')",
+                        timeout=5000)
     alive = []
     b.on("request", lambda r: alive.append(1) if r.url.endswith("/alive") else None)
     b.clock.fast_forward(31000)                       # two more periods: no word that it is there
     b.wait_for_timeout(1000)
     assert alive == []
-    assert [e for e in errors if not e.startswith(bob["_username"])] == [], errors
+    assert b.evaluate("() => window.__samePage === true && !window.GroupCalls.inCall()")
+    assert held, "the page never asked whether the vault answers"
+    signed_out = ("status of 401", "Session expired, logging out")              # the page's own words as it signs out
+    errors = [e for e in errors if not (e.startswith(bob["_username"] + ":") and any(w in e for w in signed_out))]
+    # A setup message from ada's page still on its way to bob as he left is refused (409: he is not in the call any
+    # more), and the browser notes the refused request on the console: the vault doing its job.
+    assert all("/signal" in url for url in refused), refused
+    assert [e for e in errors if not (e.startswith(ada["_username"] + ":") and "status of 409" in e)] == [], errors
+
 
 def test_with_video_calls_off_a_group_call_connects_with_sound(browsers, trio, admin):
     _set_call_video(admin, False)
