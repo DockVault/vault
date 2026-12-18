@@ -12297,10 +12297,25 @@ function renderLineBanner(us) {
     banner.style.display = '';
 }
 
+function renderInternalTlsBanner(us) {
+    // The certificates of the encrypted connections to the database and the cache, from /api/update-status's
+    // internal_tls block: shown while one ends within 60 days, has ended or is not valid yet, in the server's words.
+    // textContent and a length cap only.
+    const banner = document.getElementById('internal-tls-banner');
+    if (!banner) return;
+    const block = us && us.internal_tls;
+    const message = block && block.state !== 'ok' && block.message ? String(block.message).slice(0, 400) : '';
+    if (!message) { banner.style.display = 'none'; return; }
+    const text = document.getElementById('internal-tls-banner-text');
+    if (text) { text.textContent = message; }
+    banner.style.display = '';
+}
+
 function renderUpdateStatus(us) {
     renderUpdateBanner(us);
     renderSecurityBanner(us);
     renderLineBanner(us);
+    renderInternalTlsBanner(us);
     const controls = document.getElementById('update-controls');
     if (!controls) return;
     // Only expose the check-now + interval controls when the check is enabled and not managed.

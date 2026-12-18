@@ -76,8 +76,13 @@ def test_keys_are_only_their_owners_and_the_folders_are_closed(tmp_path):
         assert mode(folder) == 0o700
         assert mode(folder, "server-key.pem") == 0o600
         assert mode(folder, "server.pem") == 0o644
-    # The vault's folder (mounted into the vault containers) holds no private key.
-    assert os.listdir(os.path.join(root, "ca")) == ["ca.pem"]
+    # The vault's folder (mounted into the vault containers) holds no private key: the authority's certificate and
+    # copies of the two server certificates.
+    assert sorted(os.listdir(os.path.join(root, "ca"))) == ["ca.pem", "vault-db.pem", "vault-redis.pem"]
+    for name in os.listdir(os.path.join(root, "ca")):
+        assert mode("ca", name) == 0o644
+        with open(os.path.join(root, "ca", name), "rb") as handle:
+            assert b"PRIVATE" not in handle.read()
     # Nothing left behind from the whole-file writes.
     for _dirpath, _dirs, files in os.walk(root):
         assert not [f for f in files if f.endswith(".tmp")]

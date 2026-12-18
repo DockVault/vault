@@ -13,6 +13,8 @@ The folder, as it is laid out:
     ca-key.pem                       the authority's private key (600); mounted into nothing else
     ca/ca.pem                        the authority's certificate (644), then any it replaced lately; the vault's
                                      containers trust it
+    ca/vault-db.pem, ca/vault-redis.pem   copies of the two server certificates (no key), so the vault can warn
+                                     before one ends (trust_report)
     db/server.pem, db/server-key.pem, db/ca.pem         the database's certificate and key
     redis/server.pem, redis/server-key.pem, redis/ca.pem   the cache's
     dates.json                       each certificate's dates (names and dates only), for dockvault.py status
@@ -59,6 +61,8 @@ CA_FOLDER = "ca"
 CA_CERT = "ca.pem"
 SERVER_CERT = "server.pem"
 SERVER_KEY = "server-key.pem"
+# The servers' certificates, copied into the authority's folder under their service names (ca/vault-db.pem).
+COPY = "%s.pem"
 # The dates of what ensure leaves, for dockvault.py's status lines, which read them without Docker: names and dates
 # only, no key and no certificate.
 DATES = "dates.json"
@@ -376,6 +380,9 @@ def ensure(root: str, now=None, force: bool = False) -> dict:
             changed.append(service)
         if _read(os.path.join(path, CA_CERT)) != ca_pem:
             _write(os.path.join(path, CA_CERT), ca_pem, CERT_MODE)
+        copy = os.path.join(root, CA_FOLDER, COPY % service)
+        if _read(copy) != _cert_pem(cert):
+            _write(copy, _cert_pem(cert), CERT_MODE)
     result = status(root, now)
     result["changed"] = changed
     dates = {label: {key: entry[key] for key in ("not_before", "not_after") if key in entry}
@@ -384,6 +391,83 @@ def ensure(root: str, now=None, force: bool = False) -> dict:
     if _read(os.path.join(root, DATES)) != dates:
         _write(os.path.join(root, DATES), dates, CERT_MODE)
     return result
+
+
+# What the vault itself says about them, read from what it trusts (INTERNAL_TLS_CA_FILE and the copies beside it).
+_WHAT = {"authority": "The authority that signs the database's and the cache's certificates",
+         "vault-db": "The database's certificate", "vault-redis": "The cache's certificate"}
+_REACH = {"authority": "the database and the cache", "vault-db": "the database", "vault-redis": "the cache"}
+
+
+def trust_report(ca_file: str, now=None) -> dict:
+    """What the vault can tell of the certificates its connections to the database and the cache rely on, from the
+    files it trusts: the authority (the first certificate in ``ca_file``) and the copies of the two server
+    certificates beside it (vault-db.pem, vault-redis.pem; absent where the servers' certificates were made
+    elsewhere). The one that ends first decides, unless one is not valid yet: {"state": "ok" | "ending" (WARN_DAYS or
+    fewer left) | "ended" | "not yet valid" | "unreadable", "what": its label, "date": YYYY-MM-DD (its end, or its
+    start when not valid yet), "days_left": n, "ours": whether the copies were there}. Names and dates only."""
+    now = _now(now)
+    found = _certificates(_read(ca_file))
+    if not found:
+        return {"state": "unreadable", "what": "authority", "ours": False}
+    entries = [("authority", found[0])]
+    folder = os.path.dirname(ca_file)
+    for service in SERVERS.values():
+        copy = _certificates(_read(os.path.join(folder, COPY % service)))
+        if copy:
+            entries.append((service, copy[0]))
+    ours = len(entries) > 1
+    early = [(label, cert) for label, cert in entries if now < _not_before(cert)]
+    if early:
+        label, cert = early[0]
+        return {"state": "not yet valid", "what": label, "date": _not_before(cert).strftime("%Y-%m-%d"),
+                "days_left": _days_left(cert, now), "ours": ours}
+    label, cert = min(entries, key=lambda entry: _not_after(entry[1]))
+    days = _days_left(cert, now)
+    state = "ended" if days < 0 else "ending" if days <= WARN_DAYS else "ok"
+    return {"state": state, "what": label, "date": _not_after(cert).strftime("%Y-%m-%d"), "days_left": days,
+            "ours": ours}
+
+
+def notice(report: dict):
+    """The sentence an administrator is shown for ``report`` (trust_report), or None when there is nothing to say."""
+    state, label = report.get("state"), report.get("what") or "authority"
+    what, reach = _WHAT.get(label, _WHAT["authority"]), _REACH.get(label, _REACH["authority"])
+    fix = ("Run python3 dockvault.py tls renew on the server (it restarts the deployment)." if report.get("ours")
+           else "Renew it where it was made, and give the vault the new authority (INTERNAL_TLS_CA_FILE).")
+    if state == "ending":
+        return ("%s ends on %s, in %d days; after that the vault cannot open new connections to %s. %s"
+                % (what, report["date"], max(report["days_left"], 0), reach, fix))
+    if state == "ended":
+        return "%s ended on %s: the vault cannot open new connections to %s. %s" % (what, report["date"], reach, fix)
+    if state == "not yet valid":
+        return ("%s is valid only from %s: the server's clock was ahead when it was made, or is behind now. Set the "
+                "clock right, then run python3 dockvault.py tls renew on the server." % (what, report["date"]))
+    if state == "unreadable":
+        return ("The vault cannot read the authority it checks the database's and the cache's certificates with "
+                "(INTERNAL_TLS_CA_FILE).")
+    return None
+
+
+_LOGGED = {"at": None, "state": None}
+
+
+def watch(ca_file: str, now=None, log=None) -> str:
+    """trust_report's state for /health, and a warning in the log when it is not "ok": when it changes, and once a
+    day while it lasts (/health is asked every 30 seconds)."""
+    now = _now(now)
+    report = trust_report(ca_file, now)
+    state = report["state"]
+    if state != "ok" and (_LOGGED["state"] != state or _LOGGED["at"] is None
+                          or now - _LOGGED["at"] >= datetime.timedelta(days=1)):
+        if log is None:
+            import logging
+            log = logging.getLogger(__name__).warning
+        log(notice(report))
+        _LOGGED.update(at=now, state=state)
+    elif state == "ok":
+        _LOGGED.update(at=None, state=state)
+    return state
 
 
 def main(argv=None) -> int:

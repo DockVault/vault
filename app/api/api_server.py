@@ -2668,6 +2668,15 @@ def get_update_status_endpoint(force: bool = False,
         interval_seconds=interval * 60,
     )
     status["interval_minutes"] = interval
+    # With INTERNAL_TLS on: whether a certificate the connections to the database and the cache rely on ends within
+    # 60 days, has ended or is not valid yet, and the sentence the Settings page shows administrators then.
+    if settings.internal_tls:
+        from app.core import internal_tls
+        try:
+            report = internal_tls.trust_report(settings.internal_tls_ca_file)
+            status["internal_tls"] = {"state": report["state"], "message": internal_tls.notice(report)}
+        except Exception:  # noqa: BLE001 -- the banner is advisory; health and the log say it too
+            status["internal_tls"] = None
     return status
 
 
@@ -2785,6 +2794,16 @@ async def health_check():
     if surfaces_here.deployment_mode() == surfaces_here.ON_DEMAND:
         from app.core import admin_on_demand
         body["admin_surface"] = admin_on_demand.health_word()
+    # With INTERNAL_TLS on, whether the certificates the connections to the database and the cache rely on are in
+    # date, in one word (app/core/internal_tls.py, trust_report): `ok`, `ending` (60 days or fewer left), `ended`,
+    # `not yet valid` or `unreadable`, never a date. While it is not `ok` the log says which one and when, once a day.
+    # Not part of `status`: restarting the vault does not renew a certificate.
+    if settings.internal_tls:
+        from app.core import internal_tls
+        try:
+            body["internal_tls"] = internal_tls.watch(settings.internal_tls_ca_file)
+        except Exception:  # noqa: BLE001 -- health is fail-quiet
+            body["internal_tls"] = "unreadable"
 
     # An incomplete schema is the one state here that answers non-2xx, and the asymmetry is
     # deliberate.
