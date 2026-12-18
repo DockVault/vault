@@ -13,8 +13,9 @@
 #
 # Network: it uses the host's network (Linux), so the addresses it hands the browsers are the host's own and no port
 # range has to be published. Open in the firewall: 3478 UDP and TCP, and the UDP range CALL_RELAY_MIN_PORT to
-# CALL_RELAY_MAX_PORT (49160 to 49359 by default: about a hundred calls at once). Behind a 1:1 NAT (a cloud server
-# with a public address the host does not see), set CALL_RELAY_EXTERNAL_IP to that public address.
+# CALL_RELAY_MAX_PORT (49160 to 49359 by default: 200 relays, so about 50 two-person calls at once, each browser
+# taking one relay for each relay address and network it has; see docs/design/calls.md for sizing). Behind a 1:1 NAT
+# (a cloud server with a public address the host does not see), set CALL_RELAY_EXTERNAL_IP to that public address.
 #
 # It never relays to private, loopback, link-local or reserved addresses, nor to any address of this host (read from
 # its interfaces as it starts, and CALL_RELAY_EXTERNAL_IP), so it cannot be used to reach this host's own services or
@@ -52,6 +53,7 @@ services:
       CALL_RELAY_PORT: ${CALL_RELAY_PORT:-3478}
       CALL_RELAY_MIN_PORT: ${CALL_RELAY_MIN_PORT:-49160}
       CALL_RELAY_MAX_PORT: ${CALL_RELAY_MAX_PORT:-49359}
+      CALL_RELAY_USER_QUOTA: ${CALL_RELAY_USER_QUOTA:-30}
       CALL_RELAY_EXTERNAL_IP: ${CALL_RELAY_EXTERNAL_IP:-}
       CALL_RELAY_ALLOWED_PEERS: ${CALL_RELAY_ALLOWED_PEERS:-}
       CALL_RELAY_OWN_ADDRESS: ${CALL_RELAY_OWN_ADDRESS:-}
@@ -62,10 +64,24 @@ services:
         set -eu
         conf=/tmp/turnserver.conf
         umask 077
+        # Whole numbers, or the relay would not start (or would take no relays at all): a wrong value is logged and
+        # the default used.
+        lo=$${CALL_RELAY_MIN_PORT} hi=$${CALL_RELAY_MAX_PORT} quota=$${CALL_RELAY_USER_QUOTA}
+        case "$$lo$$hi" in *[!0-9]*) lo=x ;; esac
+        if [ -z "$$lo" ] || [ -z "$$hi" ] || [ "$$lo" = x ] || [ "$$lo" -lt 1024 ] || [ "$$hi" -gt 65535 ] \
+            || [ "$$lo" -ge "$$hi" ]; then
+          echo "call relay: CALL_RELAY_MIN_PORT-CALL_RELAY_MAX_PORT is not a range of ports from 1024 to 65535," \
+            "49160-49359 used: $${CALL_RELAY_MIN_PORT}-$${CALL_RELAY_MAX_PORT}" >&2
+          lo=49160 hi=49359
+        fi
+        case "$$quota" in
+          '' | *[!0-9]* | 0*)
+            echo "call relay: CALL_RELAY_USER_QUOTA is not a whole number above 0, 30 used: $$quota" >&2; quota=30 ;;
+        esac
         {
           echo "listening-port=$${CALL_RELAY_PORT}"
-          echo "min-port=$${CALL_RELAY_MIN_PORT}"
-          echo "max-port=$${CALL_RELAY_MAX_PORT}"
+          echo "min-port=$$lo"
+          echo "max-port=$$hi"
           echo "realm=$${CALL_RELAY_HOST}"
           echo "use-auth-secret"
           echo "static-auth-secret=$${CALL_TURN_SECRET}"
@@ -78,10 +94,14 @@ services:
           echo "response-origin-only-with-rfc5780"
           echo "no-software-attribute"
           echo "stale-nonce=600"
-          # Each relay takes a port of the range: no more relays in all than ports, 12 for a person at once (a
-          # person's credential keeps its name for a while, see app/core/calls.py), each at most 5 Mbit/s each way.
-          echo "user-quota=12"
-          echo "total-quota=$$(( CALL_RELAY_MAX_PORT - CALL_RELAY_MIN_PORT + 1 ))"
+          # Each relay takes a port of the range: no more relays in all than ports, CALL_RELAY_USER_QUOTA for a
+          # person at once (a person's credential keeps its name for a while, see app/core/calls.py), each at most
+          # 5 Mbit/s each way. A relay lives 2 minutes unless the browser renews it (browsers renew a minute before
+          # it ends, and free it when the call ends), so a tab that is reloaded or crashes gives its relays back to
+          # the quota within 2 minutes.
+          echo "user-quota=$$quota"
+          echo "total-quota=$$(( hi - lo + 1 ))"
+          echo "max-allocate-lifetime=120"
           echo "max-bps=625000"
           echo "log-file=stdout"
           echo "simple-log"

@@ -135,11 +135,17 @@ UDP = """  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retr
   6: 0500000A:A1B2 08080808:0035 01 00000000:00000000 00:00000000 00000000  1000 0 6 2 0000000000000000 0
   7: 0600000A:0202 00000000:0000 07 00000000:00000000 00:00000000 00000000     0 0 7 2 0000000000000000 0
 """
-UDP6 = """  sl  local_address                         remote_address                        st tx_queue
-  1: 00000000000000000000000000000000:14E9 00000000000000000000000000000000:0000 07 00000000:00000000 00:00000000
-  2: 0000000000000000FFFF00000500000A:007B 00000000000000000000000000000000:0000 07 00000000:00000000 00:00000000
-  3: 00000000000000000000000001000000:0035 00000000000000000000000000000000:0000 07 00000000:00000000 00:00000000
-"""
+
+
+def _udp6(*rows):
+    """/proc/net/udp6 with a line for each (local address and port, uid)."""
+    tail = " 00000000000000000000000000000000:0000 07 00000000:00000000 00:00000000 00000000 %5s 0 %d 2 0 0"
+    return "  sl  local_address remote_address st tx_queue rx_queue tr tm->when retrnsmt uid timeout inode\n" + "".join(
+        "  %d: %s%s\n" % (i, local, tail % (uid, i)) for i, (local, uid) in enumerate(rows, 1))
+
+
+UDP6 = _udp6(("00000000000000000000000000000000:14E9", 0), ("0000000000000000FFFF00000500000A:007B", 0),
+             ("00000000000000000000000001000000:0035", 101))
 RELAY_ON = {"CALL_RELAY": "on", "CALL_RELAY_HOST": "vault.example.com"}
 
 
@@ -155,17 +161,17 @@ def test_the_listeners_on_the_relays_own_address_are_read_from_proc():
 
 def test_status_says_whether_the_relay_reaches_its_own_address_and_what_listens_there():
     assert dv.call_relay_status_lines({}, UDP, UDP6) == []                          # no relay, nothing said
-    (off,) = dv.call_relay_status_lines(RELAY_ON, UDP, UDP6)
+    (_used, off) = dv.call_relay_status_lines(RELAY_ON, UDP, UDP6)                # the ports in use, then this
     assert "cannot reach each other" in off[0] and "CALL_RELAY_OWN_ADDRESS is not set" in off[0]
-    own, listening = dv.call_relay_status_lines(dict(RELAY_ON, CALL_RELAY_OWN_ADDRESS="10.0.0.5"), UDP, UDP6)
+    _used, own, listening = dv.call_relay_status_lines(dict(RELAY_ON, CALL_RELAY_OWN_ADDRESS="10.0.0.5"), UDP, UDP6)
     assert "relays to this host's own address 10.0.0.5 over UDP" in own[0]
     assert listening == ("UDP listening on 10.0.0.5 now (reachable through the relay): 3478 (the relay), 2 in the "
                          "relay's range 49160-49359 (its connections), 68, 123, 5353.", "yellow")
     only_relay = UDP.splitlines()[:2] + UDP.splitlines()[4:6]
     assert dv.call_relay_status_lines(dict(RELAY_ON, CALL_RELAY_OWN_ADDRESS="10.0.0.5"), "\n".join(only_relay),
-                                      "")[1][1] == "grey"
+                                      "")[2][1] == "grey"
     assert len(dv.call_relay_status_lines(dict(RELAY_ON, CALL_RELAY_OWN_ADDRESS="10.0.0.5"), None, None)) == 1
-    (bad,) = dv.call_relay_status_lines(dict(RELAY_ON, CALL_RELAY_OWN_ADDRESS="127.0.0.1"), UDP, UDP6)
+    (_used, bad) = dv.call_relay_status_lines(dict(RELAY_ON, CALL_RELAY_OWN_ADDRESS="127.0.0.1"), UDP, UDP6)
     assert bad[1] == "red" and "not used" in bad[0]
 
 
@@ -229,3 +235,122 @@ def test_an_interactive_setup_shows_what_listens_and_offers_the_primary_address(
     assert asked == [True]                                     # yes by default, an address having been found
     assert cfg["call_relay_own_address"] == ("10.0.0.5" if yes else None)
     assert "UDP listening on 10.0.0.5 now: 3478 (the relay)" in capsys.readouterr().out
+
+
+# --------------------------------------------------------------------------- quota, ports and lifetime
+
+import os  # noqa: E402
+
+
+def _relay_conf(tmp_path, **env):
+    """Run the relay's own start-up script (from the compose file, as compose hands it to the container) with the
+    compose file's defaults and ``env`` over them, turnserver replaced by a stand-in that prints the file it is
+    given: (the configuration's lines, the warnings). The secret line is dropped."""
+    text = RELAY_FILE.read_text(encoding="utf-8")
+    block = text[text.index("    environment:\n"):text.index("    # The settings are written")]
+    values = {name: default for name, default in re.findall(r"(\w+): \$\{\w+:-([^}]*)\}", block)}
+    values.update(CALL_TURN_SECRET="ab" * 16, CALL_RELAY_HOST="relay.test", **env)
+    script = text[text.index("      - |\n") + len("      - |\n"):]
+    script = "\n".join(line[8:] for line in script.splitlines()).replace("$$", "$")
+    conf = tmp_path / "turnserver.conf"
+    script = script.replace("conf=/tmp/turnserver.conf", f"conf={conf}")
+    bindir = tmp_path / "bin"
+    bindir.mkdir(exist_ok=True)
+    stand_in = bindir / "turnserver"
+    stand_in.write_text('#!/bin/sh\ncat "$2"\n', encoding="utf-8")
+    stand_in.chmod(0o755)
+    run_env = {"PATH": f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}", **values}
+    out = subprocess.run(["sh", "-c", script], env=run_env, capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr[-800:]
+    return [line for line in out.stdout.splitlines() if not line.startswith("static-auth-secret=")], out.stderr
+
+
+needs_sh = pytest.mark.skipif(os.name != "posix" or shutil.which("sh") is None, reason="runs the relay's sh script")
+
+
+@needs_sh
+def test_the_relay_grants_two_minutes_and_takes_its_quota_and_range_from_the_settings(tmp_path):
+    lines, warned = _relay_conf(tmp_path)
+    assert {"min-port=49160", "max-port=49359", "user-quota=30", "total-quota=200",
+            "max-allocate-lifetime=120", "no-tcp-relay"} <= set(lines), lines
+    assert not warned.count("not used") and "used:" not in warned
+    lines, _ = _relay_conf(tmp_path, CALL_RELAY_USER_QUOTA="45", CALL_RELAY_MIN_PORT="50000",
+                           CALL_RELAY_MAX_PORT="50499")
+    assert {"min-port=50000", "max-port=50499", "user-quota=45", "total-quota=500"} <= set(lines), lines
+    # Exactly one of each: a later line would win in coturn.
+    for key in ("user-quota", "total-quota", "max-allocate-lifetime", "min-port", "max-port"):
+        assert sum(line.startswith(key + "=") for line in lines) == 1, key
+
+
+@needs_sh
+@pytest.mark.parametrize("env, said", [
+    ({"CALL_RELAY_USER_QUOTA": "lots"}, "CALL_RELAY_USER_QUOTA is not a whole number above 0, 30 used: lots"),
+    ({"CALL_RELAY_USER_QUOTA": "0"}, "30 used: 0"),
+    ({"CALL_RELAY_USER_QUOTA": "-5"}, "30 used: -5"),
+    ({"CALL_RELAY_USER_QUOTA": ""}, "30 used: "),
+    ({"CALL_RELAY_MIN_PORT": "49400", "CALL_RELAY_MAX_PORT": "49300"}, "49160-49359 used: 49400-49300"),
+    ({"CALL_RELAY_MIN_PORT": "80", "CALL_RELAY_MAX_PORT": "90"}, "49160-49359 used: 80-90"),
+    ({"CALL_RELAY_MAX_PORT": "70000"}, "49160-49359 used: 49160-70000"),
+    ({"CALL_RELAY_MIN_PORT": "4916O"}, "49160-49359 used: 4916O-49359"),
+    ({"CALL_RELAY_MAX_PORT": ""}, "49160-49359 used: 49160-"),
+])
+def test_a_quota_or_range_the_relay_cannot_take_is_logged_and_the_default_used(tmp_path, env, said):
+    lines, warned = _relay_conf(tmp_path, **env)
+    assert said in warned, warned
+    if "CALL_RELAY_USER_QUOTA" in env:
+        assert "user-quota=30" in lines
+    else:
+        assert {"min-port=49160", "max-port=49359", "total-quota=200"} <= set(lines)
+
+
+def test_setup_writes_the_relays_range_and_quota_only_as_given(tmp_path):
+    cfg = _setup(tmp_path)
+    env = dv.parse_env("\n".join(dv.build_env_lines(cfg)))
+    assert "CALL_RELAY_MIN_PORT" not in env and "CALL_RELAY_USER_QUOTA" not in env
+    cfg = _setup(tmp_path, "--call-relay-ports", "50000-50499", "--call-relay-user-quota", "45")
+    env = dv.parse_env("\n".join(dv.build_env_lines(cfg)))
+    assert (env["CALL_RELAY_MIN_PORT"], env["CALL_RELAY_MAX_PORT"], env["CALL_RELAY_USER_QUOTA"]) == (
+        "50000", "50499", "45")
+    assert dv.relay_ports(env) == (3478, 50000, 50499)
+    for flags in (("--call-relay-ports", "50000"), ("--call-relay-ports", "50499-50000"),
+                  ("--call-relay-ports", "80-90"), ("--call-relay-ports", "3000-4000"),
+                  ("--call-relay-ports", "50000-70000"), ("--call-relay-user-quota", "0")):
+        with pytest.raises(SystemExit):
+            _setup(tmp_path, *flags)
+
+
+def test_an_interactive_setup_asks_for_the_relays_range(tmp_path, monkeypatch):
+    answers = iter(["49160-49100", "52000-52999"])
+
+    def fake_ask(prompt, pal, default=None):
+        if prompt.startswith("Public DNS name"):
+            return "vault.example.com"
+        if prompt.startswith("UDP ports the relay relays on"):
+            assert default == "49160-49359"
+            return next(answers)
+        return default or ""
+
+    monkeypatch.setattr(dv, "ask", fake_ask)
+    monkeypatch.setattr(dv, "ask_secret", lambda *a, **k: "Strong-Pass-1234")
+    monkeypatch.setattr(dv, "confirm", lambda prompt, pal, default=True: prompt.startswith("Run a call relay"))
+    monkeypatch.setattr(dv, "host_primary_ipv4", lambda: None)
+    monkeypatch.setattr(dv, "relay_address_guess", lambda host: None)
+    cfg = dv.DockVault(dv.Palette(False), root=str(tmp_path))._collect_setup_config(argparse.Namespace())
+    assert (cfg["call_relay_min_port"], cfg["call_relay_max_port"]) == (52000, 52999)
+    assert next(answers, None) is None                       # the backwards range was asked again
+
+
+def test_status_counts_the_relays_ports_in_use():
+    # Two relay sockets of the relay (uid 65534) on ports of its range, one IPv6; a socket of another user in the range
+    # (an outgoing port of the host's own) and the relay's listener are not counted.
+    udp = UDP.replace("0500000A:C009 00000000:0000 07 00000000:00000000 00:00000000 00000000 65534",
+                      "0500000A:C009 00000000:0000 07 00000000:00000000 00:00000000 00000000  1000")
+    udp6 = _udp6(("00000000000000000000000000000000:14E9", 0), ("0000000000000000FFFF00000500000A:C00A", 65534))
+    assert dv.relay_sockets_in_use({}, udp, udp6) == 2
+    assert dv.relay_sockets_in_use({"CALL_RELAY_MIN_PORT": "49161", "CALL_RELAY_MAX_PORT": "49170"}, udp, udp6) == 1
+    (used, _off) = dv.call_relay_status_lines(RELAY_ON, udp, udp6)
+    assert used == ("2 of its 200 relay ports (49160-49359) in use now: each person in a call holds one for each "
+                    "other person, relay address (UDP, TCP) and network of their device.", "grey")
+    small = dict(RELAY_ON, CALL_RELAY_MIN_PORT="49160", CALL_RELAY_MAX_PORT="49161")
+    assert dv.call_relay_status_lines(small, UDP, "")[0][1] == "yellow"          # 2 of 2
+    assert len(dv.call_relay_status_lines(RELAY_ON, None, None)) == 1            # no /proc: the ports not said

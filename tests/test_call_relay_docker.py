@@ -13,6 +13,7 @@ removed by name in ``finally``.
 """
 from __future__ import annotations
 
+import importlib.util
 import ipaddress
 import os
 import random
@@ -35,6 +36,10 @@ ROOT = Path(__file__).resolve().parents[1]
 RELAY_FILE = ROOT / "deploy" / "docker-compose.call-relay.yml"
 PREFIX = os.environ.get("RELAY_TEST_PREFIX", "vault-relay-test")
 PORT = 3478
+
+_spec = importlib.util.spec_from_file_location("dockvault_relay_docker_mod", ROOT / "dockvault.py")
+dv = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(dv)
 
 
 def _service():
@@ -91,8 +96,8 @@ def relay(network, **env):
     """The relay as the compose file starts it, with ``env`` over its defaults; yields (secret, logs())."""
     service = _service()
     secret = secrets.token_hex(32)
-    values = dict(_defaults(service), CALL_TURN_SECRET=secret, CALL_RELAY_HOST="relay.test",
-                  CALL_RELAY_MIN_PORT="49160", CALL_RELAY_MAX_PORT="49199", **env)
+    values = {**_defaults(service), "CALL_TURN_SECRET": secret, "CALL_RELAY_HOST": "relay.test",
+              "CALL_RELAY_MIN_PORT": "49160", "CALL_RELAY_MAX_PORT": "49199", **env}
     name = f"{PREFIX}-{secrets.token_hex(3)}"
     args = ["docker", "run", "-d", "--name", name, "--network", network["name"], "--ip", network["relay"],
             "--user", service["user"], "--cap-drop", "ALL"]
@@ -117,6 +122,8 @@ def relay(network, **env):
         def logs():
             out = run(["docker", "logs", name], timeout=60)
             return out.stdout + out.stderr
+
+        logs.container = name
 
         name_ = f"{int(time.time()) + 3600}:readiness"
         deadline = time.monotonic() + 30
@@ -232,4 +239,66 @@ def test_two_people_both_held_to_the_relay_reach_each_other_only_through_its_own
             assert not _relay_to_relay(network, secret), wrong
             assert _refused(network, secret, "10.0.0.4"), wrong
             assert "CALL_RELAY_OWN_ADDRESS is not an IPv4 address of this host" in logs(), wrong
+
+
+def _in_use(logs, span) -> int:
+    """The relays the relay holds now, counted as `dockvault.py status` counts them, from the relay's /proc/net/udp
+    and udp6 (on a host, the host's own: the relay uses the host's network)."""
+    texts = [run(["docker", "exec", logs.container, "cat", f"/proc/net/{name}"], timeout=30).stdout
+             for name in ("udp", "udp6")]
+    return dv.relay_sockets_in_use(span, *texts)
+
+
+def _until(check, seconds=15.0):
+    deadline = time.monotonic() + seconds
+    while not check():
+        assert time.monotonic() < deadline, "not in time"
+        time.sleep(0.5)
+
+
+def test_a_person_holds_at_most_the_quota_and_the_relay_at_most_its_range_for_two_minutes_each(network):
+    span = {"CALL_RELAY_MIN_PORT": "49200", "CALL_RELAY_MAX_PORT": "49209"}
+    with relay(network, CALL_RELAY_USER_QUOTA="2", **span) as (secret, logs):
+        _until(lambda: _in_use(logs, span) == 0)                    # the start-up check's relay has gone
+        person = secrets.token_hex(4)
+        with _client(network, secret, person) as a, _client(network, secret, person) as b, \
+                _client(network, secret, person) as c:
+            first, second = a.allocate(3600), b.allocate()
+            assert first.ok and second.ok, (first, second)
+            assert (first.lifetime, second.lifetime) == (120, 120)    # never more than 2 minutes, whatever is asked
+            assert all(49200 <= answer.relayed[1] <= 49209 for answer in (first, second))
+            assert c.allocate().code == 486                          # the person's quota
+            _until(lambda: _in_use(logs, span) == 2)
+            # Per person: others still get relays, as many as the range has ports (the relay's total quota).
+            others = [_client(network, secret) for _ in range(9)]
+            try:
+                answers = [other.allocate() for other in others]
+                assert [answer.ok for answer in answers] == [True] * 8 + [False], answers
+                _until(lambda: _in_use(logs, span) == 10)
+                for other, answer in zip(others, answers):
+                    if answer.ok:
+                        other.refresh(0)
+            finally:
+                for other in others:
+                    other.close()
+            # A tab that closes the call frees its relays at once.
+            a.refresh(0)
+            _until(lambda: c.allocate().ok)
+        assert "used:" not in logs()
+
+
+def test_a_crashed_tab_holds_its_relays_two_minutes_at_most(network):
+    with relay(network, CALL_RELAY_USER_QUOTA="2") as (secret, logs):
+        person = secrets.token_hex(4)
+        with _client(network, secret, person) as a, _client(network, secret, person) as b:
+            assert a.allocate().ok and b.allocate().ok
+            allocated = time.monotonic()
+        # Both sockets closed without freeing anything, as a crashed or reloaded tab leaves them.
+        with _client(network, secret, person) as c:
+            time.sleep(30)
+            assert c.allocate().code == 486, "freed before its lifetime ended"
+            while not c.allocate().ok:
+                assert time.monotonic() - allocated < 135, "held past two minutes"
+                time.sleep(3)
+        assert time.monotonic() - allocated > 100
 

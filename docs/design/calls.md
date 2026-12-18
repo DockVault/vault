@@ -123,9 +123,10 @@ again within 15 s.
   program with it (without it the program does not start); as nobody it never holds it, so the port stays at 1024 or
   above. Its file system is read-only. Its secret is passed in the container's environment (readable by whoever can
   inspect the host's containers, as the vault's own secrets are) and written to a file in memory, never on a command
-  line. Quotas: 12 relays per person at once, no more relays in all than the ports of its range, each at most 5 Mbit/s
-  each way. Turning `CALL_RELAY` off in `.env` makes `dockvault.py` stop naming the relay's compose file, which leaves
-  a running relay behind: remove it with `docker rm -f vault-call-relay`.
+  line. Quotas: `CALL_RELAY_USER_QUOTA` relays per person at once (30), no more relays in all than the ports of its
+  range (`CALL_RELAY_MIN_PORT` to `CALL_RELAY_MAX_PORT`, 200 by default), each at most 5 Mbit/s each way; a relay lives
+  2 minutes unless the browser renews it (section 5a). Turning `CALL_RELAY` off in `.env` makes `dockvault.py` stop
+  naming the relay's compose file, which leaves a running relay behind: remove it with `docker rm -f vault-call-relay`.
 - **Two people both held to the relay** (both hide their network address): each one's peer is then the relay
   itself, at the address it makes its allocations on (behind a 1:1 NAT coturn reads a peer at
   `CALL_RELAY_EXTERNAL_IP` as that address), which the relay refuses as an address of the host (and, inside a private
@@ -150,8 +151,8 @@ again within 15 s.
   "Hide network addresses in calls" (with the relay) to stop that. Each browser applies it to itself (it gathers and
   sends relay addresses only); the server does not inspect candidates for it. A person who changes their own page can
   reveal their own address, never learn the other's: the other's page still sends only the relay's. The audit log records each call's end: the
-  conversation, audio or video, how it ended and its length. The relay's container log records each relayed session
-  (the addresses, the account's id, the amounts); see `docs/data-inventory.md`.
+  conversation, audio or video, how it ended and its length. The relay's container log records no session at the
+  level it runs at: no address, no account, no amount; see `docs/data-inventory.md`.
 - **What "encrypted between your browsers" means.** The media is encrypted by keys the two browsers agree; neither
   the vault nor the relay can read it. The browsers check each other's keys by fingerprints carried in the setup
   messages, which pass through the vault's server: someone who controls the server (or its Redis) could put
@@ -181,13 +182,29 @@ of someone removed from the conversation counts no more at once, and is ended by
 
 The relay's quota is per person (the credential's name is the person's, for a while). Each connection takes one
 relay allocation for each relay address offered (UDP and TCP) and each network the device uses, for the whole call,
-whether or not the connection goes through the relay. A six-person call needs 5 connections × 2 addresses × the
-device's networks: 10 on a phone, 20 or more on a computer with two networks (or virtual adapters). Closing a
-connection frees its allocations at once; a browser that crashes holds them until they expire (10 minutes). The relay's
-`user-quota` (12, written in `deploy/docker-compose.call-relay.yml`) fits a six-person call only on one network,
-with no room for a crashed tab: before group calls leave experimental, it must be at least 30 where they are on, and
-the relay's port range about 10 × people × networks for the calls expected at once (the range is also the relay's
-total quota). Not done yet: where that number lives (a setting, or a higher fixed value) is open.
+whether or not the connection goes through the relay: a person in a call of n people holds (n - 1) × 2 × networks, a
+call of n people takes n × (n - 1) × 2 × networks of the relay's ports. A six-person call: 10 a person on one network,
+20 or more on a computer with two networks (or virtual adapters), 60 to 120 ports in all; a two-person call 4 to 8.
+Closing a connection frees its allocations at once. A tab that is reloaded or crashes frees nothing; its allocations
+hold the quota until they expire, and a new allocation over the quota is refused (486) meanwhile. So the relay grants
+2 minutes at most (`max-allocate-lifetime=120`; browsers renew a minute before the end), not coturn's 10 minutes to
+an hour: a dead tab gives its relays back within 2 minutes, at the cost of a renewal a minute for each relay.
+
+`CALL_RELAY_USER_QUOTA` (30 by default) holds a six-person call on one network (10), a reload during it (10 more) and
+a two-person call; where devices have two networks an operator raises it (50 or so). The port range
+(`CALL_RELAY_MIN_PORT` to `CALL_RELAY_MAX_PORT`, 49160 to 49359 by default) is also the relay's total quota: the
+default 200 is one six-person call and about 20 two-person calls at once. The default stays at 200 because an
+upgraded deployment's firewall opens those ports only; `dockvault.py setup` asks for the range
+(`--call-relay-ports`), and `.env.example` gives the sum to size it. A value the relay cannot take (not whole
+numbers, a range outside 1024 to 65535) is logged and the default used.
+
+Decided against: a credential name of its own for each page load (the account and a random part). It would free a
+reloaded tab's quota at once, but the quota would then be a quota per page load, and one account fetching
+credentials (30 a minute) could take the whole range; the shorter lifetime keeps the quota per person.
+
+What is in use: the relay's log records no allocation at the level it runs at (it would name the two addresses).
+`python3 dockvault.py status` counts the relay's sockets in its range on the host instead (each is one allocation):
+"N of its M relay ports in use now", yellow from three quarters.
 
 ## 6. Not built, and why
 

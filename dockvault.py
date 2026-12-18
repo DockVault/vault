@@ -399,9 +399,14 @@ ADMIN_ON_DEMAND_COMPOSE = ("deploy", "docker-compose.admin-on-demand.yml")
 # .env sets is kept, as written, across a fresh volume set.
 CALL_RELAY_COMPOSE = ("deploy", "docker-compose.call-relay.yml")
 CALL_RELAY_DEFAULT_PORT = 3478
+# The relay's range of relay ports and how many relays one person may hold at once, when .env names none (the defaults
+# of deploy/docker-compose.call-relay.yml). See docs/design/calls.md for sizing them.
+CALL_RELAY_PORTS = (49160, 49359)
+CALL_RELAY_USER_QUOTA = 30
 CALL_ENV_KEYS = ("CALL_RELAY", "CALL_RELAY_HOST", "CALL_TURN_URLS", "CALL_TURN_SECRET", "CALL_TURN_TTL_SECONDS",
                  "CALL_STUN_URLS", "CALL_RELAY_PORT", "CALL_RELAY_MIN_PORT", "CALL_RELAY_MAX_PORT",
-                 "CALL_RELAY_EXTERNAL_IP", "CALL_RELAY_ALLOWED_PEERS", "CALL_RELAY_OWN_ADDRESS")
+                 "CALL_RELAY_EXTERNAL_IP", "CALL_RELAY_ALLOWED_PEERS", "CALL_RELAY_OWN_ADDRESS",
+                 "CALL_RELAY_USER_QUOTA")
 ADMIN_BIND = "127.0.0.1"
 # dockvault.py admin start: the minutes when none are named (never more than ADMIN_ON_DEMAND_MAX_MINUTES), and how long
 # it waits for a start the vault answered "starting" to serve, asking every few seconds.
@@ -794,15 +799,16 @@ def read_proc_text(path):
         return None
 
 
-def proc_udp_listeners(text, v6=False):
-    """The (address, port) of each UDP socket in ``text`` (/proc/net/udp, or /proc/net/udp6 with ``v6``) that takes
-    packets from anyone (not connected to one peer), the address as an ipaddress object. The kernel prints each
-    32-bit word of an address in the host's byte order: little-endian on the hosts the relay runs on (amd64, arm64)."""
+def proc_udp_sockets(text, v6=False):
+    """The (address, port, uid) of each UDP socket in ``text`` (/proc/net/udp, or /proc/net/udp6 with ``v6``) that
+    takes packets from anyone (not connected to one peer), the address as an ipaddress object and the uid as text.
+    The kernel prints each 32-bit word of an address in the host's byte order: little-endian on the hosts the relay
+    runs on (amd64, arm64)."""
     import ipaddress
     out = []
     for line in (text or "").splitlines()[1:]:
         parts = line.split()
-        if len(parts) < 4 or ":" not in parts[1] or parts[3] != "07":
+        if len(parts) < 8 or ":" not in parts[1] or parts[3] != "07":
             continue
         hexaddr, hexport = parts[1].rsplit(":", 1)
         try:
@@ -812,8 +818,13 @@ def proc_udp_listeners(text, v6=False):
         if len(raw) != (16 if v6 else 4):
             continue
         raw = b"".join(raw[i:i + 4][::-1] for i in range(0, len(raw), 4))
-        out.append((ipaddress.ip_address(raw), port))
+        out.append((ipaddress.ip_address(raw), port, parts[7]))
     return out
+
+
+def proc_udp_listeners(text, v6=False):
+    """The (address, port) of each UDP socket in ``text`` that takes packets from anyone (see proc_udp_sockets)."""
+    return [(address, port) for address, port, _uid in proc_udp_sockets(text, v6)]
 
 
 def udp_ports_listening_on(address, udp_text, udp6_text):
@@ -828,11 +839,32 @@ def udp_ports_listening_on(address, udp_text, udp6_text):
     return sorted(ports)
 
 
+def relay_port_range(text):
+    """(lowest, highest) from ``text`` written MIN-MAX, when it is a range of ports the call relay takes (from 1024
+    to 65535, at least two ports), else None."""
+    lo, sep, hi = str(text or "").strip().partition("-")
+    if not (sep and lo.strip().isdigit() and hi.strip().isdigit()):
+        return None
+    lo, hi = int(lo), int(hi)
+    return (lo, hi) if 1024 <= lo < hi <= 65535 else None
+
+
 def relay_ports(env):
-    """The call relay's listening port and its range of relay ports, as its compose file reads them from ``env``."""
-    lo = _port_or(env.get("CALL_RELAY_MIN_PORT"), 49160)
-    hi = _port_or(env.get("CALL_RELAY_MAX_PORT"), 49359)
-    return _port_or(env.get("CALL_RELAY_PORT"), CALL_RELAY_DEFAULT_PORT), lo, max(lo, hi)
+    """The call relay's listening port and its range of relay ports, as its compose file reads them from ``env`` (a
+    range it does not take is replaced by the default there too)."""
+    span = relay_port_range("%s-%s" % (str(env.get("CALL_RELAY_MIN_PORT") or CALL_RELAY_PORTS[0]).strip(),
+                                       str(env.get("CALL_RELAY_MAX_PORT") or CALL_RELAY_PORTS[1]).strip()))
+    lo, hi = span or CALL_RELAY_PORTS
+    return _port_or(env.get("CALL_RELAY_PORT"), CALL_RELAY_DEFAULT_PORT), lo, hi
+
+
+def relay_sockets_in_use(env, udp_text, udp6_text):
+    """How many relays the call relay holds now: its sockets (uid 65534, the user it runs as) on a port of its range,
+    in ``udp_text`` and ``udp6_text`` (this host's /proc/net/udp and udp6; the relay uses the host's network). Each
+    is one browser's relay for one connection of a call, at one relay address and network of that browser."""
+    _listen, lo, hi = relay_ports(env)
+    return sum(1 for text, v6 in ((udp_text, False), (udp6_text, True))
+               for _address, port, uid in proc_udp_sockets(text, v6) if uid == "65534" and lo <= port <= hi)
 
 
 def describe_udp_ports(ports, env):
@@ -848,19 +880,28 @@ def describe_udp_ports(ports, env):
 
 
 def call_relay_status_lines(env, udp_text, udp6_text):
-    """What `status` says of the call relay while .env runs it, as (text, colour): whether it relays to this host's own
-    address, and what listens for UDP there (yellow when anything but the relay does). Nothing when the relay is off;
-    the listeners only where /proc could be read (``udp_text`` None: not said)."""
+    """What `status` says of the call relay while .env runs it, as (text, colour): how many of its ports are in use
+    (yellow from three quarters of its range), whether it relays to this host's own address, and what listens for UDP
+    there (yellow when anything but the relay does). Nothing when the relay is off; the ports and the listeners only
+    where /proc could be read (``udp_text`` None: not said)."""
     if not call_relay_on(env):
         return []
+    lines = []
+    if udp_text is not None:
+        _listen, lo, hi = relay_ports(env)
+        used, ports = relay_sockets_in_use(env, udp_text, udp6_text), hi - lo + 1
+        lines.append(("%d of its %d relay ports (%d-%d) in use now: each person in a call holds one for each other "
+                      "person, relay address (UDP, TCP) and network of their device." % (used, ports, lo, hi),
+                      "yellow" if used * 4 >= ports * 3 else "grey"))
     own = str(env.get("CALL_RELAY_OWN_ADDRESS") or "").strip()
     if not own:
-        return [("two people who both hide their network address cannot reach each other: CALL_RELAY_OWN_ADDRESS "
-                 "is not set (python3 dockvault.py setup offers it).", "grey")]
+        return lines + [("two people who both hide their network address cannot reach each other: "
+                         "CALL_RELAY_OWN_ADDRESS is not set (python3 dockvault.py setup offers it).", "grey")]
     if not relay_own_address_ok(own):
-        return [("CALL_RELAY_OWN_ADDRESS is not an IPv4 address the relay uses (%s): it is not used." % own, "red")]
-    lines = [("relays to this host's own address %s over UDP, so two people who both hide their network address "
-              "reach each other." % own, "grey")]
+        return lines + [("CALL_RELAY_OWN_ADDRESS is not an IPv4 address the relay uses (%s): it is not used." % own,
+                         "red")]
+    lines.append(("relays to this host's own address %s over UDP, so two people who both hide their network address "
+                  "reach each other." % own, "grey"))
     if udp_text is not None:
         ports = udp_ports_listening_on(own, udp_text, udp6_text)
         listen, lo, hi = relay_ports(env)
@@ -7939,6 +7980,28 @@ class DockVault:
             print(pal.paint("  Note: two people who both hide their network address in calls cannot reach each other "
                             "until the relay may relay to this host's own address (--call-relay-own-address auto).",
                             "yellow"))
+        # The relay's ports (each relay one) and how many one person may hold at once: see docs/design/calls.md.
+        relay_span = None
+        if a("call_relay_ports"):
+            relay_span = relay_port_range(a("call_relay_ports"))
+            if relay_span is None:
+                self._fail("--call-relay-ports must be MIN-MAX, ports from 1024 to 65535 (e.g. %d-%d)"
+                           % CALL_RELAY_PORTS)
+        elif relay and interactive:
+            print(pal.paint("  Each person in a call holds one relay port for each other person, relay address (UDP "
+                            "and TCP) and network of their device: a two-person call takes about 4, a six-person "
+                            "call 60 to 120.", "grey"))
+            while True:
+                relay_span = relay_port_range(ask("UDP ports the relay relays on (open them in the firewall)", pal,
+                                                  "%d-%d" % CALL_RELAY_PORTS))
+                if relay_span:
+                    break
+                print(pal.paint("  MIN-MAX, ports from 1024 to 65535", "red"))
+        if relay and relay_span and relay_span[0] <= CALL_RELAY_DEFAULT_PORT <= relay_span[1]:
+            self._fail("the relay's ports must not hold its own port %d" % CALL_RELAY_DEFAULT_PORT)
+        relay_quota = a("call_relay_user_quota")
+        if relay_quota is not None and not 1 <= relay_quota <= 65535:
+            self._fail("--call-relay-user-quota must be a whole number from 1 (relays one person may hold at once)")
 
         # What the audit log may record of personal data at most (RECORDING_PRESETS).
         preset, lock_levels = a("recording_preset"), bool(a("lock_recording_levels"))
@@ -8031,6 +8094,9 @@ class DockVault:
             "call_turn_urls": call_relay_urls(relay_host) if relay else None,
             "call_relay_external_ip": relay_external if relay else None,
             "call_relay_own_address": relay_own if relay else None,
+            "call_relay_min_port": relay_span[0] if relay and relay_span else None,
+            "call_relay_max_port": relay_span[1] if relay and relay_span else None,
+            "call_relay_user_quota": relay_quota if relay else None,
             # SFTP staging tmpfs size — install-time only (a deploy-time infra knob, not a live
             # limit, so it is not in the Limits menu). --sftp-staging-tmpfs-mb or hand-edit .env.
             "sftp_staging_tmpfs_mb": (getattr(args, "sftp_staging_tmpfs_mb", None) if args else None),
@@ -13255,7 +13321,15 @@ def build_parser():
                          "a set time. Changing it later signs everyone out at the next start")
     sp.add_argument("--call-relay", dest="call_relay", action="store_true",
                     help="run the call relay (TURN) on this host, so calls connect between people on different "
-                         "networks (CALL_RELAY=on; opens UDP and TCP 3478 and UDP 49160-49359)")
+                         "networks (CALL_RELAY=on; opens UDP and TCP 3478 and UDP 49160-49359, or "
+                         "--call-relay-ports)")
+    sp.add_argument("--call-relay-ports", dest="call_relay_ports", metavar="MIN-MAX",
+                    help="with --call-relay: the UDP ports the relay relays on (default 49160-49359); one per relay, "
+                         "and a person in a call holds one for each other person, relay address and network: "
+                         "written as CALL_RELAY_MIN_PORT and CALL_RELAY_MAX_PORT")
+    sp.add_argument("--call-relay-user-quota", dest="call_relay_user_quota", type=int, metavar="N",
+                    help="with --call-relay: how many relays one person may hold at once (default 30: a six-person "
+                         "call on one network, a reload, and a two-person call); written as CALL_RELAY_USER_QUOTA")
     sp.add_argument("--call-relay-host", dest="call_relay_host",
                     help="the address browsers reach the call relay at (this host's public name or IPv4 address); "
                          "implies --call-relay")

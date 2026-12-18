@@ -1103,6 +1103,8 @@ Chats and each person's main vault:
 - The call relay (optional, `CALL_TURN_URLS`): it forwards a call's encrypted packets when the two browsers cannot
   reach each other. It sees the two network addresses and how much was sent, never the content, and its credentials
   are made for each person and expire (`CALL_TURN_TTL_SECONDS`). The relay this repository runs
-  (`deploy/docker-compose.call-relay.yml`) writes each relayed session to its container log: the two network
-  addresses, the account's id (in the credential's name) and the amounts sent. Docker keeps that log within
-  `DOCKER_LOG_MAX_SIZE` x `DOCKER_LOG_MAX_FILE` (50 MB by default) and deletes it with the container.
+  (`deploy/docker-compose.call-relay.yml`) logs at a level that records no session: its container log holds its
+  start-up lines (the host's own addresses) and errors, among them a peer address it refused (the address the browser
+  asked to reach). It keeps its allocations (the two addresses, the account's id in the credential's name) in memory
+  only, while they last. Docker keeps that log within `DOCKER_LOG_MAX_SIZE` x `DOCKER_LOG_MAX_FILE` (50 MB by
+  default) and deletes it with the container. `dockvault.py status` counts the relay's ports in use, nothing more.
