@@ -11,7 +11,8 @@ reads. Each prints one JSON line; the exit status is 0 when the files are usable
 The folder, as it is laid out:
 
     ca-key.pem                       the authority's private key (600); mounted into nothing else
-    ca/ca.pem                        the authority's certificate (644); the vault's containers trust it
+    ca/ca.pem                        the authority's certificate (644), then any it replaced lately; the vault's
+                                     containers trust it
     db/server.pem, db/server-key.pem, db/ca.pem         the database's certificate and key
     redis/server.pem, redis/server-key.pem, redis/ca.pem   the cache's
     dates.json                       each certificate's dates (names and dates only), for dockvault.py status
@@ -30,13 +31,22 @@ import os
 import secrets
 import sys
 
-# How long each lives, and how close to its end a start renews it. A server certificate is renewed with less than
-# SERVER_RENEW_DAYS left, so a deployment started again at least every nine months never meets an expired one; the
-# authority with less than CA_RENEW_DAYS left, which renews both server certificates with it.
-CA_DAYS = 3 * 365
-SERVER_DAYS = 365
-CA_RENEW_DAYS = 180
-SERVER_RENEW_DAYS = 90
+# How long each lives, and how close to its end a start renews it: once less than half is left. The lives are long on
+# purpose. Nothing revokes these certificates, so a short life would not end a stolen key sooner than renewal does;
+# the authority may sign only for the two service names and the local names, its key never leaves the host's tls/
+# folder, and the servers are reached only on the deployment's own network. What a short life would add is an outage:
+# Docker restarts the containers after a reboot without running the renewal, so a deployment left alone would lose its
+# database the day a certificate ends. The vault warns WARN_DAYS before any of them ends (trust_report).
+CA_DAYS = 10 * 365
+SERVER_DAYS = 5 * 365
+CA_RENEW_DAYS = CA_DAYS // 2
+SERVER_RENEW_DAYS = SERVER_DAYS // 2
+WARN_DAYS = 60
+# An authority that was replaced stays in ca/ca.pem, after the new one, while it is in date and the new one is younger
+# than this. The running vault reads that file at each new connection, and the running database and cache still
+# present certificates of the old authority until they are started again: a renewal followed by a start that fails, or
+# is stopped, then leaves the running deployment working.
+PREVIOUS_KEPT_DAYS = 90
 
 # The service folder and the name the vault connects to it by (the compose files' service names).
 SERVERS = {"db": "vault-db", "redis": "vault-redis"}
@@ -134,15 +144,29 @@ def _read(path: str):
         return None
 
 
+def _certificates(data):
+    """The certificates in PEM ``data``, in order; [] when there are none or they cannot be read."""
+    x509 = _crypto()[0]
+    if not data:
+        return []
+    try:
+        return list(x509.load_pem_x509_certificates(data))
+    except (ValueError, TypeError):
+        return []
+
+
 def _load_pair(cert_path: str, key_path: str):
     """(certificate, private key) from the two files, or (None, None) when either is missing, cannot be read, or the
-    key is not the certificate's."""
-    x509, _hashes, serialization, _ec, _eku, _oid = _crypto()
+    key is not the certificate's. The certificate is the file's first (ca/ca.pem holds others after it)."""
+    _x509, _hashes, serialization, _ec, _eku, _oid = _crypto()
     cert_bytes, key_bytes = _read(cert_path), _read(key_path)
     if not cert_bytes or not key_bytes:
         return None, None
+    found = _certificates(cert_bytes)
+    if not found:
+        return None, None
+    cert = found[0]
     try:
-        cert = x509.load_pem_x509_certificate(cert_bytes)
         key = serialization.load_pem_private_key(key_bytes, password=None)
     except (ValueError, TypeError):
         return None, None
@@ -272,7 +296,7 @@ def status(root: str, now=None) -> dict:
                 entry["problem"] = "not issued by the authority"
             elif not _names_match(cert, label):
                 entry["problem"] = "names"
-            elif _read(os.path.join(root, folder, CA_CERT)) != _cert_pem(ca_cert):
+            elif _read(os.path.join(root, folder, CA_CERT)) != _read(os.path.join(root, CA_FOLDER, CA_CERT)):
                 entry["problem"] = "its copy of the authority differs"
         if entry["days_left"] < 0 or now < _not_before(cert):
             entry.setdefault("problem", "expired" if entry["days_left"] < 0 else "not yet valid")
@@ -282,17 +306,30 @@ def status(root: str, now=None) -> dict:
     return out
 
 
+def _trusted(ca_cert, earlier, now) -> list:
+    """What ca/ca.pem holds: ``ca_cert`` first, then each of ``earlier`` (what the file held before) that is another
+    certificate, still in date, while ``ca_cert`` is younger than PREVIOUS_KEPT_DAYS; at most three in all."""
+    out = [ca_cert]
+    if now - _not_before(ca_cert) < datetime.timedelta(days=PREVIOUS_KEPT_DAYS):
+        for cert in earlier:
+            if len(out) < 3 and _not_after(cert) > now and all(cert != kept for kept in out):
+                out.append(cert)
+    return out
+
+
 def ensure(root: str, now=None, force: bool = False) -> dict:
     """Make in ``root`` what is missing, and renew what is near its end (everything with ``force``): the authority
     when it is missing, unusable or has fewer than CA_RENEW_DAYS left, and with it both server certificates; a server
     certificate when it is missing, unusable, not the authority's, names other names, or has fewer than
-    SERVER_RENEW_DAYS left. Returns {"changed": [what was made], **status(root)}. Each file is replaced whole
-    (_write); nothing else in ``root`` is touched."""
+    SERVER_RENEW_DAYS left. A renewed authority's predecessor stays trusted for a while (_trusted). Returns
+    {"changed": [what was made], **status(root)}. Each file is replaced whole (_write); nothing else in ``root`` is
+    touched."""
     now = _now(now)
     changed = []
     _folder(root, PRIVATE_FOLDER)
     _folder(os.path.join(root, CA_FOLDER), PUBLIC_FOLDER)
     ca_cert_path, ca_key_path = os.path.join(root, CA_FOLDER, CA_CERT), os.path.join(root, CA_KEY)
+    held = _certificates(_read(ca_cert_path))
     ca_cert, ca_key = _load_pair(ca_cert_path, ca_key_path)
     renew_ca = (force or ca_cert is None or _days_left(ca_cert, now) < CA_RENEW_DAYS
                 or now < _not_before(ca_cert))
@@ -300,9 +337,12 @@ def ensure(root: str, now=None, force: bool = False) -> dict:
         ca_cert, ca_key = make_authority(now)
         # The key first: a certificate whose key is not there yet would read as unusable, never as another's.
         _write(ca_key_path, _key_pem(ca_key), KEY_MODE)
-        _write(ca_cert_path, _cert_pem(ca_cert), CERT_MODE)
         changed.append("authority")
-    ca_pem = _cert_pem(ca_cert)
+    else:
+        held = held[1:]
+    ca_pem = b"".join(_cert_pem(cert) for cert in _trusted(ca_cert, held, now))
+    if _read(ca_cert_path) != ca_pem:
+        _write(ca_cert_path, ca_pem, CERT_MODE)
     for folder, service in SERVERS.items():
         path = os.path.join(root, folder)
         _folder(path, PRIVATE_FOLDER)

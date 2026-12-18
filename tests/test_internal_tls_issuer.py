@@ -131,6 +131,72 @@ def test_a_server_certificate_never_outlives_its_authority(tmp_path):
         assert _cert(root, folder, "server.pem").not_valid_after_utc <= ca.not_valid_after_utc
 
 
+def test_the_certificates_live_for_years_and_are_renewed_once_half_is_left(tmp_path):
+    # Nothing restarts a deployment through the tool on its own (Docker restarts the containers after a reboot without
+    # renewing): two years later nothing needs renewing yet, and a server certificate is renewed only past its half.
+    root = str(tmp_path / "tls")
+    it.ensure(root, now=NOW)
+    assert (_cert(root, "ca", "ca.pem").not_valid_after_utc - NOW).days >= 10 * 365 - 1
+    assert (_cert(root, "db", "server.pem").not_valid_after_utc - NOW).days >= 5 * 365 - 1
+    assert it.ensure(root, now=NOW + datetime.timedelta(days=2 * 365))["changed"] == []
+    half = NOW + datetime.timedelta(days=it.SERVER_DAYS - it.SERVER_RENEW_DAYS + 1)
+    assert it.SERVER_RENEW_DAYS == it.SERVER_DAYS // 2 and it.CA_RENEW_DAYS == it.CA_DAYS // 2
+    assert it.ensure(root, now=half)["changed"] == ["vault-db", "vault-redis"]
+
+
+def _authorities(root):
+    return x509.load_pem_x509_certificates(_bytes(root, "ca", "ca.pem"))
+
+
+def test_a_renewed_authority_keeps_the_servers_that_still_run_trusted(tmp_path):
+    # The running vault reads ca/ca.pem at each new connection; the running database and cache present the
+    # certificates they were started with. A renewal that a failed or stopped start follows must leave those trusted.
+    root = str(tmp_path / "tls")
+    it.ensure(root)
+    running = tmp_path / "running"
+    running.mkdir()
+    for name in ("server.pem", "server-key.pem"):
+        (running / name).write_bytes(_bytes(root, "db", name))
+    before = _bytes(root, "ca", "ca.pem")
+    assert it.ensure(root, force=True)["changed"] == ["authority", "vault-db", "vault-redis"]
+    trust = os.path.join(root, "ca", "ca.pem")
+    assert _handshake(str(tmp_path), "running", "vault-db", trust)[0] == b"ok"
+    assert _handshake(root, "db", "vault-db", trust)[0] == b"ok"
+    new, old = _authorities(root)
+    assert it._cert_pem(old) == before and new != old
+    _cert(root, "db", "server.pem").verify_directly_issued_by(new)
+    for folder in it.SERVERS:
+        assert _bytes(root, folder, "ca.pem") == _bytes(root, "ca", "ca.pem")
+    assert it.status(root)["usable"] is True
+    # A second ensure keeps both, and changes nothing.
+    assert it.ensure(root)["changed"] == [] and _bytes(root, "ca", "ca.pem") == _bytes(root, "db", "ca.pem")
+    assert len(_authorities(root)) == 2
+
+
+def test_a_renewal_stopped_after_the_new_key_keeps_the_old_authority_trusted(tmp_path):
+    root = str(tmp_path / "tls")
+    it.ensure(root, now=NOW)
+    before = _bytes(root, "ca", "ca.pem")
+    _cert_unused, key = it.make_authority(NOW)
+    (tmp_path / "tls" / "ca-key.pem").write_bytes(it._key_pem(key))     # the key was written, then the run stopped
+    assert it.ensure(root, now=NOW)["changed"] == ["authority", "vault-db", "vault-redis"]
+    assert it._cert_pem(_authorities(root)[1]) == before
+
+
+def test_a_replaced_authority_is_dropped_once_the_new_one_has_settled(tmp_path):
+    root = str(tmp_path / "tls")
+    it.ensure(root, now=NOW)
+    it.ensure(root, now=NOW, force=True)
+    it.ensure(root, now=NOW, force=True)
+    assert len(_authorities(root)) == 3
+    it.ensure(root, now=NOW, force=True)
+    assert len(_authorities(root)) == 3, "at most three"
+    settled = NOW + datetime.timedelta(days=it.PREVIOUS_KEPT_DAYS + 1)
+    assert it.ensure(root, now=settled)["changed"] == []
+    assert len(_authorities(root)) == 1
+    assert _bytes(root, "db", "ca.pem") == _bytes(root, "ca", "ca.pem")
+
+
 def test_force_renews_everything(tmp_path):
     root = str(tmp_path / "tls")
     it.ensure(root, now=NOW)

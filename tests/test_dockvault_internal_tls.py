@@ -303,6 +303,61 @@ def test_restart_makes_the_certificates_before_it_takes_anything_down(tmp_path, 
     assert "Nothing was taken down" in capsys.readouterr().out
 
 
+def _real_maker(tls_dir, calls):
+    """A subprocess.run whose `docker run` of the certificate maker runs the real one (app/core/internal_tls.py) here,
+    over ``tls_dir``, and prints what it prints."""
+    import contextlib
+    import io
+
+    from app.core import internal_tls as issuer
+
+    def run(argv, *a, **k):
+        calls.append(list(argv))
+        if list(argv[:2]) == list(INFO):
+            return _Proc(0, "Linux|\n")
+        if list(argv[:2]) == list(MAKER):
+            at = list(argv).index(dv.TLS_MAKER)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = issuer.main([argv[at + 1], tls_dir] + (["--force"] if "--force" in argv else []))
+            return _Proc(code, out.getvalue())
+        raise AssertionError("unexpected command: %s" % argv)
+    return run
+
+
+def test_a_renewal_that_a_failed_restart_follows_leaves_the_running_deployment_trusted(tmp_path, monkeypatch):
+    # tls renew (and a start that renews the authority) writes before anything is taken down. When the start then
+    # fails or is stopped, the running vault reads the new trust file at its next connection while the running
+    # database and cache still present what they were started with: both must verify.
+    import argparse
+    import datetime
+
+    from cryptography import x509
+    from cryptography.x509 import verification
+    tool = _tool(tmp_path, "INTERNAL_TLS=on\nREDIS_PASSWORD=abc\nCOMPOSE_PROFILES=combined\n")
+    tls = tmp_path / "tls"
+    monkeypatch.setattr(dv.subprocess, "run", _real_maker(str(tls), []))
+    assert tool._ensure_internal_tls() is True
+    running = {folder: (tls / folder / "server.pem").read_bytes() for folder in ("db", "redis")}
+    monkeypatch.setattr(tool, "_app_running", lambda: True)
+    monkeypatch.setattr(tool, "_refuse_incomplete_restore", lambda *a, **k: None)
+    monkeypatch.setattr(dv, "docker_available", lambda: (True, ""))
+
+    def restart_fails():
+        raise SystemExit(1)
+    monkeypatch.setattr(tool, "_restart_for_tls", restart_fails)
+    with pytest.raises(SystemExit):
+        tool.tls(argparse.Namespace(tls_action="renew"))
+    store = verification.Store(x509.load_pem_x509_certificates((tls / "ca" / "ca.pem").read_bytes()))
+    now = datetime.datetime.now(datetime.timezone.utc)
+    for folder, name in (("db", "vault-db"), ("redis", "vault-redis")):
+        verifier = verification.PolicyBuilder().store(store).time(now).build_server_verifier(x509.DNSName(name))
+        renewed = (tls / folder / "server.pem").read_bytes()
+        assert renewed != running[folder]
+        verifier.verify(x509.load_pem_x509_certificate(running[folder]), [])     # what still runs
+        verifier.verify(x509.load_pem_x509_certificate(renewed), [])             # what the next start serves
+
+
 def test_a_release_image_is_made_present_before_its_certificate_maker_runs(tmp_path, monkeypatch):
     tool = _tool(tmp_path, "INTERNAL_TLS=on\nREDIS_PASSWORD=abc\nCOMPOSE_PROFILES=combined\n"
                            "DOCKVAULT_IMAGE=ghcr.io/dockvault/vault:v0.40.0\n")
