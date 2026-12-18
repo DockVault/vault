@@ -6,6 +6,8 @@ Three Chromium browsers, each with a fake microphone and camera, sign in as thre
     are in it and join; every two of them connect browser to browser with the sound arriving both ways;
   * a reload of one of them moves its place to the new page: the others drop the old connection and take the new
     one, and the sound flows again on every connection;
+  * joining from a second tab while in the call moves the place there: the first tab leaves the call and stops its
+    microphone, and the others connect to the new tab;
   * a muted microphone shows on the others' tiles;
   * the card can be put away and comes back by its quiet button;
   * as each leaves, the others' connections to it close; the last one ends the call, the card goes and the bar
@@ -160,6 +162,32 @@ def test_three_people_call_reload_and_leave(browsers, trio):
     _mesh([a, b, d])
     for p in (a, d):
         _sound_flows(p)
+
+    # cyd joins from a second tab while the first is in the call: the place moves to the new tab, the first leaves
+    # the call and stops its microphone, and the others take the new tab's connection with the sound flowing.
+    old_tab = d
+    d = old_tab.context.new_page()
+    d.on("console", lambda m: errors.append(f"{cyd['_username']} (tab 2): {m.text}") if m.type == "error" else None)
+    d.on("pageerror", lambda e: errors.append(f"{cyd['_username']} (tab 2): {e}"))
+    d.goto("/")
+    d.wait_for_selector("#login-screen.active, #dashboard-screen.active", timeout=15000)
+    if d.locator("#login-screen.active").count():
+        _sign_in_here(d, cyd)
+    expect(d.locator("#dashboard-screen")).to_be_visible(timeout=15000)
+    d.wait_for_function("() => window.dockvaultSocketState === 'open'", timeout=15000)
+    _open(d, title)
+    card = d.locator(".group-call-card")
+    expect(card).to_contain_text("A group call is going on", timeout=15000)
+    card.get_by_role("button", name="Join", exact=True).click()
+    old_tab.wait_for_function("() => !window.GroupCalls.inCall()", timeout=15000)
+    expect(old_tab.locator(".group-call-stage")).to_have_count(0)
+    _mesh([a, b, d])
+    for p in (a, b, d):
+        _sound_flows(p)
+    assert old_tab.evaluate("() => window.__tracks.filter((t) => t.readyState !== 'ended').length") == 0
+    for p in (a, b):
+        assert p.evaluate("(id) => window.GroupCalls._state.call.people.get(id).device", cyd["id"]) == \
+            d.evaluate("() => window.GroupCalls._device")
 
     # The card shrinks into a quiet button when put away, and comes back from it (on a page outside the call).
     for p in (b,):
