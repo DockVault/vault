@@ -109,7 +109,10 @@ it only when its maker may withdraw the old one (an admin, or whoever made it). 
 
 **Sign-in for guests is a username and a password**. A room's admin may require that only a sign-in
 that used a **second factor** reaches the room; turning it on needs the admin's own sign-in to have used one. A
-member shut out by the rule may still leave the room.
+member shut out by the rule may still leave the room. Such a member's live sessions also get none of the room's chat
+or group-call frames, not even its conversation or call ids: each frame about a room's channel says whether the room
+asks for a second factor (read before a deleted channel goes), and the socket passes it only to a session whose token
+shows one. A frame that does not say, a channel that cannot be read, or a session whose state is not known is held.
 
 ## 5. Channels
 

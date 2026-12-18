@@ -212,7 +212,7 @@ def start_conversation(body: NewConversation, request: Request, current_user: Us
         _audit(db, request, current_user, "chat_conversation_started", resource_id=conv.id,
                details={"kind": conv.kind, "people": len(chat.member_ids(db, conv.id))})
         chat.nudge(_others(db, conv.id, current_user.id), conv.id, "members", seq=conv.last_seq,
-                   actor=current_user.id)
+                   actor=current_user.id, db=db)
     _, member = chat.membership(db, conv.id, current_user.id)
     return {"conversation": chat.conversation_dict(db, current_user, conv, member), "made": made}
 
@@ -237,7 +237,7 @@ def change_conversation(conversation_id: uuid.UUID, body: ConversationChange, re
     try:
         if "title" in body.model_fields_set and body.title is not None:
             conv = chat.rename(db, current_user, conversation_id, body.title)
-            chat.nudge(_members(db, conv.id), conv.id, "message", seq=conv.last_seq, actor=current_user.id)
+            chat.nudge(_members(db, conv.id), conv.id, "message", seq=conv.last_seq, actor=current_user.id, db=db)
         if body.muted is not None:
             chat.set_muted(db, current_user, conversation_id, body.muted)
         conv, member = chat.membership(db, conversation_id, current_user.id)
@@ -258,7 +258,7 @@ def add_people(conversation_id: uuid.UUID, body: People, request: Request,
     except chat.ChatError as exc:
         _raise(exc)
     _audit(db, request, current_user, "chat_people_added", resource_id=conv.id, details={"added": len(added)})
-    chat.nudge(_members(db, conv.id), conv.id, "members", seq=conv.last_seq, actor=current_user.id)
+    chat.nudge(_members(db, conv.id), conv.id, "members", seq=conv.last_seq, actor=current_user.id, db=db)
     return {"conversation": chat.conversation_dict(db, current_user, conv, member), "added": added}
 
 
@@ -276,7 +276,7 @@ def remove_person(conversation_id: uuid.UUID, user_id: uuid.UUID, request: Reque
         _raise(exc)
     _audit(db, request, current_user, "chat_person_removed", resource_id=conversation_id,
            details={"target_user_id": str(user_id)})
-    chat.nudge(before, conversation_id, "members", actor=current_user.id)
+    chat.nudge(before, conversation_id, "members", actor=current_user.id, db=db)
     group_calls_member_gone(db, user_id, conversations=[conversation_id], request=request)
     return {"status": "removed"}
 
@@ -289,11 +289,12 @@ def leave_conversation(conversation_id: uuid.UUID, request: Request, current_use
     try:
         chat.membership(db, conversation_id, current_user.id)
         before = chat.member_ids(db, conversation_id)
+        guarded = chat.asks_second_factor(db, conversation_id)  # the last to leave deletes the group
         chat.leave(db, current_user, conversation_id)
     except chat.ChatError as exc:
         _raise(exc)
     _audit(db, request, current_user, "chat_left", resource_id=conversation_id)
-    chat.nudge(before, conversation_id, "members", actor=current_user.id)
+    chat.nudge(before, conversation_id, "members", actor=current_user.id, second_factor=guarded)
     group_calls_member_gone(db, current_user.id, conversations=[conversation_id], request=request)
     return {"status": "left"}
 
@@ -308,7 +309,7 @@ def clear_conversation(conversation_id: uuid.UUID, current_user: User = Depends(
         chat.clear_for_me(db, current_user, conversation_id)
     except chat.ChatError as exc:
         _raise(exc)
-    chat.nudge([current_user.id], conversation_id, "members", actor=current_user.id)
+    chat.nudge([current_user.id], conversation_id, "members", actor=current_user.id, db=db)
     return {"status": "cleared"}
 
 
@@ -325,7 +326,7 @@ def mark_read(conversation_id: uuid.UUID, body: dict, current_user: User = Depen
         _raise(exc)
     if moved:
         told = _members(db, conversation_id) if cs.value(cs.RECEIPTS) else [current_user.id]
-        chat.nudge(told, conversation_id, "read", seq=seq, actor=current_user.id)
+        chat.nudge(told, conversation_id, "read", seq=seq, actor=current_user.id, db=db)
     return {"last_read_seq": seq}
 
 
@@ -345,7 +346,8 @@ def typing(conversation_id: uuid.UUID, current_user: User = Depends(get_current_
         _raise(exc)
     if not cs.value(cs.TYPING):
         return {"status": "off"}
-    chat.nudge(_others(db, conversation_id, current_user.id), conversation_id, "typing", actor=current_user.id)
+    chat.nudge(_others(db, conversation_id, current_user.id), conversation_id, "typing", actor=current_user.id,
+               db=db)
     return {"status": "sent"}
 
 
@@ -390,7 +392,8 @@ def _delivered(cid) -> None:
     from app.core.database import get_db_context
     with get_db_context() as db:
         members = chat.member_ids(db, cid)
-    chat.nudge(members, cid, "update")
+        guarded = chat.asks_second_factor(db, cid)
+    chat.nudge(members, cid, "update", second_factor=guarded)
 
 
 @router.post("/chat/conversations/{conversation_id}/messages")
@@ -432,7 +435,7 @@ def send_message(conversation_id: uuid.UUID, body: NewMessage, request: Request,
                    details={"count": len(sent), "recipients": len(_others(db, conv.id, current_user.id)),
                             "vault_ids": sorted({v for v, _ in sent}), "file_ids": [f for _, f in sent]})
         chat.nudge(_members(db, conv.id), conv.id, "message", seq=msg.seq, actor=current_user.id,
-                   message_id=msg.id)
+                   message_id=msg.id, db=db)
         if posted.pending:
             chat.deliver_later(posted.pending, _delivered, sender=current_user.id)
     return {"message": chat.messages_out(db, current_user, [msg])[0], "made": posted.made}
@@ -458,7 +461,8 @@ def edit_message(message_id: uuid.UUID, body: MessageChange, current_user: User 
         msg, conv = chat.edit(db, current_user, message_id, body.text)
     except chat.ChatError as exc:
         _raise(exc)
-    chat.nudge(_members(db, conv.id), conv.id, "update", seq=msg.seq, actor=current_user.id, message_id=msg.id)
+    chat.nudge(_members(db, conv.id), conv.id, "update", seq=msg.seq, actor=current_user.id, message_id=msg.id,
+               db=db)
     return {"message": chat.messages_out(db, current_user, [msg])[0]}
 
 
@@ -475,9 +479,11 @@ def delete_message(message_id: uuid.UUID, body: MessageDelete, request: Request,
         _raise(exc)
     if body.scope == "everyone":
         _audit(db, request, current_user, "chat_message_deleted", resource_id=conv.id)
-        chat.nudge(_members(db, conv.id), conv.id, "update", seq=msg.seq, actor=current_user.id, message_id=msg.id)
+        chat.nudge(_members(db, conv.id), conv.id, "update", seq=msg.seq, actor=current_user.id, message_id=msg.id,
+                   db=db)
     else:
-        chat.nudge([current_user.id], conv.id, "update", seq=msg.seq, actor=current_user.id, message_id=msg.id)
+        chat.nudge([current_user.id], conv.id, "update", seq=msg.seq, actor=current_user.id, message_id=msg.id,
+                   db=db)
     return {"status": "deleted", "scope": body.scope}
 
 
@@ -538,7 +544,7 @@ def _told_of_end(db, request, user, call) -> None:
            details={"call_id": summary["id"], "kind": summary["kind"], "outcome": summary["outcome"],
                     "seconds": summary["seconds"]})
     people = [call.caller_id, call.callee_id]
-    chat.nudge(people, call.conversation_id, "message", actor=user.id)
+    chat.nudge(people, call.conversation_id, "message", actor=user.id, db=db)
     for uid in people:
         calls.nudge(uid, call, "ended", actor=user.id)
 
@@ -743,21 +749,22 @@ def _group_told(db, request, user, call, *, joined=None, left=(), ended=False, o
     count = len(inside)
     outside = [m for m in members if str(m) not in inside]
     in_ids = [m for m in members if str(m) in inside]
+    guarded = chat.asks_second_factor(db, call.conversation_id)
     for uid, device in left:
-        group_calls.nudge(in_ids, call, "left", actor=uid, device=device, count=count)
+        group_calls.nudge(in_ids, call, "left", actor=uid, device=device, count=count, second_factor=guarded)
     if left:
-        group_calls.nudge(outside, call, "left", count=count)
+        group_calls.nudge(outside, call, "left", count=count, second_factor=guarded)
     if joined is not None:
         uid, device = joined
-        group_calls.nudge(in_ids, call, "joined", actor=uid, device=device, count=count)
-        group_calls.nudge(outside, call, "joined", count=count)
+        group_calls.nudge(in_ids, call, "joined", actor=uid, device=device, count=count, second_factor=guarded)
+        group_calls.nudge(outside, call, "joined", count=count, second_factor=guarded)
     if ended:
         seconds = group_calls.summary(call)["seconds"]
         if user is None:
             group_calls.audit(db, group_calls.CLOSED_ACTION, call, outcome=outcome or "taken out", seconds=seconds)
         else:
             group_calls.audit(db, group_calls.ENDED_ACTION, call, user=user, ip=_ip(request), seconds=seconds)
-        group_calls.nudge(members, call, "ended", actor=getattr(user, "id", None), count=0)
+        group_calls.nudge(members, call, "ended", actor=getattr(user, "id", None), count=0, second_factor=guarded)
 
 
 def group_calls_lost_standing(db, user_id, places, *, request=None) -> None:
@@ -805,10 +812,11 @@ def group_calls_member_gone(db, user_id, *, conversations=None, room_id=None, re
         group_calls_lost_standing(db, user_id, places, request=request)
 
 
-def group_call_deleted(db, gone, request=None) -> None:
+def group_call_deleted(db, gone, request=None, *, second_factor=True) -> None:
     """After a room's channel was deleted with a group call going on in it (``gone``: group_calls.going_on, read before
     the delete, which took the call and its places with it): each place and the call's end are recorded as the
-    server's, and the members it had are told it ended, so their pages close it now. Best-effort."""
+    server's, and the members it had are told it ended, so their pages close it now; ``second_factor``: whether the
+    channel asked for a second factor (chat.asks_second_factor, read before the delete). Best-effort."""
     if gone is None:
         return
     from datetime import datetime
@@ -821,7 +829,7 @@ def group_call_deleted(db, gone, request=None) -> None:
     except Exception as exc:  # noqa: BLE001 -- the channel is gone either way
         db.rollback()
         print(f"⚠ group call end not recorded: {type(exc).__name__}")
-    group_calls.nudge(members, call, "ended", count=0)
+    group_calls.nudge(members, call, "ended", count=0, second_factor=second_factor)
 
 
 def _group_joined(user, view) -> JSONResponse:
@@ -855,7 +863,7 @@ def start_group_call(conversation_id: uuid.UUID, body: CallStart, request: Reque
     if out.created:
         members = group_calls.told(db, call.conversation_id)
         group_calls.nudge([m for m in members if str(m) != str(current_user.id)], call, "started",
-                          actor=current_user.id, count=1)
+                          actor=current_user.id, count=1, db=db)
     left = list(out.ended)
     if out.replaced:
         left.append((current_user.id, out.replaced))
@@ -979,5 +987,5 @@ def group_call_signal(call_id: uuid.UUID, body: GroupSignal, current_user: User 
     except chat.ChatError as exc:
         _raise(exc)
     group_calls.nudge([sent.to_user], sent.call, "signal", actor=current_user.id, device=body.device,
-                      to_device=sent.to_device, data=sent.data)
+                      to_device=sent.to_device, data=sent.data, db=db)
     return {"status": "sent"}

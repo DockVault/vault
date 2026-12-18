@@ -624,19 +624,26 @@ def summary(call) -> dict:
 
 # --------------------------------------------------------------------------- the live part
 
-def nudge(user_ids, call, event: str, *, actor=None, device=None, to_device=None, data=None, count=None) -> None:
+def nudge(user_ids, call, event: str, *, actor=None, device=None, to_device=None, data=None, count=None, db=None,
+          second_factor=None) -> None:
     """A group-call frame to each of ``user_ids``' own sessions: the call, what happened (``started``, ``joined``,
     ``left``, ``ended``, ``signal``), who, from which tab, for which tab, and for ``signal`` the cleaned setup
-    message. Best-effort: never raises."""
+    message. Each also says whether the call's conversation asks for a second factor, as chat.nudge does (read
+    before its channel was deleted, or now). Best-effort: never raises."""
     import json
     from app.core import socket_frames
     try:
         from app.api.api_server import _guarded_publish_many
+        user_ids = list(user_ids)
+        if not user_ids:
+            return
+        if second_factor is None:
+            second_factor = chat.second_factor_of(db, call.conversation_id)
         out = []
         for uid in user_ids:
             ev = {"type": "group_call", "call_event": event, "call_id": str(call.id),
                   "conversation_id": str(call.conversation_id), "kind": call.kind, "state": call.state,
-                  "owner_user_id": str(uid)}
+                  "owner_user_id": str(uid), socket_frames.SECOND_FACTOR_KEY: bool(second_factor)}
             if actor is not None:
                 ev["actor_id"] = str(actor)
             if device is not None:

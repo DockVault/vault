@@ -169,3 +169,36 @@ def test_the_socket_listens_to_both_channels():
     # One subscription for the process's live sockets (app/core/live_feed.py), on a client of its own.
     assert "await pubsub.subscribe(*socket_frames.CHANNELS)" in _hub_source()
     assert set(sf.CHANNELS) == {"activity_events", "audit_signal"}
+
+
+# --------------------------------------------------------------------------- a room that asks for a second factor
+
+def test_a_frame_about_a_conversation_that_may_ask_for_a_second_factor_reaches_a_session_without_one_only_when_said():
+    """A chat or group-call frame passes to a session that signed in without a second factor only when its publisher
+    said the conversation does not ask for one (False, nothing else); a session with one gets it either way, and the
+    field is never passed on. A session whose state is not known counts as one without."""
+    strong = USER._replace(second_factor=True)
+    assert USER.second_factor is False
+    kinds = (("chat", {"chat_event": "message", "conversation_id": "c"}),
+             ("group_call", {"call_event": "ended", "call_id": "k", "conversation_id": "c"}))
+    for kind, extra in kinds:
+        base = {"type": kind, "owner_user_id": OWNER, **extra}
+        for said, plain_gets in ((False, True), (True, False), (None, False), ("false", False), (0, False)):
+            event = dict(base) if said is None else dict(base, second_factor=said)
+            assert (sf.frame_for(USER, sf.EVENTS_CHANNEL, {"event": event}) is not None) is plain_gets, (kind, said)
+            assert sf.frame_for(USER._replace(second_factor="yes"), sf.EVENTS_CHANNEL,
+                                {"event": event}) is None or plain_gets
+            full = sf.frame_for(strong, sf.EVENTS_CHANNEL, {"event": event})
+            assert full is not None and "second_factor" not in full["event"], (kind, said)
+    # The other frames do not depend on it.
+    assert sf.frame_for(USER, sf.EVENTS_CHANNEL, NUDGE) == NUDGE
+    assert sf.frame_for(USER, sf.EVENTS_CHANNEL, TEMP_SIGN_IN) is not None
+
+
+def test_the_socket_reads_the_second_factor_from_its_token_as_a_request_does():
+    assert sf.second_factor_of_claims({"mfa_at": 1_700_000_000}) is True
+    for claims in ({}, {"mfa_at": None}, {"mfa_at": 0}, {"mfa_at": "1700000000"}, {"mfa_at": 1.5}, None, "mfa_at"):
+        assert sf.second_factor_of_claims(claims) is False, claims
+    source = Path(__file__).resolve().parents[1].joinpath("app", "api", "api_server.py").read_text(encoding="utf-8")
+    start = source.index("viewer = _socket_frames.Viewer(")
+    assert "second_factor=_socket_frames.second_factor_of_claims(payload))" in source[start:start + 400]

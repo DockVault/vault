@@ -1551,18 +1551,59 @@ def open_attachment(db, me, attachment_id) -> dict:
 
 # --------------------------------------------------------------------------- the live part
 
+def asks_second_factor(db, conversation_id) -> bool:
+    """Whether the frames about ``conversation_id`` may reach only sessions that signed in with a second factor: it
+    is the channel of a secure room that asks for one, or that cannot be told (no such conversation, a room that
+    cannot be read, the database not answering). A conversation outside rooms, or the channel of a room that does
+    not ask, does not (socket_frames.frame_for)."""
+    from app.core.models import ChatConversation, Room
+    try:
+        cid = conversation_id if isinstance(conversation_id, uuid.UUID) else uuid.UUID(str(conversation_id))
+        row = (db.query(ChatConversation.room_id, Room.id, Room.require_second_factor)
+               .outerjoin(Room, Room.id == ChatConversation.room_id)
+               .filter(ChatConversation.id == cid).first())
+    except Exception:  # noqa: BLE001 -- not known: held from sessions without the second factor
+        return True
+    if row is None:
+        return True
+    room_id, found, required = row
+    if room_id is None:
+        return False
+    return found is None or bool(required)
+
+
+def second_factor_of(db, conversation_id) -> bool:
+    """asks_second_factor in ``db``, or in a session of its own when ``db`` is None (a job, a worker); True when that
+    cannot be read."""
+    if db is not None:
+        return asks_second_factor(db, conversation_id)
+    from app.core import database
+    try:
+        with database.get_db_context() as own:
+            return asks_second_factor(own, conversation_id)
+    except Exception:  # noqa: BLE001 -- not known: held from sessions without the second factor
+        return True
+
+
 def nudge(user_ids, conversation_id, kind: str, *, seq: Optional[int] = None, actor=None,
-          message_id=None) -> None:
+          message_id=None, db=None, second_factor: Optional[bool] = None) -> None:
     """A chat nudge to each of ``user_ids``' own sessions: the conversation, the kind of change (``message``,
     ``update``, ``read``, ``typing``, ``members``), a sequence number, the acting account and a message id. No
-    text. Best-effort: never raises."""
+    text. Each also says whether the conversation asks for a second factor (``second_factor``, read before the
+    conversation was deleted; else read now with ``db``, or a session of its own), which the socket reads and does
+    not pass on. Best-effort: never raises."""
     from app.core import socket_frames
     try:
         from app.api.api_server import _guarded_publish_many
+        user_ids = list(user_ids)
+        if not user_ids:
+            return
+        if second_factor is None:
+            second_factor = second_factor_of(db, conversation_id)
         frames = []
         for uid in user_ids:
             data = {"event": {"type": "chat", "chat_event": kind, "conversation_id": str(conversation_id),
-                              "owner_user_id": str(uid)}}
+                              "owner_user_id": str(uid), socket_frames.SECOND_FACTOR_KEY: bool(second_factor)}}
             if seq is not None:
                 data["event"]["seq"] = int(seq)
             if actor is not None:

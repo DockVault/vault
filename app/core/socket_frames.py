@@ -22,6 +22,13 @@ what the frames it may have missed would have made it fetch.
 A temporary credential's own socket receives none of them: the nudges and sign-in frames belong to the
 account behind it, and one credential must not learn another's name and address.
 
+A chat nudge or group-call frame about a secure room's channel, where the room asks for a sign-in with a second
+factor, reaches only a session that signed in with one (its token's mfa_at), as reading the room does
+(rooms.second_factor_refusal): another session of a member gets none of that room's frames, not even its ids. Its
+publisher states whether the conversation asks for it (SECOND_FACTOR_KEY, chat.asks_second_factor), and a frame
+that does not say it does not is held from every session without the second factor, as is any frame for a
+session whose state is not known.
+
 Until 0.33.0 an administrator's socket also received every upload, download, sign-in and sign-out in the
 deployment, for the Live Monitor page. The page is gone and so is that feed. Frames are passed by listing
 what may pass rather than what to hold back, so a frame type added later stays off the socket until it
@@ -42,6 +49,10 @@ CHAT_EVENTS = frozenset({"message", "update", "read", "typing", "members"})
 CALL_EVENTS = frozenset({"ring", "answered", "ended", "signal"})
 # The kinds of group-call frame (app/core/group_calls.py nudge).
 GROUP_CALL_EVENTS = frozenset({"started", "joined", "left", "ended", "signal"})
+# The frames about a conversation that may be a secure room's channel, and the field in which their publisher says
+# whether it asks for a second factor (False: it does not). The field is read here and never passed on.
+ROOM_KINDS = frozenset({"chat", "group_call"})
+SECOND_FACTOR_KEY = "second_factor"
 _KEYS = {
     "notification": ("type", "notification_type", "target", "owner_user_id"),
     "login": ("type", "is_temporary", "temp_username", "ip", "owner_user_id", "timestamp"),
@@ -58,6 +69,18 @@ class Viewer(NamedTuple):
     is_temporary: bool
     # An administrator's own interactive session: may open the Activity page.
     sees_activity: bool
+    # The session signed in with a second factor (its token's mfa_at): a room that asks for one sends it its frames.
+    # Not known counts as not.
+    second_factor: bool = False
+
+
+def second_factor_of_claims(claims) -> bool:
+    """Whether a session's token says its sign-in had a second factor: its mfa_at, read as get_current_user reads it
+    for a request (rooms.second_factor_refusal). A claim missing or of another kind says it did not."""
+    if not isinstance(claims, dict):
+        return False
+    at = claims.get("mfa_at")
+    return isinstance(at, int) and bool(at)
 
 
 def _inner(data):
@@ -101,6 +124,8 @@ def frame_for(viewer: Viewer, channel: str, data) -> Optional[dict]:
     inner = _inner(data)
     kind = _forwardable_kind(inner)
     if kind is None or str(inner["owner_user_id"]) != str(viewer.user_id):
+        return None
+    if kind in ROOM_KINDS and inner.get(SECOND_FACTOR_KEY) is not False and viewer.second_factor is not True:
         return None
     return {"event": {k: inner[k] for k in _KEYS[kind] if k in inner}}
 

@@ -1850,6 +1850,170 @@ def test_a_member_shut_out_by_the_second_factor_may_still_leave(deal):
     assert _role(w, w.rid, w.bob) is None
 
 
+def _frames(monkeypatch):
+    """The frames published to the live sockets from now on, as each socket's frame_for reads them."""
+    import json
+    from app.api import api_server as api
+    sent = []
+    monkeypatch.setattr(api, "_guarded_publish_many", lambda channel, frames: sent.extend(json.loads(f) for f in frames))
+    return sent
+
+
+def _reach(frames, uid):
+    """What each of ``frames`` gives a session of ``uid`` that signed in without a second factor, and one with."""
+    from app.core import socket_frames as sf
+    plain, strong = sf.Viewer(str(uid), False, False), sf.Viewer(str(uid), False, False, True)
+    return ([sf.frame_for(plain, sf.EVENTS_CHANNEL, f) for f in frames],
+            [sf.frame_for(strong, sf.EVENTS_CHANNEL, f) for f in frames])
+
+
+def test_a_room_that_asks_for_a_second_factor_sends_its_chat_frames_only_to_sessions_with_one(deal, monkeypatch):
+    """A member's session that the room turns away gets none of its chat frames, not even the ids, through every kind
+    of sender: a route with its request's database, a worker with a session of its own. The frames of a direct chat
+    between the same two people still reach every session. Mutations: the flag not read, read as False, or read
+    after the room asks: caught."""
+    from app.api import chat_router, rooms_router
+    w = deal
+    sent = _frames(monkeypatch)
+    cid = _channel(w, w.rid, w.ada, "Plans", people=[w.bob])
+    with w.factory() as db:
+        direct = chat.open_direct(db, _me(db, w.ada), w.bob)[0].id
+        db.commit()
+
+    def told():
+        del sent[:]
+        with w.factory() as db:
+            rooms_router._nudge_room(db, w.rid)                          # General
+            rooms_router._nudge_channel(db, cid, _me(db, w.ada))
+            chat.nudge([w.bob], cid, "typing", actor=w.ada, db=db)
+        chat_router._delivered(cid)                                       # a worker: a session of its own
+        frames = [f for f in sent if f["event"]["owner_user_id"] == str(w.bob)]
+        assert len(frames) == 4
+        assert {f["event"]["conversation_id"] for f in frames} == {str(w.general), str(cid)}
+        plain, strong = _reach(frames, w.bob)
+        assert all(strong) and not [f for f in strong if "second_factor" in f["event"]]
+        return plain
+    assert all(told())
+    with w.factory() as db:
+        R.set_second_factor(db, _signed(db, w.ada), w.rid, True)
+    assert told() == [None] * 4
+    del sent[:]
+    with w.factory() as db:
+        chat.nudge([w.bob], direct, "message", seq=1, actor=w.ada, db=db)
+    chat.nudge([w.bob], direct, "message", seq=1, actor=w.ada)
+    plain, strong = _reach(sent, w.bob)
+    assert len(plain) == 2 and all(plain) and all(strong)
+
+
+def test_what_cannot_be_told_counts_as_a_room_that_asks_for_the_second_factor(deal, monkeypatch):
+    """No such conversation, an id that is none, the database not answering: the frames are held from every session
+    without a second factor."""
+    import contextlib
+    from app.core import database
+    w = deal
+    cid = _channel(w, w.rid, w.ada, "Plans", people=[w.bob])
+    with w.factory() as db:
+        direct = chat.open_direct(db, _me(db, w.ada), w.bob)[0].id
+        db.commit()
+    with w.factory() as db:
+        assert chat.asks_second_factor(db, cid) is False and chat.asks_second_factor(db, direct) is False
+        R.set_second_factor(db, _signed(db, w.ada), w.rid, True)
+    with w.factory() as db:
+        assert chat.asks_second_factor(db, cid) is True and chat.asks_second_factor(db, w.general) is True
+        assert chat.asks_second_factor(db, str(direct)) is False
+        assert chat.asks_second_factor(db, uuid.uuid4()) is True
+        assert chat.asks_second_factor(db, "not an id") is True
+
+    class Down:
+        def query(self, *a, **k):
+            raise RuntimeError("the database does not answer")
+    assert chat.asks_second_factor(Down(), direct) is True
+    assert chat.second_factor_of(None, direct) is False                 # a session of its own
+
+    @contextlib.contextmanager
+    def down():
+        raise RuntimeError("the database does not answer")
+        yield
+    monkeypatch.setattr(database, "get_db_context", down)
+    assert chat.second_factor_of(None, direct) is True
+    sent = _frames(monkeypatch)
+    chat.nudge([w.bob], direct, "message", seq=1, actor=w.ada)
+    plain, strong = _reach(sent, w.bob)
+    assert plain == [None] and all(strong)
+
+
+def test_a_deleted_channel_of_such_a_room_is_told_only_to_sessions_with_the_second_factor(deal, monkeypatch):
+    """The flag is read before the channel is deleted: in a room that does not ask, its people's sessions are told it
+    is gone; in one that asks, only sessions with a second factor. A group call deleted with a channel is told the
+    same way, and as one that asks when nothing says otherwise."""
+    from types import SimpleNamespace
+    from app.api import chat_router, rooms_router
+    w = deal
+    sent = _frames(monkeypatch)
+    monkeypatch.setattr(rooms_router, "_charge", lambda *a, **k: None)
+    monkeypatch.setattr(rooms_router, "_audit", lambda *a, **k: None)
+    request = SimpleNamespace(headers={}, state=SimpleNamespace(), cookies={}, client=None)
+    for asks in (False, True):
+        cid = _channel(w, w.rid, w.ada, f"Plans {asks}", people=[w.bob])
+        if asks:
+            with w.factory() as db:
+                R.set_second_factor(db, _signed(db, w.ada), w.rid, True)
+        del sent[:]
+        with w.factory() as db:
+            rooms_router.delete_channel(str(w.rid), str(cid), request, current_user=_signed(db, w.ada), db=db)
+        frames = [f for f in sent if f["event"]["owner_user_id"] == str(w.bob)]
+        plain, strong = _reach(frames, w.bob)
+        assert len(frames) == 1 and frames[0]["event"]["chat_event"] == "members" and all(strong)
+        assert (plain == [None]) is asks, asks
+        for second_factor in (False, True):
+            del sent[:]
+            call = SimpleNamespace(id=uuid.uuid4(), conversation_id=cid, kind="audio", state="active",
+                                   created_at=datetime.utcnow(), ended_at=None)
+            with w.factory() as db:
+                chat_router.group_call_deleted(db, (call, [], [w.bob]), second_factor=second_factor)
+            plain, strong = _reach(sent, w.bob)
+            assert len(plain) == 1 and all(strong) and (plain == [None]) is second_factor
+    del sent[:]
+    call = SimpleNamespace(id=uuid.uuid4(), conversation_id=uuid.uuid4(), kind="audio", state="active",
+                           created_at=datetime.utcnow(), ended_at=None)
+    with w.factory() as db:
+        chat_router.group_call_deleted(db, (call, [], [w.bob]))
+    plain, strong = _reach(sent, w.bob)
+    assert plain == [None] and all(strong)
+
+
+def test_a_rooms_group_call_frames_reach_only_sessions_with_the_second_factor(deal, monkeypatch):
+    """A group call in the channel of a room that asks for a second factor: its start, its people's comings and
+    goings, its setup messages and its end reach a member's session only with a second factor, from a route and
+    from the job that ends calls nobody is in (a session of its own). Mutations: the flag dropped, or read as False:
+    caught."""
+    from types import SimpleNamespace
+    from app.api import chat_router
+    from app.core import group_calls as gc
+    w = deal
+    sent = _frames(monkeypatch)
+    cid = _channel(w, w.rid, w.ada, "Plans", people=[w.bob])
+    call = SimpleNamespace(id=uuid.uuid4(), conversation_id=cid, kind="audio", state="active")
+
+    def told():
+        del sent[:]
+        with w.factory() as db:
+            gc.nudge([w.bob], call, "started", actor=w.ada, count=1, db=db)
+            gc.nudge([w.bob], call, "signal", actor=w.ada, device="a" * 16, to_device="b" * 16,
+                     data={"type": "offer", "sdp": "v=0"}, db=db)
+            chat_router._group_told(db, None, None, call, joined=(w.ada, "a" * 16))
+        gc.nudge([w.bob], call, "ended", count=0)                        # the job: a session of its own
+        frames = [f for f in sent if f["event"]["owner_user_id"] == str(w.bob)]
+        assert [f["event"]["call_event"] for f in frames] == ["started", "signal", "joined", "ended"]
+        plain, strong = _reach(frames, w.bob)
+        assert all(strong) and not [f for f in strong if "second_factor" in f["event"]]
+        return plain
+    assert all(told())
+    with w.factory() as db:
+        R.set_second_factor(db, _signed(db, w.ada), w.rid, True)
+    assert told() == [None] * 4
+
+
 def test_an_invitation_withdrawn_while_its_acceptance_waits_is_not_used(deal, monkeypatch):
     w = deal
     inv_id, token = _invite(w, w.rid, w.ada, "nina@acme.example")

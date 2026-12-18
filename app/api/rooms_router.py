@@ -68,7 +68,7 @@ def _nudge_room(db, room_id, also=()) -> None:
         if general is None:
             return
         people = {str(i) for i in chat.member_ids(db, general.id)} | {str(i) for i in also}
-        chat.nudge(sorted(people), general.id, "members", seq=general.last_seq)
+        chat.nudge(sorted(people), general.id, "members", seq=general.last_seq, db=db)
     except Exception:  # noqa: BLE001 -- the pages catch up by themselves
         pass
 
@@ -79,7 +79,7 @@ def _nudge_channel(db, conv_id, actor, also=()) -> None:
         from app.core.models import ChatConversation
         conv = db.get(ChatConversation, conv_id)
         people = {str(i) for i in chat.member_ids(db, conv_id)} | {str(i) for i in also}
-        chat.nudge(sorted(people), conv_id, "members", seq=conv.last_seq if conv else None, actor=actor.id)
+        chat.nudge(sorted(people), conv_id, "members", seq=conv.last_seq if conv else None, actor=actor.id, db=db)
     except Exception:  # noqa: BLE001 -- the pages catch up by themselves
         pass
 
@@ -548,17 +548,17 @@ def delete_channel(room_id: str, channel_id: str, request: Request, current_user
         _room, _mine, conv = rooms.find_channel(db, current_user, room_id, channel_id)
         conv_id = conv.id
         people = rooms.channel_member_ids(db, conv_id)
-        from app.core import group_calls
+        from app.core import chat, group_calls
+        guarded = chat.asks_second_factor(db, conv_id)      # read before the channel goes
         in_call = group_calls.going_on(db, conv_id)         # deleted with the channel
         rooms.delete_channel(db, current_user, room_id, channel_id)
     except rooms.RoomError as exc:
         _raise(exc)
     _audit(db, request, current_user, "room_channel_deleted", resource_id=room_id,
            details={"conversation_id": str(conv_id)})
-    from app.core import chat
-    chat.nudge([str(p) for p in people], conv_id, "members", actor=current_user.id)
+    chat.nudge([str(p) for p in people], conv_id, "members", actor=current_user.id, second_factor=guarded)
     from app.api import chat_router
-    chat_router.group_call_deleted(db, in_call, request=request)
+    chat_router.group_call_deleted(db, in_call, request=request, second_factor=guarded)
     return {"deleted": True}
 
 

@@ -12048,10 +12048,13 @@ async def websocket_monitor_endpoint(websocket: WebSocket):
         # while the socket lives (an administrator's narrowing applies at once), so each re-check judges it again
         # (judge_outside below); once outside, it stays outside.
         _refused_outside = _access.request_refused() or _access.socket_refused(websocket)
+        # Whether this sign-in had a second factor (its token's mfa_at): a secure room that asks for one sends its
+        # frames to such a session only.
         viewer = _socket_frames.Viewer(
             user_id=str(user_id), is_temporary=bool(is_temporary),
             sees_activity=await asyncio.get_event_loop().run_in_executor(
-                None, _ws_sees_activity, user_id, is_temporary, _refused_outside))
+                None, _ws_sees_activity, user_id, is_temporary, _refused_outside),
+            second_factor=_socket_frames.second_factor_of_claims(payload))
 
         # The process's live sockets share one Redis subscription, which forwards each socket its own frames, and one
         # session check every five seconds, which closes each socket whose session get_current_user would refuse

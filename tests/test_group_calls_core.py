@@ -493,10 +493,15 @@ def test_the_socket_forwards_a_group_call_frame_to_its_own_account_only_and_rebu
     frame = {"event": {"type": "group_call", "call_event": "signal", "call_id": "c", "conversation_id": "v",
                        "kind": "audio", "state": "active", "actor_id": other, "device": "d" * 16,
                        "to_device": "e" * 16, "signal": OFFER, "count": 2, "owner_user_id": me,
-                       "extra": "never forwarded"}}
+                       "second_factor": False, "extra": "never forwarded"}}
     viewer = socket_frames.Viewer(me, False, False)
     got = socket_frames.frame_for(viewer, socket_frames.EVENTS_CHANNEL, frame)
     assert got and "extra" not in got["event"] and got["event"]["signal"] == OFFER
+    assert "second_factor" not in got["event"]
+    # Its publisher did not say the conversation asks for no second factor: only a session with one gets it.
+    unsaid = {"event": {k: v for k, v in frame["event"].items() if k != "second_factor"}}
+    assert socket_frames.frame_for(viewer, socket_frames.EVENTS_CHANNEL, unsaid) is None
+    assert socket_frames.frame_for(viewer._replace(second_factor=True), socket_frames.EVENTS_CHANNEL, unsaid)
     assert socket_frames.frame_for(socket_frames.Viewer(other, False, False), socket_frames.EVENTS_CHANNEL, frame) is None
     assert socket_frames.frame_for(socket_frames.Viewer(me, True, False), socket_frames.EVENTS_CHANNEL, frame) is None
     bad = {"event": dict(frame["event"], call_event="whatever")}

@@ -98,7 +98,8 @@ vault at Shared, scrolls to the file and highlights it twice with a pulse betwee
   scripts need, and the marks that set a line's direction, are kept.
 - **Real time without content on the socket**: the app-wide socket carries a chat nudge (conversation id, a sequence
   number, the kind: message, read, typing) to each member's own session only; the page fetches the messages over
-  HTTPS with its own authorization. A temporary credential's socket receives none. Frames are allow-listed in
+  HTTPS with its own authorization. A temporary credential's socket receives none, and a session without a second
+  factor receives none about the channels of a secure room that asks for one. Frames are allow-listed in
   `app/core/socket_frames.py`.
 - **Limits**: per-account rate limits on sending (60 a minute), messages with files (20 per 10 minutes), typing
   signals (30 a minute), changes (renaming, removing, leaving, clearing, editing, deleting: 60 a minute), read marks
