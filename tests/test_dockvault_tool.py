@@ -1005,11 +1005,15 @@ def test_port_preflight_ignores_the_deployments_own_container():
 
 
 def _reusable_env_cfg():
+    # INTERNAL_TLS off: these tests are about how the image is found, built and started, with Docker answering every
+    # command with nothing. With it on, each start also runs the certificate maker, which needs an answer: those
+    # starts are in test_dockvault_internal_tls.py.
     return {
         "server_name": "localhost", "encryption_key": dv.gen_fernet_key(),
         "jwt_secret_key": dv.gen_hex(32), "vault_db_password": dv.gen_hex(16),
         "redis_password": dv.gen_hex(24), "admin_username": "admin",
         "admin_email": "a@example.com", "admin_password": "Strong-Pass-1234", "compose_profiles": "combined",
+        "internal_tls": "off",
     }
 
 

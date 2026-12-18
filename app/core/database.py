@@ -133,6 +133,45 @@ _session_factory = None
 _redis_client = None
 
 
+def database_tls_args() -> dict:
+    """The libpq parameters the database connection adds with INTERNAL_TLS on: TLS with the server's certificate
+    checked against INTERNAL_TLS_CA_FILE and its name against the host in DATABASE_URL (verify-full). They are given
+    as connect arguments, which win over the same parameters in DATABASE_URL, so a URL that says less is not obeyed.
+    Empty with it off: the URL says, as before (docs/design/database-and-cache-encryption.md)."""
+    if not settings.internal_tls:
+        return {}
+    return {"sslmode": "verify-full", "sslrootcert": settings.internal_tls_ca_file}
+
+
+def cache_tls_args() -> dict:
+    """The options every Redis client of the vault adds with INTERNAL_TLS on: TLS, the server's certificate checked
+    against INTERNAL_TLS_CA_FILE, and its name against REDIS_HOST. Empty with it off."""
+    if not settings.internal_tls:
+        return {}
+    return {"ssl": True, "ssl_ca_certs": settings.internal_tls_ca_file, "ssl_cert_reqs": "required",
+            "ssl_check_hostname": True}
+
+
+def _require_internal_tls_authority() -> None:
+    """With INTERNAL_TLS on, the authority file must be there and readable before a client is made: without it every
+    connection would fail later with a message about a handshake, so the start says what is missing now. A start that
+    cannot read it is refused (RuntimeBootstrapError), never let through without verification."""
+    if not settings.internal_tls:
+        return
+    path = settings.internal_tls_ca_file
+    try:
+        with open(path, "rb") as handle:
+            readable = b"BEGIN CERTIFICATE" in handle.read()
+    except OSError:
+        readable = False
+    if not readable:
+        raise RuntimeBootstrapError(
+            "internal-tls-authority-missing",
+            "INTERNAL_TLS is on, and INTERNAL_TLS_CA_FILE (%s) holds no certificate this process can read: the "
+            "database and the cache cannot be verified. Run python3 dockvault.py tls status on the host." % path,
+        )
+
+
 def _cache_settings() -> dict:
     """How the server's Redis clients connect (redis_client, live_feed_redis)."""
     return dict(
@@ -146,6 +185,7 @@ def _cache_settings() -> dict:
         socket_keepalive=True,
         health_check_interval=30,
         retry=Retry(NoBackoff(), 0),
+        **cache_tls_args(),
     )
 
 
@@ -172,6 +212,7 @@ def initialize_consumers(*, carries_transfers=False) -> None:
                 "required-secret-missing",
                 "The database credential is unavailable.",
             )
+        _require_internal_tls_authority()
         try:
             engine = create_engine(
                 settings.database_url,
@@ -184,7 +225,7 @@ def initialize_consumers(*, carries_transfers=False) -> None:
                 # they are names typed at sign-in, addresses, file names, and an error is printed to
                 # the container log. Nothing reads the values back out of an error.
                 hide_parameters=True,
-                connect_args={"connect_timeout": 5, "options": _CONNECT_OPTIONS},
+                connect_args={"connect_timeout": 5, "options": _CONNECT_OPTIONS, **database_tls_args()},
             )
             factory = sessionmaker(
                 autocommit=False,
@@ -341,6 +382,7 @@ def redis_probe_ping(timeout: float) -> None:
             socket_timeout=timeout,
             socket_keepalive=True,
             retry=Retry(NoBackoff(), 0),
+            **cache_tls_args(),
         )
     _redis_probe_client.ping()
 

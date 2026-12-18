@@ -55,7 +55,7 @@ if __name__ == "__main__":
     from app.core.config import bootstrap_entrypoint
     bootstrap_entrypoint("SFTP")
 
-from app.core.database import get_db_context
+from app.core.database import cache_tls_args, get_db_context
 from app.core.models import User, ActiveSession, Vault, Folder, File
 from app.services.auth_service import SFTP_CHANNEL, AuthService, InvalidCredentialsError, SignInThroughProviderError
 from app.core.authorization import PermissionService, PermissionDeniedError
@@ -2759,6 +2759,8 @@ def listen_for_terminations():
                 socket_timeout=settings.redis_socket_timeout,
                 socket_keepalive=True,
                 health_check_interval=30,
+                # With INTERNAL_TLS on, TLS with the server's certificate and name checked, as every other client.
+                **cache_tls_args(),
             )
             pubsub = r.pubsub()
             pubsub.subscribe('session_terminations')

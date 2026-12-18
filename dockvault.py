@@ -1735,6 +1735,9 @@ def build_env_lines(cfg):
     q("JWT_SECRET_KEY")
     q("VAULT_DB_PASSWORD")
     q("REDIS_PASSWORD")
+    # Encrypted, verified connections to the database and the cache (docs/design/database-and-cache-encryption.md):
+    # on unless the caller found a reason not to (a Docker engine that remaps users).
+    bare("INTERNAL_TLS", "off" if cfg.get("internal_tls") == "off" else "on")
     # The first entry is also the base of every emailed link (reset, invitation): the address people use
     # (allowed_hosts_value).
     bare("ALLOWED_HOSTS", "'%s'" % allowed_hosts_value(cfg))
@@ -2762,6 +2765,161 @@ def _remapped_cert_owner(run=subprocess.run):
     except Exception:  # noqa: BLE001
         return None
     return (base + APP_UID) if base is not None else None
+
+
+# --- encrypted connections to the database and the cache ----------------------------------------
+# docs/design/database-and-cache-encryption.md. INTERNAL_TLS in .env turns them on; the certificates live in tls/ beside
+# .env, made by the deployment's own image (app.core.internal_tls) before each start.
+TLS_DIR = "tls"
+# tls/ (the authority's key), the authority's certificate (mounted into the vault), the database's and the cache's.
+TLS_FOLDERS = (("", 0o700), ("ca", 0o755), ("db", 0o700), ("redis", 0o700))
+TLS_MAKER = "app.core.internal_tls"
+# The first release that reads INTERNAL_TLS and carries the certificate maker.
+INTERNAL_TLS_SINCE = (0, 40, 0)
+# status warns this many days before a certificate's end.
+TLS_WARN_DAYS = 30
+# The words the compose files read as on (the case in their command), in any case.
+INTERNAL_TLS_ON_WORDS = ("on", "true", "1", "yes")
+
+
+def internal_tls_on(env):
+    """INTERNAL_TLS as the compose files read it: on, true, 1 or yes, in any case; anything else, or no line, is off.
+    Pure."""
+    return str((env or {}).get("INTERNAL_TLS") or "").strip().lower() in INTERNAL_TLS_ON_WORDS
+
+
+def prepare_tls_folders(root):
+    """Make tls/ beside .env and the three folders the compose files mount, with their modes, before any start,
+    whatever INTERNAL_TLS says (the compose files mount them either way): Docker makes a missing bind-mount source
+    itself, empty and owned by root, and the certificate maker could then not write into it. Returns tls/'s path;
+    OSError when they cannot be made."""
+    base = os.path.join(root, TLS_DIR)
+    for name, mode in TLS_FOLDERS:
+        path = os.path.join(base, name) if name else base
+        os.makedirs(path, exist_ok=True)
+        if os.name != "nt":
+            os.chmod(path, mode)
+    return base
+
+
+def docker_engine_kind(run=None):
+    """What the Docker engine is, for the user the certificate maker runs as: "remapped" (userns-remap), "rootless",
+    "desktop" (Docker Desktop), "plain" (a rootful engine on this host), or None when Docker cannot be asked."""
+    try:
+        r = (run or subprocess.run)(["docker", "info", "--format", "{{.OperatingSystem}}|{{join .SecurityOptions \",\"}}"],
+                capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if getattr(r, "returncode", 1) != 0:
+        return None
+    system, _sep, options = (getattr(r, "stdout", "") or "").partition("|")
+    if "name=userns" in options:
+        return "remapped"
+    if "rootless" in options:
+        return "rootless"
+    if "Docker Desktop" in system:
+        return "desktop"
+    return "plain"
+
+
+def tls_maker_user(kind, tls_dir, stat=os.stat):
+    """The --user the certificate maker runs as, so that what it writes belongs to the host user the database and
+    cache containers' root reads them as: on a rootful engine the owner of tls/ (uid:gid); on a rootless or remapped
+    engine root inside ("0:0"), which is the engine's user (or the mapped one) outside; None on Docker Desktop, whose
+    file sharing writes as the host's user whoever writes inside. OSError when tls/ cannot be read."""
+    if kind == "plain":
+        st = stat(tls_dir)
+        return "%d:%d" % (st.st_uid, st.st_gid)
+    if kind in ("rootless", "remapped"):
+        return "0:0"
+    return None
+
+
+def tls_maker_argv(image, tls_dir, action="ensure", force=False, user=None, desktop=False):
+    """The `docker run` of ``image``'s certificate maker over ``tls_dir``: no network, a read-only root, no new
+    privileges and no capability (on Docker Desktop only the two its file sharing needs to write as root), mounted
+    read-only for status. Pure."""
+    argv = ["docker", "run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL",
+            "--security-opt", "no-new-privileges"]
+    if desktop:
+        argv += ["--cap-add", "DAC_OVERRIDE", "--cap-add", "FOWNER"]
+    if user:
+        argv += ["--user", user]
+    argv += ["-v", "%s:/tls%s" % (_cert_mount(tls_dir), ":ro" if action == "status" else ""),
+             "--entrypoint", "python", image, "-m", TLS_MAKER, action, "/tls"]
+    if force:
+        argv.append("--force")
+    return argv
+
+
+def run_tls_maker(image, tls_dir, action="ensure", force=False, kind=None, run=None):
+    """(answer, why) from ``image``'s certificate maker (python -m app.core.internal_tls) over ``tls_dir``: its JSON
+    answer, and None when the files are usable afterwards, else why not. ``why`` is "older image" when the image has
+    no certificate maker (a release before 0.40.0), with answer None. ``kind``: docker_engine_kind's answer, asked when
+    not given. The answer holds names, dates and errors, never a key."""
+    run = run or subprocess.run
+    kind = kind if kind is not None else docker_engine_kind(run=run)
+    try:
+        user = tls_maker_user(kind, tls_dir)
+    except OSError as exc:
+        return None, "tls/ could not be read (%s)" % (exc.strerror or exc)
+    argv = tls_maker_argv(image, tls_dir, action, force, user, desktop=(kind == "desktop" or os.name == "nt"))
+    try:
+        r = run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return None, "Docker could not run it: %s" % exc
+    lines = [line for line in (getattr(r, "stdout", "") or "").splitlines() if line.startswith("{")]
+    try:
+        answer = json.loads(lines[-1]) if lines else None
+    except ValueError:
+        answer = None
+    if isinstance(answer, dict) and ("certificates" in answer or "error" in answer):
+        if answer.get("usable") and getattr(r, "returncode", 1) == 0:
+            return answer, None
+        if answer.get("error"):
+            return answer, str(answer["error"])
+        problems = ["%s: %s" % (label, entry["problem"]) for label, entry in sorted(
+            (answer.get("certificates") or {}).items()) if isinstance(entry, dict) and entry.get("problem")]
+        return answer, "; ".join(problems) or "the files are not usable"
+    said = (getattr(r, "stderr", "") or "").strip()
+    if "No module named" in said and TLS_MAKER in said:
+        return None, "older image"
+    return None, "Docker could not run it: %s" % (said.splitlines()[-1][:200] if said else "no reason given")
+
+
+def tls_dates(tls_dir):
+    """{label: not_after (a datetime)} from tls/dates.json, which the certificate maker writes; {} when there is
+    none or it cannot be read. Names and dates only."""
+    import datetime as _dt
+    try:
+        with open(os.path.join(tls_dir, "dates.json"), encoding="utf-8") as handle:
+            doc = json.load(handle)
+        found = {}
+        for label, entry in (doc.get("certificates") or {}).items():
+            when = (entry or {}).get("not_after")
+            if when:
+                found[str(label)] = _dt.datetime.strptime(when, "%Y-%m-%dT%H:%M:%SZ").replace(
+                    tzinfo=_dt.timezone.utc)
+        return found
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+
+
+def tls_date_warnings(dates, now=None, days=TLS_WARN_DAYS):
+    """The certificates in ``dates`` (tls_dates) that end within ``days`` or have ended, each as a sentence. Pure."""
+    import datetime as _dt
+    now = now or _dt.datetime.now(_dt.timezone.utc)
+    names = {"authority": "the authority", "vault-db": "the database's certificate",
+             "vault-redis": "the cache's certificate"}
+    out = []
+    for label in sorted(dates):
+        left = (dates[label] - now).total_seconds() / 86400
+        if left < 0:
+            out.append("%s ended on %s" % (names.get(label, label), dates[label].strftime("%Y-%m-%d")))
+        elif left < days:
+            out.append("%s ends on %s (in %d days)" % (names.get(label, label), dates[label].strftime("%Y-%m-%d"),
+                                                       int(left)))
+    return out
 
 
 def port_free(port, host="0.0.0.0"):
@@ -3817,6 +3975,9 @@ def new_set_config(current_env, new_prefix, new_id):
         "server_name": current_env.get("SERVER_NAME") or _allowed_hosts_name(current_env.get("ALLOWED_HOSTS")) or "localhost",
         "encryption_key": gen_fernet_key(), "jwt_secret_key": gen_hex(32),
         "vault_db_password": gen_hex(16), "redis_password": gen_hex(24),
+        # Encrypted database and cache connections: as the source .env has them, on when it says nothing.
+        "internal_tls": "on" if internal_tls_on(current_env) or not (current_env.get("INTERNAL_TLS") or "").strip()
+        else "off",
         "admin_username": current_env.get("ADMIN_USERNAME") or "admin",
         "admin_email": current_env.get("ADMIN_EMAIL") or "admin@example.com",
         "admin_password": src_admin_pw or gen_hex(12),
@@ -5250,7 +5411,9 @@ def settings_locked_tokens(raw):
 GENERATED_ENV_KEYS = frozenset({
     "ENCRYPTION_KEY", "JWT_SECRET_KEY", "VAULT_DB_PASSWORD", "REDIS_PASSWORD", "ADMIN_PASSWORD", "LOG_TOKEN_PEPPER",
     "INVITE_TOKEN_PEPPER", "AUDIT_FINGERPRINT_KEY", "AUDIT_CHAIN_KEY", "DEPLOYMENT_ID", "VAULT_VOLUME_PREFIX",
-    "DATABASE_URL", DECOY_ENV_KEY})
+    "DATABASE_URL", DECOY_ENV_KEY,
+    # Setup writes it, and update decides it (it turns it on, or keeps what .env says): never a commented copy.
+    "INTERNAL_TLS"})
 
 # A line of .env.example that sets a key, and one that shows a key commented out: "# KEY=value", with at most one space
 # after the #, so that a sentence quoting a key further into a comment is not taken for one.
@@ -7484,6 +7647,11 @@ class DockVault:
             # Before anything is taken down: the image just built or made present is asked whether it starts on .env.
             self._refuse_what_the_vault_refuses(tail=lambda: self._refusal_tail("taken down"),
                                                 built=not uses_release_image(self._load_env()))
+            # And the certificates for the database and the cache, by that image (the start makes them again only
+            # where this did not).
+            if not self._ensure_internal_tls():
+                print(self.pal.paint("  Nothing was taken down: the deployment keeps running as it is.", "yellow"))
+                raise SystemExit(1)
             checked = True
         else:
             checked = False
@@ -8284,9 +8452,20 @@ class DockVault:
         if wrong:
             self._fail("; ".join(wrong))
 
+        # Encrypted, verified connections to the database and the cache: on, except on an engine that remaps users,
+        # where root in their containers cannot read the folders this host's user owns (an edge case: said, not asked).
+        internal_tls = "on"
+        if docker_engine_kind() == "remapped":
+            internal_tls = "off"
+            print(pal.paint("  This Docker engine maps users (userns-remap), so the connections to the database and "
+                            "the cache stay unencrypted (INTERNAL_TLS=off): root in their containers could not read "
+                            "their keys. docs/design/database-and-cache-encryption.md says how to turn it on there.",
+                            "yellow"))
+
         return {
             "server_name": server,
             "dockvault_image": self._resolve_setup_image(args, interactive),
+            "internal_tls": internal_tls,
             "encryption_key": gen_fernet_key(),
             "jwt_secret_key": gen_hex(32),
             "vault_db_password": gen_hex(16),
@@ -8952,6 +9131,10 @@ class DockVault:
             if build and not self._build_checkout():
                 return False
             self._refuse_what_the_vault_refuses(tail=self._refusal_words, built=build)
+        # tls/ and its folders, and with INTERNAL_TLS on the database's and the cache's certificates, made or renewed
+        # by the image about to start, before anything is taken down (_ensure_internal_tls).
+        if not self._ensure_internal_tls():
+            return False
         if not self._remove_inactive_profile(inactive):
             return False
         args = ["up", "-d", "--force-recreate", "--remove-orphans"]
@@ -8962,6 +9145,61 @@ class DockVault:
         except (OSError, subprocess.SubprocessError):
             return False
         return getattr(r, "returncode", 1) == 0
+
+    def _ensure_internal_tls(self, force=False):
+        """Before a start: tls/ and the three folders the compose files mount (prepare_tls_folders), whatever
+        INTERNAL_TLS says; and with it on, the database's and the cache's certificates, made where missing and renewed
+        near their end (everything with ``force``) by the image about to start (run_tls_maker). True when the stack
+        may start.
+
+        With it on, the cache needs a password: an empty REDIS_PASSWORD is replaced by a random one (the cache holds
+        nothing that outlives a restart, and the vault reads the same line). An image from before 0.40.0 has no
+        certificate maker and cannot speak TLS to the cache: INTERNAL_TLS in .env is set to off for it, and that is
+        said. False, having said why, when the certificates cannot be made: then nothing is taken down or started."""
+        pal = self.pal
+        try:
+            tls_dir = prepare_tls_folders(self.root)
+        except OSError as exc:
+            print(pal.paint("  Could not make %s beside .env (%s). Nothing was started." % (TLS_DIR, exc.strerror or exc),
+                            "red"))
+            return False
+        env = self._load_env()
+        if not internal_tls_on(env):
+            return True
+        if not (env.get("REDIS_PASSWORD") or "").strip():
+            if (env.get("REDIS_PASSWORD_FILE") or "").strip():
+                print(pal.paint("  INTERNAL_TLS is on and .env gives REDIS_PASSWORD from a file (REDIS_PASSWORD_FILE), "
+                                "which the cache's container does not read: it would start without a password. Put "
+                                "the password in REDIS_PASSWORD, or turn this off (python3 dockvault.py tls off). "
+                                "Nothing was started.", "red"))
+                return False
+            self._set_env_key(self._env_path(), "REDIS_PASSWORD", gen_hex(24))
+            print(pal.paint("  INTERNAL_TLS is on and REDIS_PASSWORD was empty: .env now holds a random one (the cache "
+                            "holds nothing that outlives a restart).", "cyan"))
+        image = (env.get("DOCKVAULT_IMAGE") or "").strip() or LOCAL_IMAGE
+        kind = docker_engine_kind()
+        answer, why = run_tls_maker(image, tls_dir, force=force, kind=kind)
+        if why == "older image":
+            self._set_env_key(self._env_path(), "INTERNAL_TLS", "off")
+            print(pal.paint("  %s is from before 0.40.0: it cannot encrypt its connections to the database and the "
+                            "cache. INTERNAL_TLS in .env is now off; with a release from 0.40.0 on, python3 "
+                            "dockvault.py tls on turns it on again." % image, "yellow"))
+            return True
+        if why:
+            print(pal.paint("  The certificates for the database and the cache could not be made (%s). Nothing was "
+                            "started." % why, "red"))
+            if kind == "remapped":
+                print(pal.paint("  This Docker engine maps users (userns-remap): root in the database's and the cache's "
+                                "containers is not this host's root and cannot read %s/db and %s/redis. Give those two "
+                                "folders to the mapped user, or turn this off (python3 dockvault.py tls off)."
+                                % (TLS_DIR, TLS_DIR), "yellow"))
+            return False
+        changed = answer.get("changed") or []
+        if changed:
+            names = {"authority": "the authority", "vault-db": "the database's certificate",
+                     "vault-redis": "the cache's certificate"}
+            print(pal.paint("  Made in %s/: %s." % (TLS_DIR, ", ".join(names.get(c, c) for c in changed)), "cyan"))
+        return True
 
     def _remove_inactive_profile(self, args=None):
         """Remove only app containers from the profile that is no longer selected.
@@ -9007,8 +9245,13 @@ class DockVault:
             print(self.pal.paint("  The database of set '%s' was not started to check .env: %s"
                                  % (prefix, self._incomplete_restore_text(prefix, found[prefix])), "red"))
             return False
+        # Started for the check only, without TLS (the shell's INTERNAL_TLS wins over .env's): the check talks to it
+        # from inside its own container, and the image that makes the certificates may not be built yet. The start
+        # that follows recreates it as .env says.
         try:
-            r = self._run_dc("up", "-d", DB_CONTAINER, capture=False, timeout=180)
+            prepare_tls_folders(self.root)
+            r = self._run_dc("up", "-d", DB_CONTAINER, capture=False, timeout=180,
+                             env=dict(os.environ, INTERNAL_TLS="off"))
         except (OSError, subprocess.SubprocessError):
             return False
         return getattr(r, "returncode", 1) == 0

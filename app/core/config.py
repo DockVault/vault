@@ -67,7 +67,16 @@ class Settings(BaseSettings):
     # entirely for a short cooldown). Low single-digit seconds is plenty on a LAN.
     redis_connect_timeout: float = Field(default=1.0)
     redis_socket_timeout: float = Field(default=2.0)
-    
+    # Encrypted, verified connections to the database and the cache (docs/design/database-and-cache-encryption.md).
+    # On: the database connection runs with sslmode=verify-full and the cache's over TLS with its certificate and
+    # name checked, both against INTERNAL_TLS_CA_FILE; a server that does not prove itself is refused. Off (the
+    # default with no line, which an older .env or a deployment provisioned by other means has): as the URL and the
+    # host say, the way it was before 0.40.0. dockvault.py setup writes on, and makes the certificates. A deployment
+    # with its own database and cache passes the authority that issued their certificates here; the certificates
+    # must name the hosts in DATABASE_URL and REDIS_HOST.
+    internal_tls: bool = Field(default=False)
+    internal_tls_ca_file: str = Field(default="/app/tls/ca.pem")
+
     # SFTP Server Configuration
     sftp_host: str = Field(default="0.0.0.0")  # the address the SFTP server BINDS (not client-reachable)
     sftp_port: int = Field(default=2222)

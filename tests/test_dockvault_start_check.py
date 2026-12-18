@@ -87,6 +87,9 @@ def _docker(root, calls, asked, running=True):
             return _Proc(0, _answer_of_the_image(cmd, k["env"]))
         if cmd[:3] == ["docker", "image", "inspect"]:
             return _Proc(0, "sha256:abc\n")
+        if cmd[:2] == ["docker", "run"] and "app.core.internal_tls" in cmd:
+            # The certificates for the database and the cache (INTERNAL_TLS=on), there already.
+            return _Proc(0, json.dumps({"ok": True, "usable": True, "changed": [], "certificates": {}}))
         if cmd[:2] == ["git", "symbolic-ref"]:
             return _Proc(0, "main\n")
         return _Proc(0, "")
@@ -318,7 +321,7 @@ def test_an_image_that_cannot_be_asked_is_started_as_before_and_the_reason_is_na
     real = dv.subprocess.run
 
     def run(cmd, **k):
-        if cmd[:2] == ["docker", "run"]:
+        if cmd[:2] == ["docker", "run"] and "app.core.start_check" in cmd:
             calls.append(list(cmd))
             return _Proc(1, "", stderr)
         return real(cmd, **k)

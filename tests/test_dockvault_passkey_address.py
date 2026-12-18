@@ -204,6 +204,7 @@ def _moved_tool(tmp_path, monkeypatch, answer, events):
     # restart's own steps, with nothing run
     monkeypatch.setattr(tool, "_container_logs_readable", lambda: True)
     monkeypatch.setattr(tool, "_build_checkout", lambda: True)
+    monkeypatch.setattr(tool, "_ensure_internal_tls", lambda force=False: True)
     monkeypatch.setattr(tool, "_tear_down_containers", lambda: events.append(("down",)) or True)
     monkeypatch.setattr(tool, "start", lambda args=None: events.append(("start",)))
     return tool
