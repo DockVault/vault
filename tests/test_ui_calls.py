@@ -391,6 +391,75 @@ def _until(page: Page, fn, what, timeout=15):
         page.wait_for_timeout(100)
 
 
+def test_accept_pressed_twice_during_another_call_answers_the_call(media_browser, pair, admin):
+    """bob and cy both ring ada (being rung is not being in a call); she answers bob, and cy's card still rings. She
+    presses Accept on cy's card twice (a double click), so the second press comes while bob's call is being hung up:
+    she ends in cy's call, which is answered, never declined; bob's call ends, and nothing is left open. The answer is
+    held a moment, so a decline sent meanwhile would come first."""
+    ada, bob = pair
+    cy = admin.create_user(username=unique("cy"))
+    try:
+        _conversation(bob, ada)
+        caller = ApiClient(BASE_URL)
+        caller.login(cy["_username"], cy["_password"])
+        r = caller.post("/chat/conversations", json={"people": [ada["id"]]})
+        assert r.status_code in (200, 201), r.text
+        with_cy = r.json()["conversation"]["id"]
+        errors = []
+        a = _page(media_browser, ada, errors, init=(CONNECTIONS,))
+        b = _page(media_browser, bob, errors, init=(CONNECTIONS,))
+        _open_conversation(a, bob["_username"])
+        _open_conversation(b, ada["_username"])
+        b.wait_for_timeout(1500)
+        b.locator("#chat-main-head .chat-call-btn[data-call=audio]").click()
+        expect(a.locator(".call-incoming")).to_be_visible(timeout=10000)
+        out = caller.post(f"/chat/conversations/{with_cy}/calls", json={"kind": "audio", "device": "liveTabCCCCCCCCC"})
+        assert out.status_code in (200, 201), out.text
+        assert out.json()["call"]["state"] == "ringing"
+        from_cy = out.json()["call"]["id"]
+        cy_card = a.locator(f".call-incoming[data-call-id='{from_cy}']")
+        expect(cy_card).to_be_visible(timeout=10000)
+        a.locator(f".call-incoming:not([data-call-id='{from_cy}'])").get_by_role("button", name="Accept", exact=True).click()
+        _connected(a)
+        _connected(b)
+        expect(cy_card).to_be_visible()
+        held, declined = [], []
+        a.on("request", lambda r: declined.append(r.url) if r.url.endswith(f"/{from_cy}/decline") else None)
+        a.route("**/chat/calls/*/answer", lambda route: held.append(route))
+        a.evaluate("""(id) => {
+            const button = document.querySelector(`.call-incoming[data-call-id="${id}"] .call-btn[aria-label="Accept"]`);
+            button.click();
+            button.click();
+        }""", from_cy)
+        _until(a, lambda: len(held) >= 1, "cy's call was not answered")
+        a.wait_for_timeout(2000)                        # every press has gone as far as it goes
+        assert declined == []
+        for route in held:
+            route.continue_()
+        a.unroute("**/chat/calls/*/answer")
+        a.wait_for_function("(id) => { const c = window.Calls._state.call; return !!(c && c.id === id && c.pc); }",
+                            arg=from_cy, timeout=15000)
+        b.wait_for_function("() => !window.Calls.inCall()", timeout=10000)
+
+        def state_of_cy_call():
+            live = caller.get("/chat/calls/live").json()["calls"]
+            return next((c.get("state") for c in live if c.get("id") == from_cy), None)
+        _until(a, lambda: state_of_cy_call() == "active", "cy's call was not answered")
+        a.wait_for_timeout(2000)                        # a decline on its way would have come by now
+        assert state_of_cy_call() == "active"
+        assert a.evaluate("() => window.Calls._state.call && window.Calls._state.call.id") == from_cy
+        assert a.evaluate(OPEN) == 1
+        _none_stray(b)
+    finally:
+        try:
+            admin.delete_user(cy["id"])
+        except Exception:  # noqa: BLE001
+            pass
+    # A setup message of bob's call still on its way as it ended is refused (409), and the browser notes it.
+    refused = "Failed to load resource: the server responded with a status of 409"
+    assert [e for e in errors if refused not in e] == [], errors
+
+
 def test_no_connection_is_left_open_as_calls_are_placed_answered_and_ended(media_browser, pair, admin):
     """A connection left open keeps what the relay holds for it (refreshed every minute) for as long as the tab stays
     open, though no call uses it. Each page counts every connection it makes; after each step, a page in a call has

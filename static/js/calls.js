@@ -527,18 +527,21 @@
     async function accept(id, withVideo) {
         const r = C.incoming.get(id);
         if (!r) return;
+        // The card goes first: a second press on it while the call below is hung up (a double click, or Accept with
+        // video then Accept) finds none.
+        dropIncoming(id);
         if (C.call) {
             // Answering a second call hangs up the first, as a phone does.
             await hangUp('ended');
         }
-        dropIncoming(id);
         stopTone();
         let cfg;
         try { cfg = await loadConfig(true); } catch (e) { toast((e && e.message) || 'Calls are not available.', 'error'); return; }
         // A call placed meanwhile, while the settings were read: that one goes on, and this one is declined rather
-        // than left ringing (taken too, the connection of the one replaced would be left open).
+        // than left ringing (taken too, the connection of the one replaced would be left open). Never the call this
+        // press answers, taken by another press of its own.
         if (C.call) {
-            post(`/chat/calls/${encodeURIComponent(id)}/decline`).catch(() => {});
+            if (C.call.id !== id) post(`/chat/calls/${encodeURIComponent(id)}/decline`).catch(() => {});
             return;
         }
         const info = r.info;
