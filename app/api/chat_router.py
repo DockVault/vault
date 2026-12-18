@@ -745,6 +745,8 @@ def start_group_call(conversation_id: uuid.UUID, body: CallStart, request: Reque
         _raise(exc)
     db.commit()
     call = out.call
+    if out.swept is not None:
+        _group_told(db, request, current_user, out.swept, ended=True)
     if out.created:
         members = chat.member_ids(db, call.conversation_id)
         group_calls.nudge([m for m in members if str(m) != str(current_user.id)], call, "started",
@@ -825,6 +827,9 @@ def group_call_alive(call_id: uuid.UUID, body: CallDevice, request: Request,
     db.commit()
     if out.gone or out.ended_now:
         _group_told(db, request, current_user, out.call, left=list(out.gone), ended=out.ended_now)
+    if out.outsider:
+        # No longer a member: taken out above, and told no more of the call than anyone outside it.
+        _raise(chat.ChatError(404, group_calls.NOT_FOUND))
     return {"call": group_calls.call_dict(db, out.call, current_user.id)}
 
 

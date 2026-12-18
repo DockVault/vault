@@ -105,6 +105,8 @@ def test_a_second_tab_takes_the_place_and_outsiders_see_no_call(people):
     # Someone not in the conversation: as if there were no such call.
     assert co.post(f"/chat/group-calls/{call['id']}/join", json={"device": TAB_C}).status_code == 404
     assert co.get(f"/chat/conversations/{cid}/group-call").status_code == 404
+    assert co.post(f"/chat/group-calls/{call['id']}/alive", json={"device": TAB_C}).status_code == 404
+    assert co.get(f"/chat/group-calls/{call['id']}/ice").status_code == 404
     for c, tab in ((ca, TAB_A), (cb, TAB_B2)):
         _ok(c.post(f"/chat/group-calls/{call['id']}/leave", json={"device": tab}))
 

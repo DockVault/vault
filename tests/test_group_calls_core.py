@@ -292,7 +292,7 @@ def test_someone_removed_from_the_conversation_is_taken_out_of_the_call(team):
         db.commit()
     assert _status(_signal, w, w.bob, call_id, w.ada)[0] == 404
     out = _alive(w, w.bob, call_id)
-    assert out.left_now
+    assert out.outsider and str(w.bob) in {str(u) for u, _ in out.gone}       # ended as a non-member's place
     assert str(w.bob) not in _in(w, call_id)
 
 
@@ -367,3 +367,83 @@ def test_a_batch_of_candidates_is_rebuilt_one_by_one_and_bounded(team):
     import pytest as _pt
     with _pt.raises(chat.ChatError):
         calls.clean_signal({"type": "candidates", "candidates": [one]})
+
+
+# --------------------------------------------------------------------------- after the security review
+
+VIDEO_SDP = SDP + "m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=rtpmap:96 VP8/90000\r\na=sendrecv\r\n"
+
+
+def test_a_removed_member_counts_no_more_before_any_sweep_and_alive_tells_them_nothing(team):
+    w = team
+    call_id, _, _ = _start(w, w.ada, w.gid)
+    _join(w, w.bob, call_id)
+    _join(w, w.cy, call_id)
+    with _db(w) as db:
+        chat.remove_member(db, _me(db, w.ada), w.gid, w.bob)
+        db.commit()
+    # At once: not listed to the others, and setup messages to bob's tab are refused.
+    assert {p["user_id"] for p in _view(w, w.ada, call_id)["people"]} == {str(w.ada), str(w.cy)}
+    assert _status(_signal, w, w.ada, call_id, w.bob)[0] == 409
+    # The next request that looks ends bob's place, and the others are told he left.
+    out = _alive(w, w.cy, call_id)
+    assert (w.bob, tab(str(w.bob)[:4])) in [(u, d) for u, d in out.gone]
+    # bob's own alive takes him out (if still there) and is answered as an outsider: nothing about the call.
+    with _db(w) as db:
+        mine = gc.alive(db, _me(db, w.bob), call_id, tab(str(w.bob)[:4]))
+        db.commit()
+    assert mine.outsider is True
+
+
+def test_the_relay_credential_goes_only_to_someone_in_the_call(team):
+    w = team
+    call_id, _, _ = _start(w, w.ada, w.gid)
+    with _db(w) as db:
+        assert isinstance(gc.relay_for(db, _me(db, w.ada), call_id), list)
+        with pytest.raises(chat.ChatError) as e:
+            gc.relay_for(db, _me(db, w.cy), call_id)                       # a member, not in the call
+        assert e.value.status == 409
+
+
+def test_a_call_swept_to_its_end_by_a_new_start_is_reported_to_be_told_and_audited(team):
+    w = team
+    call_id, _, _ = _start(w, w.ada, w.gid)
+    _age_places(w, call_id)
+    with _db(w) as db:
+        out = gc.start(db, _me(db, w.bob), w.gid, "audio", tab("bobb"))
+        db.commit()
+        assert out.created and out.swept is not None and out.swept.id == call_id and out.swept.state == gc.ENDED
+        assert out.ended == ()                       # the old call's places are not told under the new call's id
+
+
+def test_a_call_everyone_left_without_a_word_is_ended_by_the_retention_sweep(team):
+    w = team
+    call_id, _, _ = _start(w, w.ada, w.gid)
+    _join(w, w.bob, call_id)
+    with w.engine.begin() as c:
+        t = w.md.tables["chat_group_calls"]
+        c.execute(t.update().values(created_at=datetime.utcnow() - timedelta(minutes=5)))
+    with _db(w) as db:
+        assert gc.end_abandoned(db, datetime.utcnow()) == 0           # still heard from: it goes on
+    _age_places(w, call_id)
+    with _db(w) as db:
+        assert gc.end_abandoned(db, datetime.utcnow()) == 1
+    with _db(w) as db:
+        assert db.get(m.ChatGroupCall, call_id).state == gc.ENDED
+    assert _in(w, call_id) == []
+
+
+def test_with_video_calls_off_no_picture_goes_even_while_screen_sharing_is_on(team):
+    w = team
+    call_id, _, _ = _start(w, w.ada, w.gid)
+    _join(w, w.bob, call_id)
+    w.set(CALL_VIDEO=False, CALL_SCREEN=True)
+    assert _status(_signal, w, w.ada, call_id, w.bob, data={"type": "offer", "sdp": VIDEO_SDP})[0] == 403
+    assert _signal(w, w.ada, call_id, w.bob).to_user == w.bob            # sound only still goes
+
+
+def test_a_member_who_may_message_none_of_the_others_may_still_start_a_group_call(team, monkeypatch):
+    w = team
+    monkeypatch.setattr(chat, "may_message", lambda *a, **k: False)
+    call_id, created, _ = _start(w, w.ada, w.gid)
+    assert created

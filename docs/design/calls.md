@@ -144,11 +144,34 @@ ended), how it ended (answered, missed, declined, cancelled, busy, failed), when
 from and ended, and each side's tab name. Deleted with the conversation or either account, and by the retention job
 with the chat's messages (`chat_retention_days`). Never the content. See `docs/data-inventory.md`.
 
+`chat_group_calls` and `chat_group_call_participants`: a group call (its conversation, who started it, audio or
+video, when it began and ended) and each person's place in it (their tab name, when they joined, were last heard
+from and left). Kept and deleted as `chat_calls`; a call everyone left without a word is ended by the retention sweep.
+
 The release that ships this adds a table: its entry in `docs/upgrade-matrix.json` is written at the release.
+
+## 5a. Group calls (experimental)
+
+Off by default (`chat_group_calls_enabled`, which needs calls on), and never offered in a personal workspace. Up to
+six people, in a group conversation or a room's channel. Each browser connects to each other one (a mesh): the one
+who joins offers to each person already in the call, so for each two people exactly one side offers. A person holds
+one place at a time, across two-person and group calls; a reload or another window moves the place there. The place
+of someone removed from the conversation counts no more at once, and is ended by the next request that looks.
+
+The relay's quota is per person (the credential's name is the person's, for a while). Each connection takes one
+relay allocation for each relay address offered (UDP and TCP) and each network the device uses, for the whole call,
+whether or not the connection goes through the relay. A six-person call needs 5 connections × 2 addresses × the
+device's networks: 10 on a phone, 20 or more on a computer with two networks (or virtual adapters). Closing a
+connection frees its allocations at once; a browser that crashes holds them until they expire (10 minutes). The relay's
+`user-quota` (12, written in `deploy/docker-compose.call-relay.yml`) fits a six-person call only on one network,
+with no room for a crashed tab: before group calls leave experimental, it must be at least 30 where they are on, and
+the relay's port range about 10 × people × networks for the calls expected at once (the range is also the relay's
+total quota). Not done yet: where that number lives (a setting, or a higher fixed value) is open.
 
 ## 6. Not built, and why
 
-- **Group calls**: need a media server (SFU) to stay fast beyond three people. The next step.
+- **Group calls beyond six, and with less upload**: a mesh sends each picture once to each other person, so it stays
+  small (320x180, 15 frames a second); larger calls need a media server (SFU).
 - **Post-quantum protection of the call's media.** WebRTC's keys are agreed by the browsers in DTLS. Post-quantum key
   agreement there needs DTLS 1.3 with ML-KEM in both browsers; browsers are adding it, but it is not yet on by
   default everywhere (Firefox turned it off by default for WebRTC after handshakes stalled through relays), and a

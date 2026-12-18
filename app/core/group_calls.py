@@ -58,6 +58,7 @@ class Joined(NamedTuple):
     created: bool           # the call was started by this request
     replaced: Optional[str]  # the tab this person's place moved from (a reload), or None
     ended: tuple = ()        # places found silent and left here: [(user_id, device)]
+    swept: object = None     # a call found with everyone in it silent, ended here (to be told and audited as ended)
 
 
 class Left(NamedTuple):
@@ -65,6 +66,7 @@ class Left(NamedTuple):
     left_now: bool          # this person's place ended in this request
     ended_now: bool         # the call ended in this request
     gone: tuple = ()        # other places found silent and left here: [(user_id, device)]
+    outsider: bool = False  # the person is no longer a member: taken out, and answered as anyone outside
 
 
 class Signal(NamedTuple):
@@ -116,13 +118,25 @@ def _stale(place, now) -> bool:
     return now - place.seen_at > timedelta(seconds=STALE_SECONDS)
 
 
+def _members(db, call) -> set:
+    return {str(m) for m in chat.member_ids(db, call.conversation_id)}
+
+
+def _present(db, call, now) -> list:
+    """The places that count now: not left, not silent for STALE_SECONDS, and of a person still a member of the
+    conversation (one removed from it is out of the call at once, before any sweep notices)."""
+    members = _members(db, call)
+    return [p for p in _live_places(db, call.id) if not _stale(p, now) and str(p.user_id) in members]
+
+
 def _sweep(db, call, now, *, end_empty: bool = True) -> list:
     """End the places of ``call`` silent for STALE_SECONDS; end the call when nobody is left (``end_empty``: not
     while a place is about to be taken in it). The call must be locked. Returns [(user_id, device)] of the places
     ended."""
     gone = []
+    members = _members(db, call)
     for place in _live_places(db, call.id):
-        if _stale(place, now):
+        if _stale(place, now) or str(place.user_id) not in members:
             place.left_at = now
             gone.append((place.user_id, place.device))
     if end_empty and call.state == ACTIVE and not _live_places(db, call.id):
@@ -212,18 +226,19 @@ def start(db, me, conversation_id, kind: str, device: str) -> Joined:
     if kind == VIDEO and not cs.value(cs.CALL_VIDEO):
         raise chat.ChatError(403, "Video calls are turned off on this vault. You can make an audio call.")
     conv = _conversation(db, me, conversation_id)
-    chat._still_reachable(db, me, conv.id)
     calls._my_turn(db, me.id)
     chat._lock(db, conv.id)
     now = datetime.utcnow()
     call = _current(db, conv.id)
     created = False
+    swept = None
+    gone = []
     if call is not None:
-        gone = _sweep(db, call, now)
+        old_gone = _sweep(db, call, now)
         if call.state != ACTIVE:
-            call, created = None, False
-    else:
-        gone = []
+            swept, call = call, None          # it ended now, everyone in it silent: told and audited as ended
+        else:
+            gone = old_gone
     _not_in_another_call(db, me, now, but_call=call.id if call is not None else None)
     if call is None:
         call = ChatGroupCall(id=uuid.uuid4(), conversation_id=conv.id, started_by=me.id, kind=kind, state=ACTIVE,
@@ -232,7 +247,7 @@ def start(db, me, conversation_id, kind: str, device: str) -> Joined:
         db.flush()
         created = True
     replaced, more = _take_place(db, me, call, device, now)
-    return Joined(call, created, replaced, tuple(gone) + tuple(more))
+    return Joined(call, created, replaced, tuple(gone) + tuple(more), swept)
 
 
 def join(db, me, call_id, device: str) -> Joined:
@@ -248,6 +263,7 @@ def join(db, me, call_id, device: str) -> Joined:
     call = _locked_call(db, call_id)
     if call is None:
         raise chat.ChatError(404, NOT_FOUND)
+    _conversation(db, me, call.conversation_id)          # again, under the locks
     now = datetime.utcnow()
     _not_in_another_call(db, me, now, but_call=call.id)
     replaced, gone = _take_place(db, me, call, device, now)
@@ -307,7 +323,8 @@ def alive(db, me, call_id, device: str) -> Left:
         _conversation(db, me, call.conversation_id)
     except chat.ChatError:
         out = _leave_locked(db, me, call, None, now)
-        return Left(out.call, out.left_now, out.ended_now, out.gone + ((me.id, device),) if out.left_now else out.gone)
+        return Left(out.call, out.left_now, out.ended_now,
+                    out.gone + ((me.id, device),) if out.left_now else out.gone, outsider=True)
     was = call.state
     gone = _sweep(db, call, now)
     for place in _live_places(db, call.id):
@@ -343,16 +360,16 @@ def signal(db, me, call_id, device: str, to_user, to_device: str, data) -> Signa
     import json
     if len(json.dumps(cleaned)) > calls.MAX_SDP + 1024:
         raise chat.ChatError(400, "The call setup message is too long.")
-    if (cleaned["type"] in ("offer", "answer") and not cs.value(cs.CALL_VIDEO) and not cs.value(cs.CALL_SCREEN)
-            and calls._sends_video(cleaned["sdp"])):
-        raise chat.ChatError(403, "Video and screen sharing are turned off in calls on this vault.")
+    # A group call shares no screen: with video calls off, no picture at all.
+    if cleaned["type"] in ("offer", "answer") and not cs.value(cs.CALL_VIDEO) and calls._sends_video(cleaned["sdp"]):
+        raise chat.ChatError(403, "Video calls are turned off on this vault.")
     from app.core.models import ChatGroupCall
     call = db.query(ChatGroupCall).filter(ChatGroupCall.id == calls._uuid(call_id)).first()
     _member_or_404(db, me, call)
     if call.state != ACTIVE:
         raise chat.ChatError(409, "This call has ended.")
     now = datetime.utcnow()
-    places = [p for p in _live_places(db, call.id) if not _stale(p, now)]
+    places = _present(db, call, now)
     if not any(str(p.user_id) == str(me.id) and p.device == device for p in places):
         raise chat.ChatError(409, "You are not in this call from this window.")
     target = calls._uuid(to_user, "No such person in this call.")
@@ -372,6 +389,8 @@ def relay_for(db, me, call_id) -> list:
     _member_or_404(db, me, call)
     if call.state != ACTIVE:
         raise chat.ChatError(409, "This call has ended.")
+    if not any(str(p.user_id) == str(me.id) for p in _present(db, call, datetime.utcnow())):
+        raise chat.ChatError(409, "You are not in this call.")
     return calls.ice_servers(me, relay=True)
 
 
@@ -388,7 +407,7 @@ def call_dict(db, call, me_id=None, now=None) -> dict:
     """The call as a member of its conversation sees it. The tabs of the people in it (needed to address setup
     messages) are given only to someone in the call."""
     now = now or datetime.utcnow()
-    places = [p for p in _live_places(db, call.id) if not _stale(p, now)] if call.state == ACTIVE else []
+    places = _present(db, call, now) if call.state == ACTIVE else []
     inside = me_id is not None and any(str(p.user_id) == str(me_id) for p in places)
     people = []
     for p in places:
@@ -466,6 +485,25 @@ def prune_group_calls(p, *, model=None):
         return retention.JobResult()
     if not days:
         return retention.JobResult()
+    db = p.session_factory()
+    try:
+        end_abandoned(db, p.now)
+    finally:
+        db.close()
     cut = p.now - timedelta(days=days)
     return p.delete_in_batches(model, retention.deletable(model, p.now, model.created_at < cut, model.state == ENDED),
                                model.created_at)
+
+
+def end_abandoned(db, now) -> int:
+    """End the calls everyone left without a word (every tab closed or lost): their places silent for STALE_SECONDS,
+    so the call is ended (and later pruned) even when nobody comes back to it. Returns how many."""
+    from app.core.models import ChatGroupCall
+    n = 0
+    old = now - timedelta(seconds=STALE_SECONDS)
+    for call in (db.query(ChatGroupCall).filter(ChatGroupCall.state == ACTIVE, ChatGroupCall.created_at < old)
+                 .with_for_update(skip_locked=True).all()):
+        _sweep(db, call, now)
+        n += call.state == ENDED
+    db.commit()
+    return n

@@ -285,17 +285,19 @@
         try {
             call.local = await getMedia(wantVideo);
         } catch (e) {
-            G.call = null;
+            if (G.call === call) G.call = null;
             toast(e.message, 'error');
             renderBars(call.conversationId);
             return;
         }
+        // Left (or another call begun) while the browser asked for the microphone: this attempt goes no further.
+        if (G.call !== call) { stopStream(call.local); return; }
         call.camOn = call.local.getVideoTracks().length > 0;
         let out;
         try {
             out = await request();
         } catch (e) {
-            G.call = null;
+            if (G.call === call) G.call = null;
             stopStream(call.local);
             toast((e && e.message) || 'The call could not be joined.', 'error');
             refreshCard(call.conversationId);
