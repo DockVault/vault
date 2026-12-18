@@ -400,6 +400,42 @@ def test_a_person_in_a_call_between_two_cannot_join_a_group_call_and_back(team):
     _start(w, w.bob, other)
 
 
+def test_a_tab_back_after_its_place_went_silent_does_not_put_its_person_in_two_calls(team):
+    """ada was alone in a call; her tab went silent, so she counted as out of it, and she started a call elsewhere from
+    another tab (and later a call between two). Her old tab comes back and says it is there: its place is not taken up
+    again, since she is in another call; it ends, and the call with it. A tab back to a call while its person is in no
+    other call keeps its place."""
+    w = team
+    x, _, _ = _start(w, w.ada, w.gid, device=tab("adaold"))
+    _age_places(w, x, w.ada, seconds=60)
+    other = _group(w, w.ada, "other", [w.bob])
+    y, _, _ = _start(w, w.ada, other, device=tab("adanew"))
+    out = _alive(w, w.ada, x, device=tab("adaold"))
+    assert [(str(u), d) for u, d in out.gone] == [(str(w.ada), tab("adaold"))] and out.ended_now
+    with _db(w) as db:
+        assert gc.live_place(db, w.ada).call_id == y and gc.live_place(db, w.ada, but_call=y) is None
+    # A call between two instead: the same.
+    _leave(w, w.ada, y, tab("adanew"))
+    x, _, _ = _start(w, w.ada, w.gid, device=tab("adaold"))
+    _age_places(w, x, w.ada, seconds=60)
+    cid, _ = _direct(w, w.ada, w.cy)
+    with _db(w) as db:
+        rung = calls.start(db, _me(db, w.ada), cid, "audio", tab("adatwo"))
+        assert rung.call.state == calls.RINGING
+        rung_id = rung.call.id
+        db.commit()
+    out = _alive(w, w.ada, x, device=tab("adaold"))
+    assert [str(u) for u, _d in out.gone] == [str(w.ada)] and out.ended_now
+    with _db(w) as db:
+        calls.end(db, _me(db, w.ada), rung_id, tab("adatwo"))
+        db.commit()
+    # In no other call, the tab back keeps its place.
+    x, _, _ = _start(w, w.ada, w.gid, device=tab("adaold"))
+    _age_places(w, x, w.ada, seconds=60)
+    out = _alive(w, w.ada, x, device=tab("adaold"))
+    assert out.gone == () and not out.ended_now and _in(w, x) == [str(w.ada)]
+
+
 # --------------------------------------------------------------------------- setup messages and who sees what
 
 def test_setup_messages_go_only_between_tabs_in_the_same_call(team):

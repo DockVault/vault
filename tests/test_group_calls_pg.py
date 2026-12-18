@@ -9,7 +9,9 @@
     call the first committed and joins it. Without the locks both read none and two calls went on at once;
   * one person, in two tabs at once, starts a call between two in a direct conversation and a group call: one goes
     through, the other is refused, in either order. The first holds the person's turn (an advisory lock) with its
-    call written until the second is seen waiting for it; the second then finds the first call and is refused.
+    call written until the second is seen waiting for it; the second then finds the first call and is refused;
+  * a tab back to a place gone silent while its person starts a call elsewhere: one call, in either order (the old
+    tab's place ends, or the new call is refused). Without the turn both went through.
 
 Each race fails the same way if the second request is never seen waiting: it is let through to take its place, and
 the counts show what it did. Run as processes of their own, as two web workers would.
@@ -110,11 +112,13 @@ def _group(c, owner, *others):
     return cid
 
 
-def _call_with(c, conv, started_by, people):
+def _call_with(c, conv, started_by, people, *, silent=False):
     """A group call going on in ``conv`` with a place for each of ``people``. Their tabs were last heard from a few
-    minutes ahead, so no place is found silent (STALE_SECONDS) however slowly the processes below start."""
+    minutes ahead, so no place is found silent (STALE_SECONDS) however slowly the processes below start; or, with
+    ``silent``, a minute ago (each place silent)."""
     call = uuid.uuid4()
     now = datetime.utcnow()
+    seen = now - timedelta(minutes=1) if silent else now + timedelta(minutes=5)
     c.execute(text("INSERT INTO chat_group_calls (id, conversation_id, started_by, kind, state, created_at) "
                    "VALUES (:id, :c, :s, 'audio', 'active', :now)"), {"id": call, "c": conv, "s": started_by,
                                                                       "now": now})
@@ -122,12 +126,12 @@ def _call_with(c, conv, started_by, people):
         c.execute(text("INSERT INTO chat_group_call_participants (id, call_id, user_id, device, joined_at, seen_at) "
                        "VALUES (:id, :call, :u, :d, :now, :seen)"),
                   {"id": uuid.uuid4(), "call": call, "u": uid, "d": "tab-" + uid.hex[:8], "now": now,
-                   "seen": now + timedelta(minutes=5)})
+                   "seen": seen})
     return call
 
 
 # One step, as a route makes it: open a direct conversation; start a call between two; start a group call; join a
-# group call. Given a file, a step that went through holds (its places and calls written, its locks held, nothing
+# group call; a tab says it is there. Given a file, a step that went through holds (its places and calls written, its locks held, nothing
 # committed) until that file appears, then commits.
 _RUN = textwrap.dedent('''
     import json, os, sys, time, uuid
@@ -146,6 +150,9 @@ _RUN = textwrap.dedent('''
     # Calls and group calls are off until an administrator turns them on: on here, as an administrator would have.
     _value = cs.value
     cs.value = lambda key: True if key in (cs.CALLS, cs.GROUP_CALLS) else _value(key)
+    # The server has been up for long: a place silent for a while is silent, not one heard of before a start.
+    import datetime
+    group_calls.mark_started(datetime.datetime(2000, 1, 1))
     action, me, arg, device, go = sys.argv[1], uuid.UUID(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]
     def hold():
         if go == "-":
@@ -167,6 +174,9 @@ _RUN = textwrap.dedent('''
         elif action == "gstart":
             j = group_calls.start(db, user, uuid.UUID(arg), "audio", device)
             out = {{"call": str(j.call.id), "created": j.created}}
+        elif action == "alive":
+            j = group_calls.alive(db, user, uuid.UUID(arg), device)
+            out = {{"gone": [[str(u), d] for u, d in j.gone], "ended": j.ended_now}}
         else:
             j = group_calls.join(db, user, uuid.UUID(arg), device)
             out = {{"call": str(j.call.id), "created": j.created}}
@@ -310,4 +320,35 @@ def test_one_person_starting_both_kinds_in_two_tabs_has_one_call(pg_url, tmp_pat
     else:
         assert a == {"state": calls.RINGING} and ringing == 1
     assert b["status"] == 409
+    assert how == "waiting"
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize("alive_first", [False, True], ids=["new-call-first", "old-tab-first"])
+def test_a_tab_back_to_a_silent_place_while_its_person_starts_another_call_leaves_one_call(pg_url, tmp_path,
+                                                                                         alive_first):
+    """ann's place in a call went silent; at the same moment she starts a call elsewhere from another tab and her old
+    tab comes back and says it is there. Both take her turn: whichever goes second sees what the first did, and she is
+    in one call, never both. The first holds her turn with its change written until the second is seen waiting."""
+    engine = create_engine(pg_url)
+    with engine.begin() as c:
+        ann, ben = _people(c, "ann", "ben")
+        here, there = _group(c, ann, ben), _group(c, ann, ben)
+        old = _call_with(c, here, ann, [ann], silent=True)
+    back = ("alive", ann, old, "tab-" + ann.hex[:8])
+    new = ("gstart", ann, there, "tab2-" + ann.hex[:8])
+    first, second = (back, new) if alive_first else (new, back)
+    a, b, how = _race(pg_url, tmp_path, first, second, _TURN_WAIT, c=calls.CALLER_LOCK)
+    with engine.begin() as c:
+        places = c.execute(text("SELECT g.conversation_id FROM chat_group_call_participants p JOIN chat_group_calls g "
+                                "ON g.id = p.call_id WHERE p.user_id = :a AND p.left_at IS NULL "
+                                "AND g.state = 'active'"), {"a": ann}).scalars().all()
+    engine.dispose()
+    assert len(places) == 1                                              # one call, never both
+    if alive_first:
+        assert a == {"gone": [], "ended": False} and places == [here]
+        assert b["status"] == 409                                        # in the call the old tab kept
+    else:
+        assert a["created"] is True and places == [there]
+        assert b == {"gone": [[str(ann), "tab-" + ann.hex[:8]]], "ended": True}
     assert how == "waiting"

@@ -303,6 +303,14 @@ def _not_in_another_call(db, me, now, *, but_call=None) -> None:
         raise chat.ChatError(409, BUSY_GROUP)
 
 
+def _in_another_call(db, me, now, *, but_call=None) -> bool:
+    try:
+        _not_in_another_call(db, me, now, but_call=but_call)
+    except chat.ChatError:
+        return True
+    return False
+
+
 def _current(db, conversation_id):
     from app.core.models import ChatGroupCall
     q = (db.query(ChatGroupCall).filter(ChatGroupCall.conversation_id == conversation_id,
@@ -447,11 +455,17 @@ def alive(db, me, call_id, device: str) -> Left:
     peek = db.get(ChatGroupCall, calls._uuid(call_id))
     if peek is None:
         raise chat.ChatError(404, NOT_FOUND)
-    holds = (db.query(P.id).filter(P.call_id == peek.id, P.user_id == me.id, P.left_at.is_(None)).first()
-             is not None)
-    if not holds:
+    held = db.query(P.device, P.seen_at).filter(P.call_id == peek.id, P.user_id == me.id, P.left_at.is_(None)).all()
+    if not held:
         # Someone with no place in the call: a member, or nothing is done (no lock is taken, nothing swept).
         chat.membership(db, peek.conversation_id, me.id)
+    # This tab's place, silent long enough that the person may have gone into another call meanwhile (from another tab):
+    # it is kept only if they did not, read under their turn, which a start or a join takes too (_my_turn, before the
+    # locks below), so the two cannot both go through.
+    late = any(d == device and datetime.utcnow() - max(seen, _since()) > timedelta(seconds=STALE_SECONDS - 10)
+               for d, seen in held)
+    if late:
+        calls._my_turn(db, me.id)
     call = _locked_call(db, call_id)
     if call is None:
         raise chat.ChatError(404, NOT_FOUND)
@@ -469,6 +483,8 @@ def alive(db, me, call_id, device: str) -> Left:
     _heard(now)
     for place in _live_places(db, call.id):
         if str(place.user_id) == str(me.id) and place.device == device:
+            if _stale(place, now) and (not late or _in_another_call(db, me, now, but_call=call.id)):
+                continue            # gone silent, and in another call meanwhile: it ends below, as any silent place
             place.seen_at = now
     gone = _sweep(db, call, now)
     return Left(call, False, was == ACTIVE and call.state == ENDED, tuple(gone))
