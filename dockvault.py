@@ -895,6 +895,26 @@ def relay_sockets_in_use(env, udp_text, udp6_text):
                for _address, port, uid in proc_udp_sockets(text, v6) if uid == "65534" and lo <= port <= hi)
 
 
+def relay_other_listeners(ports, env):
+    """Of ``ports`` (UDP ports listening on the relay's own address), those that are not the relay's own: neither
+    its listening port nor one of its range (relay_ports of ``env``)."""
+    listen, lo, hi = relay_ports(env)
+    return [p for p in ports if p != listen and not lo <= p <= hi]
+
+
+def own_address_listener_lines(address, span, udp_text, udp6_text):
+    """What setup shows before the relay may relay to this host's ``address`` (with its relay ports ``span``), as
+    (text, colour) lines, and whether that is unsafe to allow by default: something other than the relay takes UDP
+    there, or what does could not be read."""
+    if udp_text is None:
+        return [("What listens for UDP on %s could not be read (/proc/net/udp)." % address, "yellow")], True
+    env = {"CALL_RELAY_MIN_PORT": span[0], "CALL_RELAY_MAX_PORT": span[1]}
+    ports = udp_ports_listening_on(address, udp_text, udp6_text)
+    others = relay_other_listeners(ports, env)
+    return [("UDP listening on %s now: %s." % (address, describe_udp_ports(ports, env)),
+             "yellow" if others else "grey")], bool(others)
+
+
 def describe_udp_ports(ports, env):
     """``ports`` (UDP ports listening on the relay's own address) in words: the relay's own marked as such, the ports
     of its range counted, every other one by number."""
@@ -957,8 +977,7 @@ def call_relay_status_lines(env, udp_text, udp6_text, fib_text=None, primary=Non
                   "reach each other." % own, "grey"))
     if udp_text is not None:
         ports = udp_ports_listening_on(own, udp_text, udp6_text)
-        listen, lo, hi = relay_ports(env)
-        others = [p for p in ports if p != listen and not lo <= p <= hi]
+        others = relay_other_listeners(ports, env)
         lines.append(("UDP listening on %s now (reachable through the relay): %s."
                       % (own, describe_udp_ports(ports, env)), "yellow" if others else "grey"))
     return lines
@@ -8002,6 +8021,26 @@ class DockVault:
                     break
                 print(pal.paint("  a public IPv4 address, or empty", "red"))
             relay_external = relay_external or None
+        # The relay's ports (each relay one) and how many one person may hold at once: see docs/design/calls.md.
+        relay_span = None
+        if a("call_relay_ports"):
+            relay_span = relay_port_range(a("call_relay_ports"))
+            if relay_span is None:
+                self._fail("--call-relay-ports must be MIN-MAX, ports from 1024 to 65535 (e.g. %d-%d)"
+                           % CALL_RELAY_PORTS)
+        elif relay and interactive:
+            print(pal.paint("  Each person in a call holds one relay port for each other person, relay address (UDP "
+                            "and TCP) and network of their device: a two-person call takes about 4, a six-person "
+                            "call 60 to 120.", "grey"))
+            while True:
+                relay_span = relay_port_range(ask("UDP ports the relay relays on (open them in the firewall)", pal,
+                                                  "%d-%d" % CALL_RELAY_PORTS))
+                if relay_span and not relay_span[0] <= CALL_RELAY_DEFAULT_PORT <= relay_span[1]:
+                    break
+                print(pal.paint("  MIN-MAX, ports from 1024 to 65535, without the relay's own port %d"
+                                % CALL_RELAY_DEFAULT_PORT, "red"))
+        if relay and relay_span and relay_span[0] <= CALL_RELAY_DEFAULT_PORT <= relay_span[1]:
+            self._fail("the relay's ports must not hold its own port %d" % CALL_RELAY_DEFAULT_PORT)
         # Two people who both hide their network address are both held to the relay, and each one's peer is then the
         # relay's own address, which it refuses unless CALL_RELAY_OWN_ADDRESS names it. Allowed, whatever listens for
         # UDP on that address can be reached through the relay: what does now is shown before the question.
@@ -8023,37 +8062,30 @@ class DockVault:
                 print(pal.paint("  This host's primary IPv4 address could not be found, so two people who both hide "
                                 "their network address in calls cannot reach each other.", "yellow"))
             else:
-                listening = udp_ports_listening_on(guess, read_proc_text("/proc/net/udp"),
-                                                   read_proc_text("/proc/net/udp6"))
-                print(pal.paint("  UDP listening on %s now: %s." % (guess, describe_udp_ports(listening, {})),
-                                "grey"))
+                # Yes by default only when nothing but the relay itself takes UDP there: anything else would be
+                # opened to every person in a call, so then the answer is no unless the operator says yes.
+                shown, unsafe = own_address_listener_lines(guess, relay_span or CALL_RELAY_PORTS,
+                                                           read_proc_text("/proc/net/udp"),
+                                                           read_proc_text("/proc/net/udp6"))
+                for text, colour in shown:
+                    print(pal.paint("  " + text, colour))
+                if unsafe:
+                    print(pal.paint("  So the answer below is no unless you say yes: allowed, what else takes UDP "
+                                    "there could be reached through the relay.", "yellow"))
                 if confirm("Let two people who both hide their network address in calls reach each other? The "
                            "relay then also relays to this host's primary address %s, over UDP only: whatever "
-                           "listens for UDP there can be reached through it." % guess, pal, default=True):
+                           "listens for UDP there can be reached through it." % guess, pal, default=not unsafe):
                     relay_own = guess
+        elif relay and relay_own:
+            # Named on the command line: what it opens is shown all the same.
+            for text, colour in own_address_listener_lines(relay_own, relay_span or CALL_RELAY_PORTS,
+                                                           read_proc_text("/proc/net/udp"),
+                                                           read_proc_text("/proc/net/udp6"))[0]:
+                print(pal.paint("  " + text, colour))
         if relay and not relay_own and not interactive:
             print(pal.paint("  Note: two people who both hide their network address in calls cannot reach each other "
                             "until the relay may relay to this host's own address (--call-relay-own-address auto).",
                             "yellow"))
-        # The relay's ports (each relay one) and how many one person may hold at once: see docs/design/calls.md.
-        relay_span = None
-        if a("call_relay_ports"):
-            relay_span = relay_port_range(a("call_relay_ports"))
-            if relay_span is None:
-                self._fail("--call-relay-ports must be MIN-MAX, ports from 1024 to 65535 (e.g. %d-%d)"
-                           % CALL_RELAY_PORTS)
-        elif relay and interactive:
-            print(pal.paint("  Each person in a call holds one relay port for each other person, relay address (UDP "
-                            "and TCP) and network of their device: a two-person call takes about 4, a six-person "
-                            "call 60 to 120.", "grey"))
-            while True:
-                relay_span = relay_port_range(ask("UDP ports the relay relays on (open them in the firewall)", pal,
-                                                  "%d-%d" % CALL_RELAY_PORTS))
-                if relay_span:
-                    break
-                print(pal.paint("  MIN-MAX, ports from 1024 to 65535", "red"))
-        if relay and relay_span and relay_span[0] <= CALL_RELAY_DEFAULT_PORT <= relay_span[1]:
-            self._fail("the relay's ports must not hold its own port %d" % CALL_RELAY_DEFAULT_PORT)
         relay_quota = a("call_relay_user_quota")
         if relay_quota is not None and not 1 <= relay_quota <= 65535:
             self._fail("--call-relay-user-quota must be a whole number from 1 (relays one person may hold at once)")

@@ -143,9 +143,10 @@ again within 15 s.
   reaches the relay there, and allowing it would open what listens on it, such as services bound for containers
   only. Decided: a setting, empty in the compose file, so an upgrade opens nothing by itself; `dockvault.py setup`
   offers the host's primary IPv4 address (the one it sends from toward the internet, where browsers that reach the
-  relay from outside reach it), shows first what listens for UDP there, and answers yes by default when it found an
-  address, since hiding addresses does not work without it; an unattended setup leaves it off unless
-  `--call-relay-own-address` names the address (or `auto`), and says so. The threat it opens: anyone holding a relay
+  relay from outside reach it), shows first what listens for UDP there, and answers yes by default only when nothing
+  but the relay takes UDP there, since hiding addresses does not work without it; when anything else does, or that
+  cannot be read, the answer is no unless the operator says yes. An unattended setup leaves it off unless
+  `--call-relay-own-address` names the address (or `auto`), and says so; named, it shows what listens there too. The threat it opens: anyone holding a relay
   credential (a person in a call, for a while after it) can send UDP from the relay to any port of that address: the
   relay's own listener and its connections (what such calls need), and whatever else of the host takes UDP there or on
   every address (a DNS resolver, an NTP or VPN server, mDNS, a DHCP client, a UDP port a container publishes). Those

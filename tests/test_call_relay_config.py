@@ -230,10 +230,12 @@ def _setup(tmp_path, *flags):
 
 def test_an_unattended_setup_allows_the_relays_own_address_only_when_named(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(dv, "host_primary_ipv4", lambda: "10.0.0.5")
+    monkeypatch.setattr(dv, "read_proc_text", lambda path: UDP6 if path.endswith("6") else UDP)
     assert _setup(tmp_path)["call_relay_own_address"] is None
     assert "--call-relay-own-address auto" in capsys.readouterr().out
     cfg = _setup(tmp_path, "--call-relay-own-address", "10.0.0.5")
     assert cfg["call_relay_own_address"] == "10.0.0.5"
+    assert "UDP listening on 10.0.0.5 now: 3478 (the relay)" in capsys.readouterr().out    # shown all the same
     assert "CALL_RELAY_OWN_ADDRESS=10.0.0.5" in "\n".join(dv.build_env_lines(cfg))
     assert _setup(tmp_path, "--call-relay-own-address", "auto")["call_relay_own_address"] == "10.0.0.5"
     # Only the primary address: another of the host's (a Docker bridge's, a second network's) the relay refuses.
@@ -272,9 +274,44 @@ def test_an_interactive_setup_shows_what_listens_and_offers_the_primary_address(
     monkeypatch.setattr(dv, "relay_address_guess", lambda host: None)
     monkeypatch.setattr(dv, "read_proc_text", lambda path: UDP6 if path.endswith("6") else UDP)
     cfg = dv.DockVault(dv.Palette(False), root=str(tmp_path))._collect_setup_config(argparse.Namespace())
-    assert asked == [True]                                     # yes by default, an address having been found
+    assert asked == [False]                    # no by default: something other than the relay takes UDP there
     assert cfg["call_relay_own_address"] == ("10.0.0.5" if yes else None)
-    assert "UDP listening on 10.0.0.5 now: 3478 (the relay)" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert ("UDP listening on 10.0.0.5 now: 3478 (the relay), 2 in the relay's range 49160-49359 (its connections), "
+            "68, 123, 5353.") in out
+    assert "the answer below is no unless you say yes" in out
+
+
+ONLY_THE_RELAY = "\n".join(UDP.splitlines()[:2] + UDP.splitlines()[4:6])     # its port and two of its relays
+
+
+@pytest.mark.parametrize("udp, default", [(ONLY_THE_RELAY, True), (None, False)])
+def test_the_own_address_is_offered_by_default_only_when_nothing_but_the_relay_takes_udp_there(
+        tmp_path, monkeypatch, capsys, udp, default):
+    asked = []
+
+    def fake_confirm(prompt, pal, default=True):
+        if prompt.startswith("Let two people who both hide"):
+            asked.append(default)
+            return default
+        return prompt.startswith("Run a call relay")
+
+    monkeypatch.setattr(dv, "ask", lambda prompt, pal, default=None:
+                        "vault.example.com" if prompt.startswith("Public DNS name") else default or "")
+    monkeypatch.setattr(dv, "ask_secret", lambda *a, **k: "Strong-Pass-1234")
+    monkeypatch.setattr(dv, "confirm", fake_confirm)
+    monkeypatch.setattr(dv, "host_primary_ipv4", lambda: "10.0.0.5")
+    monkeypatch.setattr(dv, "relay_address_guess", lambda host: None)
+    monkeypatch.setattr(dv, "read_proc_text", lambda path: None if udp is None else udp if path.endswith("udp") else "")
+    cfg = dv.DockVault(dv.Palette(False), root=str(tmp_path))._collect_setup_config(argparse.Namespace())
+    assert asked == [default]
+    assert cfg["call_relay_own_address"] == ("10.0.0.5" if default else None)
+    out = capsys.readouterr().out
+    if udp is None:
+        assert "What listens for UDP on 10.0.0.5 could not be read" in out
+    else:
+        assert "UDP listening on 10.0.0.5 now: 3478 (the relay), 2 in the relay's range" in out
+        assert "no unless you say yes" not in out
 
 
 def test_an_interactive_setup_without_a_primary_address_does_not_offer_it(tmp_path, monkeypatch, capsys):
@@ -385,7 +422,7 @@ def test_setup_writes_the_relays_range_and_quota_only_as_given(tmp_path):
 
 
 def test_an_interactive_setup_asks_for_the_relays_range(tmp_path, monkeypatch):
-    answers = iter(["49160-49100", "52000-52999"])
+    answers = iter(["49160-49100", "3000-4000", "52000-52999"])     # backwards, then holding the relay's own port
 
     def fake_ask(prompt, pal, default=None):
         if prompt.startswith("Public DNS name"):
@@ -402,7 +439,7 @@ def test_an_interactive_setup_asks_for_the_relays_range(tmp_path, monkeypatch):
     monkeypatch.setattr(dv, "relay_address_guess", lambda host: None)
     cfg = dv.DockVault(dv.Palette(False), root=str(tmp_path))._collect_setup_config(argparse.Namespace())
     assert (cfg["call_relay_min_port"], cfg["call_relay_max_port"]) == (52000, 52999)
-    assert next(answers, None) is None                       # the backwards range was asked again
+    assert next(answers, None) is None                       # each range it cannot take was asked again
 
 
 def test_status_counts_the_relays_ports_in_use():
