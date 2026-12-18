@@ -15,6 +15,7 @@ Real browsers, each with a fake microphone and camera:
   * a microphone unplugged during the call gives way to the browser's other one; with none left, the pair can still
     be started over;
   * closing the tab frees the place at once, also while its join is on the way;
+  * with network addresses hidden, a connection made while the settings are read again still uses the relay only;
   * with video calls turned off, a group call still connects, with sound and no picture line sent;
   * group calls turned off during a call: the pages leave, and the call ends rather than staying open.
 """
@@ -673,6 +674,58 @@ def test_one_network_outage_uses_one_try_and_the_pair_comes_back_by_itself(brows
     assert a.evaluate(INBOUND_AUDIO, bob["id"]) > before + 2000      # bob is heard again
     expect(note).to_be_hidden()
     assert errors == [], errors
+
+def test_with_network_addresses_hidden_a_connection_made_while_the_settings_are_read_again_uses_the_relay(
+        browsers, trio):
+    """"Hide network addresses in calls" is on for ada's page. bob's page read video calls as off (an administrator
+    turned them off meanwhile), so he joins and offers with no picture; ada's page, which would send one, reads the
+    settings again before it answers, and that read takes a long time. Meanwhile cyd joins and offers: the connection
+    ada's page makes for her goes through the relay only, as every connection of the call does, never one that gives
+    away ada's addresses because the settings were being read."""
+    ada, bob, cyd = trio
+    title, _ = _team(trio)
+    errors = []
+    a, b, d = (_page(br, u, errors) for br, u in zip(browsers, trio))
+    for p in (a, b, d):
+        _open(p, title)
+    reads, held = [], []
+
+    def config(route):
+        resp = route.fetch()
+        body = resp.json()
+        body["relay_only"], body["video"] = True, True            # as the vault answers with the setting on
+        reads.append(1)
+        if len(reads) == 1:
+            route.fulfill(response=resp, body=json.dumps(body))
+        else:
+            held.append((route, resp, body))                      # a slow read, still on its way
+    a.route("**/chat/calls/config", config)
+
+    def no_video(route):
+        resp = route.fetch()
+        body = resp.json()
+        body["video"] = False
+        route.fulfill(response=resp, body=json.dumps(body))
+    b.route("**/chat/calls/config", no_video)
+    for p in (a, b):
+        p.evaluate("() => { window.GroupCalls._state.config = null; }")
+    _start(a)
+    _join_button(b).click()
+    end = time.monotonic() + 15
+    while not held:
+        assert time.monotonic() < end, "ada's page never read the settings again"
+        a.wait_for_timeout(100)
+    _join_button(d).click()
+    a.wait_for_function("(id) => !!window.GroupCalls._state.call.people.get(id)", arg=cyd["id"], timeout=15000)
+    policies = a.evaluate("""() => [...window.GroupCalls._state.call.people.values()]
+        .map((p) => p.pc.getConfiguration().iceTransportPolicy)""")
+    assert len(policies) == 2 and set(policies) == {"relay"}, policies
+    for route, resp, body in held:
+        route.fulfill(response=resp, body=json.dumps(body))
+    a.unroute("**/chat/calls/config")
+    b.unroute("**/chat/calls/config")
+    assert [e for e in errors if "Failed to load resource" not in e] == [], errors
+
 
 def test_a_session_refused_while_in_a_call_ends_the_call_on_that_page(browsers, trio):
     """bob's session is refused (it ended, or his account was suspended) during a call: his page's next word that it

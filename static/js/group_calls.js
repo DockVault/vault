@@ -152,12 +152,15 @@
         return cfg;
     }
 
-    // The settings read again now (a retry, a refusal): an administrator may have changed one since. On a failed
-    // read the last ones stay.
+    // The settings read again now (a retry, a refusal): an administrator may have changed one since. The last ones
+    // stay until the new ones are in (a connection made meanwhile reads them), and on a failed read.
     async function freshConfig() {
-        const before = G.config;
-        G.config = null;
-        try { return await loadConfig(); } catch (_) { G.config = before; return before || {}; }
+        try {
+            const cfg = await api('/chat/calls/config');
+            cfg._at = Date.now();
+            G.config = cfg;
+            return cfg;
+        } catch (_) { return G.config || {}; }
     }
 
     // ------------------------------------------------------------------ the bar above a group conversation
@@ -421,6 +424,9 @@
             camOn: false, ice: cfg.ice_servers || [], timers: [], startedAt: Date.now(), view: 'full', root: null,
             tiles: new Map(), selfTile: null, gen: Math.random(), released: new Map(), early: new Map(),
             queue: [], queueFull: false, warned: false, moves: [],
+            // Network addresses hidden when the call began: every connection of this call goes through the relay,
+            // whatever the settings read later say (or while they are read again).
+            relayOnly: !!cfg.relay_only,
         };
         G.call = call;
         try {
@@ -596,7 +602,7 @@
         const cfg = G.config || {};
         const pc = new RTCPeerConnection({
             iceServers: call.ice || [],
-            iceTransportPolicy: cfg.relay_only ? 'relay' : 'all',
+            iceTransportPolicy: cfg.relay_only || call.relayOnly ? 'relay' : 'all',
             bundlePolicy: 'max-bundle',
             rtcpMuxPolicy: 'require',
         });
