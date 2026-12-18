@@ -23,11 +23,17 @@ database included, is not touched. Every container made here is removed with its
 A throwaway database serves plain text (it has no certificate), so the vault made here runs with
 INTERNAL_TLS off whatever the stack's says. Its cache is then the stack's, which serves TLS only while
 the stack's INTERNAL_TLS is on: the vault serves without it, and what is checked here is the database.
+
+One case runs with INTERNAL_TLS on, where the stack's is on too: its throwaway database serves TLS with a
+certificate of an authority made here for its name, and the vault trusts that authority and the stack's (for
+the stack's cache), so it waits for the database and then reaches it over verified connections (verify-full).
 """
 from __future__ import annotations
 
+import datetime
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import time
@@ -82,12 +88,18 @@ class _Pair:
         self.vault_name = f"{API}-wait-probe-{tag}"
         self.made = []
 
-    def create_database(self):
+    def create_database(self, tls=None):
+        """Made, not started. With ``tls`` (a folder holding server.pem and server-key.pem), it serves TLS with
+        them: copied for the postgres user, as the compose files do, before the image's own entrypoint."""
         keep = ("POSTGRES_USER=", "POSTGRES_PASSWORD=", "POSTGRES_DB=")
         env = _env_file([e for e in self.db["Config"]["Env"] if e.startswith(keep)])
+        extra = []
+        if tls:
+            extra = ["--mount", "type=bind,src=%s,dst=/tls-probe,readonly" % tls, "--entrypoint", "/bin/sh"]
         try:
             r = _docker("create", "--name", self.db_name, "--env-file", env,
-                        "--network", self.network, self.db["Config"]["Image"], timeout=120)
+                        "--network", self.network, *extra, self.db["Config"]["Image"],
+                        *(["-c", _SERVE_TLS] if tls else []), timeout=120)
         finally:
             os.unlink(env)
         assert r.returncode == 0, r.stderr[:300]
@@ -105,7 +117,7 @@ class _Pair:
             time.sleep(2)
         pytest.fail("the throwaway database never became ready")
 
-    def run_vault(self, *command, extra_env=(), restart="unless-stopped", with_password=True):
+    def run_vault(self, *command, extra_env=(), restart="unless-stopped", with_password=True, mounts=()):
         env = []
         replaced = tuple(entry.split("=", 1)[0] + "=" for entry in extra_env)
         for entry in self.api["Config"]["Env"]:
@@ -120,12 +132,13 @@ class _Pair:
                 entry = "DATABASE_URL=" + urlunsplit(
                     url._replace(netloc=f"{credentials}@{self.db_name}:{port}"))
             env.append(entry)
-        env.append("INTERNAL_TLS=off")                  # the throwaway database has no certificate
+        if "INTERNAL_TLS=" not in replaced:
+            env.append("INTERNAL_TLS=off")              # the throwaway database has no certificate
         env.extend(extra_env)
         path = _env_file(env)
         try:
             r = _docker("run", "-d", "--name", self.vault_name, "--restart", restart,
-                        "--env-file", path, "--network", self.network, self.api["Config"]["Image"],
+                        "--env-file", path, "--network", self.network, *mounts, self.api["Config"]["Image"],
                         *command, timeout=120)
         finally:
             os.unlink(path)
@@ -166,6 +179,50 @@ class _Pair:
     def remove(self):
         for name in reversed(self.made):
             _docker("rm", "-fv", name)
+
+
+# The database's entrypoint with a certificate: the key copied for the postgres user (PostgreSQL refuses a key others
+# can read, and the mounted copy is root's), then the image's own entrypoint, with TLS on.
+_SERVE_TLS = ("set -eu; d=/tmp/tls-probe; mkdir -p $d; cp /tls-probe/server.pem /tls-probe/server-key.pem $d/; "
+              "chown -R postgres:postgres $d; chmod 700 $d; chmod 600 $d/server-key.pem; "
+              "exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=$d/server.pem "
+              "-c ssl_key_file=$d/server-key.pem")
+
+
+def _authority_for(name, folder):
+    """An authority made for this test, and a certificate from it for ``name`` (the database's host), in ``folder``:
+    ca.pem, server.pem, server-key.pem."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    start, end = now - datetime.timedelta(minutes=5), now + datetime.timedelta(days=1)
+    ca_key, key = ec.generate_private_key(ec.SECP256R1()), ec.generate_private_key(ec.SECP256R1())
+    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "database wait probe authority")])
+    ca = (x509.CertificateBuilder().subject_name(ca_name).issuer_name(ca_name).public_key(ca_key.public_key())
+          .serial_number(x509.random_serial_number()).not_valid_before(start).not_valid_after(end)
+          .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+          .add_extension(x509.KeyUsage(digital_signature=False, content_commitment=False, key_encipherment=False,
+                                       data_encipherment=False, key_agreement=False, key_cert_sign=True,
+                                       crl_sign=True, encipher_only=False, decipher_only=False), critical=True)
+          .sign(ca_key, hashes.SHA256()))
+    server = (x509.CertificateBuilder().subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)]))
+              .issuer_name(ca_name).public_key(key.public_key()).serial_number(x509.random_serial_number())
+              .not_valid_before(start).not_valid_after(end)
+              .add_extension(x509.SubjectAlternativeName([x509.DNSName(name)]), critical=False)
+              .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+              .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+              .sign(ca_key, hashes.SHA256()))
+    pem = serialization.Encoding.PEM
+    for file, data in (("ca.pem", ca.public_bytes(pem)), ("server.pem", server.public_bytes(pem)),
+                       ("server-key.pem", key.private_bytes(pem, serialization.PrivateFormat.PKCS8,
+                                                            serialization.NoEncryption()))):
+        with open(os.path.join(folder, file), "wb") as handle:
+            handle.write(data)
+        os.chmod(os.path.join(folder, file), 0o644)
+    os.chmod(folder, 0o755)
 
 
 @pytest.fixture
@@ -275,3 +332,44 @@ def _docker_time(text):
     from datetime import datetime
     head, _, fraction = text.rstrip("Z").partition(".")
     return datetime.fromisoformat(f"{head}.{(fraction + '000000')[:6]}+00:00").timestamp()
+
+
+def test_with_encryption_on_the_vault_waits_for_a_database_that_starts_after_it_and_verifies_it(pair):
+    """INTERNAL_TLS on: the start-up wait and every later connection go over TLS with the server's certificate and
+    name checked (verify-full), against a database made and started only after the vault."""
+    api_env = dict(entry.split("=", 1) for entry in pair.api["Config"]["Env"] if "=" in entry)
+    if (api_env.get("INTERNAL_TLS") or "off").strip().lower() not in ("on", "true", "1", "yes"):
+        pytest.skip("the stack runs with INTERNAL_TLS off: its cache serves plain text")
+    stack_authority = _docker("exec", API, "cat", api_env.get("INTERNAL_TLS_CA_FILE") or "/app/tls/ca.pem")
+    assert stack_authority.returncode == 0, stack_authority.stderr[:300]
+    folder = tempfile.mkdtemp(prefix="db-wait-tls-")
+    try:
+        _authority_for(pair.db_name, folder)
+        # The vault trusts this test's authority (the database) and the stack's (its cache).
+        with open(os.path.join(folder, "ca.pem"), "a", encoding="utf-8") as handle:
+            handle.write(stack_authority.stdout)
+        pair.create_database(tls=folder)                 # made, not started: no name to reach yet
+        pair.run_vault("python", "run_combined.py",
+                       extra_env=["RUN_SFTP=true", "INTERNAL_TLS=on", "INTERNAL_TLS_CA_FILE=/tls-probe/ca.pem"],
+                       mounts=["--mount", "type=bind,src=%s,dst=/tls-probe,readonly" % folder])
+
+        time.sleep(12)
+        pair.assert_never_restarted()
+        assert "The database cannot be reached yet" in pair.logs(), pair.logs()[-3000:]
+
+        pair.start_database()
+        pair.wait_inside(_HEALTH, 180, "served the web app")
+        pair.wait_inside(_SSH_BANNER, 120, "served SFTP")
+        pair.assert_never_restarted()
+        logs = pair.logs()
+        assert "The database answered after" in logs
+        assert "exited with code" not in logs and "Traceback" not in logs, logs[-3000:]
+        # Every connection of the vault to the database is encrypted, as the database itself says.
+        counted = _docker("exec", pair.db_name, "psql", "-U", "sftp_user", "-d", "sftp_db", "-Atc",
+                          "select count(*), count(*) filter (where s.ssl) from pg_stat_activity a "
+                          "join pg_stat_ssl s using (pid) where a.usename = 'sftp_user' and a.client_addr is not null")
+        assert counted.returncode == 0, counted.stderr[:300]
+        total, encrypted = (int(n) for n in counted.stdout.strip().split("|"))
+        assert total > 0 and encrypted == total, counted.stdout
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
