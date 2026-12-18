@@ -80,12 +80,15 @@ services:
           echo "log-file=stdout"
           echo "simple-log"
           echo "pidfile=/tmp/turnserver.pid"
-          for range in 0.0.0.0-0.255.255.255 10.0.0.0-10.255.255.255 100.64.0.0-100.127.255.255 \
+          # No range starts or ends at an unspecified address (0.0.0.0 or ::): coturn reads such a bound as open and
+          # then matches addresses of the other family too (written ::-::1, the IPv6 loopback refused every IPv4
+          # peer). coturn refuses 0.0.0.0 and :: themselves.
+          for range in 0.0.0.1-0.255.255.255 10.0.0.0-10.255.255.255 100.64.0.0-100.127.255.255 \
                        127.0.0.0-127.255.255.255 169.254.0.0-169.254.255.255 172.16.0.0-172.31.255.255 \
                        192.0.0.0-192.0.0.255 192.0.2.0-192.0.2.255 192.88.99.0-192.88.99.255 \
                        192.168.0.0-192.168.255.255 198.18.0.0-198.19.255.255 198.51.100.0-198.51.100.255 \
                        203.0.113.0-203.0.113.255 224.0.0.0-255.255.255.255 \
-                       ::-::1 64:ff9b::-64:ff9b::ffff:ffff ::ffff:0.0.0.0-::ffff:255.255.255.255 \
+                       ::1 64:ff9b::-64:ff9b::ffff:ffff ::ffff:0.0.0.0-::ffff:255.255.255.255 \
                        100::-100::ffff:ffff:ffff:ffff 2001::-2001:1ff:ffff:ffff:ffff:ffff:ffff:ffff \
                        2002::-2002:ffff:ffff:ffff:ffff:ffff:ffff:ffff fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff \
                        fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff fec0::-feff:ffff:ffff:ffff:ffff:ffff:ffff:ffff \
@@ -124,6 +127,9 @@ services:
               if (index($$0, "-")) { lo = substr($$0, 1, index($$0, "-") - 1); hi = substr($$0, index($$0, "-") + 1) }
               a = num(lo); b = num(hi)
               if (a < 0 || b < 0 || a > b) { print "call relay: not an IPv4 range, not used: " $$0 > "/dev/stderr"; next }
+              # 0.0.0.0 is no peer, and coturn reads a bound there as open (a range from it would allow every address).
+              if (a == 0) a = 1
+              if (a > b) { print "call relay: not an IPv4 range, not used: " $$0 > "/dev/stderr"; next }
               m = 0
               for (i = 1; i <= k; i++) { x = num(h[i]); if (x >= a && x <= b) c[++m] = x }
               for (i = 2; i <= m; i++) { v = c[i]; j = i - 1; while (j > 0 && c[j] > v) { c[j + 1] = c[j]; j-- } c[j + 1] = v }

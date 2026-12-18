@@ -549,7 +549,7 @@ def test_the_relay_never_relays_to_private_or_loopback_addresses_and_drops_privi
     service = yaml.safe_load(RELAY_FILE.read_text(encoding="utf-8"))["services"]["call-relay"]
     script = service["command"][0]
     for denied in ("10.0.0.0-10.255.255.255", "127.0.0.0-127.255.255.255", "169.254.0.0-169.254.255.255",
-                   "172.16.0.0-172.31.255.255", "192.168.0.0-192.168.255.255", "::-::1", "fc00::-",
+                   "172.16.0.0-172.31.255.255", "192.168.0.0-192.168.255.255", " ::1 ", "fc00::-",
                    "fe80::-", "64:ff9b:1::-", "fec0::-", "2001:db8::-", "100.64.0.0-100.127.255.255"):
         assert denied in script
     assert 'hosts="$$hosts $${CALL_RELAY_EXTERNAL_IP}"' in script         # nor to the host's own address

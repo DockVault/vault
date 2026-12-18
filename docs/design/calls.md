@@ -114,7 +114,10 @@ again within 15 s.
   used inside a private network; the host's own addresses are cut out of each range before it is allowed (an allowed
   range is checked before a denied one in the relay, so a range holding the host would otherwise reopen it), and an
   IPv6 range or anything that is not a range is logged and not used. An empty list of the host's addresses is logged
-  as a warning. Browsers reach it over UDP or TCP on port 3478; toward the
+  as a warning. No range the relay is given has a bound at an unspecified address (0.0.0.0 or ::): coturn reads such
+  a bound as open and matches the other family too (written `::-::1`, the IPv6 loopback refused every IPv4 peer).
+  `tests/test_call_relay_docker.py` runs the file's configuration in the pinned image and checks a public peer of
+  each family is relayed and the private ones refused. Browsers reach it over UDP or TCP on port 3478; toward the
   other browser it relays UDP only. It runs as an unprivileged user (nobody), with no new privileges and every
   capability dropped but the one to bind low ports, which the container must allow only because the image marks its
   program with it (without it the program does not start); as nobody it never holds it, so the port stays at 1024 or
