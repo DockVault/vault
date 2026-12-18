@@ -663,6 +663,33 @@ def test_one_network_outage_uses_one_try_and_the_pair_comes_back_by_itself(brows
     expect(note).to_be_hidden()
     assert errors == [], errors
 
+def test_a_session_refused_while_in_a_call_ends_the_call_on_that_page(browsers, trio):
+    """bob's session is refused (it ended, or his account was suspended) during a call: his page's next word that it
+    is there is answered 401. The page signs out, which ends the call there: no connection, timer or word that it is
+    there is left running. (The others drop him when the leave sent as it signs out gets through, else when his place
+    goes silent: a session the vault refused cannot say it leaves.)"""
+    ada, bob, _ = trio
+    title, _ = _team(trio)
+    errors = []
+    a = _page(browsers[0], ada, errors)
+    b = _clocked_page(browsers[1], bob, errors)
+    for p in (a, b):
+        _open(p, title)
+    _start(a)
+    _join_button(b).click()
+    _connected_within([a, b], 20)
+    b.route("**/chat/group-calls/*/alive", lambda route: route.fulfill(
+        status=401, content_type="application/json", body=json.dumps({"detail": "Your session has ended."})))
+    b.clock.fast_forward(16000)
+    b.wait_for_function("() => !window.GroupCalls.inCall()", timeout=10000)
+    expect(b.locator(".group-call-stage")).to_have_count(0)
+    alive = []
+    b.on("request", lambda r: alive.append(1) if r.url.endswith("/alive") else None)
+    b.clock.fast_forward(31000)                       # two more periods: no word that it is there
+    b.wait_for_timeout(1000)
+    assert alive == []
+    assert [e for e in errors if not e.startswith(bob["_username"])] == [], errors
+
 def test_with_video_calls_off_a_group_call_connects_with_sound(browsers, trio, admin):
     _set_call_video(admin, False)
     try:
