@@ -12562,7 +12562,15 @@ class DockVault:
         print(pal.paint("\n  Update to %s: %s.\n" % (tag, "healthy" if healthy else "NOT healthy - check the logs"),
                         "green" if healthy else "red"))
         if not healthy:
-            # An update whose new version is not healthy ends in failure, so a script that runs it stops there.
+            # An update whose new version is not healthy ends in failure, so a script that runs it stops there; as start
+            # does, the last log lines are shown, and what runs now and how to go on are said.
+            shown = self._tail_logs(self._web_service(profiles))
+            env = self._load_env()
+            runs = ("%s (DOCKVAULT_IMAGE in .env)" % env["DOCKVAULT_IMAGE"].strip() if uses_release_image(env)
+                    else "this checkout's build of %s" % tag)
+            print(pal.paint("  The deployment now runs %s.%s python3 dockvault.py status says more; once it is fixed, "
+                            "python3 dockvault.py update to %s again finishes what is left."
+                            % (runs, " The last log lines are above." if shown else "", tag), "red"))
             raise SystemExit(1)
         env = self._load_env()
         if healthy and internal_tls_due(env, tag) and docker_desktop(docker_engine_kind()):

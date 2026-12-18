@@ -137,17 +137,25 @@ def _update(tool):
 
 
 @pytest.mark.parametrize("healthy", [True, False])
-def test_a_healthy_update_ends_with_the_sign_in_lines_status_prints(tmp_path, monkeypatch, healthy):
+def test_a_healthy_update_ends_with_the_sign_in_lines_status_prints(tmp_path, monkeypatch, capsys, healthy):
     tool = _deployment(tmp_path, monkeypatch, healthy=healthy)
     printed = []
     monkeypatch.setattr(tool, "_print_sign_in_lines", lambda env: printed.append(dict(env)))
+    tailed = []
+    monkeypatch.setattr(tool, "_tail_logs", lambda service=None, lines=40: tailed.append(service) or True)
     if healthy:
         _update(tool)
     else:
-        # Not healthy: the update ends in failure (exit status 1), so `update && next-step` stops there.
+        # Not healthy: the update ends in failure (exit status 1), so `update && next-step` stops there; as start does,
+        # the web service's last log lines are shown, and what runs now and how to go on are said.
         with pytest.raises(SystemExit) as raised:
             _update(tool)
         assert raised.value.code == 1
+        out = " ".join(capsys.readouterr().out.split())
+        assert tailed == ["vault"]
+        assert ("The deployment now runs ghcr.io/dockvault/vault:v0.2.0 (DOCKVAULT_IMAGE in .env). The last log lines "
+                "are above.") in out
+        assert "python3 dockvault.py update to v0.2.0 again finishes what is left." in out
     assert dv.parse_env((tmp_path / ".env").read_text(encoding="utf-8"))["DOCKVAULT_IMAGE"].endswith(":v0.2.0")
     if healthy:
         # Once, with the deployment's .env as the update left it.

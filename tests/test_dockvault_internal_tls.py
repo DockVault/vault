@@ -1222,7 +1222,18 @@ def _finish_update_tool(tmp_path, monkeypatch, env_text, healthy=True, outcome="
     monkeypatch.setattr(tool, "_turn_internal_tls_on",
                         lambda automatic=False, unproven=False: seen.append(("turn on", automatic)) or outcome)
     monkeypatch.setattr(tool, "_print_sign_in_lines", lambda env: seen.append("sign in"))
+    monkeypatch.setattr(tool, "_tail_logs", lambda service=None, lines=40: False)
     return tool, seen
+
+
+def test_an_update_from_source_that_is_not_healthy_says_the_checkout_s_build_runs(tmp_path, monkeypatch, capsys):
+    tool, seen = _finish_update_tool(tmp_path, monkeypatch, "REDIS_PASSWORD=cache-password-x16\n", healthy=False)
+    with pytest.raises(SystemExit) as raised:
+        tool._finish_update("v0.40.0")
+    out = " ".join(capsys.readouterr().out.split())
+    assert raised.value.code == 1 and "sign in" not in seen
+    assert ("The deployment now runs this checkout's build of v0.40.0. python3 dockvault.py status says more; once it "
+            "is fixed, python3 dockvault.py update to v0.40.0 again finishes what is left.") in out
 
 
 @pytest.mark.parametrize("outcome", ["on", "back", False])
