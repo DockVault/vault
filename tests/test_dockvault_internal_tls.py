@@ -980,6 +980,23 @@ def test_the_tls_command(tmp_path, monkeypatch, capsys):
     assert dv.build_parser().parse_args(["tls", "renew"]).tls_action == "renew"
 
 
+@pytest.mark.parametrize("action", ["on", "off", "renew"])
+def test_the_tls_command_does_not_guess_whether_the_deployment_runs(tmp_path, monkeypatch, capsys, action):
+    # Compose could not say: whether to restart, or to prove the switch against a running vault, depends on it.
+    monkeypatch.setattr(dv, "docker_available", lambda: (True, ""))
+    text = "INTERNAL_TLS=%s\nREDIS_PASSWORD=cache-password-x16\n" % ("off" if action == "on" else "on")
+    tool = _tool(tmp_path, text)
+    monkeypatch.setattr(tool, "_refuse_incomplete_restore", lambda *a, **k: None)
+    monkeypatch.setattr(tool, "_app_running", lambda: None)
+    for name in ("_ensure_internal_tls", "_turn_internal_tls_on", "_restart_for_tls"):
+        monkeypatch.setattr(tool, name, lambda *a, _n=name, **k: pytest.fail("%s ran" % _n))
+    with pytest.raises(SystemExit) as raised:
+        tool.tls(_args(action))
+    assert raised.value.code == 1
+    assert (tmp_path / ".env").read_text(encoding="utf-8") == text
+    assert "could not say whether the deployment is running" in capsys.readouterr().out
+
+
 def test_two_internal_tls_lines_are_refused(tmp_path, monkeypatch, capsys):
     # Compose reads the last line and this tool the first: the tool would say encrypted for a plain-text stack.
     text = "INTERNAL_TLS=on\nREDIS_PASSWORD=cache-password-x16\n# INTERNAL_TLS=off\nINTERNAL_TLS_CA_FILE=/x\n INTERNAL_TLS = off\n"

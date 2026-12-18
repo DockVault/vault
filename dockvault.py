@@ -9745,6 +9745,10 @@ class DockVault:
         self._refuse_incomplete_restore("tls %s" % action)
         env = self._load_env()
         running = self._app_running()
+        if running is None:
+            # Whether to restart, or to prove the switch against a running vault, depends on it: never guessed.
+            self._fail("Docker Compose could not say whether the deployment is running (python3 dockvault.py status "
+                       "says more). Nothing was changed: run tls %s again once it can." % action)
         if action == "on":
             if internal_tls_on(env) and running:
                 profiles = env.get("COMPOSE_PROFILES", "combined")
