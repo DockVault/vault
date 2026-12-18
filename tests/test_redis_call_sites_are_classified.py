@@ -115,6 +115,9 @@ _REGISTRY = {
         "beat": ("D", 1),                        # while the breaker is open; read off the loop, by /health on its
         "read": ("E", 1),                        # probe's short-timeout client only once the probe answered
     },
+    "core/internal_tls.py": {                    # the proof that the vault reaches the cache over TLS: a command
+        "probe": ("E", 1),                       # of its own (python -m app.core.internal_tls probe), one ping
+    },                                           # in that process, never on the server's loop
 }
 
 
