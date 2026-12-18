@@ -230,7 +230,9 @@ place is left.
 Left open: a start that is the first request after an outage of more than 45 s, before any tab of the call has said
 it is there (within about 15 s), speaks only for its own person; it finds the call's places silent, ends the call and
 begins a new one. The call's card shows nobody in it meanwhile, so a member who opens the conversation then is
-offered Start, not Join.
+offered Start, not Join. And someone in a call suspended, removed or demoted while that store has been away for more
+than 45 s: taking them out looks at the whole call, whose places all look silent then, so it ends the call for
+everyone (it needs an administrator to act during the outage).
 
 The relay's quota is per person (the credential's name is the person's, for a while). Each connection takes one
 relay allocation for each relay address offered (UDP and TCP) and each network the device uses, for the whole call,
