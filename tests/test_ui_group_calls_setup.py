@@ -530,17 +530,24 @@ def test_closing_the_tab_while_its_join_is_on_the_way_frees_the_place_too(browse
 
     def people():
         return {p["user_id"] for p in c.get(f"/chat/conversations/{conv_id}/group-call").json()["call"]["people"]}
-    held = _Held(b)
+    # The join's answer is held inside the page, so the join reaches the vault once. (A request route would hold the
+    # page's own copy of the join, and the browser sends that copy as the tab closes: a second join after the leave.)
+    b.evaluate(r"""() => {
+        const real = window.fetch;
+        window.fetch = function (input) {
+            const sent = real.apply(this, arguments);
+            const url = typeof input === 'string' ? input : input.url;
+            if (!/\/chat\/group-calls\/[^/]+\/join$/.test(url)) return sent;
+            sent.catch(() => {});
+            return new Promise(() => {});
+        };
+    }""")
     _join_button(b).click()
-    held.wait(b)
     end = time.monotonic() + 10
     while people() != {ada["id"], bob["id"]}:              # the join took bob's place
         assert time.monotonic() < end, "bob's join did not take a place"
         a.wait_for_timeout(200)
-    # The answer never comes. (The test's hold is lifted first: a page whose requests the test intercepts loses the
-    # one it sends while closing.)
-    b.unroute("**/chat/group-calls/*/join")
-    b.close(run_before_unload=True)
+    b.close(run_before_unload=True)                        # the answer never came
     closed = time.monotonic()
     while people() != {ada["id"]}:
         assert time.monotonic() - closed < 10, "bob's place was not freed"
