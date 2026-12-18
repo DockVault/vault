@@ -426,6 +426,11 @@
         // addresses in calls, and the call begins with that. The last ones stay only when the read fails (none: the
         // call is not begun).
         const cfg = await freshConfig();
+        // Join pressed again (or another call begun) while the settings were read: the attempt begun first goes on,
+        // and this one goes no further. Both would set up the call, and the connections of the one replaced would be
+        // left open, held by nothing.
+        if (G.call) return;
+        if (window.Calls && window.Calls.inCall && window.Calls.inCall()) { toast('You are in a call already.'); return; }
         if (!cfg.available) { toast(cfg.reason || 'Calls are not available.', 'error'); return; }
         const wantVideo = kind === 'video' && cfg.video !== false;
         const call = {
