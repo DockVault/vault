@@ -16,7 +16,8 @@ Real browsers, each with a fake microphone and camera:
     be started over;
   * closing the tab frees the place at once, also while its join is on the way, and so does Leave pressed then; a
     join waiting on the microphone can be left at once;
-  * with network addresses hidden, a connection made while the settings are read again still uses the relay only;
+  * with network addresses hidden, a connection made while the settings are read again still uses the relay only,
+    and so does a call begun with settings read before they were hidden;
   * with video calls turned off, a group call still connects, with sound and no picture line sent;
   * group calls turned off during a call: the pages leave, and the call ends rather than staying open;
   * a call that ended before its start's answer reached the page closes as the answer comes.
@@ -820,17 +821,16 @@ def test_with_network_addresses_hidden_a_connection_made_while_the_settings_are_
     a, b, d = (_page(br, u, errors) for br, u in zip(browsers, trio))
     for p in (a, b, d):
         _open(p, title)
-    reads, held = [], []
+    started, held = [], []
 
     def config(route):
         resp = route.fetch()
         body = resp.json()
         body["relay_only"], body["video"] = True, True            # as the vault answers with the setting on
-        reads.append(1)
-        if len(reads) == 1:
+        if not started:
             route.fulfill(response=resp, body=json.dumps(body))
         else:
-            held.append((route, resp, body))                      # a slow read, still on its way
+            held.append((route, resp, body))                      # a read during the call: slow, still on its way
     a.route("**/chat/calls/config", config)
 
     def no_video(route):
@@ -842,6 +842,7 @@ def test_with_network_addresses_hidden_a_connection_made_while_the_settings_are_
     for p in (a, b):
         p.evaluate("() => { window.GroupCalls._state.config = null; }")
     _start(a)
+    started.append(1)
     _join_button(b).click()
     end = time.monotonic() + 15
     while not held:
@@ -856,6 +857,44 @@ def test_with_network_addresses_hidden_a_connection_made_while_the_settings_are_
         route.fulfill(response=resp, body=json.dumps(body))
     a.unroute("**/chat/calls/config")
     b.unroute("**/chat/calls/config")
+    assert [e for e in errors if "Failed to load resource" not in e] == [], errors
+
+
+def test_with_network_addresses_hidden_just_now_a_call_begun_with_older_settings_uses_the_relay(browsers, trio):
+    """ada's page read the settings a moment ago, with network addresses shown. An administrator then turns on "Hide
+    network addresses in calls", and ada joins bob and cyd's call at once: her page reads the settings again as the
+    call begins, so every connection it makes goes through the relay only, never one that gives away her addresses
+    because the settings it held were a few minutes old."""
+    ada, bob, cyd = trio
+    title, _ = _team(trio)
+    errors = []
+    a, b, d = (_page(br, u, errors) for br, u in zip(browsers, trio))
+    for p in (a, b, d):
+        _open(p, title)
+    hidden = []
+
+    def config(route):
+        resp = route.fetch()
+        body = resp.json()
+        body["relay_only"] = bool(hidden)                          # as the vault answers, before and after the change
+        route.fulfill(response=resp, body=json.dumps(body))
+    a.route("**/chat/calls/config", config)
+    a.evaluate("""() => {
+        window.GroupCalls._state.config = null;
+        window.dispatchEvent(new Event('dockvault:catch-up'));              // the page reads them again
+    }""")
+    a.wait_for_function("() => (window.GroupCalls._state.config || {}).relay_only === false", timeout=10000)
+    hidden.append(1)
+    _start(b)
+    _join_button(d).click()
+    expect(d.locator(".group-call-stage")).to_be_visible(timeout=15000)
+    _join_button(a).click()
+    a.wait_for_function("() => !!window.GroupCalls._state.call && window.GroupCalls._state.call.people.size === 2",
+                        timeout=15000)
+    policies = a.evaluate("""() => [...window.GroupCalls._state.call.people.values()]
+        .map((p) => p.pc.getConfiguration().iceTransportPolicy)""")
+    assert policies == ["relay", "relay"], policies
+    a.unroute("**/chat/calls/config")
     assert [e for e in errors if "Failed to load resource" not in e] == [], errors
 
 

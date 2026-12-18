@@ -152,8 +152,8 @@
         return cfg;
     }
 
-    // The settings read again now (a retry, a refusal): an administrator may have changed one since. The last ones
-    // stay until the new ones are in (a connection made meanwhile reads them), and on a failed read.
+    // The settings read again now (a call begun, a retry, a refusal): an administrator may have changed one since.
+    // The last ones stay until the new ones are in (a connection made meanwhile reads them), and on a failed read.
     async function freshConfig() {
         try {
             const cfg = await api('/chat/calls/config');
@@ -422,8 +422,10 @@
     async function enter(conversationId, kind, request, known) {
         if (G.call) { toast('You are in a group call already.'); expand(); return; }
         if (window.Calls && window.Calls.inCall && window.Calls.inCall()) { toast('You are in a call already.'); return; }
-        let cfg;
-        try { cfg = await loadConfig(); } catch (e) { toast('Calls are not available.', 'error'); return; }
+        // The settings read now, not those of the last minutes: an administrator may have just hidden network
+        // addresses in calls, and the call begins with that. The last ones stay only when the read fails (none: the
+        // call is not begun).
+        const cfg = await freshConfig();
         if (!cfg.available) { toast(cfg.reason || 'Calls are not available.', 'error'); return; }
         const wantVideo = kind === 'video' && cfg.video !== false;
         const call = {
