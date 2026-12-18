@@ -7940,10 +7940,13 @@ class DockVault:
             return
         running, source = self._running_version()
         if parse_semver(running) and parse_semver(version) < parse_semver(running):
+            # Only a deployment that builds this checkout gets here, and update builds it only with --source: without
+            # the flag it would pull the published image instead.
             self._fail("%s would build and start this checkout at %s, which is older than %s, the version this "
                        "deployment has run (from %s). It does not go back to an older version: python dockvault.py "
-                       "update --tag v%s does, after it checks what the data holds that %s cannot read. Nothing was "
-                       "built or taken down." % (command, version, running, source, version.lstrip("vV"), version))
+                       "update --tag v%s --source does, after it checks what the data holds that %s cannot read. "
+                       "Nothing was built or taken down." % (command, version, running, source, version.lstrip("vV"),
+                                                            version))
 
     def status(self, args=None):
         """Show credential lock state + container/health/port status, and the key exchange a default

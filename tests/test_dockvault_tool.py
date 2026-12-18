@@ -2882,7 +2882,9 @@ def test_restart_never_builds_a_checkout_older_than_the_version_the_deployment_r
     said = " ".join(capsys.readouterr().out.split())
     assert ("restart would build and start this checkout at 0.33.6, which is older than 0.34.0, the version this "
             "deployment has run (from the running container)") in said
-    assert "python dockvault.py update --tag v0.33.6 does" in said and "Nothing was built or taken down." in said
+    # A deployment that builds this checkout: update builds it only with --source (without, it pulls instead).
+    assert "python dockvault.py update --tag v0.33.6 --source does" in said
+    assert "Nothing was built or taken down." in said
 
 
 def test_restart_builds_a_checkout_newer_than_the_version_the_deployment_runs(tmp_path, monkeypatch):
@@ -2902,6 +2904,7 @@ def test_start_never_builds_a_checkout_older_than_the_version_the_deployment_run
     said = " ".join(capsys.readouterr().out.split())
     assert ("start would build and start this checkout at 0.33.6, which is older than 0.34.0, the version this "
             "deployment has run (from the running container)") in said
+    assert "python dockvault.py update --tag v0.33.6 --source does" in said
     assert "Nothing was built or taken down." in said
 
 
