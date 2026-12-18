@@ -702,19 +702,28 @@ def gen_hex(nbytes):
     return os.urandom(nbytes).hex()
 
 
+# A .env line's key, as Compose reads it: a leading "export " (a .env written to be sourced by a shell too) is read past.
+ENV_LINE_KEY = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
+
+
+def env_line_key(text):
+    """The key of a .env line from the text before its "=": stripped, and a leading "export " read past. Pure."""
+    return re.sub(r"^export\s+", "", text.strip())
+
+
 def parse_env(text):
     """Parse a KEY=VALUE .env into a dict. First occurrence of a key wins; a single surrounding
     matching quote pair is stripped; tolerant of CRLF + whitespace around the key/'=', and of a byte
     order mark at the start (without_bom). An unquoted value ends before " #" (a space, then #), as docker
-    compose reads it: what follows is a comment. Pure — mirrors the setup scripts' read_env so a re-run reads
-    its own output back correctly."""
+    compose reads it: what follows is a comment. A leading "export " is read past, as Compose reads it. Pure — mirrors
+    the setup scripts' read_env so a re-run reads its own output back correctly."""
     out = {}
     for raw in without_bom(text).splitlines():
         line = raw.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, _, val = line.partition("=")
-        key = key.strip()
+        key = env_line_key(key)
         val = val.strip().rstrip("\r")
         if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
             val = val[1:-1]
@@ -2829,7 +2838,7 @@ def env_key_count(text, key):
     count = 0
     for raw in without_bom(text).splitlines():
         line = raw.strip()
-        if line and not line.startswith("#") and "=" in line and line.partition("=")[0].strip() == key:
+        if line and not line.startswith("#") and "=" in line and env_line_key(line.partition("=")[0]) == key:
             count += 1
     return count
 
@@ -8871,7 +8880,8 @@ class DockVault:
         lines, found = [], False
         if os.path.exists(path):
             for raw in without_bom(open(path, encoding="utf-8").read()).splitlines():
-                if re.match(r"^\s*%s\s*=" % re.escape(key), raw):
+                m = ENV_LINE_KEY.match(raw)
+                if m and m.group(1) == key:
                     lines.append("%s=%s" % (key, value)); found = True
                 else:
                     lines.append(raw)
@@ -8908,7 +8918,7 @@ class DockVault:
         keyset = set(keys)
         out, removed = [], False
         for raw in without_bom(open(path, encoding="utf-8").read()).splitlines():
-            m = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=", raw)
+            m = ENV_LINE_KEY.match(raw)
             if m and m.group(1) in keyset:
                 removed = True
                 continue

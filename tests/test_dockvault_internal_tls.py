@@ -1051,6 +1051,22 @@ def test_the_tls_command_does_not_guess_whether_the_deployment_runs(tmp_path, mo
     assert "could not say whether the deployment is running" in capsys.readouterr().out
 
 
+def test_an_exported_line_is_read_as_compose_reads_it(tmp_path):
+    # A .env also sourced by a shell: Compose reads "export KEY=value" as KEY, and so does the tool, for what it says,
+    # for the refusal of two lines, and when it writes or takes the line out.
+    text = "export INTERNAL_TLS=off\nREDIS_PASSWORD=cache-password-x16\nexported_name=1\n"
+    assert dv.parse_env(text)["INTERNAL_TLS"] == "off" and dv.parse_env(text)["exported_name"] == "1"
+    assert dv.env_key_count(text, "INTERNAL_TLS") == 1
+    assert dv.env_key_count(text + "INTERNAL_TLS=on\n", "INTERNAL_TLS") == 2
+    tool = _tool(tmp_path, text)
+    tool._set_env_key(tool._env_path(), "INTERNAL_TLS", "on")
+    after = (tmp_path / ".env").read_text(encoding="utf-8")
+    assert dv.env_key_count(after, "INTERNAL_TLS") == 1 and dv.parse_env(after)["INTERNAL_TLS"] == "on"
+    (tmp_path / ".env").write_text(text, encoding="utf-8")
+    assert tool._remove_env_keys(tool._env_path(), ["INTERNAL_TLS"]) is True
+    assert "INTERNAL_TLS" not in (tmp_path / ".env").read_text(encoding="utf-8")
+
+
 def test_two_internal_tls_lines_are_refused(tmp_path, monkeypatch, capsys):
     # Compose reads the last line and this tool the first: the tool would say encrypted for a plain-text stack.
     text = "INTERNAL_TLS=on\nREDIS_PASSWORD=cache-password-x16\n# INTERNAL_TLS=off\nINTERNAL_TLS_CA_FILE=/x\n INTERNAL_TLS = off\n"
