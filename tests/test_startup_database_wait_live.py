@@ -46,6 +46,7 @@ from urllib.parse import urlsplit, urlunsplit
 import pytest
 
 from _account_change_helpers import API, DB
+from _throwaway_stack import read_only_bind
 from conftest import skip_if_container_absent
 
 pytestmark = [pytest.mark.integration, pytest.mark.docker]
@@ -98,7 +99,7 @@ class _Pair:
         env = _env_file([e for e in self.db["Config"]["Env"] if e.startswith(keep)])
         extra = []
         if tls:
-            extra = ["--mount", "type=bind,src=%s,dst=/tls-probe,readonly" % tls, "--entrypoint", "/bin/sh"]
+            extra = [*read_only_bind(tls, "/tls-probe"), "--entrypoint", "/bin/sh"]
         try:
             r = _docker("create", "--name", self.db_name, "--env-file", env,
                         "--network", self.network, *extra, self.db["Config"]["Image"],
@@ -356,7 +357,7 @@ def _tls_folder_or_skip(pair, name):
 def _with_tls(folder):
     """What a vault copy is given to reach the database and the cache over TLS with the authorities in ``folder``."""
     return {"extra_env": ["INTERNAL_TLS=on", "INTERNAL_TLS_CA_FILE=/tls-probe/ca.pem"],
-            "mounts": ["--mount", "type=bind,src=%s,dst=/tls-probe,readonly" % folder]}
+            "mounts": read_only_bind(folder, "/tls-probe")}
 
 
 def test_with_encryption_on_the_vault_waits_for_a_database_that_starts_after_it_and_verifies_it(pair):

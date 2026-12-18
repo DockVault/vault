@@ -359,9 +359,18 @@ def test_bind_mounts_are_given_read_only():
     # A colon in a path (which -v reads as a separator) is kept; a comma is quoted, as Docker reads --mount as CSV.
     odd = {"Mounts": [{"Type": "bind", "Source": "/srv/a:b,c/tls/ca", "Destination": "/app/tls"}]}
     assert _throwaway_stack.bind_mounts_read_only(odd) == ["--mount", 'type=bind,"src=/srv/a:b,c/tls/ca",dst=/app/tls,readonly']
-    # A socket is never passed on: read-only does not stop a process from connecting to it.
+    # A quote is doubled inside a quoted field, and a line break is quoted, so the CSV line stays one record.
+    quoted = {"Mounts": [{"Type": "bind", "Source": '/srv/say "hi"/ca', "Destination": "/app/tls"},
+                         {"Type": "bind", "Source": "/srv/two\nlines/ca", "Destination": "/app/tls"}]}
+    assert _throwaway_stack.bind_mounts_read_only(quoted) == [
+        "--mount", 'type=bind,"src=/srv/say ""hi""/ca",dst=/app/tls,readonly',
+        "--mount", 'type=bind,"src=/srv/two\nlines/ca",dst=/app/tls,readonly']
+    assert _throwaway_stack.read_only_bind("/tmp/a,b", "/tls-probe") == [
+        "--mount", 'type=bind,"src=/tmp/a,b",dst=/tls-probe,readonly']
+    # A bind whose source is a socket is never passed on: read-only does not stop a process from connecting to it.
     sockets = {"Mounts": [{"Type": "bind", "Source": "/var/run/docker.sock", "Destination": "/var/run/docker.sock"},
-                          {"Type": "bind", "Source": "/run/x/agent.sock", "Destination": "/agent"}]}
+                          {"Type": "bind", "Source": "/run/x/agent.sock", "Destination": "/agent"},
+                          {"Type": "bind", "Source": "/run/x/agent", "Destination": "/agent.sock"}]}
     assert _throwaway_stack.bind_mounts_read_only(sockets) == []
 
 
@@ -393,4 +402,5 @@ def test_every_container_made_from_a_vault_s_settings_can_verify_its_connections
 
 
 # Containers made from a stack container's settings that are not a vault: they make no connection to verify.
-_NOT_A_VAULT = {("test_startup_database_wait_live.py", "create_database"): "a throwaway database, plain text"}
+_NOT_A_VAULT = {("test_startup_database_wait_live.py", "create_database"):
+                "a throwaway database (plain text, or TLS with a certificate the test makes)"}

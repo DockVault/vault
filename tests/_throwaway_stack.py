@@ -66,8 +66,16 @@ TLS_FOLDERS = ("ca", "db", "redis")
 
 
 def _mount_field(text):
-    """One field of a `--mount` value, which Docker reads as a CSV line: quoted when it holds a comma or a quote."""
-    return '"%s"' % text.replace('"', '""') if ("," in text or '"' in text) else text
+    """One field of a `--mount` value, which Docker reads as a CSV line: quoted when it holds a comma, a quote or a
+    line break."""
+    return '"%s"' % text.replace('"', '""') if any(c in text for c in ',"\r\n') else text
+
+
+def read_only_bind(source, destination):
+    """`--mount` arguments that bind ``source`` at ``destination``, read-only. `--mount` rather than `-v`, which reads a
+    colon in a path as a separator."""
+    return ["--mount", ",".join(_mount_field(f) for f in (
+        "type=bind", "src=%s" % source, "dst=%s" % destination, "readonly"))]
 
 
 def _is_socket(path):
@@ -83,15 +91,16 @@ def bind_mounts_read_only(info):
     """`--mount` arguments for the bind mounts of a container `docker inspect` described, each read-only, for a
     container made from its image, environment and network: the vault's containers read the authority of the encrypted
     connections to the database and the cache from tls/ca, mounted at /app/tls, and without it a vault with INTERNAL_TLS
-    on refuses to start. `--mount` rather than `-v`, which reads a colon in a path as a separator. Volumes are not
-    included (the caller decides what of the stack's data a copy may share), and neither is a socket: read-only does
-    not stop a process from connecting to one, so a copy never gets one."""
+    on refuses to start (read_only_bind). Volumes are not included (the caller decides what of the stack's data a copy
+    may share), and neither is a bind whose source is a socket (named *.sock, or a socket on this host; read-only does
+    not stop a process from connecting to one) or whose destination is named *.sock. A bound folder that holds a
+    socket is passed like any folder: the stack binds only tls/ca and certificates."""
     args = []
     for mount in info.get("Mounts") or []:
-        if mount.get("Type") != "bind" or _is_socket(mount["Source"]) or _is_socket(mount["Destination"]):
+        if (mount.get("Type") != "bind" or _is_socket(mount["Source"])
+                or str(mount["Destination"]).endswith(".sock")):
             continue
-        args += ["--mount", ",".join(_mount_field(f) for f in (
-            "type=bind", "src=%s" % mount["Source"], "dst=%s" % mount["Destination"], "readonly"))]
+        args += read_only_bind(mount["Source"], mount["Destination"])
     return args
 
 
