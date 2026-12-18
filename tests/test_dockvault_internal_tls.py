@@ -1297,3 +1297,23 @@ def test_the_design_note_says_who_mounts_tls_and_what_windows_leaves_to_the_oper
     assert "a second one-shot container of the same image gives `tls/` back to the host user" in certificates
     assert "Windows permissions (its access control list), which the tool does not set" in _flat_section(
         design, "## What it does not cover")
+
+
+def test_the_design_note_says_where_it_is_not_proven_and_what_its_limits_are():
+    design = "docs/design/database-and-cache-encryption.md"
+    certificates = _flat_section(design, "## Certificates")
+    # Engines that report themselves as a plain Linux engine get it on, unproven.
+    assert "Colima, OrbStack and Rancher Desktop report themselves as a plain Linux engine" in certificates
+    # Docker Desktop: setup, update and a new volume set leave it off.
+    assert ("setup there writes `INTERNAL_TLS=off`, update leaves a `.env` with no `INTERNAL_TLS` line as it is, and "
+            "a new volume set made from such a `.env` gets off") in certificates
+    # The three-authority cap.
+    assert "three renewals in a row, each followed by a start that failed, push the oldest out" in certificates
+    # An exported line.
+    assert "A line that begins with `export ` (a `.env` also sourced by a shell) is read as Compose reads it" in (
+        _flat_section(design, "## Existing deployments"))
+    assert "(not on Docker Desktop, where they are not proven yet: update leaves them off there and says so)" in (
+        _flat_section("README.md", "### Upgrading to 0.40.0"))
+    limits = _flat_section(design, "## What it does not cover")
+    assert "so on NFS the engine refuses it (and `chcon` fails too)" in limits
+    assert "with `DOCKER_HOST` naming another host's engine, that is not the engine's host" in limits

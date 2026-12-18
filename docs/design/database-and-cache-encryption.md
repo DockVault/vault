@@ -72,14 +72,17 @@ The certificates are made by a short-lived container of the deployment's own ima
 image's `cryptography` library. On a rootful engine it runs as the owner of `tls/`, so the files are the host
 user's (an engine that cannot be asked is taken for a rootful one, except on Windows); on a rootless engine as the
 engine's own user; on Docker Desktop, whose file sharing maps owners itself, as root (the image names no user of its
-own) with only the two capabilities it needs to write into the shared folder. Where Docker made a `tls` folder
+own) with only the two capabilities it needs to write into the shared folder. Colima, OrbStack and Rancher Desktop
+report themselves as a plain Linux engine, so they are treated as one and get encryption on, as a server does,
+without having been tried; what covers them is the switch's proof from the vault's side and its way back. Where Docker made a `tls` folder
 itself, owned by root, a second one-shot container of the same image gives `tls/` back to the host user (below):
 it mounts `tls/` too, and only changes owners. The host needs only
 Docker, on Linux, macOS and Windows alike. A run that is stopped halfway leaves at most a hidden temporary file,
 which the next run removes; every file is written whole and then moved into place. A shared folder that refuses to
 set a file's mode does not stop it: each file is made with its mode, which the umask can only narrow.
 
-Docker Desktop (Windows and macOS) has not been tried yet, so setup there writes `INTERNAL_TLS=off` and says that
+Docker Desktop (Windows and macOS) has not been tried yet, so setup there writes `INTERNAL_TLS=off`, update leaves a
+`.env` with no `INTERNAL_TLS` line as it is, and a new volume set made from such a `.env` gets off; each says that
 `python3 dockvault.py tls on` turns it on once the deployment runs; that switch is proven from the vault's side and
 put back if it fails, as on any host.
 
@@ -101,7 +104,9 @@ put back if it fails, as on any host.
   files. `python3 dockvault.py tls renew` renews everything now and restarts.
 - **A renewed authority never breaks a running deployment, and ends the old one once it runs.** The renewal writes
   before anything is restarted, and the start after it can fail or be stopped. So `tls/ca/ca.pem` holds the new
-  authority first and then the one it replaced (at most three in all). The running vault reads that file at each new
+  authority first and then the one it replaced (at most three in all; three renewals in a row, each followed by a
+  start that failed, push the oldest out, and a database or cache still running on certificates from it is then not
+  trusted until a start brings them up on the new ones). The running vault reads that file at each new
   connection and trusts both the certificates the running database and cache still present and the new ones. Once a
   start, restart, update or `tls renew` that started every container again on the new certificates has come back
   healthy, `dockvault.py` runs the issuer once more (`ensure --drop-previous`): every `ca.pem` then holds the current
@@ -174,7 +179,8 @@ refused by the vault at start and by the tool before it starts anything, since t
 read it as off; so is a word with spaces around it inside quotes (`INTERNAL_TLS=" on"`), which the compose files do
 not trim. So is a `.env` with more than one `INTERNAL_TLS` line: Compose reads the last one and the tool the
 first, and the tool would say the connections are encrypted when they are not. The tool refuses to start, change or
-renew anything until one line is left, and `status` says why.
+renew anything until one line is left, and `status` says why. A line that begins with `export ` (a `.env` also
+sourced by a shell) is read as Compose reads it, as the key after `export`.
 
 An image older than 0.40.0 (going back with update, or a `DOCKVAULT_IMAGE` set by hand) has no certificate maker and
 cannot speak TLS to Redis. The tool knows it by the version the image says it is (its version label; for a local
@@ -260,7 +266,11 @@ a certificate is half way through its life (it renews what is due), then recreat
   database's, the cache's and the vault's containers read it after; the compose files add `:z` to none of their
   mounts. If the maker is refused even so, the tool says SELinux is enforcing and names the command that labels it,
   `chcon -R -t container_file_t tls`, as for the deployment's other mounted folders. A start that finds a file in
-  `tls/` it cannot read says "missing or unreadable".
+  `tls/` it cannot read says "missing or unreadable". Two limits: `:z` needs a filesystem that keeps extended
+  attributes, so on NFS the engine refuses it (and `chcon` fails too), and a host that relied on `virt_use_nfs` then
+  stops at the certificate maker: keep `tls/` on a local filesystem there, or turn this off. And the tool reads
+  `/sys/fs/selinux/enforce` on the host it runs on: with `DOCKER_HOST` naming another host's engine, that is not the
+  engine's host, and the label is added, or left out, by what this host says.
 - **Older PostgreSQL password hashes.** A vault password stored for md5 cannot sign in over the encrypted
   connections, which require `scram-sha-256`; the tool checks before it turns encryption on, and says how to store
   it again.
