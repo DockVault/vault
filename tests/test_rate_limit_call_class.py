@@ -5,16 +5,18 @@ is not valid) by its address: people behind one address do not share a budget, a
 addresses has one budget. A call's signalling and keep-alive (two-person and group calls) is counted in a class of its
 own, the call class, so a six-person group call (a mesh, where each person negotiates with each other one) is not
 refused by the default budget it shared with everything else the page asks; a request to those routes without a valid
-sign-in is counted in the default class, by address, as any other request without one.
+sign-in is counted in the default class, by address, as any other request without one: a token signed with another
+key and an expired one among them, as the server itself verifies them.
 """
-import asyncio
 from collections import defaultdict
+from datetime import timedelta
 
 import pytest
 from starlette.requests import Request
 from starlette.responses import Response
 
-from app.core.config import Settings
+from _async_run import run_coroutine
+from app.core.config import Settings, settings
 from app.core.rate_limiter import (
     API_RATE_LIMIT_CLASSES,
     RateLimitMiddleware,
@@ -51,12 +53,10 @@ class _Counter:
                 "X-RateLimit-Reset": str(reset_time)}
 
 
-@pytest.fixture
-def send(monkeypatch):
-    """send(method, path, account=None, ip=...) -> the status the middleware answers, at the deployment defaults.
-    ``account`` signs the request in (a token naming it); ``bad`` sends a token that is not valid."""
-    monkeypatch.setattr("app.core.security.verify_access_token",
-                        lambda token: {"sub": token[4:]} if token.startswith("tok-") else None)
+def _sender(monkeypatch):
+    """send(method, path, account=None, ip=..., bad=False, token=None) -> the status the middleware answers, at the
+    deployment defaults. ``account`` signs the request in (a token naming it), ``bad`` sends a token that is not
+    valid, ``token`` sends that bearer token."""
     monkeypatch.setattr("app.core.net_utils.client_ip", lambda request: request.client.host)
     counter = _Counter()
     middleware = RateLimitMiddleware(
@@ -72,16 +72,31 @@ def send(monkeypatch):
     async def ok(_request):
         return Response(status_code=200)
 
-    def _send(method, path, account=None, ip="198.51.100.7", bad=False):
+    def _send(method, path, account=None, ip="198.51.100.7", bad=False, token=None):
         headers = []
-        if account or bad:
-            headers.append((b"authorization", b"Bearer " + (b"forged" if bad else b"tok-" + account.encode())))
+        if token or account or bad:
+            bearer = token.encode() if token else b"forged" if bad else b"tok-" + account.encode()
+            headers.append((b"authorization", b"Bearer " + bearer))
         request = Request({"type": "http", "method": method, "path": path, "headers": headers,
                            "client": (ip, 40000), "scheme": "https", "server": ("vault.example", 443)})
-        return asyncio.run(middleware.dispatch(request, ok)).status_code
+        return run_coroutine(middleware.dispatch(request, ok)).status_code
 
     _send.counter = counter
     return _send
+
+
+@pytest.fixture
+def send(monkeypatch):
+    """_sender, with a token read as "tok-" and the account it names (any other token is not valid)."""
+    monkeypatch.setattr("app.core.security.verify_access_token",
+                        lambda token: {"sub": token[4:]} if token.startswith("tok-") else None)
+    return _sender(monkeypatch)
+
+
+@pytest.fixture
+def send_verified(monkeypatch):
+    """_sender, with each token verified as the server verifies it (signature, expiry, audience)."""
+    return _sender(monkeypatch)
 
 
 SIGNAL = "/chat/group-calls/c1/signal"
@@ -146,6 +161,28 @@ def test_a_request_without_a_valid_sign_in_is_counted_by_address_in_the_default_
     assert send("POST", SIGNAL, ip="198.51.100.21") == 200               # another address has its own
     assert send("POST", SIGNAL, "ann", ip="198.51.100.20") == 200        # a signed-in person behind it too
     assert not [key for key in send.counter.counts if key[0] == "rate_limit:api:call" and key[1].startswith("ip:")]
+
+
+def test_a_token_signed_with_another_key_or_expired_gets_the_default_class_of_its_address(send_verified, monkeypatch):
+    from app.core.security import create_access_token, verify_access_token
+
+    with monkeypatch.context() as other_key:
+        other_key.setattr(settings, "jwt_secret_key", "w" * 64)
+        forged = create_access_token({"sub": "ann"})                       # a real token, of another server's key
+    expired = create_access_token({"sub": "ann"}, expires_delta=timedelta(minutes=-5))
+    valid = create_access_token({"sub": "ann"})
+    assert verify_access_token(forged) is None and verify_access_token(expired) is None
+    assert verify_access_token(valid)["sub"] == "ann"
+    # Each names ann; neither is valid, so both are counted by their address, in the default class.
+    statuses = [send_verified("POST", SIGNAL, ip="198.51.100.30", token=(forged, expired)[i % 2])
+                for i in range(DEFAULT[0] + 1)]
+    assert statuses == [200] * DEFAULT[0] + [429]
+    assert send_verified("GET", "/users/me", ip="198.51.100.30") == 429
+    counted = send_verified.counter.counts
+    assert {prefix for prefix, who in counted if not who.startswith("user:")} == {"rate_limit:api:default"}
+    # ann's valid token from that same address has the call class, and her own budget in it.
+    assert send_verified("POST", SIGNAL, ip="198.51.100.30", token=valid) == 200
+    assert counted[("rate_limit:api:call", "user:ann")] == 1
 
 
 def test_a_six_person_group_call_is_not_refused_at_the_defaults(send):
