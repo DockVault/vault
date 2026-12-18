@@ -416,12 +416,14 @@ def test_a_cache_password_that_is_short_or_has_a_control_character_is_refused(tm
         made = []
         monkeypatch.setattr(dv, "run_tls_maker", lambda *a, **k: made.append(a) or (USABLE, None))
         monkeypatch.setattr(dv, "docker_engine_kind", lambda *a, **k: "plain")
+        monkeypatch.setattr(dv, "image_version_label", lambda *a, **k: "development")    # a local build
         monkeypatch.setattr(tool, "_tls_folder_ready", lambda image: str(tmp_path / "tls"))
         assert tool._ensure_internal_tls() is False
         assert (tmp_path / ".env").read_text(encoding="utf-8") == text
         out = capsys.readouterr().out
         assert "REDIS_PASSWORD in .env" in out and "Nothing was started" in out
         assert password.strip('"') not in out
+        assert made == [], "refused before the certificate maker runs: tls/ is left as it was"
     # Turning it on: refused before anything changes.
     text = "COMPOSE_PROFILES=combined\nREDIS_PASSWORD=short-one\n"
     (tmp_path / "on").mkdir()

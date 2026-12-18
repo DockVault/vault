@@ -9382,8 +9382,9 @@ class DockVault:
         An INTERNAL_TLS word the compose files and the vault would read differently is refused. With it off, tls/ that
         cannot be prepared is said and the start goes on (nothing needs it). With it on, parts of tls/ that another
         user owns (Docker makes a missing mounted folder as root when the compose files run without this tool) are
-        given back from a container, or the exact command is said. The certificates come first; only then, the cache
-        needs a password: an empty REDIS_PASSWORD is replaced by a random one (the cache holds nothing that outlives a
+        given back from a container, or the exact command is said. A REDIS_PASSWORD that is too short is refused before
+        anything is made. The certificates come first; only then, the cache needs a password: an empty REDIS_PASSWORD
+        is replaced by a random one (the cache holds nothing that outlives a
         restart, and the vault reads the same line). An image from before 0.40.0 has no certificate maker and cannot
         speak TLS to the cache: the INTERNAL_TLS line is taken out of .env (no line means off, and the next update to
         0.40.0 or later turns it on again), and that is said. False, having said why, when the stack must not start:
@@ -9419,6 +9420,15 @@ class DockVault:
                             "the password in REDIS_PASSWORD, or turn this off (python3 dockvault.py tls off). "
                             "Nothing was started.", "red"))
             return False
+        # Refused before the certificate maker runs, so a refused start leaves tls/ as it was; except for an image that
+        # says it is from before 0.40.0, which does not use the password with TLS (the maker then takes the line out).
+        weak = None if password_missing else redis_password_problem(env.get("REDIS_PASSWORD"))
+        claimed = parse_semver(image_version_label(image)) if weak else None
+        if weak and not (claimed and claimed < INTERNAL_TLS_SINCE):
+            print(pal.paint("  INTERNAL_TLS is on, and REDIS_PASSWORD in .env %s. Set a longer one (an empty line gets "
+                            "a random one), or turn this off (python3 dockvault.py tls off). Nothing was started."
+                            % weak, "red"))
+            return False
         kind = docker_engine_kind()
         answer, why = run_tls_maker(image, tls_dir, force=force, kind=kind)
         if why == "older image":
@@ -9435,12 +9445,6 @@ class DockVault:
                                 "containers is not this host's root and cannot read %s/db and %s/redis. Give those two "
                                 "folders to the mapped user, or turn this off (python3 dockvault.py tls off)."
                                 % (TLS_DIR, TLS_DIR), "yellow"))
-            return False
-        weak = None if password_missing else redis_password_problem(env.get("REDIS_PASSWORD"))
-        if weak:
-            print(pal.paint("  INTERNAL_TLS is on, and REDIS_PASSWORD in .env %s. Set a longer one (an empty line gets "
-                            "a random one), or turn this off (python3 dockvault.py tls off). Nothing was started."
-                            % weak, "red"))
             return False
         if password_missing:
             self._set_env_key(self._env_path(), "REDIS_PASSWORD", gen_hex(24))
