@@ -35,6 +35,7 @@ import ipaddress
 import json
 import os
 import secrets
+import stat
 import sys
 
 # How long each lives, and how close to its end a start renews it: once less than half is left. The lives are long on
@@ -152,6 +153,26 @@ def _folder(path: str, mode: int) -> None:
         os.chmod(path, mode)
     except OSError:
         pass
+
+
+def _open_to_others(path: str) -> bool:
+    """Whether the private key at ``path``, a file of its own, lets its group or other users read or write it."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode) and bool(stat.S_IMODE(info.st_mode) & 0o077)
+
+
+def _tighten(path: str) -> None:
+    """Give a private key kept from an earlier run, or copied in by hand, the mode _write gives one (KEY_MODE) when
+    its group or other users could read it. A link is left as it is, and so is a folder that takes no mode (one
+    shared from another system)."""
+    if _open_to_others(path):
+        try:
+            os.chmod(path, KEY_MODE)
+        except OSError:
+            pass
 
 
 def _sweep(folder: str) -> None:
@@ -311,7 +332,8 @@ def _summary(cert, now) -> dict:
 def status(root: str, now=None) -> dict:
     """What the folder ``root`` holds, read only: for the authority and each server, its dates, or why it cannot be
     used ("missing", "unreadable or not its key", "not issued by the authority", "names", "expired"). ``usable``:
-    every file is there and in date."""
+    every file is there and in date. ``key_open`` on an entry: its private key lets other users read it (it still
+    works: the database and the cache use a copy only they can read; ensure takes it back)."""
     now = _now(now)
     out = {"usable": True, "certificates": {}}
     ca_cert, _ca_key = _load_pair(os.path.join(root, CA_FOLDER, CA_CERT), os.path.join(root, CA_KEY))
@@ -327,6 +349,8 @@ def status(root: str, now=None) -> dict:
             out["usable"] = False
             continue
         entry = _summary(cert, now)
+        if _open_to_others(os.path.join(root, folder, SERVER_KEY) if folder else os.path.join(root, CA_KEY)):
+            entry["key_open"] = True
         if folder is not None:
             if ca_cert is None or not _issued_by(cert, ca_cert):
                 entry["problem"] = "not issued by the authority"
@@ -375,6 +399,7 @@ def ensure(root: str, now=None, force: bool = False, drop_previous: bool = False
     ca_cert, ca_key = _load_pair(ca_cert_path, ca_key_path)
     renew_ca = (force or ca_cert is None or _days_left(ca_cert, now) < CA_RENEW_DAYS
                 or now < _not_before(ca_cert))
+    _tighten(ca_key_path)
     if renew_ca:
         ca_cert, ca_key = make_authority(now)
         # The key first: a certificate whose key is not there yet would read as unusable, never as another's.
@@ -389,6 +414,7 @@ def ensure(root: str, now=None, force: bool = False, drop_previous: bool = False
         path = os.path.join(root, folder)
         _folder(path, PRIVATE_FOLDER)
         cert_path, key_path = os.path.join(path, SERVER_CERT), os.path.join(path, SERVER_KEY)
+        _tighten(key_path)
         cert, _key = _load_pair(cert_path, key_path)
         if (renew_ca or cert is None or not _issued_by(cert, ca_cert) or not _names_match(cert, service)
                 or _days_left(cert, now) < SERVER_RENEW_DAYS or now < _not_before(cert)):

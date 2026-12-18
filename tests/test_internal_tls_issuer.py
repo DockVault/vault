@@ -82,6 +82,23 @@ def test_a_first_ensure_makes_the_authority_and_both_server_certificates(tmp_pat
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_a_key_others_can_read_is_said_and_closed_again_by_the_next_ensure(tmp_path):
+    root = str(tmp_path / "tls")
+    it.ensure(root, now=NOW)
+    keys = [os.path.join(root, "ca-key.pem")] + [os.path.join(root, f, "server-key.pem") for f in it.SERVERS]
+    for key in keys:
+        os.chmod(key, 0o644)                           # as a copy by hand leaves it
+    said = it.status(root, now=NOW)
+    assert said["usable"] is True                       # the servers still work: they read a copy of their own
+    assert {label for label, entry in said["certificates"].items() if entry.get("key_open")} == {
+        "authority", "vault-db", "vault-redis"}
+    result = it.ensure(root, now=NOW)
+    assert result["changed"] == []                       # kept, not made again
+    assert [stat.S_IMODE(os.stat(key).st_mode) for key in keys] == [0o600] * 3
+    assert not [label for label, entry in result["certificates"].items() if entry.get("key_open")]
+
+
 def test_keys_are_only_their_owners_and_the_folders_are_closed(tmp_path):
     root = str(tmp_path / "tls")
     it.ensure(root, now=NOW)

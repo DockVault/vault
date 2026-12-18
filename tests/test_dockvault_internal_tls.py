@@ -904,6 +904,24 @@ def test_update_writes_a_cache_password_wherever_there_is_none(tmp_path, target,
         assert env.get("REDIS_PASSWORD") == before.get("REDIS_PASSWORD")
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_tls_status_says_which_key_others_can_read(tmp_path, monkeypatch, capsys):
+    tool = _tool(tmp_path, "INTERNAL_TLS=on\n")
+    monkeypatch.setattr(dv, "container_running", lambda name: False)
+    for name in dv.TLS_KEYS:
+        path = tmp_path / "tls" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("KEY\n", encoding="utf-8")
+        path.chmod(0o600)
+    (tmp_path / "tls" / "db" / "server-key.pem").chmod(0o640)
+    tool._tls_status()
+    out = capsys.readouterr().out
+    assert "tls/db/server-key.pem can be read by other users" in out and "chmod 600 tls/db/server-key.pem" in out
+    assert "ca-key.pem can be read" not in out and "redis/server-key.pem can be read" not in out
+    assert "KEY" not in out
+    assert dv.tls_keys_open(str(tmp_path / "tls")) == ["tls/db/server-key.pem"]
+
+
 def _args(action):
     import argparse
     return argparse.Namespace(tls_action=action)

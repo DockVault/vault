@@ -3051,6 +3051,28 @@ def tls_dates(tls_dir):
         return {}
 
 
+# The private keys under tls/, as the certificate maker writes them (mode 600).
+TLS_KEYS = ("ca-key.pem", "db/server-key.pem", "redis/server-key.pem")
+
+
+def tls_keys_open(tls_dir):
+    """The private keys under ``tls_dir`` whose mode lets other users of this host read them (their group, or
+    anyone), as tls/... names. [] on Windows, where a file's mode does not say who can read it; a key that cannot be
+    looked at is left out."""
+    import stat as _stat
+    if os.name == "nt":
+        return []
+    found = []
+    for name in TLS_KEYS:
+        try:
+            info = os.lstat(os.path.join(tls_dir, *name.split("/")))
+        except OSError:
+            continue
+        if _stat.S_ISREG(info.st_mode) and _stat.S_IMODE(info.st_mode) & 0o077:
+            found.append("%s/%s" % (TLS_DIR, name))
+    return found
+
+
 def tls_date_warnings(dates, now=None, days=TLS_WARN_DAYS):
     """The certificates in ``dates`` (tls_dates) that end within ``days`` or have ended, each as a sentence. Pure."""
     import datetime as _dt
@@ -9810,6 +9832,9 @@ class DockVault:
         for warning in tls_date_warnings(dates):
             print(pal.paint("  Warning: %s; python3 dockvault.py tls renew makes new ones (a start renews them too)."
                             % warning, "yellow"))
+        for key in tls_keys_open(os.path.join(self.root, TLS_DIR)):
+            print(pal.paint("  Warning: %s can be read by other users of this host (its mode); the next start gives it "
+                            "back mode 600 (or chmod 600 %s)." % (key, key), "yellow"))
         if on and not dates:
             print(pal.paint("  No certificates yet: the next start makes them (or python3 dockvault.py tls renew).",
                             "yellow"))

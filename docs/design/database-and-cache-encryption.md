@@ -62,7 +62,9 @@ public authority is involved.
 private key, and the database never sees the cache's. The database and cache containers start as root (as their
 official images do), copy their key into a memory-only folder owned by their own user (`postgres`, `redis`) with
 mode 600, and then drop to that user; PostgreSQL refuses a key that others can read, and this way the host's file
-modes never have to match a user inside the container.
+modes never have to match a user inside the container. A key whose mode lets other users read it (one copied back
+by hand, for example) is given mode 600 again by the next start, and `python3 dockvault.py tls status` names it
+until then.
 
 The certificates are made by a short-lived container of the deployment's own image
 (`python -m app.core.internal_tls ensure`), with no network, a read-only root, every capability dropped and the
