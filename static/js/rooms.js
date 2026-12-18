@@ -678,9 +678,12 @@
         });
         const hint = el('p', 'text-secondary text-sm',
             'An invitation works once, for the address it names, for seven days. The address must be on the room\'s list.');
+        // Without mail nobody new can prove an address by a code; an address an administrator writes into an account is
+        // the vault's own word, so that account joins from the link while signed in, with no code.
         const noMail = el('div', 'alert alert-warning',
-            'This vault does not send email. Someone new confirms their address with a code sent to it, so only a person '
-            + 'who already has an account here with that address confirmed can join. Set up email to invite anyone else.');
+            'This vault does not send email, so someone new cannot confirm their address with a code. To let someone in '
+            + 'anyway, an administrator of this vault makes their account with their address; they then open the '
+            + 'invitation link while signed in to it. Set up email to invite anyone else.');
         noMail.hidden = !!R.config.mail;
         const list = el('div', 'rooms-invitations');
         renderInvitations(list, invitations);

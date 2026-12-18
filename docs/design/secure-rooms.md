@@ -74,7 +74,9 @@ or the vault emails. Opening it shows a page of its own, before any stored sessi
 address bar at once and is never stored. The invited person asks for a code, which the vault emails to the invited
 address, and then either makes an account (a username and a password) or, already signed in on that browser with the
 same address, joins with that account. The address is therefore always proven. Without mail set up, a new guest
-cannot prove an address; the invitations page says so.
+cannot prove an address by a code; the invitations page says so, and names the way in that remains: an administrator
+of the vault makes the guest's account with that address (an address an administrator writes is confirmed), and the
+guest opens the link signed in to it.
 
 Someone may have signed up with the address and never confirmed it. The page then asks whether that sign-up is theirs
 (sign in with it and join) or not: the new account takes the address, and the sign-up keeps everything else and is told

@@ -191,3 +191,13 @@ def test_a_rooms_vault_opens_from_the_rooms_page_and_back_returns_there():
     # Kept with the account's id, and dropped at sign-out and on going back to the list.
     assert "user: myId()" in _function(rooms, "remember")
     assert "forget()" in _function(rooms, "reset") and "forget()" in _function(rooms, "showList")
+
+
+def test_without_mail_the_invitations_page_names_the_way_in_that_remains():
+    """Without mail the page said only that nobody new could join: it names the way in that remains, an account an
+    administrator makes with the address, used to open the link signed in. The rule that the address is proven
+    stays: the server takes no unproven address (app/core/rooms.py accept_signed_in)."""
+    invitations = re.sub(r"'\s*\+\s*'", "", _function(_read("static", "js", "rooms.js"), "showInvitations"))
+    assert "does not send email" in invitations
+    assert ("an administrator of this vault makes their account with their address; they then open the invitation "
+            "link while signed in to it") in invitations
