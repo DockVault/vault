@@ -82,7 +82,6 @@ def test_a_first_ensure_makes_the_authority_and_both_server_certificates(tmp_pat
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
-@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
 def test_a_key_others_can_read_is_said_and_closed_again_by_the_next_ensure(tmp_path):
     root = str(tmp_path / "tls")
     it.ensure(root, now=NOW)
@@ -99,6 +98,7 @@ def test_a_key_others_can_read_is_said_and_closed_again_by_the_next_ensure(tmp_p
     assert not [label for label, entry in result["certificates"].items() if entry.get("key_open")]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
 def test_keys_are_only_their_owners_and_the_folders_are_closed(tmp_path):
     root = str(tmp_path / "tls")
     it.ensure(root, now=NOW)
@@ -477,3 +477,21 @@ def test_the_authority_cannot_sign_for_another_name(tmp_path):
     cert.verify_directly_issued_by(ca_cert)
     with pytest.raises(ssl.SSLCertVerificationError):
         _handshake(str(tmp_path), "outside", "bank.example", os.path.join(root, "ca", "ca.pem"))
+
+
+def test_each_test_of_posix_file_modes_is_skipped_on_windows_once():
+    # Windows has no POSIX modes (os.chmod sets only the read-only flag there), so a test that reads or sets them
+    # carries the skip, and once: a second copy is noise that hides which test lost its own.
+    import ast
+    import inspect
+    import sys
+    tree = ast.parse(inspect.getsource(sys.modules[__name__]))
+    this = test_each_test_of_posix_file_modes_is_skipped_on_windows_once.__name__
+    for node in tree.body:
+        if not (isinstance(node, ast.FunctionDef) and node.name.startswith("test_")) or node.name == this:
+            continue
+        body = ast.unparse(ast.Module(body=node.body, type_ignores=[]))
+        skips = [d for d in node.decorator_list if "skipif" in ast.unparse(d) and "os.name == 'nt'" in ast.unparse(d)]
+        assert len(skips) <= 1, node.name
+        if "S_IMODE(" in body or "os.chmod(" in body:
+            assert len(skips) == 1, node.name
