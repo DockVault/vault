@@ -12575,11 +12575,15 @@ class DockVault:
             # does, the last log lines are shown, and what runs now and how to go on are said.
             shown = self._tail_logs(self._web_service(profiles))
             env = self._load_env()
-            runs = ("%s (DOCKVAULT_IMAGE in .env)" % env["DOCKVAULT_IMAGE"].strip() if uses_release_image(env)
+            release = uses_release_image(env)
+            runs = ("%s (DOCKVAULT_IMAGE in .env)" % env["DOCKVAULT_IMAGE"].strip() if release
                     else "this checkout's build of %s" % tag)
+            # update builds from the checkout only when --source says so (it does not read .env for it): without it,
+            # the command would pull the published image and put it in place of this checkout's build.
             print(pal.paint("  The deployment now runs %s.%s python3 dockvault.py status says more; once it is fixed, "
-                            "python3 dockvault.py update --tag %s, run again, finishes what is left."
-                            % (runs, " The last log lines are above." if shown else "", tag), "red"))
+                            "python3 dockvault.py update --tag %s%s, run again, finishes what is left."
+                            % (runs, " The last log lines are above." if shown else "", tag,
+                               "" if release else " --source"), "red"))
             raise SystemExit(1)
         env = self._load_env()
         if healthy and internal_tls_due(env, tag) and docker_desktop(docker_engine_kind()):
