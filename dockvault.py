@@ -7979,32 +7979,32 @@ class DockVault:
         # Two people who both hide their network address are both held to the relay, and each one's peer is then the
         # relay's own address, which it refuses unless CALL_RELAY_OWN_ADDRESS names it. Allowed, whatever listens for
         # UDP on that address can be reached through the relay: what does now is shown before the question.
+        # The relay takes only this host's primary IPv4 address there (where its allocations are made), no other.
         relay_own = (a("call_relay_own_address") or "").strip() or None
-        if relay_own == "auto":
-            relay_own = host_primary_ipv4()
-            if relay_own is None:
-                self._fail("--call-relay-own-address auto: this host's primary IPv4 address could not be found; "
-                           "name the address")
-        if relay_own and not relay_own_address_ok(relay_own):
-            self._fail("--call-relay-own-address must be an IPv4 address of this host (not a loopback, link-local or "
-                       "reserved one), or auto")
+        if relay_own:
+            primary = host_primary_ipv4()
+            if primary is None:
+                self._fail("--call-relay-own-address: this host's primary IPv4 address (the one it sends from toward "
+                           "the internet) could not be found, and the relay relays to no other")
+            if relay_own == "auto":
+                relay_own = primary
+            if relay_own != primary:
+                self._fail("--call-relay-own-address must be this host's primary IPv4 address (%s), or auto: the "
+                           "relay relays to no other address of the host" % primary)
         if relay and interactive and not relay_own:
             guess = host_primary_ipv4()
-            if guess:
+            if not guess:
+                print(pal.paint("  This host's primary IPv4 address could not be found, so two people who both hide "
+                                "their network address in calls cannot reach each other.", "yellow"))
+            else:
                 listening = udp_ports_listening_on(guess, read_proc_text("/proc/net/udp"),
                                                    read_proc_text("/proc/net/udp6"))
                 print(pal.paint("  UDP listening on %s now: %s." % (guess, describe_udp_ports(listening, {})),
                                 "grey"))
-            if confirm("Let two people who both hide their network address in calls reach each other? The relay "
-                       "then also relays to this host's own address, over UDP only: whatever listens for UDP there "
-                       "can be reached through it.", pal, default=bool(guess)):
-                while True:
-                    relay_own = ask("This host's address the relay works on (its primary IPv4 address)", pal,
-                                    guess or "").strip()
-                    if relay_own_address_ok(relay_own):
-                        break
-                    print(pal.paint("  an IPv4 address of this host (not a loopback, link-local or reserved one)",
-                                    "red"))
+                if confirm("Let two people who both hide their network address in calls reach each other? The "
+                           "relay then also relays to this host's primary address %s, over UDP only: whatever "
+                           "listens for UDP there can be reached through it." % guess, pal, default=True):
+                    relay_own = guess
         if relay and not relay_own and not interactive:
             print(pal.paint("  Note: two people who both hide their network address in calls cannot reach each other "
                             "until the relay may relay to this host's own address (--call-relay-own-address auto).",
@@ -13368,8 +13368,9 @@ def build_parser():
     sp.add_argument("--call-relay-own-address", dest="call_relay_own_address",
                     help="with --call-relay: let two people who both hide their network address reach each other: "
                          "the relay may relay to this host's own address (UDP only; whatever listens for UDP there "
-                         "can then be reached through it). An IPv4 address of this host, or auto for its primary "
-                         "one; written as CALL_RELAY_OWN_ADDRESS")
+                         "can then be reached through it). This host's primary IPv4 address (the one it sends from "
+                         "toward the internet; the relay takes no other), or auto for it; written as "
+                         "CALL_RELAY_OWN_ADDRESS")
     sp.add_argument("--admin-api-port", dest="admin_api_port", type=int,
                     help="the port inside the container the administration listens on while it runs on demand "
                          "(8001 by default)")

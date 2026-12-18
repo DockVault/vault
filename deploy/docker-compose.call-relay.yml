@@ -24,9 +24,10 @@
 # 10.0.0.0-10.255.255.255).
 #
 # Two people who both hide their network addresses (both held to the relay) reach each other only through the
-# relay's own address, which it refuses unless CALL_RELAY_OWN_ADDRESS names it (one IPv4 address of this host, the
-# one its allocations are made on; dockvault.py setup offers this host's primary address). Anything listening for
-# UDP on that address can then be reached through the relay: `python3 dockvault.py status` lists it.
+# relay's own address, which it refuses unless CALL_RELAY_OWN_ADDRESS names it: this host's primary IPv4 address (the
+# one it sends from toward the internet), where its allocations are made; any other address of the host is refused.
+# dockvault.py setup offers it. Anything listening for UDP on that address can then be reached through the relay:
+# `python3 dockvault.py status` lists it.
 
 services:
   call-relay:
@@ -151,19 +152,25 @@ services:
           # Two people both held to the relay: each one's peer is then the relay itself, at the address its
           # allocations are made on (coturn takes CALL_RELAY_EXTERNAL_IP for that address), which is refused above.
           # CALL_RELAY_OWN_ADDRESS allows that one address and nothing else, over UDP only (no-tcp-relay), and only
-          # when it is an IPv4 address of this host's interfaces other than a loopback one. Whatever listens for UDP
-          # on it, or on every address, can then be reached through the relay (python3 dockvault.py status lists it).
+          # when it is this host's primary IPv4 address: the one the host sends from toward the internet, where
+          # browsers that reach the relay from outside reach it. Any other address of the host (a Docker bridge's,
+          # a second network's) is refused: what listens there would be opened and no call needs it. Whatever
+          # listens for UDP on the primary address, or on every address, can then be reached through the relay
+          # (python3 dockvault.py status lists it).
           own_peer=$${CALL_RELAY_OWN_ADDRESS}
           if [ -n "$$own_peer" ]; then
+            primary=$$(ip -4 route get 192.0.2.1 2>/dev/null \
+              | awk '{ for (i = 1; i < NF; i++) if ($$i == "src") { print $$(i + 1); exit } }')
+            own_ok=
             case "$$own_peer" in
-              *[!0-9.]* | 127.*) own_ok= ;;
-              *) case " $$ifaces " in *" $$own_peer "*) own_ok=1 ;; *) own_ok= ;; esac ;;
+              *[!0-9.]* | 127.*) ;;
+              *) case " $$ifaces " in *" $$own_peer "*) [ "$$own_peer" != "$$primary" ] || own_ok=1 ;; esac ;;
             esac
             if [ -n "$$own_ok" ]; then
               echo "allowed-peer-ip=$$own_peer"
               echo "call relay: relays to this host's own address $$own_peer over UDP, so two people both held to the relay reach each other" >&2
             else
-              echo "call relay: CALL_RELAY_OWN_ADDRESS is not an IPv4 address of this host (other than a loopback one), not used: $$own_peer" >&2
+              echo "call relay: CALL_RELAY_OWN_ADDRESS is not this host's primary IPv4 address ($${primary:-none found}), not used: $$own_peer" >&2
             fi
           fi
           # The ranges CALL_RELAY_ALLOWED_PEERS opens (IPv4 only), less every address of the host: in coturn an

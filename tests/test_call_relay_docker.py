@@ -92,15 +92,17 @@ def network():
 
 
 @contextmanager
-def relay(network, **env):
-    """The relay as the compose file starts it, with ``env`` over its defaults; yields (secret, logs())."""
+def relay(network, attach=None, **env):
+    """The relay as the compose file starts it, with ``env`` over its defaults; yields (secret, logs()). ``attach``
+    (a network's name, an address on it) gives it a second network before it starts, one with no route out."""
     service = _service()
     secret = secrets.token_hex(32)
     values = {**_defaults(service), "CALL_TURN_SECRET": secret, "CALL_RELAY_HOST": "relay.test",
               "CALL_RELAY_MIN_PORT": "49160", "CALL_RELAY_MAX_PORT": "49199", **env}
     name = f"{PREFIX}-{secrets.token_hex(3)}"
-    args = ["docker", "run", "-d", "--name", name, "--network", network["name"], "--ip", network["relay"],
-            "--user", service["user"], "--cap-drop", "ALL"]
+    args = ["docker", "create"] if attach else ["docker", "run", "-d"]
+    args += ["--name", name, "--network", network["name"], "--ip", network["relay"],
+             "--user", service["user"], "--cap-drop", "ALL"]
     if network["v6"]:
         args += ["--ip6", network["relay6"]]
     if service.get("read_only"):
@@ -118,6 +120,11 @@ def relay(network, **env):
     try:
         started = run(args, timeout=300)
         assert started.returncode == 0, started.stderr[-800:]
+        if attach:
+            joined = run(["docker", "network", "connect", "--ip", attach[1], attach[0], name], timeout=60)
+            assert joined.returncode == 0, joined.stderr[-800:]
+            started = run(["docker", "start", name], timeout=120)
+            assert started.returncode == 0, started.stderr[-800:]
 
         def logs():
             out = run(["docker", "logs", name], timeout=60)
@@ -236,12 +243,41 @@ def test_two_people_both_held_to_the_relay_reach_each_other_only_through_its_own
             assert c.allocate().relayed[0] == public
             c.refresh(0)
         assert _relay_to_relay(network, secret), logs()[-1500:]
-    # Anything but one address of the relay's own interfaces is not used, and says so.
+    # Anything but the relay's primary address is not used, and says so.
     for wrong in ("10.0.0.9", "127.0.0.1", f"{network['relay']} 10.0.0.4", "10.0.0.0-10.255.255.255", public):
         with relay(network, CALL_RELAY_OWN_ADDRESS=wrong) as (secret, logs):
             assert not _relay_to_relay(network, secret), wrong
             assert _refused(network, secret, "10.0.0.4"), wrong
-            assert "CALL_RELAY_OWN_ADDRESS is not an IPv4 address of this host" in logs(), wrong
+            assert "CALL_RELAY_OWN_ADDRESS is not this host's primary IPv4 address" in logs(), wrong
+    # Nor another address of its own interfaces (a Docker bridge's, a second network's): what listens there stays shut.
+    with _second_network() as (other, address):
+        with relay(network, attach=(other, address), CALL_RELAY_OWN_ADDRESS=address) as (secret, logs):
+            said = logs()
+            assert f"CALL_RELAY_OWN_ADDRESS is not this host's primary IPv4 address ({network['relay']})" in said, said
+            assert _refused(network, secret, address)
+            assert not _relay_to_relay(network, secret)
+
+
+@contextmanager
+def _second_network():
+    """A network of the test's own with no route out (Docker's --internal): (its name, an address on it)."""
+    name = f"{PREFIX}-{secrets.token_hex(3)}"
+    made = False
+    try:
+        for _try in range(6):
+            v4 = ipaddress.ip_network(f"11.{random.randint(1, 254)}.{random.randint(0, 255)}."
+                                      f"{8 * random.randint(0, 31)}/29")
+            made = run(["docker", "network", "create", "--internal", "--subnet", str(v4), name],
+                       timeout=60).returncode == 0
+            if made:
+                break
+        if not made:
+            pytest.skip("could not make a second test network")
+        yield name, str(v4.network_address + 2)
+    finally:
+        if made:
+            run(["docker", "network", "rm", name], timeout=60)
+            assert run(["docker", "network", "inspect", name], timeout=60).returncode != 0, "network left behind"
 
 
 def _in_use(logs, span) -> int:

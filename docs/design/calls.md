@@ -137,8 +137,11 @@ again within 15 s.
   itself, at the address it makes its allocations on (behind a 1:1 NAT coturn reads a peer at
   `CALL_RELAY_EXTERNAL_IP` as that address), which the relay refuses as an address of the host (and, inside a private
   network, as a private range). Such a call connects only when `CALL_RELAY_OWN_ADDRESS` names that one address. The
-  relay uses it only when it is an IPv4 address of the host's interfaces other than a loopback one: one address, never
-  a range. Decided: a setting, empty in the compose file, so an upgrade opens nothing by itself; `dockvault.py setup`
+  relay uses it only when it is the host's primary IPv4 address (the source address of its route toward the
+  internet, asked of the routing table as the relay starts), where its allocations are made: one address, never a
+  range. Any other address of the host (a Docker bridge's gateway, a second network's) is refused and logged: no call
+  reaches the relay there, and allowing it would open what listens on it, such as services bound for containers
+  only. Decided: a setting, empty in the compose file, so an upgrade opens nothing by itself; `dockvault.py setup`
   offers the host's primary IPv4 address (the one it sends from toward the internet, where browsers that reach the
   relay from outside reach it), shows first what listens for UDP there, and answers yes by default when it found an
   address, since hiding addresses does not work without it; an unattended setup leaves it off unless

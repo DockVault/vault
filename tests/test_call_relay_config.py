@@ -191,19 +191,21 @@ def _setup(tmp_path, *flags):
 
 
 def test_an_unattended_setup_allows_the_relays_own_address_only_when_named(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(dv, "host_primary_ipv4", lambda: "10.0.0.5")
     assert _setup(tmp_path)["call_relay_own_address"] is None
     assert "--call-relay-own-address auto" in capsys.readouterr().out
     cfg = _setup(tmp_path, "--call-relay-own-address", "10.0.0.5")
     assert cfg["call_relay_own_address"] == "10.0.0.5"
     assert "CALL_RELAY_OWN_ADDRESS=10.0.0.5" in "\n".join(dv.build_env_lines(cfg))
-    monkeypatch.setattr(dv, "host_primary_ipv4", lambda: "10.0.0.7")
-    assert _setup(tmp_path, "--call-relay-own-address", "auto")["call_relay_own_address"] == "10.0.0.7"
-    for wrong in ("127.0.0.1", "10.0.0.0-10.0.0.9", "vault.example.com"):
+    assert _setup(tmp_path, "--call-relay-own-address", "auto")["call_relay_own_address"] == "10.0.0.5"
+    # Only the primary address: another of the host's (a Docker bridge's, a second network's) the relay refuses.
+    for wrong in ("172.17.0.1", "10.0.0.6", "127.0.0.1", "10.0.0.0-10.0.0.9", "vault.example.com"):
         with pytest.raises(SystemExit):
             _setup(tmp_path, "--call-relay-own-address", wrong)
     monkeypatch.setattr(dv, "host_primary_ipv4", lambda: None)
-    with pytest.raises(SystemExit):
-        _setup(tmp_path, "--call-relay-own-address", "auto")
+    for given in ("auto", "10.0.0.5"):
+        with pytest.raises(SystemExit):
+            _setup(tmp_path, "--call-relay-own-address", given)
 
 
 @pytest.mark.parametrize("yes", [True, False])
@@ -213,14 +215,14 @@ def test_an_interactive_setup_shows_what_listens_and_offers_the_primary_address(
     def fake_ask(prompt, pal, default=None):
         if prompt.startswith("Public DNS name"):
             return "vault.example.com"
-        if prompt.startswith("This host's address the relay works on"):
-            return default
+        assert not prompt.startswith("This host's address"), "only the primary address is taken: none is asked"
         return default or ""
 
     def fake_confirm(prompt, pal, default=True):
         if prompt.startswith("Run a call relay"):
             return True
         if prompt.startswith("Let two people who both hide"):
+            assert "this host's primary address 10.0.0.5" in prompt
             asked.append(default)
             return yes
         return default
@@ -235,6 +237,21 @@ def test_an_interactive_setup_shows_what_listens_and_offers_the_primary_address(
     assert asked == [True]                                     # yes by default, an address having been found
     assert cfg["call_relay_own_address"] == ("10.0.0.5" if yes else None)
     assert "UDP listening on 10.0.0.5 now: 3478 (the relay)" in capsys.readouterr().out
+
+
+def test_an_interactive_setup_without_a_primary_address_does_not_offer_it(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(dv, "ask", lambda prompt, pal, default=None:
+                        "vault.example.com" if prompt.startswith("Public DNS name") else default or "")
+    monkeypatch.setattr(dv, "ask_secret", lambda *a, **k: "Strong-Pass-1234")
+    asked = []
+    monkeypatch.setattr(dv, "confirm", lambda prompt, pal, default=True:
+                        asked.append(prompt) or prompt.startswith("Run a call relay"))
+    monkeypatch.setattr(dv, "host_primary_ipv4", lambda: None)
+    monkeypatch.setattr(dv, "relay_address_guess", lambda host: None)
+    cfg = dv.DockVault(dv.Palette(False), root=str(tmp_path))._collect_setup_config(argparse.Namespace())
+    assert cfg["call_relay_own_address"] is None
+    assert not [prompt for prompt in asked if prompt.startswith("Let two people who both hide")]
+    assert "primary IPv4 address could not be found" in capsys.readouterr().out
 
 
 # --------------------------------------------------------------------------- quota, ports and lifetime
