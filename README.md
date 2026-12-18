@@ -129,11 +129,19 @@ links in notices) are built on it and never on a request's `Host` header, so wit
 invitation email is sent (an administrator copies invitation and reset links instead). The first entry that is not a wildcard is the base of every emailed link, so make it the address people open in their browser: a bare name means `https://name`; when people use another port, or plain http, write that entry as the full origin (`https://name:8443`). Behind a reverse proxy or port forwarding, that is the proxy's or the forwarded address (usually the bare name), not the port the vault publishes. The Host check reads each entry's host name without its scheme or port; a wildcard is never the link base; an entry with no host name stops the vault at start, naming it; IPv6 literals and `0.0.0.0` match no request.
 
 ```bash
-cp .env.example .env      # then edit it: set ENCRYPTION_KEY, JWT_SECRET_KEY, VAULT_DB_PASSWORD,
+cp .env.example .env      # then edit it: set ENCRYPTION_KEY, JWT_SECRET_KEY, VAULT_DB_PASSWORD, REDIS_PASSWORD,
                           # and a strong ADMIN_PASSWORD (boot is refused with the shipped placeholder)
 # ...put your TLS cert + key at ./certs/cert.pem and ./certs/key.pem...
+# ...make the database's and the cache's certificates in ./tls (see below)...
 docker compose -f docker-compose.secure.yml up -d --build
 ```
+
+`.env.example` has `INTERNAL_TLS=on`: the vault's connections to PostgreSQL and Redis are encrypted and checked
+against certificates of the deployment's own authority, in `./tls`, and Redis then refuses to start without
+`REDIS_PASSWORD`. Make those files once, and again before half their life is gone (they last five years; the
+authority ten), with the image the deployment runs; the commands are in
+[the design note](docs/design/database-and-cache-encryption.md#existing-deployments) ("By hand, without the tool").
+`dockvault.py` does all of this itself. `INTERNAL_TLS=off` runs them unencrypted, as before 0.40.0.
 
 To run a **published release** instead of building, point `DOCKVAULT_IMAGE` at its tag and pull —
 no `--build`:
@@ -472,7 +480,13 @@ python dockvault.py status     # containers, health, ports, and whether .env is 
 python dockvault.py stop       # stop the containers, KEEP them (fast restart); data volumes untouched
 python dockvault.py down       # stop + REMOVE the containers (clears their secrets from Docker); asks first
 python dockvault.py restart    # recreate (down + start), health-checked; picks up .env changes
+python dockvault.py tls        # whether the connections to the database and the cache are encrypted, and until when
 ```
+
+`python dockvault.py tls on` turns that encryption on for a running deployment (and puts the line back if the
+vault does not come back with it), `tls off` turns it off, and `tls renew` makes a new authority and certificates
+now. Every `setup`, `start`, `restart` and `update` already makes what is missing and renews what has less than half
+its life left; the vault's administration pages and `status` warn 60 days before one ends.
 
 `stop` mirrors `docker compose stop` (the containers stay, so their secrets stay in Docker's on-disk
 config); `down` mirrors `docker compose down` (the containers are removed, clearing those secrets — it
@@ -851,6 +865,19 @@ path `DOCKVAULT_IMAGE` describes — pulling a release-image deployment, rebuild
 it never replaces a published image with a local build. The `build:` path stays in the compose
 files, so you can always build your own (modified) image, which the AGPL license requires you be
 able to do.
+
+### Upgrading to 0.40.0
+
+- **Encrypted connections to the database and the cache:** `python dockvault.py update` turns them on once 0.40.0
+  reports healthy, where `.env` has no `INTERNAL_TLS` line: the certificates in `./tls`, a random `REDIS_PASSWORD`
+  if there is none (update writes one wherever there is none, encrypted or not), and a restart, which the vault
+  itself must then prove (it reaches the database over an encrypted connection, and the cache). If it does not, the
+  `INTERNAL_TLS` line is put back and the deployment restarted unencrypted, on 0.40.0; an interrupted switch is
+  finished or undone by the next `start`. A vault password the database still stores for md5, or `pg_hba.conf` rules
+  of your own, stop the automatic switch with what to do. A deployment upgraded by hand runs unencrypted until it is
+  turned on (`python dockvault.py tls on`, or the steps in
+  [the design note](docs/design/database-and-cache-encryption.md#existing-deployments)). Going back below 0.40.0
+  takes the `INTERNAL_TLS` line out, so the next update to 0.40.0 or later turns it on again.
 
 ### Upgrading to 0.34.0
 
@@ -1233,6 +1260,9 @@ The [hardening guide](docs/guides/hardening.md#sign-in-passkeys-and-single-sign-
   script. Where the vault serves HTTPS itself, it agrees each connection's keys with the hybrid post-quantum
   exchange `X25519MLKEM768` whenever the browser offers it; behind a reverse proxy, the proxy decides
   (see [Post-quantum key exchange](#post-quantum-key-exchange) below, and `python dockvault.py status`).
+  Inside the deployment, with `INTERNAL_TLS=on` (the default for a new setup), the vault reaches PostgreSQL and
+  Redis over TLS 1.3 only, checks their certificates against the deployment's own authority, and Redis requires a
+  password ([design note](docs/design/database-and-cache-encryption.md)).
   SFTP uses SSH host keys, and agrees its session keys with the hybrid post-quantum exchange
   `mlkem768x25519-sha256` (ML-KEM-768 with X25519) whenever the client lists it first (the client's order
   decides, and OpenSSH 9.9 and later list it first). That is `SFTP_KEX_POLICY=default`;
@@ -1302,7 +1332,8 @@ them, but a README-only reader can miss them (the off-host key backup is always 
   Nothing in front of the vault may rewrite its pages, scripts or styles (minify them, or add code to them)
   either: the pages name the hash of each, and a browser refuses one that differs.
 - **Restrict network exposure:** publish only the web/API (and SFTP if used) ports; keep Postgres/Redis on the
-  internal network. Set `REDIS_PASSWORD` for defense-in-depth.
+  internal network. Keep `INTERNAL_TLS=on` with a `REDIS_PASSWORD`: the vault then reaches both over TLS, checking
+  their certificates, and Redis answers no one without the password.
 - **Set `ALLOWED_HOSTS`** to the name people reach the vault by. It rejects a forged `Host` header, and every
   emailed link (a password reset, an invitation, the links in notices) is built on it: without it, self-service
   password reset sends nothing and invitations are not emailed. The first entry that is not a wildcard is the base of every emailed link, so make it the address people open in their browser: a bare name means `https://name`; when people use another port, or plain http, write that entry as the full origin (`https://name:8443`). Behind a reverse proxy or port forwarding, that is the proxy's or the forwarded address (usually the bare name), not the port the vault publishes. The Host check reads each entry's host name without its scheme or port; a wildcard is never the link base; an entry with no host name stops the vault at start, naming it; IPv6 literals and `0.0.0.0` match no request.

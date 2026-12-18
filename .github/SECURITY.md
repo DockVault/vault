@@ -90,6 +90,10 @@ Use the hardened production path, not the local-trial default:
   `./setup-secure.sh` / `.ps1` scripts still work — they are retired shims that launch it.
 - Set your **own** strong secrets in `.env`; never reuse the placeholders in
   `.env.example`. The application refuses to boot with placeholder secrets in production.
+- Keep `INTERNAL_TLS=on` (what `dockvault.py setup` writes, and what `dockvault.py update`
+  turns on from 0.40.0): the vault then reaches PostgreSQL and Redis over TLS 1.3 only,
+  checks their certificates against the deployment's own authority, and Redis requires
+  `REDIS_PASSWORD`. See `docs/design/database-and-cache-encryption.md`.
 - Always run behind TLS. Do not expose the plaintext HTTP listener to an untrusted
   network.
 

@@ -72,6 +72,12 @@ within a fixed overhead) and when it changed stay visible to whoever holds the d
   [Post-quantum HTTPS](#post-quantum-https) below says how to check a proxy.
 - **Publish only what is used:** the web port, and the SFTP port only if SFTP is used. Keep PostgreSQL and Redis on
   the internal network; set `REDIS_PASSWORD` and `ALLOWED_HOSTS`.
+- **Encrypt the connections to the database and the cache.** `INTERNAL_TLS=on` (what setup writes, and what update
+  turns on) makes PostgreSQL and Redis serve TLS 1.3 only, with certificates from the deployment's own authority in
+  `tls/` beside `.env`, which the vault checks; Redis then requires `REDIS_PASSWORD`. `python dockvault.py tls`
+  says whether it is on and until when the certificates run; back up `tls/` with `.env` or let the next start make
+  new ones. [Encrypted connections to the database and the cache](../design/database-and-cache-encryption.md) says
+  what it covers and what it does not.
 - **Post-quantum SFTP.** `SFTP_KEX_POLICY` takes two values. `default` (also what you get with no value) agrees
   the hybrid ML-KEM exchange with every client that lists it first; the client's order decides (OpenSSH 9.9 and
   later list it first). `pq-required` refuses clients without it. Before you set `pq-required`, look in the log

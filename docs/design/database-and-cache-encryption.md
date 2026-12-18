@@ -40,18 +40,22 @@ The rule: helpful security is on by default unless it is an edge case or cannot 
   updated by the tool (an older `.env`, or a deployment provisioned by other means) working as before; the
   compose files read a missing line as `off` too.
 - `.env.example` ships `INTERNAL_TLS=on`.
+- `python3 dockvault.py update` to 0.40.0 or later writes a random `REDIS_PASSWORD` wherever `.env` has none, and
+  turns encryption on where `.env` has no `INTERNAL_TLS` line (below).
 
 ## Certificates
 
-Each installation has its own private certificate authority, made by `dockvault.py` on the host. Nothing is
-downloaded and no public authority is involved.
+Each installation has its own private certificate authority, made on the host at setup. Nothing is downloaded and no
+public authority is involved.
 
 | File (beside `.env`) | What | Mode | Mounted into |
 | --- | --- | --- | --- |
 | `tls/ca-key.pem` | the authority's private key | 600 | nothing (only the one-shot container that issues) |
-| `tls/ca/ca.pem` | the authority's certificate | 644 | the vault containers, read-only, at `/app/tls` |
+| `tls/ca/ca.pem` | the authority's certificate, then any it replaced lately (below) | 644 | the vault containers, read-only, at `/app/tls` |
+| `tls/ca/vault-db.pem`, `vault-redis.pem` | copies of the two server certificates (no key), so the vault can warn before one ends | 644 | the same |
 | `tls/db/server.pem`, `server-key.pem`, `ca.pem` | the database's certificate and key | 644 / 600 | `vault-db`, read-only, at `/tls` |
 | `tls/redis/server.pem`, `server-key.pem`, `ca.pem` | the cache's certificate and key | 644 / 600 | `vault-redis`, read-only, at `/tls` |
+| `tls/dates.json` | each certificate's dates (names and dates only) | 644 | nothing; `dockvault.py status` reads it |
 
 `tls/` itself is 700, `tls/db` and `tls/redis` 700. Each container sees only its own folder: the vault never sees a
 private key, and the database never sees the cache's. The database and cache containers start as root (as their
@@ -61,52 +65,124 @@ modes never have to match a user inside the container.
 
 The certificates are made by a short-lived container of the deployment's own image
 (`python -m app.core.internal_tls ensure`), with no network, a read-only root, every capability dropped and the
-host user's id (the owner of `tls/`), using the image's `cryptography` library. The host needs only Docker, on
-Linux, macOS and Windows alike.
+image's `cryptography` library. On a rootful engine it runs as the owner of `tls/`, so the files are the host
+user's; on a rootless engine as the engine's own user; on Docker Desktop, whose file sharing maps owners itself, as
+the image's user with only the two capabilities it needs to write into the shared folder. The host needs only
+Docker, on Linux, macOS and Windows alike. A run that is stopped halfway leaves at most a hidden temporary file,
+which the next run removes; every file is written whole and then moved into place.
 
-- **The authority:** valid 3 years. It may only sign for `vault-db`, `vault-redis`, `localhost` and `127.0.0.1`
+- **The authority:** valid 10 years. It may only sign for `vault-db`, `vault-redis`, `localhost` and `127.0.0.1`
   (a critical name constraint), and only end certificates (path length 0).
-- **The database and cache certificates:** valid 1 year, for their service name plus `localhost` and `127.0.0.1`
+- **The database and cache certificates:** valid 5 years, for their service name plus `localhost` and `127.0.0.1`
   (the checks inside the container), for server authentication only.
+- **Why so long.** Nothing revokes these certificates (there is no revocation list and no responder), so a short
+  life would not end a stolen key any sooner than a renewal does. The authority can sign only for the two service
+  names and the local names, its key never leaves `tls/` on the host, and the servers are reached only on the
+  deployment's own network: whoever could take the key from there already holds `.env`. What a short life adds is an
+  outage. Docker restarts the containers after a reboot without running the renewal, so a deployment that is left
+  alone would lose its database the day a certificate ends.
 - **Renewal:** every `setup`, `start`, `restart` and `update` runs the issuer before it starts the containers. It
-  makes what is missing, renews a server certificate with fewer than 90 days left, and renews the authority (and so
-  both certificates) with fewer than 180 days left; the containers it then starts read the new files. A deployment
-  restarted at least every nine months never meets an expired certificate. `python3 dockvault.py tls renew` renews
-  everything now and restarts; `python3 dockvault.py tls status` (and `status`) show the dates and warn when one
-  is near its end.
-- A certificate that expires while the vault runs breaks new connections, not open ones: the vault's pool opens a
-  connection when it needs one, so expect errors after the date. `status` warns 30 days ahead.
+  makes what is missing and renews a certificate once less than half of its life is left (the servers' after two and
+  a half years, the authority, and with it both servers, after five); the containers it then starts read the new
+  files. `python3 dockvault.py tls renew` renews everything now and restarts.
+- **A renewed authority never breaks a running deployment.** The renewal writes before anything is restarted, and
+  the start after it can fail or be stopped. So `tls/ca/ca.pem` holds the new authority first and then the one it
+  replaced, for as long as that one is in date and the new one is younger than 90 days (at most three in all). The
+  running vault reads that file at each new connection and trusts both the certificates the running database and
+  cache still present and the new ones; after 90 days the old authority is left out.
+- **Warnings.** The vault warns its administrators 60 days before any of the three ends: a banner on the
+  administration pages with the date and what to run, and a warning in its log once a day. `/health` carries one word
+  for it (`ok`, `ending`, `ended`, `not yet valid` or `unreadable`), never a date. `python3 dockvault.py tls status`
+  (and `status`) show the dates and warn from the same day.
+- A certificate that ends while the vault runs breaks new connections, not open ones: the vault's pool opens a
+  connection when it needs one, so expect errors after the date.
+
+The database's health check (`pg_isready`) still goes over the container's own local socket: it says the server is
+up, as before. The cache's health check connects over TLS, by the name in its certificate, with the password.
 
 ## Existing deployments
 
-`python3 dockvault.py update`, moving to a release that has this (0.40.0 or later), turns it on when `.env` has no
-`INTERNAL_TLS` line:
+`python3 dockvault.py update`, moving to a release that has this (0.40.0 or later), first writes a random
+`REDIS_PASSWORD` wherever `.env` has none (and gives none from a file), whether the connections end up encrypted or
+not: the cache then answers no one without it, and every release reads that line. The update itself then runs as
+before, unencrypted. Once the new version reports healthy, and `.env` has no `INTERNAL_TLS` line, it turns
+encryption on:
 
-1. It pulls (or builds) the new image, as before.
-2. It writes a random `REDIS_PASSWORD` if `.env` has none, and `INTERNAL_TLS=on`.
-3. It makes the authority and the certificates with the new image.
-4. It recreates the services: Compose starts PostgreSQL and Redis first, waits until each answers its health
-   check (over TLS), then the vault.
-5. It waits for the vault to report healthy, which needs the database and the cache.
+1. **What would make it fail, or change something else, first.** It asks the running database two things over its
+   local socket. If the vault's password is still stored in the older md5 form (a database first made with
+   `password_encryption=md5`), the encrypted connections, which require `scram-sha-256`, could not sign in: it stops,
+   changes nothing, and gives the command that stores the password again
+   (`docker exec -it vault-db psql -U sftp_user -d sftp_db -c '\password sftp_user'`, then `VAULT_DB_PASSWORD` from
+   `.env`). If the data folder's `pg_hba.conf` has rules the image does not write itself, it names their lines: while
+   encryption is on the database uses its own rules instead (TLS and a password for every network connection, its
+   local socket as before), so a client those lines let in (a backup or reporting role) must then connect that way.
+   Update leaves the switch to the operator in that case; `tls on` says the same and goes ahead.
+2. **The certificates,** made with the image that runs, before anything in `.env` changes. If they cannot be made,
+   nothing is changed.
+3. **A marker** beside them, `tls/switching.json`, holding what `INTERNAL_TLS` was (no line, or `off`).
+4. **`INTERNAL_TLS=on`** in `.env` (and a random `REDIS_PASSWORD` if there is still none). Every other line of `.env`
+   is kept as it was.
+5. **The recreate:** Compose starts PostgreSQL and Redis first, waits until each answers its health check, then the
+   vault.
+6. **The proof, from inside the vault.** Reporting healthy is not enough: the vault stays up through a cache outage.
+   The tool runs `python -m app.core.internal_tls probe` in the vault's web container, with the vault's own settings:
+   a query must reach the database over a connection the database says is encrypted (`pg_stat_ssl`), and the cache
+   must answer a ping. Then it asks the database whether every connection of the vault uses TLS. Once all of that
+   holds, the marker is removed.
 
-If the vault does not come back, update puts `INTERNAL_TLS` and `REDIS_PASSWORD` back as they were, starts the
-deployment again without encryption, says so, and leaves the new version in place. The data is never touched:
-PostgreSQL keeps its data folder (only how it accepts connections changes), and Redis holds only a cache.
+If any of it fails, the tool puts the `INTERNAL_TLS` line back as the marker says (removed, or `off`), removes the
+marker, starts the deployment again without encryption, says why with the last log lines, and leaves the new
+version in place. A `REDIS_PASSWORD` it wrote stays: it works without encryption too. The data is never touched:
+PostgreSQL keeps its data folder (only how it accepts connections changes), and Redis holds only a cache. If the run
+is interrupted after step 3 (the terminal closed, the host restarted), the next `python3 dockvault.py start` or
+`restart` finds the marker and finishes the same check, keeping encryption on when it is proven and putting the line
+back when not.
 
-An explicit `INTERNAL_TLS=off` is kept: update says the connections are not encrypted and how to turn them on.
-Going back to a release older than 0.40.0 sets `INTERNAL_TLS=off` first (an older vault cannot speak TLS to
-Redis), and says so.
+An explicit `INTERNAL_TLS=off` is kept: update says the connections are not encrypted and how to turn them on. The
+words are those the compose files read: on, true, 1 or yes; off, false, 0 or no. Any other word (`y`, `enabled`) is
+refused by the vault at start and by the tool before it starts anything, since the database and the cache would
+read it as off.
 
-By hand, without update: `python3 dockvault.py tls on` does steps 2 to 5 for the version already running, and
-`python3 dockvault.py tls off` undoes it. An operator who drives Compose directly runs `python3 dockvault.py tls
-renew` once (it makes the files), sets `INTERNAL_TLS=on` and a `REDIS_PASSWORD` in `.env`, and runs
-`docker compose -f docker-compose.secure.yml up -d --force-recreate`.
+An image older than 0.40.0 (going back with update, or a `DOCKVAULT_IMAGE` set by hand) has no certificate maker and
+cannot speak TLS to Redis. The tool knows it by the version the image says it is (its version label; for a local
+build, which says none, by the maker's absence). The start then takes the `INTERNAL_TLS` line out of `.env` (no line
+means off), says so, and starts it unencrypted; the next update to 0.40.0 or later turns it on again. It does not
+write `off`, which every later update would keep. An image that says it is 0.40.0 or later and has no maker is
+reported as broken, and nothing is started.
+
+By hand, with the tool: `python3 dockvault.py tls on` does steps 1 to 6 for the version already running (and puts
+the line back the same way), `python3 dockvault.py tls off` turns it off and restarts, and
+`python3 dockvault.py tls status` shows where it stands.
+
+If the compose files were once run without the tool, Docker made the missing `tls` folders itself, owned by root.
+With encryption off that stops nothing. With it on, the tool gives them back to the host user from a container of
+the deployment's own image (no network, only the capabilities that takes), or, where it cannot (a rootless engine),
+says the command: `sudo chown -R "$(id -u):$(id -g)" tls`.
+
+By hand, without the tool: put `INTERNAL_TLS=on` and a `REDIS_PASSWORD` (any long random string) in `.env`, make the
+files with the deployment's image, and recreate:
+
+```bash
+mkdir -p tls/ca tls/db tls/redis && chmod 700 tls tls/db tls/redis && chmod 755 tls/ca
+docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --user "$(id -u):$(id -g)" -v "$PWD/tls:/tls" --entrypoint python <image> -m app.core.internal_tls ensure /tls
+docker compose -f docker-compose.secure.yml up -d --force-recreate
+docker exec vault python -m app.core.internal_tls probe
+```
+
+`<image>` is `DOCKVAULT_IMAGE` (or `dockvault-vault:latest` for a deployment built from source); the last command
+(`vault-api` for the split layout) prints what the vault reaches, and must say `"ssl": true` for the database and
+`"ok": true` for both. Check the md5 and `pg_hba.conf` points of step 1 first. Run the same `docker run` again before
+a certificate is half way through its life (it renews what is due), then recreate.
 
 ## How an operator checks it
 
+- The vault's administration pages show a banner when a certificate is within 60 days of its end.
 - `python3 dockvault.py tls status`: whether it is on, each certificate's dates, and what the database and the
   cache answer (it asks each over TLS from inside its own container, and asks the database whether the vault's own
   connections use TLS: `pg_stat_ssl`).
+- `docker exec vault python -m app.core.internal_tls probe` (or `vault-api`): what the vault itself reaches, with its
+  own settings.
 - By hand: `docker exec vault-db psql -U sftp_user -d sftp_db -c "select ssl, version from pg_stat_ssl join
   pg_stat_activity using (pid) where usename = 'sftp_user'"` lists the vault's connections, each with `ssl = t`.
 - `docker exec vault-redis redis-cli ping` still works: inside the cache's container `redis-cli` goes through a
@@ -132,3 +208,10 @@ renew` once (it makes the files), sets `INTERNAL_TLS=on` and a `REDIS_PASSWORD` 
 - **User-namespace-remapped Docker engines.** There, root inside a container is not root on the host and cannot read
   a key the host's root owns. `dockvault.py` says so when it finds such an engine; give `tls/db` and `tls/redis` to
   the mapped user, or turn this off.
+- **SELinux labels.** On a host where SELinux is enforcing (Fedora, RHEL and their kin), a container reads a
+  bind-mounted folder only once it carries a container label. The compose files do not add `:z` to the `tls` mounts,
+  as they add it to none of their mounts: relabelling a folder on the host is the operator's choice. Label it once,
+  `chcon -R -t container_file_t tls`, as for the deployment's other mounted folders.
+- **Older PostgreSQL password hashes.** A vault password stored for md5 cannot sign in over the encrypted
+  connections, which require `scram-sha-256`; the tool checks before it turns encryption on, and says how to store
+  it again.
