@@ -620,9 +620,11 @@ def signal(db, me, call_id, device: str, to_user, to_device: str, data) -> Signa
     import json
     if len(json.dumps(cleaned)) > calls.MAX_SDP + 1024:
         raise chat.ChatError(400, "The call setup message is too long.")
-    # A group call shares no screen: with video calls off, no picture at all.
-    if cleaned["type"] in ("offer", "answer") and not cs.value(cs.CALL_VIDEO) and calls._sends_video(cleaned["sdp"]):
-        raise chat.ChatError(403, "Video calls are turned off on this vault.")
+    # A picture goes while video or showing a screen is on, as in a call between two: a session description cannot
+    # tell a camera from a screen, so with video off the page sends no camera. With both off, no picture at all.
+    if (cleaned["type"] in ("offer", "answer") and not cs.value(cs.CALL_VIDEO) and not cs.value(cs.CALL_SCREEN)
+            and calls._sends_video(cleaned["sdp"])):
+        raise chat.ChatError(403, "Video and screen sharing are turned off in calls on this vault.")
     from app.core.models import ChatGroupCall
     call = db.query(ChatGroupCall).filter(ChatGroupCall.id == calls._uuid(call_id)).first()
     _member_or_404(db, me, call)

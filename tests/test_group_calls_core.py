@@ -940,12 +940,19 @@ def test_a_call_swept_days_later_is_recorded_with_the_length_people_were_in_it(t
             _leave(w, w.cy, new_call)
 
 
-def test_with_video_calls_off_no_picture_goes_even_while_screen_sharing_is_on(team):
+def test_a_picture_goes_while_video_or_showing_a_screen_is_on_and_none_with_both_off(team):
+    """A session description cannot tell a camera from a screen: with video off and showing a screen on, a picture
+    line that sends goes (the page sends no camera); with both off, none does, as in a call between two."""
     w = team
     call_id, _, _ = _start(w, w.ada, w.gid)
     _join(w, w.bob, call_id)
     w.set(CALL_VIDEO=False, CALL_SCREEN=True)
-    assert _status(_signal, w, w.ada, call_id, w.bob, data={"type": "offer", "sdp": VIDEO_SDP})[0] == 403
+    assert _signal(w, w.ada, call_id, w.bob, data={"type": "offer", "sdp": VIDEO_SDP}).to_user == w.bob
+    w.set(CALL_VIDEO=True, CALL_SCREEN=False)
+    assert _signal(w, w.ada, call_id, w.bob, data={"type": "answer", "sdp": VIDEO_SDP}).to_user == w.bob
+    w.set(CALL_VIDEO=False, CALL_SCREEN=False)
+    status, detail = _status(_signal, w, w.ada, call_id, w.bob, data={"type": "offer", "sdp": VIDEO_SDP})
+    assert status == 403 and "screen sharing" in detail
     assert _signal(w, w.ada, call_id, w.bob).to_user == w.bob            # sound only still goes
 
 

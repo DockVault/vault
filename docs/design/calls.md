@@ -88,7 +88,8 @@ again within 15 s.
   server refuses a session description that would send a picture (a video section with a port, or marked
   `bundle-only`, and a direction other than "receive only" or "inactive"), not only the page's buttons. A video
   section with two direction lines is refused as malformed, so a browser cannot be shown one and act on the other. With only one of them off, the picture channel
-  stays (a screen is sent on it), and which of the two is sent is the browser's to keep.
+  stays (a screen is sent on it), and which of the two is sent is the browser's to keep. The same holds in group
+  calls.
 - **Setup messages** pass only while the call is answered, only from the tab in the call to the other side's tab.
   Each is rebuilt from the fields WebRTC writes (a session description that starts `v=0`, at most 32 KiB; a
   candidate that starts `candidate:`, with its media id and index), so nothing else a sender adds is passed on. The
