@@ -903,6 +903,9 @@ def join_group_call(call_id: uuid.UUID, body: CallDevice, request: Request,
 @router.post("/chat/group-calls/{call_id}/leave")
 def leave_group_call(call_id: uuid.UUID, body: CallDevice, request: Request,
                      current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    # Counted as a tab saying it is there: generous for a page, but a member posting it in a loop does not hold the
+    # conversation's lock (the one a message takes) over and over.
+    _charge(current_user, calls.ALIVE_LIMIT)
     try:
         out = group_calls.leave(db, current_user, call_id, body.device)
     except chat.ChatError as exc:

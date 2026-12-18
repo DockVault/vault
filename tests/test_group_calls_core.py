@@ -1188,6 +1188,28 @@ def test_a_channel_deleted_during_a_call_ends_the_call_for_everyone_in_it_at_onc
     assert rows("chat_group_call") == []
 
 
+def test_leaving_a_call_is_counted_against_a_generous_limit(team, monkeypatch):
+    """Each leave takes the conversation's lock, as a message does: it is counted, against the same limit as a tab
+    saying it is there. Refused (too many), it changes nothing."""
+    from fastapi import HTTPException
+    from app.api import chat_router
+    w = team
+    route, _rows, _sent = _routes(w, monkeypatch)
+    route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("adaa")), who=w.ada)
+    call_id = _in_call(w)
+    route(chat_router.join_group_call, call_id, chat_router.CallDevice(device=tab("bobb")), who=w.bob)
+    charged = []
+
+    def charge(user, limits):
+        charged.append((str(user.id), limits))
+        raise HTTPException(status_code=429, detail="Too many requests; please slow down.")
+    monkeypatch.setattr(chat_router, "_charge", charge)
+    with pytest.raises(HTTPException) as e:
+        route(chat_router.leave_group_call, call_id, chat_router.CallDevice(device=tab("bobb")), who=w.bob)
+    assert e.value.status_code == 429 and charged == [(str(w.bob), calls.ALIVE_LIMIT)]
+    assert _in(w, call_id) == sorted(str(u) for u in (w.ada, w.bob))
+
+
 def test_a_join_refused_because_the_room_was_closed_says_so_in_the_audit_log(channel, monkeypatch):
     """cy left the channel's call; then ada closes the room. cy's join is refused, and its row says why: the room is
     closed (not a bad request)."""
