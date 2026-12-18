@@ -21,7 +21,7 @@ TAB_B = "groupTabBBBBBBBB"
 TAB_C = "groupTabCCCCCCCC"
 TAB_B2 = "groupTabB2B2B2B2"
 SDP = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
-CAND = {"candidate": "candidate:1 1 udp 2122260223 10.0.0.1 50000 typ host", "sdpMid": "0", "sdpMLineIndex": 0}
+CAND = {"candidate": "candidate:1 1 udp 2122260223 192.0.2.1 50000 typ host", "sdpMid": "0", "sdpMLineIndex": 0}
 KEY = "chat_group_calls_enabled"
 
 

@@ -608,7 +608,7 @@ def test_a_batch_of_candidates_is_rebuilt_one_by_one_and_bounded(team):
     w = team
     call_id, _, _ = _start(w, w.ada, w.gid)
     _join(w, w.bob, call_id)
-    one = {"candidate": "candidate:1 1 udp 2122260223 10.0.0.1 50000 typ host", "sdpMid": "0", "sdpMLineIndex": 0}
+    one = {"candidate": "candidate:1 1 udp 2122260223 192.0.2.1 50000 typ host", "sdpMid": "0", "sdpMLineIndex": 0}
     sent = _signal(w, w.ada, call_id, w.bob, data={"type": "candidates", "candidates": [dict(one, extra="x"), one]})
     assert sent.data == {"type": "candidates", "candidates": [one, one]}                  # nothing added is passed on
     too_many = {"type": "candidates", "candidates": [one] * (gc.MAX_CANDIDATES + 1)}
@@ -629,7 +629,7 @@ def test_a_setup_message_carries_the_number_of_the_connection_it_comes_from(team
     w = team
     call_id, _, _ = _start(w, w.ada, w.gid)
     _join(w, w.bob, call_id)
-    one = {"candidate": "candidate:1 1 udp 2122260223 10.0.0.1 50000 typ host", "sdpMid": "0", "sdpMLineIndex": 0}
+    one = {"candidate": "candidate:1 1 udp 2122260223 192.0.2.1 50000 typ host", "sdpMid": "0", "sdpMLineIndex": 0}
     assert _signal(w, w.ada, call_id, w.bob, data={"type": "offer", "sdp": SDP, "gen": 7}).data == \
         {"type": "offer", "sdp": SDP, "gen": 7}
     assert _signal(w, w.ada, call_id, w.bob, data={"type": "candidates", "candidates": [one], "gen": 2}).data == \
