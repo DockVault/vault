@@ -17,6 +17,7 @@ import threading
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import ExtendedKeyUsageOID
 
 from app.core import internal_tls as it
 
@@ -35,6 +36,13 @@ def _bytes(root, *parts):
         return handle.read()
 
 
+def _usages(usage):
+    """The names of the key usages ``usage`` (a KeyUsage) allows."""
+    names = ("digital_signature", "content_commitment", "key_encipherment", "data_encipherment", "key_agreement",
+             "key_cert_sign", "crl_sign")
+    return {name for name in names if getattr(usage, name)}
+
+
 def test_a_first_ensure_makes_the_authority_and_both_server_certificates(tmp_path):
     root = str(tmp_path / "tls")
     result = it.ensure(root, now=NOW)
@@ -48,9 +56,20 @@ def test_a_first_ensure_makes_the_authority_and_both_server_certificates(tmp_pat
     permitted = {str(getattr(n, "value", n)) for n in nc.value.permitted_subtrees}
     assert permitted == {"vault-db", "vault-redis", "localhost", "127.0.0.1/32"}
     assert isinstance(ca.public_key(), ec.EllipticCurvePublicKey) and ca.public_key().curve.name == "secp384r1"
+    # The authority signs certificates (and revocation lists) and nothing else; a server signs its handshakes only,
+    # as a server.
+    usage = ca.extensions.get_extension_for_class(x509.KeyUsage)
+    assert usage.critical is True
+    assert _usages(usage.value) == {"key_cert_sign", "crl_sign"}
+    with pytest.raises(x509.ExtensionNotFound):
+        ca.extensions.get_extension_for_class(x509.ExtendedKeyUsage)
     for folder, service in it.SERVERS.items():
         cert = _cert(root, folder, "server.pem")
         cert.verify_directly_issued_by(ca)
+        usage = cert.extensions.get_extension_for_class(x509.KeyUsage)
+        assert usage.critical is True and _usages(usage.value) == {"digital_signature"}
+        assert list(cert.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value) == [
+            ExtendedKeyUsageOID.SERVER_AUTH]
         alt = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
         assert sorted(alt.get_values_for_type(x509.DNSName)) == sorted([service, "localhost"])
         assert [str(a) for a in alt.get_values_for_type(x509.IPAddress)] == ["127.0.0.1"]
