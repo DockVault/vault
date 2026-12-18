@@ -430,3 +430,29 @@ def test_add_files_is_not_offered_to_a_guest_in_a_read_only_vault(page: Page, pe
     expect(page.locator(".rooms-channel-item.active")).to_contain_text("General", timeout=15000)
     expect(_channel_bar_button(page, "Add files")).to_be_visible()
     assert errors == []
+
+
+def test_the_files_tab_names_each_channels_vault_and_groups_them(page: Page, people, errors):
+    ada, ada_u = people("ada")
+    room = _ok(ada.post("/rooms", json={"name": "Quay files"}))
+    rid = room["id"]
+    pricing = _channel(ada, rid, "Pricing")
+    _ok(ada.post(f"/rooms/{rid}/channels/{pricing}/vault", json={}))
+    _ok(ada.post(f"/rooms/{rid}/channels/{room['general_id']}/vault", json={}))
+    _ok(ada.post(f"/rooms/{rid}/vaults", json={"name": "Contracts"}))
+    _login(page, ada_u["_username"], ada_u["_password"])
+    _open_rooms(page)
+    page.locator(".rooms-card", has_text="Quay files").click()
+    page.locator(".rooms-tabs .tab-btn", has_text="Files").click()
+    groups = page.locator(".rooms-files-group")
+    expect(groups).to_have_count(2)
+    expect(groups.locator(".rooms-files-title")).to_have_text(["Room", "Channels"])
+    expect(page.get_by_role("region", name="Room").locator(".rooms-card-name")).to_have_text(["Contracts"])
+    names = page.get_by_role("region", name="Channels").locator(".rooms-card-name")
+    expect(names).to_have_count(2)
+    assert sorted(names.all_inner_texts()) == ["Files of #General", "Files of #Pricing"]
+    # Each still opens its vault.
+    page.get_by_role("region", name="Channels").locator(".rooms-card", has_text="Files of #Pricing") \
+        .get_by_role("button", name="Open").click()
+    expect(page.locator("#vault-view-section")).to_be_visible(timeout=10000)
+    assert errors == []

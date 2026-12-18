@@ -91,3 +91,6 @@ button.rooms-card:focus-visible { outline: 2px solid var(--brand-secondary); out
     .rooms-body.rooms-split { grid-template-columns: 1fr; }
     .rooms-rail { border-right: 0; border-bottom: 1px solid var(--surface-3); max-height: 30vh; }
 }
+/* The Files tab: the room's own vaults, then the channels' (static/js/rooms.js filesGroup). */
+.rooms-files-group { margin-bottom: var(--space-lg, 24px); }
+.rooms-files-title { margin: 0 0 var(--space-sm, 8px); font-size: 0.95rem; font-weight: 600; color: var(--text-secondary); }

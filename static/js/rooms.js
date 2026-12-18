@@ -658,31 +658,54 @@
         // The room's admins are told how much its files take (GET /rooms/{id}); nobody else is sent it.
         const held = el('p', 'text-secondary text-sm', room.storage_used === undefined ? ''
             : `The room's files take ${size(room.storage_used)}${room.storage_limit ? ` of ${size(room.storage_limit)}` : ''}.`);
+        // Each channel's vault is named for its channel; the room's own vaults come first, then the channels'.
+        let titles = {};
+        try {
+            ((await api(`/rooms/${enc(R.room.id)}/channels`)).channels || []).forEach((c) => {
+                titles[c.id] = c.title || (c.channel === 'general' ? 'General' : 'Channel');
+            });
+        } catch (_) { titles = {}; }
+        const groups = [];
+        const roomWide = vaults.filter((v) => !v.channel_id);
+        const channels = vaults.filter((v) => v.channel_id);
+        if (roomWide.length) groups.push(filesGroup('Room', roomWide, titles));
+        if (channels.length) groups.push(filesGroup('Channels', channels, titles));
+        if (!vaults.length) groups.push(el('p', 'text-secondary', 'No files yet. Each channel keeps its own; open them from the channel.'));
+        body.replaceChildren(acts, held, ...groups);
+    }
+
+    function filesGroup(title, vaults, titles) {
+        const group = el('section', 'rooms-files-group');
+        group.setAttribute('aria-label', title);
+        group.appendChild(el('h3', 'rooms-files-title', title));
         const list = el('div', 'rooms-list');
-        if (!vaults.length) list.appendChild(el('p', 'text-secondary', 'No files yet. Each channel keeps its own; open them from the channel.'));
-        vaults.forEach((v) => {
-            const card = el('div', 'card rooms-card');
-            const top = el('div', 'rooms-card-top');
-            top.appendChild(el('span', 'rooms-card-name', v.name));
-            if (v.read_only) top.appendChild(el('span', 'rooms-chip', 'Read-only for guests'));
-            card.appendChild(top);
-            card.appendChild(el('div', 'text-secondary text-sm',
-                `${v.files} files · ${size(v.size_bytes)}${v.channel_id ? ' · a channel\'s' : ''}${v.can_download ? '' : ' · view in the browser, no downloads'}`));
-            if (v.read_only && v.can_download) {
-                card.appendChild(el('p', 'text-secondary text-sm', 'Guests view these files in their browser, with no '
-                    + 'Download button. A preview sends the file to their browser, so it cannot stop them keeping a copy.'));
-            }
-            const row = el('div', 'rooms-actions');
-            row.appendChild(btn('btn btn-primary btn-sm', 'Open', () => openFiles(v.id)));
-            if (adminHere() && R.room.state !== 'closed') {
-                row.appendChild(btn('btn btn-ghost btn-sm', v.read_only ? 'Let guests download' : 'Read-only for guests',
-                    () => changeVault(v, { read_only: !v.read_only })));
-                if (!v.channel_id) row.appendChild(btn('btn btn-ghost btn-sm', 'Delete', () => deleteVault(v)));
-            }
-            card.appendChild(row);
-            list.appendChild(card);
-        });
-        body.replaceChildren(acts, held, list);
+        vaults.forEach((v) => list.appendChild(vaultCard(v, titles)));
+        group.appendChild(list);
+        return group;
+    }
+
+    function vaultCard(v, titles) {
+        const card = el('div', 'card rooms-card');
+        const top = el('div', 'rooms-card-top');
+        top.appendChild(el('span', 'rooms-card-name',
+            v.channel_id ? `Files of #${titles[v.channel_id] || 'a channel'}` : v.name));
+        if (v.read_only) top.appendChild(el('span', 'rooms-chip', 'Read-only for guests'));
+        card.appendChild(top);
+        card.appendChild(el('div', 'text-secondary text-sm',
+            `${v.files} ${v.files === 1 ? 'file' : 'files'} · ${size(v.size_bytes)}${v.can_download ? '' : ' · view in the browser, no downloads'}`));
+        if (v.read_only && v.can_download) {
+            card.appendChild(el('p', 'text-secondary text-sm', 'Guests view these files in their browser, with no '
+                + 'Download button. A preview sends the file to their browser, so it cannot stop them keeping a copy.'));
+        }
+        const row = el('div', 'rooms-actions');
+        row.appendChild(btn('btn btn-primary btn-sm', 'Open', () => openFiles(v.id)));
+        if (adminHere() && R.room.state !== 'closed') {
+            row.appendChild(btn('btn btn-ghost btn-sm', v.read_only ? 'Let guests download' : 'Read-only for guests',
+                () => changeVault(v, { read_only: !v.read_only })));
+            if (!v.channel_id) row.appendChild(btn('btn btn-ghost btn-sm', 'Delete', () => deleteVault(v)));
+        }
+        card.appendChild(row);
+        return card;
     }
 
     async function newVault() {
