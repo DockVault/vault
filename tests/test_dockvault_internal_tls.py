@@ -971,10 +971,22 @@ def test_the_tls_command(tmp_path, monkeypatch, capsys):
     assert dv.parse_env((tmp_path / ".env").read_text(encoding="utf-8"))["INTERNAL_TLS"] == "on"
     assert calls == [("maker",)]
     assert tool._read_switch_mark() == {"previous": "off"}
-    # Already on in .env: nothing to put back, so no marker.
+    # Already on in .env: nothing to put back, so no marker, and no start will check it: that is said, not promised.
     tool._drop_switch_mark()
+    capsys.readouterr()
     tool.tls(_args("on"))
     assert tool._read_switch_mark() is None
+    out = " ".join(capsys.readouterr().out.split())
+    assert "puts the line back if the vault does not come up with it." not in out and "next start covers it" not in out
+    assert "INTERNAL_TLS was already on in .env, and the certificates are ready for the next start. Nothing checks it" \
+           " at that start" in out and "python3 dockvault.py tls on, run once the deployment runs, checks it" in out
+    # Already on, with a switch an earlier run left unfinished: the next start proves that one, and that is said.
+    dv.replace_file_durably(tool._switch_mark_path(), json.dumps({"previous": None}) + "\n")
+    tool.tls(_args("on"))
+    out = " ".join(capsys.readouterr().out.split())
+    assert "checks it from the vault's side, and puts the line back" in out and "Nothing checks it" not in out
+    assert tool._read_switch_mark() == {"previous": None}
+    tool._drop_switch_mark()
     # Certificates that cannot be made: nothing is written.
     (tmp_path / ".env").write_text("INTERNAL_TLS=off\nREDIS_PASSWORD=cache-password-x16\n", encoding="utf-8")
     maker["why"] = "the maker failed"
@@ -1357,6 +1369,8 @@ def test_the_design_note_says_where_it_is_not_proven_and_what_its_limits_are():
     assert ("Rules of the database's own in `pg_hba.conf` are not: nothing at the start looks for them, and while "
             "encryption is on they stop applying") in existing
     assert "stands for them" not in existing
+    assert ("When `.env` already says on and no marker is left from an earlier switch, there is nothing for a start to "
+            "prove or put back") in existing
     limits = _flat_section(design, "## What it does not cover")
     assert "so on NFS the engine refuses it (and `chcon` fails too)" in limits
     assert "with `DOCKER_HOST` naming another host's engine, that is not the engine's host" in limits

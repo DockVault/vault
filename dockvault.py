@@ -9854,7 +9854,15 @@ class DockVault:
                 self._say_made(answer)
                 if marked:
                     replace_file_durably(self._switch_mark_path(), json.dumps({"previous": previous}) + "\n")
-                self._set_env_key(self._env_path(), "INTERNAL_TLS", "on")
+                    self._set_env_key(self._env_path(), "INTERNAL_TLS", "on")
+                elif self._read_switch_mark() is None:
+                    # Already on, and no switch left unfinished: a start proves only a switch it finds the marker of,
+                    # so nothing checks this one then, and nothing puts a line back.
+                    print(pal.paint("  INTERNAL_TLS was already on in .env, and the certificates are ready for the next "
+                                    "start. Nothing checks it at that start, and nothing puts the line back if the "
+                                    "vault does not come up with it: python3 dockvault.py tls on, run once the "
+                                    "deployment runs, checks it from the vault's side.", "yellow"))
+                    return
                 print(pal.paint("  INTERNAL_TLS=on in .env; the next start uses it, checks it from the vault's side, "
                                 "and puts the line back if the vault does not come up with it.", "green"))
                 # The checks the running path makes first need a running database. A password stored as md5 is
