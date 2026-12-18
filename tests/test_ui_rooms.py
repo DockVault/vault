@@ -4,14 +4,18 @@
     with the chat's own view, a message written there is sent and one from another member arrives live; a channel
     offers no attachments (its files are the channel's vault), and the Chats page does not list it;
   * an account from outside the vault sees nothing in the side menu but Rooms, lands there, and opens the room's
-    files in the Files view;
+    files in the Files view; Back from them is the room again, never the vault list;
+  * Back from a channel's files is that room and channel, with Rooms marked in the side menu meanwhile, and a refresh
+    comes back to them;
   * an invitation's link opens its own page with no session: the address hidden but for a hint, the token taken
     out of the address bar, a wrong code refused in words;
   * the room's admin turning the second-factor rule on without having signed in with one is refused in words and
     the switch goes back;
   * nothing of this writes an error to the console (but the browser's own line for a refused request).
 """
+import re
 import uuid
+from urllib.parse import urlparse
 
 import pytest
 from playwright.sync_api import Page, expect
@@ -143,8 +147,68 @@ def test_someone_from_outside_sees_only_their_rooms(page: Page, people, errors, 
     page.locator(".rooms-tabs .tab-btn", has_text="Files").click()
     card = page.locator(".rooms-card", has_text=vault["name"])
     expect(card).to_be_visible()
+    # Back from the files is the room again, never the vault list, which is not a page of theirs: nothing asks for it.
+    asked = []
+    page.on("request", lambda r: asked.append(r.url) if urlparse(r.url).path == "/vaults" else None)
     card.locator("button", has_text="Open").click()
     expect(page.locator("#vault-view-title")).to_have_text(vault["name"], timeout=10000)
+    expect(page.locator('.sidebar-item[data-section="rooms"]')).to_have_class(re.compile(r"\bactive\b"))
+    page.click("#close-vault-btn")
+    expect(page.locator("#rooms-section")).to_be_visible()
+    expect(page.locator(".rooms-room-name")).to_have_text("Supplier room")
+    expect(page.locator(".rooms-tabs .tab-btn.active")).to_have_text("Files")
+    expect(page.locator("#vaults-section")).to_be_hidden()
+    assert asked == []
+    assert errors == []
+
+
+def _channel(owner, rid, name, people=()):
+    made = _ok(owner.post(f"/rooms/{rid}/channels", json={"name": name, "people": list(people)}))["channels"]
+    return next(c["id"] for c in made if c["title"] == name)
+
+
+def _channel_bar_button(page: Page, name: str):
+    return page.locator(".rooms-channel-bar").get_by_role("button", name=name, exact=True)
+
+
+def test_back_from_a_channels_files_is_the_room_and_channel_and_a_refresh_keeps_them(page: Page, people, errors):
+    ada, ada_u = people("ada")
+    room = _ok(ada.post("/rooms", json={"name": "Harbour deal"}))
+    rid = room["id"]
+    _channel(ada, rid, "Pricing")
+    _login(page, ada_u["_username"], ada_u["_password"])
+    _open_rooms(page)
+    page.locator(".rooms-card", has_text="Harbour deal").click()
+    page.locator(".rooms-channel-item", has_text="Pricing").click()
+    expect(page.locator(".rooms-channel-item.active")).to_contain_text("Pricing")
+    _channel_bar_button(page, "Files").click()
+    expect(page.locator("#vault-view-section")).to_be_visible(timeout=10000)
+    # While in the room's files the side menu says Rooms, and Back says where it goes no more than "Back".
+    expect(page.locator('.sidebar-item[data-section="rooms"]')).to_have_class(re.compile(r"\bactive\b"))
+    expect(page.locator('.sidebar-item[data-section="vaults"]')).not_to_have_class(re.compile(r"\bactive\b"))
+    expect(page.locator("#close-vault-btn")).to_have_attribute("title", "Back")
+    page.click("#close-vault-btn")
+    expect(page.locator("#rooms-section")).to_be_visible()
+    expect(page.locator(".rooms-room-name")).to_have_text("Harbour deal")
+    expect(page.locator(".rooms-channel-item.active")).to_contain_text("Pricing")
+    # A refresh comes back to the room and the channel ...
+    page.reload()
+    expect(page.locator(".rooms-room-name")).to_have_text("Harbour deal", timeout=15000)
+    expect(page.locator(".rooms-channel-item.active")).to_contain_text("Pricing")
+    # ... and so does Back after a refresh inside the channel's files.
+    _channel_bar_button(page, "Files").click()
+    expect(page.locator("#vault-view-section")).to_be_visible(timeout=10000)
+    page.reload()
+    expect(page.locator("#vault-view-section")).to_be_visible(timeout=15000)
+    page.click("#close-vault-btn")
+    expect(page.locator(".rooms-room-name")).to_have_text("Harbour deal", timeout=10000)
+    expect(page.locator(".rooms-channel-item.active")).to_contain_text("Pricing")
+    # Back to the list of rooms forgets it: a refresh then shows the list.
+    page.locator(".rooms-room-head button", has_text="Rooms").click()
+    expect(page.locator(".rooms-card", has_text="Harbour deal")).to_be_visible()
+    page.reload()
+    expect(page.locator(".rooms-card", has_text="Harbour deal")).to_be_visible(timeout=15000)
+    expect(page.locator(".rooms-room-name")).to_have_count(0)
     assert errors == []
 
 

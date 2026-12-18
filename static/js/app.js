@@ -15147,8 +15147,9 @@ function attachSettingsListeners() {
 // from more than one page — the vault list, and the drop-vault cards under Upload links — and this
 // used to be hardcoded to 'vaults' at both ends: opening a drop vault moved the sidebar to Vaults,
 // and Back then landed on the vault list, a page the person had not been on. Anything not named here
-// falls back to 'vaults', which is where the great majority of opens come from.
-const VAULT_ORIGIN_SECTIONS = Object.freeze(['vaults', 'uploadlinks', 'chats']);
+// falls back to 'vaults', which is where the great majority of opens come from. A secure room's vaults open from
+// its Rooms page (static/js/rooms.js), and Back returns to the room and channel they were opened from.
+const VAULT_ORIGIN_SECTIONS = Object.freeze(['vaults', 'uploadlinks', 'chats', 'rooms']);
 function vaultOriginSection() {
     return VAULT_ORIGIN_SECTIONS.includes(state.vaultOpenedFrom) ? state.vaultOpenedFrom : 'vaults';
 }
@@ -20906,7 +20907,7 @@ function startVaultAccessWatch(vaultId) {
 async function showAccessRevokedModal() {
     try {
         await showConfirm(
-            'Your access to this vault has been revoked. You will be returned to the vault list.',
+            'Your access to this vault has been revoked. You will be taken back to the page you opened it from.',
             'Access revoked'
         );
     } catch (_) { /* modal helper unavailable — fall through and just close */ }
@@ -21013,7 +21014,10 @@ async function restoreLastView() {
     if (!nav) return false;
     if (nav.section === 'vault' && nav.vaultId) {
         await openVault(nav.vaultId, { from: nav.from });
-        if (!state.currentVault) { navigateToSection('vaults'); return true; }  // open cancelled/failed
+        if (!state.currentVault) {   // open cancelled/failed: the page it was opened from
+            navigateToSection(VAULT_ORIGIN_SECTIONS.includes(nav.from) ? nav.from : 'vaults');
+            return true;
+        }
         // Restore folder depth if we were inside one.
         if (nav.folderId && state.currentFolderId !== nav.folderId) {
             state.currentFolderId = nav.folderId;
@@ -21094,7 +21098,10 @@ function closeVault() {
     // Back to the section this vault was opened FROM. It was hardcoded to the vault list, so
     // leaving a drop vault opened from Upload links dropped the person onto a page they had never
     // been on and lost their place in the one they had.
-    const origin = vaultOriginSection();
+    let origin = vaultOriginSection();
+    // Never a page this account does not have: the vault list, for an account from outside the vault, is not one of
+    // its pages. Its home (its rooms) instead.
+    if (navItemRefused(document.querySelector(`.sidebar-item[data-section="${origin}"]`))) origin = navHome();
     state.vaultOpenedFrom = null;
     saveNavState({ section: origin });  // a refresh now lands there too, not inside the vault
 
@@ -21108,8 +21115,12 @@ function closeVault() {
     if (originItem) originItem.classList.add('active');
 
     // Reload what that page shows. The drop-vault cards carry a storage ring, so coming back from a
-    // vault where files were just added must re-read them or the ring shows the figure from before.
-    if (origin === 'uploadlinks') loadMyReceivers(); else loadVaults();
+    // vault where files were just added must re-read them or the ring shows the figure from before. A room's vault
+    // goes back to the room and channel it was opened from (static/js/rooms.js keeps them).
+    if (origin === 'uploadlinks') loadMyReceivers();
+    else if (origin === 'rooms') { if (window.Rooms) window.Rooms.openPage(); }
+    else if (origin === 'dashboard') loadDashboardStats();
+    else loadVaults();
 }
 
 // Upload files to vault

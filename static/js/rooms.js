@@ -74,6 +74,30 @@
         return (typeof currentUser !== 'undefined' && currentUser && currentUser.id) ? String(currentUser.id) : null;
     }
 
+    // The room and channel open, kept in this tab's storage so a refresh (or Back from one of the room's vaults, after
+    // one) comes back to them: their ids only, with the account's, and dropped at sign-out and on leaving the room.
+    const KEPT = 'dv_room';
+
+    function remember() {
+        try {
+            if (R.room && myId()) {
+                sessionStorage.setItem(KEPT, JSON.stringify({ user: myId(), room: R.room.id, tab: R.tab,
+                    channel: R.channelId }));
+            } else sessionStorage.removeItem(KEPT);
+        } catch (_) { /* storage refused: a refresh shows the list */ }
+    }
+
+    function remembered() {
+        try {
+            const kept = JSON.parse(sessionStorage.getItem(KEPT) || 'null');
+            return kept && kept.room && kept.user && kept.user === myId() ? kept : null;
+        } catch (_) { return null; }
+    }
+
+    function forget() {
+        try { sessionStorage.removeItem(KEPT); } catch (_) { /* nothing kept */ }
+    }
+
     function manages() { return !!(R.room && (R.room.role === 'admin' || R.room.role === 'manager')); }
     function adminHere() { return !!(R.room && R.room.role === 'admin' && R.config && !R.config.external); }
 
@@ -116,6 +140,7 @@
         R.channelId = null;
         R.members = [];
         R.tab = 'channels';
+        forget();
         guestShell(false);
         const root = page();
         if (root) root.replaceChildren();
@@ -134,6 +159,9 @@
             return;
         }
         if (R.room) { await openRoom(R.room.id); return; }
+        // After a refresh: the room and channel this tab had open, if they are still this account's.
+        const kept = remembered();
+        if (kept && await openRoom(kept.room, { kept })) return;
         await showList();
     }
 
@@ -141,6 +169,7 @@
         if (window.Chat && window.Chat.unmountChannel) window.Chat.unmountChannel();
         R.room = null;
         R.channelId = null;
+        forget();
         const root = page();
         if (!root) return;
         const head = el('div', 'rooms-head');
@@ -192,16 +221,21 @@
 
     // ------------------------------------------------------------------ a room
 
-    async function openRoom(id) {
+    // ``opts.kept``: the room, tab and channel kept from before a refresh; a room no longer this account's is then
+    // dropped quietly. Returns whether the room is shown.
+    async function openRoom(id, opts) {
+        const kept = opts && opts.kept;
         const root = page();
-        if (!root) return;
+        if (!root) return false;
         let room;
         try { room = await api(`/rooms/${enc(id)}`); } catch (e) {
+            if (kept) { forget(); return false; }
             fail(e, 'The room could not be opened');
             if (R.room) { R.room = null; await showList(); }
-            return;
+            return false;
         }
-        if (!R.room || R.room.id !== room.id) { R.tab = 'channels'; R.channelId = null; }
+        if (kept) { R.tab = kept.tab || 'channels'; R.channelId = kept.channel || null; }
+        else if (!R.room || R.room.id !== room.id) { R.tab = 'channels'; R.channelId = null; }
         R.room = room;
         const head = el('div', 'rooms-room-head');
         head.appendChild(btn('btn btn-ghost btn-sm', '← Rooms', showList, 'Back to the rooms'));
@@ -226,7 +260,9 @@
         if (R.tab !== 'channels' && window.Chat && window.Chat.unmountChannel) window.Chat.unmountChannel();
         const show = { channels: showChannels, people: showPeople, files: showFiles, invitations: showInvitations,
                        settings: showSettings }[R.tab];
+        remember();
         await show(body);
+        return true;
     }
 
     // ------------------------------------------------------------------ channels
@@ -270,6 +306,7 @@
 
     async function showChannel(main, channel) {
         R.channelId = channel.id;
+        remember();
         const bar = el('div', 'rooms-channel-bar');
         bar.appendChild(el('strong', null, channel.title || 'Channel'));
         bar.appendChild(el('span', 'text-secondary text-sm', `${(channel.members || []).length} people`));
@@ -524,10 +561,11 @@
 
     // ------------------------------------------------------------------ files
 
+    // A room vault opens in the Files view, from Rooms: the side menu keeps Rooms marked, and Back returns to the room
+    // and channel it was opened from (app.js closeVault), not to the vault list (which someone from outside has not).
     function openFiles(vaultId) {
-        if (typeof openVault === 'function') {
-            openVault(vaultId).catch((e) => fail(e, 'The files could not be opened'));
-        }
+        if (typeof openVault !== 'function') return Promise.resolve();
+        return openVault(vaultId, { from: 'rooms' }).catch((e) => fail(e, 'The files could not be opened'));
     }
 
     async function showFiles(body) {

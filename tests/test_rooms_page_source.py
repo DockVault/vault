@@ -174,3 +174,20 @@ def test_the_invitations_code_can_be_typed_on_a_phone():
     # An upper-case entry is the same code, and a refusal of either join button is brought into view.
     assert flow.count("code.input.value.trim()") == flow.count("code.input.value.trim().toLowerCase()") == 2
     assert flow.count("catch (e) { refused(e.message); ") == 2 and "status.scrollIntoView(" in flow
+
+
+def test_a_rooms_vault_opens_from_the_rooms_page_and_back_returns_there():
+    """Back from a room's files went to the vault list (which an account from outside has not), and the side menu
+    marked Vaults meanwhile: a room vault opens from Rooms, and Back reopens the room kept in memory, or in the tab's
+    storage after a refresh."""
+    rooms = _read("static", "js", "rooms.js")
+    assert "openVault(vaultId, { from: 'rooms' })" in _function(rooms, "openFiles")
+    app = _read("static", "js", "app.js")
+    origins = app[app.index("const VAULT_ORIGIN_SECTIONS"):]
+    assert "'rooms'" in origins[:origins.index("\n")]
+    close = _function(app, "closeVault")
+    assert "window.Rooms.openPage()" in close
+    assert close.index("navItemRefused(") < close.index("saveNavState(")
+    # Kept with the account's id, and dropped at sign-out and on going back to the list.
+    assert "user: myId()" in _function(rooms, "remember")
+    assert "forget()" in _function(rooms, "reset") and "forget()" in _function(rooms, "showList")
