@@ -83,6 +83,50 @@ def test_the_database_connection_verifies_the_server_with_it_on(monkeypatch, tls
     assert "lock_timeout" in args["options"]
 
 
+def _real_connect_parameters(monkeypatch, url):
+    """What the pinned SQLAlchemy hands psycopg2 for a connection of the engine initialize_consumers builds over
+    ``url``: the engine is made as the vault makes it, and its first connection stops at the driver's call (the
+    do_connect event), before any network."""
+    from sqlalchemy import event
+    for name in ("_engine", "_session_factory", "_redis_client"):
+        monkeypatch.setattr(database, name, None)
+    monkeypatch.setattr(database.settings, "database_url", url)
+    monkeypatch.setattr(database, "runtime_is_initialized", lambda: True)
+    database.initialize_consumers()
+    engine = database._engine
+    seen = {}
+
+    class Stop(Exception):
+        pass
+
+    @event.listens_for(engine, "do_connect")
+    def capture(dialect, record, cargs, cparams):
+        seen.update(cparams)
+        raise Stop()
+
+    with pytest.raises(Exception):
+        engine.connect()
+    engine.dispose()
+    return seen
+
+
+def test_on_the_pinned_sqlalchemy_the_connect_arguments_win_over_the_url(monkeypatch, tls_on):
+    # A DATABASE_URL that says sslmode=disable (or require, which checks nothing) does not get its way: the parameters
+    # the driver is given are verify-full with the authority.
+    for said in ("disable", "require", "prefer"):
+        params = _real_connect_parameters(monkeypatch, "postgresql://u:p@vault-db:5432/x?sslmode=%s&sslrootcert=/x" %
+                                          said)
+        assert params["sslmode"] == "verify-full", said
+        assert params["sslrootcert"] == tls_on, said
+        assert params["host"] == "vault-db"
+
+
+def test_on_the_pinned_sqlalchemy_the_url_says_with_it_off(monkeypatch):
+    monkeypatch.setattr(database.settings, "internal_tls", False)
+    params = _real_connect_parameters(monkeypatch, "postgresql://u:p@vault-db:5432/x?sslmode=disable")
+    assert params["sslmode"] == "disable" and "sslrootcert" not in params
+
+
 def test_the_database_connection_adds_nothing_with_it_off(monkeypatch):
     monkeypatch.setattr(database.settings, "internal_tls", False)
     args = _engine_args(monkeypatch)
@@ -148,36 +192,109 @@ def test_a_start_with_it_on_and_no_readable_authority_is_refused(monkeypatch, tm
     assert made == [], "no client is made before the authority is there"
 
 
-def _redis_constructions():
-    """Every call in app/ that constructs a Redis client: (file, line, the call's source)."""
-    found = []
-    for path in (ROOT / "app").rglob("*.py"):
-        source = path.read_text(encoding="utf-8")
-        if "Redis(" not in source:
+_TLS_SOURCES = ("cache_tls_args", "_cache_settings")
+_CLIENT_CALLS = ("Redis", "StrictRedis", "RedisCluster", "Sentinel", "ConnectionPool")
+
+
+def _shipped_python():
+    """Every Python file the image carries and runs: the server, the SFTP server, the commands, the tools."""
+    files = [ROOT / "run_combined.py", ROOT / "docker-entrypoint.py"]
+    files += sorted((ROOT / "app").rglob("*.py")) + sorted((ROOT / "scripts").rglob("*.py"))
+    return [path for path in files if path.is_file()]
+
+
+def _is_tls_source(node):
+    return isinstance(node, ast.Call) and (getattr(node.func, "id", None) or getattr(node.func, "attr", None)) in \
+        _TLS_SOURCES
+
+
+def _redis_clients(source, name):
+    """(the Redis clients ``source`` constructs, what is wrong with them): each must take the TLS options, as
+    **cache_tls_args() or **_cache_settings(), or as **options where options = _cache_settings() in the same function,
+    and neither the call nor that dict may set an ssl option of its own. from_url is refused: a URL can say rediss://
+    with ssl_cert_reqs=none."""
+    tree = ast.parse(source)
+    found, problems = [], []
+    if "Redis" not in source and "from_url" not in source and "ConnectionPool" not in source:
+        return found, problems
+    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
             continue
-        tree = ast.parse(source)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call):
-                func = node.func
-                name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-                if name in ("Redis", "StrictRedis"):
-                    found.append((os.path.relpath(path, ROOT), node.lineno, ast.get_source_segment(source, node)))
-    return found
+        func = node.func
+        called = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+        if called == "from_url":
+            if "redis" not in (ast.get_source_segment(source, func.value) or "").lower():
+                continue
+        elif called not in _CLIENT_CALLS:
+            continue
+        where = "%s:%d" % (name, node.lineno)
+        found.append(where)
+        scope = node
+        while scope in parents and not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            scope = parents[scope]
+        body = scope if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)) else tree
+        named = {target.id for n in ast.walk(body) if isinstance(n, ast.Assign) and _is_tls_source(n.value)
+                 for target in n.targets if isinstance(target, ast.Name)}
+        carried = any(kw.arg is None and (_is_tls_source(kw.value) or (isinstance(kw.value, ast.Name)
+                                                                        and kw.value.id in named))
+                      for kw in node.keywords)
+        if called == "from_url" or not carried:
+            problems.append("%s builds a Redis client without the TLS options" % where)
+        for kw in node.keywords:
+            if kw.arg and kw.arg.startswith("ssl"):
+                problems.append("%s sets %s itself" % (where, kw.arg))
+        for n in ast.walk(body):
+            target = None
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in ("update", "pop",
+                                                                                                 "setdefault"):
+                keys = [kw.arg for kw in n.keywords] + [getattr(arg, "value", None) for arg in n.args]
+                if any(key is None or str(key).startswith("ssl") for key in keys):
+                    target = n.func.value
+            elif isinstance(n, ast.Subscript) and isinstance(n.ctx, (ast.Store, ast.Del)):
+                target = n.value
+            if isinstance(target, ast.Name) and target.id in named:
+                problems.append("%s changes the TLS options of %s on line %d" % (where, target.id, n.lineno))
+    return found, problems
 
 
-def test_every_redis_client_in_the_app_takes_the_tls_options():
+def test_every_redis_client_the_image_runs_takes_the_tls_options():
     # A new client that forgets them would connect in plain text to a cache that serves only TLS (and so fail), or,
-    # pointed at a plain-text port, skip verification: each construction takes cache_tls_args, directly or through
-    # _cache_settings.
-    found = _redis_constructions()
-    assert len(found) >= 4, found
-    for path, line, call in found:
-        assert "cache_tls_args()" in call or "_cache_settings()" in call or call.endswith("(**options)"), \
-            "%s:%d builds a Redis client without the TLS options" % (path, line)
-    # live_feed_redis passes **options, which it takes from _cache_settings.
-    src = (ROOT / "app" / "core" / "database.py").read_text(encoding="utf-8")
-    body = src[src.index("def live_feed_redis"):src.index("def SessionLocal")]
-    assert "options = _cache_settings()" in body
+    # pointed at a plain-text port, skip verification; one that sets an ssl option of its own could turn the check
+    # off. The server, the SFTP server (its listener for ended sessions), the commands and the tools are all read.
+    found, problems = [], []
+    for path in _shipped_python():
+        source = path.read_text(encoding="utf-8")
+        if "redis" not in source.lower():
+            continue
+        more, wrong = _redis_clients(source, os.path.relpath(path, ROOT).replace(os.sep, "/"))
+        found += more
+        problems += wrong
+    assert problems == []
+    assert any(where.startswith("app/sftp/sftp_server.py:") for where in found), found
+    assert sum(where.startswith("app/core/database.py:") for where in found) >= 3, found
+
+
+_PROBE_CALL = "            **cache_tls_args(),\n        )\n    _redis_probe_client.ping()"
+_FEED_OPTIONS = "    options = _cache_settings()\n"
+_SHARED_CALL = "            cache = redis.Redis(**_cache_settings())\n"
+
+
+@pytest.mark.parametrize("old, new, said", [
+    (_PROBE_CALL, "        )\n    _redis_probe_client.ping()", "without the TLS options"),
+    (_PROBE_CALL, "            ssl_cert_reqs=\"none\",\n" + _PROBE_CALL, "sets ssl_cert_reqs itself"),
+    (_FEED_OPTIONS, _FEED_OPTIONS + "    options.update(ssl_check_hostname=False)\n", "changes the TLS options"),
+    (_FEED_OPTIONS, _FEED_OPTIONS + "    options[\"ssl\"] = False\n", "changes the TLS options"),
+    (_FEED_OPTIONS, _FEED_OPTIONS + "    options.pop(\"ssl_ca_certs\")\n", "changes the TLS options"),
+    (_FEED_OPTIONS, "    options = dict(host=settings.redis_host)\n", "without the TLS options"),
+    (_SHARED_CALL, "            cache = redis.Redis.from_url(settings.redis_url)\n", "without the TLS options"),
+])
+def test_the_scan_rejects_a_client_that_does_not_verify(old, new, said):
+    source = (ROOT / "app" / "core" / "database.py").read_text(encoding="utf-8")
+    assert source.count(old) == 1
+    assert _redis_clients(source, "app/core/database.py")[1] == []
+    problems = _redis_clients(source.replace(old, new), "app/core/database.py")[1]
+    assert any(said in problem for problem in problems), problems
 
 
 def test_the_probe_says_what_the_vault_reaches_and_never_an_error_s_text(monkeypatch, capsys):
