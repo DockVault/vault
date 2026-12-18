@@ -24,9 +24,12 @@ A throwaway database serves plain text (it has no certificate), so the vault mad
 INTERNAL_TLS off whatever the stack's says. Its cache is then the stack's, which serves TLS only while
 the stack's INTERNAL_TLS is on: the vault serves without it, and what is checked here is the database.
 
-One case runs with INTERNAL_TLS on, where the stack's is on too: its throwaway database serves TLS with a
-certificate of an authority made here for its name, and the vault trusts that authority and the stack's (for
-the stack's cache), so it waits for the database and then reaches it over verified connections (verify-full).
+Two cases run with INTERNAL_TLS on, where the stack's is on too. In one, the throwaway database serves TLS with a
+certificate of an authority made here for its name, and the vault trusts that authority and the stack's (for the
+stack's cache), so it waits for the database and then reaches it over encrypted connections. In the other, the
+certificate comes from the same kind of trusted authority but names another host: the vault must refuse it at once
+and never reach the database, which only a client that checks the name does (verify-full; one that only encrypts,
+or checks only the authority, connects).
 """
 from __future__ import annotations
 
@@ -334,24 +337,37 @@ def _docker_time(text):
     return datetime.fromisoformat(f"{head}.{(fraction + '000000')[:6]}+00:00").timestamp()
 
 
-def test_with_encryption_on_the_vault_waits_for_a_database_that_starts_after_it_and_verifies_it(pair):
-    """INTERNAL_TLS on: the start-up wait and every later connection go over TLS with the server's certificate and
-    name checked (verify-full), against a database made and started only after the vault."""
+def _tls_folder_or_skip(pair, name):
+    """A folder holding a certificate for ``name`` from an authority made here, and a ca.pem the vault trusts: that
+    authority (for the database) and the stack's (for its cache). Skipped when the stack runs with INTERNAL_TLS off,
+    as its cache then serves plain text. The caller removes the folder."""
     api_env = dict(entry.split("=", 1) for entry in pair.api["Config"]["Env"] if "=" in entry)
     if (api_env.get("INTERNAL_TLS") or "off").strip().lower() not in ("on", "true", "1", "yes"):
         pytest.skip("the stack runs with INTERNAL_TLS off: its cache serves plain text")
     stack_authority = _docker("exec", API, "cat", api_env.get("INTERNAL_TLS_CA_FILE") or "/app/tls/ca.pem")
     assert stack_authority.returncode == 0, stack_authority.stderr[:300]
     folder = tempfile.mkdtemp(prefix="db-wait-tls-")
+    _authority_for(name, folder)
+    with open(os.path.join(folder, "ca.pem"), "a", encoding="utf-8") as handle:
+        handle.write(stack_authority.stdout)
+    return folder
+
+
+def _with_tls(folder):
+    """What a vault copy is given to reach the database and the cache over TLS with the authorities in ``folder``."""
+    return {"extra_env": ["INTERNAL_TLS=on", "INTERNAL_TLS_CA_FILE=/tls-probe/ca.pem"],
+            "mounts": ["--mount", "type=bind,src=%s,dst=/tls-probe,readonly" % folder]}
+
+
+def test_with_encryption_on_the_vault_waits_for_a_database_that_starts_after_it_and_verifies_it(pair):
+    """INTERNAL_TLS on: the start-up wait and every later connection go over TLS, against a database made and started
+    only after the vault. That the server's name is checked too (verify-full) is shown by the next test."""
+    folder = _tls_folder_or_skip(pair, pair.db_name)
     try:
-        _authority_for(pair.db_name, folder)
-        # The vault trusts this test's authority (the database) and the stack's (its cache).
-        with open(os.path.join(folder, "ca.pem"), "a", encoding="utf-8") as handle:
-            handle.write(stack_authority.stdout)
         pair.create_database(tls=folder)                 # made, not started: no name to reach yet
-        pair.run_vault("python", "run_combined.py",
-                       extra_env=["RUN_SFTP=true", "INTERNAL_TLS=on", "INTERNAL_TLS_CA_FILE=/tls-probe/ca.pem"],
-                       mounts=["--mount", "type=bind,src=%s,dst=/tls-probe,readonly" % folder])
+        tls = _with_tls(folder)
+        pair.run_vault("python", "run_combined.py", extra_env=["RUN_SFTP=true", *tls["extra_env"]],
+                       mounts=tls["mounts"])
 
         time.sleep(12)
         pair.assert_never_restarted()
@@ -371,5 +387,29 @@ def test_with_encryption_on_the_vault_waits_for_a_database_that_starts_after_it_
         assert counted.returncode == 0, counted.stderr[:300]
         total, encrypted = (int(n) for n in counted.stdout.strip().split("|"))
         assert total > 0 and encrypted == total, counted.stdout
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_with_encryption_on_the_vault_refuses_a_database_whose_certificate_names_another_host(pair):
+    """INTERNAL_TLS on, and a database whose certificate comes from an authority the vault trusts but names another
+    host: the vault checks the name (verify-full), so its start stops at once, with the client library's words, and
+    never reaches the database. A client that only encrypts (prefer, require), or checks only the authority
+    (verify-ca), would connect and start."""
+    folder = _tls_folder_or_skip(pair, "elsewhere")
+    try:
+        pair.create_database(tls=folder)
+        pair.start_database()
+        pair.wait_database_ready()
+        pair.run_vault("python", "-m", "app.sftp.sftp_server", restart="no", **_with_tls(folder))
+        end = time.monotonic() + 60
+        while time.monotonic() < end and pair.state()["Running"]:
+            time.sleep(1)
+        state = _inspect(pair.vault_name)["State"]
+        logs = pair.logs()
+        assert not state["Running"], "the vault reached the database, or is still trying:\n" + logs[-3000:]
+        assert state["ExitCode"] != 0, logs[-3000:]
+        assert "does not match host name" in logs, logs[-3000:]
+        assert "The database answered" not in logs and "cannot be reached yet" not in logs, logs[-3000:]
     finally:
         shutil.rmtree(folder, ignore_errors=True)
