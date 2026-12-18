@@ -195,9 +195,12 @@ the line back the same way). When `.env` already says on and the deployment runs
 than `.env`: a deployment started before the line was written, or with `INTERNAL_TLS` set in the shell that runs
 Compose, runs unencrypted, and is then switched as above; if that fails, `INTERNAL_TLS=off` is written, since that is
 how it ran. It is switched only when the vault's answer says it runs unencrypted: a vault that cannot be asked, or that
-does not reach the database or the cache, says nothing of that, so `tls on` then changes nothing and ends in failure. With the deployment stopped, `tls on` writes the marker, then the line, then makes the certificates
-(step 3), so that however the run ends the next start proves it, or puts the line back. The password and pg_hba.conf
-checks (step 2) need a running database, so they are not made then, and the tool says so: the next start's proof
+does not reach the database or the cache, says nothing of that, so `tls on` then changes nothing and ends in
+failure. With the deployment stopped, `tls on` first refuses what the running path refuses before anything is
+written (a cache password given from a file or too short, an image from before 0.40.0, certificates that cannot be
+made: step 2), and ends in failure with nothing changed; then it writes the marker, then the line, so that however
+the run ends the next start proves it, or puts the line back. The password and pg_hba.conf checks (step 1) need a
+running database, so they are not made then, and the tool says so: the next start's proof
 stands for them. `python3 dockvault.py tls off` turns it off and restarts, and `python3 dockvault.py tls status` shows
 where it stands.
 

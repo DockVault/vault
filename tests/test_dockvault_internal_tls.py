@@ -960,25 +960,28 @@ def test_the_tls_command(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(tool, "_ensure_internal_tls", lambda force=False: calls.append(("ensure", force)) or True)
     monkeypatch.setattr(tool, "_turn_internal_tls_on", lambda: calls.append(("turn on",)) or "on")
     monkeypatch.setattr(tool, "_restart_for_tls", lambda: calls.append(("restart",)))
-    # Not running: on writes the line and makes the certificates for the next start, and the marker that makes that
-    # start prove it (or put the line back as it was).
+    maker = {"why": None}
+    monkeypatch.setattr(dv, "run_tls_maker", lambda image, tls_dir, **k: calls.append(("maker",)) or (
+        {"changed": []}, maker["why"]))
+    # Not running: on makes the certificates for the next start, then writes the marker that makes that start prove
+    # it (or put the line back as it was), then the line.
     monkeypatch.setattr(tool, "_app_running", lambda: False)
     dv.prepare_tls_folders(str(tmp_path))
     tool.tls(_args("on"))
     assert dv.parse_env((tmp_path / ".env").read_text(encoding="utf-8"))["INTERNAL_TLS"] == "on"
-    assert calls == [("ensure", False)]
+    assert calls == [("maker",)]
     assert tool._read_switch_mark() == {"previous": "off"}
     # Already on in .env: nothing to put back, so no marker.
     tool._drop_switch_mark()
     tool.tls(_args("on"))
     assert tool._read_switch_mark() is None
-    # Certificates that cannot be made: the line is put back as it was.
+    # Certificates that cannot be made: nothing is written.
     (tmp_path / ".env").write_text("INTERNAL_TLS=off\nREDIS_PASSWORD=cache-password-x16\n", encoding="utf-8")
-    monkeypatch.setattr(tool, "_ensure_internal_tls", lambda force=False: False)
+    maker["why"] = "the maker failed"
     with pytest.raises(SystemExit):
         tool.tls(_args("on"))
     assert dv.parse_env((tmp_path / ".env").read_text(encoding="utf-8"))["INTERNAL_TLS"] == "off"
-    monkeypatch.setattr(tool, "_ensure_internal_tls", lambda force=False: calls.append(("ensure", force)) or True)
+    assert tool._read_switch_mark() is None
     # Running: on goes through the path that puts things back.
     (tmp_path / ".env").write_text("INTERNAL_TLS=off\nREDIS_PASSWORD=cache-password-x16\n", encoding="utf-8")
     monkeypatch.setattr(tool, "_app_running", lambda: True)
@@ -1005,33 +1008,62 @@ def test_the_tls_command(tmp_path, monkeypatch, capsys):
     assert dv.build_parser().parse_args(["tls", "renew"]).tls_action == "renew"
 
 
-def test_tls_on_while_stopped_marks_the_switch_before_it_writes_the_line(tmp_path, monkeypatch, capsys):
-    # However the run ends (Ctrl-C while the certificate maker runs), the next start finds the marker and proves the
-    # switch or puts the line back: the marker is there before the line is.
+def _stopped_tls_on_tool(tmp_path, monkeypatch, text):
+    """A deployment that is not running, for tls on: Docker there, no restore under way."""
     monkeypatch.setattr(dv, "docker_available", lambda: (True, ""))
-    text = "INTERNAL_TLS=off\nREDIS_PASSWORD=cache-password-x16\n"
     tool = _tool(tmp_path, text)
     monkeypatch.setattr(tool, "_refuse_incomplete_restore", lambda *a, **k: None)
     monkeypatch.setattr(tool, "_app_running", lambda: False)
+    dv.prepare_tls_folders(str(tmp_path))
+    return tool
+
+
+def test_tls_on_while_stopped_marks_the_switch_before_it_writes_the_line(tmp_path, monkeypatch, capsys):
+    # However the run ends (Ctrl-C after the certificates are made), the next start finds the marker and proves the
+    # switch or puts the line back: the certificates come first, then the marker, then the line.
+    text = "INTERNAL_TLS=off\nREDIS_PASSWORD=cache-password-x16\n"
+    tool = _stopped_tls_on_tool(tmp_path, monkeypatch, text)
     order = []
     set_key = tool._set_env_key
     monkeypatch.setattr(tool, "_set_env_key", lambda path, key, value: order.append(
         ("line", value, tool._read_switch_mark())) or set_key(path, key, value))
-    monkeypatch.setattr(tool, "_ensure_internal_tls", lambda force=False: order.append(
-        ("ensure", dv.parse_env((tmp_path / ".env").read_text(encoding="utf-8"))["INTERNAL_TLS"],
-         tool._read_switch_mark())) or True)
+    monkeypatch.setattr(dv, "run_tls_maker", lambda image, tls_dir, **k: order.append(
+        ("maker", dv.parse_env((tmp_path / ".env").read_text(encoding="utf-8"))["INTERNAL_TLS"],
+         tool._read_switch_mark())) or ({"changed": ["vault-db"]}, None))
     tool.tls(_args("on"))
-    assert order[:2] == [("line", "on", {"previous": "off"}), ("ensure", "on", {"previous": "off"})]
+    assert order == [("maker", "off", None), ("line", "on", {"previous": "off"})]
     out = capsys.readouterr().out
     assert "md5" in out and "pg_hba.conf" in out and "were not made" in out
-    # Certificates that cannot be made: the line and the marker both go back as they were.
-    (tmp_path / ".env").write_text(text, encoding="utf-8")
-    tool._drop_switch_mark()
-    monkeypatch.setattr(tool, "_ensure_internal_tls", lambda force=False: False)
-    with pytest.raises(SystemExit):
+    assert "Made in tls/: the database's certificate." in out
+
+
+@pytest.mark.parametrize("case", ["file", "short", "older image", "maker failed"])
+@pytest.mark.parametrize("already", [False, True])
+def test_tls_on_while_stopped_refuses_what_the_running_path_refuses_and_changes_nothing(
+        tmp_path, monkeypatch, capsys, case, already):
+    # A cache password the cache cannot use, an image that cannot encrypt, certificates that cannot be made: refused
+    # with the running path's words before anything is written, and the run ends in failure.
+    password = {"file": "REDIS_PASSWORD=\nREDIS_PASSWORD_FILE=/run/secrets/redis\n",
+                "short": "REDIS_PASSWORD=short\n"}.get(case, "REDIS_PASSWORD=cache-password-x16\n")
+    text = "INTERNAL_TLS=%s\r\n%sDOCKVAULT_IMAGE=example/vault:0.39.1\n" % ("on" if already else "off", password)
+    tool = _stopped_tls_on_tool(tmp_path, monkeypatch, text)
+    (tmp_path / ".env").write_bytes(text.encode("utf-8"))
+    made = []
+    why = {"older image": "older image", "maker failed": "the maker failed"}.get(case)
+    monkeypatch.setattr(dv, "run_tls_maker", lambda image, tls_dir, **k: made.append(image) or (
+        None if why else {"changed": []}, why))
+    with pytest.raises(SystemExit) as exc:
         tool.tls(_args("on"))
-    assert dv.parse_env((tmp_path / ".env").read_text(encoding="utf-8"))["INTERNAL_TLS"] == "off"
+    assert exc.value.code == 1
+    out = capsys.readouterr().out
+    assert ("INTERNAL_TLS is already on in .env, but" if already else "Not turned on:") in out
+    assert "Nothing was changed." in out and "Nothing was started" not in out and "tls off" not in out
+    assert {"file": "REDIS_PASSWORD_FILE", "short": "REDIS_PASSWORD in .env",
+            "older image": "example/vault:0.39.1 is from before 0.40.0",
+            "maker failed": "the certificates could not be made (the maker failed)"}[case] in out
+    assert (tmp_path / ".env").read_bytes() == text.encode("utf-8")
     assert tool._read_switch_mark() is None
+    assert made == ([] if case in ("file", "short") else ["example/vault:0.39.1"])
 
 
 @pytest.mark.parametrize("action", ["on", "off", "renew"])

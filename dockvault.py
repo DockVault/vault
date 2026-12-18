@@ -9460,14 +9460,32 @@ class DockVault:
             self._set_env_key(self._env_path(), "REDIS_PASSWORD", gen_hex(24))
             print(pal.paint("  INTERNAL_TLS is on and REDIS_PASSWORD was empty: .env now holds a random one (the cache "
                             "holds nothing that outlives a restart).", "cyan"))
-        changed = answer.get("changed") or []
-        if changed:
+        if answer.get("changed"):
             # What runs now was not started on these: a healthy answer no longer says the servers present them.
             self._tls_restarted = False
+        self._say_made(answer)
+        return True
+
+    def _say_made(self, answer):
+        """Which certificates the maker's ``answer`` says it made (names only)."""
+        changed = (answer or {}).get("changed") or []
+        if changed:
             names = {"authority": "the authority", "vault-db": "the database's certificate",
                      "vault-redis": "the cache's certificate"}
-            print(pal.paint("  Made in %s/: %s." % (TLS_DIR, ", ".join(names.get(c, c) for c in changed)), "cyan"))
-        return True
+            print(self.pal.paint("  Made in %s/: %s." % (TLS_DIR, ", ".join(names.get(c, c) for c in changed)),
+                                 "cyan"))
+
+    def _cache_password_problem(self, env):
+        """Why the cache's password in ``env`` keeps encryption from being turned on (a sentence that ends in what to
+        do), or None: given from a file the cache's container does not read, or too short."""
+        if not (env.get("REDIS_PASSWORD") or "").strip() and (env.get("REDIS_PASSWORD_FILE") or "").strip():
+            return (".env gives REDIS_PASSWORD from a file (REDIS_PASSWORD_FILE), which the cache's container does "
+                    "not read. Put the password in REDIS_PASSWORD first.")
+        weak = (env.get("REDIS_PASSWORD") or "").strip() and redis_password_problem(env.get("REDIS_PASSWORD"))
+        if weak:
+            return ("REDIS_PASSWORD in .env %s, and with encryption on it is all that keeps the cache from anyone who "
+                    "reaches it. Set a longer one (an empty line gets a random one) first." % weak)
+        return None
 
     def _internal_tls_line_count(self):
         """How many INTERNAL_TLS lines .env has (env_key_count); 0 when it cannot be read."""
@@ -9726,16 +9744,9 @@ class DockVault:
                                     "it on.", "yellow"))
                     return False
                 print(pal.paint(said, "yellow"))
-        if not (env.get("REDIS_PASSWORD") or "").strip() and (env.get("REDIS_PASSWORD_FILE") or "").strip():
-            print(pal.paint("  Not turned on: .env gives REDIS_PASSWORD from a file (REDIS_PASSWORD_FILE), which the "
-                            "cache's container does not read. Put the password in REDIS_PASSWORD first. Nothing was "
-                            "changed.", "yellow"))
-            return False
-        weak = (env.get("REDIS_PASSWORD") or "").strip() and redis_password_problem(env.get("REDIS_PASSWORD"))
-        if weak:
-            print(pal.paint("  Not turned on: REDIS_PASSWORD in .env %s, and with encryption on it is all that keeps "
-                            "the cache from anyone who reaches it. Set a longer one (an empty line gets a random "
-                            "one) first. Nothing was changed." % weak, "yellow"))
+        refused = self._cache_password_problem(env)
+        if refused:
+            print(pal.paint("  Not turned on: %s Nothing was changed." % refused, "yellow"))
             return False
         image = (env.get("DOCKVAULT_IMAGE") or "").strip() or LOCAL_IMAGE
         tls_dir = self._tls_folder_ready(image)
@@ -9815,28 +9826,35 @@ class DockVault:
                     raise SystemExit(1)
                 return
             if not running:
-                # Nothing runs to prove it against. The marker first (where .env did not say on already), so that
-                # however this run ends, the next start proves the switch from the vault's side or puts the line
-                # back as it was (start finds the marker); then the line; then the certificates for the next start
-                # (the line and the marker go back as they were when those cannot be made).
+                # Nothing runs to prove it against. As the running path does, what would refuse it comes before
+                # anything is written (the cache's password, then the certificates, made with the image the next
+                # start uses); then the marker (where .env did not say on already), so that however this run ends
+                # the next start proves the switch from the vault's side or puts the line back as it was (start finds
+                # the marker); then the line.
                 previous = env.get("INTERNAL_TLS")
                 marked = not internal_tls_on(env)
-                if self._tls_folder_ready((env.get("DOCKVAULT_IMAGE") or "").strip() or LOCAL_IMAGE) is None:
+
+                def refuse(why, colour="yellow"):
+                    print(pal.paint("  %s %s Nothing was changed." % (
+                        "Not turned on:" if marked else "INTERNAL_TLS is already on in .env, but", why), colour))
+                    raise SystemExit(1)
+
+                refused = self._cache_password_problem(env)
+                if refused:
+                    refuse(refused)
+                image = (env.get("DOCKVAULT_IMAGE") or "").strip() or LOCAL_IMAGE
+                tls_dir = self._tls_folder_ready(image)
+                if tls_dir is None:
                     self._fail("tls/ could not be prepared. Nothing was changed.")
+                answer, why = run_tls_maker(image, tls_dir)
+                if why == "older image":
+                    refuse("%s is from before 0.40.0 and cannot encrypt these connections." % image)
+                if why:
+                    refuse("the certificates could not be made (%s)." % why, "red")
+                self._say_made(answer)
                 if marked:
                     replace_file_durably(self._switch_mark_path(), json.dumps({"previous": previous}) + "\n")
                 self._set_env_key(self._env_path(), "INTERNAL_TLS", "on")
-                if not self._ensure_internal_tls():
-                    if internal_tls_on(self._load_env()):
-                        self._put_back_internal_tls(previous)
-                    if marked:
-                        self._drop_switch_mark()
-                    raise SystemExit(1)
-                if not internal_tls_on(self._load_env()):
-                    # An image from before 0.40.0: _ensure_internal_tls said so and took the line out.
-                    if marked:
-                        self._drop_switch_mark()
-                    return
                 print(pal.paint("  INTERNAL_TLS=on in .env; the next start uses it, checks it from the vault's side, "
                                 "and puts the line back if the vault does not come up with it. The checks of how the "
                                 "database stores the vault's password (md5) and of rules of its own in pg_hba.conf "
