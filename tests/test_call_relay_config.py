@@ -365,6 +365,8 @@ def test_an_interactive_setup_shows_what_listens_and_offers_the_primary_address(
             return True
         if prompt.startswith("Let two people who both hide"):
             assert "this host's primary address 10.0.0.5" in prompt
+            # A firewall that blocks the service from outside does not protect it from the relay: said where asked.
+            assert "host firewall usually does not stop that (the packets arrive on the loopback interface" in prompt
             asked.append(default)
             return yes
         return default

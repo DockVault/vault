@@ -150,15 +150,21 @@ again within 15 s.
   credential (a person in a call, for a while after it) can send UDP from the relay to any port of that address: the
   relay's own listener and its connections (what such calls need), and whatever else of the host takes UDP there or on
   every address (a DNS resolver, an NTP or VPN server, mDNS, a DHCP client, a UDP port a container publishes). Those
-  packets come from the host's own address, so a service that trusts its own host takes them as the host's. TCP is
+  packets come from the host's own address, so a service that trusts its own host takes them as the host's, and the
+  host firewall usually does not stop them: they arrive on the loopback interface, which host firewalls (ufw,
+  firewalld, a hand-written INPUT chain) let through. TCP is
   never relayed (`no-tcp-relay`), no other address of the host or its network is opened, and the quotas and the
   5 Mbit/s cap still bound it. `python3 dockvault.py status` lists the UDP ports listening on that address (the relay's
   own named as such, yellow when anything else listens): the host's sockets there and the UDP ports running
   containers publish there (Docker forwards a packet the host sends to its own address to such a container even when
   no host socket shows it, as with its userland proxy off); a port another firewall rule forwards is not listed, and
   the line says so. Setup shows the same list before it asks. Status says in red when the relay does not use the
-  address (not an address of the host, or not its primary one), as the relay decides it; an operator who finds a
-  service there moves it off that address, firewalls it from the relay's ports, or leaves the setting empty.
+  address (not an address of the host, or not its primary one), as the relay decides it. An operator who finds a
+  service there moves it off that address, leaves the setting empty, or drops what the relay's user sends to that
+  address from its relay ports, except to those ports (so two relayed people still reach each other):
+  `iptables -I OUTPUT -o lo -p udp -d <own address> -m owner --uid-owner 65534 --sport <min>:<max> ! --dport
+  <min>:<max> -j DROP`, with the relay's range (checked in a network namespace: that packet is dropped, relay to
+  relay and every other user's packets pass).
 - **The page** may use the microphone, the camera and the screen, for itself only: `Permissions-Policy:
   microphone=(self), camera=(self), display-capture=(self)`; no frame of another origin may.
 - **Privacy**: peer to peer, each browser learns the other's network address (the candidates it is told). Turn on

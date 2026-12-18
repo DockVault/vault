@@ -8129,7 +8129,9 @@ class DockVault:
                                     "there could be reached through the relay.", "yellow"))
                 if confirm("Let two people who both hide their network address in calls reach each other? The "
                            "relay then also relays to this host's primary address %s, over UDP only: whatever "
-                           "listens for UDP there can be reached through it." % guess, pal, default=not unsafe):
+                           "listens for UDP there can be reached through it, and the host firewall usually does not "
+                           "stop that (the packets arrive on the loopback interface; .env.example has a rule that "
+                           "does)." % guess, pal, default=not unsafe):
                     relay_own = guess
         elif relay and relay_own:
             # Named on the command line: what it opens is shown all the same.
