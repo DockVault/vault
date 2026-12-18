@@ -480,6 +480,29 @@ def test_a_tab_back_after_its_place_went_silent_does_not_put_its_person_in_two_c
     assert out.gone == () and not out.ended_now and _in(w, x) == [str(w.ada)]
 
 
+def test_a_tab_back_just_after_a_restart_does_not_put_its_person_in_two_calls_either(team, monkeypatch):
+    """As above, but the vault restarts before ada's old tab comes back: just after a start no place is taken for
+    silent, yet her old tab's place is not taken up again, since she went into another call while it was silent. It
+    ends once places are taken for silent again, and she is in one call."""
+    w = team
+    x, _, _ = _start(w, w.ada, w.gid, device=tab("adaold"))
+    _age_places(w, x, w.ada, seconds=60)
+    other = _group(w, w.ada, "other", [w.bob])
+    y, _, _ = _start(w, w.ada, other, device=tab("adanew"))
+
+    def seen():
+        with _db(w) as db:
+            return db.query(m.ChatGroupCallParticipant.seen_at).filter(
+                m.ChatGroupCallParticipant.call_id == x, m.ChatGroupCallParticipant.left_at.is_(None)).scalar()
+    before = seen()
+    gc.mark_started()                                    # the server starts again (put back after the test)
+    _alive(w, w.ada, x, device=tab("adaold"))
+    assert seen() == before
+    monkeypatch.setattr(gc, "_STARTED", datetime.utcnow() - timedelta(seconds=gc.STALE_SECONDS + 5), raising=False)
+    with _db(w) as db:
+        assert gc.live_place(db, w.ada).call_id == y and gc.live_place(db, w.ada, but_call=y) is None
+
+
 # --------------------------------------------------------------------------- setup messages and who sees what
 
 def test_setup_messages_go_only_between_tabs_in_the_same_call(team):

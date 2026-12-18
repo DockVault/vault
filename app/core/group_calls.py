@@ -493,9 +493,9 @@ def alive(db, me, call_id, device: str) -> Left:
         chat.membership(db, peek.conversation_id, me.id)
     # This tab's place, silent long enough that the person may have gone into another call meanwhile (from another tab):
     # it is kept only if they did not, read under their turn, which a start or a join takes too (_my_turn, before the
-    # locks below), so the two cannot both go through.
-    late = any(d == device and datetime.utcnow() - max(seen, _since()) > timedelta(seconds=STALE_SECONDS - 10)
-               for d, seen in held)
+    # locks below), so the two cannot both go through. Counted from the tab's own last word, also just after a start
+    # or an outage (when no place is taken for silent): the person may have gone into another call before.
+    late = any(d == device and datetime.utcnow() - seen > timedelta(seconds=STALE_SECONDS - 10) for d, seen in held)
     if late:
         calls._my_turn(db, me.id)
     call = _locked_call(db, call_id)
@@ -516,8 +516,11 @@ def alive(db, me, call_id, device: str) -> Left:
     mine = [p for p in _live_places(db, call.id) if str(p.user_id) == str(me.id) and p.device == device]
     _heard(now, max((p.seen_at for p in mine), default=None))
     for place in mine:
-        if _stale(place, now) and (not late or _in_another_call(db, me, now, but_call=call.id)):
-            continue            # gone silent, and in another call meanwhile: it ends below, as any silent place
+        if (now - place.seen_at > timedelta(seconds=STALE_SECONDS)
+                and (not late or _in_another_call(db, me, now, but_call=call.id))):
+            # Gone silent, and in another call meanwhile: not heard from here, it ends as any silent place (below, or
+            # once no place is spared for silent any more).
+            continue
         place.seen_at = now
     gone = _sweep(db, call, now)
     return Left(call, False, was == ACTIVE and call.state == ENDED, tuple(gone))
