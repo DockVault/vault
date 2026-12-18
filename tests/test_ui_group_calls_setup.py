@@ -508,7 +508,11 @@ def test_closing_the_tab_frees_the_place_at_once(browsers, trio):
     people = c.get(f"/chat/conversations/{conv_id}/group-call").json()["call"]["people"]
     assert {p["user_id"] for p in people} == {ada["id"], bob["id"]}
     assert time.monotonic() - closed < 15
-    assert errors == [], errors
+    # A setup message still on its way to cyd's tab as it closed (a late network address) is refused (409: she is not
+    # in the call any more), and the browser notes every refused request on the console. That is the vault doing its
+    # job, not an error of the page.
+    refused = "Failed to load resource: the server responded with a status of 409"
+    assert [e for e in errors if refused not in e] == [], errors
 
 
 def test_closing_the_tab_while_its_join_is_on_the_way_frees_the_place_too(browsers, trio):
