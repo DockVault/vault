@@ -526,6 +526,12 @@ class Settings(BaseSettings):
     # polling plus a browsing burst never trips the shared default bucket.
     rate_limit_api_poll: int = Field(default=600)
     rate_limit_api_poll_window: int = Field(default=60)
+    # A call's signalling and keep-alive (two-person and group calls), for each signed-in account. A six-person
+    # group call (a mesh) sends a few hundred signals a person in its first minute; each route still keeps its own
+    # limit per account (900 signals, 60 keep-alives a minute). A request without a valid token is counted in the
+    # default class, by address.
+    rate_limit_api_call: int = Field(default=1000)
+    rate_limit_api_call_window: int = Field(default=60)
     # WebSocket connects per client address (an IPv6 address counted as its /64) per window, which
     # the HTTP rate limiter never sees. The page opens one socket per tab and reconnects no faster
     # than every 5 seconds, so this is far above a browser's use and still bounds a flood of sockets

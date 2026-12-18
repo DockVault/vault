@@ -694,7 +694,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 
         return response
 
-_RATE_LIMIT_API_CATEGORIES = ("default", "auth", "upload", "upload_chunk", "download", "poll")
+_RATE_LIMIT_API_CATEGORIES = ("default", "auth", "upload", "upload_chunk", "download", "poll", "call")
 _RATE_LIMIT_API_SETTING_KEYS = tuple(
     key
     for category in _RATE_LIMIT_API_CATEGORIES
@@ -768,6 +768,8 @@ if getattr(settings, 'rate_limit_api_enabled', True):
         download_window=settings.rate_limit_api_download_window,
         poll_limit=settings.rate_limit_api_poll,
         poll_window=settings.rate_limit_api_poll_window,
+        call_limit=settings.rate_limit_api_call,
+        call_window=settings.rate_limit_api_call_window,
         policy_provider=_api_rate_limit_policy_cache.get,
         exclude_paths=["/health", "/static", "/favicon.ico", "/brand-assets",
                        "/docs", "/redoc", "/openapi.json"],

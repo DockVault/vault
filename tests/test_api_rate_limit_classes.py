@@ -27,6 +27,8 @@ RATE_KEYS = (
     "rate_limit_api_download_window",
     "rate_limit_api_poll",
     "rate_limit_api_poll_window",
+    "rate_limit_api_call",
+    "rate_limit_api_call_window",
 )
 
 
@@ -80,6 +82,8 @@ def test_live_class_budgets_are_independent_and_update_without_restart(admin):
         )
         # Polled reads (security events / notifications / audit / monitor) are their own bucket.
         _assert_budget(traffic, "get", "/notifications/unread-count", 2)
+        # A call's signalling and keep-alive, for a signed-in account, are their own bucket too.
+        _assert_budget(traffic, "post", f"/chat/group-calls/{uuid.uuid4()}/signal", 2)
         _assert_budget(
             traffic,
             "get",

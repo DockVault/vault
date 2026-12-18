@@ -61,6 +61,7 @@ def _defaults():
         "upload_chunk": RateLimitRule(3000, 60),
         "download": RateLimitRule(50, 60),
         "poll": RateLimitRule(600, 60),
+        "call": RateLimitRule(1000, 60),
     }
 
 

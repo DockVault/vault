@@ -267,6 +267,22 @@ REGISTRY: tuple[RateLimitSpec, ...] = (
         "The window over which polled reads are counted.",
         "Applies to the poll bucket above.",
     ),
+    RateLimitSpec(
+        "rate_limit_api_call", "rate_limit_api_call", 1, API_RATE_LIMIT_MAX_REQUESTS, "requests",
+        "api",
+        "API call signalling requests",
+        "A call's signalling and keep-alive, for each signed-in account. A six-person group call connects "
+        "each person with each other one and sends a few hundred signals a person in its first minute.",
+        "Triggers if an account sends call signals far above what a six-person call needs; a request "
+        "without a valid sign-in is counted in the default bucket instead.",
+    ),
+    RateLimitSpec(
+        "rate_limit_api_call_window", "rate_limit_api_call_window", 1,
+        API_RATE_LIMIT_MAX_WINDOW_SECONDS, "seconds", "api",
+        "API call signalling window",
+        "The window over which call signalling is counted.",
+        "Applies to the call signalling bucket above.",
+    ),
 )
 
 _BY_KEY: dict[str, RateLimitSpec] = {s.key: s for s in REGISTRY}
@@ -288,6 +304,7 @@ SINCE: dict[str, str] = {
     "rate_limit_api_download": "0.9.0", "rate_limit_api_download_window": "0.9.0",
     "rate_limit_api_upload_chunk": "0.14.0", "rate_limit_api_upload_chunk_window": "0.14.0",
     "rate_limit_api_poll": "0.14.0", "rate_limit_api_poll_window": "0.14.0",
+    "rate_limit_api_call": "0.40.0", "rate_limit_api_call_window": "0.40.0",
     "rate_limit_login_window_seconds": "0.23.0", "rate_limit_vault_attempts": "0.23.0",
     "rate_limit_vault_attempts_admin": "0.23.0", "rate_limit_vault_window_seconds": "0.23.0",
     "rate_limit_sftp_key_attempts": "0.23.0", "rate_limit_device_sync_attempts": "0.30.0",

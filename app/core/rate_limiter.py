@@ -28,7 +28,7 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-API_RATE_LIMIT_CLASSES = ("default", "auth", "upload", "upload_chunk", "download", "poll")
+API_RATE_LIMIT_CLASSES = ("default", "auth", "upload", "upload_chunk", "download", "poll", "call")
 API_RATE_LIMIT_MAX_REQUESTS = 1_000_000
 API_RATE_LIMIT_MAX_WINDOW_SECONDS = 86_400
 
@@ -51,6 +51,18 @@ POLL_GET_PATHS = frozenset({
 })
 
 
+# A call's signalling and its keep-alive, for a two-person call and a group call: POST /chat/calls/{id}/signal and
+# /alive, POST /chat/group-calls/{id}/signal and /alive. A group call is a mesh: each person negotiates with each other
+# one (a description and a dozen or so network candidates each way, again at each renegotiation), so a six-person call
+# sends a few hundred signals a person in its first minute. In the default class, at one hundred a minute for each
+# account and shared with everything else the page asks, they were refused (429) and the call never connected. They
+# get a class of their own, for signed-in requests only (RateLimitMiddleware.dispatch counts one without a valid
+# token in the default class, by address, as before), and each route still counts its own requests for each account
+# (app/core/calls.py: SIGNAL_LIMIT, ALIVE_LIMIT), refusing past them.
+CALL_POST_ACTIONS = frozenset({"signal", "alive"})
+CALL_POST_KINDS = frozenset({"calls", "group-calls"})
+
+
 # Paths the general-API rate-limit middleware never counts (health check + API docs). Defined once
 # here so the middleware default and any test that reasons about it read the SAME list and cannot
 # drift apart.
@@ -58,14 +70,16 @@ RATE_LIMIT_EXCLUDE_PATHS = ("/docs", "/openapi.json", "/redoc", "/health")
 
 
 def classify_api_rate_limit(method: str, path: str) -> str:
-    """Return one general-API class with auth > upload(_chunk) > download > poll > default precedence.
+    """Return one general-API class with auth > upload(_chunk) > download > poll > call > default precedence.
 
     Auth covers every /auth route plus logout (the web app's sign-out at the auth budget in a bucket
     of its own: SIGN_OUT_BUCKET, below). A resumable upload's per-CHUNK PUTs go to their own
     high-limit `upload_chunk` bucket (one upload is dozens–thousands of requests, so they must NOT
     share the small operation-level `upload` bucket used for init/complete — that throttled large
     files mid-transfer). Download covers the file-content GET. Poll covers the timer-polled read
-    endpoints. Everything else is default; method checks prevent lookalike paths changing class.
+    endpoints. Call covers a call's signalling and keep-alive (CALL_POST_ACTIONS), counted so only for a
+    signed-in request (RateLimitMiddleware.dispatch). Everything else is default; method checks prevent lookalike
+    paths changing class.
     """
     method = (method or "").upper()
     path = (path or "/").rstrip("/") or "/"
@@ -99,6 +113,9 @@ def classify_api_rate_limit(method: str, path: str) -> str:
             return "download"
     if method == "GET" and path in POLL_GET_PATHS:
         return "poll"
+    if (method == "POST" and len(parts) == 4 and parts[0] == "chat" and parts[1] in CALL_POST_KINDS
+            and parts[2] and parts[3] in CALL_POST_ACTIONS):
+        return "call"
     return "default"
 
 
@@ -822,6 +839,8 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         download_window: Optional[int] = None,
         poll_limit: Optional[int] = None,
         poll_window: Optional[int] = None,
+        call_limit: Optional[int] = None,
+        call_window: Optional[int] = None,
         policy_provider: Optional[Callable[[], Mapping[str, RateLimitRule]]] = None,
         exclude_paths: Optional[list] = None,
     ):
@@ -851,6 +870,10 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             "poll": RateLimitRule(
                 poll_limit if poll_limit is not None else default_limit,
                 poll_window if poll_window is not None else default_window,
+            ),
+            "call": RateLimitRule(
+                call_limit if call_limit is not None else default_limit,
+                call_window if call_window is not None else default_window,
             ),
         })
         self.exclude_paths = exclude_paths or list(RATE_LIMIT_EXCLUDE_PATHS)
@@ -929,9 +952,17 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         if is_provider_logout_request(request.method, path):
             return await call_next(request)
         
-        # Resolve one deterministic class, then one rule. The provider is a bounded
+        # Resolve one deterministic class, then who is counted, then one rule. The provider is a bounded
         # cache; no request performs an unconditional PostgreSQL query.
         category = classify_api_rate_limit(request.method, path)
+        # The web app's sign-out: the auth class's rule, in a bucket of its own (SIGN_OUT_BUCKET), by the session
+        # its token names (_get_client_identifier).
+        sign_out = category == "auth" and is_sign_out_request(request.method, path)
+        identifier = self._get_client_identifier(request, sign_out=sign_out)
+        # The call class's larger budget is an account's: a request no valid token names (counted by address) is
+        # counted in the default class, so it never gets more than any other request without one.
+        if category == "call" and not identifier.startswith("user:"):
+            category = "default"
         policy = self._static_policy
         if self.policy_provider is not None:
             try:
@@ -941,10 +972,6 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             except Exception:  # noqa: BLE001 - retain deployment defaults on provider failure
                 logger.warning("Could not resolve the live API rate-limit policy; using deployment defaults")
         rule = policy.get(category, self._static_policy["default"])
-        # The web app's sign-out: the auth class's rule, in a bucket of its own (SIGN_OUT_BUCKET), by the session
-        # its token names (_get_client_identifier).
-        sign_out = category == "auth" and is_sign_out_request(request.method, path)
-        identifier = self._get_client_identifier(request, sign_out=sign_out)
         bucket = SIGN_OUT_BUCKET if sign_out else category
 
         # Class prefixes isolate budgets: traffic in one class cannot consume another.

@@ -95,7 +95,13 @@ again within 15 s.
   socket rebuilds every frame from its known fields too (`app/core/socket_frames.py`).
 - **Rate limits** per account: 12 calls a minute, 900 setup messages a minute, 60 keep-alives a minute, 30 fetches
   of the call configuration or of a call's relay credential a minute. One call is started at a time per person
-  (an advisory lock on PostgreSQL), so two tabs pressing call at once cannot both ring.
+  (an advisory lock on PostgreSQL), so two tabs pressing call at once cannot both ring. Before those, the general
+  API limit counts a signed-in request for its account (people behind one address do not share it) and any other by
+  its address. Setup messages and keep-alives (two-person and group calls) have a class of their own there
+  (`RATE_LIMIT_API_CALL`, 1000 a minute for each account): in the default class, at 100 a minute shared with every
+  other request of the page, a six-person group call (each person negotiates with each other one, a few hundred
+  messages a person in its first minute) was refused and never connected. Such a request without a valid sign-in is
+  counted in the default class, by address, so the class gives no one without an account a larger budget.
 - **The relay's credentials** are given only for a call: the caller receives one in the answer that starts the call,
   the person called fetches one for that call (`GET /chat/calls/{id}/ice`) when they accept, and only a party of a
   call still ringing or going on gets one. The page's general configuration (`GET /chat/calls/config`) carries the
