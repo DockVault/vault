@@ -277,7 +277,7 @@ def remove_person(conversation_id: uuid.UUID, user_id: uuid.UUID, request: Reque
     _audit(db, request, current_user, "chat_person_removed", resource_id=conversation_id,
            details={"target_user_id": str(user_id)})
     chat.nudge(before, conversation_id, "members", actor=current_user.id)
-    group_calls_member_gone(db, user_id, actor=current_user, request=request)
+    group_calls_member_gone(db, user_id, conversations=[conversation_id], request=request)
     return {"status": "removed"}
 
 
@@ -294,7 +294,7 @@ def leave_conversation(conversation_id: uuid.UUID, request: Request, current_use
         _raise(exc)
     _audit(db, request, current_user, "chat_left", resource_id=conversation_id)
     chat.nudge(before, conversation_id, "members", actor=current_user.id)
-    group_calls_member_gone(db, current_user.id, actor=current_user, request=request)
+    group_calls_member_gone(db, current_user.id, conversations=[conversation_id], request=request)
     return {"status": "left"}
 
 
@@ -760,11 +760,14 @@ def _group_told(db, request, user, call, *, joined=None, left=(), ended=False, o
         group_calls.nudge(members, call, "ended", actor=getattr(user, "id", None), count=0)
 
 
-def group_calls_lost_standing(db, user_id, places, *, actor=None, request=None) -> None:
+def group_calls_lost_standing(db, user_id, places, *, request=None) -> None:
     """After an account lost its standing (suspended, locked by an administrator, deleted) and that was committed:
     its places in group calls (``places``: [(call_id, tab)], read before the change) end at once, and the others are
     told, so their pages drop its connection now rather than when its tab goes silent. Each call in a transaction of
-    its own; best-effort (a call missed here is still swept at the next look, the account counting no more)."""
+    its own; best-effort (a call missed here is still swept at the next look, the account counting no more).
+
+    A call that ends here ends by the server ("taken out"): whoever's change it follows is not in the call, often not
+    a member of its conversation, and their own row records that change."""
     by_call = {}
     for call_id, device in places:
         by_call.setdefault(call_id, []).append(device)
@@ -780,25 +783,26 @@ def group_calls_lost_standing(db, user_id, places, *, actor=None, request=None) 
                 seen = {(str(u), d) for u, d in left}
                 left += [(user_id, d) for d in devices if (str(user_id), d) not in seen]
             group_calls.audit_gone(db, out.call, left)
-            _group_told(db, request, actor, out.call, left=left, ended=out.ended_now)
+            _group_told(db, request, None, out.call, left=left, ended=out.ended_now, outcome="taken out")
         except Exception as exc:  # noqa: BLE001 -- the account's change stands; the call is swept at its next look
             db.rollback()
             print(f"⚠ group call place not ended: {type(exc).__name__}")
 
 
-def group_calls_member_gone(db, user_id, *, actor=None, request=None) -> None:
-    """After someone was removed from a group or a room, or left one, and that was committed: their places in group
-    calls where they no longer count end at once and the others are told (group_calls_lost_standing), so the others'
-    pages drop their connection now rather than at the next look. A place where they still count stays.
-    Best-effort."""
+def group_calls_member_gone(db, user_id, *, conversations=None, room_id=None, request=None) -> None:
+    """After someone was removed from a group or a room, or left one, and that was committed: their places in the
+    group calls of the conversations they left (``conversations``, or every channel of the room ``room_id``) end at
+    once where they no longer count, and the others are told (group_calls_lost_standing), so the others' pages drop
+    their connection now rather than at the next look. A place where they still count stays, and a call in any other
+    conversation is not looked at. Best-effort."""
     try:
-        places = group_calls.places_of(db, user_id)
+        places = group_calls.places_of(db, user_id, conversations=conversations, room_id=room_id)
     except Exception as exc:  # noqa: BLE001 -- the change stands; the call is swept at its next look
         db.rollback()
         print(f"⚠ group call places not read: {type(exc).__name__}")
         return
     if places:
-        group_calls_lost_standing(db, user_id, places, actor=actor, request=request)
+        group_calls_lost_standing(db, user_id, places, request=request)
 
 
 def _group_joined(user, view) -> JSONResponse:

@@ -219,13 +219,19 @@ def live_place(db, user_id, now=None, *, but_call=None):
     return q.first()
 
 
-def places_of(db, user_id) -> list:
-    """The places ``user_id`` holds in group calls going on: [(call_id, device)]. Read only; for an account about
-    to lose its standing, read before the change (a deleted account's places go with it)."""
-    from app.core.models import ChatGroupCall, ChatGroupCallParticipant as P
-    rows = (db.query(P.call_id, P.device).join(ChatGroupCall, ChatGroupCall.id == P.call_id)
-            .filter(P.user_id == user_id, P.left_at.is_(None), ChatGroupCall.state == ACTIVE).all())
-    return [(r[0], r[1]) for r in rows]
+def places_of(db, user_id, *, conversations=None, room_id=None) -> list:
+    """The places ``user_id`` holds in group calls going on: [(call_id, device)]; only in the conversations
+    ``conversations``, or in the channels of the room ``room_id``, when given. Read only; for an account about to
+    lose its standing, read before the change (a deleted account's places go with it)."""
+    from app.core.models import ChatConversation, ChatGroupCall, ChatGroupCallParticipant as P
+    q = (db.query(P.call_id, P.device).join(ChatGroupCall, ChatGroupCall.id == P.call_id)
+         .filter(P.user_id == user_id, P.left_at.is_(None), ChatGroupCall.state == ACTIVE))
+    if conversations is not None:
+        q = q.filter(ChatGroupCall.conversation_id.in_([calls._uuid(c) for c in conversations]))
+    if room_id is not None:
+        q = (q.join(ChatConversation, ChatConversation.id == ChatGroupCall.conversation_id)
+             .filter(ChatConversation.room_id == room_id))
+    return [(r[0], r[1]) for r in q.all()]
 
 
 def take_out(db, call_id, now=None) -> Optional[Left]:

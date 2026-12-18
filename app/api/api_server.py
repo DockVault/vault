@@ -8498,7 +8498,7 @@ def _announce_lost_standing(db, told, request=None) -> None:
         _announce_keys_reported(db, told.keys, request=request)
     if told.group_calls:
         from app.api import chat_router
-        chat_router.group_calls_lost_standing(db, told.user_id, told.group_calls, actor=told.actor, request=request)
+        chat_router.group_calls_lost_standing(db, told.user_id, told.group_calls, request=request)
 
 
 def _announce_keys_reported(db, report, request=None) -> None:

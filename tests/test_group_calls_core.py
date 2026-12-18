@@ -944,6 +944,57 @@ def test_someone_removed_from_the_group_or_leaving_it_is_out_of_its_call_at_once
     assert [(u, d["outcome"]) for u, _, d in rows("chat_group_call_left")] == [("cy", "taken out"), ("bob", "taken out")]
 
 
+def test_a_call_ended_by_taking_someone_out_is_the_servers_and_only_the_conversations_left_are_looked_at(
+        team, monkeypatch):
+    """bob is alone in a call when an administrator suspends him: the call ends with him, and the record says the
+    server ended it (taken out), not the administrator, whose own row records the suspension. Then cy, whose tab died
+    while she was alone in a call in another group (her place silent, not swept yet), joins the team's call and ada
+    removes her from the team: only the team's call is looked at. The other call, and cy's place in it, are left to
+    that call's own people: nothing ends there, and no frame or row about it follows from ada's removal."""
+    import inspect
+    from _async_run import run_coroutine
+    from test_host_accounts import _person as _account
+    from app.api import chat_router
+    from app.api import user_management_api as um
+    w = team
+    route, rows, sent = _routes(w, monkeypatch)
+    admin = _account(w, "root", role=m.RoleEnum.ADMIN)
+    route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("bobb")), who=w.bob)
+    call_id = _in_call(w)
+    with _db(w) as db:
+        run_coroutine(inspect.unwrap(um.toggle_user_active)(user_id=w.bob, current_user=db.get(m.User, admin), db=db,
+                                                            request=None))
+    with _db(w) as db:
+        assert db.get(m.ChatGroupCall, call_id).state == gc.ENDED
+    assert rows("chat_group_call") == []
+    [(user, _status, details)] = rows("chat_group_call_closed")
+    assert user is None and details["outcome"] == "taken out"
+    [kw] = [kw for ev, _ids, kw in sent if ev == "ended"]
+    assert kw["actor"] is None
+    other = _group(w, w.cy, "other", [w.dee])
+    route(chat_router.start_group_call, other, chat_router.CallStart(kind="audio", device=tab("cyyy")), who=w.cy)
+    other_call = _in_call_of(w, other)
+    _age_places(w, other_call, w.cy, seconds=60)
+    route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("adaa")), who=w.ada)
+    route(chat_router.join_group_call, _in_call(w), chat_router.CallDevice(device=tab("cyyy")), who=w.cy)
+    sent.clear()
+    with _db(w) as db:
+        chat_router.remove_person(w.gid, w.cy, None, current_user=_me(db, w.ada), db=db)
+    assert _in(w, _in_call(w)) == [str(w.ada)]
+    with _db(w) as db:
+        assert db.get(m.ChatGroupCall, other_call).state == gc.ACTIVE
+    assert _in(w, other_call) == [str(w.cy)]
+    assert [ev for ev, _ids, _kw in sent if ev == "ended"] == []
+    assert len(rows("chat_group_call_closed")) == 1 and rows("chat_group_call") == []
+
+
+def _in_call_of(w, conversation_id):
+    """The id of the group call going on in a conversation."""
+    with _db(w) as db:
+        return db.query(m.ChatGroupCall).filter(m.ChatGroupCall.conversation_id == conversation_id,
+                                                m.ChatGroupCall.state == gc.ACTIVE).one().id
+
+
 def test_someone_no_longer_in_the_conversation_looking_at_a_call_changes_nothing(team, monkeypatch):
     """cy was removed from the group and holds no place in its call. Her request about the call is refused as if it
     did not exist, before anything is locked or swept: the silent places stay for the people of the call to sweep,

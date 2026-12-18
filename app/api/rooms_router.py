@@ -359,7 +359,7 @@ def remove_member(room_id: str, user_id: str, request: Request, current_user: Us
     # Their places in the room's group calls end now, not at the next look (the others' pages drop them at once).
     from app.api import chat_router
     chat_router.group_calls_member_gone(db, current_user.id if leaving else rooms._uuid_or_400(user_id),
-                                        actor=current_user, request=request)
+                                        room_id=rooms._uuid(room_id), request=request)
     if leaving:
         _audit(db, request, current_user, "room_left", resource_id=room_id)
         return {"left": True}
