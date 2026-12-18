@@ -1100,6 +1100,22 @@ def test_tls_on_asks_the_running_vault_when_env_already_says_on(tmp_path, monkey
     assert "(INTERNAL_TLS=off;" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("probe", [None, dict(PROVEN, cache={"ok": False}), dict(PROVEN, database={"ok": False,
+                                                                                                  "ssl": False})])
+def test_tls_on_changes_nothing_when_the_running_vault_says_nothing_of_encryption(tmp_path, monkeypatch, capsys,
+                                                                                   probe):
+    # Could not be asked (restarting, an exec that timed out), or could not reach the database or the cache: that is
+    # not an answer that it runs unencrypted, and a switch that then failed would write INTERNAL_TLS=off.
+    tool, seen = _on_tool(tmp_path, monkeypatch, [probe])
+    before = (tmp_path / ".env").read_text(encoding="utf-8")
+    with pytest.raises(SystemExit) as raised:
+        tool.tls(_args("on"))
+    assert raised.value.code == 1
+    assert seen["recreates"] == [] and seen["marks"] == [] and tool._read_switch_mark() is None
+    assert (tmp_path / ".env").read_text(encoding="utf-8") == before
+    assert "Nothing was changed" in capsys.readouterr().out
+
+
 def test_update_writes_the_cache_password_before_its_stages_and_finishes_after_them():
     import ast
     import inspect

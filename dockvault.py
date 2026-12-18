@@ -9559,25 +9559,31 @@ class DockVault:
         """Why the switch is not proven from the vault's side, or None when it is: a query reaches the database over a
         connection the database says is encrypted, the cache answers, and every connection of the vault to the
         database is encrypted. The health answer alone does not prove it: it stays up through a cache outage."""
+        return self._switch_check(profiles)[0]
+
+    def _switch_check(self, profiles):
+        """(problem, plain) for _switch_unproven: ``plain`` is True when the vault answered and its answer says it
+        runs unencrypted (not with INTERNAL_TLS on, or a connection to the database that is not encrypted), False when
+        it could not be asked or could not reach the database or the cache, which says nothing of encryption."""
         answer = self._vault_probe(profiles)
         if answer is None:
-            return "the vault could not be asked whether it reaches the database and the cache"
+            return "the vault could not be asked whether it reaches the database and the cache", False
         if answer.get("internal_tls") is not True:
             # An encrypted connection alone does not say the server was checked: with it off the database's driver
             # still encrypts when the server offers it, without checking whose certificate that is.
-            return "the vault does not run with INTERNAL_TLS on"
+            return "the vault does not run with INTERNAL_TLS on", True
         database, cache = answer.get("database") or {}, answer.get("cache") or {}
         if not database.get("ok"):
-            return "the vault does not reach the database with it"
+            return "the vault does not reach the database with it", False
         if not database.get("ssl"):
-            return "the vault's connection to the database is not encrypted"
+            return "the vault's connection to the database is not encrypted", True
         if not cache.get("ok"):
-            return "the vault does not reach the cache with it"
+            return "the vault does not reach the cache with it", False
         counted = self._database_tls_count()
         if counted is not None and counted[0] != counted[1]:
             return "%d of the vault's %d connections to the database were not encrypted" % (
-                counted[1] - counted[0], counted[1])
-        return None
+                counted[1] - counted[0], counted[1]), True
+        return None, False
 
     def _finish_switch(self, started, profiles):
         """After the start a switch to encrypted connections made (or a later start that found its marker): proven
@@ -9779,11 +9785,17 @@ class DockVault:
                         raise SystemExit(1)
                     return
                 # .env alone does not say what runs (a stack started before the line was written, an INTERNAL_TLS in
-                # the shell that runs Compose): the vault is asked.
-                problem = self._switch_unproven(profiles)
+                # the shell that runs Compose): the vault is asked. Switched only when its answer says it runs
+                # unencrypted: a vault that could not be asked, or did not reach the database or the cache, says
+                # nothing of that, and a switch that then failed would write INTERNAL_TLS=off.
+                problem, plain = self._switch_check(profiles)
                 if problem is None:
                     print(pal.paint("  Already on. python3 dockvault.py tls status shows the certificates.", "green"))
                     return
+                if not plain:
+                    self._fail(".env says on, but %s, so whether the connections are encrypted is not known. Nothing "
+                               "was changed: python3 dockvault.py status and the logs say more; run tls on again once "
+                               "the vault answers." % problem)
                 print(pal.paint("  .env says on, but %s: turning it on ..." % problem, "yellow"))
                 if self._turn_internal_tls_on(unproven=True) != "on":
                     raise SystemExit(1)
