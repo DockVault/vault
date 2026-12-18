@@ -9,12 +9,61 @@
       "expires": "2027-01-12"
     },
     {
+      "image": "redis",
+      "id": "CVE-2026-38754",
+      "reason": "Fixed in busybox 1.37.0-r32 of Alpine 3.23, but the newest redis:8-alpine build (Redis 8.12.2 on Alpine 3.23.8, built 2026-12-08) still carries 1.37.0-r30, so there is no build to move to yet. The finding is a heap overflow in the field splitting of BusyBox's shell, ash, reached when the shell splits input an attacker crafted. The container runs redis-server only and its port is not published; clients speak the Redis protocol to redis-server, never to a shell. The only shells that run in it are the image's entrypoint, a fixed script that starts redis-server with the setup file's arguments, and the setup file's health check, which passes the operator's own password to redis-cli; neither splits input from anyone else. Move the pin when a build carries the fix.",
+      "added": "2026-12-18",
+      "expires": "2027-01-12"
+    },
+    {
+      "image": "redis",
+      "id": "CVE-2026-38755",
+      "reason": "Fixed in busybox 1.37.0-r34 of Alpine 3.23, but the newest redis:8-alpine build (Redis 8.12.2 on Alpine 3.23.8, built 2026-12-08) still carries 1.37.0-r30, so there is no build to move to yet. The finding is a heap overflow in the command evaluation of BusyBox's shell, ash, reached when the shell runs input an attacker crafted. The container runs redis-server only and its port is not published; clients speak the Redis protocol to redis-server, never to a shell. The only shells that run in it are the image's entrypoint, a fixed script that starts redis-server with the setup file's arguments, and the setup file's health check, which passes the operator's own password to redis-cli; neither runs a command from anyone else. Move the pin when a build carries the fix.",
+      "added": "2026-12-18",
+      "expires": "2027-01-12"
+    },
+    {
+      "image": "redis",
+      "id": "CVE-2026-38753",
+      "reason": "Fixed in busybox 1.37.0-r33 of Alpine 3.23, but the newest redis:8-alpine build (Redis 8.12.2 on Alpine 3.23.8, built 2026-12-08) still carries 1.37.0-r30, so there is no build to move to yet. The finding is a use-after-free in BusyBox awk's sub() and gsub(). Nothing in the container runs awk: the entrypoint, the health check and redis-server do not call it, and no file of the image names it but the lists of BusyBox's commands kept by BusyBox and apk. The container runs redis-server only and its port is not published; clients speak the Redis protocol to redis-server, never to a shell. Move the pin when a build carries the fix.",
+      "added": "2026-12-18",
+      "expires": "2027-01-12"
+    },
+    {
+      "image": "redis",
+      "id": "CVE-2026-124747",
+      "reason": "Fixed in busybox 1.37.0-r34 of Alpine 3.23, but the newest redis:8-alpine build (Redis 8.12.2 on Alpine 3.23.8, built 2026-12-08) still carries 1.37.0-r30, so there is no build to move to yet. The finding is a heap overflow in BusyBox wget when it resumes a download over FTP. Nothing in the container runs wget: the entrypoint, the health check and redis-server do not call it, and no file of the image names it but the lists of BusyBox's commands kept by BusyBox and apk. The container runs redis-server only and its port is not published; clients speak the Redis protocol to redis-server, never to a shell. Move the pin when a build carries the fix.",
+      "added": "2026-12-18",
+      "expires": "2027-01-12"
+    },
+    {
       "image": "postgres",
       "package": "stdlib",
       "path": "/usr/local/bin/gosu",
       "reason": "gosu (1.20, built with Go 1.24.6) is the helper the image's entrypoint runs once at start, as root, only to drop to the postgres user and exec PostgreSQL. It takes only a user name and a command from the entrypoint, reads only the image's own passwd and group files, serves nothing on a network and parses no untrusted input. The Go standard library it was built with carries these findings, and no postgres:15-alpine build carries a gosu built with a newer Go yet; the July build pinned before (gosu 1.19, Go 1.24.6) carried the same. Review again when a build with a newer gosu exists, or when this entry ends.",
       "added": "2026-12-13",
       "expires": "2027-03-12"
+    },
+    {
+      "image": "postgres",
+      "id": "CVE-2026-38755",
+      "reason": "Fixed in busybox 1.38.0-r13 of Alpine 3.25, but the newest postgres:15-alpine build (PostgreSQL 15.20 on Alpine 3.25.1, built 2026-12-16) carries 1.38.0-r9, as the pinned one does, so there is no build to move to yet. The finding is a heap overflow in the command evaluation of BusyBox's shell, ash, reached when the shell runs input an attacker crafted. The container runs PostgreSQL only and its port is not published; the vault speaks the PostgreSQL protocol to it, never to a shell. The image's entrypoint is a bash script. ash runs only the setup file's health check, a fixed pg_isready command, and PostgreSQL's archive_command, restore_command and COPY ... PROGRAM, which the setup does not configure and the vault never issues; whoever could issue them could already run any command. Move the pin when a build carries the fix.",
+      "added": "2026-12-18",
+      "expires": "2027-01-12"
+    },
+    {
+      "image": "postgres",
+      "id": "CVE-2026-38753",
+      "reason": "Fixed in busybox 1.38.0-r10 of Alpine 3.25, but the newest postgres:15-alpine build (PostgreSQL 15.20 on Alpine 3.25.1, built 2026-12-16) carries 1.38.0-r9, as the pinned one does, so there is no build to move to yet. The finding is a use-after-free in BusyBox awk's sub() and gsub(). The image's one awk program, in its entrypoint, is fixed, uses neither, and runs only for PostgreSQL 18 or later, so never in this image; no other file of the image names awk but the lists of BusyBox's commands kept by BusyBox and apk and PostgreSQL's build settings for extensions, which nothing in the container uses. The container runs PostgreSQL only and its port is not published; the vault speaks the PostgreSQL protocol to it, never to a shell. Move the pin when a build carries the fix.",
+      "added": "2026-12-18",
+      "expires": "2027-01-12"
+    },
+    {
+      "image": "postgres",
+      "id": "CVE-2026-124747",
+      "reason": "Fixed in busybox 1.38.0-r12 of Alpine 3.25, but the newest postgres:15-alpine build (PostgreSQL 15.20 on Alpine 3.25.1, built 2026-12-16) carries 1.38.0-r9, as the pinned one does, so there is no build to move to yet. The finding is a heap overflow in BusyBox wget when it resumes a download over FTP. Nothing in the container runs wget: the entrypoint, the health check and PostgreSQL do not call it, and no file of the image names it but the lists of BusyBox's commands kept by BusyBox and apk and PostgreSQL's build settings for extensions, which nothing in the container uses. The container runs PostgreSQL only and its port is not published; the vault speaks the PostgreSQL protocol to it, never to a shell. Move the pin when a build carries the fix.",
+      "added": "2026-12-18",
+      "expires": "2027-01-12"
     }
   ]
 }

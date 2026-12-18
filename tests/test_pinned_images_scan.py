@@ -565,18 +565,46 @@ def test_the_committed_allow_list_is_short_narrow_and_names_pinned_images():
         assert len(entry.reason) >= 40, entry
 
 
+# The committed list is judged on the day its newest entries were written: the loader refuses an entry dated
+# after the day it judges by.
+COMMITTED_DAY = datetime.date(2026, 12, 18)
+
+
 def test_the_committed_allow_list_lets_gosu_pass_in_the_database_image_and_no_other_file():
     """The database image runs gosu once at start to drop root. The release scan's scanner reports the
     Go standard library gosu was built with; the entry lets that one binary pass, and only it."""
-    entries = pi.load_allowlist(_ALLOWLIST, DAY)
+    entries = pi.load_allowlist(_ALLOWLIST, COMMITTED_DAY)
     by_file = [e for e in entries if e.path is not None]
     assert [(e.image, e.package, e.path, e.added) for e in by_file] == [
         ("postgres", "stdlib", "/usr/local/bin/gosu", datetime.date(2026, 12, 13))]
     findings = [_gosu_finding(severity, vid, platform) for platform in ("linux/amd64", "linux/arm64")
                 for severity, vid in (("Critical", "CVE-2025-68121"), ("High", "GO-2025-4006"))]
-    assert not pi.decide(findings, entries, DAY).failed
+    assert not pi.decide(findings, entries, COMMITTED_DAY).failed
     elsewhere = [_gosu_finding("Critical", locations=("/usr/local/bin/gosu.new",))]
-    assert pi.decide(elsewhere, entries, DAY).failed
+    assert pi.decide(elsewhere, entries, COMMITTED_DAY).failed
+
+
+def test_the_committed_allow_list_lets_busybox_s_findings_pass_where_each_was_reviewed():
+    """BusyBox's shell, awk and wget findings of December 2026, in the BusyBox of the cache and database
+    images, each reviewed for the image it is in: the four in the cache image, and the three that apply to
+    the database image's newer BusyBox (its ash has no field-splitting finding). Each passes on both
+    platforms; the field-splitting one in the database image, which nobody reviewed, still fails."""
+    entries = pi.load_allowlist(_ALLOWLIST, COMMITTED_DAY)
+    reviewed = {"redis": ("CVE-2026-38754", "CVE-2026-38755", "CVE-2026-38753", "CVE-2026-124747"),
+                "postgres": ("CVE-2026-38755", "CVE-2026-38753", "CVE-2026-124747")}
+    for image, ids in reviewed.items():
+        reference = REDIS if image == "redis" else PG
+        findings = [_finding("High", "fixed", ("1.0-r1",), vid, image, reference, package, platform=platform)
+                    for vid in ids for package in ("busybox", "busybox-binsh", "ssl_client")
+                    for platform in ("linux/amd64", "linux/arm64")]
+        assert not pi.decide(findings, entries, COMMITTED_DAY).failed, image
+    unreviewed = [_finding("High", "fixed", ("1.0-r1",), "CVE-2026-38754", "postgres", PG)]
+    assert pi.decide(unreviewed, entries, COMMITTED_DAY).failed
+    # Each ends within the 90 days and says to move the pin once a fixed build exists.
+    for entry in entries:
+        if entry.id in reviewed.get(entry.image, ()):
+            assert (entry.added, entry.expires) == (COMMITTED_DAY, datetime.date(2027, 1, 12)), entry
+            assert entry.reason.endswith("Move the pin when a build carries the fix."), entry
 
 
 # --------------------------------------------------------------------------- the whole run, scanner stand-in
