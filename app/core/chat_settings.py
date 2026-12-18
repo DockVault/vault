@@ -1,4 +1,4 @@
-"""The chat's settings (app/core/chat.py), managed settings an administrator changes on Settings, Chat
+"""The chat's settings (app/core/chat.py), managed settings an administrator changes on Settings, Chats and rooms
 (GET /settings/managed, PUT /settings/managed/{key}), each with its audit row and the deployment's lock.
 
 - ``chat_enabled``: whether people may use the chat at all. Off hides the page and refuses every chat route; what

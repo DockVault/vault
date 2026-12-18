@@ -138,6 +138,16 @@ def test_someone_from_outside_sees_only_their_rooms(page: Page, people, errors, 
     vault = _ok(ada.post(f"/rooms/{rid}/channels/{room['general_id']}/vault", json={}))
     _login(page, eve_u["_username"], eve_u["_password"])
     expect(page.locator("#rooms-section")).to_be_visible(timeout=10000)
+    # In the side menu, Rooms under Collaborate, the one heading over anything they have.
+    labels = page.locator(".sidebar-nav:not(.sidebar-settings-nav) .nav-group-label")
+    expect(labels.filter(has_text="Collaborate")).to_be_visible()
+    expect(labels.filter(has_text="Storage")).to_be_hidden()
+    rail = page.locator(".sidebar-nav:not(.sidebar-settings-nav)")
+    assert rail.evaluate(
+        "n => { const l = [...n.querySelectorAll('.nav-group-label')].find(e => e.textContent === 'Collaborate');"
+        " let s = l.nextElementSibling; const run = [];"
+        " while (s && !s.classList.contains('nav-group-label')) { run.push(s.dataset.section); s = s.nextElementSibling; }"
+        " return run; }") == ["chats", "rooms"]
     visible = page.evaluate("""() => [...document.querySelectorAll('.sidebar-item[data-section]')]
         .filter((n) => getComputedStyle(n).display !== 'none').map((n) => n.dataset.section)""")
     assert visible == ["rooms"], visible
@@ -455,4 +465,28 @@ def test_the_files_tab_names_each_channels_vault_and_groups_them(page: Page, peo
     page.get_by_role("region", name="Channels").locator(".rooms-card", has_text="Files of #Pricing") \
         .get_by_role("button", name="Open").click()
     expect(page.locator("#vault-view-section")).to_be_visible(timeout=10000)
+    assert errors == []
+
+
+ROOM_SETTING_LABELS = ["Secure rooms", "Who may make a room", "Keep a closed room at most", "Storage for each room",
+                       "People from outside only in rooms", "Temporary credentials for people from outside",
+                       "SFTP for people from outside"]
+
+
+def test_the_rooms_settings_are_drawn_on_the_chats_and_rooms_page(page: Page, admin_creds, errors):
+    _login(page, admin_creds["username"], admin_creds["password"])
+    page.click('.sidebar-item[data-section="settings"]')
+    item = page.locator('#sidebar .sidebar-settings-item[data-tab="chat"]')
+    expect(item).to_have_text("Chats and rooms")
+    item.click()
+    panel = page.locator("#settings-tab-chat")
+    expect(panel.locator(".card-header h3")).to_have_text("Chats and rooms")
+    rooms = panel.locator('.retention-group[data-group="rooms"]')
+    expect(rooms).to_be_visible(timeout=10000)
+    expect(rooms.locator("h4")).to_have_text("Secure rooms")
+    expect(rooms.locator("[data-setting]")).to_have_count(len(ROOM_SETTING_LABELS))
+    for label in ROOM_SETTING_LABELS:
+        expect(rooms.locator("[data-setting]", has_text=label).first).to_be_visible()
+    # The chat's own come first, without a heading of their own.
+    expect(panel.locator(".retention-group").first).to_have_attribute("data-group", "chat")
     assert errors == []

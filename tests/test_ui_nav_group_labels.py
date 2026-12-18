@@ -1,6 +1,6 @@
 """The Console-skin sidebar group labels must not sit over an empty section run.
 
-The v2 skin injects presentational rail headers (Overview / Storage / Access / System) assuming
+The v2 skin injects presentational rail headers (Overview / Storage / Collaborate / Access / System) assuming
 each group leads with a visible item. A scoped temporary credential hides whole groups of nav
 items, so the headers over the now-empty runs must be hidden too — while a full admin keeps them.
 """
@@ -49,3 +49,6 @@ def test_scoped_temp_cred_hides_empty_group_labels(page: Page, admin):
     # ...and the headers over the hidden temp-creds/users/groups and activity/settings runs are gone
     expect(_label(page, "Access")).to_be_hidden()
     expect(_label(page, "System")).to_be_hidden()
+    # Chats and Rooms are no page of this credential's: their heading goes too.
+    expect(_label(page, "Collaborate")).to_have_count(1)
+    expect(_label(page, "Collaborate")).to_be_hidden()

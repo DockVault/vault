@@ -1,6 +1,7 @@
-"""Changing a setting of Settings, Chat on a running vault: each change asks for the administrator's password again
-(admin.chat.write), and the vault takes ten such answers in five minutes from one person and address. A suite that
-changes several reaches that limit, so a refusal for it (429) is waited out, once, for as long as the answer says."""
+"""Changing a setting of Settings, Chats and rooms on a running vault: each change asks for the administrator's
+password again (admin.chat.write), and the vault takes ten such answers in five minutes from one person and address. A
+suite that changes several reaches that limit, so a refusal for it (429) is waited out, once, for as long as the answer
+says."""
 import time
 
 WINDOW = 300        # seconds: the step-up limit's window (POST /auth/second-factor/step-up)

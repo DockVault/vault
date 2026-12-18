@@ -29,7 +29,7 @@ vault only through its rooms: its side menu shows Rooms alone, and it lands ther
 An **overseer** is a manager marked to read every channel except the internal-only ones (for example the senior
 person of a client's side).
 
-Who may make a room is the administrators' choice (`rooms_creators`, Settings, Chat), since a room is a place
+Who may make a room is the administrators' choice (`rooms_creators`, Settings, Chats and rooms), since a room is a place
 to bring people from outside into:
 
 - **granted** (the default): administrators, and the people an administrator gives the permission "Make Secure
@@ -126,7 +126,7 @@ A room vault may be marked **read-only for guests**: people from outside view it
 download, copy or add any. (Unmarked, a guest may download.) A preview sends the file to their browser, so it cannot
 stop them keeping what they see; the room's page says so to the vault's own people.
 
-A room's files count toward nobody's own storage. All its vaults together may take `rooms_storage_gb` (Settings, Chat:
+A room's files count toward nobody's own storage. All its vaults together may take `rooms_storage_gb` (Settings, Chats and rooms:
 10 GB unless the administrator sets another amount or no limit, never more than `PLAN_ROOM_STORAGE_GB`), and they count
 toward the deployment's storage limit as every file does. The room's total is read under a turn of the room's own as
 each file is stored. Lowering the limit deletes nothing. Only the room's admins are told how much it holds, because the
@@ -163,7 +163,7 @@ requirement is about the vaults a person makes.
 
 ## 8. People from outside, outside rooms
 
-Three settings (Settings, Chat):
+Three settings (Settings, Chats and rooms):
 
 | Setting | In code (an upgrade) | Written at a new deployment's first start |
 |---|---|---|

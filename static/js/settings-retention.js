@@ -273,8 +273,9 @@
         return item;
     }
 
-    // The Chat page draws the chat's settings with the same rows (app/core/chat_settings.py).
-    const CHAT_GROUPS = [['chat', null]];
+    // The Chats and rooms page draws the chat's settings (app/core/chat_settings.py) and, under their own heading,
+    // the secure rooms' (app/core/room_settings.py), with the same rows.
+    const CHAT_GROUPS = [['chat', null], ['rooms', 'Secure rooms']];
 
     function renderGroups(box, groups) {
         if (!box || !S.data) return;

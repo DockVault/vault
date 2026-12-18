@@ -106,10 +106,10 @@ FIXED_STEP_UP_ACTIONS: dict = {
     # browsers, changing its mode, ending the wait for a person's yes, cancelling it, and reading or exporting who
     # has which change. The password every time plus any second factor the account has enrolled.
     "admin.client_task.force": ("Start, change or cancel an update in people's browsers", "password_always"),
-    # The settings on Settings, Chat (app/core/chat_settings.py and app/core/room_settings.py), raised through
-    # app/api/managed_settings_router.py: who may message, call or make a secure room, what the chat keeps and what
-    # people from outside may do, so a step-up of their own that the matrix cannot switch off. The
-    # password every time plus any second factor the account has enrolled, as for how long records are kept.
+    # The settings on Settings, Chats and rooms (app/core/chat_settings.py and app/core/room_settings.py), raised
+    # through app/api/managed_settings_router.py: who may message, call or make a secure room, what the chat keeps and
+    # what people from outside may do, so a step-up of their own that the matrix cannot switch off. The password every
+    # time plus any second factor the account has enrolled, as for how long records are kept.
     "admin.chat.write": ("Change the chat, call and room settings", "password_always"),
     # An administrator making themselves an admin of a secure room (app/api/rooms_router.py, take_over_room): they read
     # its messages and files from then on. The password every time plus any second factor the account has enrolled.

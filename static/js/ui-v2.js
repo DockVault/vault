@@ -16,6 +16,7 @@
     var GROUPS = [
         { before: 'dashboard', label: 'Overview' },
         { before: 'vaults', label: 'Storage' },
+        { before: 'chats', label: 'Collaborate' },
         { before: 'temp-creds', label: 'Access' },
         { before: 'activity', label: 'System' }
     ];

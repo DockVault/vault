@@ -385,7 +385,7 @@ def test_console_nav_sections_still_work(page: Page, fresh_admin):
     labels = page.eval_on_selector_all(
         "#sidebar > .sidebar-nav:not(.sidebar-settings-nav) .nav-group-label", "els => els.map(e => e.textContent)"
     )
-    assert labels == ["Overview", "Storage", "Access", "System"]
+    assert labels == ["Overview", "Storage", "Collaborate", "Access", "System"]
 
     for section in ["vaults", "temp-creds", "users", "groups", "activity",
                     "settings", "dashboard"]:

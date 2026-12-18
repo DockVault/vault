@@ -1054,7 +1054,7 @@ Chats and each person's main vault:
   [Access and collaboration](#access-and-collaboration)): the conversations people hold on the Chats page, who is in
   each, and what they wrote, sealed at rest. A message deleted for everyone keeps only that it was deleted and when.
   Messages are kept until deleted, unless an administrator sets how many days they are kept
-  (`chat_retention_days`, in Settings, Chat); a shorter period waits before it applies, as the other retention
+  (`chat_retention_days`, in Settings, Chats and rooms); a shorter period waits before it applies, as the other retention
   settings do.
 - `shared_items` (see [Access and collaboration](#access-and-collaboration)): for each file someone received in a
   chat, who sent it, when and from which chat, shown beside the file in the recipient's Shared folder. The file

@@ -375,11 +375,11 @@ ROWS = (
         _rooms, ("users",), "0.40.0"),
     Row(FROM_OUTSIDE,
         "Accounts from outside this vault are kept to secure rooms, or may not make temporary credentials or use SFTP "
-        "(Settings, Chat). A release before {introduced} knows none of the three settings: such an account may be "
-        "given anything, make temporary credentials and sign in over SFTP.",
-        "Deactivate the accounts from outside, or set the three back in Settings, Chat (people from outside only in "
-        "rooms: off; temporary credentials and SFTP for people from outside: on; while SETTINGS_LOCKED_KEYS names them, "
-        "take them out of it first), " + _THEN_START,
+        "(Settings, Chats and rooms). A release before {introduced} knows none of the three settings: such an account "
+        "may be given anything, make temporary credentials and sign in over SFTP.",
+        "Deactivate the accounts from outside, or set the three back in Settings, Chats and rooms (people from outside "
+        "only in rooms: off; temporary credentials and SFTP for people from outside: on; while SETTINGS_LOCKED_KEYS "
+        "names them, take them out of it first), " + _THEN_START,
         _from_outside, ("users", "managed_settings"), "0.40.0"),
 )
 BY_KEY = {row.key: row for row in ROWS}

@@ -438,7 +438,16 @@
                         <span class="sidebar-icon"><svg class="icon"><use href="#i-link"/></svg></span>
                         <span class="sidebar-text">Shared</span>
                     </a>
-                    <!-- Shown once the server says this account may use the chat (static/js/chat.js). -->
+                    <a href="#" class="sidebar-item" data-section="notes" id="nav-notes">
+                        <span class="sidebar-icon"><svg class="icon"><use href="#i-file-text"/></svg></span>
+                        <span class="sidebar-text">Notes</span>
+                    </a>
+                    <a href="#" class="sidebar-item" data-section="uploadlinks" id="nav-uploadlinks" style="display:none;">
+                        <span class="sidebar-icon"><svg class="icon"><use href="#i-upload"/></svg></span>
+                        <span class="sidebar-text">Upload links</span>
+                    </a>
+                    <!-- Chats and Rooms: a group of their own ("Collaborate", static/js/ui-v2.js), after storage.
+                         Chats is shown once the server says this account may use the chat (static/js/chat.js). -->
                     <a href="#" class="sidebar-item" data-section="chats" id="nav-chats" style="display:none;">
                         <span class="sidebar-icon"><svg class="icon"><use href="#i-message"/></svg></span>
                         <span class="sidebar-text">Chats</span>
@@ -448,14 +457,6 @@
                     <a href="#" class="sidebar-item" data-section="rooms" id="nav-rooms" style="display:none;">
                         <span class="sidebar-icon"><svg class="icon"><use href="#i-shield"/></svg></span>
                         <span class="sidebar-text">Rooms</span>
-                    </a>
-                    <a href="#" class="sidebar-item" data-section="notes" id="nav-notes">
-                        <span class="sidebar-icon"><svg class="icon"><use href="#i-file-text"/></svg></span>
-                        <span class="sidebar-text">Notes</span>
-                    </a>
-                    <a href="#" class="sidebar-item" data-section="uploadlinks" id="nav-uploadlinks" style="display:none;">
-                        <span class="sidebar-icon"><svg class="icon"><use href="#i-upload"/></svg></span>
-                        <span class="sidebar-text">Upload links</span>
                     </a>
                     <a href="#" class="sidebar-item" data-section="temp-creds">
                         <span class="sidebar-icon"><svg class="icon"><use href="#i-clock"/></svg></span>
@@ -1892,7 +1893,7 @@
                             <button class="tab-btn" data-tab="sharing">Sharing</button>
                             <button class="tab-btn" data-tab="notelinks">Public Links</button>
                             <button class="tab-btn" data-tab="uploadlinks">Upload Links</button>
-                            <button class="tab-btn" data-tab="chat">Chat</button>
+                            <button class="tab-btn" data-tab="chat">Chats and rooms</button>
                         </div>
                         <div class="settings-nav-group" data-settings-group="email">
                             <span class="settings-nav-title">Email</span>
@@ -2348,16 +2349,19 @@
                         </div>
                     </div>
 
-                    <!-- Chat (static/js/settings-retention.js draws its settings, written through the managed settings'
-                         route): each change is saved on its own, with the password, never by "Save All Changes". -->
+                    <!-- Chats and rooms (static/js/settings-retention.js draws the chat's settings and the secure rooms',
+                         written through the managed settings' route): each change is saved on its own, with the
+                         password, never by "Save All Changes". -->
                     <div id="settings-tab-chat" class="settings-tab-content">
                         <div class="card mb-lg" id="chat-settings-card">
-                            <div class="card-header"><h3>Chat</h3></div>
+                            <div class="card-header"><h3>Chats and rooms</h3></div>
                             <div class="p-lg">
                                 <p class="text-secondary mb-md">
                                     People send each other messages and files from the Chats page. Message text is
                                     encrypted at rest; files arrive as copies in each recipient's main vault, in its
-                                    Shared folder. Each change asks for your password.
+                                    Shared folder. Secure rooms are places to work with people from outside this
+                                    vault: their settings are under their own heading. Each change asks for your
+                                    password.
                                 </p>
                                 <div id="chat-settings-groups"></div>
                             </div>
@@ -4607,7 +4611,7 @@
     </div>
 
     <script src="/static/js/theme.js?v=20260703a" integrity="sha384-b1l8kfqWAhDjTvNsOM3yEhmCNbVhEdYizZNq4yPy5ZWb157I1FvB5u+qMhu9PjR9"></script>
-    <script src="/static/js/ui-v2.js?v=20260929a" integrity="sha384-jBKz09/7LEBBt1y8SImJalA2aD7Y8WEGt4X8zhEFAennlSJLjl2UtTt4NfPOYi68"></script>
+    <script src="/static/js/ui-v2.js?v=20260929a" integrity="sha384-MYpbCbtLaHnGoZLJi5k4tz1SXF4kOHJEQ8xJ6wseCx64bSYNdAN/PaYc4EnCBKo9"></script>
     <script src="/static/js/transfer_gate.js?v=20261108a" integrity="sha384-frk/amAzGo15ORBLKGkHrU545clVwFdawOWpEe/qBo/pq5ZXW+79YBOOuW7iNPMJ"></script>
     <script src="/static/js/crypto_suites.js?v=20261213a" integrity="sha384-IeYF3z7H7/SNHG00p4AjAsaqMJLsP41qV8xcUR30gF/edQXP0kQhh6t0AL/LdULT"></script>
     <script src="/static/js/crypto_providers.js?v=20261213a" integrity="sha384-RIGY6wJtJFqzI6557BGfWse9yEgiYy8R2p0a1SQjEaWTj/Z5K3/6AJ43xtl8aO+S"></script>
@@ -4632,7 +4636,7 @@
     <script src="/static/js/audit-integrity.js?v=20261217a" integrity="sha384-8HWOiXMdxcpLe0OCBRvonGhTkhjmV0JrxFgwRcSg7lZiSSU86zQyZVEjClnYE/EK"></script>
     <script src="/static/js/activity-archive.js?v=20261108a" integrity="sha384-HPAY4ykY+X3lb7GG0JGubFxa0R/UViSsRms939g5JcLleB7+m23o6ZzTcL9Omt8D"></script>
     <script src="/static/js/settings-records.js?v=20261204a" integrity="sha384-dk5NKKZFlRx6q38f3kudhfsXYwwvY5v3CT69Pkia2B5LZov4U1OC21YIu5RgcHGz"></script>
-    <script src="/static/js/settings-retention.js?v=20261217a" integrity="sha384-xGYzD6mlvgcT3blQbXTqEF0ktQcxnITs64eWp88+WiCup2nzbybMplB+crq32Y3v"></script>
+    <script src="/static/js/settings-retention.js?v=20261217a" integrity="sha384-v1vAEv7vFuNHhPGsREdFWWZalf4E9hVR22UYbnZi9ftlEWGZcwx4BDwSYCx2h9Bw"></script>
     <script src="/static/js/settings-signin.js?v=20261126c" integrity="sha384-39bt8XBWAHzcwXHE7OqFiNKdwkvAeG1aDxGwym0/5RMOzpV7x8P4EPGVdz+vVjjb"></script>
     <script src="/static/js/settings-sso.js?v=20261126b" integrity="sha384-cnXmI96fEM1pT4jY+GkOqReDZl2wOUn8LirVEVuXzbg4KP516FPz73waad9HmsRy"></script>
     <script src="/static/js/settings-erase.js?v=20261108a" integrity="sha384-wNaiFJZ02ACgJnM623zBwEvvd1LwFHDb3j+vvl5XbMcnoZ3cZjtwoQMxnDC6ECcv"></script>

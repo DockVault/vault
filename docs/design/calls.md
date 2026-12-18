@@ -23,7 +23,7 @@ rings shows the card at once.
 (red, for the person who missed it), "Call declined", "Call cancelled", with "Call again" or "Call back". The list of
 conversations shows "Call" or "Missed call" as the last message.
 
-**For the administrator** (Settings, Chat): calls on or off (off until turned on: calls are experimental), video in calls, showing a screen, and "Hide network
+**For the administrator** (Settings, Chats and rooms): calls on or off (off until turned on: calls are experimental), video in calls, showing a screen, and "Hide network
 addresses in calls" (every call through the relay). The deployment's call relay is set up by `dockvault.py setup`.
 
 ## 2. How it works
@@ -57,7 +57,7 @@ again within 15 s.
 
 | Question | Decision | Why |
 |---|---|---|
-| On by default? | No: calls are experimental, off until an administrator turns them on (`chat_calls_enabled`, Settings, Chat), on a new deployment and after an upgrade alike. | They have not yet been used across many networks; a call that cannot connect says little about why. |
+| On by default? | No: calls are experimental, off until an administrator turns them on (`chat_calls_enabled`, Settings, Chats and rooms), on a new deployment and after an upgrade alike. | They have not yet been used across many networks; a call that cannot connect says little about why. |
 | Audio first, or both? | Audio and video together, with showing a screen. | The connection is the same; video is one more channel. Building both at once sets the foundations once. |
 | How many people? | Two, from a conversation between two people. | Group calls need a media server (an SFU) to be fast, which is its own piece of work. The record, the frames and the page are written so a group call adds a kind of call, not a rewrite. |
 | Peer to peer or through a server? | Peer to peer, with a relay where the two cannot reach each other. | The fastest path, and the vault never holds the media. |

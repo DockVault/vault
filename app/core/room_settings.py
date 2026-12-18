@@ -1,5 +1,6 @@
-"""The secure rooms' settings (app/core/rooms.py), managed settings an administrator changes on Settings, Chat
-(GET /settings/managed, PUT /settings/managed/{key}), each with its audit row and the deployment's lock.
+"""The secure rooms' settings (app/core/rooms.py), managed settings an administrator changes on Settings, Chats and
+rooms, under their own heading (GET /settings/managed, PUT /settings/managed/{key}), each with its audit row and the
+deployment's lock.
 
 - ``rooms_enabled``: whether secure rooms exist at all. Off hides the Rooms page and refuses every room route;
   what the rooms hold is kept.
