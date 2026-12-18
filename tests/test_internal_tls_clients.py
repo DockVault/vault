@@ -10,6 +10,7 @@ import ast
 import json
 import os
 import pathlib
+import ssl
 import types
 
 import pytest
@@ -102,6 +103,7 @@ def test_the_database_connection_verifies_the_server_with_it_on(monkeypatch, tls
     # The connect arguments win over the URL's sslmode=disable (SQLAlchemy updates the URL's with them).
     assert args["sslmode"] == "verify-full"
     assert args["sslrootcert"] == tls_on
+    assert args["ssl_min_protocol_version"] == "TLSv1.2"
     assert "lock_timeout" in args["options"]
 
 
@@ -140,6 +142,7 @@ def test_on_the_pinned_sqlalchemy_the_connect_arguments_win_over_the_url(monkeyp
                                           said)
         assert params["sslmode"] == "verify-full", said
         assert params["sslrootcert"] == tls_on, said
+        assert params["ssl_min_protocol_version"] == "TLSv1.2", said
         assert params["host"] == "vault-db"
 
 
@@ -161,6 +164,7 @@ def test_the_cache_clients_verify_the_server_with_it_on(tls_on):
     assert options["ssl_ca_certs"] == tls_on
     assert options["ssl_cert_reqs"] == "required"
     assert options["ssl_check_hostname"] is True
+    assert options["ssl_min_version"] == ssl.TLSVersion.TLSv1_2
 
 
 def test_the_cache_clients_add_nothing_with_it_off(monkeypatch):
@@ -176,11 +180,13 @@ def test_the_redis_clients_built_with_it_on_carry_tls(monkeypatch, tls_on):
     assert shared.connection_pool.connection_class is redis.connection.SSLConnection
     assert shared.connection_pool.connection_kwargs["ssl_ca_certs"] == tls_on
     assert shared.connection_pool.connection_kwargs["ssl_check_hostname"] is True
+    assert shared.connection_pool.connection_kwargs["ssl_min_version"] == ssl.TLSVersion.TLSv1_2
     monkeypatch.setattr(database, "_redis_client", shared)
     monkeypatch.setattr(database, "_engine", object())
     feed = database.live_feed_redis()
     assert feed.connection_pool.connection_kwargs["ssl_ca_certs"] == tls_on
     assert feed.connection_pool.connection_kwargs["ssl_check_hostname"] is True
+    assert feed.connection_pool.connection_kwargs["ssl_min_version"] == ssl.TLSVersion.TLSv1_2
 
 
 def test_the_probe_client_carries_tls(monkeypatch, tls_on):

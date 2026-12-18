@@ -1,6 +1,7 @@
 """Import-safe database and cache consumer initialization."""
 
 from contextlib import contextmanager
+import ssl
 import threading
 
 import redis
@@ -135,21 +136,23 @@ _redis_client = None
 
 def database_tls_args() -> dict:
     """The libpq parameters the database connection adds with INTERNAL_TLS on: TLS with the server's certificate
-    checked against INTERNAL_TLS_CA_FILE and its name against the host in DATABASE_URL (verify-full). They are given
-    as connect arguments, which win over the same parameters in DATABASE_URL, so a URL that says less is not obeyed.
-    Empty with it off: the URL says, as before (docs/design/database-and-cache-encryption.md)."""
+    checked against INTERNAL_TLS_CA_FILE and its name against the host in DATABASE_URL (verify-full), and nothing
+    older than TLS 1.2 (the bundled database speaks 1.3 only; a database of the operator's own may speak 1.2). They are
+    given as connect arguments, which win over the same parameters in DATABASE_URL, so a URL that says less is not
+    obeyed. Empty with it off: the URL says, as before (docs/design/database-and-cache-encryption.md)."""
     if not settings.internal_tls:
         return {}
-    return {"sslmode": "verify-full", "sslrootcert": settings.internal_tls_ca_file}
+    return {"sslmode": "verify-full", "sslrootcert": settings.internal_tls_ca_file,
+            "ssl_min_protocol_version": "TLSv1.2"}
 
 
 def cache_tls_args() -> dict:
-    """The options every Redis client of the vault adds with INTERNAL_TLS on: TLS, the server's certificate checked
-    against INTERNAL_TLS_CA_FILE, and its name against REDIS_HOST. Empty with it off."""
+    """The options every Redis client of the vault adds with INTERNAL_TLS on: TLS, nothing older than TLS 1.2, the
+    server's certificate checked against INTERNAL_TLS_CA_FILE, and its name against REDIS_HOST. Empty with it off."""
     if not settings.internal_tls:
         return {}
     return {"ssl": True, "ssl_ca_certs": settings.internal_tls_ca_file, "ssl_cert_reqs": "required",
-            "ssl_check_hostname": True}
+            "ssl_check_hostname": True, "ssl_min_version": ssl.TLSVersion.TLSv1_2}
 
 
 def _require_internal_tls_authority() -> None:

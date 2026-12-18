@@ -22,7 +22,8 @@ With `INTERNAL_TLS=on` in `.env`:
   and the vault checks the server's certificate and that it names `vault-redis`. That covers every Redis client:
   the shared client, the rate limiter's probe, the live updates' subscription, and the SFTP server's listener for
   ended sessions.
-- Both servers accept TLS 1.3 only. Both certificates are ECDSA P-384, signed with SHA-384.
+- Both servers accept TLS 1.3 only, and the vault's clients nothing older than TLS 1.2 (a database or cache of
+  the operator's own may speak 1.2). Both certificates are ECDSA P-384, signed with SHA-384.
 
 What it answers: anyone who can read or change traffic on the Docker network or the host's bridge (another
 container on the same network, a compromised sidecar, a packet capture on the host) no longer reads the queries and
