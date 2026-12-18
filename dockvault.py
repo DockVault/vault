@@ -8153,9 +8153,12 @@ class DockVault:
             print(pal.paint("  Note: two people who both hide their network address in calls cannot reach each other "
                             "until the relay may relay to this host's own address (--call-relay-own-address auto).",
                             "yellow"))
+        # Not asked: the relay's default (30, the compose file's) holds a six-person call, a reload during it and a
+        # two-person call; .env.example says when to raise it, and the flag or .env sets another.
         relay_quota = a("call_relay_user_quota")
         if relay_quota is not None and not 1 <= relay_quota <= 65535:
-            self._fail("--call-relay-user-quota must be a whole number from 1 (relays one person may hold at once)")
+            self._fail("--call-relay-user-quota must be a whole number from 1 to 65535 (relays one person may hold "
+                       "at once)")
 
         # What the audit log may record of personal data at most (RECORDING_PRESETS).
         preset, lock_levels = a("recording_preset"), bool(a("lock_recording_levels"))

@@ -539,6 +539,14 @@ def test_setup_writes_the_relays_range_and_quota_only_as_given(tmp_path):
             _setup(tmp_path, *flags)
 
 
+@pytest.mark.parametrize("quota", ["0", "65536"])
+def test_setup_names_the_quotas_whole_range_when_it_refuses_one(tmp_path, capsys, quota):
+    with pytest.raises(SystemExit):
+        _setup(tmp_path, "--call-relay-user-quota", quota)
+    said = capsys.readouterr()
+    assert "--call-relay-user-quota must be a whole number from 1 to 65535" in said.out + said.err
+
+
 def test_an_interactive_setup_asks_for_the_relays_range(tmp_path, monkeypatch):
     answers = iter(["49160-49100", "3000-4000", "52000-52999"])     # backwards, then holding the relay's own port
 
