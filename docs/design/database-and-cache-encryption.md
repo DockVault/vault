@@ -70,7 +70,7 @@ until then.
 The certificates are made by a short-lived container of the deployment's own image
 (`python -m app.core.internal_tls ensure`), with no network, a read-only root, every capability dropped and the
 image's `cryptography` library. On a rootful engine it runs as the owner of `tls/`, so the files are the host
-user's; on a rootless engine as the engine's own user; on Docker Desktop, whose file sharing maps owners itself, as
+user's (an engine that cannot be asked is taken for a rootful one, except on Windows); on a rootless engine as the engine's own user; on Docker Desktop, whose file sharing maps owners itself, as
 the image's user with only the two capabilities it needs to write into the shared folder. The host needs only
 Docker, on Linux, macOS and Windows alike. A run that is stopped halfway leaves at most a hidden temporary file,
 which the next run removes; every file is written whole and then moved into place. A shared folder that refuses to

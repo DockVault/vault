@@ -236,6 +236,20 @@ def test_the_maker_runs_as_the_owner_of_tls_on_a_rootful_engine(tmp_path):
     assert dv.tls_maker_user("rootless", str(tmp_path)) == "0:0"
     assert dv.tls_maker_user("remapped", str(tmp_path)) == "0:0"
     assert dv.tls_maker_user("desktop", str(tmp_path)) is None
+
+
+def test_an_engine_that_cannot_be_asked_is_taken_for_a_rootful_one(tmp_path, monkeypatch):
+    # As root with no capability, the maker could not write the host user's tls/ on a rootful engine.
+    st = os.stat(tmp_path)
+    monkeypatch.setattr(dv.os, "name", "posix")
+    assert dv.tls_maker_user(None, str(tmp_path)) == "%d:%d" % (st.st_uid, st.st_gid)
+    seen = []
+    dv.run_tls_maker("img:1", str(tmp_path), run=lambda argv, **k: seen.append(list(argv)) or _Proc(1),
+                     enforcing=False)
+    assert seen[0][:2] == ["docker", "info"]
+    made = seen[1]
+    assert made[made.index("--user") + 1] == "%d:%d" % (st.st_uid, st.st_gid) and "--cap-add" not in made
+    monkeypatch.setattr(dv.os, "name", "nt")                # Windows: Docker Desktop
     assert dv.tls_maker_user(None, str(tmp_path)) is None
 
 

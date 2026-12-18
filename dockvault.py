@@ -2939,8 +2939,9 @@ def tls_maker_user(kind, tls_dir, stat=os.stat):
     """The --user the certificate maker runs as, so that what it writes belongs to the host user the database and
     cache containers' root reads them as: on a rootful engine the owner of tls/ (uid:gid); on a rootless or remapped
     engine root inside ("0:0"), which is the engine's user (or the mapped one) outside; None on Docker Desktop, whose
-    file sharing writes as the host's user whoever writes inside. OSError when tls/ cannot be read."""
-    if kind == "plain":
+    file sharing writes as the host's user whoever writes inside. An engine that could not be asked (``kind`` None) is
+    taken for the common case, a rootful one, except on Windows (Docker Desktop). OSError when tls/ cannot be read."""
+    if kind == "plain" or (kind is None and not docker_desktop(kind)):
         st = stat(tls_dir)
         return "%d:%d" % (st.st_uid, st.st_gid)
     if kind in ("rootless", "remapped"):
