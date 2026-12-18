@@ -1265,9 +1265,9 @@ The [hardening guide](docs/guides/hardening.md#sign-in-passkeys-and-single-sign-
   script. Where the vault serves HTTPS itself, it agrees each connection's keys with the hybrid post-quantum
   exchange `X25519MLKEM768` whenever the browser offers it; behind a reverse proxy, the proxy decides
   (see [Post-quantum key exchange](#post-quantum-key-exchange) below, and `python dockvault.py status`).
-  Inside the deployment, with `INTERNAL_TLS=on` (the default for a new setup), the vault reaches PostgreSQL and
-  Redis over TLS 1.3 only, checks their certificates against the deployment's own authority, and Redis requires a
-  password ([design note](docs/design/database-and-cache-encryption.md)).
+  Inside the deployment, with `INTERNAL_TLS=on` (the default for a new setup, except on Docker Desktop for now), the
+  vault reaches PostgreSQL and Redis over TLS 1.3 only, checks their certificates against the deployment's own
+  authority, and Redis requires a password ([design note](docs/design/database-and-cache-encryption.md)).
   SFTP uses SSH host keys, and agrees its session keys with the hybrid post-quantum exchange
   `mlkem768x25519-sha256` (ML-KEM-768 with X25519) whenever the client lists it first (the client's order
   decides, and OpenSSH 9.9 and later list it first). That is `SFTP_KEX_POLICY=default`;

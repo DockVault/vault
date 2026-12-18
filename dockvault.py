@@ -2908,6 +2908,12 @@ def docker_engine_kind(run=None):
     return "plain"
 
 
+def docker_desktop(kind):
+    """Whether Docker runs as Docker Desktop: docker_engine_kind says so, or this is Windows (where it is the only
+    Docker this tool supports)."""
+    return kind == "desktop" or os.name == "nt"
+
+
 def tls_maker_user(kind, tls_dir, stat=os.stat):
     """The --user the certificate maker runs as, so that what it writes belongs to the host user the database and
     cache containers' root reads them as: on a rootful engine the owner of tls/ (uid:gid); on a rootless or remapped
@@ -2951,7 +2957,7 @@ def run_tls_maker(image, tls_dir, action="ensure", force=False, kind=None, run=N
         user = tls_maker_user(kind, tls_dir)
     except OSError as exc:
         return None, "tls/ could not be read (%s)" % (exc.strerror or exc)
-    argv = tls_maker_argv(image, tls_dir, action, force, user, desktop=(kind == "desktop" or os.name == "nt"),
+    argv = tls_maker_argv(image, tls_dir, action, force, user, desktop=docker_desktop(kind),
                           drop_previous=drop_previous)
     try:
         r = run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180)
@@ -8587,14 +8593,22 @@ class DockVault:
             self._fail("; ".join(wrong))
 
         # Encrypted, verified connections to the database and the cache: on, except on an engine that remaps users,
-        # where root in their containers cannot read the folders this host's user owns (an edge case: said, not asked).
+        # where root in their containers cannot read the folders this host's user owns (an edge case: said, not asked),
+        # and on Docker Desktop, where they are not proven yet (said, with the command that turns them on).
         internal_tls = "on"
-        if docker_engine_kind() == "remapped":
+        kind = docker_engine_kind()
+        if kind == "remapped":
             internal_tls = "off"
             print(pal.paint("  This Docker engine maps users (userns-remap), so the connections to the database and "
                             "the cache stay unencrypted (INTERNAL_TLS=off): root in their containers could not read "
                             "their keys. docs/design/database-and-cache-encryption.md says how to turn it on there.",
                             "yellow"))
+        elif docker_desktop(kind):
+            internal_tls = "off"
+            print(pal.paint("  This is Docker Desktop, where encrypted connections to the database and the cache are not "
+                            "proven yet: they stay off for now (INTERNAL_TLS=off). python3 dockvault.py tls on turns "
+                            "them on once the deployment runs (and puts them back off if the vault does not come up "
+                            "with them).", "yellow"))
 
         return {
             "server_name": server,

@@ -6,6 +6,7 @@ docs/design/database-and-cache-encryption.md says why each is so. test_internal_
 certificates on a running stack.
 """
 import datetime
+import errno
 import json
 import os
 import socket
@@ -240,6 +241,32 @@ def test_what_a_stopped_run_left_half_written_is_removed_and_nothing_else(tmp_pa
     assert it.ensure(str(root), now=NOW)["changed"] == []
     assert [p.name for p in left if p.exists()] == []
     assert [p.name for p in others if not p.exists()] == []
+
+
+@pytest.mark.parametrize("code", [errno.EPERM, errno.ENOTSUP])
+def test_a_shared_folder_that_takes_no_mode_does_not_stop_ensure(tmp_path, monkeypatch, code):
+    # Docker Desktop's file sharing may refuse a mode on a file; each is made with its mode already.
+    real = os.chmod
+
+    def chmod(path, mode, *a, **k):
+        if os.path.basename(str(path)).endswith(".tmp"):
+            raise OSError(code, os.strerror(code))
+        return real(path, mode, *a, **k)
+    monkeypatch.setattr(it.os, "chmod", chmod)
+    result = it.ensure(str(tmp_path / "tls"), now=NOW)
+    assert result["usable"] and result["changed"] == ["authority", "vault-db", "vault-redis"]
+
+
+def test_another_error_setting_a_mode_stops_ensure(tmp_path, monkeypatch):
+    real = os.chmod
+
+    def chmod(path, mode, *a, **k):
+        if os.path.basename(str(path)).endswith(".tmp"):
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return real(path, mode, *a, **k)
+    monkeypatch.setattr(it.os, "chmod", chmod)
+    with pytest.raises(OSError):
+        it.ensure(str(tmp_path / "tls"), now=NOW)
 
 
 def test_force_renews_everything(tmp_path):

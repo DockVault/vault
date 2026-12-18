@@ -1,7 +1,8 @@
 # Encrypted connections to the database and the cache
 
-Status: built for 0.40.0. On by default for a new setup; an existing deployment turns it on with
-`python3 dockvault.py update` (or `python3 dockvault.py tls on`).
+Status: built for 0.40.0. On by default for a new setup (except on Docker Desktop, where it is not proven yet, and on
+an engine that remaps users); an existing deployment turns it on with `python3 dockvault.py update` (or
+`python3 dockvault.py tls on`).
 
 ## What is encrypted
 
@@ -69,7 +70,12 @@ image's `cryptography` library. On a rootful engine it runs as the owner of `tls
 user's; on a rootless engine as the engine's own user; on Docker Desktop, whose file sharing maps owners itself, as
 the image's user with only the two capabilities it needs to write into the shared folder. The host needs only
 Docker, on Linux, macOS and Windows alike. A run that is stopped halfway leaves at most a hidden temporary file,
-which the next run removes; every file is written whole and then moved into place.
+which the next run removes; every file is written whole and then moved into place. A shared folder that refuses to
+set a file's mode does not stop it: each file is made with its mode, which the umask can only narrow.
+
+Docker Desktop (Windows and macOS) has not been tried yet, so setup there writes `INTERNAL_TLS=off` and says that
+`python3 dockvault.py tls on` turns it on once the deployment runs; that switch is proven from the vault's side and
+put back if it fails, as on any host.
 
 - **The authority:** valid 10 years. It may only sign for `vault-db`, `vault-redis`, `localhost` and `127.0.0.1`
   (a critical name constraint), and only end certificates (path length 0).

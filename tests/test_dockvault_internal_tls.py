@@ -65,17 +65,27 @@ def test_setup_writes_it_on_and_a_remapping_engine_gets_it_off():
     assert dv.internal_tls_on(env) and env["REDIS_PASSWORD"] == "r"
 
 
-def test_setup_turns_it_off_only_on_an_engine_that_remaps_users(tmp_path, monkeypatch, capsys):
+def test_setup_turns_it_off_on_an_engine_that_remaps_users_and_on_docker_desktop(tmp_path, monkeypatch, capsys):
     import argparse
     args = dv.build_parser().parse_args(["setup", "--non-interactive", "--server-name", "vault.example.com",
                                          "--admin-password", "Strong-Pass-1234"])
-    for kind, expected in (("plain", "on"), ("rootless", "on"), ("desktop", "on"), (None, "on"), ("remapped", "off")):
+    for kind, expected in (("plain", "on"), ("rootless", "on"), ("desktop", "off"), (None, "on"), ("remapped", "off")):
         monkeypatch.setattr(dv, "docker_engine_kind", lambda *a, _k=kind, **k: _k)
         cfg = dv.DockVault(dv.Palette(False), root=str(tmp_path))._collect_setup_config(args)
         assert cfg["internal_tls"] == expected, kind
         assert ("INTERNAL_TLS=%s" % expected) in dv.build_env_lines(cfg)
-        assert ("userns-remap" in capsys.readouterr().out) is (kind == "remapped")
+        out = capsys.readouterr().out
+        assert ("userns-remap" in out) is (kind == "remapped")
+        assert ("Docker Desktop" in out and "tls on turns" in out) is (kind == "desktop")
     assert isinstance(args, argparse.Namespace)
+
+
+def test_windows_is_docker_desktop_whatever_the_engine_says(monkeypatch):
+    assert dv.docker_desktop("desktop") is True and dv.docker_desktop("plain") is (dv.os.name == "nt")
+    with monkeypatch.context() as patched:
+        patched.setattr(dv.os, "name", "nt")
+        said = [dv.docker_desktop(kind) for kind in ("plain", None, "desktop")]
+    assert said == [True, True, True]
 
 
 def test_a_fresh_volume_set_keeps_what_the_source_env_says():

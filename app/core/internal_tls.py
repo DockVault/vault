@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import errno
 import ipaddress
 import json
 import os
@@ -129,7 +130,13 @@ def _write(path: str, data: bytes, mode: int) -> None:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.chmod(temp, mode)
+        try:
+            os.chmod(temp, mode)
+        except OSError as exc:
+            # A folder shared from another system (Docker Desktop's file sharing) may not take a mode. The file was
+            # made with ``mode`` already, which the umask can only narrow, never widen.
+            if exc.errno not in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP):
+                raise
         os.replace(temp, path)
     except BaseException:
         try:
