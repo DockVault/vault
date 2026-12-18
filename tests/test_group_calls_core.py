@@ -395,6 +395,68 @@ def test_a_removed_member_counts_no_more_before_any_sweep_and_alive_tells_them_n
     assert mine.outsider is True
 
 
+def test_a_suspended_or_locked_account_counts_no_more_at_once_and_is_told_nothing(team):
+    """An account suspended, or locked by an administrator, is out of the call at once: not listed, no setup message
+    to or from its tab, not told of the call, and the next request that looks ends its place."""
+    w = team
+    call_id, _, _ = _start(w, w.ada, w.gid)
+    for who in (w.bob, w.cy, w.dee):
+        _join(w, who, call_id)
+    with w.engine.begin() as c:
+        t = w.md.tables["users"]
+        c.execute(t.update().where(t.c.id == w.bob).values(is_active=False))
+        c.execute(t.update().where(t.c.id == w.cy).values(is_locked=True, locked_until=None))
+    assert {p["user_id"] for p in _view(w, w.ada, call_id)["people"]} == {str(w.ada), str(w.dee)}
+    assert _status(_signal, w, w.ada, call_id, w.bob)[0] == 409
+    assert _status(_signal, w, w.ada, call_id, w.cy)[0] == 409
+    with _db(w) as db:
+        heard = {str(u) for u in gc.told(db, w.gid)}
+    assert str(w.ada) in heard and str(w.bob) not in heard and str(w.cy) not in heard
+    out = _alive(w, w.dee, call_id)
+    assert {str(u) for u, _ in out.gone} == {str(w.bob), str(w.cy)}
+    assert sorted(_in(w, call_id)) == sorted([str(w.ada), str(w.dee)])
+
+
+def test_suspending_or_locking_someone_in_a_call_ends_their_place_and_tells_the_others_at_once(team, monkeypatch):
+    """The administrator's deactivation and lock end the account's places in group calls as part of the change (after
+    its commit), and the others' tabs are told it left, so their pages drop its connection then, not when its tab
+    goes silent. The last one taken out ends the call."""
+    import inspect
+    from _async_run import run_coroutine
+    from test_host_accounts import _person as _account
+    from app.api import user_management_api as um
+    w = team
+    sent = []
+    monkeypatch.setattr(gc, "nudge", lambda ids, call, event, **kw: sent.append((event, {str(i) for i in ids}, kw)))
+    admin = _account(w, "root", role=m.RoleEnum.ADMIN)
+    call_id, _, _ = _start(w, w.ada, w.gid)
+    for who in (w.bob, w.cy):
+        _join(w, who, call_id)
+    with _db(w) as db:
+        run_coroutine(inspect.unwrap(um.toggle_user_active)(user_id=w.bob, current_user=db.get(m.User, admin), db=db,
+                                                            request=None))
+    assert sorted(_in(w, call_id)) == sorted([str(w.ada), str(w.cy)])
+    left = [(ids, kw) for ev, ids, kw in sent if ev == "left" and str(kw.get("actor")) == str(w.bob)]
+    assert left and {str(w.ada), str(w.cy)} <= left[0][0] and left[0][1]["device"] == tab(str(w.bob)[:4])
+    with _db(w) as db:
+        run_coroutine(inspect.unwrap(um.toggle_user_locked)(user_id=w.cy, current_user=db.get(m.User, admin), db=db,
+                                                            request=None))
+    assert _in(w, call_id) == [str(w.ada)]
+    assert [kw for ev, ids, kw in sent if ev == "left" and str(kw.get("actor")) == str(w.cy) and str(w.ada) in ids]
+    _leave(w, w.ada, call_id)
+    with _db(w) as db:
+        run_coroutine(inspect.unwrap(um.toggle_user_locked)(user_id=w.cy, current_user=db.get(m.User, admin), db=db,
+                                                            request=None))      # unlocked again
+    # The last person in a call suspended: the call ends with them.
+    call_id, _, _ = _start(w, w.cy, w.gid)
+    with _db(w) as db:
+        run_coroutine(inspect.unwrap(um.toggle_user_locked)(user_id=w.cy, current_user=db.get(m.User, admin), db=db,
+                                                            request=None))
+    with _db(w) as db:
+        assert db.get(m.ChatGroupCall, call_id).state == gc.ENDED
+    assert [ev for ev, ids, kw in sent if ev == "ended"]
+
+
 def test_the_relay_credential_goes_only_to_someone_in_the_call(team):
     w = team
     call_id, _, _ = _start(w, w.ada, w.gid)

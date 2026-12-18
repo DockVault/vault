@@ -729,7 +729,30 @@ def _group_told(db, request, user, call, *, joined=None, left=(), ended=False) -
         summary = group_calls.summary(call)
         _audit(db, request, user, "chat_group_call", resource_id=call.conversation_id,
                details={"call_id": summary["id"], "kind": summary["kind"], "seconds": summary["seconds"]})
-        group_calls.nudge(members, call, "ended", actor=user.id, count=0)
+        group_calls.nudge(members, call, "ended", actor=getattr(user, "id", None), count=0)
+
+
+def group_calls_lost_standing(db, user_id, places, *, actor=None, request=None) -> None:
+    """After an account lost its standing (suspended, locked by an administrator, deleted) and that was committed:
+    its places in group calls (``places``: [(call_id, tab)], read before the change) end at once, and the others are
+    told, so their pages drop its connection now rather than when its tab goes silent. Each call in a transaction of
+    its own; best-effort (a call missed here is still swept at the next look, the account counting no more)."""
+    by_call = {}
+    for call_id, device in places:
+        by_call.setdefault(call_id, []).append(device)
+    for call_id, devices in by_call.items():
+        try:
+            out = group_calls.take_out(db, call_id)
+            db.commit()
+            if out is None:
+                continue
+            left = list(out.gone)
+            seen = {(str(u), d) for u, d in left}
+            left += [(user_id, d) for d in devices if (str(user_id), d) not in seen]   # a deleted account's places
+            _group_told(db, request, actor, out.call, left=left, ended=out.ended_now)
+        except Exception as exc:  # noqa: BLE001 -- the account's change stands; the call is swept at its next look
+            db.rollback()
+            print(f"⚠ group call place not ended: {type(exc).__name__}")
 
 
 def _group_joined(user, view) -> JSONResponse:

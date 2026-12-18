@@ -96,13 +96,21 @@ def require(user) -> None:
         raise chat.ChatError(403, why)
 
 
-def told(db, conversation_id) -> list:
-    """The members of a conversation who hear of its group calls: active accounts that may use chats. A room's
-    guests, accounts from outside the vault and suspended accounts are told nothing (they take no part)."""
+def _standing(db, conversation_id) -> list:
+    """The members of a conversation who may take part in its group calls now: active accounts, not locked by an
+    administrator, that may use chats. A room's guests, accounts from outside the vault, and suspended or locked
+    accounts are not."""
     from app.core.models import ChatMember, User
+    from app.services.auth_service import admin_locked
     rows = (db.query(User).join(ChatMember, ChatMember.user_id == User.id)
             .filter(ChatMember.conversation_id == conversation_id).all())
-    return [u.id for u in rows if u.is_active and chat.refusal(u) is None]
+    return [u for u in rows if u.is_active and not admin_locked(u) and chat.refusal(u) is None]
+
+
+def told(db, conversation_id) -> list:
+    """The members of a conversation who hear of its group calls (_standing). A room's guests, accounts from outside
+    the vault, and suspended or locked accounts are told nothing (they take no part)."""
+    return [u.id for u in _standing(db, conversation_id)]
 
 
 def _conversation(db, me, conversation_id):
@@ -129,12 +137,15 @@ def _stale(place, now) -> bool:
 
 
 def _members(db, call) -> set:
-    return {str(m) for m in chat.member_ids(db, call.conversation_id)}
+    """The people whose places in ``call`` count (_standing): a member removed from the conversation, or whose account
+    was suspended or locked, counts no more at once."""
+    return {str(u.id) for u in _standing(db, call.conversation_id)}
 
 
 def _present(db, call, now) -> list:
     """The places that count now: not left, not silent for STALE_SECONDS, and of a person still a member of the
-    conversation (one removed from it is out of the call at once, before any sweep notices)."""
+    conversation who may take part (one removed from it, or suspended, is out of the call at once, before any sweep
+    notices)."""
     members = _members(db, call)
     return [p for p in _live_places(db, call.id) if not _stale(p, now) and str(p.user_id) in members]
 
@@ -196,6 +207,26 @@ def live_place(db, user_id, now=None, *, but_call=None):
     if but_call is not None:
         q = q.filter(P.call_id != but_call)
     return q.first()
+
+
+def places_of(db, user_id) -> list:
+    """The places ``user_id`` holds in group calls going on: [(call_id, device)]. Read only; for an account about
+    to lose its standing, read before the change (a deleted account's places go with it)."""
+    from app.core.models import ChatGroupCall, ChatGroupCallParticipant as P
+    rows = (db.query(P.call_id, P.device).join(ChatGroupCall, ChatGroupCall.id == P.call_id)
+            .filter(P.user_id == user_id, P.left_at.is_(None), ChatGroupCall.state == ACTIVE).all())
+    return [(r[0], r[1]) for r in rows]
+
+
+def take_out(db, call_id, now=None) -> Optional[Left]:
+    """Sweep ``call_id`` now, under its locks (the conversation's, then the call's; no person's turn, as leave): the
+    places of everyone who no longer counts end here (an account suspended, locked or deleted a moment ago), and the
+    call ends with its last place. None when the call is gone or over."""
+    call = _locked_call(db, call_id)
+    if call is None or call.state != ACTIVE:
+        return None
+    gone = _sweep(db, call, now or datetime.utcnow())
+    return Left(call, False, call.state == ENDED, tuple(gone))
 
 
 def _not_in_another_call(db, me, now, *, but_call=None) -> None:

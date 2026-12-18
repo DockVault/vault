@@ -8433,11 +8433,15 @@ def _report_keys_added_by(db, user, *, actor, because) -> Optional[dict]:
 
 class _LostStanding:
     """What _account_lost_standing did that is told after the commit (_announce_lost_standing): the
-    requests withdrawn (_withdraw_requests_of) and the SSH keys reported (_report_keys_added_by)."""
+    requests withdrawn (_withdraw_requests_of), the SSH keys reported (_report_keys_added_by), and the
+    account's places in group calls ([(call_id, tab)], ended after the commit) with who acted."""
 
-    def __init__(self, withdrawn=(), keys=None):
+    def __init__(self, withdrawn=(), keys=None, group_calls=(), user_id=None, actor=None):
         self.withdrawn = list(withdrawn)
         self.keys = keys
+        self.group_calls = list(group_calls)
+        self.user_id = user_id
+        self.actor = actor
 
 
 def _account_lost_standing(db, user, *, actor, because) -> _LostStanding:
@@ -8474,7 +8478,13 @@ def _account_lost_standing(db, user, *, actor, because) -> _LostStanding:
         # rows name no one.
         from app.core import tripwire_expected
         tripwire_expected.drop_for_account(db, user.id, actor=actor)
-    return _LostStanding(withdrawn, keys)
+    # Its places in group calls, read now (a deleted account's go with it): ended after the commit, so the others'
+    # pages drop its connection at once rather than when its tab goes silent (_announce_lost_standing).
+    in_calls = []
+    if because in ("deactivated", "locked", "deleted") and getattr(user, "id", None) is not None:
+        from app.core import group_calls
+        in_calls = group_calls.places_of(db, user.id)
+    return _LostStanding(withdrawn, keys, in_calls, getattr(user, "id", None), actor)
 
 
 def _announce_lost_standing(db, told, request=None) -> None:
@@ -8485,6 +8495,9 @@ def _announce_lost_standing(db, told, request=None) -> None:
     _announce_withdrawn_requests(db, told.withdrawn)
     if told.keys:
         _announce_keys_reported(db, told.keys, request=request)
+    if told.group_calls:
+        from app.api import chat_router
+        chat_router.group_calls_lost_standing(db, told.user_id, told.group_calls, actor=told.actor, request=request)
 
 
 def _announce_keys_reported(db, report, request=None) -> None:
