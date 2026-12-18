@@ -1219,6 +1219,7 @@
         detach,
         reset,
         inCall: () => !!G.call,
+        // For the page tests only: script of this page's own origin can read them, as it can read everything else.
         _state: G,
         _device: DEVICE,
     };
