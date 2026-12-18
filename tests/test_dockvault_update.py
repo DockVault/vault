@@ -141,13 +141,33 @@ def test_a_healthy_update_ends_with_the_sign_in_lines_status_prints(tmp_path, mo
     tool = _deployment(tmp_path, monkeypatch, healthy=healthy)
     printed = []
     monkeypatch.setattr(tool, "_print_sign_in_lines", lambda env: printed.append(dict(env)))
-    _update(tool)
+    if healthy:
+        _update(tool)
+    else:
+        # Not healthy: the update ends in failure (exit status 1), so `update && next-step` stops there.
+        with pytest.raises(SystemExit) as raised:
+            _update(tool)
+        assert raised.value.code == 1
     assert dv.parse_env((tmp_path / ".env").read_text(encoding="utf-8"))["DOCKVAULT_IMAGE"].endswith(":v0.2.0")
     if healthy:
         # Once, with the deployment's .env as the update left it.
         assert len(printed) == 1 and printed[0]["DOCKVAULT_IMAGE"].endswith(":v0.2.0"), printed
     else:
         assert printed == []
+
+
+def test_a_stage_that_does_not_come_back_healthy_ends_the_update_in_failure(tmp_path, monkeypatch, capsys):
+    # A route in two stages whose first stage is not healthy: the second is not run, and the update ends in failure.
+    tool = _deployment(tmp_path, monkeypatch, healthy=False)
+    plan = {"legs": [{"to": "0.1.5"}, {"to": "0.2.0"}]}
+    legs = []
+    monkeypatch.setattr(tool, "_perform_leg", lambda tag, *a, **k: legs.append(tag) or False)
+    monkeypatch.setattr(tool, "_finish_update", lambda tag: legs.append("finish"))
+    real_plan = dv.plan_upgrade_path
+    monkeypatch.setattr(dv, "plan_upgrade_path", lambda *a, **k: {**real_plan(*a, **k), **plan})
+    with pytest.raises(SystemExit) as raised:
+        _update(tool)
+    assert raised.value.code == 1 and legs == ["v0.1.5"]
 
 
 def test_the_sign_in_lines_come_after_the_healthy_line(tmp_path, monkeypatch, capsys):

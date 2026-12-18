@@ -1297,7 +1297,13 @@ def test_a_switch_whose_line_is_gone_is_checked_for_health_before_update_or_star
 def test_update_does_not_turn_it_on_where_it_must_not(tmp_path, monkeypatch, capsys, env_text, tag, healthy, said,
                                                       engine):
     tool, seen = _finish_update_tool(tmp_path, monkeypatch, env_text, healthy=healthy, engine=engine)
-    tool._finish_update(tag)
+    if healthy:
+        tool._finish_update(tag)
+    else:
+        # A new version that is not healthy ends the update in failure (exit status 1), so a script stops there.
+        with pytest.raises(SystemExit) as raised:
+            tool._finish_update(tag)
+        assert raised.value.code == 1
     assert ("turn on", True) not in seen and ("sign in" in seen) is healthy
     out = capsys.readouterr().out
     assert ("tls on turns them on" in out) is said

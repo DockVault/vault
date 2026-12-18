@@ -12516,7 +12516,7 @@ class DockVault:
             if len(legs) > 1:
                 print(pal.paint("\n  Stage %d of %d: %s" % (index, len(legs), leg_tag), "cyan"))
             if not self._perform_leg(leg_tag, from_source, index, len(legs), wrote_key=wrote_key):
-                return
+                raise SystemExit(1)                 # a stage that did not come back healthy: said, and a failure
 
         self._finish_update(tag)
 
@@ -12536,9 +12536,9 @@ class DockVault:
         """The end of update, once every stage ran: whether the new version is healthy; then encrypted connections to
         the database and the cache, turned on where .env has no line for them (_turn_internal_tls_on puts .env and
         the deployment back if the vault does not come back with them), an explicit off kept and said; then where to
-        sign in. A deployment that a failed turn-on left down is said in red by _finish_switch: no sign-in address,
-        and SystemExit 1. A switch an earlier run left unfinished (its marker) is finished or undone first, as a
-        start does."""
+        sign in. A new version that is not healthy, or a deployment that a failed turn-on left down (said in red by
+        _finish_switch): no sign-in address, and SystemExit 1. A switch an earlier run left unfinished (its marker) is
+        finished or undone first, as a start does."""
         pal = self.pal
         profiles = self._load_env().get("COMPOSE_PROFILES", "combined")
         if self._read_switch_mark() is not None:
@@ -12555,6 +12555,9 @@ class DockVault:
         healthy = self._wait_secure_healthy(profiles)
         print(pal.paint("\n  Update to %s: %s.\n" % (tag, "healthy" if healthy else "NOT healthy - check the logs"),
                         "green" if healthy else "red"))
+        if not healthy:
+            # An update whose new version is not healthy ends in failure, so a script that runs it stops there.
+            raise SystemExit(1)
         env = self._load_env()
         if healthy and internal_tls_due(env, tag) and docker_desktop(docker_engine_kind()):
             # Not proven on Docker Desktop: not switched by update alone, as setup leaves it off there.
