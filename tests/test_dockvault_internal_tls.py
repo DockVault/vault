@@ -96,6 +96,19 @@ def test_the_words_for_on_are_the_compose_files_words():
     assert dv.internal_tls_on({}) is False
 
 
+def test_a_word_the_compose_files_and_the_vault_read_differently_stops_the_start(tmp_path, monkeypatch, capsys):
+    for value, known in (("on", True), ("OFF", True), ("no", True), ("", True), (" 1 ", True), ("y", False),
+                         ("t", False), ("enabled", False)):
+        assert dv.internal_tls_word_known({"INTERNAL_TLS": value}) is known, value
+    assert dv.internal_tls_word_known({}) is True
+    tool = _tool(tmp_path, "INTERNAL_TLS=y\nREDIS_PASSWORD=abc\nCOMPOSE_PROFILES=combined\n")
+    calls = []
+    monkeypatch.setattr(dv.subprocess, "run", _docker([], calls))
+    assert tool._ensure_internal_tls() is False and calls == []
+    assert "neither on nor off" in capsys.readouterr().out
+    assert dv.parse_env((tmp_path / ".env").read_text(encoding="utf-8"))["INTERNAL_TLS"] == "y"
+
+
 def test_update_never_copies_it_from_the_example():
     example = "REDIS_PASSWORD=\nINTERNAL_TLS=on\n# INTERNAL_TLS_CA_FILE=/app/tls/ca.pem\n"
     assert dv.never_copied_from_example("INTERNAL_TLS")

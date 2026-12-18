@@ -2782,12 +2782,22 @@ INTERNAL_TLS_SINCE = (0, 40, 0)
 TLS_WARN_DAYS = 30
 # The words the compose files read as on (the case in their command), in any case.
 INTERNAL_TLS_ON_WORDS = ("on", "true", "1", "yes")
+INTERNAL_TLS_OFF_WORDS = ("off", "false", "0", "no", "")
 
 
 def internal_tls_on(env):
     """INTERNAL_TLS as the compose files read it: on, true, 1 or yes, in any case; anything else, or no line, is off.
     Pure."""
     return str((env or {}).get("INTERNAL_TLS") or "").strip().lower() in INTERNAL_TLS_ON_WORDS
+
+
+def internal_tls_word_known(env):
+    """Whether .env's INTERNAL_TLS, when it has one, is a word the compose files and the vault read alike: on, true,
+    1, yes, or off, false, 0, no (or empty). Another word (y, enabled) would give the database and the cache one
+    meaning and the vault another. Pure."""
+    if "INTERNAL_TLS" not in (env or {}):
+        return True
+    return str(env["INTERNAL_TLS"] or "").strip().lower() in INTERNAL_TLS_ON_WORDS + INTERNAL_TLS_OFF_WORDS
 
 
 def prepare_tls_folders(root):
@@ -9182,8 +9192,15 @@ class DockVault:
         With it on, the cache needs a password: an empty REDIS_PASSWORD is replaced by a random one (the cache holds
         nothing that outlives a restart, and the vault reads the same line). An image from before 0.40.0 has no
         certificate maker and cannot speak TLS to the cache: INTERNAL_TLS in .env is set to off for it, and that is
-        said. False, having said why, when the certificates cannot be made: then nothing is taken down or started."""
+        said. False, having said why, when the certificates cannot be made: then nothing is taken down or started.
+        An INTERNAL_TLS word the compose files and the vault would read differently is refused first."""
         pal = self.pal
+        env = self._load_env()
+        if not internal_tls_word_known(env):
+            print(pal.paint("  INTERNAL_TLS=%s in .env is neither on nor off: the database and the cache would read it "
+                            "as off and the vault would not. Write on or off (also true, 1, yes; false, 0, no). "
+                            "Nothing was started." % str(env["INTERNAL_TLS"]).strip()[:40], "red"))
+            return False
         try:
             tls_dir = prepare_tls_folders(self.root)
         except OSError as exc:

@@ -729,6 +729,20 @@ class Settings(BaseSettings):
             raise ValueError('RESPONSE_TRIPWIRE must be on or off')
         return value
 
+    @validator('internal_tls', pre=True)
+    def validate_internal_tls(cls, v):
+        """on, true, 1 or yes; off, false, 0 or no (or empty); in any case, as the compose files read it. Another word
+        (y, t, enabled) would leave the database and the cache in one state and the vault in the other, so it is
+        refused at start."""
+        if isinstance(v, bool):
+            return v
+        value = str(v if v is not None else "").strip().lower()
+        if value in ("on", "true", "1", "yes"):
+            return True
+        if value in ("off", "false", "0", "no", ""):
+            return False
+        raise ValueError("INTERNAL_TLS must be on or off (also true, 1, yes; false, 0, no)")
+
     @validator('log_level')
     def validate_log_level(cls, v):
         """Validate log level."""
