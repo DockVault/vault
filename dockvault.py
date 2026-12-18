@@ -902,28 +902,67 @@ def relay_other_listeners(ports, env):
     return [p for p in ports if p != listen and not lo <= p <= hi]
 
 
-def own_address_listener_lines(address, span, udp_text, udp6_text):
+def docker_ports_text(run=subprocess.run):
+    """The Ports column of `docker ps` (what each running container publishes on this host), or None when Docker
+    could not be asked."""
+    try:
+        r = run(["docker", "ps", "--format", "{{.Ports}}"], capture_output=True, text=True, timeout=20,
+                stdin=subprocess.DEVNULL)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return (getattr(r, "stdout", "") or "") if getattr(r, "returncode", 1) == 0 else None
+
+
+def published_udp_ports(ports_text, address):
+    """The host UDP ports a running container publishes at ``address`` (an IPv4 address), read from ``ports_text``
+    (docker_ports_text): published on it or on every address. Docker forwards a packet the host itself sends there
+    to the container whether or not a host socket shows it (with its userland proxy off there is none). Sorted."""
+    found = set()
+    for host, lo, hi in re.findall(r"(\[[0-9A-Fa-f:]*\]|[0-9A-Fa-f.:]*?):([0-9]+)(?:-([0-9]+))?->[0-9]+(?:-[0-9]+)?/udp",
+                                   ports_text or ""):
+        if host.strip("[]") in ("", "0.0.0.0", "::", address):
+            found.update(range(int(lo), int(hi or lo) + 1))
+    return sorted(found)
+
+
+def own_address_listeners(address, env, udp_text, udp6_text, ports_text):
+    """What takes UDP on this host's ``address`` (the relay's own address), as (words, others, complete): the host's
+    sockets there and the ports running containers publish there (``ports_text``, docker_ports_text; None when Docker
+    could not be asked) in words (describe_udp_ports), those that are not the relay's own, and whether both could be
+    listed. A port another firewall rule forwards to somewhere else is never listed, and the words say so."""
+    ports = set(udp_ports_listening_on(address, udp_text, udp6_text))
+    published = set(published_udp_ports(ports_text, address)) if ports_text is not None else set()
+    every = sorted(ports | published)
+    words = describe_udp_ports(every, env, published - ports)
+    if ports_text is None:
+        words += " (host sockets only: the ports containers publish could not be listed)"
+    else:
+        words += " (host sockets and the ports containers publish; a port another firewall rule forwards is not listed)"
+    return words, relay_other_listeners(every, env), ports_text is not None
+
+
+def own_address_listener_lines(address, span, udp_text, udp6_text, ports_text):
     """What setup shows before the relay may relay to this host's ``address`` (with its relay ports ``span``), as
     (text, colour) lines, and whether that is unsafe to allow by default: something other than the relay takes UDP
     there, or what does could not be read."""
     if udp_text is None:
         return [("What listens for UDP on %s could not be read (/proc/net/udp)." % address, "yellow")], True
     env = {"CALL_RELAY_MIN_PORT": span[0], "CALL_RELAY_MAX_PORT": span[1]}
-    ports = udp_ports_listening_on(address, udp_text, udp6_text)
-    others = relay_other_listeners(ports, env)
-    return [("UDP listening on %s now: %s." % (address, describe_udp_ports(ports, env)),
-             "yellow" if others else "grey")], bool(others)
+    words, others, complete = own_address_listeners(address, env, udp_text, udp6_text, ports_text)
+    unsafe = bool(others) or not complete
+    return [("UDP listening on %s now: %s." % (address, words), "yellow" if unsafe else "grey")], unsafe
 
 
-def describe_udp_ports(ports, env):
+def describe_udp_ports(ports, env, published=()):
     """``ports`` (UDP ports listening on the relay's own address) in words: the relay's own marked as such, the ports
-    of its range counted, every other one by number."""
+    of its range counted, every other one by number (one in ``published`` marked as a container's)."""
     listen, lo, hi = relay_ports(env)
     words = ["%d (the relay)" % listen] if listen in ports else []
     in_range = sum(1 for p in ports if lo <= p <= hi)
     if in_range:
         words.append("%d in the relay's range %d-%d (its connections)" % (in_range, lo, hi))
-    words += [str(p) for p in ports if p != listen and not lo <= p <= hi]
+    words += [("%d (a container publishes it)" if p in published else "%d") % p
+              for p in ports if p != listen and not lo <= p <= hi]
     return ", ".join(words) or "nothing"
 
 
@@ -940,14 +979,15 @@ def host_ipv4_addresses(fib_text):
     return found
 
 
-def call_relay_status_lines(env, udp_text, udp6_text, fib_text=None, primary=None):
+def call_relay_status_lines(env, udp_text, udp6_text, fib_text=None, primary=None, ports_text=lambda: None):
     """What `status` says of the call relay while .env runs it, as (text, colour): a port setting it does not take
     and what it uses instead (yellow), how many of its ports are in use (yellow from three quarters of its range),
     whether it relays to this host's own address, and what listens for UDP there (yellow when anything but the relay
     does). Nothing when the relay is off; the ports and the listeners only where /proc could be read (``udp_text``
     None: not said). It relays to CALL_RELAY_OWN_ADDRESS only as its start script decides: when that is one of this
     host's addresses (``fib_text``, /proc/net/fib_trie) and its primary one (``primary``, host_primary_ipv4); red
-    when it is not, and no claim either way where the host's addresses could not be read."""
+    when it is not, and no claim either way where the host's addresses could not be read. ``ports_text`` is asked,
+    only then, for what containers publish (docker_ports_text)."""
     if not call_relay_on(env):
         return []
     lines = [(words, "yellow") for words in relay_port_problems(env)[0]]
@@ -976,10 +1016,9 @@ def call_relay_status_lines(env, udp_text, udp6_text, fib_text=None, primary=Non
     lines.append(("relays to this host's own address %s over UDP, so two people who both hide their network address "
                   "reach each other." % own, "grey"))
     if udp_text is not None:
-        ports = udp_ports_listening_on(own, udp_text, udp6_text)
-        others = relay_other_listeners(ports, env)
-        lines.append(("UDP listening on %s now (reachable through the relay): %s."
-                      % (own, describe_udp_ports(ports, env)), "yellow" if others else "grey"))
+        words, others, complete = own_address_listeners(own, env, udp_text, udp6_text, ports_text())
+        lines.append(("UDP listening on %s now (reachable through the relay): %s." % (own, words),
+                      "yellow" if others or not complete else "grey"))
     return lines
 
 
@@ -7486,7 +7525,7 @@ class DockVault:
         for relay_text, relay_colour in call_relay_status_lines(env, read_proc_text("/proc/net/udp"),
                                                                 read_proc_text("/proc/net/udp6"),
                                                                 read_proc_text("/proc/net/fib_trie"),
-                                                                host_primary_ipv4()):
+                                                                host_primary_ipv4(), docker_ports_text):
             print(pal.paint("  Call relay: " + relay_text, relay_colour))
         try:
             self._run_dc("ps", capture=False, timeout=30)
@@ -8066,7 +8105,7 @@ class DockVault:
                 # opened to every person in a call, so then the answer is no unless the operator says yes.
                 shown, unsafe = own_address_listener_lines(guess, relay_span or CALL_RELAY_PORTS,
                                                            read_proc_text("/proc/net/udp"),
-                                                           read_proc_text("/proc/net/udp6"))
+                                                           read_proc_text("/proc/net/udp6"), docker_ports_text())
                 for text, colour in shown:
                     print(pal.paint("  " + text, colour))
                 if unsafe:
@@ -8080,7 +8119,7 @@ class DockVault:
             # Named on the command line: what it opens is shown all the same.
             for text, colour in own_address_listener_lines(relay_own, relay_span or CALL_RELAY_PORTS,
                                                            read_proc_text("/proc/net/udp"),
-                                                           read_proc_text("/proc/net/udp6"))[0]:
+                                                           read_proc_text("/proc/net/udp6"), docker_ports_text())[0]:
                 print(pal.paint("  " + text, colour))
         if relay and not relay_own and not interactive:
             print(pal.paint("  Note: two people who both hide their network address in calls cannot reach each other "

@@ -147,6 +147,12 @@ def _udp6(*rows):
 UDP6 = _udp6(("00000000000000000000000000000000:14E9", 0), ("0000000000000000FFFF00000500000A:007B", 0),
              ("00000000000000000000000001000000:0035", 101))
 RELAY_ON = {"CALL_RELAY": "on", "CALL_RELAY_HOST": "vault.example.com"}
+
+
+@pytest.fixture(autouse=True)
+def _no_containers(monkeypatch):
+    """Docker is not asked: no running container publishes anything, unless a test says otherwise."""
+    monkeypatch.setattr(dv, "docker_ports_text", lambda *a, **k: "")
 # /proc/net/fib_trie of that host: its own addresses 10.0.0.5 (primary), 127.0.0.1 and a Docker bridge's 172.17.0.1.
 FIB = """Main:
   +-- 0.0.0.0/0 3 0 5
@@ -187,12 +193,13 @@ def test_status_says_whether_the_relay_reaches_its_own_address_and_what_listens_
     (_used, off) = dv.call_relay_status_lines(RELAY_ON, UDP, UDP6)                # the ports in use, then this
     assert "cannot reach each other" in off[0] and "CALL_RELAY_OWN_ADDRESS is not set" in off[0]
     on = dict(RELAY_ON, CALL_RELAY_OWN_ADDRESS="10.0.0.5")
-    _used, own, listening = dv.call_relay_status_lines(on, UDP, UDP6, FIB, "10.0.0.5")
+    _used, own, listening = dv.call_relay_status_lines(on, UDP, UDP6, FIB, "10.0.0.5", lambda: "")
     assert "relays to this host's own address 10.0.0.5 over UDP" in own[0]
     assert listening == ("UDP listening on 10.0.0.5 now (reachable through the relay): 3478 (the relay), 2 in the "
-                         "relay's range 49160-49359 (its connections), 68, 123, 5353.", "yellow")
+                         "relay's range 49160-49359 (its connections), 68, 123, 5353 (host sockets and the ports "
+                         "containers publish; a port another firewall rule forwards is not listed).", "yellow")
     only_relay = UDP.splitlines()[:2] + UDP.splitlines()[4:6]
-    assert dv.call_relay_status_lines(on, "\n".join(only_relay), "", FIB, "10.0.0.5")[2][1] == "grey"
+    assert dv.call_relay_status_lines(on, "\n".join(only_relay), "", FIB, "10.0.0.5", lambda: "")[2][1] == "grey"
     assert len(dv.call_relay_status_lines(on, None, None, FIB, "10.0.0.5")) == 1
     (_used, bad) = dv.call_relay_status_lines(dict(RELAY_ON, CALL_RELAY_OWN_ADDRESS="127.0.0.1"), UDP, UDP6)
     assert bad[1] == "red" and "not used" in bad[0]
@@ -211,6 +218,59 @@ def test_status_claims_no_relaying_to_an_address_the_relay_does_not_take():
     unread = dv.call_relay_status_lines(dict(RELAY_ON, CALL_RELAY_OWN_ADDRESS="10.0.0.5"), UDP, UDP6, None, "10.0.0.5")
     assert not [text for text, _colour in unread if "relays to this host's own address" in text]
     assert unread[-1][1] == "yellow" and "could not be checked" in unread[-1][0]
+
+
+# `docker ps --format {{.Ports}}`: a container publishing UDP 5353 on every address (both families), one TCP and UDP
+# ports on 10.0.0.5, one on another address and one on the loopback.
+PORTS = """0.0.0.0:5353->53/udp, [::]:5353->53/udp, 0.0.0.0:8443->443/tcp
+10.0.0.5:6000-6002->6000-6002/udp, 10.0.0.6:7000->7000/udp, 127.0.0.1:8125->8125/udp
+
+:::161->161/udp
+"""
+
+
+def test_the_udp_ports_containers_publish_on_the_relays_own_address_are_listed():
+    assert dv.published_udp_ports(PORTS, "10.0.0.5") == [161, 5353, 6000, 6001, 6002]
+    assert dv.published_udp_ports(PORTS, "10.0.0.6") == [161, 5353, 7000]
+    assert dv.published_udp_ports("0.0.0.0:8443->443/tcp", "10.0.0.5") == []
+    # Status: no host socket but the relay's own there, yet a container's port is reachable (Docker forwards a packet
+    # the host sends to its own address): listed, and yellow.
+    on = dict(RELAY_ON, CALL_RELAY_OWN_ADDRESS="10.0.0.5")
+    only_relay = "\n".join(UDP.splitlines()[:2] + UDP.splitlines()[4:6])
+    text, colour = dv.call_relay_status_lines(on, only_relay, "", FIB, "10.0.0.5", lambda: PORTS)[-1]
+    assert colour == "yellow" and "161 (a container publishes it), 5353 (a container publishes it), 6000" in text
+    # Docker not asked: said plainly, and yellow, since the list may be short.
+    text, colour = dv.call_relay_status_lines(on, only_relay, "", FIB, "10.0.0.5", lambda: None)[-1]
+    assert colour == "yellow" and "host sockets only: the ports containers publish could not be listed" in text
+
+
+@pytest.mark.parametrize("ports, default", [("", True), (PORTS, False), (None, False)])
+def test_setup_counts_what_containers_publish_before_it_offers_the_own_address(tmp_path, monkeypatch, capsys, ports,
+                                                                               default):
+    asked = []
+
+    def fake_confirm(prompt, pal, default=True):
+        if prompt.startswith("Let two people who both hide"):
+            asked.append(default)
+            return default
+        return prompt.startswith("Run a call relay")
+
+    monkeypatch.setattr(dv, "ask", lambda prompt, pal, default=None:
+                        "vault.example.com" if prompt.startswith("Public DNS name") else default or "")
+    monkeypatch.setattr(dv, "ask_secret", lambda *a, **k: "Strong-Pass-1234")
+    monkeypatch.setattr(dv, "confirm", fake_confirm)
+    monkeypatch.setattr(dv, "host_primary_ipv4", lambda: "10.0.0.5")
+    monkeypatch.setattr(dv, "relay_address_guess", lambda host: None)
+    only_relay = "\n".join(UDP.splitlines()[:2] + UDP.splitlines()[4:6])
+    monkeypatch.setattr(dv, "read_proc_text", lambda path: only_relay if path.endswith("udp") else "")
+    monkeypatch.setattr(dv, "docker_ports_text", lambda *a, **k: ports)
+    dv.DockVault(dv.Palette(False), root=str(tmp_path))._collect_setup_config(argparse.Namespace())
+    assert asked == [default]
+    out = capsys.readouterr().out
+    if ports:
+        assert "5353 (a container publishes it)" in out
+    if ports is None:
+        assert "could not be listed" in out
 
 
 @pytest.mark.parametrize("address, ok", [("10.0.0.5", True), ("192.168.1.20", True), ("8.8.4.4", True),
@@ -278,7 +338,7 @@ def test_an_interactive_setup_shows_what_listens_and_offers_the_primary_address(
     assert cfg["call_relay_own_address"] == ("10.0.0.5" if yes else None)
     out = capsys.readouterr().out
     assert ("UDP listening on 10.0.0.5 now: 3478 (the relay), 2 in the relay's range 49160-49359 (its connections), "
-            "68, 123, 5353.") in out
+            "68, 123, 5353 (host sockets and the ports containers publish") in out
     assert "the answer below is no unless you say yes" in out
 
 
