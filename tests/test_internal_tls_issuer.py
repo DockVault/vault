@@ -197,6 +197,22 @@ def test_a_replaced_authority_is_dropped_once_the_new_one_has_settled(tmp_path):
     assert _bytes(root, "db", "ca.pem") == _bytes(root, "ca", "ca.pem")
 
 
+def test_what_a_stopped_run_left_half_written_is_removed_and_nothing_else(tmp_path):
+    # _write writes a new file beside the old one and moves it over; a run killed between the two leaves the new file,
+    # which may hold a whole private key, under a name only _write makes.
+    root = tmp_path / "tls"
+    it.ensure(str(root), now=NOW)
+    left = [root / ".ca-key.pem.0123456789ab.tmp", root / "db" / ".server-key.pem.abcdef012345.tmp",
+            root / "ca" / ".ca.pem.00aa11bb22cc.tmp", root / "redis" / ".server-key.pem.ffffffffffff.tmp"]
+    others = [root / "db" / ".server-key.pem.tmp", root / "db" / ".server-key.pem.0123456789AB.tmp",
+              root / "redis" / "notes.txt", root / ".backup.0123456789ab.old"]
+    for path in left + others:
+        path.write_bytes(b"x")
+    assert it.ensure(str(root), now=NOW)["changed"] == []
+    assert [p.name for p in left if p.exists()] == []
+    assert [p.name for p in others if not p.exists()] == []
+
+
 def test_force_renews_everything(tmp_path):
     root = str(tmp_path / "tls")
     it.ensure(root, now=NOW)

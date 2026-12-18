@@ -136,6 +136,24 @@ def _folder(path: str, mode: int) -> None:
         pass
 
 
+def _sweep(folder: str) -> None:
+    """Remove what an earlier run of _write left when it was stopped between writing and moving: only names _write
+    makes (.NAME.<12 hex>.tmp), which may hold a whole private key."""
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return
+    for name in names:
+        stem, dot, ext = name.rpartition(".")
+        token = stem.rpartition(".")[2]
+        if (name.startswith(".") and dot and ext == "tmp" and len(token) == 12
+                and all(ch in "0123456789abcdef" for ch in token)):
+            try:
+                os.remove(os.path.join(folder, name))
+            except OSError:
+                pass
+
+
 def _read(path: str):
     try:
         with open(path, "rb") as handle:
@@ -322,12 +340,14 @@ def ensure(root: str, now=None, force: bool = False) -> dict:
     when it is missing, unusable or has fewer than CA_RENEW_DAYS left, and with it both server certificates; a server
     certificate when it is missing, unusable, not the authority's, names other names, or has fewer than
     SERVER_RENEW_DAYS left. A renewed authority's predecessor stays trusted for a while (_trusted). Returns
-    {"changed": [what was made], **status(root)}. Each file is replaced whole (_write); nothing else in ``root`` is
-    touched."""
+    {"changed": [what was made], **status(root)}. Each file is replaced whole (_write), and what an interrupted run
+    left half-written is removed first (_sweep); nothing else in ``root`` is touched."""
     now = _now(now)
     changed = []
     _folder(root, PRIVATE_FOLDER)
     _folder(os.path.join(root, CA_FOLDER), PUBLIC_FOLDER)
+    for folder in ("", CA_FOLDER) + tuple(SERVERS):
+        _sweep(os.path.join(root, folder) if folder else root)
     ca_cert_path, ca_key_path = os.path.join(root, CA_FOLDER, CA_CERT), os.path.join(root, CA_KEY)
     held = _certificates(_read(ca_cert_path))
     ca_cert, ca_key = _load_pair(ca_cert_path, ca_key_path)
