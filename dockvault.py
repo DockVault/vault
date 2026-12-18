@@ -889,6 +889,16 @@ def relay_port_problems(env):
     return said, listen, lo, hi
 
 
+def relay_quota_problems(env):
+    """What the call relay's start script says of CALL_RELAY_USER_QUOTA in ``env``: a quota it does not take (digits
+    only, no leading zero, from 1 to 65535) is logged and replaced by 30, as its compose file does; empty is 30."""
+    given = str(env.get("CALL_RELAY_USER_QUOTA") or CALL_RELAY_USER_QUOTA).strip()
+    if re.fullmatch(r"[1-9][0-9]{0,4}", given) and int(given) <= 65535:
+        return []
+    return ["CALL_RELAY_USER_QUOTA is not a whole number from 1 to 65535 (%s): the relay lets one person hold %d "
+            "relays at once." % (given, CALL_RELAY_USER_QUOTA)]
+
+
 def relay_ports(env):
     """The call relay's listening port and its range of relay ports, as its compose file reads them from ``env``
     (relay_port_problems: what it does not take is replaced by the default there too)."""
@@ -994,8 +1004,8 @@ def host_ipv4_addresses(fib_text):
 
 
 def call_relay_status_lines(env, udp_text, udp6_text, fib_text=None, primary=lambda: None, ports_text=lambda: None):
-    """What `status` says of the call relay while .env runs it, as (text, colour): a port setting it does not take
-    and what it uses instead (yellow), how many of its ports are in use (yellow from three quarters of its range),
+    """What `status` says of the call relay while .env runs it, as (text, colour): a port or quota setting it does not
+    take and what it uses instead (yellow), how many of its ports are in use (yellow from three quarters of its range),
     whether it relays to this host's own address, and what listens for UDP there (yellow when anything but the relay
     does). Nothing when the relay is off; the ports and the listeners only where /proc could be read (``udp_text``
     None: not said). It relays to CALL_RELAY_OWN_ADDRESS only as its start script decides: when that is one of this
@@ -1005,7 +1015,7 @@ def call_relay_status_lines(env, udp_text, udp6_text, fib_text=None, primary=lam
     network or of Docker for a relay with no own address."""
     if not call_relay_on(env):
         return []
-    lines = [(words, "yellow") for words in relay_port_problems(env)[0]]
+    lines = [(words, "yellow") for words in relay_port_problems(env)[0] + relay_quota_problems(env)]
     if udp_text is not None:
         _listen, lo, hi = relay_ports(env)
         used, ports = relay_sockets_in_use(env, udp_text, udp6_text), hi - lo + 1

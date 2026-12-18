@@ -508,6 +508,20 @@ def test_a_quota_or_range_the_relay_cannot_take_is_logged_and_the_default_used(t
         assert {"min-port=49160", "max-port=49359", "total-quota=200"} <= set(lines)
 
 
+@pytest.mark.parametrize("quota", ["lots", "0", "-5", "030", "70000", "9" * 22, " 4 5"])
+def test_status_repeats_a_quota_the_relay_does_not_take(quota):
+    on = {**RELAY_ON, "CALL_RELAY_USER_QUOTA": quota}
+    said = [line for line in dv.call_relay_status_lines(on, None, None) if "CALL_RELAY_USER_QUOTA" in line[0]]
+    assert said == [("CALL_RELAY_USER_QUOTA is not a whole number from 1 to 65535 (%s): the relay lets one person "
+                     "hold 30 relays at once." % quota.strip(), "yellow")]
+
+
+@pytest.mark.parametrize("quota", [None, "", "1", "45", "65535"])
+def test_status_says_nothing_of_a_quota_the_relay_takes(quota):
+    on = {**RELAY_ON, **({} if quota is None else {"CALL_RELAY_USER_QUOTA": quota})}
+    assert not [line for line in dv.call_relay_status_lines(on, None, None) if "QUOTA" in line[0]]
+
+
 def test_setup_writes_the_relays_range_and_quota_only_as_given(tmp_path):
     cfg = _setup(tmp_path)
     env = dv.parse_env("\n".join(dv.build_env_lines(cfg)))
