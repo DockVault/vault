@@ -46,10 +46,18 @@ MAX_PEOPLE = 6
 # A tab says it is there every ALIVE_SECONDS; silent this long, its place has left.
 ALIVE_SECONDS = calls.ALIVE_SECONDS
 STALE_SECONDS = 45
-# When this process started. No place is taken for silent for the time the server itself was away (a restart or an
-# upgrade): the sound and picture go on between the browsers meanwhile, and each tab says it is there again once the
-# server is back, within ALIVE_SECONDS. A place silent since before the start is counted from the start (_stale).
+# When this process began to serve (mark_started, as the server's start ends; until then, when this module was
+# loaded). No place is taken for silent for the time the server itself was away (a restart or an upgrade, and the
+# start's own work before it answers): the sound and picture go on between the browsers meanwhile, and each tab says
+# it is there again once the server answers, within ALIVE_SECONDS. A place silent since before then is counted from
+# then (_stale).
 _STARTED = datetime.utcnow()
+
+
+def mark_started(now=None) -> None:
+    """The server answers from now (called just before it starts to serve)."""
+    global _STARTED
+    _STARTED = now or datetime.utcnow()
 
 GROUP_CALLS_OFF = "Group calls are turned off on this vault."
 NOT_HERE = "Group calls are not offered on this deployment."

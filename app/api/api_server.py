@@ -33537,6 +33537,12 @@ async def lifespan(app: FastAPI):
         print(f"⚠ The audit log's integrity chain was not read at the start ({type(e).__name__})")
     await _prepare_sign_in_stand_ins()
 
+    # Group calls count their silent places from now, not from when the code was loaded: the start above (the
+    # database's checks, migrations and backfills) can take a while, and the tabs could not be heard meanwhile. Only
+    # the maintenance below comes after, and it starts its steps without waiting for them.
+    from app.core import group_calls
+    group_calls.mark_started()
+
     # Database maintenance the app does not need in order to be correct (an index built or dropped
     # concurrently, a table's storage settings), last and off the startup path, on a thread of its own,
     # so a large table never delays the first answer. See app/core/background_maintenance.py.

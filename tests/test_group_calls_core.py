@@ -306,6 +306,29 @@ def test_a_server_restart_in_the_middle_of_a_call_ends_no_place(team, monkeypatc
     assert [str(u) for u, _d in out.gone] == [str(w.cy)] and not out.ended_now
 
 
+def test_a_slow_start_after_a_restart_takes_no_place_for_silent(team, monkeypatch):
+    """The server restarts while ada, bob and cy talk, and its start takes 50 s after the code is loaded (the
+    database's checks and backfills). The silent places are counted from when it begins to answer, not from when the
+    code was loaded: dee joining at once finds everyone still in the call."""
+    import inspect
+    from app.api import api_server
+    w = team
+    call_id, _, _ = _start(w, w.ada, w.gid)
+    _join(w, w.bob, call_id)
+    _join(w, w.cy, call_id)
+    _age_places(w, call_id, seconds=60)
+    monkeypatch.setattr(gc, "_STARTED", datetime.utcnow() - timedelta(seconds=50), raising=False)   # loaded
+    lines = [line.strip() for line in inspect.getsource(api_server.lifespan).splitlines()]
+    marked = lines.index("group_calls.mark_started()")
+    after = lines[marked + 1:lines.index("yield", marked)]
+    # Just before it serves: only the maintenance comes after, which starts its steps without waiting for them.
+    assert [line for line in after if line and not line.startswith(("#", "from "))] == [
+        "background_maintenance.start_background(_require_engine)"]
+    gc.mark_started()
+    replaced, gone = _join(w, w.dee, call_id)
+    assert gone == () and _in(w, call_id) == sorted(str(u) for u in (w.ada, w.bob, w.cy, w.dee))
+
+
 # --------------------------------------------------------------------------- one call at a time, both kinds
 
 def test_a_person_in_a_call_between_two_cannot_join_a_group_call_and_back(team):
