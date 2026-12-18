@@ -771,13 +771,16 @@ def test_a_vault_that_does_not_come_back_with_it_is_put_back(tmp_path, monkeypat
     assert tool._read_switch_mark() is None
     out = capsys.readouterr().out
     assert "Not turned on" in out and "up again, unencrypted" in out
+    # With no line, each update tries again: said, with the command that stops it.
+    assert "Each update tries again" in out and "tls off stops that" in out
 
 
-def test_an_explicit_off_is_put_back_as_off(tmp_path, monkeypatch):
+def test_an_explicit_off_is_put_back_as_off(tmp_path, monkeypatch, capsys):
     tool, seen = _turn_on_tool(tmp_path, monkeypatch, "INTERNAL_TLS=off\nREDIS_PASSWORD=cache-password-x16\n", healthy=(False, True))
     assert tool._turn_internal_tls_on() == "back"
     assert seen["marks"][0] == {"previous": "off"}
     assert dv.parse_env((tmp_path / ".env").read_text(encoding="utf-8"))["INTERNAL_TLS"] == "off"
+    assert "Each update tries again" not in capsys.readouterr().out          # off is kept: nothing retries
 
 
 def test_an_image_from_before_it_is_not_reported_as_turned_on(tmp_path, monkeypatch, capsys):

@@ -157,7 +157,9 @@ encryption on:
 If any of it fails, the tool puts the `INTERNAL_TLS` line back as the marker says (removed, or `off`), removes the
 marker, starts the deployment again without encryption, says why with the last log lines, and leaves the new
 version in place. If the deployment does not come back even then, it says so in red, and update ends in failure
-(exit status 1) without the sign-in address. A `REDIS_PASSWORD` it wrote stays: it works without encryption too. The data is never touched:
+(exit status 1) without the sign-in address. With no line put back, every later update tries again (a fault may
+have been the version's), which the message says, with what stops it: `python3 dockvault.py tls off` writes
+`INTERNAL_TLS=off`. A `REDIS_PASSWORD` it wrote stays: it works without encryption too. The data is never touched:
 PostgreSQL keeps its data folder (only how it accepts connections changes), and Redis holds only a cache. If the run
 is interrupted after step 3 (the terminal closed, the host restarted), the next `python3 dockvault.py start`,
 `restart` or `update` finds the marker and finishes the same check, keeping encryption on when it is proven and

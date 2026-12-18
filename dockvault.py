@@ -9606,10 +9606,14 @@ class DockVault:
                                                              else "INTERNAL_TLS=%s" % previous), "red"))
         with self._before_recreate(checked=True):
             back = self._recreate_stack(build=False) and self._wait_secure_healthy(profiles)
-        print(pal.paint("  %s The logs above say why; python3 dockvault.py tls on tries again."
+        # No line means each update to 0.40.0 or later tries again (it may have been the version's fault); an
+        # explicit off is what stops that, and the operator is told so.
+        retried = (" Each update tries again while .env has no INTERNAL_TLS line; python3 dockvault.py tls off "
+                   "stops that (it writes INTERNAL_TLS=off)." if previous is None else "")
+        print(pal.paint("  %s The logs above say why; python3 dockvault.py tls on tries again.%s"
                         % ("The deployment is up again, unencrypted, as before." if back else
-                           "The deployment did NOT come back: python3 dockvault.py status and the logs say more."),
-                        "yellow" if back else "red"))
+                           "The deployment did NOT come back: python3 dockvault.py status and the logs say more.",
+                           retried), "yellow" if back else "red"))
         return "back" if back else "down"
 
     def _database_tls_count(self):
