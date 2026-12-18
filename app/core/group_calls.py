@@ -142,17 +142,33 @@ def _present(db, call, now) -> list:
 def _sweep(db, call, now, *, end_empty: bool = True) -> list:
     """End the places of ``call`` silent for STALE_SECONDS; end the call when nobody is left (``end_empty``: not
     while a place is about to be taken in it). The call must be locked. Returns [(user_id, device)] of the places
-    ended."""
+    ended.
+
+    A silent place left when its tab was last heard from, not when the sweep noticed (which may be days later, when
+    someone next looks at the call); a place of someone no longer a member left now. A call the sweep ends ended
+    when its last place left, so its recorded length is the time people were in it."""
     gone = []
     members = _members(db, call)
     for place in _live_places(db, call.id):
         if _stale(place, now) or str(place.user_id) not in members:
-            place.left_at = now
+            place.left_at = min(place.seen_at, now) if _stale(place, now) else now
             gone.append((place.user_id, place.device))
     if end_empty and call.state == ACTIVE and not _live_places(db, call.id):
         call.state = ENDED
-        call.ended_at = now
+        call.ended_at = _last_left(db, call, now)
     return gone
+
+
+def _last_left(db, call, now):
+    """When the last place of ``call`` (everyone has left) was left: never before the call began, never after
+    ``now``; ``now`` when the call has no place at all (its people's accounts deleted)."""
+    from sqlalchemy import func
+    from app.core.models import ChatGroupCallParticipant as P
+    db.flush()
+    last = db.query(func.max(P.left_at)).filter(P.call_id == call.id).scalar()
+    if last is None:
+        return now
+    return min(max(last, call.created_at), now)
 
 
 def _locked_call(db, call_id):

@@ -456,6 +456,38 @@ def test_the_pruner_ends_an_abandoned_call_whatever_the_retention_and_while_the_
             assert db.get(m.ChatGroupCall, call_id).state == gc.ENDED, (days, chain)
 
 
+def test_a_call_swept_days_later_is_recorded_with_the_length_people_were_in_it(team):
+    """A call everyone left without a word on Monday, found by a new start on Friday (or by the pruner): its length
+    is the ten minutes people were in it, not four days, and each silent place left when its tab was last heard."""
+    w = team
+    for how in ("start", "pruner"):
+        call_id, _, _ = _start(w, w.ada, w.gid)
+        _join(w, w.bob, call_id)
+        began = datetime.utcnow() - timedelta(days=4, minutes=10)
+        with w.engine.begin() as c:
+            t = w.md.tables["chat_group_calls"]
+            c.execute(t.update().where(t.c.id == call_id).values(created_at=began))
+        _age_places(w, call_id, w.ada, seconds=4 * 86400 + 120)          # ada last heard 8 minutes in
+        _age_places(w, call_id, w.bob, seconds=4 * 86400)                # bob last heard 10 minutes in
+        with _db(w) as db:
+            if how == "start":
+                out = gc.start(db, _me(db, w.cy), w.gid, "audio", tab("cyyy"))
+                assert out.swept is not None and out.swept.id == call_id
+                new_call = out.call.id
+            else:
+                assert gc.end_abandoned(db, datetime.utcnow()) == 1
+            db.commit()
+            call = db.get(m.ChatGroupCall, call_id)
+            assert call.state == gc.ENDED
+            assert 595 <= gc.summary(call)["seconds"] <= 605, (how, gc.summary(call))
+            left = {str(p.user_id): p.left_at - began for p in
+                    db.query(m.ChatGroupCallParticipant).filter(m.ChatGroupCallParticipant.call_id == call_id)}
+            assert timedelta(minutes=7, seconds=55) <= left[str(w.ada)] <= timedelta(minutes=8, seconds=5), how
+            assert timedelta(minutes=9, seconds=55) <= left[str(w.bob)] <= timedelta(minutes=10, seconds=5), how
+        if how == "start":
+            _leave(w, w.cy, new_call)
+
+
 def test_with_video_calls_off_no_picture_goes_even_while_screen_sharing_is_on(team):
     w = team
     call_id, _, _ = _start(w, w.ada, w.gid)
