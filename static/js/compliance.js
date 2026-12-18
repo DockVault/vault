@@ -2189,6 +2189,7 @@
         added: (w, n) => w + ' added ' + n, removed: (w, n) => w + ' removed ' + n, left: (w) => w + ' left',
         room_closed: (w) => w + ' closed the room', call: (w) => w + ' called',
         room_taken_over: (w) => w + ', an administrator, made themselves an admin of the room',
+        room_handed_over: (w, n) => w + ', an administrator, handed the room over to ' + n,
     };
     const LATEST = Number.MAX_SAFE_INTEGER;      // before any message there can be: the last page
 

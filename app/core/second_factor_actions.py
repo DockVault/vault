@@ -111,9 +111,10 @@ FIXED_STEP_UP_ACTIONS: dict = {
     # what people from outside may do, so a step-up of their own that the matrix cannot switch off. The password every
     # time plus any second factor the account has enrolled, as for how long records are kept.
     "admin.chat.write": ("Change the chat, call and room settings", "password_always"),
-    # An administrator making themselves an admin of a secure room (app/api/rooms_router.py, take_over_room): they read
-    # its messages and files from then on. The password every time plus any second factor the account has enrolled.
-    "admin.room.take_over": ("Take over a secure room", "password_always"),
+    # An administrator handing a secure room over to one of the vault's own people (app/api/rooms_router.py,
+    # hand_over_room): that person reads its messages and files from then on. The password every time plus any second
+    # factor the account has enrolled.
+    "admin.room.hand_over": ("Hand a secure room over", "password_always"),
 }
 
 # The steps of compliance access (app/api/compliance_router.py), each under the compliance policy: the password

@@ -1175,8 +1175,9 @@
         const head = el('div', 'rooms-head');
         head.append(btn('btn btn-ghost btn-sm', '← Rooms', showList, 'Back to the rooms'),
             el('h2', 'text-2xl font-bold', 'Every room in this vault'));
-        const note = el('p', 'text-secondary text-sm', 'What each room holds is its members\' alone. Taking over makes '
-            + 'you one of its admins; it is recorded, and said in the room.');
+        const note = el('p', 'text-secondary text-sm', 'What each room holds is its members\' alone. Handing a room over '
+            + 'makes one of this vault\'s people its admin; you do not join it. It is recorded, and said in the room. '
+            + 'Reading a room needs a compliance case that names it.');
         const table = el('table', 'table rooms-table');
         const headRow = el('tr');
         ['Room', 'State', 'Admins', 'People', 'From outside', ''].forEach((t) => headRow.appendChild(el('th', null, t)));
@@ -1197,22 +1198,95 @@
                 el('td', null, String(room.members)), el('td', null, String(room.guests)));
             const cell = el('td');
             if (room.state !== 'erased') {
-                cell.appendChild(btn('btn btn-secondary btn-sm', 'Take over', () => takeOver(room), `Take over ${room.name}`));
+                cell.appendChild(btn('btn btn-secondary btn-sm', 'Hand over', () => handOver(room),
+                    `Hand ${room.name} over to someone`));
             }
             tr.appendChild(cell);
             tbody.appendChild(tr);
         });
     }
 
-    async function takeOver(room) {
-        const ok = await showConfirm(`Make yourself an admin of "${room.name}"? It is recorded in the audit log and said `
-            + 'in the room\'s General channel.', 'Take over a room', false, 'Take over');
+    // Handing a room over: one of the vault's own people becomes its admin. The administrator does not join it:
+    // reading what a room holds is a compliance case that names the room.
+    async function handOver(room) {
+        const person = await pickHandOver(room);
+        if (!person) return;
+        const ok = await showConfirm(`Hand "${room.name}" over to ${person.username}? They become one of its admins and `
+            + 'read everything in it. You do not join it: reading a room needs a compliance case that names it. It is '
+            + 'recorded in the audit log and said in the room\'s General channel.', 'Hand a room over', false,
+            'Hand it over');
         if (!ok) return;
         try {
-            await post(`/rooms/${enc(room.id)}/take-over`, {});
-            done('You are an admin of the room.');
-            await openRoom(room.id);
-        } catch (e) { fail(e, 'The room could not be taken over'); }
+            await post(`/admin/rooms/${enc(room.id)}/hand-over`, { user_id: person.id });
+            done(`${person.username} is an admin of the room.`);
+            await showAdministration();
+        } catch (e) { fail(e, 'The room could not be handed over'); }
+    }
+
+    // A dialog to find and choose one of the vault's own people, as the server lists them for the room: the one
+    // chosen, or null.
+    function pickHandOver(room) {
+        return new Promise((resolve) => {
+            const back = el('div', 'modal active rooms-modal');
+            back.setAttribute('role', 'dialog');
+            back.setAttribute('aria-modal', 'true');
+            const box = el('div', 'modal-content');
+            box.appendChild(el('h3', 'modal-title', `Hand "${room.name}" over`));
+            box.appendChild(el('p', 'text-secondary text-sm', 'Choose one of this vault\'s own people. They become an '
+                + 'admin of the room; you do not join it.'));
+            const search = el('input', 'form-control');
+            search.type = 'search';
+            search.placeholder = 'The start of a username or address';
+            search.setAttribute('aria-label', 'Find a person');
+            const list = el('div', 'rooms-pick');
+            list.setAttribute('role', 'radiogroup');
+            list.setAttribute('aria-label', 'People');
+            let found = [];
+            let asked = 0;
+            let timer = null;
+            const close = (value) => { clearTimeout(timer); asked += 1; back.remove(); resolve(value); };
+            const choose = btn('btn btn-primary', 'Hand over', () => {
+                const picked = list.querySelector('input[type="radio"]:checked');
+                close(picked ? (found.find((p) => String(p.id) === picked.value) || null) : null);
+            });
+            choose.disabled = true;
+            const look = async () => {
+                const mine = ++asked;
+                let people;
+                try {
+                    people = (await api(`/admin/rooms/${enc(room.id)}/hand-over?q=${encodeURIComponent(search.value.trim())}`)).people || [];
+                } catch (e) {
+                    if (mine === asked) fail(e, 'Nobody could be looked up');
+                    return;
+                }
+                if (mine !== asked) return;         // a newer search, or the dialog closed meanwhile
+                found = people;
+                choose.disabled = true;
+                list.replaceChildren();
+                if (!people.length) { list.appendChild(el('p', 'text-secondary text-sm', 'Nobody found.')); return; }
+                people.forEach((p) => {
+                    const row = el('label', 'rooms-pick-row');
+                    const radio = el('input');
+                    radio.type = 'radio';
+                    radio.name = 'rooms-hand-over';
+                    radio.value = String(p.id);
+                    radio.addEventListener('change', () => { choose.disabled = false; });
+                    row.append(radio, el('span', null, p.username));
+                    if (p.email) row.appendChild(el('span', 'text-secondary text-sm', p.email));
+                    if (p.in_room) row.appendChild(el('span', 'text-secondary text-sm', 'in the room'));
+                    list.appendChild(row);
+                });
+            };
+            search.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(look, 250); });
+            const acts = el('div', 'rooms-actions');
+            acts.append(btn('btn btn-secondary', 'Cancel', () => close(null)), choose);
+            box.append(search, list, acts);
+            back.appendChild(box);
+            back.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(null); });
+            document.body.appendChild(back);
+            search.focus();
+            look();
+        });
     }
 
     // A field and the button that saves it, on one line as the rest of Settings has them: the button keeps its own

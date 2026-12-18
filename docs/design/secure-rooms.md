@@ -52,9 +52,14 @@ Rules that hold whatever the table says:
 - An account made external loses its admin role and overseer mark in every room at once, and leaves every
   internal-only channel.
 - The vault's administrators see every room's name, state, dates, admins and how many are in it, never what is
-  written or kept in it. An administrator may **take over** a room (make themselves its admin) to recover one whose
-  admins are gone or to read a closed one: it asks for their password every time, and any second factor they have, is
-  written in the audit log and said in the room's General channel.
+  written or kept in it. An administrator may **hand a room over** to recover one whose admins are gone, or to have a
+  closed one read or erased: they choose one of the vault's own active people (not someone from outside, not a
+  temporary administrator; a temporary credential is no account), who becomes its admin and reads all of it. The
+  administrator does not join the room and reads nothing of it; one who chooses themselves is refused and told that
+  reading a room needs an approved compliance case that names it (section 7). A hand-over asks for the administrator's
+  password every time, and their second factor when they have one; it is written in the audit log
+  (`room_handed_over`, a warning) and said in the room's General channel, naming the new admin. Before the hand-over
+  an administrator made themselves a room's admin (`room_taken_over`); those audit rows and channel lines still read.
 
 ## 3. Who may come in
 
@@ -203,13 +208,13 @@ only the Rooms page while `externals_only_through_rooms` is on.
 
 A room's only admin made an account from outside by an administrator is refused while the room is open (name another
 admin first). Single sign-on decides the role itself: the person follows the provider, and the vault's administrators
-are told how many rooms were left without an admin (not their names, which are sealed), to take them over
-on the Rooms page.
+are told how many rooms were left without an admin (not their names, which are sealed), to hand each over to a
+new admin on the Rooms page.
 
 ## 9. The record
 
 Every change to a room writes an audit row naming the room by id, never by name, and never what was written: rooms
-made, renamed, closed, erased, taken over; people added, removed, leaving, their roles; the list; the guest maximum
+made, renamed, closed, erased, handed over; people added, removed, leaving, their roles; the list; the guest maximum
 and second-factor rule; channels and room vaults; invitations made, withdrawn, sent a code and used; the closing date
 and keeping time. A room's name is sealed at rest, as a chat's title is. `docs/data-inventory.md` lists every table
 and column.

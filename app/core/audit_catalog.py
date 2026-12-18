@@ -269,7 +269,9 @@ ACTIONS: Tuple[AuditAction, ...] = (
     AuditAction("room_life_changed", "chat", "Secure room's closing date or retention changed", "notice"),
     AuditAction("room_closed", "chat", "Secure room closed", "notice"),
     AuditAction("room_deleted", "chat", "Secure room erased by its admin", "warning"),
+    # Written while an administrator could make themselves a room's admin, before the hand-over: kept, so they read.
     AuditAction("room_taken_over", "chat", "Administrator made themselves a secure room's admin", "warning"),
+    AuditAction("room_handed_over", "chat", "Administrator handed a secure room over", "warning"),
     AuditAction("default_vault_created", "vaults", "Main vault made", "info"),
     AuditAction("note_send", "shares", "Note sent to a member", "info"),
     AuditAction("permission_revoked", "shares", "Share recipient removed", "notice"),

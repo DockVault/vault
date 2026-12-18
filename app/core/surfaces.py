@@ -164,9 +164,10 @@ ROUTES = {
     "PUT /rooms/{room_id}/life": USER,
     "POST /rooms/{room_id}/close": USER,
     "DELETE /rooms/{room_id}": USER,
-    # The vault's administrators: every room's record, and taking one over.
+    # The vault's administrators: every room's record, and handing one over to one of the vault's own people.
     "GET /admin/rooms": ADMIN,
-    "POST /rooms/{room_id}/take-over": ADMIN,
+    "GET /admin/rooms/{room_id}/hand-over": ADMIN,
+    "POST /admin/rooms/{room_id}/hand-over": ADMIN,
     "GET /rooms/{room_id}/channels": USER,
     "POST /rooms/{room_id}/channels": USER,
     "PATCH /rooms/{room_id}/channels/{channel_id}": USER,

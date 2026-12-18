@@ -166,7 +166,7 @@ def apply(db, row, user, answer) -> Applied:
 def _rooms_left(db, user) -> list:
     """The open secure rooms ``user`` alone runs, which the provider's role from outside leaves with no admin: the
     provider decides the role (the person keeps no more than it grants), and the vault's administrators are told, so
-    one of them takes each room over."""
+    one of them hands each room over to a new admin."""
     from app.core import rooms
     return rooms.left_without_admin(db, user)
 
@@ -483,8 +483,8 @@ def tell(db, row, user, applied: Applied, *, client_ip) -> None:
             # A count, never the names: a room's name is sealed at rest, and a notice is kept in plain text.
             api._notify_users(admins, "sso_room_admin_lost", title="A secure room has no admin",
                               body=(f"Single sign-on made {user.username} an account from outside, and they were the only "
-                                    f"admin of {len(applied.rooms_left)} secure room(s). Take each over on the Rooms "
-                                    "page (Every room) and name a new admin."),
+                                    f"admin of {len(applied.rooms_left)} secure room(s). Hand each over to a new admin on "
+                                    "the Rooms page (Every room)."),
                               target="#rooms", dedup_prefix=f"sso_room_admin_lost:{user.id}:{datetime.utcnow():%Y-%m-%d}")
         except Exception as exc:  # noqa: BLE001
             log.info("sso room-admin notice skipped: %s", type(exc).__name__)

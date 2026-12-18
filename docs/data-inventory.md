@@ -1102,11 +1102,11 @@ Chats and each person's main vault:
   second-factor rule changed, channels and room vaults made, changed and deleted, invitations made, withdrawn, sent a
   code and used, an invitation refused (to an account of the vault's own, with the account, the invitation's id and
   the reason), a room's closing date or retention changed, a room closed or erased by its admin, and an
-  administrator taking a room over (`room_created`, `room_renamed`, `room_member_added`, `room_member_removed`,
-  `room_left`, `room_role_changed`, `room_allow_added`, `room_allow_removed`, `room_guest_maximum_changed`,
-  `room_second_factor_changed`, `room_channel_*`, `room_vault_*`, `room_invitation_*`, `room_life_changed`,
-  `room_closed`, `room_deleted`, `room_taken_over`), naming the room by id and never by name, and never what was
-  written.
+  administrator handing a room over to one of the vault's people (`room_created`, `room_renamed`, `room_member_added`,
+  `room_member_removed`, `room_left`, `room_role_changed`, `room_allow_added`, `room_allow_removed`,
+  `room_guest_maximum_changed`, `room_second_factor_changed`, `room_channel_*`, `room_vault_*`, `room_invitation_*`,
+  `room_life_changed`, `room_closed`, `room_deleted`, `room_handed_over` with the id of the person it went to;
+  `room_taken_over` from before the hand-over), naming the room by id and never by name, and never what was written.
 - The call relay (optional, `CALL_TURN_URLS`): it forwards a call's encrypted packets when the two browsers cannot
   reach each other. It sees the two network addresses and how much was sent, never the content, and its credentials
   are made for each person and expire (`CALL_TURN_TTL_SECONDS`). The relay this repository runs

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -20,8 +20,8 @@ from app.core.endpoint_permissions import guarded_in_code
 from app.core.models import User
 
 router = APIRouter(tags=["Rooms"])
-# Taking a room over opens what its people wrote and keep in it to the administrator: confirmed every time.
-_take_over_step_up = fixed_step_up.guard("admin.room.take_over")
+# Handing a room over opens what its people wrote and keep in it to the person it goes to: confirmed every time.
+_hand_over_step_up = fixed_step_up.guard("admin.room.hand_over")
 
 
 def _raise(exc: rooms.RoomError):
@@ -156,25 +156,42 @@ def rooms_administration(current_user: User = Depends(get_current_user), db: Ses
         _raise(exc)
 
 
-@router.post("/rooms/{room_id}/take-over")
-def take_over_room(room_id: str, request: Request, current_user: User = Depends(get_current_user),
+@router.get("/admin/rooms/{room_id}/hand-over")
+def hand_over_people(room_id: str, q: str = Query("", max_length=255), current_user: User = Depends(get_current_user),
+                     db: Session = Depends(get_db)):
+    """The people a vault administrator may hand the room over to: the vault's own active people, by the start of
+    their username or address."""
+    try:
+        return {"people": rooms.hand_over_people(db, current_user, room_id, q)}
+    except rooms.RoomError as exc:
+        _raise(exc)
+
+
+class HandOver(BaseModel):
+    user_id: str = Field(..., max_length=64)
+
+
+@router.post("/admin/rooms/{room_id}/hand-over")
+def hand_over_room(room_id: str, body: HandOver, request: Request, current_user: User = Depends(get_current_user),
                    db: Session = Depends(get_db)):
-    """A vault administrator makes themselves an admin of the room (to recover one whose admins are gone, or to
-    read a closed one). Asks for their password again, and any second factor they have. Audited, and said in the
-    room's General channel."""
+    """A vault administrator hands the room over to one of the vault's own people, who becomes its admin (to recover
+    one whose admins are gone, or to have a closed one read or erased). The administrator does not join it: reading a
+    room is a compliance case that names it. Asks for their password again, and any second factor they have. Audited,
+    and said in the room's General channel."""
     _charge(current_user, rooms.CHANGE_LIMIT)
     try:
-        rooms.may_take_over(db, current_user, room_id)
+        rooms.may_hand_over(db, current_user, room_id, body.user_id)
     except rooms.RoomError as exc:
         _raise(exc)
-    _take_over_step_up(db, current_user, request)
+    _hand_over_step_up(db, current_user, request)
     try:
-        room = rooms.take_over(db, current_user, room_id)
+        room, target, before = rooms.hand_over(db, current_user, room_id, body.user_id)
     except rooms.RoomError as exc:
         _raise(exc)
-    _audit(db, request, current_user, "room_taken_over", resource_id=room.id)
+    _audit(db, request, current_user, "room_handed_over", resource_id=room.id,
+           details={"target_user_id": str(target.id), "from_role": before})
     _nudge_room(db, room.id)
-    return {"id": str(room.id)}
+    return {"id": str(room.id), "admin": {"id": str(target.id), "username": target.username}}
 
 
 @router.get("/rooms/{room_id}")

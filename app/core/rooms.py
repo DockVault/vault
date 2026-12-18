@@ -2050,14 +2050,66 @@ def _need_deployment_admin(me, *, record_only: bool = False) -> None:
         raise RoomError(403, "Only the vault's administrators may do that.")
 
 
-def may_take_over(db, me, room_id) -> None:
-    """Refuse whoever may not take the room over, and a room that is not there, before they are asked to confirm it
-    (take_over asks both again, under the room's turn)."""
+# Handing a room over: the administrator names one of the vault's own people, who becomes its admin. The administrator
+# does not join it. Reading what a room holds is a compliance case that names the room (app/core/cases.py).
+HAND_OVER_TO_SELF = ("You cannot hand a room over to yourself. Reading what a room holds needs an approved compliance "
+                     "case that names the room.")
+HAND_OVER_TO_WHOM = ("Hand the room over to one of this vault's own active people: not an account from outside, a "
+                     "temporary administrator or a temporary credential.")
+ALREADY_ITS_ADMIN = "That person is already an admin of the room."
+HAND_OVER_LISTED = 20
+
+
+def _hand_over_target(db, me, room_id, user_id):
+    """``(account, its membership or None)`` for the person ``me`` would hand ``room_id`` over to: one of the vault's
+    own active people, never ``me``, never a temporary administrator (a temporary credential is no account), not
+    already one of its admins."""
+    from app.core import run_admins
+    from app.core.models import User
+    target_id = _uuid_or_400(user_id)
+    if str(target_id) == str(me.id):
+        raise RoomError(403, HAND_OVER_TO_SELF)
+    target = db.get(User, target_id)
+    if target is None or not target.is_active or is_external(target) or run_admins.is_one(target):
+        raise RoomError(400, HAND_OVER_TO_WHOM)
+    mine = membership(db, room_id, target.id)
+    if mine is not None and mine.room_role == ADMIN:
+        raise RoomError(409, ALREADY_ITS_ADMIN)
+    return target, mine
+
+
+def may_hand_over(db, me, room_id, user_id) -> None:
+    """Refuse whoever may not hand the room over, a room that is not there, and a person it may not go to, before the
+    administrator is asked to confirm it (hand_over asks them all again, under the room's turn)."""
     from app.core.models import Room
     _need_deployment_admin(me)
     room = db.get(Room, _uuid(room_id))
     if room is None or room.state == ERASED:
         raise RoomError(404, NOT_FOUND)
+    _hand_over_target(db, me, room.id, user_id)
+
+
+def hand_over_people(db, me, room_id, text: str = "") -> list:
+    """The people a vault administrator may hand ``room_id`` over to, by the start of their username or address (the
+    first few without one): the vault's own active people, not the administrator, not a temporary administrator, not
+    already its admins. Whether each is in the room already. Nothing of what the room holds."""
+    from app.core import contacts
+    from app.core.models import Room, RoleEnum, RoomMember, User
+    _need_deployment_admin(me)
+    room = db.get(Room, _uuid(room_id))
+    if room is None or room.state == ERASED:
+        raise RoomError(404, NOT_FOUND)
+    admins = db.query(RoomMember.user_id).filter(RoomMember.room_id == room.id, RoomMember.room_role == ADMIN)
+    query = db.query(User).filter(User.is_active.is_(True), User.role != RoleEnum.EXTERNAL,
+                                  User.admin_run_id.is_(None), User.id != me.id, ~User.id.in_(admins))
+    text = (text or "").strip()[:255]
+    if text:
+        like = contacts.escape_like(text) + "%"
+        query = query.filter(User.username.ilike(like, escape="\\") | User.email.ilike(like, escape="\\"))
+    found = query.order_by(User.username).limit(HAND_OVER_LISTED).all()
+    inside = {r[0] for r in db.query(RoomMember.user_id).filter(RoomMember.room_id == room.id,
+                                                               RoomMember.user_id.in_([u.id for u in found])).all()}
+    return [{"id": str(u.id), "username": u.username, "email": u.email, "in_room": u.id in inside} for u in found]
 
 
 def overview(db, me) -> list:
@@ -2082,9 +2134,11 @@ def overview(db, me) -> list:
     return out
 
 
-def take_over(db, me, room_id):
-    """A deployment administrator makes themselves an admin of a room (to recover one whose admins are gone, or to
-    read a closed one): audited by the caller, and said in its General channel. Not an erased room."""
+def hand_over(db, me, room_id, user_id):
+    """A vault administrator hands a room over to one of the vault's own people, who becomes its admin (to recover a
+    room whose admins are gone, or to have a closed one read or erased by someone who may): audited by the caller,
+    and said in its General channel. The administrator does not join the room. Not an erased room. Returns
+    ``(room, the new admin, the room role they had before or None)``."""
     from app.core.models import Room, RoomMember
     _need_deployment_admin(me)
     rid = _uuid(room_id)
@@ -2093,18 +2147,19 @@ def take_over(db, me, room_id):
     room = db.get(Room, rid)
     if room is None or room.state == ERASED:
         raise RoomError(404, NOT_FOUND)
-    mine = membership(db, rid, me.id)
-    if mine is None:
-        db.add(RoomMember(room_id=rid, user_id=me.id, room_role=ADMIN, invited_by=None))
+    target, theirs = _hand_over_target(db, me, rid, user_id)
+    before = theirs.room_role if theirs is not None else None
+    if theirs is None:
+        db.add(RoomMember(room_id=rid, user_id=target.id, room_role=ADMIN, invited_by=me.id))
     else:
-        mine.room_role = ADMIN
-        mine.overseer = False
-        mine.side = None
+        theirs.room_role = ADMIN
+        theirs.overseer = False
+        theirs.side = None
     db.flush()
-    _sync(db, rid, me.id)
-    _general_line(db, rid, me, "room_taken_over", ())
+    _sync(db, rid, target.id)
+    _general_line(db, rid, me, "room_handed_over", [target.id])
     db.commit()
-    return room
+    return room, target, before
 
 
 # --------------------------------------------------------------------------- people from outside, outside rooms

@@ -2156,34 +2156,82 @@ def test_single_sign_on_follows_the_provider_even_for_a_rooms_only_admin(deal):
     assert src.count("keep_room_admins=False") == 2 and src.count("applied.rooms_left = _rooms_left(db, user)") == 2
 
 
-def test_a_vault_administrator_takes_over_a_room_on_the_record(deal, monkeypatch):
+def test_a_vault_administrator_hands_a_room_over_and_reads_nothing_of_it(deal, monkeypatch):
+    """Handing a room over makes one of the vault's own people its admin, said in its General channel with the new
+    admin named. The administrator does not join it, so they read nothing of it: reading a room is a compliance case
+    that names it. Not to themselves (told so), not to someone from outside, a temporary administrator, an inactive
+    account, no account, nor to one of its admins already. Mutations: the administrator put in the room, the check of
+    who it goes to dropped: caught."""
     from app.core import admin_power
+    from test_run_admins import _by_hand
     w = deal
     sam = _person(w, "sam", role=m.RoleEnum.ADMIN, email="sam@vault.example")
+    cara = _person(w, "cara", email="cara@vault.example")
+    temporary = _by_hand(w, "cd" * 16)
     monkeypatch.setattr(admin_power, "administration_served_here", lambda: True)
     with w.factory() as db:
         assert _status(R.overview, db, _me(db, w.bob)) == (403, "Only the vault's administrators may do that.")
-        assert _status(R.take_over, db, _me(db, w.bob), w.rid)[0] == 403
+        assert _status(R.hand_over, db, _me(db, w.bob), w.rid, cara)[0] == 403
+        assert _status(R.hand_over_people, db, _me(db, w.bob), w.rid)[0] == 403
         listed = R.overview(db, _me(db, sam))
         assert [(r["name"], [a["username"] for a in r["admins"]], r["members"], r["guests"]) for r in listed] == [
             ("Deal room", ["ada"], 3, 1)]
         assert set(listed[0]) >= {"state", "created_at", "closed_at", "erased_at", "retention_days"}
-        assert _status(R.find, db, _me(db, sam), w.rid) == (404, R.NOT_FOUND)   # not without taking over
-        R.take_over(db, _me(db, sam), w.rid)
-    assert _role(w, w.rid, sam) == (R.ADMIN, False)
-    assert _seat(w, w.general, sam) is not None
+        assert _status(R.hand_over, db, _me(db, sam), w.rid, sam) == (403, R.HAND_OVER_TO_SELF)
+        assert "compliance case" in R.HAND_OVER_TO_SELF
+        for nobody in (w.eve, w.olga, w.sid, temporary, uuid.uuid4()):
+            assert _status(R.hand_over, db, _me(db, sam), w.rid, nobody) == (400, R.HAND_OVER_TO_WHOM), nobody
+        assert _status(R.hand_over, db, _me(db, sam), w.rid, w.ada) == (409, R.ALREADY_ITS_ADMIN)
+        # Whom the page offers: the vault's own active people, not the administrator, not its admins, by the start of
+        # a username or address; a wildcard typed finds nobody.
+        people = R.hand_over_people(db, _me(db, sam), w.rid)
+        assert [(p["username"], p["in_room"]) for p in people] == [("bob", True), ("cara", False)]
+        assert [p["username"] for p in R.hand_over_people(db, _me(db, sam), w.rid, "CA")] == ["cara"]
+        assert [p["username"] for p in R.hand_over_people(db, _me(db, sam), w.rid, "bob@vault")] == ["bob"]
+        assert R.hand_over_people(db, _me(db, sam), w.rid, "%") == [] == R.hand_over_people(db, _me(db, sam), w.rid,
+                                                                                            "_ara")
+        room, target, before = R.hand_over(db, _me(db, sam), w.rid, cara)
+        assert (room.id, target.id, before) == (w.rid, cara, None)
+    assert _role(w, w.rid, cara) == (R.ADMIN, False)
+    assert _seat(w, w.general, cara) is not None
+    assert _role(w, w.rid, sam) is None and _seat(w, w.general, sam) is None
     with w.factory() as db:
-        lines = [msg["system"] for msg in chat.page(db, _me(db, w.bob), w.general)["messages"] if msg["kind"] == "system"]
-        assert lines[-1]["event"] == "room_taken_over" and lines[-1]["actor"] == str(sam)
+        assert _status(R.find, db, _me(db, sam), w.rid) == (404, R.NOT_FOUND)     # the administrator reads nothing
+        assert _chat_status(chat.page, db, _me(db, sam), w.general)[0] == 404
+        lines = [msg["system"] for msg in chat.page(db, _me(db, cara), w.general)["messages"] if msg["kind"] == "system"]
+        assert lines[-1]["event"] == "room_handed_over" and lines[-1]["actor"] == str(sam)
+        assert [(t["id"], t["username"]) for t in lines[-1]["targets"]] == [(str(cara), "cara")]
+        # Someone in the room already becomes its admin from the role they had.
+        assert R.hand_over(db, _me(db, sam), w.rid, w.bob)[2] == R.MEMBER
+    assert _role(w, w.rid, w.bob) == (R.ADMIN, False) and _role(w, w.rid, sam) is None
     monkeypatch.setattr(admin_power, "administration_served_here", lambda: False)
+    erin = _person(w, "erin2", email="erin2@vault.example")
     with w.factory() as db:                                        # not where administration is not served
-        assert _status(R.take_over, db, _me(db, sam), w.rid)[0] == 403
+        assert _status(R.hand_over, db, _me(db, sam), w.rid, erin)[0] == 403
     monkeypatch.setattr(admin_power, "administration_served_here", lambda: True)
     _close(w)
-    with w.factory() as db:
+    with w.factory() as db:                                        # a closed room is handed over as an open one
+        R.hand_over(db, _me(db, sam), w.rid, erin)
         R.delete_room(db, _me(db, w.ada), w.rid)
-        assert _status(R.take_over, db, _me(db, sam), w.rid) == (404, R.NOT_FOUND)
+        assert _status(R.hand_over, db, _me(db, sam), w.rid, w.bob) == (404, R.NOT_FOUND)
+        assert _status(R.hand_over_people, db, _me(db, sam), w.rid) == (404, R.NOT_FOUND)
         assert R.overview(db, _me(db, sam))[0]["state"] == R.ERASED
+
+
+def test_a_line_written_when_an_administrator_took_a_room_over_still_reads(deal):
+    """Before the hand-over an administrator made themselves a room's admin: the line that wrote in its General channel,
+    and its audit row, still read as they did."""
+    from app.core import audit_catalog
+    w = deal
+    with w.factory() as db:
+        R._general_line(db, w.rid, _me(db, w.ada), "room_taken_over", ())
+        db.commit()
+        lines = [msg["system"] for msg in chat.page(db, _me(db, w.bob), w.general)["messages"] if msg["kind"] == "system"]
+        assert lines[-1]["event"] == "room_taken_over" and lines[-1]["actor_name"] == "ada"
+    old = audit_catalog.lookup("room_taken_over")
+    assert (old.label, old.severity) == ("Administrator made themselves a secure room's admin", "warning")
+    new = audit_catalog.lookup("room_handed_over")
+    assert (new.category, new.severity) == (old.category, "warning")
 
 
 # --------------------------------------------------------------------------- people from outside, outside rooms
@@ -2477,9 +2525,10 @@ def test_the_vaults_own_delete_route_never_deletes_a_room_vault(monkeypatch):
 # --------------------------------------------------------------------------- temporary administrators
 
 def test_a_temporary_administrator_sees_the_record_of_rooms_and_enters_none(place, monkeypatch):
-    """An account made for one run of the administration on demand is deleted when the run ends: it makes no room, takes
-    none over and is put in none, so no room is left with an admin who is gone. The record of every room, which an
-    administrator's page shows, stays open to it; an administrator with an account of their own takes a room over."""
+    """An account made for one run of the administration on demand is deleted when the run ends: it makes no room, hands
+    none over, is handed none and is put in none, so no room is left with an admin who is gone. The record of every
+    room, which an administrator's page shows, stays open to it; an administrator with an account of their own hands
+    a room over."""
     w = place
     from app.core import admin_power, run_admins
     monkeypatch.setattr(admin_power, "administration_served_here", lambda: True)
@@ -2488,13 +2537,16 @@ def test_a_temporary_administrator_sees_the_record_of_rooms_and_enters_none(plac
     temporary = _by_hand(w, "ab" * 16)
     sam = _person(w, "sam", role=m.RoleEnum.ADMIN, email="sam@vault.example")
     with w.factory() as db:
-        for step in (lambda me: R.create(db, me, "x"), lambda me: R.take_over(db, me, rid), lambda me: R.my_rooms(db, me)):
+        for step in (lambda me: R.create(db, me, "x"), lambda me: R.hand_over(db, me, rid, w.bob),
+                     lambda me: R.hand_over_people(db, me, rid), lambda me: R.my_rooms(db, me)):
             assert _status(step, _me(db, temporary)) == (403, run_admins.NO_ROOMS)
         assert [r["name"] for r in R.overview(db, _me(db, temporary))] == ["Deal room"]
         assert _status(R.add_member, db, _me(db, w.ada), rid, temporary) == (404, "No such active account.")
+        assert _status(R.hand_over, db, _me(db, sam), rid, temporary) == (400, R.HAND_OVER_TO_WHOM)
+        assert temporary not in [uuid.UUID(p["id"]) for p in R.hand_over_people(db, _me(db, sam), rid)]
         assert R.membership(db, rid, temporary) is None
-        R.take_over(db, _me(db, sam), rid)
-        assert R.membership(db, rid, sam).room_role == R.ADMIN
+        R.hand_over(db, _me(db, sam), rid, w.bob)
+        assert R.membership(db, rid, w.bob).room_role == R.ADMIN and R.membership(db, rid, sam) is None
 
 
 # --------------------------------------------------------------------------- where only zero-knowledge vaults are made
@@ -2579,52 +2631,71 @@ def test_making_a_channel_answers_with_the_channel_made(deal, monkeypatch):
     assert out["made"] == made["id"] and made["id"] in [c["id"] for c in out["channels"]]
 
 
-# --------------------------------------------------------------------------- taking a room over is confirmed
+# --------------------------------------------------------------------------- handing a room over is confirmed
 
-def test_taking_a_room_over_asks_the_password_every_time(place, monkeypatch):
-    """The route asks for the fixed step-up of its own before it changes anything, and only of someone who may take a
-    room over: another account is refused as before, and not asked. A receipt of another action does not count.
-    Mutations: the guard dropped, asked after the change, or asked before who may do it: caught."""
+def test_handing_a_room_over_asks_the_password_and_any_second_factor_every_time(place, monkeypatch):
+    """The route asks for the fixed step-up of its own before it changes anything, and only of someone who may hand
+    the room over to that person: another account, a gone room and a person it may not go to are refused as before,
+    and not asked. A receipt of another action does not count. The step-up asks for the password every time and for
+    the second factor of an account that has one. Mutations: the guard dropped, asked after the change, or asked
+    before who may do it: caught."""
     from types import SimpleNamespace
     from fastapi import HTTPException
     from app.api import rooms_router as routes
+    from app.core import active_factors as af
+    from app.core import fixed_step_up
     from app.core import second_factor as sf
     from app.core import second_factor_actions as acts
     from app.core import second_factor_policy as pol
-    assert acts.fixed_policy("admin.room.take_over") == pol.POLICY_PASSWORD_ALWAYS
+    assert acts.fixed_policy("admin.room.hand_over") == pol.POLICY_PASSWORD_ALWAYS
+    assert "admin.room.take_over" not in acts.FIXED_STEP_UP_ACTIONS
     w = place
     rid = _room(w)
     from app.core import admin_power
     sam = _person(w, "sam", role=m.RoleEnum.ADMIN, email="sam@vault.example")
     monkeypatch.setattr(admin_power, "administration_served_here", lambda: True)
+    with w.factory() as db:
+        for method, passkeys, otp in ((None, 0, False), ("totp", 0, True), ("email", 0, True), (None, 1, True)):
+            monkeypatch.setattr(af, "active_factors",
+                                lambda db, uid, c=method, k=passkeys: af.ActiveFactors(code_method=c, passkeys=k))
+            req, _ = fixed_step_up.requirement(db, _me(db, sam), "admin.room.hand_over")
+            assert (req["password"], req["otp"], req["must_enroll"]) == (True, otp, False), method
     asked = []
 
     def consume(db, *, user, action, receipt, session_hash):
         asked.append((action, receipt))
-        return (action, receipt) == ("admin.room.take_over", "earned")
+        return (action, receipt) == ("admin.room.hand_over", "earned")
     monkeypatch.setattr(sf, "consume_step_up_receipt", consume)
     monkeypatch.setattr(routes, "_charge", lambda *a, **k: None)
     monkeypatch.setattr(routes, "_audit", lambda *a, **k: None)
     monkeypatch.setattr(routes, "_nudge_room", lambda *a, **k: None)
 
-    def call(who, receipt=None, room=rid):
+    def call(who, receipt=None, room=rid, to=w.bob):
         with w.factory() as db:
             request = SimpleNamespace(headers={"X-Second-Factor": receipt} if receipt else {}, state=SimpleNamespace(),
                                       cookies={}, client=None)
-            return routes.take_over_room(str(room), request, current_user=_me(db, who), db=db)
+            return routes.hand_over_room(str(room), routes.HandOver(user_id=str(to)), request,
+                                         current_user=_me(db, who), db=db)
 
-    def inside():
+    def admin(who):
         with w.factory() as db:
-            return R.membership(db, rid, sam) is not None
+            mine = R.membership(db, rid, who)
+            return mine is not None and mine.room_role == R.ADMIN
     for receipt in (None, "another"):
         with pytest.raises(HTTPException) as refused:
             call(sam, receipt)
-        assert refused.value.status_code == 403 and refused.value.detail["action"] == "admin.room.take_over"
-        assert not inside()
+        assert refused.value.status_code == 403 and refused.value.detail["action"] == "admin.room.hand_over"
+        assert not admin(w.bob)
     del asked[:]
     with pytest.raises(HTTPException) as refused:
         call(w.bob, "earned")
     assert refused.value.status_code == 403 and isinstance(refused.value.detail, str) and asked == []
+    # Handed to themselves or to someone it may not go to: said so before anything is asked.
+    for to, answer in ((sam, (403, R.HAND_OVER_TO_SELF)), (w.eve, (400, R.HAND_OVER_TO_WHOM)),
+                       (w.ada, (409, R.ALREADY_ITS_ADMIN))):
+        with pytest.raises(HTTPException) as refused:
+            call(sam, "earned", to=to)
+        assert (refused.value.status_code, refused.value.detail) == answer and asked == []
     # A room that is gone is said so before anything is asked: the answer would be spent for nothing.
     with w.factory() as db:
         gone = m.Room(id=uuid.uuid4(), state=R.ERASED, enc_name="")
@@ -2635,7 +2706,37 @@ def test_taking_a_room_over_asks_the_password_every_time(place, monkeypatch):
         with pytest.raises(HTTPException) as refused:
             call(sam, "earned", missing)
         assert (refused.value.status_code, refused.value.detail) == (404, R.NOT_FOUND) and asked == []
-    assert call(sam, "earned") == {"id": str(rid)} and inside()
+    assert call(sam, "earned") == {"id": str(rid), "admin": {"id": str(w.bob), "username": "bob"}}
+    assert admin(w.bob) and not admin(sam)
+    with w.factory() as db:
+        assert R.membership(db, rid, sam) is None
+
+
+def test_the_hand_over_is_written_in_the_audit_log_as_a_warning(place, monkeypatch):
+    """The row names the room by id, who it went to and the room role they had; never the room's name. Mutations: the
+    row's action or its details changed: caught."""
+    from types import SimpleNamespace
+    from app.api import rooms_router as routes
+    from app.core import admin_power
+    from app.core import second_factor as sf
+    w = place
+    rid = _room(w)
+    sam = _person(w, "sam", role=m.RoleEnum.ADMIN, email="sam@vault.example")
+    monkeypatch.setattr(admin_power, "administration_served_here", lambda: True)
+    monkeypatch.setattr(sf, "consume_step_up_receipt", lambda db, **kw: kw["action"] == "admin.room.hand_over")
+    monkeypatch.setattr(routes, "_charge", lambda *a, **k: None)
+    monkeypatch.setattr(routes, "_nudge_room", lambda *a, **k: None)
+    written = []
+    monkeypatch.setattr(routes, "_audit", lambda db, request, user, action, **kw: written.append((user.id, action, kw)))
+    with w.factory() as db:
+        request = SimpleNamespace(headers={"X-Second-Factor": "earned"}, state=SimpleNamespace(), cookies={},
+                                  client=None)
+        routes.hand_over_room(str(rid), routes.HandOver(user_id=str(w.bob)), request, current_user=_me(db, sam), db=db)
+    assert written == [(sam, "room_handed_over", {"resource_id": rid,
+                                                  "details": {"target_user_id": str(w.bob), "from_role": None}})]
+    from app.core import audit_catalog, audit_privacy
+    assert audit_catalog.lookup("room_handed_over").severity == "warning"
+    assert {audit_privacy.DETAIL_KEYS[k] for k in ("target_user_id", "from_role")} == {audit_privacy.IDENTIFIER}
 
 
 # --------------------------------------------------------------------------- a guest's username
