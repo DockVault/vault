@@ -46,6 +46,10 @@ MAX_PEOPLE = 6
 # A tab says it is there every ALIVE_SECONDS; silent this long, its place has left.
 ALIVE_SECONDS = calls.ALIVE_SECONDS
 STALE_SECONDS = 45
+# When this process started. No place is taken for silent for the time the server itself was away (a restart or an
+# upgrade): the sound and picture go on between the browsers meanwhile, and each tab says it is there again once the
+# server is back, within ALIVE_SECONDS. A place silent since before the start is counted from the start (_stale).
+_STARTED = datetime.utcnow()
 
 GROUP_CALLS_OFF = "Group calls are turned off on this vault."
 NOT_HERE = "Group calls are not offered on this deployment."
@@ -138,7 +142,7 @@ def _live_places(db, call_id):
 
 
 def _stale(place, now) -> bool:
-    return now - place.seen_at > timedelta(seconds=STALE_SECONDS)
+    return now - max(place.seen_at, _STARTED) > timedelta(seconds=STALE_SECONDS)
 
 
 def _members(db, call) -> set:
@@ -207,8 +211,9 @@ def live_place(db, user_id, now=None, *, but_call=None):
     from app.core.models import ChatGroupCall, ChatGroupCallParticipant as P
     now = now or datetime.utcnow()
     q = (db.query(P).join(ChatGroupCall, ChatGroupCall.id == P.call_id)
-         .filter(P.user_id == user_id, P.left_at.is_(None), ChatGroupCall.state == ACTIVE,
-                 P.seen_at >= now - timedelta(seconds=STALE_SECONDS)))
+         .filter(P.user_id == user_id, P.left_at.is_(None), ChatGroupCall.state == ACTIVE))
+    if now - _STARTED > timedelta(seconds=STALE_SECONDS):                  # as _stale
+        q = q.filter(P.seen_at >= now - timedelta(seconds=STALE_SECONDS))
     if but_call is not None:
         q = q.filter(P.call_id != but_call)
     return q.first()
@@ -395,10 +400,12 @@ def alive(db, me, call_id, device: str) -> Left:
         return Left(out.call, out.left_now, out.ended_now,
                     out.gone + ((me.id, device),) if out.left_now else out.gone, outsider=True)
     was = call.state
-    gone = _sweep(db, call, now)
+    # This tab is heard from first, then the call is swept: a tab back after it could not reach the server (its own
+    # network, or the server away) keeps its place, and only the places still silent end.
     for place in _live_places(db, call.id):
         if str(place.user_id) == str(me.id) and place.device == device:
             place.seen_at = now
+    gone = _sweep(db, call, now)
     return Left(call, False, was == ACTIVE and call.state == ENDED, tuple(gone))
 
 

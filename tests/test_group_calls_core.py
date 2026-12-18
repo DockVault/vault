@@ -40,6 +40,14 @@ from app.core import socket_frames  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
+
+@pytest.fixture(autouse=True)
+def _server_up_for_long(monkeypatch):
+    """The server has been up for longer than a place may stay silent (the time after a restart is tested on its
+    own)."""
+    monkeypatch.setattr(gc, "_STARTED", datetime(2000, 1, 1), raising=False)
+
+
 SDP = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
 OFFER = {"type": "offer", "sdp": SDP}
 
@@ -250,6 +258,50 @@ def test_a_call_whose_people_all_went_silent_ends_when_it_is_next_looked_at(team
     assert created and new_id != call_id
     with _db(w) as db:
         assert db.get(m.ChatGroupCall, call_id).state == gc.ENDED
+
+
+def test_a_tab_heard_again_after_a_long_silence_keeps_its_place_and_the_call(team):
+    """Everyone's tab silent for a minute (no one could reach the server). ada's tab is heard first: her place is
+    kept and the call goes on; the places still silent end."""
+    w = team
+    call_id, _, _ = _start(w, w.ada, w.gid)
+    _join(w, w.bob, call_id)
+    _age_places(w, call_id, seconds=60)
+    out = _alive(w, w.ada, call_id)
+    assert not out.ended_now and [str(u) for u, _d in out.gone] == [str(w.bob)]
+    assert _in(w, call_id) == [str(w.ada)]
+    with _db(w) as db:
+        assert db.get(m.ChatGroupCall, call_id).state == gc.ACTIVE
+
+
+def test_a_server_restart_in_the_middle_of_a_call_ends_no_place(team, monkeypatch):
+    """The server is away for a minute (a restart, an upgrade) while ada, bob and cy talk browser to browser. Once
+    it is back, nobody is taken for silent for the time it was away: ada's tab is heard first and bob's and cy's
+    places are still there for theirs, and the pruner ends nothing. A place still silent once the server has been
+    back for longer than a place may be silent ends as before."""
+    w = team
+    call_id, _, _ = _start(w, w.ada, w.gid)
+    _join(w, w.bob, call_id)
+    _join(w, w.cy, call_id)
+    with w.engine.begin() as c:
+        t = w.md.tables["chat_group_calls"]
+        c.execute(t.update().where(t.c.id == call_id).values(created_at=datetime.utcnow() - timedelta(minutes=5)))
+    _age_places(w, call_id, seconds=60)
+    monkeypatch.setattr(gc, "_STARTED", datetime.utcnow(), raising=False)          # just started again
+    out = _alive(w, w.ada, call_id)
+    assert out.gone == () and not out.ended_now
+    assert _in(w, call_id) == sorted(str(u) for u in (w.ada, w.bob, w.cy))
+    with _db(w) as db:
+        assert gc.end_abandoned(db, datetime.utcnow()) == 0
+        view = gc.call_dict(db, db.get(m.ChatGroupCall, call_id), w.ada)
+        assert sorted(p["user_id"] for p in view["people"]) == sorted(str(u) for u in (w.ada, w.bob, w.cy))
+        assert gc.live_place(db, w.cy) is not None                   # still in this call, not free for another
+    assert _alive(w, w.bob, call_id).gone == ()
+    # The server has been back for longer than a place may be silent: cy, never heard again, is out.
+    monkeypatch.setattr(gc, "_STARTED", datetime.utcnow() - timedelta(seconds=gc.STALE_SECONDS + 5), raising=False)
+    _age_places(w, call_id, who=w.cy, seconds=60)
+    out = _alive(w, w.ada, call_id)
+    assert [str(u) for u, _d in out.gone] == [str(w.cy)] and not out.ended_now
 
 
 # --------------------------------------------------------------------------- one call at a time, both kinds
