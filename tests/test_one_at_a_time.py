@@ -320,12 +320,19 @@ def test_every_advisory_lock_class_in_the_app_is_listed_once_and_none_is_used_tw
     in_app = sorted((cls, module) for cls, module, _name in found)
     assert in_app == sorted(listed), "in the app, not listed: %s; listed, not in the app: %s" % (
         [(hex(c), m) for c, m in in_app if (c, m) not in listed], [(hex(c), m) for c, m in listed if (c, m) not in in_app])
-    # No class hides in a statement's text: every advisory lock call takes its class as a bound parameter.
+    # No class hides in a statement's text: every advisory lock call takes its class as a bound parameter, or, in a
+    # trigger's body, which takes no parameters, from a class constant of its own module, listed above: {NAME[0]}.
+    constants = {(module, name) for _cls, module, names in found for name in names.split(",")}
     calls = []
     for path in sorted((ROOT / "app").rglob("*.py")):
         for args in re.findall(r"pg_(?:try_)?advisory\w*\(([^)]*)\)", path.read_text(encoding="utf-8")):
-            calls.append((path.name, args.split(",")[0].strip()))
-    assert calls and [c for c in calls if not c[1].startswith(":")] == []
+            calls.append((path.relative_to(ROOT).as_posix(), args.split(",")[0].strip()))
+
+    def bound(module, first):
+        constant = re.fullmatch(r"\{(\w+)\[0\]\}", first)
+        return first.startswith(":") or (constant is not None and (module, constant.group(1)) in constants)
+
+    assert calls and [c for c in calls if not bound(*c)] == []
 
 
 # ---- on PostgreSQL, two real processes -----------------------------------------------------------------------------

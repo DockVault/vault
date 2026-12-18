@@ -172,7 +172,7 @@ COUNTED = {
         "auditor_granted", "auditor_reconfirmed", "auditor_revoked", "auditor_suspended", "case_access_ended",
         "case_approved", "case_closed", "case_expired_unapproved", "case_extended", "case_objection_recorded",
         "case_rejected", "case_requested", "case_resumed", "case_scope_narrowed", "case_suspended", "case_withdrawn",
-        "held_file_purged", "hold_confirmed", "hold_lapsed", "hold_placed", "hold_release_undone", "hold_released",
+        "held_chat_purged", "held_file_purged", "hold_confirmed", "hold_lapsed", "hold_placed", "hold_release_undone", "hold_released",
         "hold_reviewed"),
 }
 # The kinds the administration count leaves out on purpose: the Accounts kind has a count of its own

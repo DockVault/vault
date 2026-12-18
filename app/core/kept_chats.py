@@ -55,7 +55,7 @@ _NOW = "(statement_timestamp() AT TIME ZONE 'utc')"
 # channel, takes this lock shared (the triggers below), and a step that writes a case's cover takes it alone
 # (case_chats.lock), each until its transaction ends. So a join seen by neither the approval nor the trigger is not
 # possible: one that began first is waited for and read, one that comes after finds the case approved.
-TURN = (0x6c68, 2)
+TURN = (0x6b63, 1)
 _TAKE_TURN = f"    PERFORM pg_advisory_xact_lock_shared({TURN[0]}, {TURN[1]});\n"
 # The cases whose coverage follows what happens: access open, or a hold standing.
 _FOLLOWS = ("(c.status = 'active' OR EXISTS (SELECT 1 FROM legal_hold_vaults h WHERE h.case_id = c.id "

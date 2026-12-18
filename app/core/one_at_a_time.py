@@ -43,6 +43,7 @@ from sqlalchemy import text
 #   0x6762  app/core/rollback_markers.py      a row that stops an earlier release (one key per row)
 #   0x6976  app/core/host_accounts.py         the deployment's places (PLAN_MAX_USERS): accounts and invitations
 #   0x6978  app/core/background_maintenance.py  the database maintenance
+#   0x6b63  app/core/kept_chats.py            who is in which conversation, and what a case covers of them
 #   0x6c68  app/core/legal_holds.py           a hold or a case, and the deletions they hold back
 #   0x6f62  app/core/owner_notices.py         the notice sender's pass
 #   0x6f73  app/core/account_limits.py        a person's turn at what the vaults they own store

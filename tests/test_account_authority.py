@@ -343,6 +343,9 @@ LINK_USE = {
     ("POST", "/reset/use"): "sets the password of the account a reset link was made for, its token in the body",
     ("POST", "/reset/check"): "looks a reset link up, its token in the body, and revokes one that may not be used",
     ("POST", "/invites/{token}/accept"): "makes the account an invitation was made for",
+    ("POST", "/room-invitations/accept"): ("makes the account a secure room's invitation was made for, its address "
+                                           "proven by a code mailed to it; with take_address, a sign-up that holds "
+                                           "that address and never confirmed it loses it"),
     ("POST", "/auth/finish"): ("makes the account an invitation was made for, where it is accepted through an "
                                "identity provider: for the tab that redeems the sign-in's one-time code with its "
                                "verifier"),
