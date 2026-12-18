@@ -13,7 +13,7 @@ Real browsers, each with a fake microphone and camera:
   * a camera the browser may not use: one joins with sound only;
   * a microphone unplugged during the call gives way to the browser's other one; with none left, the pair can still
     be started over;
-  * closing the tab frees the place at once;
+  * closing the tab frees the place at once, also while its join is on the way;
   * with video calls turned off, a group call still connects, with sound and no picture line sent;
   * group calls turned off during a call: the pages leave, and the call ends rather than staying open.
 """
@@ -503,6 +503,38 @@ def test_closing_the_tab_frees_the_place_at_once(browsers, trio):
     assert time.monotonic() - closed < 15
     assert errors == [], errors
 
+
+def test_closing_the_tab_while_its_join_is_on_the_way_frees_the_place_too(browsers, trio):
+    """bob presses Join and closes the tab before the answer comes (the join has reached the vault). The page says it
+    leaves as it goes, for the call it was joining, so the place frees at once rather than after 45 s of silence."""
+    ada, bob, _ = trio
+    title, conv_id = _team(trio)
+    errors = []
+    a, b = (_page(br, u, errors) for br, u in zip(browsers[:2], trio[:2]))
+    for p in (a, b):
+        _open(p, title)
+    _start(a)
+    c = ApiClient(BASE_URL)
+    c.login(ada["_username"], ada["_password"])
+
+    def people():
+        return {p["user_id"] for p in c.get(f"/chat/conversations/{conv_id}/group-call").json()["call"]["people"]}
+    held = _Held(b)
+    _join_button(b).click()
+    held.wait(b)
+    end = time.monotonic() + 10
+    while people() != {ada["id"], bob["id"]}:              # the join took bob's place
+        assert time.monotonic() < end, "bob's join did not take a place"
+        a.wait_for_timeout(200)
+    # The answer never comes. (The test's hold is lifted first: a page whose requests the test intercepts loses the
+    # one it sends while closing.)
+    b.unroute("**/chat/group-calls/*/join")
+    b.close(run_before_unload=True)
+    closed = time.monotonic()
+    while people() != {ada["id"]}:
+        assert time.monotonic() - closed < 10, "bob's place was not freed"
+        a.wait_for_timeout(200)
+    assert errors == [], errors
 
 def _clocked_page(browser, user, errors):
     """A page as _page makes it, whose own clock the test can move forward (time also flows as usual). The clock is a

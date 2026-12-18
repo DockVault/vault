@@ -386,16 +386,20 @@
     // ------------------------------------------------------------------ joining and leaving
 
     async function startCall(conversationId, kind) {
+        // Starting where a call goes on joins it: that call's id, when the card knows it.
+        const known = (G.cards.get(String(conversationId)) || {}).id || null;
         return enter(conversationId, kind, () => post(`/chat/conversations/${encodeURIComponent(conversationId)}/group-call`,
-            { kind, device: DEVICE }));
+            { kind, device: DEVICE }), known);
     }
 
     async function joinCall(conversationId, card, kind) {
         return enter(conversationId, kind, () => post(`/chat/group-calls/${encodeURIComponent(card.id)}/join`,
-            { device: DEVICE }));
+            { device: DEVICE }), card.id);
     }
 
-    async function enter(conversationId, kind, request) {
+    // ``known``: the id of the call joined, when known before the answer (a tab closed while the join is on its way
+    // still says it leaves).
+    async function enter(conversationId, kind, request, known) {
         if (G.call) { toast('You are in a group call already.'); expand(); return; }
         if (window.Calls && window.Calls.inCall && window.Calls.inCall()) { toast('You are in a call already.'); return; }
         let cfg;
@@ -423,6 +427,7 @@
         call.local.getTracks().forEach((t) => watchDevice(call, t));
         let out;
         try {
+            call.asked = known || null;
             out = await request();
         } catch (e) {
             if (G.call === call) G.call = null;
@@ -488,11 +493,14 @@
     // this tab at once rather than when it goes silent.
     window.addEventListener('pagehide', () => {
         const call = G.call;
-        if (!call || !call.id) return;
+        // Closed while the join is on its way: its place, once taken, is left too (a call just started has no id
+        // here yet, and its place ends when it goes silent).
+        const id = call && (call.id || call.asked);
+        if (!id) return;
         call.people.forEach((peer) => closePeer(peer));
         if (typeof API_BASE === 'undefined' || typeof authToken === 'undefined' || !authToken) return;
         try {
-            fetch(`${API_BASE}/chat/group-calls/${encodeURIComponent(call.id)}/leave`, {
+            fetch(`${API_BASE}/chat/group-calls/${encodeURIComponent(id)}/leave`, {
                 method: 'POST', keepalive: true,
                 headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${authToken}`, 'X-Requested-With': 'XMLHttpRequest' },
                 body: JSON.stringify({ device: DEVICE }),
