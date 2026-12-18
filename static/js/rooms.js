@@ -16,6 +16,7 @@
         tab: 'channels',
         channels: [],
         channelId: null,
+        picked: false,       // on a phone: a channel was picked from the list, so the channel shows, not the list
         members: [],
     };
 
@@ -42,6 +43,43 @@
         if (label) b.setAttribute('aria-label', label);
         if (onClick) b.addEventListener('click', onClick);
         return b;
+    }
+
+    function icon(name) {
+        const NS = 'http://www.w3.org/2000/svg';
+        const svg = document.createElementNS(NS, 'svg');
+        svg.setAttribute('class', 'icon');
+        svg.setAttribute('aria-hidden', 'true');
+        const use = document.createElementNS(NS, 'use');
+        use.setAttribute('href', '#i-' + name);
+        svg.appendChild(use);
+        return svg;
+    }
+
+    // An empty page or list, as the Chats page has them: a picture, a title, a line, and what to do next.
+    function emptyState(iconName, title, line, actions) {
+        const box = el('div', 'rooms-empty');
+        const art = el('div', 'rooms-empty-art');
+        art.appendChild(icon(iconName));
+        box.append(art, el('p', 'rooms-empty-title', title));
+        if (line) box.appendChild(el('p', 'rooms-empty-sub', line));
+        if (actions && actions.length) {
+            const row = el('div', 'rooms-empty-actions');
+            actions.forEach((a) => row.appendChild(a));
+            box.appendChild(row);
+        }
+        return box;
+    }
+
+    // A phone shows a room's channel list and a channel in turns, as the Chats page does its conversations.
+    const PHONE = window.matchMedia ? window.matchMedia('(max-width: 760px)') : null;
+    function phone() { return !!(PHONE && PHONE.matches); }
+    if (PHONE && PHONE.addEventListener) {
+        // Across the phone's width, the open room's channels are drawn again: in turns, or side by side.
+        PHONE.addEventListener('change', () => {
+            const section = document.getElementById('rooms-section');
+            if (R.room && R.tab === 'channels' && section && section.classList.contains('active')) openRoom(R.room.id);
+        });
     }
 
     function fail(e, fallback) {
@@ -82,7 +120,7 @@
         try {
             if (R.room && myId()) {
                 sessionStorage.setItem(KEPT, JSON.stringify({ user: myId(), room: R.room.id, tab: R.tab,
-                    channel: R.channelId }));
+                    channel: R.channelId, picked: !!R.picked }));
             } else sessionStorage.removeItem(KEPT);
         } catch (_) { /* storage refused: a refresh shows the list */ }
     }
@@ -138,6 +176,7 @@
         R.room = null;
         R.channels = [];
         R.channelId = null;
+        R.picked = false;
         R.members = [];
         R.tab = 'channels';
         forget();
@@ -181,9 +220,11 @@
         let rooms = [];
         try { rooms = (await api('/rooms')).rooms || []; } catch (e) { fail(e, 'The rooms could not be read'); return; }
         if (!rooms.length) {
-            list.appendChild(el('p', 'text-secondary', R.config && R.config.external
-                ? 'You are in no room yet. Whoever invites you adds you to one.'
-                : 'No rooms yet. A room is a closed space where your people work with people from outside.'));
+            const make = R.config && R.config.may_create ? [btn('btn btn-primary btn-sm', 'New room', newRoom)] : [];
+            root.replaceChildren(head, R.config && R.config.external
+                ? emptyState('shield', 'You are in no room yet', 'Whoever invites you adds you to one.')
+                : emptyState('shield', 'No rooms yet',
+                    'A room is a closed space where your people work with people from outside.', make));
             return;
         }
         rooms.forEach((room) => list.appendChild(roomCard(room)));
@@ -234,8 +275,8 @@
             if (R.room) { R.room = null; await showList(); }
             return false;
         }
-        if (kept) { R.tab = kept.tab || 'channels'; R.channelId = kept.channel || null; }
-        else if (!R.room || R.room.id !== room.id) { R.tab = 'channels'; R.channelId = null; }
+        if (kept) { R.tab = kept.tab || 'channels'; R.channelId = kept.channel || null; R.picked = !!kept.picked; }
+        else if (!R.room || R.room.id !== room.id) { R.tab = 'channels'; R.channelId = null; R.picked = false; }
         R.room = room;
         const head = el('div', 'rooms-room-head');
         head.appendChild(btn('btn btn-ghost btn-sm', '← Rooms', showList, 'Back to the rooms'));
@@ -273,6 +314,9 @@
         const main = el('section', 'rooms-channel');
         main.setAttribute('aria-label', 'Channel');
         body.classList.add('rooms-split');
+        // On a phone the list first, then the channel picked from it (and Back to the list).
+        const turns = phone() && !R.picked;
+        body.classList.toggle('is-picked', !turns);
         body.replaceChildren(rail, main);
         try { R.channels = (await api(`/rooms/${enc(R.room.id)}/channels`)).channels || []; } catch (e) {
             fail(e, 'The channels could not be read');
@@ -282,12 +326,13 @@
         // The channel shown, chosen before the list is drawn so the list marks it: the one asked for, else General.
         const wanted = R.channels.find((c) => c.id === R.channelId) || R.channels.find((c) => c.channel === 'general')
             || R.channels[0];
+        const shown = turns ? null : wanted;      // on a phone's list, no channel is open yet
         const list = el('ul', 'rooms-channels');
         R.channels.forEach((c) => {
             const li = el('li');
-            const b = btn('rooms-channel-item' + (wanted && c.id === wanted.id ? ' active' : ''), null,
+            const b = btn('rooms-channel-item' + (shown && c.id === shown.id ? ' active' : ''), null,
                 () => openChannel(c.id));
-            if (wanted && c.id === wanted.id) b.setAttribute('aria-current', 'true');
+            if (shown && c.id === shown.id) b.setAttribute('aria-current', 'true');
             b.appendChild(el('span', 'rooms-channel-name', (c.channel === 'general' ? '# ' : '') + (c.title || 'Channel')));
             if (c.internal_only) b.appendChild(el('span', 'rooms-chip', 'Internal'));
             if (c.unread && !c.muted) b.appendChild(el('span', 'rooms-badge', String(c.unread)));
@@ -295,12 +340,27 @@
             list.appendChild(li);
         });
         rail.appendChild(list);
+        const none = () => emptyState('hash', 'No channel yet',
+            manages() ? 'Make one for a part of the work, with the people it needs.' : 'A manager of the room makes them.',
+            manages() && R.room.state !== 'closed' ? [btn('btn btn-primary btn-sm', 'New channel', newChannel)] : []);
+        if (turns) {
+            if (window.Chat && window.Chat.unmountChannel) window.Chat.unmountChannel();
+            if (!wanted) rail.appendChild(none());
+            return;
+        }
         if (wanted) await showChannel(main, wanted);
-        else main.appendChild(el('p', 'text-secondary', 'No channel yet.'));
+        else main.appendChild(none());
     }
 
     async function openChannel(id) {
         R.channelId = id;
+        R.picked = true;
+        await openRoom(R.room.id);
+    }
+
+    // Back from a channel to the list of channels, on a phone.
+    async function backToChannels() {
+        R.picked = false;
         await openRoom(R.room.id);
     }
 
@@ -308,9 +368,18 @@
         R.channelId = channel.id;
         remember();
         const bar = el('div', 'rooms-channel-bar');
-        bar.appendChild(el('strong', null, channel.title || 'Channel'));
+        const back = btn('btn btn-ghost btn-sm rooms-back', null, backToChannels, 'Back to the channels');
+        back.appendChild(icon('chevron-left'));
+        bar.appendChild(back);
+        bar.appendChild(el('strong', 'rooms-channel-title', channel.title || 'Channel'));
         bar.appendChild(el('span', 'text-secondary text-sm', `${(channel.members || []).length} people`));
         const acts = el('div', 'rooms-actions');
+        // Search: the conversation's own find bar, as in Chats.
+        let view = null;
+        const search = btn('btn btn-ghost btn-sm rooms-search', null, () => { if (view && view.openFind) view.openFind(); },
+            'Search in this channel');
+        search.append(icon('search'), el('span', null, 'Search'));
+        acts.appendChild(search);
         acts.appendChild(btn('btn btn-ghost btn-sm', 'Files', () => channelFiles(channel)));
         // Add files: the channel's vault, its upload picker open. Only for someone who may add files there (not
         // someone from outside in a vault marked read-only, nor anyone in a closed room): shown once that is known.
@@ -325,19 +394,21 @@
                 if (!R.config.external && !channel.internal_only) {      // internal-only is never lifted
                     acts.appendChild(btn('btn btn-ghost btn-sm', 'Make internal', () => makeInternal(channel)));
                 }
-                acts.appendChild(btn('btn btn-ghost btn-sm', 'Delete', () => deleteChannel(channel)));
+                acts.appendChild(btn('btn btn-ghost btn-sm rooms-danger', 'Delete', () => deleteChannel(channel)));
             }
-            acts.appendChild(btn('btn btn-ghost btn-sm', 'Leave', () => leaveChannel(channel)));
+            acts.appendChild(btn('btn btn-ghost btn-sm rooms-danger', 'Leave', () => leaveChannel(channel)));
         }
         bar.appendChild(acts);
-        const view = el('div', 'rooms-channel-view');
-        main.replaceChildren(bar, view);
+        const frame = el('div', 'rooms-channel-view');
+        main.replaceChildren(bar, frame);
         if (!window.Chat || !window.Chat.mountChannel) {
-            view.appendChild(el('p', 'text-secondary', 'Messages cannot be shown here.'));
+            search.hidden = true;
+            frame.appendChild(el('p', 'text-secondary', 'Messages cannot be shown here.'));
             return;
         }
-        const mounted = await window.Chat.mountChannel(view, channel);
-        if (!mounted) view.appendChild(el('p', 'text-secondary', 'Messages cannot be shown to this account.'));
+        view = await window.Chat.mountChannel(frame, channel);
+        search.hidden = !view;
+        if (!view) frame.appendChild(el('p', 'text-secondary', 'Messages cannot be shown to this account.'));
     }
 
     async function newChannel() {
@@ -347,7 +418,7 @@
             const out = await post(`/rooms/${enc(R.room.id)}/channels`,
                 { name: asked.name, people: [], internal_only: asked.internalOnly });
             const made = (out.channels || []).find((c) => c.title === asked.name);
-            if (made) R.channelId = made.id;
+            if (made) { R.channelId = made.id; R.picked = true; }
             await openRoom(R.room.id);
         } catch (e) { fail(e, 'The channel could not be made'); }
     }
@@ -427,6 +498,7 @@
         try {
             await api(`/rooms/${enc(R.room.id)}/channels/${enc(channel.id)}`, { method: 'DELETE' });
             R.channelId = null;
+            R.picked = false;
             await openRoom(R.room.id);
         } catch (e) { fail(e, 'The channel could not be deleted'); }
     }
@@ -437,6 +509,7 @@
         try {
             await api(`/rooms/${enc(R.room.id)}/channels/${enc(channel.id)}/members/${enc(me)}`, { method: 'DELETE' });
             R.channelId = null;
+            R.picked = false;
             await openRoom(R.room.id);
         } catch (e) { fail(e, 'You could not leave the channel'); }
     }
@@ -670,7 +743,11 @@
         const channels = vaults.filter((v) => v.channel_id);
         if (roomWide.length) groups.push(filesGroup('Room', roomWide, titles));
         if (channels.length) groups.push(filesGroup('Channels', channels, titles));
-        if (!vaults.length) groups.push(el('p', 'text-secondary', 'No files yet. Each channel keeps its own; open them from the channel.'));
+        if (!vaults.length) {
+            groups.push(emptyState('folder', 'No files yet',
+                'Each channel keeps its own files: open them, or add some, from the channel.',
+                [btn('btn btn-secondary btn-sm', 'Go to the channels', () => { R.tab = 'channels'; openRoom(R.room.id); })]));
+        }
         body.replaceChildren(acts, held, ...groups);
     }
 
@@ -810,7 +887,11 @@
 
     function renderInvitations(box, invitations) {
         box.replaceChildren();
-        if (!invitations.length) { box.appendChild(el('p', 'text-secondary', 'No invitations yet.')); return; }
+        if (!invitations.length) {
+            box.appendChild(emptyState('send', 'No invitations yet',
+                'An invitation is a link for one address on the room\'s list, good for seven days.'));
+            return;
+        }
         const table = el('table', 'table');
         const head = el('tr');
         ['Address', 'Role', 'State', 'Open until', ''].forEach((h) => head.appendChild(el('th', null, h)));

@@ -146,11 +146,13 @@ def test_the_page_offers_no_way_to_lift_internal_only():
 
 def test_the_channel_shown_is_the_one_the_list_marks():
     """The channel is chosen before the list is drawn: on a room's first opening no channel was asked for yet, and the
-    list marked none while General opened (found by the browser test)."""
+    list marked none while General opened (found by the browser test). On a phone's list of channels, before one is
+    picked, none is shown and so none is marked."""
     src = (ROOT / "static" / "js" / "rooms.js").read_text(encoding="utf-8")
     body = src[src.index("async function showChannels("):src.index("async function openChannel(")]
-    assert body.index("const wanted = ") < body.index("R.channels.forEach(")
-    assert "(wanted && c.id === wanted.id ? ' active' : '')" in body
+    assert body.index("const wanted = ") < body.index("const shown = ") < body.index("R.channels.forEach(")
+    assert "const shown = turns ? null : wanted;" in body
+    assert "(shown && c.id === shown.id ? ' active' : '')" in body
     assert "c.id === R.channelId ? ' active'" not in body
 
 
@@ -201,3 +203,10 @@ def test_without_mail_the_invitations_page_names_the_way_in_that_remains():
     assert "does not send email" in invitations
     assert ("an administrator of this vault makes their account with their address; they then open the invitation "
             "link while signed in to it") in invitations
+
+
+def test_the_room_cards_meta_line_and_the_invitations_list_are_styled():
+    """Two classes the rooms page gives its elements had no rule in its stylesheet."""
+    css = _read("static", "css", "rooms.css")
+    assert re.search(r"(^|\n|,\s*)\.rooms-card-meta\s*\{", css)
+    assert re.search(r"(^|\n|,\s*)\.rooms-invitations\s*\{", css)

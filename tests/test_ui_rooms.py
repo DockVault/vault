@@ -490,3 +490,126 @@ def test_the_rooms_settings_are_drawn_on_the_chats_and_rooms_page(page: Page, ad
     # The chat's own come first, without a heading of their own.
     expect(panel.locator(".retention-group").first).to_have_attribute("data-group", "chat")
     assert errors == []
+
+
+def _room_with_talk(people, name, lines=40):
+    ada, ada_u = people("ada")
+    bob, bob_u = people("bob")
+    room = _ok(ada.post("/rooms", json={"name": name}))
+    rid = room["id"]
+    _ok(ada.post(f"/rooms/{rid}/members", json={"user_id": bob_u["id"], "role": "member"}))
+    cid = _channel(ada, rid, "Pricing", people=[bob_u["id"]])
+    for i in range(lines):
+        who = ada if i % 2 else bob
+        _ok(who.post(f"/chat/conversations/{cid}/messages", json={"text": f"line {i} about the made-up freight rate"}))
+    return ada, ada_u, rid, cid
+
+
+def test_a_channel_is_a_chat_in_a_frame_of_its_own_with_search(page: Page, people, errors):
+    _ada, ada_u, _rid, _cid = _room_with_talk(people, "Tide room")
+    page.set_viewport_size({"width": 1440, "height": 900})
+    _login(page, ada_u["_username"], ada_u["_password"])
+    _open_rooms(page)
+    page.locator(".rooms-card", has_text="Tide room").click()
+    page.locator(".rooms-channel-item", has_text="Pricing").click()
+    expect(page.locator("#rooms-section .chat-text", has_text="line 39 about")).to_be_visible(timeout=10000)
+    # The frame is bounded: the page does not grow with the talk, the message box stays in view, the list scrolls.
+    composer = page.locator("#rooms-section .chat-composer")
+    expect(composer).to_be_in_viewport()
+    box = composer.bounding_box()
+    assert box["y"] + box["height"] <= 900, box
+    assert page.evaluate("() => document.scrollingElement.scrollHeight") <= 900 + 4
+    scroller = page.locator("#rooms-section .chat-scroll")
+    assert scroller.evaluate("n => n.scrollHeight > n.clientHeight + 100")
+    # Going up shows "Go to the newest message", which goes back down.
+    scroller.evaluate("n => { n.scrollTop = 0; n.dispatchEvent(new Event('scroll')); }")
+    jump = page.locator("#rooms-section .chat-jump")
+    expect(jump).to_be_visible()
+    jump.click()
+    expect(jump).to_be_hidden(timeout=5000)
+    page.wait_for_function("""() => { const n = document.querySelector('#rooms-section .chat-scroll');
+        return n.scrollHeight - n.scrollTop - n.clientHeight < 48; }""", timeout=5000)   # it may glide there
+    # Search opens the conversation's own find bar.
+    _channel_bar_button(page, "Search in this channel").click()
+    find = page.locator("#rooms-section .chat-find")
+    expect(find).to_be_visible()
+    expect(find.locator("input")).to_be_focused()
+    # Delete and Leave look like what they do, unlike Files.
+    files_colour = _channel_bar_button(page, "Files").evaluate("n => getComputedStyle(n).color")
+    for name in ("Delete", "Leave"):
+        danger = _channel_bar_button(page, name)
+        expect(danger).to_have_class(re.compile(r"\brooms-danger\b"))
+        assert danger.evaluate("n => getComputedStyle(n).color") != files_colour, name
+    assert errors == []
+
+
+def test_on_a_phone_the_channels_and_a_channel_show_in_turns(page: Page, people, errors):
+    _ada, ada_u, _rid, _cid = _room_with_talk(people, "Ebb room")
+    page.set_viewport_size({"width": 390, "height": 844})
+    _login(page, ada_u["_username"], ada_u["_password"])
+    page.evaluate("() => navigateToSection('rooms')")
+    expect(page.locator("#rooms-section")).to_be_visible()
+    page.locator(".rooms-card", has_text="Ebb room").click()
+    rail = page.locator(".rooms-rail")
+    channel = page.locator("section.rooms-channel")
+    # The list first, with no channel marked as the one open ...
+    expect(rail).to_be_visible()
+    expect(channel).to_be_hidden()
+    expect(page.locator(".rooms-channel-item.active")).to_have_count(0)
+    page.locator(".rooms-channel-item", has_text="Pricing").click()
+    # ... then the channel alone, whole, with Back to the list.
+    expect(rail).to_be_hidden()
+    expect(page.locator("#rooms-section .chat-text", has_text="line 39 about")).to_be_visible(timeout=10000)
+    composer = page.locator("#rooms-section .chat-composer")
+    expect(composer).to_be_in_viewport()
+    assert composer.bounding_box()["y"] + composer.bounding_box()["height"] <= 844
+    # The channel's name is read whole; its actions are on a line of their own.
+    title = page.locator(".rooms-channel-title")
+    expect(title).to_have_text("Pricing")
+    assert title.evaluate("n => n.scrollWidth <= n.clientWidth")
+    back = page.get_by_role("button", name="Back to the channels")
+    expect(back).to_be_visible()
+    back.click()
+    expect(rail).to_be_visible()
+    expect(channel).to_be_hidden()
+    assert errors == []
+
+
+def test_the_rooms_empty_pages_look_as_the_chats_do(page: Page, people, errors):
+    _ada, ada_u = people("ada")
+    page.set_viewport_size({"width": 1440, "height": 900})
+    _login(page, ada_u["_username"], ada_u["_password"])
+    _open_rooms(page)
+    # No room yet: a picture, a title, a line, and what to do.
+    empty = page.locator("#rooms-root .rooms-empty")
+    expect(empty.locator(".rooms-empty-title")).to_have_text("No rooms yet")
+    expect(empty.locator(".rooms-empty-sub")).to_be_visible()
+    expect(empty.get_by_role("button", name="New room")).to_be_visible()
+    empty.get_by_role("button", name="New room").click()
+    page.fill("#confirm-modal-input", "Lagoon room")
+    page.click("#confirm-modal-confirm-btn")
+    expect(page.locator(".rooms-room-name")).to_have_text("Lagoon room", timeout=10000)
+    page.locator(".rooms-tabs .tab-btn", has_text="Invitations").click()
+    expect(page.locator(".rooms-invitations .rooms-empty-title")).to_have_text("No invitations yet")
+    page.locator(".rooms-tabs .tab-btn", has_text="Files").click()
+    expect(page.locator("#rooms-root .rooms-empty-title")).to_have_text("No files yet")
+    assert errors == []
+
+
+def test_the_rooms_list_head_keeps_its_buttons_together_at_its_end(page: Page, admin_creds, errors):
+    """An administrator who makes rooms has New room and Every room: together at the head's end, on the heading's
+    line, not one of them in the middle."""
+    page.set_viewport_size({"width": 1440, "height": 900})
+    _login(page, admin_creds["username"], admin_creds["password"])
+    _open_rooms(page)
+    head = page.locator(".rooms-head")
+    new_room = head.get_by_role("button", name="New room")
+    every = head.get_by_role("button", name="Every room")
+    expect(new_room).to_be_visible()
+    expect(every).to_be_visible()
+    h, n, e = head.bounding_box(), new_room.bounding_box(), every.bounding_box()
+    assert n["x"] > h["x"] + h["width"] / 2, (h, n)
+    assert 0 <= e["x"] - (n["x"] + n["width"]) <= 16, (n, e)
+    title = head.locator("h2").bounding_box()
+    assert abs((title["y"] + title["height"] / 2) - (n["y"] + n["height"] / 2)) < 6, (title, n)
+    assert errors == []
