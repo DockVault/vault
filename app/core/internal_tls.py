@@ -1,0 +1,350 @@
+"""The certificates that encrypt the vault's connections to its own database and cache (INTERNAL_TLS).
+
+    python -m app.core.internal_tls ensure DIR [--force]
+    python -m app.core.internal_tls status DIR
+
+dockvault.py runs this in a short-lived container of the deployment's own image, with no network and the host's
+folder for these files mounted at DIR, before it starts the containers (docs/design/database-and-cache-encryption.md).
+``ensure`` makes what is missing and renews what is near its end; ``--force`` renews everything. ``status`` only
+reads. Each prints one JSON line; the exit status is 0 when the files are usable afterwards, 1 otherwise.
+
+The folder, as it is laid out:
+
+    ca-key.pem                       the authority's private key (600); mounted into nothing else
+    ca/ca.pem                        the authority's certificate (644); the vault's containers trust it
+    db/server.pem, db/server-key.pem, db/ca.pem         the database's certificate and key
+    redis/server.pem, redis/server-key.pem, redis/ca.pem   the cache's
+    dates.json                       each certificate's dates (names and dates only), for dockvault.py status
+
+Each installation has its own authority. It may only sign for the two service names, localhost and 127.0.0.1 (a
+critical name constraint), and only certificates that are not authorities themselves. Keys are ECDSA P-384 and
+everything is signed with SHA-384.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime
+import ipaddress
+import json
+import os
+import secrets
+import sys
+
+# How long each lives, and how close to its end a start renews it. A server certificate is renewed with less than
+# SERVER_RENEW_DAYS left, so a deployment started again at least every nine months never meets an expired one; the
+# authority with less than CA_RENEW_DAYS left, which renews both server certificates with it.
+CA_DAYS = 3 * 365
+SERVER_DAYS = 365
+CA_RENEW_DAYS = 180
+SERVER_RENEW_DAYS = 90
+
+# The service folder and the name the vault connects to it by (the compose files' service names).
+SERVERS = {"db": "vault-db", "redis": "vault-redis"}
+# Also in every server certificate: the checks that run inside the server's own container connect to it by these.
+LOCAL_NAMES = ("localhost",)
+LOCAL_ADDRESSES = ("127.0.0.1",)
+
+CA_KEY = "ca-key.pem"
+CA_FOLDER = "ca"
+CA_CERT = "ca.pem"
+SERVER_CERT = "server.pem"
+SERVER_KEY = "server-key.pem"
+# The dates of what ensure leaves, for dockvault.py's status lines, which read them without Docker: names and dates
+# only, no key and no certificate.
+DATES = "dates.json"
+
+# Folders hold a private key (700) or only certificates (755); keys are 600, certificates 644.
+PRIVATE_FOLDER = 0o700
+PUBLIC_FOLDER = 0o755
+KEY_MODE = 0o600
+CERT_MODE = 0o644
+
+
+def _crypto():
+    """The cryptography names this module uses, imported when first needed (the module's constants are read by tests
+    and tools that do not load the library)."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+    return x509, hashes, serialization, ec, ExtendedKeyUsageOID, NameOID
+
+
+def server_names(service: str) -> tuple:
+    """The DNS names and the addresses a server certificate for ``service`` (vault-db, vault-redis) names."""
+    return (service,) + LOCAL_NAMES, LOCAL_ADDRESSES
+
+
+def _now(now=None) -> datetime.datetime:
+    return now if now is not None else datetime.datetime.now(datetime.timezone.utc)
+
+
+def _not_after(cert) -> datetime.datetime:
+    value = getattr(cert, "not_valid_after_utc", None)
+    if value is None:                                  # cryptography before 42
+        value = cert.not_valid_after.replace(tzinfo=datetime.timezone.utc)
+    return value
+
+
+def _not_before(cert) -> datetime.datetime:
+    value = getattr(cert, "not_valid_before_utc", None)
+    if value is None:
+        value = cert.not_valid_before.replace(tzinfo=datetime.timezone.utc)
+    return value
+
+
+def _days_left(cert, now) -> int:
+    return int((_not_after(cert) - now).total_seconds() // 86400)
+
+
+def _write(path: str, data: bytes, mode: int) -> None:
+    """Put ``data`` at ``path`` with ``mode``, whole or not at all: written to a new file beside it, made durable, then
+    moved over the old one, so a reader sees the old file or the new one and never a part."""
+    folder = os.path.dirname(path)
+    temp = os.path.join(folder, ".%s.%s.tmp" % (os.path.basename(path), secrets.token_hex(6)))
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), mode)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temp, mode)
+        os.replace(temp, path)
+    except BaseException:
+        try:
+            os.remove(temp)
+        except OSError:
+            pass
+        raise
+
+
+def _folder(path: str, mode: int) -> None:
+    os.makedirs(path, mode=mode, exist_ok=True)
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        pass
+
+
+def _read(path: str):
+    try:
+        with open(path, "rb") as handle:
+            return handle.read()
+    except OSError:
+        return None
+
+
+def _load_pair(cert_path: str, key_path: str):
+    """(certificate, private key) from the two files, or (None, None) when either is missing, cannot be read, or the
+    key is not the certificate's."""
+    x509, _hashes, serialization, _ec, _eku, _oid = _crypto()
+    cert_bytes, key_bytes = _read(cert_path), _read(key_path)
+    if not cert_bytes or not key_bytes:
+        return None, None
+    try:
+        cert = x509.load_pem_x509_certificate(cert_bytes)
+        key = serialization.load_pem_private_key(key_bytes, password=None)
+    except (ValueError, TypeError):
+        return None, None
+    public = serialization.PublicFormat.SubjectPublicKeyInfo
+    encoding = serialization.Encoding.DER
+    if cert.public_key().public_bytes(encoding, public) != key.public_key().public_bytes(encoding, public):
+        return None, None
+    return cert, key
+
+
+def _key_pem(key) -> bytes:
+    _x509, _hashes, serialization, _ec, _eku, _oid = _crypto()
+    return key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                             serialization.NoEncryption())
+
+
+def _cert_pem(cert) -> bytes:
+    _x509, _hashes, serialization, _ec, _eku, _oid = _crypto()
+    return cert.public_bytes(serialization.Encoding.PEM)
+
+
+def make_authority(now=None):
+    """A new authority: (certificate, private key)."""
+    x509, hashes, _serialization, ec, _eku, NameOID = _crypto()
+    now = _now(now)
+    key = ec.generate_private_key(ec.SECP384R1())
+    name = x509.Name([x509.NameAttribute(NameOID.ORGANIZATION_NAME, "DockVault"),
+                      x509.NameAttribute(NameOID.COMMON_NAME,
+                                         "DockVault database and cache authority %s" % secrets.token_hex(4))])
+    permitted = [x509.DNSName(service) for service in SERVERS.values()]
+    permitted += [x509.DNSName(name_) for name_ in LOCAL_NAMES]
+    permitted += [x509.IPAddress(ipaddress.ip_network(address + "/32")) for address in LOCAL_ADDRESSES]
+    ski = x509.SubjectKeyIdentifier.from_public_key(key.public_key())
+    cert = (x509.CertificateBuilder()
+            .subject_name(name).issuer_name(name)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(minutes=5))
+            .not_valid_after(now + datetime.timedelta(days=CA_DAYS))
+            .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+            .add_extension(x509.KeyUsage(digital_signature=False, content_commitment=False, key_encipherment=False,
+                                         data_encipherment=False, key_agreement=False, key_cert_sign=True,
+                                         crl_sign=True, encipher_only=False, decipher_only=False), critical=True)
+            .add_extension(x509.NameConstraints(permitted_subtrees=permitted, excluded_subtrees=None), critical=True)
+            .add_extension(ski, critical=False)
+            .sign(key, hashes.SHA384()))
+    return cert, key
+
+
+def make_server(service: str, ca_cert, ca_key, now=None):
+    """A certificate for ``service`` signed by the authority: (certificate, private key). It ends with the authority
+    if that comes first."""
+    x509, hashes, _serialization, ec, ExtendedKeyUsageOID, NameOID = _crypto()
+    now = _now(now)
+    key = ec.generate_private_key(ec.SECP384R1())
+    names, addresses = server_names(service)
+    alt = [x509.DNSName(name_) for name_ in names] + [x509.IPAddress(ipaddress.ip_address(a)) for a in addresses]
+    end = min(now + datetime.timedelta(days=SERVER_DAYS), _not_after(ca_cert))
+    cert = (x509.CertificateBuilder()
+            .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, service)]))
+            .issuer_name(ca_cert.subject)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(minutes=5))
+            .not_valid_after(end)
+            .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+            .add_extension(x509.KeyUsage(digital_signature=True, content_commitment=False, key_encipherment=False,
+                                         data_encipherment=False, key_agreement=False, key_cert_sign=False,
+                                         crl_sign=False, encipher_only=False, decipher_only=False), critical=True)
+            .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+            .add_extension(x509.SubjectAlternativeName(alt), critical=False)
+            .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+            .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False)
+            .sign(ca_key, hashes.SHA384()))
+    return cert, key
+
+
+def _issued_by(cert, ca_cert) -> bool:
+    """Whether the authority ``ca_cert`` signed ``cert``."""
+    if cert.issuer != ca_cert.subject:
+        return False
+    try:
+        cert.verify_directly_issued_by(ca_cert)
+    except Exception:  # noqa: BLE001 - any failure to verify is "not issued by it"
+        return False
+    return True
+
+
+def _names_match(cert, service: str) -> bool:
+    x509 = _crypto()[0]
+    try:
+        alt = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    except x509.ExtensionNotFound:
+        return False
+    names, addresses = server_names(service)
+    return (sorted(alt.get_values_for_type(x509.DNSName)) == sorted(names)
+            and sorted(str(a) for a in alt.get_values_for_type(x509.IPAddress)) == sorted(addresses))
+
+
+def _summary(cert, now) -> dict:
+    return {"not_before": _not_before(cert).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "not_after": _not_after(cert).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "days_left": _days_left(cert, now)}
+
+
+def status(root: str, now=None) -> dict:
+    """What the folder ``root`` holds, read only: for the authority and each server, its dates, or why it cannot be
+    used ("missing", "unreadable or not its key", "not issued by the authority", "names", "expired"). ``usable``:
+    every file is there and in date."""
+    now = _now(now)
+    out = {"usable": True, "certificates": {}}
+    ca_cert, _ca_key = _load_pair(os.path.join(root, CA_FOLDER, CA_CERT), os.path.join(root, CA_KEY))
+    entries = [("authority", ca_cert, None)]
+    for folder, service in SERVERS.items():
+        cert, _key = _load_pair(os.path.join(root, folder, SERVER_CERT), os.path.join(root, folder, SERVER_KEY))
+        entries.append((service, cert, folder))
+    for label, cert, folder in entries:
+        if cert is None:
+            missing = not os.path.exists(os.path.join(root, folder or CA_FOLDER,
+                                                      SERVER_CERT if folder else CA_CERT))
+            out["certificates"][label] = {"problem": "missing" if missing else "unreadable or not its key"}
+            out["usable"] = False
+            continue
+        entry = _summary(cert, now)
+        if folder is not None:
+            if ca_cert is None or not _issued_by(cert, ca_cert):
+                entry["problem"] = "not issued by the authority"
+            elif not _names_match(cert, label):
+                entry["problem"] = "names"
+            elif _read(os.path.join(root, folder, CA_CERT)) != _cert_pem(ca_cert):
+                entry["problem"] = "its copy of the authority differs"
+        if entry["days_left"] < 0 or now < _not_before(cert):
+            entry.setdefault("problem", "expired" if entry["days_left"] < 0 else "not yet valid")
+        if "problem" in entry:
+            out["usable"] = False
+        out["certificates"][label] = entry
+    return out
+
+
+def ensure(root: str, now=None, force: bool = False) -> dict:
+    """Make in ``root`` what is missing, and renew what is near its end (everything with ``force``): the authority
+    when it is missing, unusable or has fewer than CA_RENEW_DAYS left, and with it both server certificates; a server
+    certificate when it is missing, unusable, not the authority's, names other names, or has fewer than
+    SERVER_RENEW_DAYS left. Returns {"changed": [what was made], **status(root)}. Each file is replaced whole
+    (_write); nothing else in ``root`` is touched."""
+    now = _now(now)
+    changed = []
+    _folder(root, PRIVATE_FOLDER)
+    _folder(os.path.join(root, CA_FOLDER), PUBLIC_FOLDER)
+    ca_cert_path, ca_key_path = os.path.join(root, CA_FOLDER, CA_CERT), os.path.join(root, CA_KEY)
+    ca_cert, ca_key = _load_pair(ca_cert_path, ca_key_path)
+    renew_ca = (force or ca_cert is None or _days_left(ca_cert, now) < CA_RENEW_DAYS
+                or now < _not_before(ca_cert))
+    if renew_ca:
+        ca_cert, ca_key = make_authority(now)
+        # The key first: a certificate whose key is not there yet would read as unusable, never as another's.
+        _write(ca_key_path, _key_pem(ca_key), KEY_MODE)
+        _write(ca_cert_path, _cert_pem(ca_cert), CERT_MODE)
+        changed.append("authority")
+    ca_pem = _cert_pem(ca_cert)
+    for folder, service in SERVERS.items():
+        path = os.path.join(root, folder)
+        _folder(path, PRIVATE_FOLDER)
+        cert_path, key_path = os.path.join(path, SERVER_CERT), os.path.join(path, SERVER_KEY)
+        cert, _key = _load_pair(cert_path, key_path)
+        if (renew_ca or cert is None or not _issued_by(cert, ca_cert) or not _names_match(cert, service)
+                or _days_left(cert, now) < SERVER_RENEW_DAYS or now < _not_before(cert)):
+            cert, key = make_server(service, ca_cert, ca_key, now)
+            _write(key_path, _key_pem(key), KEY_MODE)
+            _write(cert_path, _cert_pem(cert), CERT_MODE)
+            changed.append(service)
+        if _read(os.path.join(path, CA_CERT)) != ca_pem:
+            _write(os.path.join(path, CA_CERT), ca_pem, CERT_MODE)
+    result = status(root, now)
+    result["changed"] = changed
+    dates = {label: {key: entry[key] for key in ("not_before", "not_after") if key in entry}
+             for label, entry in result["certificates"].items()}
+    dates = json.dumps({"certificates": dates}, sort_keys=True).encode()
+    if _read(os.path.join(root, DATES)) != dates:
+        _write(os.path.join(root, DATES), dates, CERT_MODE)
+    return result
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m app.core.internal_tls")
+    parser.add_argument("action", choices=("ensure", "status"))
+    parser.add_argument("folder")
+    parser.add_argument("--force", action="store_true", help="renew the authority and both certificates now")
+    args = parser.parse_args(argv)
+    try:
+        if args.action == "ensure":
+            result = ensure(args.folder, force=args.force)
+        else:
+            result = status(args.folder)
+    except OSError as exc:
+        # The reason, never a file's content: names and an errno only.
+        print(json.dumps({"usable": False, "error": "%s: %s" % (type(exc).__name__, exc.strerror or exc)}))
+        return 1
+    result["ok"] = True
+    print(json.dumps(result, sort_keys=True))
+    return 0 if result["usable"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -45,6 +45,8 @@ logs/
 
 # Certificates & Keys (NEVER commit these!)
 certs/
+# The database and cache certificates and their authority, which dockvault.py makes beside .env
+/tls/
 keys/
 *.pem
 *.key

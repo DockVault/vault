@@ -1,0 +1,294 @@
+"""The certificates for the vault's encrypted connections to its database and cache (app/core/internal_tls.py),
+offline: what ensure makes, what it keeps, what it renews, and that what it makes holds up in a real TLS handshake
+with full verification.
+
+docs/design/database-and-cache-encryption.md says why each is so. test_internal_tls_live.py proves the same
+certificates on a running stack.
+"""
+import datetime
+import json
+import os
+import socket
+import ssl
+import stat
+import threading
+
+import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives.asymmetric import ec
+
+from app.core import internal_tls as it
+
+pytestmark = pytest.mark.unit
+
+NOW = datetime.datetime(2026, 12, 18, 12, 0, tzinfo=datetime.timezone.utc)
+
+
+def _cert(root, *parts):
+    with open(os.path.join(root, *parts), "rb") as handle:
+        return x509.load_pem_x509_certificate(handle.read())
+
+
+def _bytes(root, *parts):
+    with open(os.path.join(root, *parts), "rb") as handle:
+        return handle.read()
+
+
+def test_a_first_ensure_makes_the_authority_and_both_server_certificates(tmp_path):
+    root = str(tmp_path / "tls")
+    result = it.ensure(root, now=NOW)
+    assert result["usable"] is True
+    assert result["changed"] == ["authority", "vault-db", "vault-redis"]
+    ca = _cert(root, "ca", "ca.pem")
+    assert ca.extensions.get_extension_for_class(x509.BasicConstraints).value.ca is True
+    assert ca.extensions.get_extension_for_class(x509.BasicConstraints).value.path_length == 0
+    nc = ca.extensions.get_extension_for_class(x509.NameConstraints)
+    assert nc.critical is True
+    permitted = {str(getattr(n, "value", n)) for n in nc.value.permitted_subtrees}
+    assert permitted == {"vault-db", "vault-redis", "localhost", "127.0.0.1/32"}
+    assert isinstance(ca.public_key(), ec.EllipticCurvePublicKey) and ca.public_key().curve.name == "secp384r1"
+    for folder, service in it.SERVERS.items():
+        cert = _cert(root, folder, "server.pem")
+        cert.verify_directly_issued_by(ca)
+        alt = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+        assert sorted(alt.get_values_for_type(x509.DNSName)) == sorted([service, "localhost"])
+        assert [str(a) for a in alt.get_values_for_type(x509.IPAddress)] == ["127.0.0.1"]
+        assert cert.extensions.get_extension_for_class(x509.BasicConstraints).value.ca is False
+        assert cert.signature_hash_algorithm.name == "sha384"
+        assert _bytes(root, folder, "ca.pem") == _bytes(root, "ca", "ca.pem")
+        days = (cert.not_valid_after_utc - NOW).days
+        assert days == it.SERVER_DAYS - 1 or days == it.SERVER_DAYS
+    assert (ca.not_valid_after_utc - NOW).days in (it.CA_DAYS - 1, it.CA_DAYS)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_keys_are_only_their_owners_and_the_folders_are_closed(tmp_path):
+    root = str(tmp_path / "tls")
+    it.ensure(root, now=NOW)
+
+    def mode(*parts):
+        return stat.S_IMODE(os.stat(os.path.join(root, *parts)).st_mode)
+
+    assert mode() == 0o700
+    assert mode("ca-key.pem") == 0o600
+    assert mode("ca") == 0o755 and mode("ca", "ca.pem") == 0o644
+    for folder in it.SERVERS:
+        assert mode(folder) == 0o700
+        assert mode(folder, "server-key.pem") == 0o600
+        assert mode(folder, "server.pem") == 0o644
+    # The vault's folder (mounted into the vault containers) holds no private key.
+    assert os.listdir(os.path.join(root, "ca")) == ["ca.pem"]
+    # Nothing left behind from the whole-file writes.
+    for _dirpath, _dirs, files in os.walk(root):
+        assert not [f for f in files if f.endswith(".tmp")]
+
+
+def test_a_second_ensure_changes_nothing(tmp_path):
+    root = str(tmp_path / "tls")
+    it.ensure(root, now=NOW)
+    before = {p: _bytes(root, *p) for p in [("ca-key.pem",), ("ca", "ca.pem"), ("db", "server.pem"),
+                                             ("db", "server-key.pem"), ("redis", "server.pem")]}
+    result = it.ensure(root, now=NOW + datetime.timedelta(days=30))
+    assert result["changed"] == [] and result["usable"] is True
+    assert {p: _bytes(root, *p) for p in before} == before
+
+
+def test_a_server_certificate_near_its_end_is_renewed_under_the_same_authority(tmp_path):
+    root = str(tmp_path / "tls")
+    it.ensure(root, now=NOW)
+    ca_before = _bytes(root, "ca", "ca.pem")
+    db_before = _bytes(root, "db", "server.pem")
+    later = NOW + datetime.timedelta(days=it.SERVER_DAYS - it.SERVER_RENEW_DAYS + 1)
+    result = it.ensure(root, now=later)
+    assert result["changed"] == ["vault-db", "vault-redis"]
+    assert _bytes(root, "ca", "ca.pem") == ca_before
+    assert _bytes(root, "db", "server.pem") != db_before
+    _cert(root, "db", "server.pem").verify_directly_issued_by(_cert(root, "ca", "ca.pem"))
+
+
+def test_an_authority_near_its_end_is_renewed_and_takes_both_certificates_with_it(tmp_path):
+    root = str(tmp_path / "tls")
+    it.ensure(root, now=NOW)
+    ca_before = _bytes(root, "ca", "ca.pem")
+    later = NOW + datetime.timedelta(days=it.CA_DAYS - it.CA_RENEW_DAYS + 1)
+    result = it.ensure(root, now=later)
+    assert result["changed"] == ["authority", "vault-db", "vault-redis"]
+    ca = _cert(root, "ca", "ca.pem")
+    assert _bytes(root, "ca", "ca.pem") != ca_before
+    for folder in it.SERVERS:
+        _cert(root, folder, "server.pem").verify_directly_issued_by(ca)
+        assert _bytes(root, folder, "ca.pem") == _bytes(root, "ca", "ca.pem")
+
+
+def test_a_server_certificate_never_outlives_its_authority(tmp_path):
+    root = str(tmp_path / "tls")
+    it.ensure(root, now=NOW)
+    # The authority has CA_RENEW_DAYS + 10 days left: kept. A server certificate made then ends with it.
+    later = NOW + datetime.timedelta(days=it.CA_DAYS - it.CA_RENEW_DAYS - 10)
+    it.ensure(root, now=later)
+    ca = _cert(root, "ca", "ca.pem")
+    for folder in it.SERVERS:
+        assert _cert(root, folder, "server.pem").not_valid_after_utc <= ca.not_valid_after_utc
+
+
+def test_force_renews_everything(tmp_path):
+    root = str(tmp_path / "tls")
+    it.ensure(root, now=NOW)
+    key_before = _bytes(root, "ca-key.pem")
+    result = it.ensure(root, now=NOW, force=True)
+    assert result["changed"] == ["authority", "vault-db", "vault-redis"]
+    assert _bytes(root, "ca-key.pem") != key_before
+
+
+@pytest.mark.parametrize("damage", ["delete-cert", "garble-cert", "swap-key", "other-authority"])
+def test_a_server_certificate_that_cannot_be_used_is_made_again(tmp_path, damage):
+    root = str(tmp_path / "tls")
+    it.ensure(root, now=NOW)
+    cert_path = os.path.join(root, "redis", "server.pem")
+    if damage == "delete-cert":
+        os.remove(cert_path)
+    elif damage == "garble-cert":
+        with open(cert_path, "wb") as handle:
+            handle.write(b"-----BEGIN CERTIFICATE-----\nnot one\n-----END CERTIFICATE-----\n")
+    elif damage == "swap-key":
+        with open(os.path.join(root, "db", "server-key.pem"), "rb") as src:
+            other = src.read()
+        with open(os.path.join(root, "redis", "server-key.pem"), "wb") as dst:
+            dst.write(other)
+    else:
+        other_root = str(tmp_path / "other")
+        it.ensure(other_root, now=NOW)
+        for name in ("server.pem", "server-key.pem"):
+            with open(os.path.join(other_root, "redis", name), "rb") as src, \
+                    open(os.path.join(root, "redis", name), "wb") as dst:
+                dst.write(src.read())
+    assert it.status(root, now=NOW)["usable"] is False
+    result = it.ensure(root, now=NOW)
+    assert result["changed"] == ["vault-redis"] and result["usable"] is True
+    _cert(root, "redis", "server.pem").verify_directly_issued_by(_cert(root, "ca", "ca.pem"))
+
+
+def test_status_names_an_expired_certificate_and_changes_nothing(tmp_path):
+    root = str(tmp_path / "tls")
+    it.ensure(root, now=NOW)
+    before = _bytes(root, "db", "server.pem")
+    result = it.status(root, now=NOW + datetime.timedelta(days=it.SERVER_DAYS + 2))
+    assert result["usable"] is False
+    assert result["certificates"]["vault-db"]["problem"] == "expired"
+    assert result["certificates"]["authority"].get("problem") is None
+    assert _bytes(root, "db", "server.pem") == before
+
+
+def test_status_of_an_empty_folder_says_missing(tmp_path):
+    result = it.status(str(tmp_path), now=NOW)
+    assert result["usable"] is False
+    assert {entry["problem"] for entry in result["certificates"].values()} == {"missing"}
+
+
+def test_the_command_prints_one_json_line_and_says_whether_the_files_are_usable(tmp_path, capsys):
+    root = str(tmp_path / "tls")
+    assert it.main(["status", root]) == 1
+    assert json.loads(capsys.readouterr().out)["usable"] is False
+    assert it.main(["ensure", root]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["ok"] is True and out["usable"] is True and out["changed"]
+    # What it prints never holds a key.
+    assert "PRIVATE KEY" not in json.dumps(out)
+
+
+def test_ensure_leaves_the_dates_for_status_and_nothing_else(tmp_path):
+    # dockvault.py's status lines read the dates from this file without Docker; it holds names and dates only.
+    root = str(tmp_path / "tls")
+    it.ensure(root, now=NOW)
+    with open(os.path.join(root, it.DATES), encoding="utf-8") as handle:
+        dates = json.load(handle)
+    assert set(dates["certificates"]) == {"authority", "vault-db", "vault-redis"}
+    assert dates["certificates"]["vault-db"]["not_after"] == \
+        _cert(root, "db", "server.pem").not_valid_after_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+    text = json.dumps(dates)
+    assert "BEGIN" not in text and "KEY" not in text.upper().replace("CERTIFICATES", "")
+    # Renewal brings it up to date.
+    later = NOW + datetime.timedelta(days=it.SERVER_DAYS - it.SERVER_RENEW_DAYS + 1)
+    it.ensure(root, now=later)
+    with open(os.path.join(root, it.DATES), encoding="utf-8") as handle:
+        assert json.load(handle)["certificates"]["vault-redis"]["not_after"] == \
+            _cert(root, "redis", "server.pem").not_valid_after_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _serve_once(folder, ready, done):
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
+    context.load_cert_chain(os.path.join(folder, "server.pem"), os.path.join(folder, "server-key.pem"))
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        ready.append(listener.getsockname()[1])
+        listener.settimeout(10)
+        try:
+            conn, _ = listener.accept()
+        except OSError:
+            return
+        with conn:
+            try:
+                with context.wrap_socket(conn, server_side=True) as tls:
+                    tls.sendall(b"ok")
+            except (ssl.SSLError, OSError):
+                pass
+        done.set()
+
+
+def _handshake(root, folder, server_hostname, cafile):
+    ready, done = [], threading.Event()
+    thread = threading.Thread(target=_serve_once, args=(os.path.join(root, folder), ready, done), daemon=True)
+    thread.start()
+    for _ in range(100):
+        if ready:
+            break
+        threading.Event().wait(0.02)
+    client = ssl.create_default_context(cafile=cafile)
+    try:
+        with socket.create_connection(("127.0.0.1", ready[0]), timeout=10) as raw:
+            with client.wrap_socket(raw, server_hostname=server_hostname) as tls:
+                return tls.recv(2), tls.version()
+    finally:
+        thread.join(15)
+
+
+def test_a_client_with_full_verification_accepts_the_database_and_the_cache(tmp_path):
+    root = str(tmp_path / "tls")
+    it.ensure(root)
+    ca = os.path.join(root, "ca", "ca.pem")
+    assert _handshake(root, "db", "vault-db", ca) == (b"ok", "TLSv1.3")
+    assert _handshake(root, "redis", "vault-redis", ca) == (b"ok", "TLSv1.3")
+    assert _handshake(root, "redis", "localhost", ca)[0] == b"ok"
+
+
+def test_a_client_refuses_the_wrong_name_and_another_installations_authority(tmp_path):
+    root = str(tmp_path / "tls")
+    it.ensure(root)
+    with pytest.raises(ssl.SSLCertVerificationError):
+        # The cache's certificate is not the database's.
+        _handshake(root, "redis", "vault-db", os.path.join(root, "ca", "ca.pem"))
+    other = str(tmp_path / "other")
+    it.ensure(other)
+    with pytest.raises(ssl.SSLCertVerificationError):
+        _handshake(root, "db", "vault-db", os.path.join(other, "ca", "ca.pem"))
+
+
+def test_the_authority_cannot_sign_for_another_name(tmp_path):
+    # The name constraint holds in a real handshake: a certificate the authority signs for a name outside it is
+    # refused, though the authority's own signature on it is good.
+    root = str(tmp_path / "tls")
+    it.ensure(root)
+    from cryptography.hazmat.primitives import serialization
+    ca_cert = _cert(root, "ca", "ca.pem")
+    with open(os.path.join(root, "ca-key.pem"), "rb") as handle:
+        ca_key = serialization.load_pem_private_key(handle.read(), password=None)
+    cert, key = it.make_server("bank.example", ca_cert, ca_key)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "server.pem").write_bytes(it._cert_pem(cert))
+    (outside / "server-key.pem").write_bytes(it._key_pem(key))
+    cert.verify_directly_issued_by(ca_cert)
+    with pytest.raises(ssl.SSLCertVerificationError):
+        _handshake(str(tmp_path), "outside", "bank.example", os.path.join(root, "ca", "ca.pem"))
