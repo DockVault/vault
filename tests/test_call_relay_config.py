@@ -193,14 +193,17 @@ def test_status_says_whether_the_relay_reaches_its_own_address_and_what_listens_
     (_used, off) = dv.call_relay_status_lines(RELAY_ON, UDP, UDP6)                # the ports in use, then this
     assert "cannot reach each other" in off[0] and "CALL_RELAY_OWN_ADDRESS is not set" in off[0]
     on = dict(RELAY_ON, CALL_RELAY_OWN_ADDRESS="10.0.0.5")
-    _used, own, listening = dv.call_relay_status_lines(on, UDP, UDP6, FIB, "10.0.0.5", lambda: "")
+    _used, own, listening = dv.call_relay_status_lines(on, UDP, UDP6, FIB, lambda: "10.0.0.5", lambda: "")
     assert "relays to this host's own address 10.0.0.5 over UDP" in own[0]
     assert listening == ("UDP listening on 10.0.0.5 now (reachable through the relay): 3478 (the relay), 2 in the "
                          "relay's range 49160-49359 (its connections), 68, 123, 5353 (host sockets and the ports "
                          "containers publish; a port another firewall rule forwards is not listed).", "yellow")
     only_relay = UDP.splitlines()[:2] + UDP.splitlines()[4:6]
-    assert dv.call_relay_status_lines(on, "\n".join(only_relay), "", FIB, "10.0.0.5", lambda: "")[2][1] == "grey"
-    assert len(dv.call_relay_status_lines(on, None, None, FIB, "10.0.0.5")) == 1
+
+    def primary():
+        return "10.0.0.5"
+    assert dv.call_relay_status_lines(on, "\n".join(only_relay), "", FIB, primary, lambda: "")[2][1] == "grey"
+    assert len(dv.call_relay_status_lines(on, None, None, FIB, lambda: "10.0.0.5")) == 1
     (_used, bad) = dv.call_relay_status_lines(dict(RELAY_ON, CALL_RELAY_OWN_ADDRESS="127.0.0.1"), UDP, UDP6)
     assert bad[1] == "red" and "not used" in bad[0]
 
@@ -211,13 +214,24 @@ def test_status_claims_no_relaying_to_an_address_the_relay_does_not_take():
     for own, primary, why in (("10.0.0.9", "10.0.0.5", "10.0.0.9 is not an address of this host"),
                               ("172.17.0.1", "10.0.0.5", "is not this host's primary IPv4 address (10.0.0.5)"),
                               ("10.0.0.5", None, "is not this host's primary IPv4 address (none found)")):
-        lines = dv.call_relay_status_lines(dict(RELAY_ON, CALL_RELAY_OWN_ADDRESS=own), UDP, UDP6, FIB, primary)
+        lines = dv.call_relay_status_lines(dict(RELAY_ON, CALL_RELAY_OWN_ADDRESS=own), UDP, UDP6, FIB,
+                                           lambda primary=primary: primary)
         assert not [text for text, _colour in lines if "relays to this host's own address" in text], (own, lines)
         assert lines[-1][1] == "red" and why in lines[-1][0] and "does not use it" in lines[-1][0], lines[-1]
     # Where this host's addresses cannot be read (not Linux), nothing is claimed either way.
-    unread = dv.call_relay_status_lines(dict(RELAY_ON, CALL_RELAY_OWN_ADDRESS="10.0.0.5"), UDP, UDP6, None, "10.0.0.5")
+    unread = dv.call_relay_status_lines(dict(RELAY_ON, CALL_RELAY_OWN_ADDRESS="10.0.0.5"), UDP, UDP6, None,
+                                        lambda: "10.0.0.5")
     assert not [text for text, _colour in unread if "relays to this host's own address" in text]
     assert unread[-1][1] == "yellow" and "could not be checked" in unread[-1][0]
+
+
+def test_status_asks_the_network_and_docker_nothing_for_a_relay_without_an_own_address():
+    def asked(*_a):
+        raise AssertionError("asked")
+    for env in ({}, RELAY_ON, dict(RELAY_ON, CALL_RELAY_OWN_ADDRESS="127.0.0.1")):
+        dv.call_relay_status_lines(env, UDP, UDP6, FIB, asked, asked)
+    # Nor for an address that is none of this host's: it is refused before the primary address is asked.
+    dv.call_relay_status_lines(dict(RELAY_ON, CALL_RELAY_OWN_ADDRESS="10.0.0.9"), UDP, UDP6, FIB, asked, asked)
 
 
 # `docker ps --format {{.Ports}}`: a container publishing UDP 5353 on every address (both families), one TCP and UDP
@@ -237,10 +251,10 @@ def test_the_udp_ports_containers_publish_on_the_relays_own_address_are_listed()
     # the host sends to its own address): listed, and yellow.
     on = dict(RELAY_ON, CALL_RELAY_OWN_ADDRESS="10.0.0.5")
     only_relay = "\n".join(UDP.splitlines()[:2] + UDP.splitlines()[4:6])
-    text, colour = dv.call_relay_status_lines(on, only_relay, "", FIB, "10.0.0.5", lambda: PORTS)[-1]
+    text, colour = dv.call_relay_status_lines(on, only_relay, "", FIB, lambda: "10.0.0.5", lambda: PORTS)[-1]
     assert colour == "yellow" and "161 (a container publishes it), 5353 (a container publishes it), 6000" in text
     # Docker not asked: said plainly, and yellow, since the list may be short.
-    text, colour = dv.call_relay_status_lines(on, only_relay, "", FIB, "10.0.0.5", lambda: None)[-1]
+    text, colour = dv.call_relay_status_lines(on, only_relay, "", FIB, lambda: "10.0.0.5", lambda: None)[-1]
     assert colour == "yellow" and "host sockets only: the ports containers publish could not be listed" in text
 
 

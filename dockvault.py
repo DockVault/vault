@@ -979,15 +979,16 @@ def host_ipv4_addresses(fib_text):
     return found
 
 
-def call_relay_status_lines(env, udp_text, udp6_text, fib_text=None, primary=None, ports_text=lambda: None):
+def call_relay_status_lines(env, udp_text, udp6_text, fib_text=None, primary=lambda: None, ports_text=lambda: None):
     """What `status` says of the call relay while .env runs it, as (text, colour): a port setting it does not take
     and what it uses instead (yellow), how many of its ports are in use (yellow from three quarters of its range),
     whether it relays to this host's own address, and what listens for UDP there (yellow when anything but the relay
     does). Nothing when the relay is off; the ports and the listeners only where /proc could be read (``udp_text``
     None: not said). It relays to CALL_RELAY_OWN_ADDRESS only as its start script decides: when that is one of this
     host's addresses (``fib_text``, /proc/net/fib_trie) and its primary one (``primary``, host_primary_ipv4); red
-    when it is not, and no claim either way where the host's addresses could not be read. ``ports_text`` is asked,
-    only then, for what containers publish (docker_ports_text)."""
+    when it is not, and no claim either way where the host's addresses could not be read. ``primary`` and
+    ``ports_text`` (what containers publish, docker_ports_text) are asked only then: status asks nothing of the
+    network or of Docker for a relay with no own address."""
     if not call_relay_on(env):
         return []
     lines = [(words, "yellow") for words in relay_port_problems(env)[0]]
@@ -1008,9 +1009,10 @@ def call_relay_status_lines(env, udp_text, udp6_text, fib_text=None, primary=Non
     if addresses is None:
         return lines + [("CALL_RELAY_OWN_ADDRESS is %s: whether the relay uses it could not be checked here (this "
                          "host's addresses are read from /proc)." % own, "yellow")]
-    if own not in addresses or own != primary:
+    found = primary() if own in addresses else None
+    if own not in addresses or own != found:
         why = ("is not an address of this host" if own not in addresses else
-               "is not this host's primary IPv4 address (%s)" % (primary or "none found"))
+               "is not this host's primary IPv4 address (%s)" % (found or "none found"))
         return lines + [("CALL_RELAY_OWN_ADDRESS %s %s, so the relay does not use it: two people who both hide their "
                          "network address cannot reach each other." % (own, why), "red")]
     lines.append(("relays to this host's own address %s over UDP, so two people who both hide their network address "
@@ -7525,7 +7527,7 @@ class DockVault:
         for relay_text, relay_colour in call_relay_status_lines(env, read_proc_text("/proc/net/udp"),
                                                                 read_proc_text("/proc/net/udp6"),
                                                                 read_proc_text("/proc/net/fib_trie"),
-                                                                host_primary_ipv4(), docker_ports_text):
+                                                                host_primary_ipv4, docker_ports_text):
             print(pal.paint("  Call relay: " + relay_text, relay_colour))
         try:
             self._run_dc("ps", capture=False, timeout=30)
