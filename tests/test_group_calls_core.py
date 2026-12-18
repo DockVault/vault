@@ -639,6 +639,30 @@ def test_guests_and_suspended_members_are_told_nothing_of_a_group_call(team, mon
     assert outside_joined and all("actor" not in kw for kw in outside_joined)   # who joined, only to those inside
 
 
+def test_the_started_frame_from_the_route_goes_to_the_members_who_may_take_part_only(team, monkeypatch):
+    """Through the start route: the frame saying a call started goes to the members who may take part (the same
+    people as every other frame), never to a room's guest, an account from outside the vault, a suspended or a locked
+    account, and not to the person who started it."""
+    from app.api import chat_router
+    w = team
+    with _db(w) as db:
+        for uid in (w.eve, w.sid):                       # a guest, and a suspended account, in the conversation
+            db.add(m.ChatMember(conversation_id=w.gid, user_id=uid))
+        db.commit()
+    with w.engine.begin() as c:
+        t = w.md.tables["users"]
+        c.execute(t.update().where(t.c.id == w.hal).values(is_locked=True, locked_until=None))
+    monkeypatch.setattr(chat_router, "_charge", lambda user, limits: None)
+    sent = []
+    monkeypatch.setattr(gc, "nudge", lambda ids, call, event, **kw: sent.append((event, {str(i) for i in ids}, kw)))
+    with _db(w) as db:
+        chat_router.start_group_call(w.gid, chat_router.CallStart(kind="audio", device=tab("adaa")), None,
+                                     current_user=_me(db, w.ada), db=db)
+    [(ids, kw)] = [(ids, kw) for ev, ids, kw in sent if ev == "started"]
+    assert ids == {str(u) for u in (w.bob, w.cy, w.dee, w.fay, w.gus)}
+    assert str(kw["actor"]) == str(w.ada)
+
+
 def test_the_join_route_answers_with_the_people_read_under_the_locks_not_after_the_commit(team, monkeypatch):
     """The route's answer (who this tab offers to) is the view read under the locks. Someone who joins between
     this join's commit and the building of its answer must not be in it, or both would offer to each other."""
