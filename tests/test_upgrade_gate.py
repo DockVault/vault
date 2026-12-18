@@ -986,8 +986,10 @@ def test_a_stage_that_does_not_come_back_stops_the_rest(tmp_path, monkeypatch, c
                         else None)
     monkeypatch.setattr(tool, "_wait_secure_healthy", lambda *a, **k: False)
 
-    tool.update(argparse.Namespace(non_interactive=True, tag="v0.3.0", source=False, yes=True))
+    with pytest.raises(SystemExit) as raised:            # and the update ends in failure, so a script stops too
+        tool.update(argparse.Namespace(non_interactive=True, tag="v0.3.0", source=False, yes=True))
 
+    assert raised.value.code == 1
     assert images == ["ghcr.io/dockvault/vault:v0.2.0"], (
         "the second stage ran after the first failed to come back: %r" % (images,))
     out = capsys.readouterr().out
