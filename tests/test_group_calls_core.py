@@ -433,6 +433,29 @@ def test_a_call_everyone_left_without_a_word_is_ended_by_the_retention_sweep(tea
     assert _in(w, call_id) == []
 
 
+def test_the_pruner_ends_an_abandoned_call_whatever_the_retention_and_while_the_hold_is_on(team, monkeypatch):
+    """Ending a call deletes nothing, so the pruner ends one everyone left without a word on every pass: with the
+    chat kept forever (retention 0, the default), while the chat's window is not known yet, and while the hold switch
+    is on (only the jobs it does not stop are run here)."""
+    from app.core import retention
+    w = team
+    for days, chain in ((0, 30), (30, None)):
+        w.set(RETENTION_DAYS=days)
+        monkeypatch.setattr(cs, "_chain_days", lambda chain=chain: chain)
+        call_id, created, _ = _start(w, w.ada, w.gid)
+        assert created
+        with w.engine.begin() as c:
+            t = w.md.tables["chat_group_calls"]
+            c.execute(t.update().where(t.c.id == call_id)
+                      .values(created_at=datetime.utcnow() - timedelta(minutes=5)))
+        _age_places(w, call_id)
+        for job in retention.JOBS:
+            if job.name.startswith("chat_group_calls") and not job.held:
+                job.run(retention.Pass(w.factory, batch_rows=100))
+        with _db(w) as db:
+            assert db.get(m.ChatGroupCall, call_id).state == gc.ENDED, (days, chain)
+
+
 def test_with_video_calls_off_no_picture_goes_even_while_screen_sharing_is_on(team):
     w = team
     call_id, _, _ = _start(w, w.ada, w.gid)

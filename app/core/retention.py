@@ -664,6 +664,13 @@ def prune_chat_calls(p: Pass) -> JobResult:
     return calls.prune_calls(p)
 
 
+def end_chat_group_calls(p: Pass) -> JobResult:
+    """Group calls everyone left without a word, ended (app/core/group_calls.py). Deletes nothing, so neither the
+    chat's retention nor the hold switch stops it."""
+    from app.core import group_calls
+    return group_calls.end_abandoned_job(p)
+
+
 def prune_chat_group_calls(p: Pass) -> JobResult:
     """The record of ended group calls older than chat_retention_days; none while it is 0 (app/core/group_calls.py)."""
     from app.core import group_calls
@@ -746,6 +753,7 @@ JOBS: list[Job] = [
     Job("notifications", "Notifications older than their window", prune_notifications),
     Job("chat_messages", "Chat messages older than their window", prune_chat_messages, held=True),
     Job("chat_calls", "The record of calls older than the chat's window", prune_chat_calls, held=True),
+    Job("chat_group_calls_ended", "Group calls everyone left without a word, ended", end_chat_group_calls),
     Job("chat_group_calls", "The record of group calls older than the chat's window", prune_chat_group_calls,
         held=True),
     Job("rooms_closing", "Secure rooms whose closing date has come", close_rooms),

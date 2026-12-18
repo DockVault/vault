@@ -499,14 +499,18 @@ def prune_group_calls(p, *, model=None):
         return retention.JobResult()
     if not days:
         return retention.JobResult()
-    db = p.session_factory()
-    try:
-        end_abandoned(db, p.now)
-    finally:
-        db.close()
     cut = p.now - timedelta(days=days)
     return p.delete_in_batches(model, retention.deletable(model, p.now, model.created_at < cut, model.state == ENDED),
                                model.created_at)
+
+
+def end_abandoned_job(p):
+    """The pruner's job: end the calls everyone left without a word (end_abandoned). It deletes nothing, so it runs on
+    every pass: whatever the chat's retention (kept while it is 0, the default), and while the hold switch is on."""
+    from app.core import retention
+    with p.transaction() as db:
+        end_abandoned(db, p.now)
+    return retention.JobResult()
 
 
 def end_abandoned(db, now) -> int:
