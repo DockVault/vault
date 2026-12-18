@@ -83,6 +83,16 @@
 .group-call-mic .icon { width: 12px; height: 12px; color: #fca5a5; }
 .group-call-mic[hidden], .group-call-weak[hidden] { display: none; }
 .group-call-weak { color: var(--call-dim); }
+/* A pair that cannot connect: what happened and one button, over the tile. */
+.group-call-unreachable {
+    position: absolute; left: .5rem; right: .5rem; top: .5rem;
+    display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .6rem;
+    padding: .45rem .6rem; border-radius: 10px;
+    background: rgba(15, 23, 32, .88); border: 1px solid var(--call-line);
+    font-size: var(--text-xs, .75rem); color: var(--call-text);
+}
+.group-call-unreachable[hidden] { display: none; }
+.group-call-stage.is-mini .group-call-unreachable { top: .25rem; left: .25rem; right: .25rem; padding: .3rem .4rem; }
 
 /* The small window: the call keeps going while its person reads and writes in the chat. */
 .group-call-stage.is-mini {

@@ -7,6 +7,7 @@ Real browsers, each with a fake microphone and camera:
   * when both sides of a pair offer at once, one offer stands (the same rule on both sides) and the pair connects;
     the offer that lost, reaching the other side late, is not applied;
   * an offer that is lost is offered again, more than once, until the pair connects;
+  * a pair that cannot connect says so on the tile, on both sides, and its button starts the pair over;
   * with video calls turned off, a group call still connects, with sound and no picture line sent;
   * group calls turned off during a call: the pages leave, and the call ends rather than staying open.
 """
@@ -20,7 +21,7 @@ from _chat_settings_live import put_chat_setting
 from conftest import ApiClient, BASE_URL, unique
 from test_api_calls import calls_on  # noqa: F401
 from test_api_group_calls import _set_group_calls, group_calls_on  # noqa: F401
-from test_ui_group_calls import _mesh, _open, _page, _sound_flows, browsers, trio  # noqa: F401
+from test_ui_group_calls import TRACKS, _mesh, _open, _page, _sign_in, _sound_flows, browsers, trio  # noqa: F401
 
 pytestmark = pytest.mark.ui
 
@@ -321,6 +322,75 @@ def _set_call_video(admin, value):
     while sum(admin.get("/chat/calls/config").json().get("video") is value for _ in range(4)) < 4:
         assert time.monotonic() < end, f"video calls were not turned {'on' if value else 'off'}"
         time.sleep(0.5)
+
+
+def _clocked_page(browser, user, errors):
+    """A page as _page makes it, whose own clock the test can move forward (time also flows as usual)."""
+    ctx = browser.new_context(base_url=BASE_URL, permissions=["microphone", "camera"])
+    ctx.add_init_script(TRACKS)
+    page = ctx.new_page()
+    page.clock.install()
+    page.on("console", lambda m: errors.append(f"{user['_username']}: {m.text}") if m.type == "error" else None)
+    page.on("pageerror", lambda e: errors.append(f"{user['_username']}: {e}"))
+    _sign_in(page, user)
+    return page
+
+
+def test_a_pair_that_cannot_connect_says_so_on_the_tile_and_its_button_tries_again(browsers, trio):
+    """Every answer ada sends to bob is lost on the way, so their pair never connects. bob, who offers, tries again
+    three times and gives up; ada, who answers, gives up once no new offer has come for a while. Each page then
+    says plainly, on the other person's tile, that it cannot reach them, with one button. The network is then fine
+    again: ada's button starts the pair over, bob's page takes her new connection, and they talk."""
+    ada, bob, _ = trio
+    title, _ = _team(trio)
+    errors = []
+    a, b = (_clocked_page(br, u, errors) for br, u in zip(browsers[:2], trio[:2]))
+    for p in (a, b):
+        _open(p, title)
+    lost = []
+
+    def drop_answers(route):
+        try:
+            data = json.loads(route.request.post_data or "{}").get("data") or {}
+        except ValueError:
+            data = {}
+        if data.get("type") == "answer":
+            lost.append(1)
+            route.fulfill(status=200, content_type="application/json", body="{}")   # gone, as on a bad network
+            return
+        route.continue_()
+    a.route("**/chat/group-calls/*/signal", drop_answers)
+    _start(a)
+    _join_button(b).click()
+    expect(b.locator(".group-call-stage")).to_be_visible(timeout=15000)
+    end = time.monotonic() + 15
+    while not lost:
+        assert time.monotonic() < end, "ada never answered"
+        a.wait_for_timeout(100)
+
+    bob_sees = b.locator(f".group-call-tile[data-user='{ada['id']}'] .group-call-unreachable")
+    ada_sees = a.locator(f".group-call-tile[data-user='{bob['id']}'] .group-call-unreachable")
+    expect(bob_sees).to_be_hidden()
+    for _ in range(4):                               # three retries 20 s apart, then the fourth period gives up
+        b.clock.fast_forward(21000)
+        b.wait_for_timeout(1500)                     # the retry reads the settings and offers, in real time
+    expect(bob_sees).to_be_visible(timeout=10000)
+    expect(bob_sees).to_contain_text(f"Can't reach {ada['_username']}.")
+    assert len(lost) >= 4                            # ada answered each offer; each answer was lost
+    expect(ada_sees).to_be_hidden()
+    a.clock.fast_forward(61000)                      # no new offer for a minute: ada gives up too
+    expect(ada_sees).to_be_visible(timeout=10000)
+    expect(ada_sees).to_contain_text(f"Can't reach {bob['_username']}.")
+    assert a.locator(".group-call-unreachable button").count() == 1
+
+    a.unroute("**/chat/group-calls/*/signal")
+    ada_sees.get_by_role("button", name=f"Try again to reach {bob['_username']}").click()
+    _connected_within([a, b], 30)
+    expect(ada_sees).to_be_hidden()
+    expect(bob_sees).to_be_hidden()
+    _sound_flows(a)
+    _sound_flows(b)
+    assert [e for e in errors if "Failed to load resource" not in e] == [], errors
 
 
 def test_with_video_calls_off_a_group_call_connects_with_sound(browsers, trio, admin):

@@ -13,6 +13,9 @@
  * - A reload or a second window moves the person's place to the new tab; the others drop the old connection and take
  *   the new one's offer.
  * - Leaving (or closing the tab) closes every connection at once, so the relay frees what it held for them.
+ * - A pair that cannot connect (the side that offers has tried again MAX_RETRIES times; the side that answers has
+ *   had no new offer for GIVE_UP_MS) says so on that person's tile, with a button that starts the pair over: a new
+ *   connection from this side, which the other side takes in place of its own.
  * - Each connection a page makes has a number, higher than any before it, sent with each of its setup messages: an
  *   offer from a connection the other side has already closed (it crossed another offer on the way) is not applied,
  *   and one from a newer connection replaces the old one.
@@ -37,6 +40,9 @@
     // many times in a row; a connection that comes up starts the count again.
     const CONNECT_MS = 20000;
     const MAX_RETRIES = 3;
+    // The side that answers gives a pair up after this long without connecting or a new offer (the side that offers
+    // offers again within two CONNECT_MS while it has retries left).
+    const GIVE_UP_MS = 3 * CONNECT_MS;
     // Frames that arrive for the call this tab is joining, before the join's answer gives its id.
     const QUEUE_MAX = 200;
 
@@ -509,8 +515,8 @@
         const peer = {
             userId, device, pc, dc: null, stream: new MediaStream(), pending: [], chain: Promise.resolve(),
             state: { mic: true, cam: false }, connected: false, retries: 0, offerer: false, outbox: [],
-            createdAt: Date.now(), gen: ++connections, remoteGen: null,
-            flushTimer: null, connectTimer: null,
+            createdAt: Date.now(), gen: ++connections, remoteGen: null, unreachable: false,
+            flushTimer: null, connectTimer: null, giveUpTimer: null,
         };
         peer.dc = pc.createDataChannel('state', { negotiated: true, id: 0 });
         peer.dc.onopen = () => sendState(call, peer);
@@ -540,7 +546,15 @@
         pc.onconnectionstatechange = () => {
             const s = pc.connectionState;
             peer.connected = s === 'connected';
-            if (s === 'connected') { peer.retries = 0; peer.waitedOnce = false; clearTimeout(peer.connectTimer); peer.connectTimer = null; }
+            if (s === 'connected') {
+                peer.retries = 0;
+                peer.waitedOnce = false;
+                peer.unreachable = false;
+                clearTimeout(peer.connectTimer);
+                peer.connectTimer = null;
+                clearTimeout(peer.giveUpTimer);
+                peer.giveUpTimer = null;
+            }
             if (s === 'failed') retry(call, peer);
             render(call);
         };
@@ -577,6 +591,7 @@
     function closePeer(peer) {
         if (peer.flushTimer) { clearTimeout(peer.flushTimer); peer.flushTimer = null; }
         if (peer.connectTimer) { clearTimeout(peer.connectTimer); peer.connectTimer = null; }
+        if (peer.giveUpTimer) { clearTimeout(peer.giveUpTimer); peer.giveUpTimer = null; }
         try { if (peer.dc) peer.dc.close(); } catch (_) { /* closed */ }
         try { if (peer.pc) peer.pc.close(); } catch (_) { /* closed */ }
     }
@@ -661,8 +676,13 @@
     }
 
     function retry(call, peer) {
-        if (!peer.offerer || peer.retries >= MAX_RETRIES) return;
+        if (!peer.offerer) return;
         if (G.call !== call || call.people.get(peer.userId) !== peer) return;
+        if (peer.retries >= MAX_RETRIES) {
+            // Tried enough: the tile says so, with a button to start the pair over.
+            if (!peer.connected) { peer.unreachable = true; render(call); }
+            return;
+        }
         peer.retries += 1;
         (async () => {
             // The settings read again first: an offer with a picture, once video calls were turned off, is refused.
@@ -676,6 +696,33 @@
         watchConnect(call, peer);
     }
 
+    // The side that answers: a pair not connected GIVE_UP_MS after the last offer is given up (the tile says so).
+    function watchAnswered(call, peer) {
+        if (peer.giveUpTimer) clearTimeout(peer.giveUpTimer);
+        peer.giveUpTimer = setTimeout(() => {
+            peer.giveUpTimer = null;
+            if (G.call !== call || call.people.get(peer.userId) !== peer || peer.connected) return;
+            peer.unreachable = true;
+            render(call);
+        }, GIVE_UP_MS);
+    }
+
+    // The button on the tile of someone this page cannot reach: this side starts the pair over with a new
+    // connection, which offers (the other side takes it in place of its own, given up or not).
+    function reconnect(call, userId) {
+        const old = call.people.get(userId);
+        if (G.call !== call || !old) return;
+        closePeer(old);
+        old.unreachable = false;
+        old.connected = false;
+        render(call);
+        // The closed connection frees what the relay held for it first.
+        call.timers.push(setTimeout(() => {
+            if (G.call !== call || call.people.get(userId) !== old) return;     // they started over meanwhile
+            offer(call, addPeer(call, userId, old.device, true));
+        }, RELEASE_MS));
+    }
+
     async function onSignal(ev) {
         const call = G.call;
         if (!call || ev.call_id !== call.id || ev.to_device !== DEVICE) return;
@@ -687,6 +734,13 @@
         const stale = () => gen !== null && peer.remoteGen !== null && gen < peer.remoteGen;
         if (data.type === 'offer') {
             if (peer && peer.device !== ev.device) { releasePeer(call, from); peer = null; }
+            // This side's connection is closed (started over) or given up: theirs is taken, whatever state it is in.
+            if (peer && (peer.unreachable || peer.pc.signalingState === 'closed')) {
+                closePeer(peer);
+                call.people.delete(from);
+                call.released.set(from, Date.now());
+                peer = null;
+            }
             if (peer && gen !== null && peer.remoteGen !== null) {
                 // From a connection of theirs older than the one this side is paired with: they closed it (it lost
                 // when two offers crossed, and was on its way meanwhile). Applied, it would cut the pair off.
@@ -735,6 +789,7 @@
                 const a = await peer.pc.createAnswer();
                 await peer.pc.setLocalDescription(a);
                 send(call, peer, { type: 'answer', sdp: peer.pc.localDescription.sdp });
+                if (!peer.offerer && !peer.connected) watchAnswered(call, peer);
             } catch (_) { /* the offerer restarts */ }
             return;
         }
@@ -867,6 +922,19 @@
         weak.hidden = true;
         cap.append(name, mic, weak);
         tile.append(video, avatar, cap);
+        // The pair cannot connect: said plainly, with one button that tries that pair again.
+        let note = null;
+        if (!self) {
+            const who = nameOf(call.conversationId, userId);
+            note = el('div', 'group-call-unreachable');
+            note.setAttribute('role', 'status');
+            note.appendChild(el('span', null, `Can't reach ${who}. Try again, or leave the call and join again.`));
+            const again = smallButton('btn btn-sm btn-secondary group-call-again', 'Try again', null, () => reconnect(call, userId));
+            again.setAttribute('aria-label', `Try again to reach ${who}`);
+            note.appendChild(again);
+            note.hidden = true;
+            tile.appendChild(note);
+        }
         let audio = null;
         if (!self) {
             audio = el('audio', 'group-call-audio');
@@ -874,7 +942,7 @@
             tile.appendChild(audio);
         }
         call.grid.appendChild(tile);
-        const t = { tile, video, avatar, mic, weak, audio };
+        const t = { tile, video, avatar, mic, weak, audio, note };
         if (self) {
             video.srcObject = call.local;
             video.classList.add('is-mirror');
@@ -899,7 +967,8 @@
             t.video.hidden = !showPicture;
             t.avatar.hidden = showPicture;
             t.mic.hidden = peer.state.mic;
-            t.weak.hidden = peer.connected;
+            t.weak.hidden = peer.connected || peer.unreachable;
+            t.note.hidden = !peer.unreachable;
             t.tile.classList.toggle('is-connected', peer.connected);
         });
         const self = call.tiles.get('self');
