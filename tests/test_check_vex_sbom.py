@@ -312,6 +312,8 @@ def test_the_arch_is_read_from_the_qualifiers_alone():
                        ("pkg:apk/alpine/busybox@1.37.0-r32?ARCH=x86_64", "x86_64"),
                        ("pkg:apk/alpine/busybox@1.37.0-r32?distro=alpine-3.24.4", None),
                        ("pkg:apk/alpine/busybox@1.37.0-r32#arch=aarch64", None),
+                       # A subpath comes after the qualifiers: a "?" behind the "#" is part of it.
+                       ("pkg:apk/alpine/busybox@1.37.0-r32#sub?arch=aarch64", None),
                        ("pkg:apk/alpine/busybox@1.37.0-r32?arch=", None),
                        ("pkg:apk/alpine/busybox@1.37.0-r32", None)):
         assert _CHECK.purl_arch(purl) == arch, purl

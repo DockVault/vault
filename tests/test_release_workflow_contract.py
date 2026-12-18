@@ -707,7 +707,7 @@ def test_a_release_whose_matrix_declares_every_release_passes(tmp_path):
 
 
 def test_the_changelog_link_never_compares_with_a_release_that_was_not_published(tmp_path):
-    """A release tagged whose run failed is in the matrix with notes that begin "Not published"; the page of
+    """A release tagged whose run failed is in the matrix with notes that begin "Not published."; the page of
     the release after it compares with the last one people could install, not with the tag that never
     shipped."""
     history = _History(tmp_path / "unpublished")
@@ -715,7 +715,7 @@ def test_the_changelog_link_never_compares_with_a_release_that_was_not_published
     history.commit("0.1.1")
     declared = {**history.released, "0.1.2": "2026-01-03"}
     matrix = _matrix(declared)
-    matrix["versions"]["0.1.1"]["notes"] = "Not published: its release run stopped at a test."
+    matrix["versions"]["0.1.1"]["notes"] = "Not published. Its release run stopped at a test."
     matrix["versions"]["0.1.1"]["support"] = {"eol": True, "secure": True}
     history.commit("0.1.2", matrix=matrix)
     history.push()

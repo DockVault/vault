@@ -63,9 +63,9 @@ cvss4 = _load_cvss4()
 # - the documentation site, which reads main's copy at request time: 512 KiB.
 # A reader handed a larger file falls back silently and loses every advisory with it, so the cap
 # keeps a 64 KiB margin below the smallest of them, and the test's warning line (four fifths of
-# this cap since 0.39.1, three quarters before) comes well before the cap itself. 256 KiB until 0.33.0, whose eight advisories took the
-# file to about 284 KB. That is still small enough that a runaway or hostile file cannot make the
-# parser the problem.
+# this cap since 0.39.1, three quarters before) comes well before the cap itself. 256 KiB until
+# 0.33.0, whose eight advisories took the file to about 284 KB. That is still small enough that a
+# runaway or hostile file cannot make the parser the problem.
 MAX_BYTES = 448 * 1024
 # 2 adds a required per-version `support` block (lifecycle: end-of-life, security posture, and
 # optional extended-support end dates). A schema_version-1 file has no such block and would leave
@@ -674,8 +674,8 @@ def _validate_lines(lines: object, versions: dict, advisories: dict) -> None:
     ONE_LINE_FROM on follows yet keeps the earlier promise. A line that a line from NEWEST_ONLY_FROM
     on follows first has no days at all: it ends on the day that line's first release ships, never
     later and never earlier. A line's first release is its first published one: a release tagged but
-    never published is declared with notes beginning "Not published.", and the next patch number of
-    its line ships the line. And an advisory that leaves the newest
+    never published is declared with notes beginning "Not published.", and the line's first published
+    release ships it. And an advisory that leaves the newest
     release of a line affected while that line was still supported (on the advisory's `published`
     date) must say what to do meanwhile: while a line is supported its operators need a fix or a
     mitigation, and without a fix the mitigation is all they have.

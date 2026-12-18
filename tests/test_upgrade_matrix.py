@@ -1616,6 +1616,19 @@ def test_the_committed_matrix_holds_its_vulnerability_invariants():
                 f"{ver}:{v['advisory']} disagrees with its advisory")
 
 
+def test_the_gate_and_the_validator_read_not_published_the_same_way(tmp_path):
+    """The release gate's list of unpublished tags and the validator's first published release read one
+    marker: a note beginning "Not published, as it turned out, ..." is a published release to both.
+    Mutation: the gate's own shorter prefix: caught."""
+    versions = {"1.0.0": {"notes": "Not published. Tagged, never built."},
+                "1.0.1": {"notes": "Not published, as it turned out, until the next day."},
+                "1.0.2": {"notes": "Published."}}
+    path = tmp_path / "upgrade-matrix.json"
+    path.write_text(json.dumps({"versions": versions}), encoding="utf-8")
+    assert gate._unpublished(path) == {"1.0.0"}
+    assert um._first_published(["1.0.0", "1.0.1", "1.0.2"], versions) == "1.0.1"
+
+
 # Where the committed matrix's size is looked at again (below): four fifths of the validator's cap.
 WARNING_LINE = um.MAX_BYTES * 4 // 5
 
@@ -1647,7 +1660,8 @@ def test_the_committed_matrix_stays_well_inside_what_its_readers_will_read():
     # it repeats the five conditions of the edge into 0.39.0: about 6 KB more, on a file 3 KB under the
     # old line. No lever was left that does not rewrite history while 0.33 to 0.35 are supported (until
     # 2026-12-27): the short form can rise only to 0.33.8 (about 0.6 KB), as the older host tools' list
-    # still reaches it. The new line stays about 90 KiB under every reader's limit. Once 0.33 to 0.35
+    # still reaches it. The new line stays almost 90 KiB under the smallest of those limits, the
+    # validator's. Once 0.33 to 0.35
     # end, the short form can rise, or end-of-life lines can be archived, and the line goes back to
     # three quarters.
     size = MATRIX_PATH.stat().st_size
@@ -1657,7 +1671,7 @@ def test_the_committed_matrix_stays_well_inside_what_its_readers_will_read():
     # inside the warning line, with room for a few more.
     assert um.MAX_BYTES <= 512 * 1024 - 64 * 1024
     assert 240_000 < WARNING_LINE < um.MAX_BYTES
-    assert 512 * 1024 - WARNING_LINE > 90 * 1024
+    assert um.MAX_BYTES - WARNING_LINE > 88 * 1024
 
 
 def test_the_shapes_a_real_non_trivial_upgrade_will_need_are_accepted():

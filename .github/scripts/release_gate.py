@@ -360,20 +360,19 @@ def _place_release(
     return placement, frozenset(in_scope)
 
 
-UNPUBLISHED_PREFIX = "Not published"
-
-
 def _unpublished(path: Path) -> frozenset[str]:
-    """The versions the upgrade matrix says were tagged but never published (their notes begin "Not
-    published"). Read without validating: the matrix is validated after placement, and refused there if it
-    is broken, so a file that cannot be read here gives an empty set rather than a second error."""
+    """The versions the upgrade matrix says were tagged but never published: their notes begin with the
+    validator's marker (upgrade_matrix.NOT_PUBLISHED), so the two never disagree about a release. Read
+    without validating: the matrix is validated after placement, and refused there if it is broken, so a
+    file that cannot be read here gives an empty set rather than a second error."""
+    marker = _upgrade_matrix_module().NOT_PUBLISHED
     try:
         versions = json.loads(path.read_text(encoding="utf-8")).get("versions") or {}
     except (OSError, ValueError, AttributeError):
         return frozenset()
     return frozenset(v for v, entry in versions.items()
                      if isinstance(entry, dict) and isinstance(entry.get("notes"), str)
-                     and entry["notes"].startswith(UNPUBLISHED_PREFIX))
+                     and entry["notes"].startswith(marker))
 
 
 def line_support_warning(data: dict, version: str, today: datetime.date) -> str | None:

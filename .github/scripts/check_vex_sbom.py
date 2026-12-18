@@ -60,9 +60,12 @@ class Stale(NamedTuple):
 
 def purl_arch(purl: str) -> str | None:
     """The ``arch`` qualifier of a package URL, or None when it names none."""
-    if not isinstance(purl, str) or "?" not in purl:
+    if not isinstance(purl, str):
         return None
-    for pair in purl.split("#", 1)[0].split("?", 1)[1].split("&"):
+    head = purl.split("#", 1)[0]  # a subpath follows the qualifiers, and a "?" in it is not one
+    if "?" not in head:
+        return None
+    for pair in head.split("?", 1)[1].split("&"):
         key, _, value = pair.partition("=")
         if key.lower() == "arch" and value:
             return unquote(value)

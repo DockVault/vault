@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def _unpublished():
     versions = json.loads((ROOT / "docs" / "upgrade-matrix.json").read_text(encoding="utf-8"))["versions"]
-    return sorted(v for v, entry in versions.items() if str(entry.get("notes") or "").startswith("Not published"))
+    return sorted(v for v, entry in versions.items() if str(entry.get("notes") or "").startswith("Not published."))
 
 
 def test_the_matrix_still_says_which_releases_were_not_published():
