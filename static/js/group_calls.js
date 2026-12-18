@@ -503,8 +503,10 @@
         const call = G.call;
         if (!call) return;
         finish(call);
-        if (call.id) {
-            try { await post(`/chat/group-calls/${encodeURIComponent(call.id)}/leave`, { device: DEVICE }); } catch (_) { /* it ends by itself */ }
+        // Left while the join is on its way: the place it takes is left too (a call just started has no id yet).
+        const id = call.id || call.asked;
+        if (id) {
+            try { await post(`/chat/group-calls/${encodeURIComponent(id)}/leave`, { device: DEVICE }); } catch (_) { /* it ends by itself */ }
         }
         if (why) toast(why, 'info');
         refreshCard(call.conversationId);

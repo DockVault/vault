@@ -14,7 +14,8 @@ Real browsers, each with a fake microphone and camera:
   * a camera the browser may not use, or one another app is using: one joins with sound only;
   * a microphone unplugged during the call gives way to the browser's other one; with none left, the pair can still
     be started over;
-  * closing the tab frees the place at once, also while its join is on the way;
+  * closing the tab frees the place at once, also while its join is on the way, and so does Leave pressed then; a
+    join waiting on the microphone can be left at once;
   * with network addresses hidden, a connection made while the settings are read again still uses the relay only;
   * with video calls turned off, a group call still connects, with sound and no picture line sent;
   * group calls turned off during a call: the pages leave, and the call ends rather than staying open.
@@ -613,6 +614,45 @@ def test_a_join_waiting_on_the_microphone_can_be_left_at_once(browsers, trio):
     b.wait_for_timeout(1000)
     assert joins == []
     expect(_join_button(b)).to_be_visible()
+    assert errors == [], errors
+
+
+def test_leaving_while_the_join_is_on_its_way_frees_the_place_at_once(browsers, trio):
+    """bob presses Join; the join reaches the vault but its answer is slow. He presses Leave meanwhile: the page says
+    it leaves the call it was joining, so the place frees at once rather than after 45 s of silence."""
+    ada, bob, _ = trio
+    title, conv_id = _team(trio)
+    errors = []
+    a, b = (_page(br, u, errors) for br, u in zip(browsers[:2], trio[:2]))
+    for p in (a, b):
+        _open(p, title)
+    _start(a)
+    c = ApiClient(BASE_URL)
+    c.login(ada["_username"], ada["_password"])
+
+    def people():
+        return {p["user_id"] for p in c.get(f"/chat/conversations/{conv_id}/group-call").json()["call"]["people"]}
+    b.evaluate(r"""() => {
+        const real = window.fetch;
+        window.fetch = function (input) {
+            const sent = real.apply(this, arguments);
+            const url = typeof input === 'string' ? input : input.url;
+            if (!/\/chat\/group-calls\/[^/]+\/join$/.test(url)) return sent;
+            sent.catch(() => {});
+            return new Promise(() => {});                     // the answer never comes
+        };
+    }""")
+    _join_button(b).click()
+    end = time.monotonic() + 10
+    while people() != {ada["id"], bob["id"]}:              # the join took bob's place
+        assert time.monotonic() < end, "bob's join did not take a place"
+        a.wait_for_timeout(200)
+    b.locator(".group-call-card").get_by_role("button", name="Leave").click()
+    left = time.monotonic()
+    while people() != {ada["id"]}:
+        assert time.monotonic() - left < 10, "bob's place was not freed"
+        a.wait_for_timeout(200)
+    assert not b.evaluate("() => window.GroupCalls.inCall()")
     assert errors == [], errors
 
 
