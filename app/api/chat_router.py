@@ -878,10 +878,12 @@ def group_call_deleted(db, gone, request=None, *, second_factor=True) -> None:
 
 
 def _group_joined(user, view) -> JSONResponse:
-    """The answer to a start or join: the call as read under its locks (the people this tab offers to), and the relay's
-    servers, only to someone that view has in the call."""
+    """The answer to a start or join: the call as read under its locks (the people this tab offers to), the relay's
+    servers, only to someone that view has in the call, and whether every connection goes through the relay (the
+    setting as it stands now: a page's own copy may be older)."""
     ice = calls.ice_servers(user, relay=True) if view and view.get("you_in") else []
-    return JSONResponse({"call": view, "ice_servers": ice}, headers={"Cache-Control": "no-store"})
+    return JSONResponse({"call": view, "ice_servers": ice, "relay_only": calls.relay_only()},
+                        headers={"Cache-Control": "no-store"})
 
 
 @router.post("/chat/conversations/{conversation_id}/group-call")
@@ -982,7 +984,8 @@ def leave_group_call(call_id: uuid.UUID, body: CallDevice, request: Request,
 def group_call_alive(call_id: uuid.UUID, body: CallDevice, request: Request,
                      current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """This tab is still in the call. Answers the call as it stands (who is in it), so a tab that missed a frame
-    catches up."""
+    catches up, and whether every connection goes through the relay now (turned on during the call: the page's next
+    connections do)."""
     _group_ready(current_user)
     _charge(current_user, calls.ALIVE_LIMIT)
     try:
@@ -1004,7 +1007,7 @@ def group_call_alive(call_id: uuid.UUID, body: CallDevice, request: Request,
     if out.outsider:
         # No longer a member: taken out above, and told no more of the call than anyone outside it.
         _raise(chat.ChatError(404, group_calls.NOT_FOUND))
-    return {"call": group_calls.call_dict(db, out.call, current_user.id)}
+    return {"call": group_calls.call_dict(db, out.call, current_user.id), "relay_only": calls.relay_only()}
 
 
 @router.get("/chat/group-calls/{call_id}/ice")

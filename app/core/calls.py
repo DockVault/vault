@@ -564,6 +564,11 @@ def has_relay() -> bool:
                 and (getattr(settings, "call_turn_secret", "") or ""))
 
 
+def relay_only() -> bool:
+    """Every call goes through the relay ("Hide network addresses in calls", with a relay set up)."""
+    return bool(cs.value(cs.CALL_RELAY_ONLY)) and has_relay()
+
+
 def config(user) -> dict:
     """What a page needs to place and take calls."""
     why = refusal(user)
@@ -572,7 +577,7 @@ def config(user) -> dict:
         "reason": why,
         "video": bool(cs.value(cs.CALL_VIDEO)),
         "screen_share": bool(cs.value(cs.CALL_SCREEN)),
-        "relay_only": bool(cs.value(cs.CALL_RELAY_ONLY)) and has_relay(),
+        "relay_only": relay_only(),
         "relay": has_relay(),
         "ice_servers": ice_servers(user) if why is None else [],
         "ring_seconds": RING_SECONDS,

@@ -17,7 +17,8 @@ Real browsers, each with a fake microphone and camera:
   * closing the tab frees the place at once, also while its join is on the way, and so does Leave pressed then; a
     join waiting on the microphone can be left at once;
   * with network addresses hidden, a connection made while the settings are read again still uses the relay only,
-    and so does a call begun with settings read before they were hidden;
+    and so does a call begun with settings read before they were hidden, and each connection made once the vault's
+    answers say they were hidden during the call;
   * with video calls turned off, a group call still connects, with sound and no picture line sent;
   * group calls turned off during a call: the pages leave, and the call ends rather than staying open;
   * a call that ended before its start's answer reached the page closes as the answer comes.
@@ -895,6 +896,52 @@ def test_with_network_addresses_hidden_just_now_a_call_begun_with_older_settings
         .map((p) => p.pc.getConfiguration().iceTransportPolicy)""")
     assert policies == ["relay", "relay"], policies
     a.unroute("**/chat/calls/config")
+    assert [e for e in errors if "Failed to load resource" not in e] == [], errors
+
+
+# A connection's way, on a page: only through the relay ('relay'), or any ('all').
+POLICY = "(id) => window.GroupCalls._state.call.people.get(id).pc.getConfiguration().iceTransportPolicy"
+
+
+def test_network_addresses_hidden_during_a_call_reach_its_pages_with_the_vaults_answers(browsers, trio):
+    """ada and bob are in a call, with network addresses shown, when an administrator turns on "Hide network addresses
+    in calls". The settings the pages hold, and read again, still say otherwise (read before the change); the vault's
+    answers say it. cyd's page learns it from the answer to her join: each connection it makes goes through the relay
+    only. ada's page learns it from the answer to its next word that it is there: the connection it then makes to cyd
+    goes through the relay only too."""
+    ada, bob, cyd = trio
+    title, _ = _team(trio)
+    errors = []
+    a, b, d = (_page(br, u, errors) for br, u in zip(browsers, trio))
+    for p in (a, b, d):
+        _open(p, title)
+    _start(a)
+    _join_button(b).click()
+    _connected_within([a, b], 20)
+
+    def answered(relay_only):
+        def fulfil(route):
+            resp = route.fetch()
+            body = resp.json()
+            body["relay_only"] = relay_only
+            route.fulfill(response=resp, body=json.dumps(body))
+        return fulfil
+    for p in (a, d):
+        p.route("**/chat/calls/config", answered(False))           # the settings as read before the change
+    a.route("**/chat/group-calls/*/alive", answered(True))           # as the vault answers with the setting on
+    d.route("**/chat/group-calls/*/join", answered(True))
+    with a.expect_response("**/chat/group-calls/*/alive"):
+        a.evaluate("() => window.dispatchEvent(new Event('dockvault:catch-up'))")    # ada's page says it is there
+    _join_button(d).click()
+    d.wait_for_function("() => !!window.GroupCalls._state.call && window.GroupCalls._state.call.people.size === 2",
+                        timeout=15000)
+    assert [d.evaluate(POLICY, ada["id"]), d.evaluate(POLICY, bob["id"])] == ["relay", "relay"]
+    a.wait_for_function("(id) => !!window.GroupCalls._state.call.people.get(id)", arg=cyd["id"], timeout=15000)
+    assert a.evaluate(POLICY, cyd["id"]) == "relay"
+    for p in (a, d):
+        p.unroute("**/chat/calls/config")
+    a.unroute("**/chat/group-calls/*/alive")
+    d.unroute("**/chat/group-calls/*/join")
     assert [e for e in errors if "Failed to load resource" not in e] == [], errors
 
 

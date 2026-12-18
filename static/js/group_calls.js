@@ -435,7 +435,8 @@
             queue: [], queueFull: false, warned: false, moves: [],
             // The calls of this conversation told as ended while the answer was on its way.
             ended: new Set(),
-            // Network addresses hidden when the call began: every connection of this call goes through the relay,
+            // Network addresses hidden when the call began, or since (the answers to the join and to each word that
+            // the tab is there say so): every connection of this call made from then on goes through the relay,
             // whatever the settings read later say (or while they are read again).
             relayOnly: !!cfg.relay_only,
         };
@@ -484,6 +485,7 @@
             refreshCard(call.conversationId);
             return;
         }
+        if (out.relay_only) call.relayOnly = true;
         if (Array.isArray(out.ice_servers) && out.ice_servers.length) call.ice = out.ice_servers;
         G.dismissed.delete(call.id);
         buildStage(call);
@@ -575,6 +577,7 @@
             return;
         }
         if (G.call !== call || !out || !out.call) return;
+        if (out.relay_only) call.relayOnly = true;      // hidden during the call: the next connections use the relay
         const c = out.call;
         if (c.state !== 'active') { finish(call); toast('The group call ended.', 'info'); return; }
         const mine = (c.people || []).find((p) => String(p.user_id) === me());

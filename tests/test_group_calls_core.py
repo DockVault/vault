@@ -735,6 +735,32 @@ def test_the_relay_credential_goes_only_to_someone_in_the_call(team):
         assert e.value.status == 409
 
 
+def test_the_answers_to_a_join_and_to_a_tab_in_the_call_say_whether_network_addresses_are_hidden(team, monkeypatch):
+    """An administrator turns on "Hide network addresses in calls" while ada's page holds settings read before. The
+    answers to a start, a join and a tab saying it is there carry the setting as it stands, so the page's connections
+    from then on go through the relay; with no relay set up, the setting hides nothing, and the answers say so."""
+    import json
+
+    from app.api import chat_router
+    w = team
+    route, _rows, _sent = _routes(w, monkeypatch)
+    monkeypatch.setattr(calls, "has_relay", lambda: True)
+
+    def said(answer):
+        return (json.loads(answer.body) if hasattr(answer, "body") else answer)["relay_only"]
+    assert said(route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("adaa")),
+                      who=w.ada)) is False
+    call_id = _in_call(w)
+    w.set(CALL_RELAY_ONLY=True)
+    assert said(route(chat_router.join_group_call, call_id, chat_router.CallDevice(device=tab("bobb")),
+                      who=w.bob)) is True
+    assert said(route(chat_router.group_call_alive, call_id, chat_router.CallDevice(device=tab("adaa")),
+                      who=w.ada)) is True
+    monkeypatch.setattr(calls, "has_relay", lambda: False)
+    assert said(route(chat_router.group_call_alive, call_id, chat_router.CallDevice(device=tab("adaa")),
+                      who=w.ada)) is False
+
+
 def test_a_call_swept_to_its_end_by_a_new_start_is_reported_to_be_told_and_audited(team):
     w = team
     call_id, _, _ = _start(w, w.ada, w.gid)

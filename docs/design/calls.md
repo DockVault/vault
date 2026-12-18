@@ -171,7 +171,9 @@ again within 15 s.
   microphone=(self), camera=(self), display-capture=(self)`; no frame of another origin may.
 - **Privacy**: peer to peer, each browser learns the other's network address (the candidates it is told). Turn on
   "Hide network addresses in calls" (with the relay) to stop that. Each browser applies it to itself (it gathers and
-  sends relay addresses only); the server does not inspect candidates for it. A person who changes their own page can
+  sends relay addresses only); the server does not inspect candidates for it. A group call's page reads the setting as
+  the call begins, and the answers to its join and to each word that it is there carry it as it stands: a connection
+  made after it is turned on goes through the relay, one made before keeps its way until it is set up again. A person who changes their own page can
   reveal their own address, never learn the other's: the other's page still sends only the relay's. The audit log records each call's end: the
   conversation, audio or video, how it ended and its length. The relay's container log records no session, no
   allocation and no amount at the level it runs at. It does record, as errors, two kinds of line (read from the
