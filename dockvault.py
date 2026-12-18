@@ -2776,6 +2776,8 @@ TLS_DIR = "tls"
 # tls/ (the authority's key), the authority's certificate (mounted into the vault), the database's and the cache's.
 TLS_FOLDERS = (("", 0o700), ("ca", 0o755), ("db", 0o700), ("redis", 0o700))
 TLS_MAKER = "app.core.internal_tls"
+# Reads 1 where SELinux is enforcing (Fedora, RHEL and their kin): the certificate maker's mount then labels tls/.
+SELINUX_ENFORCE = "/sys/fs/selinux/enforce"
 # The first release that reads INTERNAL_TLS and carries the certificate maker.
 INTERNAL_TLS_SINCE = (0, 40, 0)
 # status warns this many days before a certificate's end: from the same day as the vault's own warning (WARN_DAYS in
@@ -2866,7 +2868,8 @@ def repair_tls_owner(image, tls_dir, run=None):
             "        os.lchown(item, uid, gid)\n")
     argv = ["docker", "run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL", "--cap-add", "CHOWN",
             "--cap-add", "DAC_READ_SEARCH", "--security-opt", "no-new-privileges", "--user", "0:0",
-            "-v", "%s:/tls" % tls_dir, "--entrypoint", "python", image, "-c", code, str(os.getuid()),
+            "-v", "%s:/tls%s" % (tls_dir, ":z" if selinux_enforcing() else ""), "--entrypoint", "python", image,
+            "-c", code, str(os.getuid()),
             str(os.getgid())]
     try:
         r = (run or subprocess.run)(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
@@ -2927,17 +2930,30 @@ def tls_maker_user(kind, tls_dir, stat=os.stat):
     return None
 
 
-def tls_maker_argv(image, tls_dir, action="ensure", force=False, user=None, desktop=False, drop_previous=False):
+def selinux_enforcing(path=None):
+    """Whether SELinux is enforcing on this host: its enforce file reads 1 (no file, or one that cannot be read: no)."""
+    try:
+        with open(path or SELINUX_ENFORCE, encoding="ascii") as handle:
+            return handle.read().strip() == "1"
+    except (OSError, ValueError):
+        return False
+
+
+def tls_maker_argv(image, tls_dir, action="ensure", force=False, user=None, desktop=False, drop_previous=False,
+                   relabel=False):
     """The `docker run` of ``image``'s certificate maker over ``tls_dir``: no network, a read-only root, no new
     privileges and no capability (on Docker Desktop only the two its file sharing needs to write as root), mounted
-    read-only for status. ``drop_previous``: trust only the current authority (the deployment runs on it). Pure."""
+    read-only for status. ``drop_previous``: trust only the current authority (the deployment runs on it).
+    ``relabel`` (SELinux is enforcing): the mount carries :z, which labels tls/ for containers, so the maker can write
+    it and the database's, the cache's and the vault's containers read it after. Pure."""
     argv = ["docker", "run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL",
             "--security-opt", "no-new-privileges"]
     if desktop:
         argv += ["--cap-add", "DAC_OVERRIDE", "--cap-add", "FOWNER"]
     if user:
         argv += ["--user", user]
-    argv += ["-v", "%s:/tls%s" % (_cert_mount(tls_dir), ":ro" if action == "status" else ""),
+    options = (["ro"] if action == "status" else []) + (["z"] if relabel else [])
+    argv += ["-v", "%s:/tls%s" % (_cert_mount(tls_dir), (":" + ",".join(options)) if options else ""),
              "--entrypoint", "python", image, "-m", TLS_MAKER, action, "/tls"]
     if force:
         argv.append("--force")
@@ -2946,11 +2962,23 @@ def tls_maker_argv(image, tls_dir, action="ensure", force=False, user=None, desk
     return argv
 
 
-def run_tls_maker(image, tls_dir, action="ensure", force=False, kind=None, run=None, drop_previous=False):
+def run_tls_maker(image, tls_dir, action="ensure", force=False, kind=None, run=None, drop_previous=False,
+                  enforcing=None):
     """(answer, why) from ``image``'s certificate maker (python -m app.core.internal_tls) over ``tls_dir``: its JSON
     answer, and None when the files are usable afterwards, else why not. ``why`` is "older image" when the image has
     no certificate maker (a release before 0.40.0), with answer None. ``kind``: docker_engine_kind's answer, asked when
-    not given. The answer holds names, dates and errors, never a key."""
+    not given; ``enforcing``: selinux_enforcing's, read when not given (a failure then names SELinux). The answer holds
+    names, dates and errors, never a key."""
+    enforcing = selinux_enforcing() if enforcing is None else enforcing
+    answer, why = _run_tls_maker(image, tls_dir, action, force, kind, run, drop_previous, enforcing)
+    if why and why != "older image" and enforcing:
+        why += ("; SELinux is enforcing on this host: if it refuses the folder even so, label it for containers with "
+                "chcon -R -t container_file_t %s" % TLS_DIR)
+    return answer, why
+
+
+def _run_tls_maker(image, tls_dir, action, force, kind, run, drop_previous, enforcing):
+    """run_tls_maker, without the word on SELinux."""
     run = run or subprocess.run
     kind = kind if kind is not None else docker_engine_kind(run=run)
     try:
@@ -2958,7 +2986,7 @@ def run_tls_maker(image, tls_dir, action="ensure", force=False, kind=None, run=N
     except OSError as exc:
         return None, "tls/ could not be read (%s)" % (exc.strerror or exc)
     argv = tls_maker_argv(image, tls_dir, action, force, user, desktop=docker_desktop(kind),
-                          drop_previous=drop_previous)
+                          drop_previous=drop_previous, relabel=enforcing)
     try:
         r = run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:

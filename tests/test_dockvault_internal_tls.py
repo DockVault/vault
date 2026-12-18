@@ -29,6 +29,12 @@ class _Proc:
         self.returncode, self.stdout, self.stderr = returncode, stdout, stderr
 
 
+@pytest.fixture(autouse=True)
+def _no_selinux_unless_a_test_says_so(tmp_path_factory, monkeypatch):
+    # The host's own SELinux state must not change what these tests see.
+    monkeypatch.setattr(dv, "SELINUX_ENFORCE", str(tmp_path_factory.mktemp("selinux") / "enforce"))
+
+
 def _cfg(**extra):
     cfg = {"server_name": "localhost", "encryption_key": "k", "jwt_secret_key": "j", "vault_db_password": "p",
            "redis_password": "r", "admin_username": "admin", "admin_email": "a@example.com",
@@ -240,6 +246,52 @@ def test_the_maker_has_no_network_no_capability_and_status_reads_only(tmp_path):
     assert dv.tls_maker_argv("img:1", str(tmp_path), force=True)[-1] == "--force"
     desktop = dv.tls_maker_argv("img:1", str(tmp_path), desktop=True)
     assert "DAC_OVERRIDE" in desktop and "FOWNER" in desktop and desktop.count("--cap-add") == 2
+
+
+def test_selinux_is_enforcing_only_where_its_file_reads_1(tmp_path):
+    enforce = tmp_path / "enforce"
+    assert dv.selinux_enforcing(str(enforce)) is False
+    for text, expected in (("1\n", True), ("0\n", False), ("", False)):
+        enforce.write_text(text, encoding="ascii")
+        assert dv.selinux_enforcing(str(enforce)) is expected, text
+
+
+def test_where_selinux_is_enforcing_the_maker_labels_tls_for_containers_and_a_failure_names_it(tmp_path, monkeypatch):
+    seen = []
+
+    def run(argv, *a, **k):
+        seen.append(list(argv))
+        return _Proc(1, json.dumps({"usable": False, "error": "PermissionError: Permission denied"}))
+    for enforcing in (True, False):
+        seen.clear()
+        answer, why = dv.run_tls_maker("img:1", str(tmp_path), kind="plain", run=run, enforcing=enforcing)
+        mount = seen[0][seen[0].index("-v") + 1]
+        assert mount.endswith(":/tls:z") is enforcing, mount
+        assert why.startswith("PermissionError: Permission denied")
+        assert ("SELinux is enforcing" in why and "chcon -R -t container_file_t tls" in why) is enforcing, why
+    status = dv.tls_maker_argv("img:1", str(tmp_path), action="status", relabel=True)
+    assert status[status.index("-v") + 1].endswith(":/tls:ro,z")
+    # Read from the host when not given; an image from before the maker is still just that.
+    enforce = tmp_path / "enforce"
+    enforce.write_text("1\n", encoding="ascii")
+    monkeypatch.setattr(dv, "SELINUX_ENFORCE", str(enforce))
+    seen.clear()
+    dv.run_tls_maker("img:1", str(tmp_path), kind="plain", run=run)
+    assert seen[0][seen[0].index("-v") + 1].endswith(":/tls:z")
+    old = _Proc(1, "", "/usr/local/bin/python: No module named app.core.internal_tls\n")
+    assert dv.run_tls_maker("img:1", str(tmp_path), kind="plain", run=lambda *a, **k: old) == (None, "older image")
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="the owner is given back on POSIX hosts only")
+def test_where_selinux_is_enforcing_the_owner_repair_labels_tls_too(tmp_path, monkeypatch):
+    seen = []
+    dv.repair_tls_owner("img:1", str(tmp_path), run=lambda argv, **k: seen.append(argv) or _Proc(0))
+    enforce = tmp_path / "enforce"
+    enforce.write_text("1\n", encoding="ascii")
+    monkeypatch.setattr(dv, "SELINUX_ENFORCE", str(enforce))
+    dv.repair_tls_owner("img:1", str(tmp_path), run=lambda argv, **k: seen.append(argv) or _Proc(0))
+    mounts = [argv[argv.index("-v") + 1] for argv in seen]
+    assert mounts == ["%s:/tls" % tmp_path, "%s:/tls:z" % tmp_path]
 
 
 def test_what_the_maker_answers(tmp_path):

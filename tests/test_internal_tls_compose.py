@@ -127,7 +127,30 @@ def test_the_database_does_not_start_with_it_on_and_a_certificate_missing(tmp_pa
     assert code == 1 and said is None
     # Stopped by its own check, saying what to run, before anything else fails.
     assert err.strip().splitlines() == [
-        "INTERNAL_TLS is on, and tls/db/%s is missing beside .env: run python3 dockvault.py tls renew" % missing]
+        "INTERNAL_TLS is on, and tls/db/%s is missing or unreadable beside .env: run python3 dockvault.py tls renew"
+        % missing]
+
+
+@_POSIX
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads a file whatever its mode")
+@pytest.mark.parametrize("path", sorted(FILES))
+@pytest.mark.parametrize("service, folder", [("vault-db", "db"), ("vault-redis", "redis")])
+def test_a_certificate_that_cannot_be_read_stops_the_start_with_what_to_run(tmp_path, path, service, folder):
+    # As where SELinux refuses the file to the container: there, but not readable.
+    tls = tmp_path / "tls"
+    tls.mkdir()
+    (tls / "server-key.pem").write_text(CERTS["server-key.pem"], encoding="utf-8")
+    (tls / "server-key.pem").chmod(0)
+    certs = {name: text for name, text in CERTS.items() if name != "server-key.pem"}
+    try:
+        code, err, said, run = _run(tmp_path, _services(path)[service],
+                                    {"INTERNAL_TLS": "on", "REDIS_PASSWORD": "x"}, certs=certs)
+    finally:
+        (tls / "server-key.pem").chmod(0o600)
+    assert code == 1 and said is None
+    assert err.strip().splitlines() == [
+        "INTERNAL_TLS is on, and tls/%s/server-key.pem is missing or unreadable beside .env: run python3 dockvault.py "
+        "tls renew" % folder]
 
 
 @pytest.mark.parametrize("path", sorted(FILES))
@@ -171,7 +194,8 @@ def test_the_cache_does_not_start_with_it_on_and_no_password(tmp_path, path):
     code, err, said, run = _run(tmp_path / "again", _services(path)["vault-redis"],
                                 {"INTERNAL_TLS": "on", "REDIS_PASSWORD": "x"}, certs={"server.pem": "C\n"})
     assert code == 1 and said is None and err.strip().splitlines() == [
-        "INTERNAL_TLS is on, and tls/redis/server-key.pem is missing beside .env: run python3 dockvault.py tls renew"]
+        "INTERNAL_TLS is on, and tls/redis/server-key.pem is missing or unreadable beside .env: run python3 "
+        "dockvault.py tls renew"]
 
 
 @_POSIX

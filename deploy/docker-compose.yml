@@ -57,8 +57,8 @@ services:
         case "$$(printf %s "$${INTERNAL_TLS:-off}" | tr 'A-Z' 'a-z')" in
           on|true|1|yes)
             for f in server.pem server-key.pem; do
-              if [ ! -s "/tls/$$f" ]; then
-                echo "INTERNAL_TLS is on, and tls/db/$$f is missing beside .env: run python3 dockvault.py tls renew" >&2
+              if [ ! -s "/tls/$$f" ] || [ ! -r "/tls/$$f" ]; then
+                echo "INTERNAL_TLS is on, and tls/db/$$f is missing or unreadable beside .env: run python3 dockvault.py tls renew" >&2
                 exit 1
               fi
             done
@@ -145,8 +145,8 @@ services:
               exit 1
             fi
             for f in server.pem server-key.pem ca.pem; do
-              if [ ! -s "/tls/$$f" ]; then
-                echo "INTERNAL_TLS is on, and tls/redis/$$f is missing beside .env: run python3 dockvault.py tls renew" >&2
+              if [ ! -s "/tls/$$f" ] || [ ! -r "/tls/$$f" ]; then
+                echo "INTERNAL_TLS is on, and tls/redis/$$f is missing or unreadable beside .env: run python3 dockvault.py tls renew" >&2
                 exit 1
               fi
             done

@@ -236,9 +236,12 @@ a certificate is half way through its life (it renews what is due), then recreat
   a key the host's root owns. `dockvault.py` says so when it finds such an engine; give `tls/db` and `tls/redis` to
   the mapped user, or turn this off.
 - **SELinux labels.** On a host where SELinux is enforcing (Fedora, RHEL and their kin), a container reads a
-  bind-mounted folder only once it carries a container label. The compose files do not add `:z` to the `tls` mounts,
-  as they add it to none of their mounts: relabelling a folder on the host is the operator's choice. Label it once,
-  `chcon -R -t container_file_t tls`, as for the deployment's other mounted folders.
+  bind-mounted folder only once it carries a container label. `dockvault.py` finds that (`/sys/fs/selinux/enforce`
+  reads 1) and mounts `tls/` into its certificate maker with `:z`, which labels the folder for containers, so the
+  database's, the cache's and the vault's containers read it after; the compose files add `:z` to none of their
+  mounts. If the maker is refused even so, the tool says SELinux is enforcing and names the command that labels it,
+  `chcon -R -t container_file_t tls`, as for the deployment's other mounted folders. A start that finds a file in
+  `tls/` it cannot read says "missing or unreadable".
 - **Older PostgreSQL password hashes.** A vault password stored for md5 cannot sign in over the encrypted
   connections, which require `scram-sha-256`; the tool checks before it turns encryption on, and says how to store
   it again.
