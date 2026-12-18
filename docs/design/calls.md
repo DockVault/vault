@@ -138,8 +138,10 @@ again within 15 s.
   `CALL_RELAY_EXTERNAL_IP` as that address), which the relay refuses as an address of the host (and, inside a private
   network, as a private range). Such a call connects only when `CALL_RELAY_OWN_ADDRESS` names that one address. The
   relay uses it only when it is the host's primary IPv4 address (the source address of its route toward the
-  internet, asked of the routing table as the relay starts), where its allocations are made: one address, never a
-  range. Any other address of the host (a Docker bridge's gateway, a second network's) is refused and logged: no call
+  internet, asked of the routing table as the relay starts), and then makes its IPv4 allocations there and only there
+  (`relay-ip`; without it, a browser that reached the relay at another of its addresses, or over IPv6 asking for an
+  IPv4 relay, could get one elsewhere that the other side cannot reach): one address, never a range. Its IPv6
+  allocations stay on the host's global IPv6 addresses. Any other address of the host (a Docker bridge's gateway, a second network's) is refused and logged: no call
   reaches the relay there, and allowing it would open what listens on it, such as services bound for containers
   only. Decided: a setting, empty in the compose file, so an upgrade opens nothing by itself; `dockvault.py setup`
   offers the host's primary IPv4 address (the one it sends from toward the internet, where browsers that reach the
