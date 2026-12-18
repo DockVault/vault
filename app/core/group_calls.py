@@ -485,7 +485,13 @@ def leave(db, me, call_id, device: Optional[str] = None, *, sweep: bool = True) 
     call = _locked_call(db, call_id)
     if call is None:
         raise chat.ChatError(404, NOT_FOUND)
-    return _leave_locked(db, me, call, device, datetime.utcnow(), sweep=sweep)
+    now = datetime.utcnow()
+    if sweep:
+        # As in a start, only the person's own place speaks for the server hearing again: a leave that is the first
+        # request after the server could not hear the tabs takes nobody else's place for silent.
+        own = [p.seen_at for p in _live_places(db, call.id) if str(p.user_id) == str(me.id)]
+        _heard(now, max(own, default=None), tab=False)
+    return _leave_locked(db, me, call, device, now, sweep=sweep)
 
 
 def _leave_locked(db, me, call, device, now, *, sweep: bool = True) -> Left:

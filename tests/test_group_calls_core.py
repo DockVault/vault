@@ -362,6 +362,23 @@ def test_a_join_or_a_start_that_is_the_first_request_after_an_outage_takes_nobod
     assert _in(w, other_id) == sorted(str(u) for u in (w.cy, w.fay))
 
 
+def test_a_leave_that_is_the_first_request_after_an_outage_takes_nobody_elses_place(team, monkeypatch):
+    """The database is away for a minute while ada, bob, cy and dee talk browser to browser. The first request the
+    server hears after it is dee closing her tab: her place ends, and the others, silent as long as she was, are still
+    in the call."""
+    w = team
+    call_id, _, _ = _start(w, w.ada, w.gid)
+    for who in (w.bob, w.cy, w.dee):
+        _join(w, who, call_id)
+    _age_places(w, call_id, seconds=60)
+    monkeypatch.setattr(gc, "_LAST_HEARD", datetime.utcnow() - timedelta(seconds=60), raising=False)
+    left, ended = _leave(w, w.dee, call_id)
+    assert left and not ended
+    assert _in(w, call_id) == sorted(str(u) for u in (w.ada, w.bob, w.cy))
+    with _db(w) as db:
+        assert db.get(m.ChatGroupCall, call_id).state == gc.ACTIVE
+
+
 def test_a_server_restart_in_the_middle_of_a_call_ends_no_place(team, monkeypatch):
     """The server is away for a minute (a restart, an upgrade) while ada, bob and cy talk browser to browser. Once
     it is back, nobody is taken for silent for the time it was away: ada's tab is heard first and bob's and cy's

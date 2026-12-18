@@ -222,10 +222,11 @@ one place at a time, across two-person and group calls; a reload or another wind
 of someone removed from the conversation counts no more at once, and is ended by the next request that looks. A tab
 says it is there every 15 s; a place silent for 45 s has left. No place is taken for silent for the time the server
 could not hear the tabs: after a start, and when, having heard no tab for 30 s, it hears one that was silent as long
-(its database away, its own network; a join speaks for the call's places, a start only for the person's own). Each
-tab has 45 s from then to be heard again. A call that merely begins on a quiet vault is not taken for that. While the
-store that keeps the request counts is away, a tab's word that it is there is refused but a leave goes through: it
-ends only that tab's place (the others look silent, and are not swept by it), and the call only when no place is left.
+(its database away, its own network; a join speaks for the call's places, a start or a leave only for the person's
+own). Each tab has 45 s from then to be heard again. A call that merely begins on a quiet vault is not taken for that.
+While the store that keeps the request counts is away, a tab's word that it is there is refused but a leave goes
+through: it ends only that tab's place (the others look silent, and are not swept by it), and the call only when no
+place is left.
 Left open: a start that is the first request after an outage of more than 45 s, before any tab of the call has said
 it is there (within about 15 s), speaks only for its own person; it finds the call's places silent, ends the call and
 begins a new one. The call's card shows nobody in it meanwhile, so a member who opens the conversation then is
