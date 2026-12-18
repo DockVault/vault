@@ -13,6 +13,7 @@
  * - A reload or a second window moves the person's place to the new tab; the others drop the old connection and take
  *   the new one's offer.
  * - Leaving (or closing the tab) closes every connection at once, so the relay frees what it held for them.
+ * - A connection that drops (the network changed) is set up again with new network addresses after DISCONNECTED_MS.
  * - A pair that cannot connect (the side that offers has tried again MAX_RETRIES times; the side that answers has
  *   had no new offer for GIVE_UP_MS) says so on that person's tile, with a button that starts the pair over: a new
  *   connection from this side, which the other side takes in place of its own.
@@ -40,6 +41,10 @@
     // many times in a row; a connection that comes up starts the count again.
     const CONNECT_MS = 20000;
     const MAX_RETRIES = 3;
+    // A connection that dropped (the network changed: Wi-Fi to mobile, a cable pulled) and is still down after this
+    // long is set up again with new network addresses by the side that offers, without waiting for the browser to
+    // call it failed (about half a minute).
+    const DISCONNECTED_MS = 4000;
     // The side that answers gives a pair up after this long without connecting or a new offer (the side that offers
     // offers again within two CONNECT_MS while it has retries left).
     const GIVE_UP_MS = 3 * CONNECT_MS;
@@ -516,7 +521,7 @@
             userId, device, pc, dc: null, stream: new MediaStream(), pending: [], chain: Promise.resolve(),
             state: { mic: true, cam: false }, connected: false, retries: 0, offerer: false, outbox: [],
             createdAt: Date.now(), gen: ++connections, remoteGen: null, unreachable: false,
-            flushTimer: null, connectTimer: null, giveUpTimer: null,
+            flushTimer: null, connectTimer: null, giveUpTimer: null, dropTimer: null,
         };
         peer.dc = pc.createDataChannel('state', { negotiated: true, id: 0 });
         peer.dc.onopen = () => sendState(call, peer);
@@ -555,6 +560,14 @@
                 clearTimeout(peer.giveUpTimer);
                 peer.giveUpTimer = null;
             }
+            if (s !== 'disconnected' && peer.dropTimer) { clearTimeout(peer.dropTimer); peer.dropTimer = null; }
+            if (s === 'disconnected' && peer.offerer && !peer.dropTimer) {
+                peer.dropTimer = setTimeout(() => {
+                    peer.dropTimer = null;
+                    if (G.call !== call || call.people.get(peer.userId) !== peer) return;
+                    if (pc.connectionState === 'disconnected') retry(call, peer);
+                }, DISCONNECTED_MS);
+            }
             if (s === 'failed') retry(call, peer);
             render(call);
         };
@@ -592,6 +605,7 @@
         if (peer.flushTimer) { clearTimeout(peer.flushTimer); peer.flushTimer = null; }
         if (peer.connectTimer) { clearTimeout(peer.connectTimer); peer.connectTimer = null; }
         if (peer.giveUpTimer) { clearTimeout(peer.giveUpTimer); peer.giveUpTimer = null; }
+        if (peer.dropTimer) { clearTimeout(peer.dropTimer); peer.dropTimer = null; }
         try { if (peer.dc) peer.dc.close(); } catch (_) { /* closed */ }
         try { if (peer.pc) peer.pc.close(); } catch (_) { /* closed */ }
     }

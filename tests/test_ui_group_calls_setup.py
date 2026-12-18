@@ -8,6 +8,7 @@ Real browsers, each with a fake microphone and camera:
     the offer that lost, reaching the other side late, is not applied;
   * an offer that is lost is offered again, more than once, until the pair connects;
   * a pair that cannot connect says so on the tile, on both sides, and its button starts the pair over;
+  * a connection that drops (the network changed) is set up again within seconds;
   * with video calls turned off, a group call still connects, with sound and no picture line sent;
   * group calls turned off during a call: the pages leave, and the call ends rather than staying open.
 """
@@ -24,6 +25,15 @@ from test_api_group_calls import _set_group_calls, group_calls_on  # noqa: F401
 from test_ui_group_calls import TRACKS, _mesh, _open, _page, _sign_in, _sound_flows, browsers, trio  # noqa: F401
 
 pytestmark = pytest.mark.ui
+
+
+# The bytes of sound a page has received from one person.
+INBOUND_AUDIO = """async (id) => {
+    const peer = window.GroupCalls._state.call.people.get(id);
+    let got = 0;
+    (await peer.pc.getStats()).forEach((s) => { if (s.type === 'inbound-rtp' && s.kind === 'audio') got += s.bytesReceived || 0; });
+    return got;
+}"""
 
 
 def _team(trio):
@@ -322,6 +332,53 @@ def _set_call_video(admin, value):
     while sum(admin.get("/chat/calls/config").json().get("video") is value for _ in range(4)) < 4:
         assert time.monotonic() < end, f"video calls were not turned {'on' if value else 'off'}"
         time.sleep(0.5)
+
+
+def _ufrag(sdp):
+    return next((line.split(":", 1)[1].strip() for line in sdp.splitlines() if line.startswith("a=ice-ufrag:")), None)
+
+
+def test_a_connection_that_drops_when_the_network_changes_is_set_up_again_within_seconds(browsers, trio):
+    """ada and bob talk. bob's browser then reports his connection to ada as disconnected, as when a phone moves from
+    Wi-Fi to mobile data. Within seconds (not the half minute the browser takes to call it failed) bob's page offers
+    again with new network addresses, and the two go on talking."""
+    ada, bob, _ = trio
+    title, _ = _team(trio)
+    errors = []
+    a, b = (_page(br, u, errors) for br, u in zip(browsers[:2], trio[:2]))
+    for p in (a, b):
+        _open(p, title)
+    offers = []
+    b.on("request", lambda r: offers.append((time.monotonic(), json.loads(r.post_data)["data"]["sdp"]))
+         if r.url.endswith("/signal") and _offer_in(r.post_data) else None)
+    _start(a)
+    _join_button(b).click()
+    _connected_within([a, b], 20)
+    _sound_flows(a)
+    first = len(offers)
+    assert first >= 1
+    dropped_at = time.monotonic()
+    b.evaluate("""(id) => {
+        const pc = window.GroupCalls._state.call.people.get(id).pc;
+        Object.defineProperty(pc, 'connectionState', { get: () => 'disconnected', configurable: true });
+        pc.dispatchEvent(new Event('connectionstatechange'));
+    }""", ada["id"])
+    end = time.monotonic() + 12
+    while len(offers) == first:
+        assert time.monotonic() < end, "bob never offered again"
+        b.wait_for_timeout(100)
+    assert offers[first][0] - dropped_at < 10
+    assert _ufrag(offers[first][1]) != _ufrag(offers[0][1])          # new network addresses
+    b.evaluate("""(id) => {
+        const pc = window.GroupCalls._state.call.people.get(id).pc;
+        delete pc.connectionState;                     // the real state again
+        pc.dispatchEvent(new Event('connectionstatechange'));
+    }""", ada["id"])
+    _connected_within([a, b], 20)
+    before = a.evaluate(INBOUND_AUDIO, bob["id"])
+    a.wait_for_timeout(3000)
+    assert a.evaluate(INBOUND_AUDIO, bob["id"]) > before + 2000      # bob is heard still
+    assert errors == [], errors
 
 
 def _clocked_page(browser, user, errors):
