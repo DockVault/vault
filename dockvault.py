@@ -792,6 +792,52 @@ def host_primary_ipv4():
     return address if relay_own_address_ok(address) else None
 
 
+# host_primary_ipv4_from_proc's answer where /proc does not tell which address the host sends from.
+PRIMARY_UNKNOWN = ""
+
+
+def host_primary_ipv4_from_proc(route_text, fib_text):
+    """This host's primary IPv4 address as its routing table in /proc says it, asking nothing of the network: the
+    route toward 192.0.2.1 in ``route_text`` (/proc/net/route; the longest match, then the lowest metric, as the call
+    relay's start script asks `ip route get 192.0.2.1`), and the one address of this host (``fib_text``, read as
+    host_ipv4_addresses) on a subnet of that route's interface that holds its gateway (or the destination, for a
+    route with none). None where no route leads there; PRIMARY_UNKNOWN where /proc does not tell: a text missing, two
+    routes alike, no address or two on that subnet (the table shows no preferred source)."""
+    import ipaddress
+    import struct
+
+    def address(word):
+        return ipaddress.IPv4Address(struct.pack("=I", int(word, 16)))
+
+    local = host_ipv4_addresses(fib_text)
+    if route_text is None or local is None:
+        return PRIMARY_UNKNOWN
+    target, routes = ipaddress.IPv4Address("192.0.2.1"), []
+    for line in route_text.splitlines()[1:]:
+        f = line.split()
+        try:
+            iface, gateway, flags, metric = f[0], address(f[2]), int(f[3], 16), int(f[6])
+            net = ipaddress.IPv4Network("%s/%s" % (address(f[1]), address(f[7])), strict=False)
+        except (IndexError, ValueError):
+            return PRIMARY_UNKNOWN
+        if flags & 0x1:                                       # RTF_UP
+            routes.append((iface, gateway, flags, metric, net))
+    found = [r for r in routes if target in r[4]]
+    if not found:
+        return None
+    best = max((r[4].prefixlen, -r[3]) for r in found)
+    found = [r for r in found if (r[4].prefixlen, -r[3]) == best]
+    if len(found) != 1:
+        return PRIMARY_UNKNOWN
+    iface, gateway, flags, _metric, _net = found[0]
+    if flags & 0x200:                                         # RTF_REJECT: unreachable
+        return None
+    hop = gateway if int(gateway) else target
+    subnets = [r[4] for r in routes if r[0] == iface and not int(r[1]) and hop in r[4]]
+    mine = sorted(a for a in local if any(ipaddress.IPv4Address(a) in net for net in subnets))
+    return mine[0] if len(mine) == 1 else PRIMARY_UNKNOWN
+
+
 def read_proc_text(path):
     """The text of a /proc file, or None where there is none (not Linux) or it cannot be read."""
     try:
@@ -1009,10 +1055,10 @@ def call_relay_status_lines(env, udp_text, udp6_text, fib_text=None, primary=lam
     whether it relays to this host's own address, and what listens for UDP there (yellow when anything but the relay
     does). Nothing when the relay is off; the ports and the listeners only where /proc could be read (``udp_text``
     None: not said). It relays to CALL_RELAY_OWN_ADDRESS only as its start script decides: when that is one of this
-    host's addresses (``fib_text``, /proc/net/fib_trie) and its primary one (``primary``, host_primary_ipv4); red
-    when it is not, and no claim either way where the host's addresses could not be read. ``primary`` and
-    ``ports_text`` (what containers publish, docker_ports_text) are asked only then: status asks nothing of the
-    network or of Docker for a relay with no own address."""
+    host's addresses (``fib_text``, /proc/net/fib_trie) and its primary one (``primary``, as
+    host_primary_ipv4_from_proc answers); red when it is not, and no claim either way where /proc does not tell.
+    ``primary`` and ``ports_text`` (what containers publish, docker_ports_text) are asked only then: status asks
+    nothing of Docker for a relay with no own address, and connects to nothing."""
     if not call_relay_on(env):
         return []
     lines = [(words, "yellow") for words in relay_port_problems(env)[0] + relay_quota_problems(env)]
@@ -1034,13 +1080,18 @@ def call_relay_status_lines(env, udp_text, udp6_text, fib_text=None, primary=lam
         return lines + [("CALL_RELAY_OWN_ADDRESS is %s: whether the relay uses it could not be checked here (this "
                          "host's addresses are read from /proc)." % own, "yellow")]
     found = primary() if own in addresses else None
-    if own not in addresses or own != found:
+    if own not in addresses or (found != PRIMARY_UNKNOWN and own != found):
         why = ("is not an address of this host" if own not in addresses else
                "is not this host's primary IPv4 address (%s)" % (found or "none found"))
         return lines + [("CALL_RELAY_OWN_ADDRESS %s %s, so the relay does not use it: two people who both hide their "
                          "network address cannot reach each other." % (own, why), "red")]
-    lines.append(("relays to this host's own address %s over UDP, so two people who both hide their network address "
-                  "reach each other." % own, "grey"))
+    if found == PRIMARY_UNKNOWN:
+        lines.append(("CALL_RELAY_OWN_ADDRESS %s is an address of this host: whether it is the primary one, which the "
+                      "relay relays to, could not be told here (from /proc/net/route); the relay's log says."
+                      % own, "yellow"))
+    else:
+        lines.append(("relays to this host's own address %s over UDP, so two people who both hide their network "
+                      "address reach each other." % own, "grey"))
     if udp_text is not None:
         words, others, complete = own_address_listeners(own, env, udp_text, udp6_text, ports_text())
         lines.append(("UDP listening on %s now (reachable through the relay): %s." % (own, words),
@@ -7548,10 +7599,10 @@ class DockVault:
                 print(pal.paint("  Administration now: " + running[0], running[1]))
         for crypto_text, crypto_colour in crypto_policy_status_lines(env):
             print(pal.paint("  Crypto policy: " + crypto_text, crypto_colour))
-        for relay_text, relay_colour in call_relay_status_lines(env, read_proc_text("/proc/net/udp"),
-                                                                read_proc_text("/proc/net/udp6"),
-                                                                read_proc_text("/proc/net/fib_trie"),
-                                                                host_primary_ipv4, docker_ports_text):
+        fib = read_proc_text("/proc/net/fib_trie")
+        for relay_text, relay_colour in call_relay_status_lines(
+                env, read_proc_text("/proc/net/udp"), read_proc_text("/proc/net/udp6"), fib,
+                lambda: host_primary_ipv4_from_proc(read_proc_text("/proc/net/route"), fib), docker_ports_text):
             print(pal.paint("  Call relay: " + relay_text, relay_colour))
         try:
             self._run_dc("ps", capture=False, timeout=30)

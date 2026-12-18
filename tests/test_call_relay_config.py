@@ -262,6 +262,69 @@ def test_status_asks_the_network_and_docker_nothing_for_a_relay_without_an_own_a
     dv.call_relay_status_lines(dict(RELAY_ON, CALL_RELAY_OWN_ADDRESS="10.0.0.9"), UDP, UDP6, FIB, asked, asked)
 
 
+# /proc/net/route of that host: its default route through 10.0.0.1 on eth0, the subnet 10.0.0.0/24 and a host route to
+# the gateway there, and a Docker bridge (each address in the kernel's own byte order, as on x86 and ARM).
+ROUTE = """Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT
+eth0\t00000000\t0100000A\t0003\t0\t0\t100\t00000000\t0\t0\t0
+eth0\t0000000A\t00000000\t0001\t0\t0\t100\t00FFFFFF\t0\t0\t0
+eth0\t0100000A\t00000000\t0005\t0\t0\t100\tFFFFFFFF\t0\t0\t0
+docker0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
+"""
+
+
+def test_the_primary_address_is_read_from_the_routing_table_as_the_relay_finds_it():
+    primary = dv.host_primary_ipv4_from_proc
+    assert primary(ROUTE, FIB) == "10.0.0.5"
+    default = "eth0\t00000000\t0100000A\t0003\t0\t0\t100\t00000000\t0\t0\t0\n"
+    assert primary(ROUTE.replace(default, ""), FIB) is None                       # no route out: none
+    # The lowest metric wins, and a more specific route over the default (as for `ip route get 192.0.2.1`).
+    bridge = "docker0\t00000000\t020011AC\t0003\t0\t0\t50\t00000000\t0\t0\t0\n"
+    assert primary(ROUTE + bridge, FIB) == "172.17.0.1"
+    assert primary(ROUTE + bridge.replace("\t50\t", "\t200\t"), FIB) == "10.0.0.5"
+    specific = "docker0\t000200C0\t020011AC\t0003\t0\t0\t500\t00FFFFFF\t0\t0\t0\n"
+    assert primary(ROUTE + specific, FIB) == "172.17.0.1"
+    assert primary(ROUTE + specific.replace("0003", "0203"), FIB) is None      # unreachable
+    # What /proc does not tell is not guessed: two routes alike, two addresses on the subnet, a text missing.
+    assert primary(ROUTE + bridge.replace("\t50\t", "\t100\t"), FIB) == dv.PRIMARY_UNKNOWN
+    assert primary(ROUTE, FIB + "     |-- 10.0.0.6\n        /32 host LOCAL\n") == dv.PRIMARY_UNKNOWN
+    assert primary(ROUTE, FIB.replace("10.0.0.5", "10.0.1.5")) == dv.PRIMARY_UNKNOWN
+    assert primary(None, FIB) == primary(ROUTE, None) == primary("header\neth0 garbled", FIB) == dv.PRIMARY_UNKNOWN
+
+
+def test_status_makes_no_claim_where_the_routing_table_does_not_tell():
+    on = dict(RELAY_ON, CALL_RELAY_OWN_ADDRESS="10.0.0.5")
+    lines = dv.call_relay_status_lines(on, UDP, UDP6, FIB, lambda: dv.PRIMARY_UNKNOWN)
+    said = [line for line in lines if "10.0.0.5" in line[0]]
+    assert said[0] == ("CALL_RELAY_OWN_ADDRESS 10.0.0.5 is an address of this host: whether it is the primary one, "
+                       "which the relay relays to, could not be told here (from /proc/net/route); the relay's log "
+                       "says.", "yellow")
+    assert said[1][0].startswith("UDP listening on 10.0.0.5 now") and "red" not in [c for _t, c in lines]
+
+
+def test_status_reads_the_primary_address_from_proc_and_connects_to_nothing(tmp_path, monkeypatch, capsys):
+    import socket
+
+    app = dv.DockVault(dv.Palette(False), root=str(tmp_path))
+    (tmp_path / ".env").write_text("COMPOSE_PROFILES=combined\n", encoding="utf-8")
+    env = dict(RELAY_ON, COMPOSE_PROFILES="combined", CALL_RELAY_OWN_ADDRESS="10.0.0.5")
+    monkeypatch.setattr(dv, "docker_available", lambda: (True, ""))
+    monkeypatch.setattr(app, "_load_env", lambda: dict(env))
+    monkeypatch.setattr(app, "_passkey_addresses", lambda: None)
+    monkeypatch.setattr(app, "_run_dc", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
+    monkeypatch.setattr(dv, "container_running", lambda name, run=None: False)
+    monkeypatch.setattr(dv, "container_exists", lambda name: False)
+    texts = {"/proc/net/udp": UDP, "/proc/net/udp6": UDP6, "/proc/net/fib_trie": FIB, "/proc/net/route": ROUTE}
+    monkeypatch.setattr(dv, "read_proc_text", texts.get)
+
+    def no_connection(*_a, **_k):
+        raise AssertionError("status connected")
+    monkeypatch.setattr(socket, "create_connection", no_connection)
+    monkeypatch.setattr(socket.socket, "connect", no_connection)
+    app.status()
+    out = capsys.readouterr().out
+    assert "Call relay: relays to this host's own address 10.0.0.5 over UDP" in out, out
+
+
 # `docker ps --format {{.Ports}}`: a container publishing UDP 5353 on every address (both families), one TCP and UDP
 # ports on 10.0.0.5, one on another address and one on the loopback.
 PORTS = """0.0.0.0:5353->53/udp, [::]:5353->53/udp, 0.0.0.0:8443->443/tcp
