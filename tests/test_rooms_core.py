@@ -626,8 +626,11 @@ def test_an_internal_only_channel_never_reaches_anyone_from_outside(deal):
     open_ = _channel(w, w.rid, w.ada, "Open")
     with w.factory() as db:
         R.add_to_channel(db, _me(db, w.ada), w.rid, open_, [w.eve])
+        # eve is an overseer: her role holds her in the channel however she was seated, so removing her is refused
+        # and the refusal names the step that works.
         assert _status(R.change_channel, db, _me(db, w.ada), w.rid, open_, internal_only=True) == (
-            409, "People from outside this vault are in this channel; remove them first.")
+            409, R.OUTSIDE_OVERSEER_IN_CHANNEL)
+        assert _status(R.remove_from_channel, db, _me(db, w.ada), w.rid, open_, w.eve)[0] == 409
         assert _status(R.change_channel, db, _me(db, w.eve), w.rid, open_, internal_only=True)[0] == 403
         assert _status(R.change_channel, db, _me(db, w.ada), w.rid, w.general, internal_only=True)[0] == 409
 
@@ -660,6 +663,30 @@ def test_an_overseer_from_outside_who_blocks_internal_only_is_told_to_change_the
         R.set_role(db, _me(db, w.ada), w.rid, w.eve, role=R.MANAGER, overseer=True)
         assert _status(R.change_channel, db, _me(db, w.ada), w.rid, both, internal_only=True) == (
             409, R.OUTSIDE_IN_CHANNEL)
+
+
+def test_someone_added_by_hand_then_made_an_overseer_is_told_to_change_their_role(deal):
+    """Added to a channel by hand, then made an overseer: their role now holds them in it and removal is refused, so
+    Make internal says to change their role, as it does for an overseer seated by the role."""
+    w = deal
+    cid = _channel(w, w.rid, w.ada, "Pricing", people=[w.bob])
+    with w.factory() as db:
+        R.add_to_channel(db, _me(db, w.ada), w.rid, cid, [w.eve])
+        R.set_role(db, _me(db, w.ada), w.rid, w.eve, role=R.MANAGER, overseer=True)
+    with w.factory() as db:
+        assert _status(R.change_channel, db, _me(db, w.ada), w.rid, cid, internal_only=True) == (
+            409, R.OUTSIDE_OVERSEER_IN_CHANNEL)
+        # As the message says: removal is refused, a change of role works.
+        assert _status(R.remove_from_channel, db, _me(db, w.ada), w.rid, cid, w.eve)[0] == 409
+        R.set_role(db, _me(db, w.ada), w.rid, w.eve, role=R.MANAGER, overseer=False)
+    with w.factory() as db:
+        # Back to a seat added by hand: now removing them is the step, and it works.
+        assert _status(R.change_channel, db, _me(db, w.ada), w.rid, cid, internal_only=True) == (
+            409, R.OUTSIDE_IN_CHANNEL)
+        R.remove_from_channel(db, _me(db, w.ada), w.rid, cid, w.eve)
+    with w.factory() as db:
+        R.change_channel(db, _me(db, w.ada), w.rid, cid, internal_only=True)
+        assert db.get(m.ChatConversation, cid).internal_only is True
 
 
 def test_an_internal_only_channel_never_opens_its_history_to_people_from_outside(deal):

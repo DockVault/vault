@@ -979,12 +979,15 @@ def change_channel(db, me, room_id, channel_id, *, name=None, internal_only=None
     name = _clean_channel_name(name) if name is not None else None
     conv = chat._lock(db, conv.id)
     if flip and internal_only:
-        outside = (db.query(ChatMember.by_role).join(User, User.id == ChatMember.user_id)
+        outside = (db.query(User).join(ChatMember, ChatMember.user_id == User.id)
                    .filter(ChatMember.conversation_id == conv.id, User.role == _external_role()).all())
-        if any(not by_role for (by_role,) in outside):
+        # Whom their room role holds in the channel is told by the rule removal uses (remove_from_channel), not by
+        # what seated them: someone added by hand and made an overseer later is held by the role all the same.
+        held = [u for u in outside if (m := membership(db, room.id, u.id)) is not None and _by_role(m, u, conv)]
+        if len(held) < len(outside):
             raise RoomError(409, OUTSIDE_IN_CHANNEL)
-        if outside:
-            # Only an overseer from outside, in the channel by their role: nobody removes them from it.
+        if held:
+            # Only overseers from outside, in the channel by their role: nobody removes them from it.
             raise RoomError(409, OUTSIDE_OVERSEER_IN_CHANNEL)
     if name is not None:
         conv.enc_title = chat.seal(conv.id, name, "title")
