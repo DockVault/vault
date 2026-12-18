@@ -327,3 +327,61 @@ def test_each_room_setting_and_its_button_sit_on_one_line(page: Page, people, er
         if number:
             assert f["width"] <= 200, (label, f)
     assert errors == []
+
+
+def test_make_internal_asks_first_and_a_new_channel_may_start_internal(page: Page, people, errors):
+    ada, ada_u = people("ada")
+    room = _ok(ada.post("/rooms", json={"name": "Dock room"}))
+    rid = room["id"]
+    cid = _channel(ada, rid, "Freight")
+    _login(page, ada_u["_username"], ada_u["_password"])
+    _open_rooms(page)
+    page.locator(".rooms-card", has_text="Dock room").click()
+    page.locator(".rooms-channel-item", has_text="Freight").click()
+    # Asked first, saying it cannot be undone and why; Cancel changes nothing.
+    _channel_bar_button(page, "Make internal").click()
+    dialog = page.locator("#confirm-modal")
+    expect(dialog).to_be_visible()
+    expect(dialog).to_contain_text("cannot be undone")
+    expect(dialog).to_contain_text("never be in this channel or see its files")
+    expect(dialog).to_contain_text("make a new channel")
+    page.click("#confirm-modal-cancel-btn")
+    expect(dialog).to_be_hidden()
+    assert not next(c for c in _ok(ada.get(f"/rooms/{rid}/channels"))["channels"] if c["id"] == cid)["internal_only"]
+    _channel_bar_button(page, "Make internal").click()
+    page.click("#confirm-modal-confirm-btn")
+    expect(page.locator(".rooms-channel-item", has_text="Freight").locator(".rooms-chip")).to_have_text("Internal")
+    assert next(c for c in _ok(ada.get(f"/rooms/{rid}/channels"))["channels"] if c["id"] == cid)["internal_only"]
+    # A new channel made internal-only from the start, by one of the vault's own.
+    page.locator(".rooms-rail button", has_text="New channel").click()
+    made = page.get_by_role("dialog", name="New channel")
+    made.get_by_label("Name of the channel").fill("Margins")
+    made.get_by_label("Internal-only").check()
+    made.get_by_role("button", name="Make the channel").click()
+    expect(page.locator(".rooms-channel-item.active")).to_contain_text("Margins")
+    expect(page.locator(".rooms-channel-item.active .rooms-chip")).to_have_text("Internal")
+    margins = next(c for c in _ok(ada.get(f"/rooms/{rid}/channels"))["channels"] if c["title"] == "Margins")
+    assert margins["internal_only"] is True
+    assert errors == []
+
+
+def test_a_manager_from_outside_is_offered_no_internal_only_channel(page: Page, people, errors):
+    ada, _ = people("ada")
+    dom = _domain()
+    eve, eve_u = people("eve", role="external", domain=dom)
+    room = _ok(ada.post("/rooms", json={"name": "Wharf room"}))
+    rid = room["id"]
+    _ok(ada.post(f"/rooms/{rid}/allow", json={"kind": "domain", "value": dom}))
+    _ok(ada.post(f"/rooms/{rid}/members", json={"user_id": eve_u["id"], "role": "manager"}))
+    _login(page, eve_u["_username"], eve_u["_password"])
+    _open_rooms(page)
+    page.locator(".rooms-card", has_text="Wharf room").click()
+    page.locator(".rooms-rail button", has_text="New channel").click()
+    made = page.get_by_role("dialog", name="New channel")
+    expect(made.get_by_label("Name of the channel")).to_be_visible()
+    expect(made.get_by_label("Internal-only")).to_have_count(0)
+    made.get_by_label("Name of the channel").fill("Ours")
+    made.get_by_role("button", name="Make the channel").click()
+    expect(page.locator(".rooms-channel-item.active")).to_contain_text("Ours")
+    expect(_channel_bar_button(page, "Make internal")).to_have_count(0)
+    assert errors == []

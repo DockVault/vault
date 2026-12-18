@@ -979,10 +979,13 @@ def change_channel(db, me, room_id, channel_id, *, name=None, internal_only=None
     name = _clean_channel_name(name) if name is not None else None
     conv = chat._lock(db, conv.id)
     if flip and internal_only:
-        outside = (db.query(ChatMember.user_id).join(User, User.id == ChatMember.user_id)
-                   .filter(ChatMember.conversation_id == conv.id, User.role == _external_role()).count())
+        outside = (db.query(ChatMember.by_role).join(User, User.id == ChatMember.user_id)
+                   .filter(ChatMember.conversation_id == conv.id, User.role == _external_role()).all())
+        if any(not by_role for (by_role,) in outside):
+            raise RoomError(409, OUTSIDE_IN_CHANNEL)
         if outside:
-            raise RoomError(409, "People from outside this vault are in this channel; remove them first.")
+            # Only an overseer from outside, in the channel by their role: nobody removes them from it.
+            raise RoomError(409, OUTSIDE_OVERSEER_IN_CHANNEL)
     if name is not None:
         conv.enc_title = chat.seal(conv.id, name, "title")
         chat._system(db, conv, me, "renamed", title=name)
@@ -994,6 +997,9 @@ def change_channel(db, me, room_id, channel_id, *, name=None, internal_only=None
     return conv
 
 
+OUTSIDE_IN_CHANNEL = "People from outside this vault are in this channel; remove them first."
+OUTSIDE_OVERSEER_IN_CHANNEL = ("An overseer from outside this vault is in this channel by their role in the room; "
+                               "change their role in the room first.")
 INTERNAL_STAYS = ("An internal-only channel stays internal-only: what was said and kept in it was for this vault's "
                   "people only. Make a new channel for people from outside.")
 

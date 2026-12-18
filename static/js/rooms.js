@@ -317,8 +317,7 @@
                 acts.appendChild(btn('btn btn-ghost btn-sm', 'Add people', () => addToChannel(channel)));
                 acts.appendChild(btn('btn btn-ghost btn-sm', 'Rename', () => renameChannel(channel)));
                 if (!R.config.external && !channel.internal_only) {      // internal-only is never lifted
-                    acts.appendChild(btn('btn btn-ghost btn-sm', 'Make internal',
-                        () => changeChannel(channel, { internal_only: true })));
+                    acts.appendChild(btn('btn btn-ghost btn-sm', 'Make internal', () => makeInternal(channel)));
                 }
                 acts.appendChild(btn('btn btn-ghost btn-sm', 'Delete', () => deleteChannel(channel)));
             }
@@ -336,14 +335,70 @@
     }
 
     async function newChannel() {
-        const name = await showPrompt('A name for the channel', 'New channel', { placeholder: 'Name' });
-        if (!name || !name.trim()) return;
+        const asked = await channelDialog();
+        if (!asked) return;
         try {
-            const out = await post(`/rooms/${enc(R.room.id)}/channels`, { name: name.trim(), people: [] });
-            const made = (out.channels || []).find((c) => c.title === name.trim());
+            const out = await post(`/rooms/${enc(R.room.id)}/channels`,
+                { name: asked.name, people: [], internal_only: asked.internalOnly });
+            const made = (out.channels || []).find((c) => c.title === asked.name);
             if (made) R.channelId = made.id;
             await openRoom(R.room.id);
         } catch (e) { fail(e, 'The channel could not be made'); }
+    }
+
+    // The new channel's name and, for the vault's own managers and admins (the only ones who may), whether it is
+    // internal-only from the start: { name, internalOnly }, or null.
+    function channelDialog() {
+        return new Promise((resolve) => {
+            const back = el('div', 'modal active rooms-modal');
+            back.setAttribute('role', 'dialog');
+            back.setAttribute('aria-modal', 'true');
+            back.setAttribute('aria-label', 'New channel');
+            const box = el('form', 'modal-content rooms-dialog');
+            box.appendChild(el('h3', 'modal-title', 'New channel'));
+            const name = el('input', 'form-control');
+            name.placeholder = 'Name';
+            name.required = true;
+            name.maxLength = 80;       // a channel's name, as a group's (the server says so too)
+            name.setAttribute('aria-label', 'Name of the channel');
+            box.appendChild(name);
+            let internal = null;
+            if (!R.config.external) {
+                const row = el('label', 'rooms-pick-row');
+                internal = el('input');
+                internal.type = 'checkbox';
+                row.append(internal, el('span', null, 'Internal-only'));
+                box.append(row, el('p', 'text-secondary text-sm', 'Only people of this vault, now and later: nobody '
+                    + 'from outside is ever in it or sees its files. This cannot be undone.'));
+            }
+            const close = (value) => { back.remove(); resolve(value); };
+            const acts = el('div', 'rooms-actions');
+            acts.appendChild(btn('btn btn-secondary', 'Cancel', () => close(null)));
+            const make = el('button', 'btn btn-primary', 'Make the channel');
+            make.type = 'submit';
+            acts.appendChild(make);
+            box.appendChild(acts);
+            box.addEventListener('submit', (e) => {
+                e.preventDefault();
+                const title = name.value.trim();
+                if (!title) { name.focus(); return; }
+                close({ name: title, internalOnly: !!(internal && internal.checked) });
+            });
+            back.appendChild(box);
+            back.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(null); });
+            document.body.appendChild(back);
+            name.focus();
+        });
+    }
+
+    // Internal-only is never lifted (the server refuses), so it is asked first, with why.
+    async function makeInternal(channel) {
+        const ok = await showConfirm(`Make "${channel.title || 'this channel'}" internal-only? This cannot be undone: `
+            + 'people from outside this vault will never be in this channel or see its files, because what is said and '
+            + 'kept in it is then for this vault\'s people only. For people from outside, make a new channel.',
+        'Make the channel internal-only', null, 'Make internal-only');
+        if (!ok) return;
+        await changeChannel(channel, { internal_only: true });
     }
 
     async function renameChannel(channel) {

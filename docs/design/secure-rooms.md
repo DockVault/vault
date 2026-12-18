@@ -97,7 +97,9 @@ member shut out by the rule may still leave the room.
 Every room has a **General** channel everyone in it is in. Other channels are private: their people, plus the room's
 admins and overseers. A channel may be **internal-only**: nobody from outside is ever in it, whatever added them. A channel becomes
 internal-only while nobody from outside is in it, and never stops being so: what was said and kept in it was for
-the vault's own people only.
+the vault's own people only. The page asks first, saying so. Someone from outside added to the channel is removed
+first; an overseer from outside is in it by their role, so their role in the room changes first. The vault's own
+managers and admins may also make a channel internal-only from the start.
 A channel is the chat's own conversation view, with everything the chat has, except:
 
 - no attachments: a channel's files are its vault (section 6);

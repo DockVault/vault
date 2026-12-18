@@ -632,6 +632,36 @@ def test_an_internal_only_channel_never_reaches_anyone_from_outside(deal):
         assert _status(R.change_channel, db, _me(db, w.ada), w.rid, w.general, internal_only=True)[0] == 409
 
 
+def test_an_overseer_from_outside_who_blocks_internal_only_is_told_to_change_their_role(deal):
+    """An overseer from outside is in every channel by their role and cannot be removed from one: the refusal names
+    the step that works, a change of their role in the room, and not a removal. Someone added by hand: remove them."""
+    w = deal
+    with w.factory() as db:
+        R.set_role(db, _me(db, w.ada), w.rid, w.eve, role=R.MANAGER, overseer=True)
+    cid = _channel(w, w.rid, w.ada, "Pricing", people=[w.bob])
+    assert _seat(w, cid, w.eve) == (True, 0)
+    with w.factory() as db:
+        assert _status(R.change_channel, db, _me(db, w.ada), w.rid, cid, internal_only=True) == (
+            409, R.OUTSIDE_OVERSEER_IN_CHANNEL)
+        assert "change their role in the room" in R.OUTSIDE_OVERSEER_IN_CHANNEL
+        assert "remove" not in R.OUTSIDE_OVERSEER_IN_CHANNEL
+        # Removing them is refused, as the message says.
+        assert _status(R.remove_from_channel, db, _me(db, w.ada), w.rid, cid, w.eve)[0] == 409
+        R.set_role(db, _me(db, w.ada), w.rid, w.eve, role=R.MANAGER, overseer=False)
+    assert _seat(w, cid, w.eve) is None
+    with w.factory() as db:
+        R.change_channel(db, _me(db, w.ada), w.rid, cid, internal_only=True)
+        assert db.get(m.ChatConversation, cid).internal_only is True
+    # Someone from outside added by hand, beside an overseer from outside: removing them comes first.
+    both = _channel(w, w.rid, w.ada, "Freight")
+    _add(w, w.rid, w.ada, w.olga)
+    with w.factory() as db:
+        R.add_to_channel(db, _me(db, w.ada), w.rid, both, [w.olga])
+        R.set_role(db, _me(db, w.ada), w.rid, w.eve, role=R.MANAGER, overseer=True)
+        assert _status(R.change_channel, db, _me(db, w.ada), w.rid, both, internal_only=True) == (
+            409, R.OUTSIDE_IN_CHANNEL)
+
+
 def test_an_internal_only_channel_never_opens_its_history_to_people_from_outside(deal):
     """Lifting internal-only would give an overseer from outside a seat from the channel's start: refused."""
     w = deal

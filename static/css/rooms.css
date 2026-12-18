@@ -80,6 +80,8 @@ button.rooms-card:focus-visible { outline: 2px solid var(--brand-secondary); out
 .rooms-allow li { display: flex; align-items: center; gap: 8px; }
 
 .rooms-modal .modal-content { max-width: 440px; }
+.rooms-dialog { display: flex; flex-direction: column; gap: 10px; }
+.rooms-dialog .rooms-actions { justify-content: flex-end; }
 .rooms-pick { display: flex; flex-direction: column; gap: 6px; max-height: 50vh; overflow-y: auto; margin: 12px 0; }
 .rooms-pick-row { display: flex; align-items: center; gap: 8px; }
 
