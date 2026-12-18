@@ -9590,9 +9590,16 @@ class DockVault:
         if not started:
             problem = "the deployment did not start with it"
         elif not internal_tls_on(self._load_env()):
-            # The image is from before 0.40.0 (_ensure_internal_tls said so and took the line out): started as it was.
+            # The image is from before 0.40.0 (_ensure_internal_tls said so and took the line out), or the line was
+            # taken out by hand: started as it was, so nothing is put back. Whether it came up is asked, not assumed.
             self._drop_switch_mark()
-            return "back"
+            if self._wait_secure_healthy(profiles):
+                return "back"
+            self._tail_logs(self._web_service(profiles))
+            print(pal.paint("  The deployment started without encrypted connections (.env does not say INTERNAL_TLS=on), "
+                            "but the vault did NOT report healthy: python3 dockvault.py status and the logs above say "
+                            "more.", "red"))
+            return "down"
         elif not self._wait_secure_healthy(profiles):
             problem = "the vault did not report healthy with it"
         if problem is None:

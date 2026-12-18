@@ -791,7 +791,8 @@ def test_an_image_from_before_it_is_not_reported_as_turned_on(tmp_path, monkeypa
         return True
     monkeypatch.setattr(tool, "_recreate_stack", recreate)
     assert tool._turn_internal_tls_on() == "back"
-    assert "Encrypted" not in capsys.readouterr().out and seen["waits"] == 0
+    # Not proven, so not said; whether it came up is asked once (healthy here), not assumed.
+    assert "Encrypted" not in capsys.readouterr().out and seen["waits"] == 1
     assert tool._read_switch_mark() is None
 
 
@@ -1123,6 +1124,38 @@ def test_update_finishes_or_undoes_a_switch_an_earlier_run_left(tmp_path, monkey
     tool._finish_update("v0.40.0")
     # Decided either way: no second turn-on in the same update.
     assert seen == [("finish", True), "sign in"]
+
+
+@pytest.mark.parametrize("healthy", [True, False])
+def test_a_switch_whose_line_is_gone_is_checked_for_health_before_update_or_start_says_healthy(
+        tmp_path, monkeypatch, capsys, healthy):
+    # A marker without the line (an older image took it out, or an operator did): nothing to put back, and whether the
+    # vault came up is asked of the real _finish_switch, never assumed.
+    text = "REDIS_PASSWORD=cache-password-x16\n"
+    tool, seen = _finish_update_tool(tmp_path, monkeypatch, text, healthy=healthy)
+    monkeypatch.setattr(tool, "_tail_logs", lambda *a, **k: None)
+    dv.prepare_tls_folders(str(tmp_path))
+    dv.replace_file_durably(tool._switch_mark_path(), json.dumps({"previous": None}) + "\n")
+    if healthy:
+        tool._finish_update("v0.40.0")
+        assert seen == ["healthy?", "sign in"]
+    else:
+        with pytest.raises(SystemExit) as raised:
+            tool._finish_update("v0.40.0")
+        assert raised.value.code == 1 and "sign in" not in seen and "healthy?" in seen
+        assert "did NOT report healthy" in capsys.readouterr().out
+    assert tool._read_switch_mark() is None and (tmp_path / ".env").read_text(encoding="utf-8") == text
+    # start, the same: a deployment that does not come up ends in failure.
+    tool, seen = _start_tool(tmp_path, monkeypatch, text, {"previous": None}, started=True)
+    monkeypatch.setattr(tool, "_wait_secure_healthy", lambda profiles: healthy)
+    monkeypatch.setattr(tool, "_tail_logs", lambda *a, **k: None)
+    if healthy:
+        tool.start()
+    else:
+        with pytest.raises(SystemExit) as raised:
+            tool.start()
+        assert raised.value.code == 1
+    assert tool._read_switch_mark() is None
 
 
 @pytest.mark.parametrize("env_text, tag, healthy, said, engine", [
