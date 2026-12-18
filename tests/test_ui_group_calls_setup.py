@@ -9,6 +9,7 @@ Real browsers, each with a fake microphone and camera:
   * an offer that is lost is offered again, more than once, until the pair connects;
   * a pair that cannot connect says so on the tile, on both sides, and its button starts the pair over;
   * a connection that drops (the network changed) is set up again within seconds;
+  * a camera the browser may not use: one joins with sound only;
   * with video calls turned off, a group call still connects, with sound and no picture line sent;
   * group calls turned off during a call: the pages leave, and the call ends rather than staying open.
 """
@@ -378,6 +379,33 @@ def test_a_connection_that_drops_when_the_network_changes_is_set_up_again_within
     before = a.evaluate(INBOUND_AUDIO, bob["id"])
     a.wait_for_timeout(3000)
     assert a.evaluate(INBOUND_AUDIO, bob["id"]) > before + 2000      # bob is heard still
+    assert errors == [], errors
+
+
+def test_a_camera_the_browser_may_not_use_still_lets_one_join_with_sound(browsers, trio):
+    """bob presses Join with video, and the browser refuses the camera (he blocked it) but allows the microphone. He
+    joins with sound only, is told why, and the pair connects."""
+    ada, bob, _ = trio
+    title, _ = _team(trio)
+    errors = []
+    a, b = (_page(br, u, errors) for br, u in zip(browsers[:2], trio[:2]))
+    for p in (a, b):
+        _open(p, title)
+    b.evaluate("""() => {
+        const md = navigator.mediaDevices;
+        const real = md.getUserMedia.bind(md);
+        md.getUserMedia = (c) => (c && c.video ? Promise.reject(new DOMException('Permission denied', 'NotAllowedError'))
+                                               : real(c));
+    }""")
+    _start(a)
+    _join_button(b)
+    b.locator(".group-call-card").get_by_role("button", name="Join with video").click()
+    expect(b.locator(".group-call-stage")).to_be_visible(timeout=15000)
+    expect(b.get_by_text("you join with sound only")).to_be_visible(timeout=5000)
+    _connected_within([a, b], 20)
+    _sound_flows(a)
+    _sound_flows(b)
+    assert b.evaluate("() => window.GroupCalls._state.call.local.getVideoTracks().length") == 0
     assert errors == [], errors
 
 

@@ -276,8 +276,16 @@
                 return getMedia(false);
             }
             if (e && (e.name === 'NotAllowedError' || e.name === 'SecurityError')) {
-                throw new Error('The browser was not allowed to use your microphone' + (video ? ' or camera' : '')
-                    + '. Allow it in the address bar and try again.');
+                // The camera refused (the microphone may still be allowed): join with sound only.
+                if (video) {
+                    let sound;
+                    try { sound = await getMedia(false); } catch (_) {
+                        throw new Error('The browser was not allowed to use your microphone or camera. Allow them in the address bar and try again.');
+                    }
+                    toast('The browser was not allowed to use your camera: you join with sound only.', 'info');
+                    return sound;
+                }
+                throw new Error('The browser was not allowed to use your microphone. Allow it in the address bar and try again.');
             }
             if (e && e.name === 'NotFoundError') throw new Error('No microphone was found.');
             throw new Error('The microphone could not be opened.');
