@@ -645,6 +645,10 @@ def approve(db, request, approver, *, http_request=None) -> dict:
     request.decided_by_name = approver.username
     # The decision's moment is the grant record's, so the two match exactly when the demotion rule asks.
     request.decided_at = getattr(grant, "granted_at", None) or now
+    if getattr(user, "_takes_a_place", False):
+        # A room's guest made one of the vault's own takes a user place (_set_role): checked last, before the commit;
+        # none left, the approval is rolled back and refused.
+        api._enforce_user_cap(db, written=True)
     db.commit()
     try:
         api._announce_admin_granted(db, user, by_name=approver.username, how="promoted")

@@ -70,7 +70,9 @@ Taking an entry off the list says who in the room it no longer covers; they stay
 A room's admin sets its **guest maximum**, within the deployment's ceiling. A managing operator sets three ceilings
 in `.env`: `PLAN_MAX_ROOMS`, `PLAN_MAX_GUESTS_PER_ROOM`, `PLAN_MAX_GUESTS_TOTAL` (-1: no limit). Guests take no user
 place (`PLAN_MAX_USERS`): an account an invitation made takes a guest place while it is active, in a room or not,
-and a user place once an administrator makes it one of the vault's own.
+and a user place once it is made one of the vault's own: by an administrator, by a single sign-on provider's groups
+at a sign-in, or by an administrator approving its request for the administrator role. Each of these is refused when
+no user place is left (the sign-in too: it does not go on under the guest's role).
 
 ## 4. Invitations
 

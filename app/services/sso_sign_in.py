@@ -1021,8 +1021,9 @@ def take_its_place(db, found: Resolution) -> None:
     writes, the provider's groups applied included, so the places' turn, held to that commit, is the last lock the
     transaction takes (app/services/sign_in.py, "The order of the locks"). An account an invitation's acceptance
     made uses the place its invitation held: refused only when the active accounts, this one counted, would be more
-    than the plan allows (an invitation made when invitations held no place). Nothing for an account that was not
-    made here. Raises :class:`Refusal`, with the transaction rolled back: ``BUSY`` (:data:`PLACES_BUSY`) when the
+    than the plan allows (an invitation made when invitations held no place). An account that was not made here
+    takes one only when the provider's groups made a room's guest one of the vault's own at this sign-in; nothing
+    otherwise. Raises :class:`Refusal`, with the transaction rolled back: ``BUSY`` (:data:`PLACES_BUSY`) when the
     turn was held for longer than a sign-in waits, ``ACCOUNT_LIMIT`` when no place is left.
 
     Under the turn the account's username is judged again, in any case (app/core/username_identity.py): an account
@@ -1034,6 +1035,13 @@ def take_its_place(db, found: Resolution) -> None:
     from fastapi import HTTPException
     from app.core import host_accounts
     if not found.created:
+        if getattr(found.user, "_takes_a_place", False):
+            # A room's guest the provider's groups made one of the vault's own (sso_groups.apply, _set_role) takes a
+            # user place now, judged here as every other path that does it judges it.
+            try:
+                _api()._enforce_user_cap(db, written=True, signing_in=True)
+            except HTTPException as refused:
+                raise Refusal(BUSY, PLACES_BUSY) if refused.status_code == 503 else Refusal(ACCOUNT_LIMIT, "user_cap")
         return
     invited_as = found.invitation.username if found.invitation is not None else None
     try:

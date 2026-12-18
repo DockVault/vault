@@ -1623,6 +1623,97 @@ def test_a_rooms_guest_takes_no_account_place_until_made_one_of_the_vaults_own(d
         assert host_accounts.places_taken(db)[0] == before + 1 and _me(db, uid).room_guest is False
 
 
+def _sso_provider(w, group="staff", role="user"):
+    """A provider whose group ``group`` gives the role ``role`` at each sign-in."""
+    with w.factory() as db:
+        row = m.SsoProvider(id=uuid.uuid4(), state="enabled", kind="oidc", name=f"idp-{uuid.uuid4().hex[:8]}")
+        db.add(row)
+        db.flush()
+        db.add(m.SsoGroupMapping(id=uuid.uuid4(), provider_id=row.id, provider_group=group, role=role))
+        db.commit()
+        return row.id
+
+
+def test_a_rooms_guest_the_provider_makes_one_of_the_vaults_own_takes_a_place_the_plan_must_have(deal, monkeypatch):
+    """A sign-in through single sign-on whose groups make a room's guest a user: the account takes a user place, judged
+    last before the sign-in's commit, as every other path that makes a guest one of the vault's own: refused when no
+    place is left, the account kept as it was; let through once there is one."""
+    from types import SimpleNamespace
+    from app.core import host_accounts
+    from app.services import sso_groups
+    from app.services import sso_sign_in as sso
+    w = deal
+    _, token = _invite(w, w.rid, w.ada, "nina@acme.example")
+    uid, _ = _new(w, token, _code(w, token))
+    pid = _sso_provider(w)
+    answer = SimpleNamespace(groups=["staff"], groups_overage=False)
+    with w.factory() as db:
+        taken = host_accounts.places_taken(db)[0]
+    for room_left, works in ((0, False), (1, True)):
+        monkeypatch.setattr(settings, "plan_max_users", taken + room_left)
+        with w.factory() as db:
+            user = _me(db, uid)
+            applied = sso_groups.apply(db, db.get(m.SsoProvider, pid), user, answer)
+            assert applied.role_change == ("external", "user")
+            found = SimpleNamespace(created=False, linked_now=False, invitation=None, user=user)
+            if works:
+                sso.take_its_place(db, found)
+                db.commit()
+            else:
+                with pytest.raises(sso.Refusal) as refused:
+                    sso.take_its_place(db, found)
+                assert refused.value.code == sso.ACCOUNT_LIMIT
+                db.rollback()
+        with w.factory() as db:
+            after = _me(db, uid)
+            assert (after.role == m.RoleEnum.USER) is works and (after.room_guest is False) is works
+            assert host_accounts.places_taken(db)[0] == taken + (1 if works else 0)
+
+
+def test_a_rooms_guest_an_administrator_approves_through_the_provider_takes_a_place_the_plan_must_have(
+        deal, monkeypatch):
+    """A held request for the administrator role, opened by a room guest's sign-in through a group mapped to it:
+    approved, the account becomes one of the vault's own and takes a user place, judged before the approval's
+    commit: refused when no place is left, the account and the request kept as they were."""
+    import importlib
+    from datetime import timedelta
+    from fastapi import HTTPException
+    from app.core import host_accounts
+    from app.services import sso_groups
+    api = importlib.import_module("app.api.api_server")
+    w = deal
+    _, token = _invite(w, w.rid, w.ada, "nina@acme.example")
+    uid, _ = _new(w, token, _code(w, token))
+    pid = _sso_provider(w, group="admins", role="admin")
+    sam = _person(w, "sam", role=m.RoleEnum.ADMIN, email="sam@vault.example")
+    for name in ("_record_admin_grant", "_announce_admin_granted", "_notify_account_status_changes"):
+        monkeypatch.setattr(api, name, lambda *a, **k: None)
+    monkeypatch.setattr(api, "_take_back_password_at_promotion", lambda db, user, *, by: None)
+    monkeypatch.setattr(api, "_hand_over_promotion_reset", lambda db, taken, *, by, request=None: None)
+    with w.factory() as db:
+        held = m.SsoAdminRequest(id=uuid.uuid4(), user_id=uid, provider_id=pid, provider_group="admins",
+                                 requested_at=datetime.utcnow(), expires_at=datetime.utcnow() + timedelta(days=7),
+                                 state=sso_groups.HELD)
+        db.add(held)
+        db.commit()
+        rid = held.id
+        taken = host_accounts.places_taken(db)[0]
+    monkeypatch.setattr(settings, "plan_max_users", taken)
+    with w.factory() as db:
+        with pytest.raises(HTTPException) as refused:
+            sso_groups.approve(db, db.get(m.SsoAdminRequest, rid), _me(db, sam))
+        assert refused.value.status_code == 400
+    with w.factory() as db:
+        assert _me(db, uid).role == m.RoleEnum.EXTERNAL and db.get(m.SsoAdminRequest, rid).state == sso_groups.HELD
+        assert host_accounts.places_taken(db)[0] == taken
+    monkeypatch.setattr(settings, "plan_max_users", taken + 1)
+    with w.factory() as db:
+        sso_groups.approve(db, db.get(m.SsoAdminRequest, rid), _me(db, sam))
+    with w.factory() as db:
+        assert _me(db, uid).role == m.RoleEnum.ADMIN and db.get(m.SsoAdminRequest, rid).state == sso_groups.APPROVED
+        assert host_accounts.places_taken(db)[0] == taken + 1
+
+
 # --------------------------------------------------------------------------- the second factor
 
 def _signed(db, uid, mfa=True):
