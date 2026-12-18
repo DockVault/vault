@@ -358,9 +358,19 @@ def test_the_call_keeps_the_keyboard_and_leaves_no_device_open(media_browser, pa
     assert errors == [], errors
 
 
-def test_closing_the_tab_closes_the_calls_connection_at_once(media_browser, pair):
+# The page is hidden (its tab closed, or kept by the browser to go back to): what it still has open just after.
+HIDDEN = """(persisted) => {
+    window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted }));
+    return { open: window.__pcs.filter((pc) => pc.signalingState !== 'closed').length,
+             tracks: window.__tracks.filter((t) => t.readyState !== 'ended').length };
+}"""
+
+
+@pytest.mark.parametrize("kept", [False, True], ids=["closed", "kept to go back to"])
+def test_closing_the_tab_closes_the_calls_connection_at_once(media_browser, pair, kept):
     """bob closes his tab during a call: his page closes its connection there and then (the relay frees what it held
-    for it at once, as a group call's page does), and ada's call ends."""
+    for it at once, as a group call's page does), and ada's call ends. A page the browser keeps to go back to ends the
+    call on the page too: shown again, no call screen, and no microphone left on."""
     ada, bob = pair
     _conversation(bob, ada)
     errors = []
@@ -373,8 +383,13 @@ def test_closing_the_tab_closes_the_calls_connection_at_once(media_browser, pair
     card.get_by_role("button", name="Accept", exact=True).click()
     _connected(a)
     _connected(b)
-    b.evaluate("() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false }))")
-    assert b.evaluate(OPEN) == 0
+    left = b.evaluate(HIDDEN, kept)
+    assert left["open"] == 0
+    if kept:
+        assert left["tracks"] == 0
+        b.evaluate("() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))")
+        assert not b.evaluate("() => window.Calls.inCall()")
+        expect(b.locator(".call-stage, .call-mini")).to_have_count(0)
     a.wait_for_function("() => !window.Calls.inCall()", timeout=10000)
     _none_stray(a)
     # A setup message still on its way as the call ended (a late network address) is refused (409: the call is over),

@@ -10,7 +10,8 @@ of it has none open:
     again);
   * someone joining from a second tab, so the first tab leaves;
   * both sides of a pair pressing Try again at the same moment (two offers cross, each from a new connection);
-  * a tab closing, then that page joining again once the vault says it is out;
+  * a tab closing, then that page joining again once the vault says it is out; a page the browser keeps to go back
+    to ends the call on the page too, with no microphone left on;
   * a session refused while in the call, and someone taken out of the conversation, at once;
   * the call ending.
 """
@@ -40,6 +41,14 @@ CONNECTIONS = """(() => {
 
 # The connections the page has open.
 OPEN = "() => window.__pcs.filter((pc) => pc.signalingState !== 'closed').length"
+
+# The page is hidden (its tab closed, or kept by the browser to go back to): what it still has open just after.
+HIDDEN = """(persisted) => {
+    window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted }));
+    return { open: window.__pcs.filter((pc) => pc.signalingState !== 'closed').length,
+             tracks: window.__tracks.filter((t) => t.readyState !== 'ended').length,
+             in_call: window.GroupCalls.inCall() };
+}"""
 
 # The connections the page has open that its call does not hold (every open one while it is in no call).
 STRAY = """() => {
@@ -167,12 +176,22 @@ def test_no_connection_is_left_open_as_the_call_changes_and_ends(browsers, trio)
 
     # cyd's tab closes: its connections close there and then. The page stays (only the event came): once the vault
     # says she is out, it leaves the call, and she joins again.
-    d.evaluate("() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false }))")
-    assert d.evaluate(OPEN) == 0
+    assert d.evaluate(HIDDEN, False)["open"] == 0
     d.evaluate("() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: false }))")
     _gone_from([a, b], cyd["id"])
     _settled(ada=a, bob=b, cyd=d)
     d.wait_for_function("() => !window.GroupCalls.inCall()", timeout=25000)
+    _join_button(d).click()
+    _connected_within([a, b, d], 30)
+    _settled(ada=a, bob=b, cyd=d)
+
+    # Again, the browser keeping her page to go back to: the call ends on the page there and then, with no microphone
+    # left on, and shown again it has no call screen.
+    assert d.evaluate(HIDDEN, True) == {"open": 0, "tracks": 0, "in_call": False}
+    d.evaluate("() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))")
+    expect(d.locator(".group-call-stage")).to_have_count(0)
+    _gone_from([a, b], cyd["id"])
+    _settled(ada=a, bob=b, cyd=d)
     _join_button(d).click()
     _connected_within([a, b, d], 30)
     _settled(ada=a, bob=b, cyd=d)
@@ -203,4 +222,6 @@ def test_no_connection_is_left_open_as_the_call_changes_and_ends(browsers, trio)
     _settled(ada=a, bob_first_tab=old_tab, bob=b, cyd=d)
     for p in (a, old_tab, b, d):
         assert p.evaluate(OPEN) == 0
+        # Nothing any of the calls opened keeps recording.
+        assert p.evaluate("() => window.__tracks.filter((t) => t.readyState !== 'ended').length") == 0
     assert errors == [], errors

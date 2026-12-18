@@ -670,20 +670,24 @@
     }
 
     // The tab is closing: close the connection now (the relay frees what it holds for it at once, as for a group
-    // call), and tell the server, so the other side is not left waiting for the call to go silent.
-    window.addEventListener('pagehide', () => {
+    // call), and tell the server, so the other side is not left waiting for the call to go silent. A page the browser
+    // keeps to go back to (``persisted``) ends the call on the page too: shown again, it has no call over a closed
+    // connection, and no microphone or camera left on.
+    window.addEventListener('pagehide', (e) => {
         const call = C.call;
         if (!call) return;
         try { if (call.dc) call.dc.close(); } catch (_) { /* closed */ }
         try { if (call.pc) call.pc.close(); } catch (_) { /* closed */ }
-        if (!call.id || typeof API_BASE === 'undefined' || typeof authToken === 'undefined' || !authToken) return;
-        try {
-            fetch(`${API_BASE}/chat/calls/${encodeURIComponent(call.id)}/end`, {
-                method: 'POST', keepalive: true,
-                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${authToken}` },
-                body: JSON.stringify({ device: DEVICE }),
-            });
-        } catch (_) { /* the server ends it when it goes silent */ }
+        if (call.id && typeof API_BASE !== 'undefined' && typeof authToken !== 'undefined' && authToken) {
+            try {
+                fetch(`${API_BASE}/chat/calls/${encodeURIComponent(call.id)}/end`, {
+                    method: 'POST', keepalive: true,
+                    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${authToken}` },
+                    body: JSON.stringify({ device: DEVICE }),
+                });
+            } catch (_) { /* the server ends it when it goes silent */ }
+        }
+        if (e && e.persisted) finish('quiet');
     });
 
     function finish(why) {

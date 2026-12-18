@@ -547,21 +547,27 @@
 
     // The tab is closing: close the connections (the relay frees its ports) and tell the server, so the others drop
     // this tab at once rather than when it goes silent.
-    window.addEventListener('pagehide', () => {
+    // A page the browser keeps to go back to (``persisted``) ends the call on the page too: shown again, it has no
+    // call over closed connections, and no microphone or camera left on.
+    window.addEventListener('pagehide', (e) => {
         const call = G.call;
+        if (!call) return;
         // Closed while the join is on its way: its place, once taken, is left too (a call just started has no id
         // here yet, and its place ends when it goes silent).
-        const id = call && (call.id || call.asked);
-        if (!id) return;
-        call.people.forEach((peer) => closePeer(peer));
-        if (typeof API_BASE === 'undefined' || typeof authToken === 'undefined' || !authToken) return;
-        try {
-            fetch(`${API_BASE}/chat/group-calls/${encodeURIComponent(id)}/leave`, {
-                method: 'POST', keepalive: true,
-                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${authToken}`, 'X-Requested-With': 'XMLHttpRequest' },
-                body: JSON.stringify({ device: DEVICE }),
-            });
-        } catch (_) { /* the server ends the place when it goes silent */ }
+        const id = call.id || call.asked;
+        if (id) {
+            call.people.forEach((peer) => closePeer(peer));
+            if (typeof API_BASE !== 'undefined' && typeof authToken !== 'undefined' && authToken) {
+                try {
+                    fetch(`${API_BASE}/chat/group-calls/${encodeURIComponent(id)}/leave`, {
+                        method: 'POST', keepalive: true,
+                        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${authToken}`, 'X-Requested-With': 'XMLHttpRequest' },
+                        body: JSON.stringify({ device: DEVICE }),
+                    });
+                } catch (_) { /* the server ends the place when it goes silent */ }
+            }
+        }
+        if (e && e.persisted) finish(call);
     });
 
     async function alive(call) {
