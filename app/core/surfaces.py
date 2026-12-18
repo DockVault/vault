@@ -147,6 +147,8 @@ ROUTES = {
     "POST /chat/group-calls/{call_id}/alive": USER,
     "GET /chat/group-calls/{call_id}/ice": USER,
     "POST /chat/group-calls/{call_id}/signal": USER,
+    # The search box at the top of the web app: people to message, the channels of one's rooms (app/core/search.py).
+    "GET /search": USER,
     # Secure rooms (app/core/rooms.py).
     "GET /rooms/config": USER,
     "GET /rooms": USER,

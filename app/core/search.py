@@ -1,0 +1,103 @@
+"""The search box at the top of the web app (GET /search, app/api/search_router.py): the people one may message, and
+the channels of one's own secure rooms. It finds nothing the place it comes from would not show.
+
+- People: the chat's own people search (chat.search_people), so its reach rule, the deployment's discovery mode,
+  each person's choice of who may find them, contacts and the department scope, with its rate limits and its least
+  answer time. Only for someone the chat serves; an account from outside the vault is never found and never
+  searches people.
+- Channels: the titles of the channels of the secure rooms the caller is in and may open now. Secure rooms turned
+  on, a member of the room and seated in the channel, a closed room only for the vault's own people, an internal-only
+  channel never for someone from outside, and a room that asks for a second factor only to a sign-in that used one:
+  the rules chat._gate and rooms.find apply to a channel opened. Titles are sealed at rest and there is no index, so
+  the caller's own seats are read (at most SCANNED, newest first, as the chat lists them) and their titles opened
+  here, for this answer only.
+
+A temporary credential and a temporary administrator never search; anyone else may while the chat or secure rooms
+serve them. Nothing is written: no audit row, no record of what was typed.
+"""
+from __future__ import annotations
+
+import unicodedata
+from typing import Optional
+
+SEARCH_OFF = "Search is not available to this account."
+TEMPORARY = "A temporary credential cannot search."
+
+# The most channels one answer names, and the most of the caller's seats read to find them (chat.list_for reads as
+# many).
+LIMIT = 20
+SCANNED = 500
+# The longest text searched; the rest is ignored, as the chat's people search ignores it.
+MAX_TEXT = 255
+
+
+def people_refusal(user) -> Optional[str]:
+    """Why ``user`` may not search people now (the chat's own refusal), or None."""
+    from app.core import chat
+    return chat.refusal(user)
+
+
+def channels_refusal(user) -> Optional[str]:
+    """Why ``user`` may not search the channels of their rooms now (the rooms' own refusal), or None."""
+    from app.core import rooms
+    return rooms.refusal(user)
+
+
+def refusal(user) -> Optional[str]:
+    """Why ``user`` may not use the search box now, or None: a temporary credential, a temporary administrator and an
+    account that is not active never; anyone else while the chat or secure rooms serve them."""
+    if getattr(user, "_is_temp_session", False):
+        return TEMPORARY
+    from app.core import run_admins
+    if run_admins.is_one(user):
+        return SEARCH_OFF
+    if not getattr(user, "is_active", False):
+        return SEARCH_OFF
+    if people_refusal(user) is None or channels_refusal(user) is None:
+        return None
+    return SEARCH_OFF
+
+
+def _fold(text) -> str:
+    return unicodedata.normalize("NFKC", str(text or "")).casefold().strip()
+
+
+def channels(db, me, text, *, limit: int = LIMIT) -> list:
+    """The channels of ``me``'s rooms whose title holds ``text`` (any case): [{"id", "room_id", "title", "room",
+    "internal_only", "closed"}], titles that start with it first. Empty while secure rooms do not serve ``me``."""
+    if channels_refusal(me) is not None:
+        return []
+    needle = _fold((text or "")[:MAX_TEXT])
+    if not needle:
+        return []
+    from sqlalchemy import and_, func, or_
+    from app.core import chat, rooms
+    from app.core.models import ChatConversation, ChatMember, Room, RoomMember
+    outside = rooms.is_external(me)
+    q = (db.query(ChatConversation, Room)
+         .join(ChatMember, and_(ChatMember.conversation_id == ChatConversation.id, ChatMember.user_id == me.id))
+         .join(Room, Room.id == ChatConversation.room_id)
+         .join(RoomMember, and_(RoomMember.room_id == Room.id, RoomMember.user_id == me.id))
+         # As the room's own list of channels (chat.list_for): one cleared shows again once something new is said.
+         .filter(or_(ChatMember.cleared_at.is_(None), ChatConversation.last_seq > ChatMember.cleared_seq)))
+    if outside:
+        q = q.filter(ChatConversation.internal_only.isnot(True))
+    rows = (q.order_by(func.coalesce(ChatConversation.last_message_at, ChatConversation.created_at).desc(),
+                       ChatConversation.id)
+            .limit(SCANNED).all())
+    found = []
+    room_names: dict = {}
+    for conv, room in rows:
+        if not rooms.reachable(room, me) or rooms.second_factor_refusal(room, me):
+            continue
+        if outside and conv.internal_only:
+            continue
+        title = chat.unseal(conv.id, conv.enc_title, "title") or ""
+        if needle not in _fold(title):
+            continue
+        if room.id not in room_names:
+            room_names[room.id] = rooms.name_of(room)
+        found.append({"id": str(conv.id), "room_id": str(room.id), "title": title, "room": room_names[room.id],
+                      "internal_only": bool(conv.internal_only), "closed": room.state == rooms.CLOSED})
+    found.sort(key=lambda c: (not _fold(c["title"]).startswith(needle), _fold(c["title"]), _fold(c["room"])))
+    return found[:limit]

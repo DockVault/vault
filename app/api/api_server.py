@@ -964,6 +964,9 @@ app.include_router(chat_router)
 # Secure rooms: their people, roles and allow list (app/api/rooms_router.py).
 from app.api.rooms_router import router as rooms_router  # noqa: E402
 app.include_router(rooms_router)
+# The search box at the top of the web app: people, and the channels of one's rooms (app/api/search_router.py).
+from app.api.search_router import router as search_router  # noqa: E402
+app.include_router(search_router)
 # Each person's main vault, before GET /vaults/{vault_id} (app/api/default_vault_router.py).
 from app.api.default_vault_router import router as default_vault_router  # noqa: E402
 app.include_router(default_vault_router)

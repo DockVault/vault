@@ -1,0 +1,301 @@
+"""The search box at the top of the web app, offline on a real database (app/core/search.py, app/api/search_router.py).
+
+  * who may search: a temporary credential, a temporary administrator and an inactive account never; an account the
+    chat or secure rooms serve, and nobody else (chat and rooms both off, an account from outside with rooms off);
+  * people: exactly what the chat's own people search finds, for an account the chat serves; never for an account
+    from outside the vault, which also is never found;
+  * channels: only the channels of rooms the caller is in and seated in, an internal-only one never for someone from
+    outside (a seat planted by hand included), a room that asks for a second factor only with one, a closed room
+    only for the vault's own people, nothing once out of the room or while rooms are off;
+  * the route: refused (403) as the core says, charged on the chat's own search limit and, for a name typed for
+    people, on the lookup's limits per account and per address, 429 past a limit and 503 while the limiter cannot be
+    reached, every answer (a refusal too) no sooner than the lookup's least time, and nothing in the audit log.
+
+tests/test_api_search.py exercises the route on the running app; tests/test_ui_search.py the box in a browser.
+"""
+import uuid
+
+import pytest
+from fastapi import HTTPException
+from starlette.requests import Request
+
+from _async_run import run_coroutine
+from _bare_api_env import set_bare_api_env
+
+set_bare_api_env()
+
+from test_host_accounts import _person, _rows  # noqa: E402
+from test_rooms_core import _channel, _me, _room, _say, deal, place, world  # noqa: E402,F401
+
+from app.api import search_router  # noqa: E402
+from app.core import chat  # noqa: E402
+from app.core import chat_settings as cs  # noqa: E402
+from app.core import contacts as C  # noqa: E402
+from app.core import models as m  # noqa: E402
+from app.core import rate_limiter as rl  # noqa: E402
+from app.core import room_settings as rs  # noqa: E402
+from app.core import rooms as R  # noqa: E402
+from app.core import search as S  # noqa: E402
+
+pytestmark = pytest.mark.unit
+
+
+@pytest.fixture
+def box(deal, monkeypatch):  # noqa: F811 -- the fixture of test_rooms_core, imported by name
+    """The deal's room (ada its admin, bob a member, eve a manager from acme.example), with the chat's settings as
+    ``box.chat`` gives them, and cy, a person of the vault in no room."""
+    w = deal
+    w.cy = _person(w, "cy", email="cy@vault.example")
+    w.chat = {}
+    real = cs.value
+    monkeypatch.setattr(cs, "value", lambda key: w.chat[key] if key in w.chat else real(key))
+    return w
+
+
+def _run_admin(w):
+    with w.factory() as s:
+        u = m.User(id=uuid.uuid4(), username="run-admin-" + "0" * 20, email=None, password_hash="x",
+                   role=m.RoleEnum.ADMIN, is_active=True, is_locked=False, admin_run_id="a" * 32)
+        s.add(u)
+        s.commit()
+        return u.id
+
+
+def _signed(db, uid, *, temp=False, mfa=False):
+    user = _me(db, uid, temp=temp)
+    user._mfa_at = 1_700_000_000 if mfa else None
+    return user
+
+
+def _titles(w, who, text, **kw):
+    with w.factory() as db:
+        return [c["title"] for c in S.channels(db, _signed(db, who, **kw), text)]
+
+
+# --------------------------------------------------------------------------- who may search
+
+def test_who_may_search(box, monkeypatch):
+    w = box
+    run_admin = _run_admin(w)
+    with w.factory() as db:
+        assert S.refusal(_me(db, w.ada)) is None
+        assert S.refusal(_me(db, w.eve)) is None                     # from outside: their rooms' channels
+        assert S.refusal(_me(db, w.ada, temp=True)) == S.TEMPORARY
+        assert S.refusal(_me(db, w.eve, temp=True)) == S.TEMPORARY
+        assert S.refusal(_me(db, run_admin)) == S.SEARCH_OFF          # whatever the chat and rooms say
+        assert S.refusal(_me(db, w.sid)) == S.SEARCH_OFF
+        w.chat[cs.ENABLED] = False
+        assert S.refusal(_me(db, w.ada)) is None                     # rooms still serve them
+        w.values[rs.ENABLED] = False
+        assert S.refusal(_me(db, w.ada)) == S.SEARCH_OFF             # neither serves them
+        w.chat[cs.ENABLED] = True
+        assert S.refusal(_me(db, w.ada)) is None
+        assert S.refusal(_me(db, w.eve)) == S.SEARCH_OFF             # no chat for someone from outside, no rooms
+        # The box's own rule, whatever the chat and the rooms come to allow: a temporary credential, a temporary
+        # administrator and an account that is not active never search.
+        monkeypatch.setattr(chat, "refusal", lambda user: None)
+        monkeypatch.setattr(R, "refusal", lambda user, **kw: None)
+        assert S.refusal(_me(db, w.ada)) is None
+        assert S.refusal(_me(db, w.ada, temp=True)) == S.TEMPORARY
+        assert S.refusal(_me(db, run_admin)) == S.SEARCH_OFF
+        assert S.refusal(_me(db, w.sid)) == S.SEARCH_OFF
+
+
+# --------------------------------------------------------------------------- people
+
+def _route(w, who, q, *, temp=False, mfa=False, ip="203.0.113.9"):
+    """The route's answer for ``who`` (its body, or the HTTPException it raised)."""
+    request = Request({"type": "http", "method": "GET", "path": "/search", "headers": [], "query_string": b"",
+                       "client": (ip, 5000)})
+    with w.factory() as db:
+        user = _signed(db, who, temp=temp, mfa=mfa)
+        try:
+            return run_coroutine(search_router.search(request, q, user, db))
+        except HTTPException as exc:
+            return exc
+
+
+@pytest.fixture
+def limits(monkeypatch):
+    """The rate limiter, answering from ``limits.refuse`` (prefixes refused) and ``limits.down``; ``limits.calls``
+    records each charge as (prefix, identifier, limit, window); ``limits.waited`` counts the answers held back to
+    the lookup's least time."""
+    class L:
+        calls = []
+        refuse = set()
+        down = False
+        waited = 0
+
+    def check(identifier, limit, window, prefix="rate_limit", fail_open=True, entry_id=None):
+        assert fail_open is False                                    # every charge here fails closed
+        if L.down:
+            raise rl.RateLimiterUnavailable("down")
+        L.calls.append((prefix, identifier, limit, window))
+        return (prefix not in L.refuse), 0, 0
+
+    async def wait(started):
+        L.waited += 1
+
+    monkeypatch.setattr(rl.rate_limiter, "check_rate_limit", check)
+    monkeypatch.setattr(C, "answer_no_sooner", wait)
+    return L
+
+
+def test_people_are_what_the_chats_own_search_finds(box, limits):
+    w = box
+    _person(w, "bobby", email="bobby@vault.example")
+    out = _route(w, w.ada, "bo")
+    with w.factory() as db:
+        expected = chat.search_people(db, _me(db, w.ada), "bo")
+    assert [p["username"] for p in out["people"]] == ["bob", "bobby"]
+    assert out["people"] == expected
+    # Someone from outside the vault searches no people, and is never found by anyone.
+    assert _route(w, w.eve, "bo")["people"] == []
+    assert _route(w, w.ada, "ev")["people"] == []
+    # The chat turned off: no people, the rooms' channels still.
+    w.chat[cs.ENABLED] = False
+    out = _route(w, w.ada, "gen")
+    assert out["people"] == [] and [c["title"] for c in out["channels"]] == [R.GENERAL_NAME]
+    # Under the chat's contacts-only reach, a stranger is not found here either.
+    w.chat[cs.ENABLED] = True
+    w.chat[cs.REACH] = cs.REACH_CONTACTS
+    assert _route(w, w.ada, "bo")["people"] == []
+
+
+def test_an_empty_search_finds_nothing(box, limits):
+    w = box
+    assert _route(w, w.ada, "   ") == {"people": [], "channels": []}
+    assert [c[0] for c in limits.calls] == [chat.SEARCH_LIMIT[2]]    # nobody looked up: no lookup charged
+
+
+# --------------------------------------------------------------------------- channels
+
+def test_channels_of_ones_own_rooms_only(box):
+    w = box
+    plans = _channel(w, w.rid, w.ada, "Plans", people=[w.bob])
+    _channel(w, w.rid, w.ada, "Floor plans")
+    other = _room(w, w.cy, "Elsewhere")
+    _channel(w, other, w.cy, "Plans B")
+    assert _titles(w, w.ada, "plans") == ["Plans", "Floor plans"]      # any case; those that start with it first
+    assert _titles(w, w.bob, "PLAN") == ["Plans"]                       # not seated in Floor plans
+    assert _titles(w, w.cy, "plan") == ["Plans B"]                      # not in the deal's room
+    assert _titles(w, w.eve, "plan") == []
+    with w.factory() as db:
+        found = S.channels(db, _me(db, w.bob), "plans")
+    assert found == [{"id": str(plans), "room_id": str(w.rid), "title": "Plans", "room": "Deal room",
+                      "internal_only": False, "closed": False}]
+    # A seat in a channel is not enough: someone not in the room finds nothing of it, a seat planted by hand included.
+    with w.factory() as db:
+        db.add(m.ChatMember(conversation_id=plans, user_id=w.cy, place="member"))
+        db.commit()
+    assert _titles(w, w.cy, "plan") == ["Plans B"]
+    # Out of the room: nothing of it.
+    with w.factory() as db:
+        R.remove_member(db, _me(db, w.ada), w.rid, w.bob)
+    assert _titles(w, w.bob, "plans") == [] and _titles(w, w.bob, "general") == []
+    # Rooms turned off: nothing at all.
+    w.values[rs.ENABLED] = False
+    assert _titles(w, w.ada, "plans") == []
+
+
+def test_an_internal_only_channel_is_never_found_by_someone_from_outside(box):
+    w = box
+    board = _channel(w, w.rid, w.ada, "Board", people=[w.bob], internal_only=True)
+    assert _titles(w, w.bob, "board") == ["Board"]
+    assert _titles(w, w.eve, "board") == []
+    # A seat planted by hand finds nothing either.
+    with w.factory() as db:
+        db.add(m.ChatMember(conversation_id=board, user_id=w.eve, place="member"))
+        db.commit()
+    assert _titles(w, w.eve, "board") == []
+    assert _titles(w, w.eve, "general") == [R.GENERAL_NAME]
+
+
+def test_a_room_that_asks_for_a_second_factor_is_searched_only_with_one(box):
+    w = box
+    _channel(w, w.rid, w.ada, "Plans", people=[w.bob])
+    with w.factory() as db:
+        R.set_second_factor(db, _signed(db, w.ada, mfa=True), w.rid, True)
+    assert _titles(w, w.bob, "plans") == []
+    assert _titles(w, w.bob, "plans", mfa=True) == ["Plans"]
+    assert _titles(w, w.ada, "general") == [] and _titles(w, w.ada, "general", mfa=True) == [R.GENERAL_NAME]
+
+
+def test_a_closed_room_is_searched_by_the_vaults_own_people_only(box):
+    w = box
+    with w.factory() as db:
+        R.close(db, _me(db, w.ada), w.rid)
+    with w.factory() as db:
+        found = S.channels(db, _me(db, w.bob), "general")
+    assert [(c["title"], c["closed"]) for c in found] == [(R.GENERAL_NAME, True)]
+    assert _titles(w, w.eve, "general") == []
+
+
+def test_a_cleared_channel_is_found_again_once_something_new_is_said(box):
+    """As the room's own list of channels: a channel cleared leaves it until something new is said."""
+    w = box
+    plans = _channel(w, w.rid, w.ada, "Plans", people=[w.bob])
+    _say(w, plans, w.ada, "first")
+    with w.factory() as db:
+        chat.clear_for_me(db, _me(db, w.bob), plans)
+    assert _titles(w, w.bob, "plans") == []
+    _say(w, plans, w.ada, "second")
+    assert _titles(w, w.bob, "plans") == ["Plans"]
+
+
+# --------------------------------------------------------------------------- the route
+
+def test_the_route_refuses_as_the_core_says_and_answers_no_sooner_for_that(box, limits):
+    w = box
+    run_admin = _run_admin(w)
+    for who, kw in ((w.ada, {"temp": True}), (run_admin, {}), (w.sid, {})):
+        out = _route(w, who, "bo", **kw)
+        assert isinstance(out, HTTPException) and out.status_code == 403, (who, kw, out)
+    w.values[rs.ENABLED] = False
+    out = _route(w, w.eve, "general")
+    assert isinstance(out, HTTPException) and out.status_code == 403
+    assert limits.calls == []                                        # refused before anything is charged
+    assert limits.waited == 4                                        # and each refusal held back as an answer is
+
+
+def test_the_route_is_charged_as_the_chats_people_search(box, limits):
+    w = box
+    _route(w, w.ada, "bo", ip="203.0.113.9")
+    assert limits.calls == [
+        (chat.SEARCH_LIMIT[2], str(w.ada), chat.SEARCH_LIMIT[0], chat.SEARCH_LIMIT[1]),   # the chat's own count
+        ("contact_lookup_ip", "203.0.113.9", C.LOOKUP_LIMIT, C.LOOKUP_WINDOW),
+        ("contact_lookup", str(w.ada), C.LOOKUP_LIMIT, C.LOOKUP_WINDOW),
+    ]
+    assert limits.waited == 1
+    # Someone from outside looks nobody up: their search is charged on the search count only.
+    limits.calls.clear()
+    _route(w, w.eve, "general")
+    assert limits.calls == [(chat.SEARCH_LIMIT[2], str(w.eve), chat.SEARCH_LIMIT[0], chat.SEARCH_LIMIT[1])]
+
+
+@pytest.mark.parametrize("refused", [chat.SEARCH_LIMIT[2], "contact_lookup", "contact_lookup_ip"])
+def test_past_a_limit_the_route_answers_429_and_finds_nothing(box, limits, monkeypatch, refused):
+    w = box
+    looked = []
+    monkeypatch.setattr(chat, "search_people", lambda *a, **k: looked.append(a) or [])
+    monkeypatch.setattr(S, "channels", lambda *a, **k: looked.append(a) or [])
+    limits.refuse = {refused}
+    out = _route(w, w.ada, "bo")
+    assert isinstance(out, HTTPException) and out.status_code == 429 and "Retry-After" in out.headers
+    assert looked == []
+    assert limits.waited == 1
+
+
+def test_while_the_limiter_cannot_be_reached_the_route_answers_503(box, limits):
+    limits.down = True
+    out = _route(box, box.ada, "bo")
+    assert isinstance(out, HTTPException) and out.status_code == 503
+
+
+def test_a_search_writes_nothing_to_the_audit_log(box, limits):
+    w = box
+    _channel(w, w.rid, w.ada, "Plans", people=[w.bob])
+    before = len(_rows(w, "audit_logs"))
+    assert _route(w, w.bob, "pla")["channels"]
+    assert _route(w, w.ada, "bo")["people"]
+    assert len(_rows(w, "audit_logs")) == before
