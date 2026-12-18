@@ -19,6 +19,7 @@ them had mounted another stack's volumes, so two Postgres servers ran on one dat
 """
 import json
 import os
+import stat
 import subprocess
 
 import pytest
@@ -64,15 +65,33 @@ def make_tls_folders(workdir):
 TLS_FOLDERS = ("ca", "db", "redis")
 
 
+def _mount_field(text):
+    """One field of a `--mount` value, which Docker reads as a CSV line: quoted when it holds a comma or a quote."""
+    return '"%s"' % text.replace('"', '""') if ("," in text or '"' in text) else text
+
+
+def _is_socket(path):
+    if str(path).endswith(".sock"):
+        return True
+    try:
+        return stat.S_ISSOCK(os.stat(path).st_mode)
+    except (OSError, ValueError):
+        return False
+
+
 def bind_mounts_read_only(info):
-    """`-v` arguments for the bind mounts of a container `docker inspect` described, each read-only, for a container
-    made from its image, environment and network: the vault's containers read the authority of the encrypted
+    """`--mount` arguments for the bind mounts of a container `docker inspect` described, each read-only, for a
+    container made from its image, environment and network: the vault's containers read the authority of the encrypted
     connections to the database and the cache from tls/ca, mounted at /app/tls, and without it a vault with INTERNAL_TLS
-    on refuses to start. Volumes are not included: the caller decides what of the stack's data a copy may share."""
+    on refuses to start. `--mount` rather than `-v`, which reads a colon in a path as a separator. Volumes are not
+    included (the caller decides what of the stack's data a copy may share), and neither is a socket: read-only does
+    not stop a process from connecting to one, so a copy never gets one."""
     args = []
     for mount in info.get("Mounts") or []:
-        if mount.get("Type") == "bind":
-            args += ["-v", "%s:%s:ro" % (mount["Source"], mount["Destination"])]
+        if mount.get("Type") != "bind" or _is_socket(mount["Source"]) or _is_socket(mount["Destination"]):
+            continue
+        args += ["--mount", ",".join(_mount_field(f) for f in (
+            "type=bind", "src=%s" % mount["Source"], "dst=%s" % mount["Destination"], "readonly"))]
     return args
 
 

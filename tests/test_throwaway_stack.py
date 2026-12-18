@@ -354,8 +354,15 @@ def test_bind_mounts_are_given_read_only():
     info = {"Mounts": [{"Type": "volume", "Name": "x_vault_storage", "Source": "/var/lib/docker/volumes/x",
                         "Destination": "/app/storage", "RW": True},
                        {"Type": "bind", "Source": "/srv/vault/tls/ca", "Destination": "/app/tls", "RW": False}]}
-    assert _throwaway_stack.bind_mounts_read_only(info) == ["-v", "/srv/vault/tls/ca:/app/tls:ro"]
+    assert _throwaway_stack.bind_mounts_read_only(info) == ["--mount", "type=bind,src=/srv/vault/tls/ca,dst=/app/tls,readonly"]
     assert _throwaway_stack.bind_mounts_read_only({}) == []
+    # A colon in a path (which -v reads as a separator) is kept; a comma is quoted, as Docker reads --mount as CSV.
+    odd = {"Mounts": [{"Type": "bind", "Source": "/srv/a:b,c/tls/ca", "Destination": "/app/tls"}]}
+    assert _throwaway_stack.bind_mounts_read_only(odd) == ["--mount", 'type=bind,"src=/srv/a:b,c/tls/ca",dst=/app/tls,readonly']
+    # A socket is never passed on: read-only does not stop a process from connecting to it.
+    sockets = {"Mounts": [{"Type": "bind", "Source": "/var/run/docker.sock", "Destination": "/var/run/docker.sock"},
+                          {"Type": "bind", "Source": "/run/x/agent.sock", "Destination": "/agent"}]}
+    assert _throwaway_stack.bind_mounts_read_only(sockets) == []
 
 
 def test_every_container_made_from_a_vault_s_settings_can_verify_its_connections_or_has_encryption_off():
