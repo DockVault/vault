@@ -1,6 +1,6 @@
 """dockvault.py's side of encrypted database and cache connections, offline (docs/design/database-and-cache-encryption.md):
 setup writes INTERNAL_TLS=on, every start makes tls/ and (with it on) the certificates with the image about to start
-before anything is taken down, an image from before 0.40.0 turns it off, and the certificate maker runs with no
+before anything is taken down, an image from before 0.40.0 takes the line out, and the certificate maker runs with no
 network, no capability and the right user. Update turns it on where .env says nothing, once the new version is
 healthy, and puts .env and the deployment back when the vault does not come back with it; the tls command shows,
 turns on or off and renews it. Docker is never run here: its answers are given.
@@ -128,6 +128,75 @@ def test_the_folders_are_made_with_their_modes(tmp_path):
     assert stat.S_IMODE(os.stat(tmp_path / "tls" / "db").st_mode) == 0o700
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX owners and modes")
+def test_folders_of_another_user_with_their_modes_are_not_an_error(tmp_path, monkeypatch):
+    # Docker makes a missing mounted folder itself, as root, when the compose files run without this tool: this user
+    # cannot change its mode then, and need not when it already has it.
+    dv.prepare_tls_folders(str(tmp_path))
+
+    def refused(*a, **k):
+        raise PermissionError(1, "Operation not permitted")
+    monkeypatch.setattr(dv.os, "chmod", refused)
+    assert dv.prepare_tls_folders(str(tmp_path)) == str(tmp_path / "tls")
+    # What another user owns is found (here: everything, as seen by a user who is not this one).
+    me = os.getuid()
+    assert dv.tls_owned_elsewhere(str(tmp_path / "tls")) == []
+    monkeypatch.setattr(dv.os, "getuid", lambda: me + 1)
+    found = dv.tls_owned_elsewhere(str(tmp_path / "tls"))
+    assert str(tmp_path / "tls") in found and str(tmp_path / "tls" / "db") in found
+
+
+def test_with_it_off_a_tls_folder_that_cannot_be_prepared_does_not_stop_the_start(tmp_path, monkeypatch, capsys):
+    def denied(root):
+        raise PermissionError(13, "Permission denied")
+    monkeypatch.setattr(dv, "prepare_tls_folders", denied)
+    calls = []
+    monkeypatch.setattr(dv.subprocess, "run", _docker([], calls))
+    for text in ("REDIS_PASSWORD=\n", "INTERNAL_TLS=off\nREDIS_PASSWORD=\n"):
+        tool = _tool(tmp_path, text)
+        assert tool._ensure_internal_tls() is True and calls == []
+        assert "nothing needs it, so the start goes on" in capsys.readouterr().out
+
+
+def test_with_it_on_a_tls_folder_of_another_user_is_given_back_or_the_command_is_said(tmp_path, monkeypatch, capsys):
+    tool = _tool(tmp_path, "INTERNAL_TLS=on\nREDIS_PASSWORD=abc\nDOCKVAULT_IMAGE=ghcr.io/dockvault/vault:v0.40.0\n")
+    owned = [["/x/tls"]]
+    monkeypatch.setattr(dv, "tls_owned_elsewhere", lambda path: owned[-1])
+    repaired = []
+
+    def repair(image, path, run=None):
+        repaired.append((image, path))
+        owned.append([])
+        return True
+    monkeypatch.setattr(dv, "repair_tls_owner", repair)
+    monkeypatch.setattr(dv, "docker_engine_kind", lambda *a, **k: "plain")
+    monkeypatch.setattr(dv, "run_tls_maker", lambda *a, **k: (USABLE, None))
+    assert tool._ensure_internal_tls() is True
+    assert repaired == [("ghcr.io/dockvault/vault:v0.40.0", str(tmp_path / "tls"))]
+    assert "given back to this user" in capsys.readouterr().out
+    # Not given back: the exact command, and nothing is started.
+    owned[:] = [["/x/tls"]]
+    monkeypatch.setattr(dv, "repair_tls_owner", lambda *a, **k: False)
+    made = []
+    monkeypatch.setattr(dv, "run_tls_maker", lambda *a, **k: made.append(a) or (USABLE, None))
+    assert tool._ensure_internal_tls() is False and made == []
+    out = capsys.readouterr().out
+    assert 'sudo chown -R "$(id -u):$(id -g)" %s' % (tmp_path / "tls") in out and "Nothing was started" in out
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX owners")
+def test_the_owner_is_given_back_from_a_container_with_only_what_that_takes(tmp_path):
+    seen = []
+    assert dv.repair_tls_owner("img:1", str(tmp_path), run=lambda argv, **k: seen.append(argv) or _Proc(0)) is True
+    (argv,) = seen
+    for flag in (["--network", "none"], ["--read-only"], ["--cap-drop", "ALL"], ["--cap-add", "CHOWN"],
+                 ["--security-opt", "no-new-privileges"], ["--user", "0:0"], ["--entrypoint", "python"]):
+        assert any(argv[i:i + len(flag)] == flag for i in range(len(argv))), flag
+    assert argv.count("--cap-add") == 2 and "%s:/tls" % tmp_path in argv and "img:1" in argv
+    assert argv[-2:] == [str(os.getuid()), str(os.getgid())] and "lchown" in argv[argv.index("-c") + 1]
+    assert dv.repair_tls_owner("img:1", str(tmp_path), run=lambda argv, **k: _Proc(1)) is False
+
+
 @pytest.mark.parametrize("out, kind", [
     ("Ubuntu 24.04.1 LTS|name=apparmor,name=seccomp,profile=builtin,name=cgroupns", "plain"),
     ("Ubuntu 24.04.1 LTS|name=seccomp,profile=builtin,name=rootless,name=cgroupns", "rootless"),
@@ -177,6 +246,24 @@ def test_what_the_maker_answers(tmp_path):
     assert answer(_Proc(125, "", "Unable to find image 'img:1' locally\n"))[1].startswith("Docker could not run it")
 
 
+@pytest.mark.parametrize("label, older", [("0.39.4", True), ("v0.38.2", True), ("0.40.0", False), ("0.41.1", False),
+                                          ("development", True), ("", True), ("<no value>", True)])
+def test_the_image_s_version_label_decides_whether_it_is_older(tmp_path, label, older):
+    # The maker's words say "older" only where the image says no version (a local or custom build): an image that says
+    # it is 0.40.0 or later and has no maker is broken, not older, and must not take encryption off.
+    def run(argv, *a, **k):
+        if list(argv[:3]) == ["docker", "image", "inspect"]:
+            return _Proc(0, label + "\n")
+        return _Proc(1, "", "/usr/local/bin/python: No module named app.core.internal_tls\n")
+    answer, why = dv.run_tls_maker("img:1", str(tmp_path), kind="plain", run=run)
+    assert answer is None
+    assert (why == "older image") is older, why
+    if not older:
+        assert label in why
+    assert dv.image_version_label("img:1", run=lambda *a, **k: _Proc(0, label + "\n")) == (
+        label if label not in ("", "<no value>") else None)
+
+
 def test_off_makes_the_folders_and_runs_no_docker(tmp_path, monkeypatch):
     tool = _tool(tmp_path, "COMPOSE_PROFILES=combined\nREDIS_PASSWORD=\n")
     calls = []
@@ -218,14 +305,21 @@ def test_on_with_an_empty_cache_password_writes_one(tmp_path, monkeypatch, capsy
     assert "REDIS_PASSWORD_FILE" in capsys.readouterr().out
 
 
-def test_an_image_from_before_it_turns_it_off_and_says_so(tmp_path, monkeypatch, capsys):
-    tool = _tool(tmp_path, "INTERNAL_TLS=on\nREDIS_PASSWORD=abc\nDOCKVAULT_IMAGE=ghcr.io/dockvault/vault:v0.39.0\n")
+def test_an_image_from_before_it_takes_the_line_out_and_says_so(tmp_path, monkeypatch, capsys):
+    # Not off: off would be kept by every later update, and the deployment would stay unencrypted for good. No line
+    # means off for the older image, and the next update to 0.40.0 or later turns it on again.
     old = _Proc(1, "", "/usr/local/bin/python: No module named app.core.internal_tls\n")
-    monkeypatch.setattr(dv.subprocess, "run", _docker([(INFO, _Proc(0, "Linux|\n")), (MAKER, old)], []))
-    assert tool._ensure_internal_tls() is True
-    env = dv.parse_env((tmp_path / ".env").read_text(encoding="utf-8"))
-    assert env["INTERNAL_TLS"] == "off" and env["REDIS_PASSWORD"] == "abc"
-    assert "from before 0.40.0" in capsys.readouterr().out
+    answers = [(INFO, _Proc(0, "Linux|\n")), (MAKER, old), (("docker", "image", "inspect"), _Proc(0, "0.39.0\n"))]
+    for password in ("abc", ""):
+        tool = _tool(tmp_path, "INTERNAL_TLS=on\nREDIS_PASSWORD=%s\nDOCKVAULT_IMAGE=ghcr.io/dockvault/vault:v0.39.0\n"
+                     % password)
+        monkeypatch.setattr(dv.subprocess, "run", _docker(answers, []))
+        assert tool._ensure_internal_tls() is True
+        env = dv.parse_env((tmp_path / ".env").read_text(encoding="utf-8"))
+        assert "INTERNAL_TLS" not in env and env["REDIS_PASSWORD"] == password
+        assert dv.internal_tls_due(env, "v0.40.0")
+        out = capsys.readouterr().out
+        assert "from before 0.40.0" in out and "turns it on again" in out
 
 
 def test_certificates_that_cannot_be_made_stop_the_start(tmp_path, monkeypatch, capsys):
@@ -239,6 +333,10 @@ def test_certificates_that_cannot_be_made_stop_the_start(tmp_path, monkeypatch, 
     assert "could not be made (PermissionError: Permission denied)" in out and "userns-remap" in out
     # Nothing in .env changed.
     assert dv.parse_env((tmp_path / ".env").read_text(encoding="utf-8"))["INTERNAL_TLS"] == "on"
+    # Not even an empty cache password: the certificates come first.
+    tool = _tool(tmp_path, "INTERNAL_TLS=on\nREDIS_PASSWORD=\nCOMPOSE_PROFILES=combined\n")
+    assert tool._ensure_internal_tls() is False
+    assert (tmp_path / ".env").read_text(encoding="utf-8") == "INTERNAL_TLS=on\nREDIS_PASSWORD=\nCOMPOSE_PROFILES=combined\n"
     # And the stack is neither taken down nor started.
     dc = []
     monkeypatch.setattr(tool, "_run_dc", lambda *a, **k: dc.append(a) or _Proc(0, "{}"))

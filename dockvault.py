@@ -2803,15 +2803,69 @@ def internal_tls_word_known(env):
 def prepare_tls_folders(root):
     """Make tls/ beside .env and the three folders the compose files mount, with their modes, before any start,
     whatever INTERNAL_TLS says (the compose files mount them either way): Docker makes a missing bind-mount source
-    itself, empty and owned by root, and the certificate maker could then not write into it. Returns tls/'s path;
+    itself, empty and owned by root, and the certificate maker could then not write into it. A mode is set only where
+    it differs, so folders of another user that already have theirs are not an error here. Returns tls/'s path;
     OSError when they cannot be made."""
     base = os.path.join(root, TLS_DIR)
     for name, mode in TLS_FOLDERS:
         path = os.path.join(base, name) if name else base
         os.makedirs(path, exist_ok=True)
-        if os.name != "nt":
+        if os.name != "nt" and (os.stat(path).st_mode & 0o7777) != mode:
             os.chmod(path, mode)
     return base
+
+
+def tls_owned_elsewhere(tls_dir):
+    """What under tls/ (itself included) another user owns, on a POSIX host when this tool does not run as root:
+    Docker makes a missing bind-mount source itself, owned by root, when the compose files run without this tool, and
+    the certificate maker, which runs as tls/'s owner, cannot write there. [] otherwise."""
+    if os.name == "nt" or not hasattr(os, "getuid") or os.getuid() == 0:
+        return []
+    me, found = os.getuid(), []
+    for path, folders, files in os.walk(tls_dir):
+        for item in [path] + [os.path.join(path, name) for name in files]:
+            try:
+                if os.lstat(item).st_uid != me:
+                    found.append(item)
+            except OSError:
+                found.append(item)
+    return found
+
+
+def repair_tls_owner(image, tls_dir, run=None):
+    """Give tls/ and what is in it back to this host user from a container of ``image`` (the deployment's own,
+    nothing pulled) run as root with no network, a read-only root and only the capabilities that takes; links are
+    not followed. True when it ran and nothing under tls/ is another user's afterwards. False on Windows and when
+    Docker cannot do it (a rootless engine cannot re-own what the host's root owns)."""
+    if os.name == "nt" or not hasattr(os, "getuid"):
+        return False
+    code = ("import os, sys\n"
+            "uid, gid = int(sys.argv[1]), int(sys.argv[2])\n"
+            "for path, folders, files in os.walk('/tls'):\n"
+            "    for item in [path] + [os.path.join(path, name) for name in files]:\n"
+            "        os.lchown(item, uid, gid)\n")
+    argv = ["docker", "run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL", "--cap-add", "CHOWN",
+            "--cap-add", "DAC_READ_SEARCH", "--security-opt", "no-new-privileges", "--user", "0:0",
+            "-v", "%s:/tls" % tls_dir, "--entrypoint", "python", image, "-c", code, str(os.getuid()),
+            str(os.getgid())]
+    try:
+        r = (run or subprocess.run)(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+    return getattr(r, "returncode", 1) == 0 and not tls_owned_elsewhere(tls_dir)
+
+
+def image_version_label(image, run=None):
+    """The version ``image`` says it is (its org.opencontainers.image.version label), or None when it cannot be read.
+    A local build says "development"."""
+    try:
+        r = (run or subprocess.run)(["docker", "image", "inspect", "--format",
+                                     '{{ index .Config.Labels "org.opencontainers.image.version" }}', image],
+                                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    said = (getattr(r, "stdout", "") or "").strip()
+    return said if getattr(r, "returncode", 1) == 0 and said and said != "<no value>" else None
 
 
 def docker_engine_kind(run=None):
@@ -2895,6 +2949,11 @@ def run_tls_maker(image, tls_dir, action="ensure", force=False, kind=None, run=N
         return answer, "; ".join(problems) or "the files are not usable"
     said = (getattr(r, "stderr", "") or "").strip()
     if "No module named" in said and TLS_MAKER in said:
+        # The version the image says it is decides; the words only when it says none (a local or custom build).
+        claimed = image_version_label(image, run=run)
+        parsed = parse_semver(claimed)
+        if parsed and parsed >= INTERNAL_TLS_SINCE:
+            return None, "the image says it is %s, which has a certificate maker, but it has none" % claimed
         return None, "older image"
     return None, "Docker could not run it: %s" % (said.splitlines()[-1][:200] if said else "no reason given")
 
@@ -9189,11 +9248,15 @@ class DockVault:
         near their end (everything with ``force``) by the image about to start (run_tls_maker). True when the stack
         may start.
 
-        With it on, the cache needs a password: an empty REDIS_PASSWORD is replaced by a random one (the cache holds
-        nothing that outlives a restart, and the vault reads the same line). An image from before 0.40.0 has no
-        certificate maker and cannot speak TLS to the cache: INTERNAL_TLS in .env is set to off for it, and that is
-        said. False, having said why, when the certificates cannot be made: then nothing is taken down or started.
-        An INTERNAL_TLS word the compose files and the vault would read differently is refused first."""
+        An INTERNAL_TLS word the compose files and the vault would read differently is refused. With it off, tls/ that
+        cannot be prepared is said and the start goes on (nothing needs it). With it on, parts of tls/ that another
+        user owns (Docker makes a missing mounted folder as root when the compose files run without this tool) are
+        given back from a container, or the exact command is said. The certificates come first; only then, the cache
+        needs a password: an empty REDIS_PASSWORD is replaced by a random one (the cache holds nothing that outlives a
+        restart, and the vault reads the same line). An image from before 0.40.0 has no certificate maker and cannot
+        speak TLS to the cache: the INTERNAL_TLS line is taken out of .env (no line means off, and the next update to
+        0.40.0 or later turns it on again), and that is said. False, having said why, when the stack must not start:
+        then nothing is taken down or started, and .env is unchanged."""
         pal = self.pal
         env = self._load_env()
         if not internal_tls_word_known(env):
@@ -9201,33 +9264,32 @@ class DockVault:
                             "as off and the vault would not. Write on or off (also true, 1, yes; false, 0, no). "
                             "Nothing was started." % str(env["INTERNAL_TLS"]).strip()[:40], "red"))
             return False
-        try:
-            tls_dir = prepare_tls_folders(self.root)
-        except OSError as exc:
-            print(pal.paint("  Could not make %s beside .env (%s). Nothing was started." % (TLS_DIR, exc.strerror or exc),
-                            "red"))
-            return False
-        env = self._load_env()
-        if not internal_tls_on(env):
-            return True
-        if not (env.get("REDIS_PASSWORD") or "").strip():
-            if (env.get("REDIS_PASSWORD_FILE") or "").strip():
-                print(pal.paint("  INTERNAL_TLS is on and .env gives REDIS_PASSWORD from a file (REDIS_PASSWORD_FILE), "
-                                "which the cache's container does not read: it would start without a password. Put "
-                                "the password in REDIS_PASSWORD, or turn this off (python3 dockvault.py tls off). "
-                                "Nothing was started.", "red"))
-                return False
-            self._set_env_key(self._env_path(), "REDIS_PASSWORD", gen_hex(24))
-            print(pal.paint("  INTERNAL_TLS is on and REDIS_PASSWORD was empty: .env now holds a random one (the cache "
-                            "holds nothing that outlives a restart).", "cyan"))
         image = (env.get("DOCKVAULT_IMAGE") or "").strip() or LOCAL_IMAGE
+        if not internal_tls_on(env):
+            try:
+                prepare_tls_folders(self.root)
+            except OSError as exc:
+                print(pal.paint("  Could not prepare %s/ beside .env (%s): with INTERNAL_TLS off nothing needs it, so "
+                                "the start goes on." % (TLS_DIR, exc.strerror or exc), "yellow"))
+            return True
+        tls_dir = self._tls_folder_ready(image)
+        if tls_dir is None:
+            print(pal.paint("  Nothing was started.", "red"))
+            return False
+        password_missing = not (env.get("REDIS_PASSWORD") or "").strip()
+        if password_missing and (env.get("REDIS_PASSWORD_FILE") or "").strip():
+            print(pal.paint("  INTERNAL_TLS is on and .env gives REDIS_PASSWORD from a file (REDIS_PASSWORD_FILE), "
+                            "which the cache's container does not read: it would start without a password. Put "
+                            "the password in REDIS_PASSWORD, or turn this off (python3 dockvault.py tls off). "
+                            "Nothing was started.", "red"))
+            return False
         kind = docker_engine_kind()
         answer, why = run_tls_maker(image, tls_dir, force=force, kind=kind)
         if why == "older image":
-            self._set_env_key(self._env_path(), "INTERNAL_TLS", "off")
+            self._remove_env_keys(self._env_path(), ["INTERNAL_TLS"])
             print(pal.paint("  %s is from before 0.40.0: it cannot encrypt its connections to the database and the "
-                            "cache. INTERNAL_TLS in .env is now off; with a release from 0.40.0 on, python3 "
-                            "dockvault.py tls on turns it on again." % image, "yellow"))
+                            "cache. The INTERNAL_TLS line is taken out of .env (no line means off); the next update "
+                            "to 0.40.0 or later turns it on again." % image, "yellow"))
             return True
         if why:
             print(pal.paint("  The certificates for the database and the cache could not be made (%s). Nothing was "
@@ -9238,12 +9300,44 @@ class DockVault:
                                 "folders to the mapped user, or turn this off (python3 dockvault.py tls off)."
                                 % (TLS_DIR, TLS_DIR), "yellow"))
             return False
+        if password_missing:
+            self._set_env_key(self._env_path(), "REDIS_PASSWORD", gen_hex(24))
+            print(pal.paint("  INTERNAL_TLS is on and REDIS_PASSWORD was empty: .env now holds a random one (the cache "
+                            "holds nothing that outlives a restart).", "cyan"))
         changed = answer.get("changed") or []
         if changed:
             names = {"authority": "the authority", "vault-db": "the database's certificate",
                      "vault-redis": "the cache's certificate"}
             print(pal.paint("  Made in %s/: %s." % (TLS_DIR, ", ".join(names.get(c, c) for c in changed)), "cyan"))
         return True
+
+    def _tls_folder_ready(self, image):
+        """tls/ prepared for the certificate maker, and this user's: parts another user owns (Docker makes a missing
+        folder it mounts itself, as root, when the compose files run without this tool) are given back from a
+        container of ``image`` (repair_tls_owner). Its path; None, having said why and the command to run, when it
+        cannot be had."""
+        pal = self.pal
+        base = os.path.join(self.root, TLS_DIR)
+        try:
+            tls_dir = prepare_tls_folders(self.root)
+            if not tls_owned_elsewhere(tls_dir):
+                return tls_dir
+        except OSError:
+            pass
+        if repair_tls_owner(image, base):
+            try:
+                tls_dir = prepare_tls_folders(self.root)
+                if not tls_owned_elsewhere(tls_dir):
+                    print(pal.paint("  %s/ beside .env was given back to this user (Docker had made part of it as "
+                                    "root)." % TLS_DIR, "cyan"))
+                    return tls_dir
+            except OSError:
+                pass
+        print(pal.paint("  %s/ beside .env, or part of it, belongs to another user (Docker makes a missing folder it "
+                        "mounts itself, as root, when the compose files run without this tool), and it could not be "
+                        "given back from a container. Give it back with: sudo chown -R \"$(id -u):$(id -g)\" %s - or "
+                        "turn this off (python3 dockvault.py tls off)." % (TLS_DIR, base), "red"))
+        return None
 
     def _database_tls_count(self):
         """(encrypted, total) of the connections to the database over the network as its own user, from pg_stat_ssl,
