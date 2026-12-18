@@ -312,8 +312,19 @@ def test_a_lost_offer_is_offered_again_until_the_pair_connects(browsers, trio):
     assert errors == [], errors
 
 
+def _set_call_video(admin, value):
+    """Turn video calls on or off, and wait until the vault answers with the new value four times in a row (each
+    worker of the vault reads settings on its own: a page loaded before every one has it may read the old one)."""
+    r = put_chat_setting(admin, "chat_call_video", value)
+    assert r.status_code == 200, r.text
+    end = time.monotonic() + 30
+    while sum(admin.get("/chat/calls/config").json().get("video") is value for _ in range(4)) < 4:
+        assert time.monotonic() < end, f"video calls were not turned {'on' if value else 'off'}"
+        time.sleep(0.5)
+
+
 def test_with_video_calls_off_a_group_call_connects_with_sound(browsers, trio, admin):
-    assert put_chat_setting(admin, "chat_call_video", False).status_code == 200
+    _set_call_video(admin, False)
     try:
         title, _ = _team(trio)
         errors = []
@@ -331,7 +342,7 @@ def test_with_video_calls_off_a_group_call_connects_with_sound(browsers, trio, a
         assert offers and all("m=video" not in o or "a=sendrecv" not in o.split("m=video", 1)[1] for o in offers)
         assert errors == [], errors
     finally:
-        assert put_chat_setting(admin, "chat_call_video", True).status_code == 200
+        _set_call_video(admin, True)
 
 
 def test_group_calls_turned_off_during_a_call_end_it(browsers, trio, admin):
