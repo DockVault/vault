@@ -1263,7 +1263,7 @@ def test_an_update_from_source_that_is_not_healthy_says_the_checkout_s_build_run
     out = " ".join(capsys.readouterr().out.split())
     assert raised.value.code == 1 and "sign in" not in seen
     assert ("The deployment now runs this checkout's build of v0.40.0. python3 dockvault.py status says more; once it "
-            "is fixed, python3 dockvault.py update to v0.40.0 again finishes what is left.") in out
+            "is fixed, python3 dockvault.py update --tag v0.40.0, run again, finishes what is left.") in out
 
 
 @pytest.mark.parametrize("outcome", ["on", "back", False])

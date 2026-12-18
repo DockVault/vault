@@ -12578,7 +12578,7 @@ class DockVault:
             runs = ("%s (DOCKVAULT_IMAGE in .env)" % env["DOCKVAULT_IMAGE"].strip() if uses_release_image(env)
                     else "this checkout's build of %s" % tag)
             print(pal.paint("  The deployment now runs %s.%s python3 dockvault.py status says more; once it is fixed, "
-                            "python3 dockvault.py update to %s again finishes what is left."
+                            "python3 dockvault.py update --tag %s, run again, finishes what is left."
                             % (runs, " The last log lines are above." if shown else "", tag), "red"))
             raise SystemExit(1)
         env = self._load_env()
