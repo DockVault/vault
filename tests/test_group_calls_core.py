@@ -596,12 +596,14 @@ def test_a_call_everyone_left_without_a_word_is_ended_by_the_retention_sweep(tea
 def test_the_pruner_ends_an_abandoned_call_whatever_the_retention_and_while_the_hold_is_on(team, monkeypatch):
     """Ending a call deletes nothing, so the pruner ends one everyone left without a word on every pass: with the
     chat kept forever (retention 0, the default), while the chat's window is not known yet, and while the hold switch
-    is on (only the jobs it does not stop are run here)."""
+    is on (the pruner's own pass, which then skips every job the switch stops)."""
     from app.core import retention
     w = team
-    for days, chain in ((0, 30), (30, None)):
+    for days, chain, hold in ((0, 30, False), (30, None, False), (30, 30, True)):
         w.set(RETENTION_DAYS=days)
         monkeypatch.setattr(cs, "_chain_days", lambda chain=chain: chain)
+        monkeypatch.setattr(retention, "stored_hold_now", lambda *a, hold=hold, **k: hold)
+        monkeypatch.setattr(retention, "chain_holds", lambda *a, hold=hold, **k: hold)
         call_id, created, _ = _start(w, w.ada, w.gid)
         assert created
         with w.engine.begin() as c:
@@ -609,11 +611,11 @@ def test_the_pruner_ends_an_abandoned_call_whatever_the_retention_and_while_the_
             c.execute(t.update().where(t.c.id == call_id)
                       .values(created_at=datetime.utcnow() - timedelta(minutes=5)))
         _age_places(w, call_id)
-        for job in retention.JOBS:
-            if job.name.startswith("chat_group_calls") and not job.held:
-                job.run(retention.Pass(w.factory, batch_rows=100))
+        done = dict(retention.run_pass(w.factory, engine=w.engine, now=datetime.utcnow(), batch_rows=100))
+        assert done["chat_group_calls_ended"] is not None, (days, chain, hold)
+        assert (done["chat_group_calls"] is None) == hold                   # the switch stops the deleting job
         with _db(w) as db:
-            assert db.get(m.ChatGroupCall, call_id).state == gc.ENDED, (days, chain)
+            assert db.get(m.ChatGroupCall, call_id).state == gc.ENDED, (days, chain, hold)
 
 
 def test_a_call_swept_days_later_is_recorded_with_the_length_people_were_in_it(team):
