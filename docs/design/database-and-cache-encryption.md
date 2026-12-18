@@ -126,8 +126,9 @@ encryption on:
    vault.
 6. **The proof, from inside the vault.** Reporting healthy is not enough: the vault stays up through a cache outage.
    The tool runs `python -m app.core.internal_tls probe` in the vault's web container, with the vault's own settings:
-   a query must reach the database over a connection the database says is encrypted (`pg_stat_ssl`), and the cache
-   must answer a ping. Then it asks the database whether every connection of the vault uses TLS. Once all of that
+   the vault must run with `INTERNAL_TLS` on (an encrypted connection alone proves nothing: with it off the
+   database's driver still encrypts when the server offers it, without checking the certificate), a query must reach
+   the database over a connection the database says is encrypted (`pg_stat_ssl`), and the cache must answer a ping. Then it asks the database whether every connection of the vault uses TLS. Once all of that
    holds, the marker is removed.
 
 If any of it fails, the tool puts the `INTERNAL_TLS` line back as the marker says (removed, or `off`), removes the
@@ -171,8 +172,8 @@ docker exec vault python -m app.core.internal_tls probe
 ```
 
 `<image>` is `DOCKVAULT_IMAGE` (or `dockvault-vault:latest` for a deployment built from source); the last command
-(`vault-api` for the split layout) prints what the vault reaches, and must say `"ssl": true` for the database and
-`"ok": true` for both. Check the md5 and `pg_hba.conf` points of step 1 first. Run the same `docker run` again before
+(`vault-api` for the split layout) prints what the vault reaches, and must say `"internal_tls": true`, `"ssl": true`
+for the database and `"ok": true` for both. Check the md5 and `pg_hba.conf` points of step 1 first. Run the same `docker run` again before
 a certificate is half way through its life (it renews what is due), then recreate.
 
 ## How an operator checks it
