@@ -177,6 +177,37 @@ def test_starting_where_a_call_goes_on_joins_it_and_the_sixth_place_is_the_last(
     assert str(w.hal) in _in(w, call_id) and str(w.gus) not in _in(w, call_id)
 
 
+def test_a_seventh_person_is_told_the_call_is_full_and_gets_no_relay_credential(team, monkeypatch):
+    """Through the routes: with six in the call, a seventh member's join is refused as full, and so is their ask for
+    the relay's servers; no relay credential is made for them on either way (one is made only for someone the
+    call has in it)."""
+    from fastapi import HTTPException
+
+    from app.api import chat_router
+    w = team
+    call_id, _, _ = _start(w, w.ada, w.gid)
+    for who in (w.bob, w.cy, w.dee, w.fay, w.gus):
+        _join(w, who, call_id)
+    monkeypatch.setattr(chat_router, "_charge", lambda user, limits: None)
+    monkeypatch.setattr(gc, "nudge", lambda *a, **k: None)
+    made = []
+    real = calls.ice_servers
+    monkeypatch.setattr(calls, "ice_servers", lambda user, relay=False: made.append((str(user.id), relay)) or
+                        real(user, relay=relay))
+    with _db(w) as db:
+        with pytest.raises(HTTPException) as refused:
+            chat_router.join_group_call(call_id, chat_router.CallDevice(device=tab("hall")), None,
+                                        current_user=_me(db, w.hal), db=db)
+        assert (refused.value.status_code, refused.value.detail) == (409, gc.FULL)
+        with pytest.raises(HTTPException) as asked:
+            chat_router.group_call_ice(call_id, None, current_user=_me(db, w.hal), db=db)
+        assert asked.value.status_code == 409
+    assert (str(w.hal), True) not in made
+    with _db(w) as db:                                   # one of the six: a credential is made
+        chat_router.group_call_ice(call_id, None, current_user=_me(db, w.bob), db=db)
+    assert made == [(str(w.bob), True)]
+
+
 def test_a_reload_moves_the_place_and_does_not_take_a_second(team):
     w = team
     call_id, _, _ = _start(w, w.ada, w.gid, device=tab("old"))

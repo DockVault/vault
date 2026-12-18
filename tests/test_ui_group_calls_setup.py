@@ -11,6 +11,7 @@ Real browsers, each with a fake microphone and camera:
   * a connection that drops (the network changed) is set up again within seconds;
   * a camera the browser may not use: one joins with sound only;
   * a microphone unplugged during the call gives way to the browser's other one;
+  * closing the tab frees the place at once;
   * with video calls turned off, a group call still connects, with sound and no picture line sent;
   * group calls turned off during a call: the pages leave, and the call ends rather than staying open.
 """
@@ -438,6 +439,32 @@ def test_a_microphone_unplugged_during_the_call_gives_way_to_another_one(browser
     before = a.evaluate(INBOUND_AUDIO, bob["id"])
     a.wait_for_timeout(3000)
     assert a.evaluate(INBOUND_AUDIO, bob["id"]) > before + 2000      # bob is heard still
+    assert errors == [], errors
+
+
+def test_closing_the_tab_frees_the_place_at_once(browsers, trio):
+    """cyd closes the tab during the call. The page tells the vault as it goes, so the place frees at once (not when
+    it has been silent for 45 s) and the others drop the connection to it."""
+    ada, bob, cyd = trio
+    title, conv_id = _team(trio)
+    errors = []
+    a, b, d = (_page(br, u, errors) for br, u in zip(browsers, trio))
+    for p in (a, b, d):
+        _open(p, title)
+    _start(a)
+    for p in (b, d):
+        _join_button(p).click()
+        expect(p.locator(".group-call-stage")).to_be_visible(timeout=15000)
+    _connected_within([a, b, d], 30)
+    d.close(run_before_unload=True)
+    closed = time.monotonic()
+    for p in (a, b):
+        p.wait_for_function("(id) => !window.GroupCalls._state.call.people.has(id)", arg=cyd["id"], timeout=10000)
+    c = ApiClient(BASE_URL)
+    c.login(ada["_username"], ada["_password"])
+    people = c.get(f"/chat/conversations/{conv_id}/group-call").json()["call"]["people"]
+    assert {p["user_id"] for p in people} == {ada["id"], bob["id"]}
+    assert time.monotonic() - closed < 15
     assert errors == [], errors
 
 
