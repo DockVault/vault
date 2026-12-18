@@ -76,15 +76,15 @@ class _Held:
     def _hold(self, route):
         self.routes.append((route, route.fetch()))
 
-    def wait(self, page, timeout=15):
+    def wait(self, page, timeout=15, count=1):
         # The route's handler runs only while this thread is inside a Playwright call: wait in one.
         end = time.monotonic() + timeout
-        while not self.routes:
+        while len(self.routes) < count:
             assert time.monotonic() < end, "the join was never sent"
             page.wait_for_timeout(100)
 
-    def release(self, page, add=None):
-        route, resp = self.routes.pop(0)
+    def release(self, page, add=None, index=0):
+        route, resp = self.routes.pop(index)
         body = resp.json()
         if add:
             body["call"]["people"].append(add)
@@ -770,6 +770,43 @@ def test_someone_leaving_and_joining_again_while_a_tab_is_joining_does_not_cut_i
         _sound_flows(p)
     assert errors == [], errors
 
+
+def test_a_join_given_up_whose_answer_comes_after_joining_again_does_not_end_the_new_one(browsers, trio):
+    """bob presses Join, then Leave while the answer is on its way, then Join again. The second answer comes first and
+    he is in the call; then the first answer comes. His page must not leave for it: the place is his tab's, and the
+    second attempt holds it."""
+    ada, bob, _ = trio
+    title, _ = _team(trio)
+    errors = []
+    a, b = (_page(br, u, errors) for br, u in zip(browsers[:2], trio[:2]))
+    for p in (a, b):
+        _open(p, title)
+    _start(a)
+    held = _Held(b)
+    _join_button(b).click()
+    held.wait(b)
+    # The card drawn again while the join is on its way (as when the conversation is opened again) offers Leave.
+    b.evaluate("() => { const [bar, cid] = [...window.GroupCalls._state.bars][0]; window.GroupCalls.attach(bar, cid); }")
+    b.locator(".group-call-card").get_by_role("button", name="Leave").click()
+    b.wait_for_function("() => !window.GroupCalls.inCall()", timeout=10000)
+    leaves = []
+    b.on("request", lambda r: leaves.append(r.url) if r.url.endswith("/leave") else None)
+    _join_button(b).click()
+    held.wait(b, count=2)
+    held.release(b, index=1)                          # the second attempt's answer first
+    _connected_within([a, b], 20)
+    held.release(b)                                   # then the first one's, late
+    b.wait_for_timeout(3000)
+    assert leaves == []
+    c = ApiClient(BASE_URL)
+    c.login(ada["_username"], ada["_password"])
+    cid = b.evaluate("() => window.GroupCalls._state.call.id")
+    r = c.post(f"/chat/group-calls/{cid}/alive", json={"device": a.evaluate("() => window.GroupCalls._device")})
+    assert r.status_code == 200, r.text
+    assert {p["user_id"] for p in r.json()["call"]["people"]} == {ada["id"], bob["id"]}
+    _connected_within([a, b], 5)
+    _sound_flows(a)
+    assert errors == [], errors
 
 def test_a_window_joining_while_another_window_of_the_same_person_joins_stays_in_the_call(browsers, trio):
     """bob has two windows. Window 2's join is held before it reaches the vault while window 1 joins; then window

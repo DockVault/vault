@@ -432,7 +432,11 @@
             return;
         }
         if (G.call !== call) {
-            if (out && out.call) post(`/chat/group-calls/${encodeURIComponent(out.call.id)}/leave`, { device: DEVICE }).catch(() => {});
+            // Given up while the join was on its way: its place is left. Not when this tab has begun another attempt
+            // in the same conversation meanwhile: the place is this tab's, that attempt holds it, and the leave would
+            // end it.
+            const again = G.call && G.call.conversationId === call.conversationId;
+            if (out && out.call && !again) post(`/chat/group-calls/${encodeURIComponent(out.call.id)}/leave`, { device: DEVICE }).catch(() => {});
             stopStream(call.local);
             return;
         }
