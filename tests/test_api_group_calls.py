@@ -1,0 +1,129 @@
+"""Group calls on the running app (app/api/chat_router.py, app/core/group_calls.py).
+
+  * three people in a group: one starts a call (with the relay's servers in the answer), the others see it and join,
+    setup messages pass from one tab to another's (a single message and a batch of network candidates), a stale
+    target is refused, the alive answer lists who is in, and the call ends when the last one leaves;
+  * refusals: group calls off (the setting), a direct conversation, someone not in the conversation (answered as if
+    the call did not exist), a call joined from a second tab moves the place there.
+"""
+import time
+
+import pytest
+
+from _chat_settings_live import put_chat_setting
+from test_api_calls import calls_on  # noqa: F401 -- calls are off until an administrator turns them on
+from test_api_chat import _ok, _start, people  # noqa: F401
+
+pytestmark = pytest.mark.integration
+
+TAB_A = "groupTabAAAAAAAA"
+TAB_B = "groupTabBBBBBBBB"
+TAB_C = "groupTabCCCCCCCC"
+TAB_B2 = "groupTabB2B2B2B2"
+SDP = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
+CAND = {"candidate": "candidate:1 1 udp 2122260223 10.0.0.1 50000 typ host", "sdpMid": "0", "sdpMLineIndex": 0}
+KEY = "chat_group_calls_enabled"
+
+
+def _set_group_calls(admin, value):
+    r = put_chat_setting(admin, KEY, value)
+    assert r.status_code == 200, r.text
+    end = time.monotonic() + 30
+    while sum(bool((admin.get("/chat/config").json().get("settings") or {}).get("group_calls")) is value
+              for _ in range(4)) < 4:
+        assert time.monotonic() < end, f"group calls were not turned {'on' if value else 'off'}"
+        time.sleep(0.5)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def group_calls_on(admin, calls_on):  # noqa: F811
+    body = admin.get("/settings/managed").json()
+    rows = body if isinstance(body, list) else body.get("settings", [])
+    before = next(row.get("stored") for row in rows if row.get("key") == KEY)
+    _set_group_calls(admin, True)
+    yield
+    put_chat_setting(admin, KEY, before)
+
+
+def _start_call(c, cid, kind="audio", device=TAB_A):
+    return c.post(f"/chat/conversations/{cid}/group-call", json={"kind": kind, "device": device})
+
+
+def _signal(c, call_id, to_user, to_device, data, device):
+    return c.post(f"/chat/group-calls/{call_id}/signal",
+                  json={"device": device, "to_user": str(to_user), "to_device": to_device, "data": data})
+
+
+def test_three_people_start_join_signal_and_the_last_to_leave_ends_it(people):
+    ca, ada = people("Ada")
+    cb, bob = people("Bob")
+    cc, cyd = people("Cyd")
+    cid = _start(ca, bob["id"], cyd["id"], title="Group call")["id"]
+
+    out = _ok(_start_call(ca, cid))
+    call = out["call"]
+    assert call["state"] == "active" and call["you_in"] is True and call["max_people"] == 6
+    assert isinstance(out["ice_servers"], list)
+
+    seen = _ok(cb.get(f"/chat/conversations/{cid}/group-call"))
+    assert seen["call"]["id"] == call["id"] and seen["call"]["you_in"] is False
+    assert all("device" not in p or p["device"] is None for p in seen["call"]["people"])   # tabs only for insiders
+
+    joined = _ok(cb.post(f"/chat/group-calls/{call['id']}/join", json={"device": TAB_B}))["call"]
+    assert {p["user_id"] for p in joined["people"]} == {str(ada["id"]), str(bob["id"])}
+    _ok(cc.post(f"/chat/group-calls/{call['id']}/join", json={"device": TAB_C}))
+
+    # Setup messages go from one tab to the other's: one at a time, or candidates together.
+    _ok(_signal(cc, call["id"], ada["id"], TAB_A, {"type": "offer", "sdp": SDP}, TAB_C))
+    _ok(_signal(ca, call["id"], cyd["id"], TAB_C, {"type": "candidates", "candidates": [CAND, CAND]}, TAB_A))
+    assert _signal(ca, call["id"], cyd["id"], TAB_B, {"type": "candidate", "candidate": CAND}, TAB_A).status_code == 409
+    assert _signal(ca, call["id"], ada["id"], TAB_A, {"type": "candidate", "candidate": CAND}, TAB_A).status_code == 400
+
+    alive = _ok(cb.post(f"/chat/group-calls/{call['id']}/alive", json={"device": TAB_B}))["call"]
+    assert len(alive["people"]) == 3
+
+    for c, tab in ((ca, TAB_A), (cb, TAB_B)):
+        _ok(c.post(f"/chat/group-calls/{call['id']}/leave", json={"device": tab}))
+    assert _ok(cc.get(f"/chat/conversations/{cid}/group-call"))["call"]["state"] == "active"
+    _ok(cc.post(f"/chat/group-calls/{call['id']}/leave", json={"device": TAB_C}))
+    assert _ok(ca.get(f"/chat/conversations/{cid}/group-call"))["call"] is None
+
+
+def test_a_second_tab_takes_the_place_and_outsiders_see_no_call(people):
+    ca, ada = people("Ada")
+    cb, bob = people("Bob")
+    co, out = people("Oda")
+    cid = _start(ca, bob["id"], title="Two of us")["id"]
+    call = _ok(_start_call(ca, cid))["call"]
+    _ok(cb.post(f"/chat/group-calls/{call['id']}/join", json={"device": TAB_B}))
+    moved = _ok(cb.post(f"/chat/group-calls/{call['id']}/join", json={"device": TAB_B2}))["call"]
+    mine = [p for p in moved["people"] if p["user_id"] == str(bob["id"])]
+    assert len(mine) == 1 and mine[0]["device"] == TAB_B2
+    # The old tab is out: its setup messages are refused.
+    assert _signal(cb, call["id"], ada["id"], TAB_A, {"type": "offer", "sdp": SDP}, TAB_B).status_code == 409
+
+    # Someone not in the conversation: as if there were no such call.
+    assert co.post(f"/chat/group-calls/{call['id']}/join", json={"device": TAB_C}).status_code == 404
+    assert co.get(f"/chat/conversations/{cid}/group-call").status_code == 404
+    for c, tab in ((ca, TAB_A), (cb, TAB_B2)):
+        _ok(c.post(f"/chat/group-calls/{call['id']}/leave", json={"device": tab}))
+
+
+def test_a_direct_conversation_has_no_group_call(people):
+    ca, ada = people("Ada")
+    cb, bob = people("Bob")
+    cid = _start(ca, bob["id"])["id"]
+    assert _start_call(ca, cid).status_code == 400
+
+
+def test_off_by_the_setting(admin, people):
+    ca, ada = people("Ada")
+    cb, bob = people("Bob")
+    cid = _start(ca, bob["id"], title="Off")["id"]
+    _set_group_calls(admin, False)
+    try:
+        r = _start_call(ca, cid)
+        assert r.status_code == 403, r.text
+        assert _ok(ca.get(f"/chat/conversations/{cid}/group-call")) == {"call": None, "available": False}
+    finally:
+        _set_group_calls(admin, True)
