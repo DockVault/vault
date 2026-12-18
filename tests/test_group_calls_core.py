@@ -1188,6 +1188,24 @@ def test_a_channel_deleted_during_a_call_ends_the_call_for_everyone_in_it_at_onc
     assert rows("chat_group_call") == []
 
 
+def test_a_join_refused_because_the_room_was_closed_says_so_in_the_audit_log(channel, monkeypatch):
+    """cy left the channel's call; then ada closes the room. cy's join is refused, and its row says why: the room is
+    closed (not a bad request)."""
+    from fastapi import HTTPException
+    from app.api import chat_router
+    from app.core import rooms as R
+    w = channel
+    route, rows, _sent = _routes(w, monkeypatch)
+    route(chat_router.leave_group_call, w.call, chat_router.CallDevice(device=tab(str(w.cy)[:4])), who=w.cy)
+    with _db(w) as db:
+        R.close(db, _me(db, w.ada), w.rid)
+        db.commit()
+    with pytest.raises(HTTPException) as e:
+        route(chat_router.join_group_call, w.call, chat_router.CallDevice(device=tab(str(w.cy)[:4])), who=w.cy)
+    assert e.value.status_code == 409
+    assert [(u, d["reason"]) for u, _s, d in rows("chat_group_call_refused")] == [("cy", "room closed")]
+
+
 def test_someone_no_longer_in_the_conversation_looking_at_a_call_changes_nothing(team, monkeypatch):
     """cy was removed from the group and holds no place in its call. Her request about the call is refused as if it
     did not exist, before anything is locked or swept: the silent places stay for the people of the call to sweep,

@@ -737,6 +737,9 @@ def refusal_reason(exc) -> str:
         return "ended"
     if exc.detail == NOT_IN_CALL:
         return "not in the call"
+    from app.core import rooms
+    if exc.detail == rooms.READ_ONLY:
+        return "room closed"
     if exc.status == 404:
         return "not found"
     if exc.status == 403:
