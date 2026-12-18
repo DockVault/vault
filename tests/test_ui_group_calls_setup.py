@@ -344,17 +344,26 @@ def _ufrag(sdp):
     return next((line.split(":", 1)[1].strip() for line in sdp.splitlines() if line.startswith("a=ice-ufrag:")), None)
 
 
+SET_STATE = """([id, state]) => {
+    const pc = window.GroupCalls._state.call.people.get(id).pc;
+    if (state) Object.defineProperty(pc, 'connectionState', { get: () => state, configurable: true });
+    else delete pc.connectionState;                     // the real state again
+    pc.dispatchEvent(new Event('connectionstatechange'));
+}"""
+
+
 def test_a_connection_that_drops_when_the_network_changes_is_set_up_again_within_seconds(browsers, trio):
-    """ada and bob talk. bob's browser then reports his connection to ada as disconnected, as when a phone moves from
-    Wi-Fi to mobile data. Within seconds (not the half minute the browser takes to call it failed) bob's page offers
-    again with new network addresses, and the two go on talking."""
+    """ada and bob talk. Both browsers then report their connection as disconnected, as when a phone moves from Wi-Fi
+    to mobile data. Within seconds (not the half minute the browser takes to call it failed) bob's page, the side that
+    offered, offers again with new network addresses; ada's page answers and does not offer too; and the two go on
+    talking."""
     ada, bob, _ = trio
     title, _ = _team(trio)
     errors = []
     a, b = (_page(br, u, errors) for br, u in zip(browsers[:2], trio[:2]))
     for p in (a, b):
         _open(p, title)
-    offers = []
+    offers, ada_offers = [], []
     b.on("request", lambda r: offers.append((time.monotonic(), json.loads(r.post_data)["data"]["sdp"]))
          if r.url.endswith("/signal") and _offer_in(r.post_data) else None)
     _start(a)
@@ -363,23 +372,20 @@ def test_a_connection_that_drops_when_the_network_changes_is_set_up_again_within
     _sound_flows(a)
     first = len(offers)
     assert first >= 1
+    a.on("request", lambda r: ada_offers.append(1) if r.url.endswith("/signal") and _offer_in(r.post_data) else None)
     dropped_at = time.monotonic()
-    b.evaluate("""(id) => {
-        const pc = window.GroupCalls._state.call.people.get(id).pc;
-        Object.defineProperty(pc, 'connectionState', { get: () => 'disconnected', configurable: true });
-        pc.dispatchEvent(new Event('connectionstatechange'));
-    }""", ada["id"])
+    a.evaluate(SET_STATE, [bob["id"], "disconnected"])
+    b.evaluate(SET_STATE, [ada["id"], "disconnected"])
     end = time.monotonic() + 12
     while len(offers) == first:
         assert time.monotonic() < end, "bob never offered again"
         b.wait_for_timeout(100)
     assert offers[first][0] - dropped_at < 10
     assert _ufrag(offers[first][1]) != _ufrag(offers[0][1])          # new network addresses
-    b.evaluate("""(id) => {
-        const pc = window.GroupCalls._state.call.people.get(id).pc;
-        delete pc.connectionState;                     // the real state again
-        pc.dispatchEvent(new Event('connectionstatechange'));
-    }""", ada["id"])
+    a.wait_for_timeout(5000)                                          # longer than ada's side would wait to offer
+    assert ada_offers == []
+    a.evaluate(SET_STATE, [bob["id"], None])
+    b.evaluate(SET_STATE, [ada["id"], None])
     _connected_within([a, b], 20)
     before = a.evaluate(INBOUND_AUDIO, bob["id"])
     a.wait_for_timeout(3000)
@@ -608,14 +614,6 @@ def test_a_pair_that_cannot_connect_says_so_on_the_tile_and_its_button_tries_aga
     _sound_flows(a)
     _sound_flows(b)
     assert [e for e in errors if "Failed to load resource" not in e] == [], errors
-
-
-SET_STATE = """([id, state]) => {
-    const pc = window.GroupCalls._state.call.people.get(id).pc;
-    if (state) Object.defineProperty(pc, 'connectionState', { get: () => state, configurable: true });
-    else delete pc.connectionState;                     // the real state again
-    pc.dispatchEvent(new Event('connectionstatechange'));
-}"""
 
 
 def test_one_network_outage_uses_one_try_and_the_pair_comes_back_by_itself(browsers, trio):
