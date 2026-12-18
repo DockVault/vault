@@ -13,6 +13,9 @@
  * - A reload or a second window moves the person's place to the new tab; the others drop the old connection and take
  *   the new one's offer.
  * - Leaving (or closing the tab) closes every connection at once, so the relay frees what it held for them.
+ * - Each connection a page makes has a number, higher than any before it, sent with each of its setup messages: an
+ *   offer from a connection the other side has already closed (it crossed another offer on the way) is not applied,
+ *   and one from a newer connection replaces the old one.
  *
  * Pictures are small (320x180 at 15 frames a second, at most about 250 kbit/s to each other person), as each browser
  * sends its picture once to each other person.
@@ -36,6 +39,9 @@
     const MAX_RETRIES = 3;
     // Frames that arrive for the call this tab is joining, before the join's answer gives its id.
     const QUEUE_MAX = 200;
+
+    // The number of the last connection this page made (each setup message carries its connection's).
+    let connections = 0;
 
     const G = {
         call: null,                 // the group call this tab is in
@@ -451,7 +457,7 @@
         const peer = {
             userId, device, pc, dc: null, stream: new MediaStream(), pending: [], chain: Promise.resolve(),
             state: { mic: true, cam: false }, connected: false, retries: 0, offerer: false, outbox: [],
-            createdAt: Date.now(),
+            createdAt: Date.now(), gen: ++connections, remoteGen: null,
             flushTimer: null, connectTimer: null,
         };
         peer.dc = pc.createDataChannel('state', { negotiated: true, id: 0 });
@@ -527,7 +533,7 @@
         peer.chain = peer.chain.then(() => {
             if (G.call !== call || call.people.get(peer.userId) !== peer) return null;
             return post(`/chat/group-calls/${encodeURIComponent(call.id)}/signal`,
-                { device: DEVICE, to_user: peer.userId, to_device: peer.device, data }).catch((e) => {
+                { device: DEVICE, to_user: peer.userId, to_device: peer.device, data: Object.assign({}, data, { gen: peer.gen }) }).catch((e) => {
                 // Refused by the vault's rules (not a lost request, which a retry covers): say so, once a call.
                 if (e && e.status === 403 && !call.warned) {
                     call.warned = true;
@@ -588,9 +594,24 @@
         if (!call || ev.call_id !== call.id || ev.to_device !== DEVICE) return;
         const from = String(ev.actor_id || '');
         const data = ev.signal || {};
+        // Which of their connections this comes from (none from an older page).
+        const gen = Number.isInteger(data.gen) ? data.gen : null;
         let peer = call.people.get(from);
+        const stale = () => gen !== null && peer.remoteGen !== null && gen < peer.remoteGen;
         if (data.type === 'offer') {
             if (peer && peer.device !== ev.device) { releasePeer(call, from); peer = null; }
+            if (peer && gen !== null && peer.remoteGen !== null) {
+                // From a connection of theirs older than the one this side is paired with: they closed it (it lost
+                // when two offers crossed, and was on its way meanwhile). Applied, it would cut the pair off.
+                if (stale()) return;
+                // From a newer connection of theirs (they started over): this side's goes, and a new one answers.
+                if (gen > peer.remoteGen && peer.pc.signalingState !== 'have-local-offer') {
+                    closePeer(peer);
+                    call.people.delete(from);
+                    call.released.set(from, Date.now());
+                    peer = null;
+                }
+            }
             if (peer && peer.pc.signalingState === 'have-local-offer') {
                 // Both sides offered at once. Both apply the same rule, so exactly one offer stands: the one from
                 // the larger user id. This side's stands: theirs is dropped, and they answer this one. Theirs
@@ -612,6 +633,7 @@
                 }
                 if (!peer) peer = addPeer(call, from, ev.device, false);
             }
+            if (gen !== null) peer.remoteGen = gen;
             try {
                 await peer.pc.setRemoteDescription({ type: 'offer', sdp: data.sdp });
                 await attachLocal(call, peer);
@@ -632,9 +654,11 @@
             }
             return;
         }
+        if (stale()) return;                    // from a connection of theirs already closed
         if (data.type === 'answer') {
             try {
                 await peer.pc.setRemoteDescription({ type: 'answer', sdp: data.sdp });
+                if (gen !== null) peer.remoteGen = gen;
                 for (const c of peer.pending.splice(0)) { try { await peer.pc.addIceCandidate(c); } catch (_) { /* stale */ } }
             } catch (_) { /* a late answer */ }
         } else if (data.type === 'candidate' || data.type === 'candidates') {

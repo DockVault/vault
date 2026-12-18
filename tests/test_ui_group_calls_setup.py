@@ -5,6 +5,7 @@ Real browsers, each with a fake microphone and camera:
   * two people pressing Join at the same moment both end up connected to everyone, with sound;
   * an offer that arrives before the join's own answer (someone joined just after) is kept and answered, not lost;
   * when both sides of a pair offer at once, one offer stands (the same rule on both sides) and the pair connects;
+    the offer that lost, reaching the other side late, is not applied;
   * an offer that is lost is offered again, more than once, until the pair connects;
   * with video calls turned off, a group call still connects, with sound and no picture line sent;
   * group calls turned off during a call: the pages leave, and the call ends rather than staying open.
@@ -165,6 +166,82 @@ def test_when_both_sides_of_a_pair_offer_one_offer_stands_and_they_connect(brows
     d.wait_for_timeout(1000)                       # bob's offer reached cyd while cyd held its own
     cyd_offers.pop().continue_()
     _connected_within([a, b, d], 12)
+    for p in (a, b, d):
+        _sound_flows(p)
+    assert errors == [], errors
+
+
+# Counts, on a page, the offers that reach it and the offers it applies to a connection.
+COUNT_OFFERS = """() => {
+    window.__offersSeen = 0;
+    window.__offersApplied = 0;
+    window.addEventListener('dockvault:group-call', (e) => {
+        const ev = e.detail || {};
+        if (ev.call_event === 'signal' && ev.signal && ev.signal.type === 'offer') window.__offersSeen += 1;
+    });
+    const proto = RTCPeerConnection.prototype;
+    const real = proto.setRemoteDescription;
+    proto.setRemoteDescription = function (d) {
+        if (d && d.type === 'offer') window.__offersApplied += 1;
+        return real.apply(this, arguments);
+    };
+}"""
+
+
+def test_an_offer_that_lost_when_two_crossed_and_comes_late_is_not_applied(browsers, trio):
+    """bob and cyd offer to each other at once. The offer of the one whose offer loses (the same rule on both sides)
+    is held on its way until the pair has connected through the other offer; it then reaches the winner, from a
+    connection the loser has closed. The winner must leave it, or its working connection is set up again towards a
+    connection that no longer exists."""
+    ada, bob, cyd = trio
+    title, _ = _team(trio)
+    errors = []
+    a, b, d = (_page(br, u, errors) for br, u in zip(browsers, trio))
+    for p in (a, b, d):
+        _open(p, title)
+    _start(a)
+    pages = {bob["id"]: b, cyd["id"]: d}
+    held = {bob["id"]: [], cyd["id"]: []}
+
+    def hold_first_offer(me, to):
+        def h(route):
+            body = json.loads(route.request.post_data or "{}")
+            if _offer_in(route.request.post_data) and body.get("to_user") == to and not held[me]:
+                held[me].append(route)
+                return
+            route.continue_()
+        return h
+    b.route("**/chat/group-calls/*/signal", hold_first_offer(bob["id"], cyd["id"]))
+    d.route("**/chat/group-calls/*/signal", hold_first_offer(cyd["id"], bob["id"]))
+
+    joining = _Held(b)
+    _join_button(b).click()
+    joining.wait(b)
+    _join_button(d).click()
+    end = time.monotonic() + 15
+    while not held[cyd["id"]]:
+        assert time.monotonic() < end, "cyd never offered to bob"
+        d.wait_for_timeout(100)
+    joining.release(b, add={"user_id": cyd["id"], "device": d.evaluate("() => window.GroupCalls._device"),
+                            "joined_at": None})
+    while not held[bob["id"]]:
+        assert time.monotonic() < end, "bob never offered to cyd"
+        b.wait_for_timeout(100)
+    # Both hold an offer of their own. The pages keep the offer from the larger id: that one goes first.
+    winner, loser = sorted((bob["id"], cyd["id"]), reverse=True)
+    held[winner].pop().continue_()
+    _connected_within([a, b, d], 15)
+    pages[winner].evaluate(COUNT_OFFERS)
+    held[loser].pop().continue_()                  # the loser's first offer, from the connection it closed
+    w = pages[winner]
+    end = time.monotonic() + 10
+    while not w.evaluate("() => window.__offersSeen"):
+        assert time.monotonic() < end, "the late offer never reached the winner"
+        w.wait_for_timeout(100)
+    w.wait_for_timeout(3000)
+    assert w.evaluate("() => window.__offersApplied") == 0
+    assert w.evaluate("(id) => { const p = window.GroupCalls._state.call.people.get(id);"
+                      " return p.pc.remoteDescription.type + ' ' + p.pc.connectionState; }", arg=loser) == "answer connected"
     for p in (a, b, d):
         _sound_flows(p)
     assert errors == [], errors

@@ -407,16 +407,29 @@ def alive(db, me, call_id, device: str) -> Left:
 MAX_CANDIDATES = 30
 
 
+# The number of the connection a setup message comes from, at most (``gen``).
+MAX_GEN = 2 ** 31 - 1
+
+
 def clean_signal(data) -> dict:
     """A setup message as calls.clean_signal rebuilds it, or a batch of network candidates (``candidates``: each one
-    rebuilt the same way, at most MAX_CANDIDATES)."""
+    rebuilt the same way, at most MAX_CANDIDATES). Either may say which of the sender's connections it comes from
+    (``gen``, a whole number from 1 to MAX_GEN; a page numbers its connections upward), so the other side can tell a
+    message from a connection the sender has already closed, such as an offer that crossed another one on the way."""
     if isinstance(data, dict) and data.get("type") == "candidates":
         items = data.get("candidates")
         if not isinstance(items, list) or not 0 < len(items) <= MAX_CANDIDATES:
             raise chat.ChatError(400, "Not a batch of network candidates.")
-        out = [calls.clean_signal({"type": "candidate", "candidate": c})["candidate"] for c in items]
-        return {"type": "candidates", "candidates": out}
-    return calls.clean_signal(data)
+        out = {"type": "candidates",
+               "candidates": [calls.clean_signal({"type": "candidate", "candidate": c})["candidate"] for c in items]}
+    else:
+        out = calls.clean_signal(data)
+    gen = data.get("gen")
+    if gen is not None:
+        if not isinstance(gen, int) or isinstance(gen, bool) or not 0 < gen <= MAX_GEN:
+            raise chat.ChatError(400, "Not a call setup message.")
+        out["gen"] = gen
+    return out
 
 
 def signal(db, me, call_id, device: str, to_user, to_device: str, data) -> Signal:

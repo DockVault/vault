@@ -369,6 +369,24 @@ def test_a_batch_of_candidates_is_rebuilt_one_by_one_and_bounded(team):
         calls.clean_signal({"type": "candidates", "candidates": [one]})
 
 
+def test_a_setup_message_carries_the_number_of_the_connection_it_comes_from(team):
+    """A page numbers its connections; each setup message says which one it comes from, so the other page can tell
+    an offer from a connection already closed (one that crossed another offer on the way) from a new one. The number
+    is passed on as it is, bounded; anything else in its place is refused."""
+    w = team
+    call_id, _, _ = _start(w, w.ada, w.gid)
+    _join(w, w.bob, call_id)
+    one = {"candidate": "candidate:1 1 udp 2122260223 10.0.0.1 50000 typ host", "sdpMid": "0", "sdpMLineIndex": 0}
+    assert _signal(w, w.ada, call_id, w.bob, data={"type": "offer", "sdp": SDP, "gen": 7}).data == \
+        {"type": "offer", "sdp": SDP, "gen": 7}
+    assert _signal(w, w.ada, call_id, w.bob, data={"type": "candidates", "candidates": [one], "gen": 2}).data == \
+        {"type": "candidates", "candidates": [one], "gen": 2}
+    assert _signal(w, w.ada, call_id, w.bob, data={"type": "candidate", "candidate": one, "gen": 3}).data["gen"] == 3
+    assert "gen" not in _signal(w, w.ada, call_id, w.bob, data={"type": "answer", "sdp": SDP}).data
+    for bad in (0, -1, gc.MAX_GEN + 1, True, "7", 1.5, [1]):
+        assert _status(_signal, w, w.ada, call_id, w.bob, data={"type": "offer", "sdp": SDP, "gen": bad})[0] == 400
+
+
 # --------------------------------------------------------------------------- removed members, the relay, abandoned calls, video off
 
 VIDEO_SDP = SDP + "m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=rtpmap:96 VP8/90000\r\na=sendrecv\r\n"
