@@ -469,12 +469,16 @@ def test_closing_the_tab_frees_the_place_at_once(browsers, trio):
 
 
 def _clocked_page(browser, user, errors):
-    """A page as _page makes it, whose own clock the test can move forward (time also flows as usual)."""
+    """A page as _page makes it, whose own clock the test can move forward (time also flows as usual). The clock is a
+    script the test puts in every frame of the page; the page's sandboxed frames refuse it, as they refuse any script,
+    and the browser says so on the console: that line is the test's, not the page's, and is not counted."""
     ctx = browser.new_context(base_url=BASE_URL, permissions=["microphone", "camera"])
     ctx.add_init_script(TRACKS)
     page = ctx.new_page()
     page.clock.install()
-    page.on("console", lambda m: errors.append(f"{user['_username']}: {m.text}") if m.type == "error" else None)
+    clock = "Blocked script execution in 'about:blank' because the document's frame is sandboxed"
+    page.on("console", lambda m: errors.append(f"{user['_username']}: {m.text}")
+            if m.type == "error" and clock not in m.text else None)
     page.on("pageerror", lambda e: errors.append(f"{user['_username']}: {e}"))
     _sign_in(page, user)
     return page
