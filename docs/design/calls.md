@@ -20,7 +20,8 @@ may break up."). When it is this person's own side that struggles, the call says
 words that say what will help ("Your connection is struggling: turning video off will help."; "Your device is
 struggling" when the processor cannot keep up); it is read out once when it changes. Meanwhile the camera's picture
 is sent smaller and slower (a screen shown only slower, so its text stays readable), and as before once the
-connection is good again. See "How the connection is doing" in §2 for how it is measured.
+connection is good again. Group calls show the same sign on each person's tile. See "How the connection is doing" in
+§2 for how it is measured.
 
 **Being called.** A card appears in the corner of whatever page the person is on, with who is calling, a ring tone
 (made by the page, no sound files), and Decline / Accept (and, for a video call, Accept with video). The page's title
@@ -36,7 +37,7 @@ addresses in calls" (every call through the relay). The deployment's call relay 
 
 ## 2. How it works
 
-**How the connection is doing** (static/js/call_quality.js). Every 2.5 s the page reads each of
+**How the connection is doing** (static/js/call_quality.js, used by both pages). Every 2.5 s the page reads each of
 its connections' statistics (`getStats`): the time there and back of the pair in use, what the other side reports
 lost of what this side sent (`remote-inbound-rtp`), what this side lost of what came in, its jitter and the pictures
 that froze since the reading before, what holds back the picture sent (`qualityLimitationReason`: the upload or the
@@ -291,6 +292,10 @@ sees a screen shown, and can show one, and a share only swaps what the line carr
 on each connection when a share starts and stops would take up to five offer and answer exchanges through the server
 each time, break the rule that one side of each pair offers (the sharer would offer to those who offered to them) and
 let offers cross; an empty line costs a few lines of each session description and nothing on the network.
+
+Each person's tile shows how the connection with them is doing, and the call lowers what goes on a connection
+while this side's upload or processor cannot keep up, as in calls between two (§1, §2): per connection, since in a
+mesh one connection can struggle while the others do not.
 
 The relay's quota is per person (the credential's name is the person's, for a while). Each connection takes one
 relay allocation for each relay address offered (UDP and TCP) and each network the device uses, for the whole call,

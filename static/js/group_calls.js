@@ -25,10 +25,16 @@
  * sends its picture once to each other person.
  *
  * One person at a time shows a screen (the server keeps who: POST /chat/group-calls/{id}/screen, once the browser has
- * asked which screen; someone whose page knows another person shows one is told at once). It takes the camera's place on each connection's picture line, so nothing is
- * negotiated again and nobody sends both; at most 1280 wide, 5 frames a second and about 500 kbit/s to each other
- * person, marked as detail so text stays sharp. Every connection carries a picture line from the start, open both ways
- * while pictures are allowed, so someone who joined with sound only sees a screen shown, and can show one.
+ * asked which screen; someone whose page knows another person shows one is told at once). It takes the camera's place
+ * on each connection's picture line, so nothing is negotiated again and nobody sends both; at most 1280 wide, 5 frames
+ * a second and about 500 kbit/s to each other person, marked as detail so text stays sharp. Every connection carries a
+ * picture line from the start, open both ways while pictures are allowed, so someone who joined with sound only sees a
+ * screen shown, and can show one.
+ *
+ * How each connection is doing (static/js/call_quality.js) is read every few seconds, in this browser only (nothing
+ * is sent to the server or logged): each person's tile shows good, fair or poor, this person is told in plain words
+ * when their own side struggles, and a connection whose upload or processor cannot keep up gets a smaller, slower
+ * camera picture (a screen shown only a slower one) until it is good again.
  *
  * Nothing here uses markup strings: every node is built with createElement and textContent.
  */
@@ -538,6 +544,7 @@
         });
         call.timers.push(setInterval(() => alive(call), (out.call.alive_seconds || 15) * 1000));
         call.timers.push(setInterval(() => tick(call), 1000));
+        if (window.CallQuality) call.timers.push(setInterval(() => quality(call), window.CallQuality.INTERVAL_MS));
         G.cards.set(call.conversationId, out.call);
         renderBars(call.conversationId);
         render(call);
@@ -655,17 +662,22 @@
     // ------------------------------------------------------------------ the connections
 
     // What the picture line of each connection may carry: the camera's small picture, or a screen shown.
-    function pictureLimits(call) {
+    // (``peer``: the connection, lowered while its upload or processor cannot keep up; none for a new one.)
+    function pictureLimits(call, peer) {
         const track = call.sharing && call.screen ? call.screen.getVideoTracks()[0] : null;
-        if (!track) return { maxBitrate: MAX_VIDEO_BITRATE, maxFramerate: 15, scaleResolutionDownBy: 1 };
-        const width = (track.getSettings && track.getSettings().width) || SCREEN_WIDTH;
-        return { maxBitrate: SCREEN_BITRATE, maxFramerate: SCREEN_FPS, scaleResolutionDownBy: Math.max(1, width / SCREEN_WIDTH) };
+        let base = { maxBitrate: MAX_VIDEO_BITRATE, maxFramerate: 15, scaleResolutionDownBy: 1 };
+        if (track) {
+            const width = (track.getSettings && track.getSettings().width) || SCREEN_WIDTH;
+            base = { maxBitrate: SCREEN_BITRATE, maxFramerate: SCREEN_FPS, scaleResolutionDownBy: Math.max(1, width / SCREEN_WIDTH) };
+        }
+        const step = peer && peer.quality ? peer.quality.step : 0;
+        return step && window.CallQuality ? window.CallQuality.lowered(track ? 'screen' : 'camera', step, base) : base;
     }
 
-    function limitPicture(call, sender) {
+    function limitPicture(call, sender, peer) {
         try {
             const p = sender.getParameters();
-            const want = pictureLimits(call);
+            const want = pictureLimits(call, peer);
             p.encodings = (p.encodings && p.encodings.length ? p.encodings : [{}]).map((x) => Object.assign(x, want));
             sender.setParameters(p).catch(() => {});
         } catch (_) { /* the browser's own limits apply */ }
@@ -691,7 +703,7 @@
             const t = pictureLine(peer);
             if (!t) return;
             const set = t.sender.track === track ? Promise.resolve() : t.sender.replaceTrack(track);
-            set.then(() => limitPicture(call, t.sender)).catch(() => {});
+            set.then(() => limitPicture(call, t.sender, peer)).catch(() => {});
         });
     }
 
@@ -709,7 +721,7 @@
             if (t.sender.track !== track) { try { await t.sender.replaceTrack(track); } catch (_) { /* gone */ } }
             if (track && typeof t.sender.setStreams === 'function') { try { t.sender.setStreams(call.local); } catch (_) { /* older browser */ } }
             t.direction = (kind === 'video' ? pictures : !!track) ? 'sendrecv' : 'recvonly';
-            if (kind === 'video' && pictures) limitPicture(call, t.sender);
+            if (kind === 'video' && pictures) limitPicture(call, t.sender, peer);
         }
     }
 
@@ -727,7 +739,7 @@
             userId, device, pc, dc: null, stream: new MediaStream(), pending: [], chain: Promise.resolve(),
             state: { mic: true, cam: false, screen: false }, connected: false, retries: 0, offerer: false, outbox: [],
             createdAt: Date.now(), gen: ++connections, remoteGen: null, unreachable: false,
-            flushTimer: null, connectTimer: null, giveUpTimer: null, dropTimer: null,
+            flushTimer: null, connectTimer: null, giveUpTimer: null, dropTimer: null, quality: null,
         };
         peer.dc = pc.createDataChannel('state', { negotiated: true, id: 0 });
         peer.dc.onopen = () => sendState(call, peer);
@@ -1095,6 +1107,39 @@
 
     // ------------------------------------------------------------------ the stage
 
+    // How each connection is doing, read in this browser only (nothing goes to the server, nothing is logged): each
+    // person's sign, what this person is told about their own side, and how far what goes on each connection's picture
+    // line is lowered while that connection's upload or processor cannot keep up (then raised again).
+    async function quality(call) {
+        const Q = window.CallQuality;
+        if (!Q || G.call !== call || call.reading) return;
+        call.reading = true;
+        try {
+            const seen = [];
+            for (const peer of Array.from(call.people.values())) {
+                if (!peer.connected) continue;
+                let report = null;
+                try { report = await peer.pc.getStats(); } catch (_) { continue; }
+                if (G.call !== call || call.people.get(peer.userId) !== peer) continue;
+                const step = peer.quality ? peer.quality.step : 0;
+                peer.quality = Q.follow(peer.quality, report);
+                if (peer.quality.step !== step) {
+                    const t = pictureLine(peer);
+                    if (t && t.sender.track) limitPicture(call, t.sender, peer);
+                }
+                seen.push({ shown: peer.quality.shown, limited: peer.quality.strained });
+            }
+            if (G.call !== call) return;
+            const sending = { screen: !!(call.sharing && call.screen), camera: !!outgoingPicture(call) && !call.sharing && call.camOn };
+            const hint = Q.hint(seen, sending);
+            // Said once as it changes (the region is read out politely), not again at each reading.
+            if (call.hintNode && call.hintNode.textContent !== hint) call.hintNode.textContent = hint;
+            render(call);
+        } finally {
+            call.reading = false;
+        }
+    }
+
     function buildStage(call) {
         const root = el('div', 'call-root group-call-root');
         root.id = 'group-call-root';
@@ -1123,7 +1168,11 @@
         call.screenBtn.setAttribute('aria-pressed', 'false');
         call.screenBtn.hidden = !canShowScreen() || (G.config || {}).screen_share === false;
         const hang = roundButton('is-danger is-wide', 'phone-off', 'Leave the call', () => leave());
-        controls.append(call.micBtn, call.camBtn, call.screenBtn, hang);
+        // What this person is told about their own side of the call (empty while there is nothing to say).
+        call.hintNode = el('div', 'call-hint');
+        call.hintNode.setAttribute('role', 'status');
+        call.hintNode.setAttribute('aria-live', 'polite');
+        controls.append(call.hintNode, call.micBtn, call.camBtn, call.screenBtn, hang);
         stage.append(top, main, controls);
         stage.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); shrinkStage(); } });
         root.appendChild(stage);
@@ -1170,6 +1219,13 @@
         shown.appendChild(el('span', null, self ? 'Your screen' : 'Screen'));
         shown.hidden = true;
         cap.append(name, mic, shown, weak);
+        // How the connection with them is doing: bars and a word, once connected.
+        let signal = null;
+        if (!self && window.CallQuality) {
+            signal = window.CallQuality.mark('good', nameOf(call.conversationId, userId));
+            signal.hidden = true;
+            cap.appendChild(signal);
+        }
         tile.append(video, avatar, cap);
         // The pair cannot connect: said plainly, with one button that tries that pair again.
         let note = null;
@@ -1191,7 +1247,7 @@
             tile.appendChild(audio);
         }
         call.grid.appendChild(tile);
-        const t = { tile, video, avatar, mic, weak, audio, note, shown };
+        const t = { tile, video, avatar, mic, weak, audio, note, shown, signal };
         if (self) {
             video.srcObject = call.local;
             video.classList.add('is-mirror');
@@ -1223,6 +1279,10 @@
             t.mic.hidden = peer.state.mic;
             t.weak.hidden = peer.connected || peer.unreachable;
             t.note.hidden = !peer.unreachable;
+            if (t.signal) {
+                t.signal.hidden = !peer.connected;
+                window.CallQuality.setMark(t.signal, peer.quality ? peer.quality.shown : 'good', nameOf(call.conversationId, uid));
+            }
             t.tile.classList.toggle('is-connected', peer.connected);
         });
         const self = call.tiles.get('self');

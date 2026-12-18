@@ -10,16 +10,20 @@ upload), then good ones again. On that side:
   * the camera's picture is sent smaller and slower while it struggles, and as before once it is good again;
   * nothing of it goes to the server or to the console.
 
-In a call between two (static/js/calls.js); the readings are graded by static/js/call_quality.js, whose rules are
-tested apart.
+Both in a group call (static/js/group_calls.js) and in a call between two (static/js/calls.js); the readings are
+graded by static/js/call_quality.js, whose rules are tested apart.
 """
 import pytest
 from playwright.sync_api import expect
 
 from test_api_calls import calls_on  # noqa: F401
+from test_api_group_calls import group_calls_on  # noqa: F401
 from test_ui_call_quality import _reading
 from test_ui_calls import _connected, _conversation, _open_conversation, media_browser, pair  # noqa: F401
 from test_ui_calls import _page as _call_page
+from test_ui_group_calls import _open, browsers, trio  # noqa: F401
+from test_ui_group_calls_screen import _page as _group_page
+from test_ui_group_calls_setup import _connected_within, _join_button, _team
 
 pytestmark = pytest.mark.ui
 
@@ -50,6 +54,12 @@ WATCH_HINT = """(sel) => {
     new MutationObserver(() => window.__said.push(n.textContent)).observe(n, { childList: true, characterData: true, subtree: true });
 }"""
 
+GROUP_PICTURE = """() => Array.from(window.GroupCalls._state.call.people.values(), (p) => {
+    const t = p.pc.getTransceivers().find((x) => x.receiver.track && x.receiver.track.kind === 'video');
+    const e = (t.sender.getParameters().encodings || [])[0] || {};
+    return { scale: e.scaleResolutionDownBy, fps: e.maxFramerate, rate: e.maxBitrate, sending: !!t.sender.track };
+})"""
+
 PAIR_PICTURE = """() => {
     const pc = window.Calls._state.call.pc;
     const t = pc.getTransceivers().find((x) => x.receiver.track && x.receiver.track.kind === 'video');
@@ -68,6 +78,56 @@ def _nothing_left_the_page(sent, said):
     for words in (sent, said):
         leaked = [w for w in words if any(x.lower() in w.lower() for x in STATS_WORDS)]
         assert leaked == [], leaked
+
+
+def test_a_group_call_shows_a_struggling_connection_and_sends_less_until_it_is_good(browsers, trio):  # noqa: F811
+    ada, bob, _ = trio
+    title, _ = _team(trio)
+    errors, sent, said = [], [], []
+    a, b = (_group_page(br, user, errors, STATS) for br, user in zip(browsers, (ada, bob)))
+    _kept(a, sent, said)
+    for p in (a, b):
+        _open(p, title)
+    a.evaluate(FAST, GOOD)
+    a.locator(".group-call-start-btn", has_text="With video").click()
+    expect(a.locator(".group-call-stage")).to_be_visible(timeout=15000)
+    _join_button(b).click()
+    _connected_within([a, b], 30)
+
+    tile = a.locator(f".group-call-tile[data-user='{bob['id']}']")
+    sign = tile.locator(".call-signal")
+    hint = a.locator(".group-call-stage .call-hint")
+    expect(sign).to_be_visible(timeout=5000)
+    expect(sign).to_have_attribute("data-level", "good")
+    expect(sign).to_contain_text("Good")
+    assert hint.get_attribute("aria-live") == "polite" and hint.get_attribute("role") == "status"
+    expect(hint).to_have_text("")
+    before = a.evaluate(GROUP_PICTURE)
+    assert before == [{"scale": 1, "fps": 15, "rate": 250000, "sending": True}], before
+
+    # The upload struggles: poor, told once, the camera sent smaller and slower.
+    a.evaluate(WATCH_HINT, ".group-call-stage .call-hint")
+    a.evaluate("(s) => { window.__stats = s; }", POOR)
+    expect(sign).to_have_attribute("data-level", "poor", timeout=10000)
+    expect(sign).to_contain_text("Poor")
+    assert sign.get_attribute("title").startswith(f"Connection with {bob['_username']}: poor")
+    expect(hint).to_have_text(STRUGGLING, timeout=10000)
+    a.wait_for_function("() => window.GroupCalls._state.call.people.values().next().value.quality.step === 2",
+                        timeout=10000)
+    a.wait_for_timeout(1500)                            # several readings more: said once, not again
+    assert a.evaluate("() => window.__said") == [STRUGGLING]
+    assert a.evaluate(GROUP_PICTURE) == [{"scale": 4, "fps": 5, "rate": 62500, "sending": True}]
+
+    # Good again: the sign, the words and the picture as before.
+    a.evaluate("(s) => { window.__stats = s; }", GOOD)
+    expect(sign).to_have_attribute("data-level", "good", timeout=10000)
+    expect(hint).to_have_text("", timeout=10000)
+    a.wait_for_function("() => window.GroupCalls._state.call.people.values().next().value.quality.step === 0",
+                        timeout=15000)
+    assert a.evaluate(GROUP_PICTURE) == before
+    assert a.evaluate("() => window.__said") == [STRUGGLING, ""]
+    _nothing_left_the_page(sent, said)
+    assert errors == [], errors
 
 
 def test_a_call_between_two_shows_a_struggling_connection_and_sends_less_until_it_is_good(media_browser, pair):  # noqa: F811
