@@ -255,6 +255,8 @@ def test_with_nothing_running_the_version_guess_runs_no_shell_tool(tmp_path, mon
 # hostname, df) is that image's, and not held here. These helpers take that container as their first argument.
 _DATABASE_HELPERS = ("probe_pg_password", "admin_bootstrap_done", "read_key_canary")
 _DATABASE_PROGRAMS = {"psql", "pg_isready", "hostname", "df"}
+# The cache's container is asked only through its shell, which runs its own redis-cli (the encryption status).
+_CACHE_PROGRAMS = {"sh"}
 # `docker exec` / `docker compose exec` options before the container that take a value.
 _OPTIONS_WITH_A_VALUE = {"-e", "--env", "-u", "--user", "-w", "--workdir", "--index"}
 
@@ -347,6 +349,8 @@ def _classify(function, items, tuples):
         return "database", program
     if isinstance(target, ast.Name) and target.id == "container" and name in _DATABASE_HELPERS:
         return "database", program
+    if isinstance(target, ast.Constant) and target.value == "vault-redis":
+        return "cache", program
     if isinstance(target, ast.Constant) and target.value in ("vault", "vault-api"):
         return "web", program
     if (isinstance(target, ast.Call) and isinstance(target.func, ast.Attribute)
@@ -382,6 +386,8 @@ def test_every_exec_into_the_web_container_runs_python():
     assert [site for site in web if site[2] != "python"] == []
     database = {program for _line, _function, where, program in sites if where == "database"}
     assert database <= _DATABASE_PROGRAMS, database
+    cache = {program for _line, _function, where, program in sites if where == "cache"}
+    assert cache <= _CACHE_PROGRAMS, cache
     # The scan reads what it is for: the two reads, the web TLS probe, and the tools run by `python -m`.
     functions = [function for _line, function, _program in web]
     assert functions.count("_volume_capacity") == 2 and functions.count("_running_version") == 1

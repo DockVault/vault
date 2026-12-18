@@ -65,6 +65,8 @@ MENU = [
     ("cases", "Cases - compliance access: approve an auditor right or a case when no administrator can"),
     ("audit", "Audit log - retention, verify the integrity chain, unarchive, compact"),
     ("crypto", "Crypto - inventory: stored keys by suite and kind, the crypto providers in use"),
+    ("tls", "Encryption - the connections to the database and the cache: status, turn on or off, renew the "
+            "certificates"),
     ("tripwire", "Detection - test each detector: fire it once with a test-only decoy, report each output"),
 ]
 
@@ -2920,6 +2922,29 @@ def tls_date_warnings(dates, now=None, days=TLS_WARN_DAYS):
             out.append("%s ends on %s (in %d days)" % (names.get(label, label), dates[label].strftime("%Y-%m-%d"),
                                                        int(left)))
     return out
+
+
+def internal_tls_status_lines(env, dates, now=None):
+    """What `status` says about the connections to the database and the cache: (text, colour) lines, the switch first,
+    then a warning for each certificate that ends within TLS_WARN_DAYS. Pure."""
+    if not internal_tls_on(env):
+        said = env.get("INTERNAL_TLS") if "INTERNAL_TLS" in (env or {}) else None
+        return [("not encrypted (INTERNAL_TLS%s); python3 dockvault.py tls on turns it on"
+                 % ("=%s" % said if said is not None else " has no line"), "yellow")]
+    lines = [("encrypted, the certificates checked (INTERNAL_TLS=on)", "green")]
+    if not dates:
+        lines.append(("no certificates yet: the next start makes them", "yellow"))
+    for warning in tls_date_warnings(dates, now=now):
+        lines.append(("%s; python3 dockvault.py tls renew makes new ones (every start renews them too)" % warning,
+                      "yellow"))
+    return lines
+
+
+def internal_tls_due(env, version):
+    """Whether update turns INTERNAL_TLS on: the deployment has moved to ``version``, 0.40.0 or later, and .env has no
+    INTERNAL_TLS line (an explicit one, on or off, is the operator's and kept). Pure."""
+    parsed = parse_semver(version)
+    return bool(parsed) and parsed >= INTERNAL_TLS_SINCE and "INTERNAL_TLS" not in (env or {})
 
 
 def port_free(port, host="0.0.0.0"):
@@ -7789,6 +7814,8 @@ class DockVault:
                 env, read_proc_text("/proc/net/udp"), read_proc_text("/proc/net/udp6"), fib,
                 lambda: host_primary_ipv4_from_proc(read_proc_text("/proc/net/route"), fib), docker_ports_text):
             print(pal.paint("  Call relay: " + relay_text, relay_colour))
+        for tls_text, tls_colour in internal_tls_status_lines(env, tls_dates(os.path.join(self.root, TLS_DIR))):
+            print(pal.paint("  Database and cache connections: " + tls_text, tls_colour))
         try:
             self._run_dc("ps", capture=False, timeout=30)
         except (OSError, subprocess.SubprocessError):
@@ -9200,6 +9227,183 @@ class DockVault:
                      "vault-redis": "the cache's certificate"}
             print(pal.paint("  Made in %s/: %s." % (TLS_DIR, ", ".join(names.get(c, c) for c in changed)), "cyan"))
         return True
+
+    def _database_tls_count(self):
+        """(encrypted, total) of the connections to the database over the network as its own user, from pg_stat_ssl,
+        asked inside the database's container; None when it cannot be asked."""
+        sql = ("select count(*) filter (where s.ssl), count(*) from pg_stat_ssl s join pg_stat_activity a using (pid) "
+               "where a.client_addr is not null and a.usename = '%s'" % PG_USER)
+        try:
+            r = subprocess.run(["docker", "exec", DB_CONTAINER, "psql", "-U", PG_USER, "-d", PG_DB, "-Atc", sql],
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        try:
+            encrypted, total = (r.stdout or "").strip().split("|")
+            return (int(encrypted), int(total)) if r.returncode == 0 else None
+        except ValueError:
+            return None
+
+    def _cache_answers(self, tls):
+        """Whether the cache answers PONG on its network port inside its own container: over TLS with its authority
+        and password when ``tls``, else in plain text (with the password). None when it cannot be asked."""
+        how = ("--tls --cacert /run/redis/tls/ca.pem -h localhost" if tls else "-h 127.0.0.1")
+        script = ('if [ -n "${REDIS_PASSWORD:-}" ]; then export REDISCLI_AUTH="$REDIS_PASSWORD"; fi; '
+                  "/usr/local/bin/redis-cli %s -p 6379 ping 2>/dev/null" % how)
+        try:
+            r = subprocess.run(["docker", "exec", "vault-redis", "sh", "-c", script], stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return "PONG" in (r.stdout or "")
+
+    def _turn_internal_tls_on(self):
+        """INTERNAL_TLS=on for the deployment as it runs now (update moving to 0.40.0 or later, tls on): a random
+        REDIS_PASSWORD when .env has none, the certificates made, the stack recreated (the database and the cache first,
+        each healthy over TLS, then the vault), and the vault healthy again with every connection of its own to the
+        database encrypted. True then. Otherwise .env is put back byte for byte, the deployment is started again as it
+        was, and False: the data is never touched (PostgreSQL keeps its data folder, Redis holds only a cache)."""
+        pal = self.pal
+        path = self._env_path()
+        try:
+            with open(path, "rb") as handle:
+                kept = handle.read()
+        except OSError as exc:
+            print(pal.paint("  Could not read .env (%s): nothing was changed." % (exc.strerror or exc), "red"))
+            return False
+        profiles = self._load_env().get("COMPOSE_PROFILES", "combined")
+        print(pal.paint("  Turning on encrypted connections to the database and the cache ...", "cyan"))
+        if not (self._load_env().get("REDIS_PASSWORD") or "").strip():
+            self._set_env_key(path, "REDIS_PASSWORD", gen_hex(24))
+            print(pal.paint("  .env now holds a random REDIS_PASSWORD (the cache had none).", "cyan"))
+        self._set_env_key(path, "INTERNAL_TLS", "on")
+        problem = None
+        with self._before_recreate(checked=True):
+            if not self._recreate_stack(build=False):
+                problem = "the deployment did not start with it"
+        if problem is None and not internal_tls_on(self._load_env()):
+            # The image is from before 0.40.0 (_ensure_internal_tls said so and set it off): started as it was.
+            return False
+        if problem is None and not self._wait_secure_healthy(profiles):
+            problem = "the vault did not report healthy with it"
+        counted = self._database_tls_count() if problem is None else None
+        if counted is not None and counted[0] != counted[1]:
+            problem = "%d of the vault's %d connections to the database were not encrypted" % (
+                counted[1] - counted[0], counted[1])
+        if problem is None:
+            print(pal.paint("  Encrypted: the database and the cache serve TLS only, and the vault checks their "
+                            "certificates%s." % ("" if not counted else " (%d of %d database connections over TLS)"
+                                                 % counted), "green"))
+            return True
+        self._tail_logs(self._web_service(profiles))
+        replace_file_durably(path, kept)
+        tighten_secret_file(path)
+        print(pal.paint("  Not turned on: %s. .env is as it was before (INTERNAL_TLS, REDIS_PASSWORD); starting the "
+                        "deployment again without it ..." % problem, "red"))
+        with self._before_recreate(checked=True):
+            back = self._recreate_stack(build=False) and self._wait_secure_healthy(profiles)
+        print(pal.paint("  %s The logs above say why; python3 dockvault.py tls on tries again."
+                        % ("The deployment is up again, unencrypted, as before." if back else
+                           "The deployment did NOT come back: python3 dockvault.py status and the logs say more."),
+                        "yellow" if back else "red"))
+        return False
+
+    def tls(self, args=None):
+        """Encrypted connections to the database and the cache: status (default), on, off, renew
+        (docs/design/database-and-cache-encryption.md)."""
+        pal = self.pal
+        if args is None:                                 # from the menu
+            action = ask("status, on, off or renew", pal, default="status").strip().lower()
+        else:
+            action = getattr(args, "tls_action", None) or "status"
+        if self._is_locked():
+            self._fail(".env is locked (sealed in .env.enc): unlock it first (python3 dockvault.py unlock).")
+        if not os.path.exists(self._env_path()):
+            self._fail("no .env: run setup first.")
+        if action == "status":
+            return self._tls_status()
+        ok, msg = docker_available()
+        if not ok:
+            self._fail("Docker is not available: %s" % msg)
+        self._refuse_incomplete_restore("tls %s" % action)
+        env = self._load_env()
+        running = self._app_running()
+        if action == "on":
+            if internal_tls_on(env) and running:
+                print(pal.paint("  Already on. python3 dockvault.py tls status shows the certificates.", "green"))
+                return
+            if not running:
+                self._set_env_key(self._env_path(), "INTERNAL_TLS", "on")
+                if not self._ensure_internal_tls():
+                    raise SystemExit(1)
+                print(pal.paint("  INTERNAL_TLS=on in .env; the next start uses it.", "green"))
+                return
+            if not self._turn_internal_tls_on():
+                raise SystemExit(1)
+            return
+        if action == "off":
+            self._set_env_key(self._env_path(), "INTERNAL_TLS", "off")
+            print(pal.paint("  INTERNAL_TLS=off in .env: the database and the cache take plain-text connections "
+                            "again (the cache keeps its password). tls/ is kept.", "yellow"))
+            if running:
+                self._restart_for_tls()
+            return
+        if action == "renew":
+            if not internal_tls_on(env):
+                self._fail("INTERNAL_TLS is off: there is nothing to renew (python3 dockvault.py tls on).")
+            if not self._ensure_internal_tls(force=True):
+                raise SystemExit(1)
+            if running:
+                self._restart_for_tls()
+            else:
+                print(pal.paint("  Renewed; the next start uses the new certificates.", "green"))
+            return
+        self._fail("unknown tls action %r (status, on, off, renew)" % action)
+
+    def _restart_for_tls(self):
+        """Recreate the running stack after tls off or renew, and wait for it to be healthy (SystemExit 1 if not)."""
+        pal = self.pal
+        profiles = self._load_env().get("COMPOSE_PROFILES", "combined")
+        with self._before_recreate(checked=True):
+            up = self._recreate_stack(build=False)
+        if not up or not self._wait_secure_healthy(profiles):
+            self._tail_logs(self._web_service(profiles))
+            print(pal.paint("  The deployment did not come back healthy - the last log lines are above.", "red"))
+            raise SystemExit(1)
+        print(pal.paint("  Restarted and healthy.", "green"))
+
+    def _tls_status(self):
+        """tls status: the switch, each certificate's end (from tls/dates.json), and, while the deployment runs, what
+        the database and the cache answer."""
+        pal = self.pal
+        env = self._load_env()
+        on = internal_tls_on(env)
+        print(pal.paint("  Connections to the database and the cache: %s" % (
+            "encrypted (INTERNAL_TLS=on)" if on else "NOT encrypted (INTERNAL_TLS%s)" % (
+                "=%s" % env["INTERNAL_TLS"] if "INTERNAL_TLS" in env else " has no line")), "green" if on else "yellow"))
+        dates = tls_dates(os.path.join(self.root, TLS_DIR))
+        names = {"authority": "authority", "vault-db": "database certificate", "vault-redis": "cache certificate"}
+        for label in ("authority", "vault-db", "vault-redis"):
+            if label in dates:
+                print("    %-21s until %s" % (names[label], dates[label].strftime("%Y-%m-%d")))
+        for warning in tls_date_warnings(dates):
+            print(pal.paint("  Warning: %s; python3 dockvault.py tls renew makes new ones (a start renews them too)."
+                            % warning, "yellow"))
+        if on and not dates:
+            print(pal.paint("  No certificates yet: the next start makes them (or python3 dockvault.py tls renew).",
+                            "yellow"))
+        if not on:
+            print("  python3 dockvault.py tls on turns them on (it restarts the deployment).")
+        if not container_running(DB_CONTAINER):
+            print("  The deployment is not running: nothing more to ask.")
+            return
+        counted = self._database_tls_count()
+        if counted is not None:
+            print("    database: %d of the vault's %d connections over TLS" % counted)
+        tls_answer, plain_answer = self._cache_answers(True), self._cache_answers(False)
+        if tls_answer is not None:
+            print("    cache: %s over TLS, %s in plain text" % ("answers" if tls_answer else "does not answer",
+                                                                 "answers" if plain_answer else "does not answer"))
 
     def _remove_inactive_profile(self, args=None):
         """Remove only app containers from the profile that is no longer selected.
@@ -11737,6 +11941,16 @@ class DockVault:
         healthy = self._wait_secure_healthy(self._load_env().get("COMPOSE_PROFILES", "combined"))
         print(pal.paint("\n  Update to %s: %s.\n" % (tag, "healthy" if healthy else "NOT healthy - check the logs"),
                         "green" if healthy else "red"))
+        # Encrypted connections to the database and the cache, once the new version is up: turned on where .env has
+        # no line for them (_turn_internal_tls_on puts .env and the deployment back if the vault does not come back
+        # with them); an explicit off is kept, and said.
+        env = self._load_env()
+        if healthy and internal_tls_due(env, tag):
+            self._turn_internal_tls_on()
+        elif healthy and parse_semver(tag) and parse_semver(tag) >= INTERNAL_TLS_SINCE and not internal_tls_on(env):
+            print(pal.paint("  The connections to the database and the cache are not encrypted (INTERNAL_TLS=%s in "
+                            ".env): python3 dockvault.py tls on turns them on." % env.get("INTERNAL_TLS", ""),
+                            "yellow"))
         if healthy:
             self._print_sign_in_lines(self._load_env())
 
@@ -14105,6 +14319,11 @@ def build_parser():
                     help="test: fire each detector once with a test-only decoy and report what became of each output")
     tw.add_argument("--detector", dest="detector", help="test: the one detector to test, by its id (each by default)")
     tw.add_argument("--non-interactive", dest="non_interactive", action="store_true", help="use flags, never prompt")
+    tl = parsers["tls"]
+    tl.add_argument("tls_action", nargs="?", choices=("status", "on", "off", "renew"), default="status",
+                    help="status (the default): on or off, each certificate's end, what the database and the cache "
+                         "answer; on: turn on and restart, put back as it was if the vault does not come back; off: "
+                         "turn off and restart; renew: new authority and certificates now, and restart")
     return p
 
 

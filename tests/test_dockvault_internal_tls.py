@@ -1,7 +1,9 @@
 """dockvault.py's side of encrypted database and cache connections, offline (docs/design/database-and-cache-encryption.md):
 setup writes INTERNAL_TLS=on, every start makes tls/ and (with it on) the certificates with the image about to start
 before anything is taken down, an image from before 0.40.0 turns it off, and the certificate maker runs with no
-network, no capability and the right user. Docker is never run here: its answers are given.
+network, no capability and the right user. Update turns it on where .env says nothing, once the new version is
+healthy, and puts .env and the deployment back when the vault does not come back with it; the tls command shows,
+turns on or off and renews it. Docker is never run here: its answers are given.
 """
 import importlib.util
 import json
@@ -316,3 +318,142 @@ def test_a_release_image_is_made_present_before_its_certificate_maker_runs(tmp_p
     made = [i for i, c in enumerate(order) if c[:2] == ["docker", "run"]]
     up = [i for i, c in enumerate(order) if c[:2] == ["docker", "compose"] and "up" in c]
     assert pulled and made and up and pulled[0] < made[0] < up[0], order
+
+
+def test_status_says_whether_the_connections_are_encrypted():
+    import datetime
+    now = datetime.datetime(2026, 12, 18, tzinfo=datetime.timezone.utc)
+    soon = {"vault-db": datetime.datetime(2027, 1, 1, tzinfo=datetime.timezone.utc),
+            "vault-redis": datetime.datetime(2027, 12, 1, tzinfo=datetime.timezone.utc)}
+    lines = dv.internal_tls_status_lines({"INTERNAL_TLS": "on"}, soon, now=now)
+    assert lines[0] == ("encrypted, the certificates checked (INTERNAL_TLS=on)", "green")
+    assert len(lines) == 2 and "the database's certificate ends on 2027-01-01" in lines[1][0]
+    assert lines[1][1] == "yellow"
+    assert "no certificates yet" in dv.internal_tls_status_lines({"INTERNAL_TLS": "on"}, {}, now=now)[1][0]
+    off = dv.internal_tls_status_lines({"INTERNAL_TLS": "off"}, soon, now=now)
+    assert off == [("not encrypted (INTERNAL_TLS=off); python3 dockvault.py tls on turns it on", "yellow")]
+    assert "has no line" in dv.internal_tls_status_lines({}, {}, now=now)[0][0]
+
+
+@pytest.mark.parametrize("env, version, due", [
+    ({}, "v0.40.0", True), ({}, "0.41.2", True), ({}, "v0.39.9", False), ({}, "latest", False), ({}, None, False),
+    ({"INTERNAL_TLS": "off"}, "v0.40.0", False), ({"INTERNAL_TLS": "on"}, "v0.40.0", False),
+    ({"INTERNAL_TLS": ""}, "v0.40.0", False),
+])
+def test_update_turns_it_on_only_where_env_says_nothing(env, version, due):
+    assert dv.internal_tls_due(env, version) is due
+
+
+def _turn_on_tool(tmp_path, monkeypatch, env_text, healthy=(True,), counted=(5, 5), started=(True,)):
+    tool = _tool(tmp_path, env_text)
+    seen = {"recreates": [], "waits": 0}
+    started, healthy = list(started), list(healthy)
+
+    def recreate(build):
+        seen["recreates"].append(dv.parse_env((tmp_path / ".env").read_text(encoding="utf-8")))
+        return started.pop(0) if started else True
+
+    def wait(profiles):
+        seen["waits"] += 1
+        return healthy.pop(0) if healthy else True
+
+    monkeypatch.setattr(tool, "_recreate_stack", recreate)
+    monkeypatch.setattr(tool, "_wait_secure_healthy", wait)
+    monkeypatch.setattr(tool, "_database_tls_count", lambda: counted)
+    monkeypatch.setattr(tool, "_tail_logs", lambda *a, **k: None)
+    return tool, seen
+
+
+def test_turning_it_on_writes_a_password_and_starts_with_it(tmp_path, monkeypatch, capsys):
+    text = "COMPOSE_PROFILES=combined\nREDIS_PASSWORD=\nENCRYPTION_KEY=keep\n"
+    tool, seen = _turn_on_tool(tmp_path, monkeypatch, text)
+    assert tool._turn_internal_tls_on() is True
+    (started,) = seen["recreates"]
+    assert started["INTERNAL_TLS"] == "on" and len(started["REDIS_PASSWORD"]) == 48
+    assert started["ENCRYPTION_KEY"] == "keep"
+    out = capsys.readouterr().out
+    assert "5 of 5 database connections over TLS" in out and started["REDIS_PASSWORD"] not in out
+    # A password already there is kept.
+    tool, seen = _turn_on_tool(tmp_path, monkeypatch, "REDIS_PASSWORD=mine\n")
+    assert tool._turn_internal_tls_on() is True and seen["recreates"][0]["REDIS_PASSWORD"] == "mine"
+
+
+@pytest.mark.parametrize("case", ["not started", "not healthy", "plain connection left"])
+def test_a_vault_that_does_not_come_back_with_it_is_put_back(tmp_path, monkeypatch, capsys, case):
+    text = "COMPOSE_PROFILES=combined\r\nREDIS_PASSWORD=\r\n# a comment kept\r\nENCRYPTION_KEY=keep\r\n"
+    kwargs = {"not started": {"started": (False, True)}, "not healthy": {"healthy": (False, True)},
+              "plain connection left": {"counted": (4, 5)}}[case]
+    tool, seen = _turn_on_tool(tmp_path, monkeypatch, text, **kwargs)
+    assert tool._turn_internal_tls_on() is False
+    # .env is byte for byte what it was, and the deployment was started again with it.
+    assert (tmp_path / ".env").read_bytes() == text.encode()
+    assert len(seen["recreates"]) == 2 and "INTERNAL_TLS" not in seen["recreates"][1]
+    assert seen["recreates"][1]["REDIS_PASSWORD"] == ""
+    out = capsys.readouterr().out
+    assert "Not turned on" in out and "up again, unencrypted" in out
+
+
+def test_an_image_from_before_it_is_not_reported_as_turned_on(tmp_path, monkeypatch, capsys):
+    tool, seen = _turn_on_tool(tmp_path, monkeypatch, "REDIS_PASSWORD=x\n")
+
+    def recreate(build):
+        tool._set_env_key(tool._env_path(), "INTERNAL_TLS", "off")       # what _ensure_internal_tls does for it
+        return True
+    monkeypatch.setattr(tool, "_recreate_stack", recreate)
+    assert tool._turn_internal_tls_on() is False
+    assert "Encrypted" not in capsys.readouterr().out and seen["waits"] == 0
+
+
+def _args(action):
+    import argparse
+    return argparse.Namespace(tls_action=action)
+
+
+def test_the_tls_command(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(dv, "docker_available", lambda: (True, ""))
+    tool = _tool(tmp_path, "INTERNAL_TLS=off\nREDIS_PASSWORD=x\n")
+    monkeypatch.setattr(tool, "_refuse_incomplete_restore", lambda *a, **k: None)
+    calls = []
+    monkeypatch.setattr(tool, "_ensure_internal_tls", lambda force=False: calls.append(("ensure", force)) or True)
+    monkeypatch.setattr(tool, "_turn_internal_tls_on", lambda: calls.append(("turn on",)) or True)
+    monkeypatch.setattr(tool, "_restart_for_tls", lambda: calls.append(("restart",)))
+    # Not running: on writes the line and makes the certificates for the next start.
+    monkeypatch.setattr(tool, "_app_running", lambda: False)
+    tool.tls(_args("on"))
+    assert dv.parse_env((tmp_path / ".env").read_text(encoding="utf-8"))["INTERNAL_TLS"] == "on"
+    assert calls == [("ensure", False)]
+    # Running: on goes through the path that puts things back.
+    (tmp_path / ".env").write_text("INTERNAL_TLS=off\nREDIS_PASSWORD=x\n", encoding="utf-8")
+    monkeypatch.setattr(tool, "_app_running", lambda: True)
+    calls.clear()
+    tool.tls(_args("on"))
+    assert calls == [("turn on",)]
+    # off: written, and restarted.
+    (tmp_path / ".env").write_text("INTERNAL_TLS=on\nREDIS_PASSWORD=x\n", encoding="utf-8")
+    calls.clear()
+    tool.tls(_args("off"))
+    assert dv.parse_env((tmp_path / ".env").read_text(encoding="utf-8"))["INTERNAL_TLS"] == "off"
+    assert calls == [("restart",)]
+    # renew with it off is refused; with it on, everything is made again, and restarted.
+    with pytest.raises(SystemExit):
+        tool.tls(_args("renew"))
+    (tmp_path / ".env").write_text("INTERNAL_TLS=on\nREDIS_PASSWORD=x\n", encoding="utf-8")
+    calls.clear()
+    tool.tls(_args("renew"))
+    assert calls == [("ensure", True), ("restart",)]
+    assert dict(dv.MENU)["tls"].split(" - ")[0] == "Encryption"
+    assert dv.build_parser().parse_args(["tls"]).tls_action == "status"
+    assert dv.build_parser().parse_args(["tls", "renew"]).tls_action == "renew"
+
+
+def test_update_turns_it_on_after_the_new_version_is_healthy():
+    """The turn-on comes after the update's own healthy check and only where internal_tls_due says so."""
+    import ast
+    import inspect
+    source = inspect.getsource(dv.DockVault.update)
+    tree = ast.parse("class _X:\n" + "\n".join("    " + line for line in source.splitlines()))
+    text = ast.unparse(tree)
+    healthy = text.index("healthy = self._wait_secure_healthy(")
+    due = text.index("internal_tls_due(env, tag)")
+    turn = text.index("self._turn_internal_tls_on()")
+    assert healthy < due < turn
