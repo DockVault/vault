@@ -1033,8 +1033,13 @@ def test_tls_on_while_stopped_marks_the_switch_before_it_writes_the_line(tmp_pat
     tool.tls(_args("on"))
     assert order == [("maker", "off", None), ("line", "on", {"previous": "off"})]
     out = capsys.readouterr().out
-    assert "md5" in out and "pg_hba.conf" in out and "were not made" in out
     assert "Made in tls/: the database's certificate." in out
+    # md5 is covered by the next start's proof; rules of the database's own in pg_hba.conf are not, and that is said.
+    flat = " ".join(out.split())
+    assert "a password stored in the older md5 form keeps the vault from signing in, and the line is put back" in flat
+    assert ("Rules of the database's own in pg_hba.conf were not checked either, and nothing at the start looks for "
+            "them: while encryption is on they stop applying") in flat
+    assert "tls on with the deployment running lists them" in flat and "stands for" not in flat
 
 
 @pytest.mark.parametrize("case", ["file", "short", "older image", "maker failed"])
@@ -1346,6 +1351,12 @@ def test_the_design_note_says_where_it_is_not_proven_and_what_its_limits_are():
         _flat_section(design, "## Existing deployments"))
     assert "(not on Docker Desktop, where they are not proven yet: update leaves them off there and says so)" in (
         _flat_section("README.md", "### Upgrading to 0.40.0"))
+    # Stopped tls on: md5 is covered by the next start's proof, rules of the database's own in pg_hba.conf are not.
+    existing = _flat_section(design, "## Existing deployments")
+    assert "A password stored as md5 is still covered: the vault cannot sign in with it" in existing
+    assert ("Rules of the database's own in `pg_hba.conf` are not: nothing at the start looks for them, and while "
+            "encryption is on they stop applying") in existing
+    assert "stands for them" not in existing
     limits = _flat_section(design, "## What it does not cover")
     assert "so on NFS the engine refuses it (and `chcon` fails too)" in limits
     assert "with `DOCKER_HOST` naming another host's engine, that is not the engine's host" in limits

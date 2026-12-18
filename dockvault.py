@@ -9856,10 +9856,18 @@ class DockVault:
                     replace_file_durably(self._switch_mark_path(), json.dumps({"previous": previous}) + "\n")
                 self._set_env_key(self._env_path(), "INTERNAL_TLS", "on")
                 print(pal.paint("  INTERNAL_TLS=on in .env; the next start uses it, checks it from the vault's side, "
-                                "and puts the line back if the vault does not come up with it. The checks of how the "
-                                "database stores the vault's password (md5) and of rules of its own in pg_hba.conf "
-                                "need a running database, so they were not made: the next start's proof stands for "
-                                "them.", "green"))
+                                "and puts the line back if the vault does not come up with it.", "green"))
+                # The checks the running path makes first need a running database. A password stored as md5 is
+                # still covered by that start (the vault cannot sign in with it, so the line is put back); rules of
+                # the database's own in pg_hba.conf are not: nothing reads them then, and they stop applying.
+                print(pal.paint("  How the database stores the vault's password was not checked (that needs it running), "
+                                "but the next start covers it: a password stored in the older md5 form keeps the vault "
+                                "from signing in, and the line is put back. Rules of the database's own in pg_hba.conf "
+                                "were not checked either, and nothing at the start looks for them: while encryption is "
+                                "on they stop applying, so a client they let in without TLS (a backup or a reporting "
+                                "role) is refused. tls on with the deployment running lists them before it switches: "
+                                "to have that, python3 dockvault.py tls off, start the deployment, then python3 "
+                                "dockvault.py tls on.", "yellow"))
                 return
             if self._turn_internal_tls_on() != "on":
                 raise SystemExit(1)

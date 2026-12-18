@@ -199,10 +199,12 @@ does not reach the database or the cache, says nothing of that, so `tls on` then
 failure. With the deployment stopped, `tls on` first refuses what the running path refuses before anything is
 written (a cache password given from a file or too short, an image from before 0.40.0, certificates that cannot be
 made: step 2), and ends in failure with nothing changed; then it writes the marker, then the line, so that however
-the run ends the next start proves it, or puts the line back. The password and pg_hba.conf checks (step 1) need a
-running database, so they are not made then, and the tool says so: the next start's proof
-stands for them. `python3 dockvault.py tls off` turns it off and restarts, and `python3 dockvault.py tls status` shows
-where it stands.
+the run ends the next start proves it, or puts the line back. The checks of step 1 need a running database, so they
+are not made then, and the tool says so. A password stored as md5 is still covered: the vault cannot sign in with it,
+so the next start's proof fails and the line is put back. Rules of the database's own in `pg_hba.conf` are not:
+nothing at the start looks for them, and while encryption is on they stop applying, so a client they let in without
+TLS is refused. `tls on` with the deployment running lists them before it switches. `python3 dockvault.py tls off`
+turns it off and restarts, and `python3 dockvault.py tls status` shows where it stands.
 
 If the compose files were once run without the tool, Docker made the missing `tls` folders itself, owned by root.
 With encryption off that stops nothing. With it on, the tool gives them back to the host user from a container of
