@@ -2799,11 +2799,13 @@ def internal_tls_on(env):
 
 def internal_tls_word_known(env):
     """Whether .env's INTERNAL_TLS, when it has one, is a word the compose files and the vault read alike: on, true,
-    1, yes, or off, false, 0, no (or empty). Another word (y, enabled) would give the database and the cache one
-    meaning and the vault another. Pure."""
+    1, yes, or off, false, 0, no (or empty), with nothing around it. Another word (y, enabled), or one with spaces
+    around it inside quotes (the compose files read " on" as off), would give the database and the cache one meaning
+    and the vault another. Pure."""
     if "INTERNAL_TLS" not in (env or {}):
         return True
-    return str(env["INTERNAL_TLS"] or "").strip().lower() in INTERNAL_TLS_ON_WORDS + INTERNAL_TLS_OFF_WORDS
+    value = str(env["INTERNAL_TLS"] or "")
+    return value == value.strip() and value.lower() in INTERNAL_TLS_ON_WORDS + INTERNAL_TLS_OFF_WORDS
 
 
 def env_key_count(text, key):
@@ -9348,9 +9350,10 @@ class DockVault:
             print(pal.paint("  %s Nothing was started." % internal_tls_twice_said(lines), "red"))
             return False
         if not internal_tls_word_known(env):
-            print(pal.paint("  INTERNAL_TLS=%s in .env is neither on nor off: the database and the cache would read it "
-                            "as off and the vault would not. Write on or off (also true, 1, yes; false, 0, no). "
-                            "Nothing was started." % str(env["INTERNAL_TLS"]).strip()[:40], "red"))
+            print(pal.paint("  INTERNAL_TLS=\"%s\" in .env is neither on nor off: the database and the cache could "
+                            "read it one way and the vault the other. Write on or off (also true, 1, yes; false, 0, "
+                            "no), with no spaces around it. Nothing was started." % str(env["INTERNAL_TLS"])[:40],
+                            "red"))
             return False
         image = (env.get("DOCKVAULT_IMAGE") or "").strip() or LOCAL_IMAGE
         if not internal_tls_on(env):

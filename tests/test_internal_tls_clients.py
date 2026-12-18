@@ -87,7 +87,7 @@ def test_a_process_a_test_starts_on_the_host_runs_without_it_whatever_the_checko
     assert done.stdout.strip().splitlines()[-1] == "INTERNAL_TLS False", done.stdout[-500:]
 
 
-@pytest.mark.parametrize("value", ["y", "t", "n", "f", "enabled"])
+@pytest.mark.parametrize("value", ["y", "t", "n", "f", "enabled", " on", "on ", "\toff", "  "])
 def test_a_word_the_compose_files_read_otherwise_is_refused(monkeypatch, value):
     # The compose files read on, true, 1 and yes as on, and anything else as off: y or t would start the database and
     # the cache in plain text and the vault expecting TLS (n or f the other way round, for a custom compose file).

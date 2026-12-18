@@ -733,10 +733,14 @@ class Settings(BaseSettings):
     def validate_internal_tls(cls, v):
         """on, true, 1 or yes; off, false, 0 or no (or empty); in any case, as the compose files read it. Another word
         (y, t, enabled) would leave the database and the cache in one state and the vault in the other, so it is
-        refused at start."""
+        refused at start; so is a word with spaces around it, which the compose files do not trim (" on" is off
+        there)."""
         if isinstance(v, bool):
             return v
-        value = str(v if v is not None else "").strip().lower()
+        value = str(v if v is not None else "")
+        if value != value.strip():
+            raise ValueError("INTERNAL_TLS must be on or off with no spaces around it")
+        value = value.lower()
         if value in ("on", "true", "1", "yes"):
             return True
         if value in ("off", "false", "0", "no", ""):

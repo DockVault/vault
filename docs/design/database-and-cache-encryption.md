@@ -163,7 +163,8 @@ back when not.
 An explicit `INTERNAL_TLS=off` is kept: update says the connections are not encrypted and how to turn them on. The
 words are those the compose files read: on, true, 1 or yes; off, false, 0 or no. Any other word (`y`, `enabled`) is
 refused by the vault at start and by the tool before it starts anything, since the database and the cache would
-read it as off. So is a `.env` with more than one `INTERNAL_TLS` line: Compose reads the last one and the tool the
+read it as off; so is a word with spaces around it inside quotes (`INTERNAL_TLS=" on"`), which the compose files do
+not trim. So is a `.env` with more than one `INTERNAL_TLS` line: Compose reads the last one and the tool the
 first, and the tool would say the connections are encrypted when they are not. The tool refuses to start, change or
 renew anything until one line is left, and `status` says why.
 

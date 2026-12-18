@@ -113,8 +113,9 @@ def test_the_words_for_on_are_the_compose_files_words():
 
 
 def test_a_word_the_compose_files_and_the_vault_read_differently_stops_the_start(tmp_path, monkeypatch, capsys):
-    for value, known in (("on", True), ("OFF", True), ("no", True), ("", True), (" 1 ", True), ("y", False),
-                         ("t", False), ("enabled", False)):
+    for value, known in (("on", True), ("OFF", True), ("no", True), ("", True), ("1", True), (" 1 ", False),
+                         (" on", False), ("off\t", False), ("  ", False), ("y", False), ("t", False),
+                         ("enabled", False)):
         assert dv.internal_tls_word_known({"INTERNAL_TLS": value}) is known, value
     assert dv.internal_tls_word_known({}) is True
     tool = _tool(tmp_path, "INTERNAL_TLS=y\nREDIS_PASSWORD=abc\nCOMPOSE_PROFILES=combined\n")
@@ -123,6 +124,11 @@ def test_a_word_the_compose_files_and_the_vault_read_differently_stops_the_start
     assert tool._ensure_internal_tls() is False and calls == []
     assert "neither on nor off" in capsys.readouterr().out
     assert dv.parse_env((tmp_path / ".env").read_text(encoding="utf-8"))["INTERNAL_TLS"] == "y"
+    # Spaces inside quotes reach the compose files as they are: " on" is off for the database and the cache.
+    (tmp_path / "spaced").mkdir()
+    tool = _tool(tmp_path / "spaced", 'INTERNAL_TLS=" on"\nREDIS_PASSWORD=abc\nCOMPOSE_PROFILES=combined\n')
+    assert tool._ensure_internal_tls() is False and calls == []
+    assert 'INTERNAL_TLS=" on"' in capsys.readouterr().out
 
 
 def test_update_never_copies_it_from_the_example():
