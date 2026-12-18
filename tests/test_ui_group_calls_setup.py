@@ -11,7 +11,8 @@ Real browsers, each with a fake microphone and camera:
   * one network outage uses one try, so the pair comes back by itself when the network does;
   * a connection that drops (the network changed) is set up again within seconds;
   * a camera the browser may not use: one joins with sound only;
-  * a microphone unplugged during the call gives way to the browser's other one;
+  * a microphone unplugged during the call gives way to the browser's other one; with none left, the pair can still
+    be started over;
   * closing the tab frees the place at once;
   * with video calls turned off, a group call still connects, with sound and no picture line sent;
   * group calls turned off during a call: the pages leave, and the call ends rather than staying open.
@@ -442,6 +443,40 @@ def test_a_microphone_unplugged_during_the_call_gives_way_to_another_one(browser
     assert a.evaluate(INBOUND_AUDIO, bob["id"]) > before + 2000      # bob is heard still
     assert errors == [], errors
 
+
+def test_with_no_microphone_left_the_try_again_button_still_connects_the_pair(browsers, trio):
+    """bob's microphone goes and the browser has no other one: he stays in the call, muted. He then presses Try again
+    on ada's tile: his page connects to her again (receiving only), keeps her tile, and he hears her."""
+    ada, bob, _ = trio
+    title, _ = _team(trio)
+    errors = []
+    a, b = (_page(br, u, errors) for br, u in zip(browsers[:2], trio[:2]))
+    for p in (a, b):
+        _open(p, title)
+    _start(a)
+    _join_button(b).click()
+    _connected_within([a, b], 20)
+    b.evaluate("""() => {
+        navigator.mediaDevices.getUserMedia = () => Promise.reject(new DOMException('No device', 'NotFoundError'));
+        const t = window.GroupCalls._state.call.local.getAudioTracks()[0];
+        t.stop();                                      // the device is gone: the track ends
+        t.dispatchEvent(new Event('ended'));
+    }""")
+    expect(b.get_by_text("the browser has no other one")).to_be_visible(timeout=10000)
+    old = b.evaluate("(id) => window.GroupCalls._state.call.people.get(id).gen", ada["id"])
+    tile = b.locator(f".group-call-tile[data-user='{ada['id']}']")
+    tile.locator(".group-call-unreachable button").evaluate("(btn) => btn.click()")       # Try again
+    end = time.monotonic() + 15
+    while (b.evaluate("(id) => (window.GroupCalls._state.call.people.get(id) || {}).gen || null", ada["id"])
+           in (old, None)):
+        assert time.monotonic() < end, "no new connection to ada"
+        b.wait_for_timeout(200)
+    _connected_within([a, b], 20)
+    expect(tile).to_be_visible()
+    before = b.evaluate(INBOUND_AUDIO, ada["id"])
+    b.wait_for_timeout(3000)
+    assert b.evaluate(INBOUND_AUDIO, ada["id"]) > before + 2000      # bob hears ada
+    assert errors == [], errors
 
 def test_closing_the_tab_frees_the_place_at_once(browsers, trio):
     """cyd closes the tab during the call. The page tells the vault as it goes, so the place frees at once (not when

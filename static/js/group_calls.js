@@ -629,7 +629,8 @@
         if (offerer) {
             peer.offerer = true;
             const mic = call.local.getAudioTracks()[0];
-            pc.addTransceiver(mic, { direction: 'sendrecv', streams: [call.local] });
+            // No microphone left (unplugged, and the browser has no other one): a sound line that only receives.
+            pc.addTransceiver(mic || 'audio', mic ? { direction: 'sendrecv', streams: [call.local] } : { direction: 'recvonly' });
             const cam = call.local.getVideoTracks()[0];
             // A group call shares no screen: a picture line only while video calls are on (the server refuses
             // an offer that sends one while they are off).
