@@ -2795,15 +2795,16 @@ async def health_check():
         from app.core import admin_on_demand
         body["admin_surface"] = admin_on_demand.health_word()
     # With INTERNAL_TLS on, whether the certificates the connections to the database and the cache rely on are in
-    # date, in one word (app/core/internal_tls.py, trust_report): `ok`, `ending` (60 days or fewer left), `ended`,
-    # `not yet valid` or `unreadable`, never a date. While it is not `ok` the log says which one and when, once a day.
-    # Not part of `status`: restarting the vault does not renew a certificate.
+    # date (app/core/internal_tls.py, trust_report): while they are not, the log says which one and when, once a day
+    # (this answer is asked every 30 seconds). Not in the answer, which anyone can ask for: the administrators read it
+    # in Settings, and `python3 dockvault.py tls status` on the host. Not part of `status` either: restarting the
+    # vault does not renew a certificate.
     if settings.internal_tls:
         from app.core import internal_tls
         try:
-            body["internal_tls"] = internal_tls.watch(settings.internal_tls_ca_file)
+            internal_tls.watch(settings.internal_tls_ca_file)
         except Exception:  # noqa: BLE001 -- health is fail-quiet
-            body["internal_tls"] = "unreadable"
+            pass
 
     # An incomplete schema is the one state here that answers non-2xx, and the asymmetry is
     # deliberate.

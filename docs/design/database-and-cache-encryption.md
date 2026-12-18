@@ -108,8 +108,8 @@ put back if it fails, as on any host.
   start, stop the deployment, delete `tls/`, and start it with `python3 dockvault.py start`: a new folder keeps
   nothing.
 - **Warnings.** The vault warns its administrators 60 days before any of the three ends: a banner on the
-  administration pages with the date and what to run, and a warning in its log once a day. `/health` carries one word
-  for it (`ok`, `ending`, `ended`, `not yet valid` or `unreadable`), never a date. `python3 dockvault.py tls status`
+  administration pages with the date and what to run, and a warning in its log once a day. `/health`, which anyone
+  can ask for, says nothing of it (not even whether the connections are encrypted). `python3 dockvault.py tls status`
   (and `status`) show the dates and warn from the same day.
 - A certificate that ends while the vault runs breaks new connections, not open ones: the vault's pool opens a
   connection when it needs one, so expect errors after the date.

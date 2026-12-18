@@ -115,19 +115,22 @@ def _health(monkeypatch, on, ca_file):
     return run_coroutine(S.health_check())
 
 
-def test_health_carries_one_word_and_never_a_date(made_now, monkeypatch):
+def test_health_says_nothing_of_it_but_the_log_does(made_now, monkeypatch):
+    # /health answers anyone: whether the connections are encrypted, and when a certificate ends, is not for them. It
+    # is asked every 30 seconds, so it is what keeps the daily line in the log.
     made = made_now
     monkeypatch.setattr(it, "_LOGGED", {"at": None, "state": None})
     body = _health(monkeypatch, True, _ca(made))
-    assert body["internal_tls"] == "ok" and body["status"] == "healthy"
+    assert "internal_tls" not in body and body["status"] == "healthy"
+    assert it._LOGGED["state"] == "ok"
     for service in it.SERVERS.values():                         # a copy that ended
         os.replace(str(made / "ca" / ("%s.pem" % service)), str(made / ("%s.pem" % service)))
     old, _key = it.make_authority(NOW - 11 * 365 * DAY)          # ended a year ago
     with open(str(made / "ca" / "vault-db.pem"), "wb") as handle:
         handle.write(it._cert_pem(old))
     body = _health(monkeypatch, True, _ca(made))
-    assert body["internal_tls"] == "ended" and body["status"] == "healthy"
-    assert not any(ch.isdigit() for ch in body["internal_tls"])
+    assert "internal_tls" not in body and body["status"] == "healthy"
+    assert it._LOGGED["state"] == "ended" and it._LOGGED["at"] is not None
     assert "internal_tls" not in _health(monkeypatch, False, _ca(made))
 
 
