@@ -348,3 +348,42 @@ def test_every_test_that_copies_the_compose_files_makes_the_tls_folders_before_i
     assert copying, "no test copies the compose files: the scan found nothing to check"
     missing = sorted(k for k, ok in copying.items() if not ok and k[0] not in _DOCKER_MAKES_THEM)
     assert not missing, missing
+
+
+def test_bind_mounts_are_given_read_only():
+    info = {"Mounts": [{"Type": "volume", "Name": "x_vault_storage", "Source": "/var/lib/docker/volumes/x",
+                        "Destination": "/app/storage", "RW": True},
+                       {"Type": "bind", "Source": "/srv/vault/tls/ca", "Destination": "/app/tls", "RW": False}]}
+    assert _throwaway_stack.bind_mounts_read_only(info) == ["-v", "/srv/vault/tls/ca:/app/tls:ro"]
+    assert _throwaway_stack.bind_mounts_read_only({}) == []
+
+
+def test_every_container_made_from_a_vault_s_settings_can_verify_its_connections_or_has_encryption_off():
+    """A test that makes a container from a stack container's image and environment (docker run or create with its
+    Config's Env and Image) must give it the stack's bind mounts (bind_mounts_read_only: the authority at /app/tls), or
+    run it with INTERNAL_TLS=off: with the stack's INTERNAL_TLS on and no authority, the copy refuses to start."""
+    import ast
+    import pathlib
+    tests = pathlib.Path(__file__).resolve().parent
+    copies = {}
+    for path in sorted(tests.glob("*.py")):
+        source = path.read_text(encoding="utf-8")
+        if '"Env"]' not in source or path.name == pathlib.Path(__file__).name:
+            continue
+        for node in ast.walk(ast.parse(source)):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            body = ast.get_source_segment(source, node) or ""
+            if '"Env"]' not in body or '"Image"]' not in body:
+                continue
+            makes = any(isinstance(c, ast.Constant) and c.value in ("run", "create") for c in ast.walk(node))
+            if makes:
+                copies[(path.name, node.name)] = "bind_mounts_read_only(" in body or '"INTERNAL_TLS=off"' in body
+    assert copies, "no test makes a container from a stack container's settings: the scan found nothing to check"
+    missing = sorted(k for k, ok in copies.items() if not ok and k not in _NOT_A_VAULT)
+    assert not missing, missing
+    assert set(_NOT_A_VAULT) <= set(copies), "an exception that no longer matches anything: remove it"
+
+
+# Containers made from a stack container's settings that are not a vault: they make no connection to verify.
+_NOT_A_VAULT = {("test_startup_database_wait_live.py", "create_database"): "a throwaway database, plain text"}

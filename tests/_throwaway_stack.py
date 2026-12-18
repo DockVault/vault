@@ -64,6 +64,18 @@ def make_tls_folders(workdir):
 TLS_FOLDERS = ("ca", "db", "redis")
 
 
+def bind_mounts_read_only(info):
+    """`-v` arguments for the bind mounts of a container `docker inspect` described, each read-only, for a container
+    made from its image, environment and network: the vault's containers read the authority of the encrypted
+    connections to the database and the cache from tls/ca, mounted at /app/tls, and without it a vault with INTERNAL_TLS
+    on refuses to start. Volumes are not included: the caller decides what of the stack's data a copy may share."""
+    args = []
+    for mount in info.get("Mounts") or []:
+        if mount.get("Type") == "bind":
+            args += ["-v", "%s:%s:ro" % (mount["Source"], mount["Destination"])]
+    return args
+
+
 def compose_command(project, workdir, override_name):
     """The docker compose command line for the stack in `workdir`, before its subcommand."""
     return ["docker", "compose", "-p", project, "--env-file", os.path.join(workdir, ".env"),

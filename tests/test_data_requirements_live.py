@@ -3,7 +3,8 @@
 A release that stores something an older one cannot read writes a row in data_requirements naming
 the oldest version that can read the data. This writes such a row into the stack's database, as a
 newer release would, and starts the stack's own image in throwaway containers made from the stack's
-web and SFTP containers -- same image, command, environment and network -- so the stack itself keeps
+web and SFTP containers -- same image, command, environment, network and read-only bind mounts (the
+authority of the encrypted connections to the database and the cache) -- so the stack itself keeps
 serving throughout:
 
 - with the row, both processes refuse to start, and the log names what changed and the undo step;
@@ -25,6 +26,7 @@ import uuid
 import pytest
 
 from _account_change_helpers import API, DB, psql
+from _throwaway_stack import bind_mounts_read_only
 from conftest import skip_if_container_absent
 
 pytestmark = [pytest.mark.integration, pytest.mark.docker]
@@ -51,7 +53,7 @@ def _inspect(name):
 
 
 class _Probe:
-    """A container started from another's image, command, environment and network."""
+    """A container started from another's image, command, environment, network and bind mounts (read-only)."""
 
     def __init__(self, source, *, escape=False):
         info = _inspect(source)
@@ -67,8 +69,8 @@ class _Probe:
             with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as stream:
                 stream.write("\n".join(env) + "\n")
             r = _docker("run", "-d", "--name", self.name, "--env-file", env_file,
-                        "--network", network, info["Config"]["Image"], *info["Config"]["Cmd"],
-                        timeout=120)
+                        "--network", network, *bind_mounts_read_only(info), info["Config"]["Image"],
+                        *info["Config"]["Cmd"], timeout=120)
         finally:
             os.unlink(env_file)
         assert r.returncode == 0, r.stderr[:300]

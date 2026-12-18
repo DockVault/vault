@@ -19,6 +19,10 @@ Each must start and serve without exiting: Docker's restart count stays 0. And o
 wait: the SFTP process alone, given no database password where the database asks for one, stops at
 once. The stack itself, its
 database included, is not touched. Every container made here is removed with its anonymous volumes.
+
+A throwaway database serves plain text (it has no certificate), so the vault made here runs with
+INTERNAL_TLS off whatever the stack's says. Its cache is then the stack's, which serves TLS only while
+the stack's INTERNAL_TLS is on: the vault serves without it, and what is checked here is the database.
 """
 from __future__ import annotations
 
@@ -105,7 +109,7 @@ class _Pair:
         env = []
         replaced = tuple(entry.split("=", 1)[0] + "=" for entry in extra_env)
         for entry in self.api["Config"]["Env"]:
-            if entry.startswith(("HOSTNAME=", "PGPASSWORD=", *replaced)):
+            if entry.startswith(("HOSTNAME=", "PGPASSWORD=", "INTERNAL_TLS=", *replaced)):
                 continue
             if entry.startswith("DATABASE_URL="):
                 url = urlsplit(entry.split("=", 1)[1])
@@ -116,6 +120,7 @@ class _Pair:
                 entry = "DATABASE_URL=" + urlunsplit(
                     url._replace(netloc=f"{credentials}@{self.db_name}:{port}"))
             env.append(entry)
+        env.append("INTERNAL_TLS=off")                  # the throwaway database has no certificate
         env.extend(extra_env)
         path = _env_file(env)
         try:

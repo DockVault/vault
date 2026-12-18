@@ -28,6 +28,7 @@ import pytest
 import requests
 
 from _async_run import run_coroutine
+from _throwaway_stack import bind_mounts_read_only
 from conftest import BASE_URL, ApiClient, unique
 
 _API_CONTAINER = os.environ.get("VAULT_API_CONTAINER", "vault-api")
@@ -82,8 +83,8 @@ def _logs(container, since):
 
 
 def _create_second():
-    """A second web container: the running one's image, environment, volumes, network and hardening, its own name and
-    a port of its own on the loopback (_second_url)."""
+    """A second web container: the running one's image, environment, volumes, bind mounts (read-only), network and
+    hardening, its own name and a port of its own on the loopback (_second_url)."""
     info = json.loads(_docker("inspect", _API_CONTAINER).stdout)[0]
     config, host = info["Config"], info["HostConfig"]
     mounts = [f"{m['Name']}:{m['Destination']}" for m in info["Mounts"] if m.get("Type") == "volume"]
@@ -101,6 +102,7 @@ def _create_second():
             argv += ["--cap-add", cap]
         for mount in mounts:
             argv += ["-v", mount]
+        argv += bind_mounts_read_only(info)
         made = _docker(*argv, config["Image"], *config["Cmd"])
         assert made.returncode == 0, made.stderr
     finally:
