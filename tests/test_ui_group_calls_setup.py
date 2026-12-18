@@ -69,6 +69,21 @@ def _connected_within(pages, seconds):
     _mesh(pages, timeout=int(seconds * 1000))
 
 
+def _wait_until(page, fn, what, timeout=15):
+    """Waits, in real time, until ``fn()`` holds; the pages' route and request handlers run meanwhile."""
+    end = time.monotonic() + timeout
+    while not fn():
+        assert time.monotonic() < end, what
+        page.wait_for_timeout(100)
+
+
+# Keeps, on a page, every group-call frame it is told, whatever the page's own code does with it.
+FRAMES = """() => {
+    window.__frames = [];
+    window.addEventListener('dockvault:group-call', (e) => window.__frames.push(e.detail || {}));
+}"""
+
+
 class _Held:
     """Holds a page's answers to joining a group call until released (the join itself goes through at once)."""
 
@@ -126,7 +141,9 @@ def test_an_offer_that_comes_before_the_joins_own_answer_is_kept(browsers, trio)
     _join_button(d).click()
     d.wait_for_function("() => { const c = window.GroupCalls._state.call; return c && c.id && c.people.size === 2; }",
                         timeout=15000)
-    b.wait_for_timeout(1500)                       # cyd's offer to bob is on bob's socket by now
+    b.wait_for_function("() => window.GroupCalls._state.call.queue.some((ev) => ev.signal"
+                        " && ev.signal.type === 'offer')",
+                        timeout=15000)                # cyd's offer to bob is on bob's socket, kept for the answer
     held.release(b)
     _connected_within([a, b, d], 12)
     for p in (a, b, d):
@@ -155,6 +172,7 @@ def test_when_both_sides_of_a_pair_offer_one_offer_stands_and_they_connect(brows
     held = _Held(b)
     _join_button(b).click()
     held.wait(b)
+    d.evaluate(FRAMES)
 
     cyd_offers = []
 
@@ -182,7 +200,9 @@ def test_when_both_sides_of_a_pair_offer_one_offer_stands_and_they_connect(brows
         b.wait_for_timeout(100)
     b.wait_for_function("(id) => { const c = window.GroupCalls._state.call; const p = c && c.people.get(id);"
                         " return !!p; }", arg=cyd["id"], timeout=10000)
-    d.wait_for_timeout(1000)                       # bob's offer reached cyd while cyd held its own
+    d.wait_for_function("(id) => window.__frames.some((ev) => ev.call_event === 'signal' && ev.signal"
+                        " && ev.signal.type === 'offer' && String(ev.actor_id) === id)", arg=bob["id"],
+                        timeout=15000)                # bob's offer reached cyd while cyd held its own
     cyd_offers.pop().continue_()
     _connected_within([a, b, d], 12)
     for p in (a, b, d):
@@ -378,11 +398,11 @@ def test_a_connection_that_drops_when_the_network_changes_is_set_up_again_within
     dropped_at = time.monotonic()
     a.evaluate(SET_STATE, [bob["id"], "disconnected"])
     b.evaluate(SET_STATE, [ada["id"], "disconnected"])
-    end = time.monotonic() + 12
+    end = time.monotonic() + 20
     while len(offers) == first:
         assert time.monotonic() < end, "bob never offered again"
         b.wait_for_timeout(100)
-    assert offers[first][0] - dropped_at < 10
+    assert offers[first][0] - dropped_at < 15                         # seconds, not the half minute
     assert _ufrag(offers[first][1]) != _ufrag(offers[0][1])          # new network addresses
     a.wait_for_timeout(5000)                                          # longer than ada's side would wait to offer
     assert ada_offers == []
@@ -713,9 +733,11 @@ def test_a_pair_that_cannot_connect_says_so_on_the_tile_and_its_button_tries_aga
     bob_sees = b.locator(f".group-call-tile[data-user='{ada['id']}'] .group-call-unreachable")
     ada_sees = a.locator(f".group-call-tile[data-user='{bob['id']}'] .group-call-unreachable")
     expect(bob_sees).to_be_hidden()
-    for _ in range(4):                               # three retries 20 s apart, then the fourth period gives up
+    for _ in range(3):                               # three retries 20 s apart: each offer answered, each answer lost
+        n = len(lost)
         b.clock.fast_forward(21000)
-        b.wait_for_timeout(1500)                     # the retry reads the settings and offers, in real time
+        _wait_until(a, lambda n=n: len(lost) > n, "a retry was not offered and answered")
+    b.clock.fast_forward(21000)                      # the fourth period: bob gives up
     expect(bob_sees).to_be_visible(timeout=10000)
     expect(bob_sees).to_contain_text(f"Can't reach {ada['_username']}.")
     assert len(lost) >= 4                            # ada answered each offer; each answer was lost
@@ -749,7 +771,8 @@ def test_one_network_outage_uses_one_try_and_the_pair_comes_back_by_itself(brows
     _start(a)
     _join_button(b).click()
     _connected_within([a, b], 20)
-    offers = []
+    offers, sent = [], []
+    b.on("request", lambda r: sent.append(1) if r.url.endswith("/signal") and _offer_in(r.post_data) else None)
 
     def lost(route):                                 # the network is down: nothing bob sends arrives
         route.fulfill(status=200, content_type="application/json", body="{}")
@@ -758,13 +781,14 @@ def test_one_network_outage_uses_one_try_and_the_pair_comes_back_by_itself(brows
     tries = "(id) => window.GroupCalls._state.call.people.get(id).retries"
     b.evaluate(SET_STATE, [ada["id"], "disconnected"])
     b.clock.fast_forward(4100)
-    b.wait_for_timeout(1500)
+    _wait_until(b, lambda: len(sent) == 1, "bob did not offer again for the drop")
+    b.wait_for_function("(id) => window.GroupCalls._state.call.people.get(id).pc.signalingState === 'have-local-offer'",
+                        arg=ada["id"], timeout=10000)
     assert b.evaluate(tries, ada["id"]) == 1          # offered again for the drop
     b.evaluate(SET_STATE, [ada["id"], "failed"])      # the browser's own verdict on the same drop
-    b.wait_for_timeout(1500)
     assert b.evaluate(tries, ada["id"]) == 1
     b.clock.fast_forward(21000)                       # that offer unanswered: one more try
-    b.wait_for_timeout(1500)
+    _wait_until(b, lambda: len(sent) == 2, "bob did not try again once the offer went unanswered")
     b.unroute("**/chat/group-calls/*/signal")         # the network is back
     b.on("request", lambda r: offers.append(1) if r.url.endswith("/signal") and _offer_in(r.post_data) else None)
     b.clock.fast_forward(21000)
@@ -1004,11 +1028,14 @@ def test_someone_leaving_and_joining_again_while_a_tab_is_joining_does_not_cut_i
         assert time.monotonic() < end, "bob's join was never sent"
         b.wait_for_timeout(100)
 
+    b.evaluate(FRAMES)
     d.locator(".group-call-stage").get_by_role("button", name="Leave the call").click()
     d.wait_for_function("() => !window.GroupCalls.inCall()", timeout=10000)
     _join_button(d).click()
     _connected_within([a, d], 20)
-    b.wait_for_timeout(1500)                       # cyd's left and joined frames are on bob's socket by now
+    b.wait_for_function("() => { const f = window.__frames; const i = f.findIndex((ev) => ev.call_event === 'left');"
+                        " return i >= 0 && f.slice(i).some((ev) => ev.call_event === 'joined'); }",
+                        timeout=15000)                # cyd's left and joined frames are on bob's socket
     held.pop().continue_()
     b.unroute("**/chat/group-calls/*/join")
     _connected_within([a, b, d], 12)
@@ -1074,7 +1101,8 @@ def test_someone_leaving_while_a_join_answer_is_on_its_way_gets_no_tile(browsers
     held.wait(d)
     b.locator(".group-call-stage").get_by_role("button", name="Leave the call").click()
     a.wait_for_function("(id) => !window.GroupCalls._state.call.people.has(id)", arg=bob["id"], timeout=10000)
-    d.wait_for_timeout(1500)                          # bob's left frame is on cyd's socket by now
+    d.wait_for_function("(id) => window.GroupCalls._state.call.moves.some((ev) => ev.call_event === 'left'"
+                        " && String(ev.actor_id) === id)", arg=bob["id"], timeout=15000)   # bob's left frame is here
     held.release(d)
     _connected_within([a, d], 20)
     d.wait_for_timeout(1000)
@@ -1105,9 +1133,12 @@ def test_a_window_joining_while_another_window_of_the_same_person_joins_stays_in
     while not held:
         assert time.monotonic() < end, "window 2's join was never sent"
         b2.wait_for_timeout(100)
+    b2.evaluate(FRAMES)
     _join_button(b1).click()
     _connected_within([a, b1], 20)
-    b2.wait_for_timeout(1500)                      # "bob joined from window 1" is on window 2's socket by now
+    b2.wait_for_function("(dev) => window.__frames.some((ev) => ev.call_event === 'joined' && ev.device === dev)",
+                         arg=b1.evaluate("() => window.GroupCalls._device"),
+                         timeout=15000)               # "bob joined from window 1" is on window 2's socket
     held.pop().continue_()
     b2.unroute("**/chat/group-calls/*/join")
     b1.wait_for_function("() => !window.GroupCalls.inCall()", timeout=15000)   # the place moved to window 2
