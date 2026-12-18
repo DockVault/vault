@@ -482,7 +482,7 @@
         pc.onconnectionstatechange = () => {
             const s = pc.connectionState;
             peer.connected = s === 'connected';
-            if (s === 'connected') { peer.retries = 0; clearTimeout(peer.connectTimer); peer.connectTimer = null; }
+            if (s === 'connected') { peer.retries = 0; peer.waitedOnce = false; clearTimeout(peer.connectTimer); peer.connectTimer = null; }
             if (s === 'failed') retry(call, peer);
             render(call);
         };
@@ -565,7 +565,12 @@
         peer.connectTimer = setTimeout(() => {
             peer.connectTimer = null;
             if (G.call !== call || call.people.get(peer.userId) !== peer) return;
-            if (peer.pc.connectionState !== 'connected') retry(call, peer);
+            const s = peer.pc.connectionState;
+            if (s === 'connected') return;
+            // Still finding its way (a slow relay path): one more period before starting over.
+            if (s === 'connecting' && !peer.waitedOnce) { peer.waitedOnce = true; watchConnect(call, peer); return; }
+            peer.waitedOnce = false;
+            retry(call, peer);
         }, CONNECT_MS);
     }
 
@@ -833,10 +838,12 @@
     window.addEventListener('dockvault:group-call', (e) => {
         const ev = e.detail || {};
         const call = G.call;
-        // Joining, its answer not here yet: what comes for that conversation is kept until it is (an offer from
-        // someone who joined just after this tab arrives before this tab knows the call's id).
+        // Joining, its answer not here yet. A setup message to this tab is kept until the answer gives the call's
+        // id (an offer from someone who joined just after arrives first). Joined, left and ended frames are not:
+        // the answer's list of people is newer than any of them, and replayed over it they would close a fresh
+        // connection, or this tab itself. A change after the answer comes as an offer or through alive.
         if (call && call.id === null && String(ev.conversation_id) === call.conversationId) {
-            if (call.queue.length < QUEUE_MAX) call.queue.push(ev);
+            if (ev.call_event === 'signal' && ev.to_device === DEVICE && call.queue.length < QUEUE_MAX) call.queue.push(ev);
             return;
         }
         dispatch(ev);

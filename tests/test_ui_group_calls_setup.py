@@ -250,3 +250,73 @@ def test_group_calls_turned_off_during_a_call_end_it(browsers, trio, admin):
         assert time.monotonic() < end, f"the call is still going on: {r.json()['call']['people']}"
         time.sleep(0.5)
     assert [e for e in errors if "Failed to load resource" not in e] == [], errors
+
+
+def test_someone_leaving_and_joining_again_while_a_tab_is_joining_does_not_cut_it_off(browsers, trio):
+    """bob's join is held before it reaches the vault (as when sitting on the microphone question) while cyd leaves
+    and joins again from the same tab. bob's answer then lists cyd as in the call; the left and joined frames bob
+    got meanwhile are older than that answer and must not close bob's new connection to cyd."""
+    ada, bob, cyd = trio
+    title, _ = _team(trio)
+    errors = []
+    a, b, d = (_page(br, u, errors) for br, u in zip(browsers, trio))
+    for p in (a, b, d):
+        _open(p, title)
+    _start(a)
+    _join_button(d).click()
+    _connected_within([a, d], 20)
+
+    held = []
+    b.route("**/chat/group-calls/*/join", lambda route: held.append(route))
+    _join_button(b).click()
+    end = time.monotonic() + 15
+    while not held:
+        assert time.monotonic() < end, "bob's join was never sent"
+        b.wait_for_timeout(100)
+
+    d.locator(".group-call-stage").get_by_role("button", name="Leave the call").click()
+    d.wait_for_function("() => !window.GroupCalls.inCall()", timeout=10000)
+    _join_button(d).click()
+    _connected_within([a, d], 20)
+    b.wait_for_timeout(1500)                       # cyd's left and joined frames are on bob's socket by now
+    held.pop().continue_()
+    b.unroute("**/chat/group-calls/*/join")
+    _connected_within([a, b, d], 12)
+    for p in (a, b, d):
+        _sound_flows(p)
+    assert errors == [], errors
+
+
+def test_a_window_joining_while_another_window_of_the_same_person_joins_stays_in_the_call(browsers, trio):
+    """bob has two windows. Window 2's join is held before it reaches the vault while window 1 joins; then window
+    2's goes through and takes bob's place. The frame telling bob that window 1 joined is older than window 2's
+    answer: replayed, it would close window 2 as "moved to another window", leaving bob in no window at all."""
+    ada, bob, _ = trio
+    title, _ = _team(trio)
+    errors = []
+    a = _page(browsers[0], ada, errors)
+    b1 = _page(browsers[1], bob, errors)
+    b2 = _page(browsers[2], bob, errors)
+    for p in (a, b1, b2):
+        _open(p, title)
+    _start(a)
+
+    held = []
+    b2.route("**/chat/group-calls/*/join", lambda route: held.append(route))
+    _join_button(b2).click()
+    end = time.monotonic() + 15
+    while not held:
+        assert time.monotonic() < end, "window 2's join was never sent"
+        b2.wait_for_timeout(100)
+    _join_button(b1).click()
+    _connected_within([a, b1], 20)
+    b2.wait_for_timeout(1500)                      # "bob joined from window 1" is on window 2's socket by now
+    held.pop().continue_()
+    b2.unroute("**/chat/group-calls/*/join")
+    b1.wait_for_function("() => !window.GroupCalls.inCall()", timeout=15000)   # the place moved to window 2
+    _connected_within([a, b2], 15)
+    b2.wait_for_timeout(3000)
+    assert b2.evaluate("() => window.GroupCalls.inCall()")
+    _sound_flows(a)
+    _sound_flows(b2)
+    assert errors == [], errors

@@ -520,3 +520,23 @@ def test_guests_and_suspended_members_are_told_nothing_of_a_group_call(team, mon
     assert str(w.bob) in everyone                       # the conversation's own people are told
     outside_joined = [kw for ev, ids, kw in told if ev == "joined" and str(w.ada) not in ids]
     assert outside_joined and all("actor" not in kw for kw in outside_joined)   # who joined, only to those inside
+
+
+def test_the_join_route_answers_with_the_people_read_under_the_locks_not_after_the_commit(team, monkeypatch):
+    """The route's answer (who this tab offers to) is the view read under the locks. Someone who joins between
+    this join's commit and the building of its answer must not be in it, or both would offer to each other."""
+    import json
+    from app.api import chat_router
+    w = team
+    call_id, _ = _start_view(w, w.ada, w.gid)
+    monkeypatch.setattr(chat_router, "_charge", lambda user, limits: None)
+
+    def cy_joins_meanwhile(db, request, user, call, **kw):
+        _join_view(w, w.cy, call_id)                 # another session, committed before the answer is built
+    monkeypatch.setattr(chat_router, "_group_told", cy_joins_meanwhile)
+    with _db(w) as db:
+        resp = chat_router.join_group_call(call_id, chat_router.CallDevice(device=tab("bobb")), None,
+                                           current_user=_me(db, w.bob), db=db)
+    people = {p["user_id"] for p in json.loads(resp.body)["call"]["people"]}
+    assert str(w.cy) in _in(w, call_id)                # cy did join meanwhile
+    assert people == {str(w.ada), str(w.bob)}          # and is not in bob's answer: cy offers to bob, not both ways
