@@ -410,7 +410,7 @@
             id: null, conversationId: String(conversationId), kind, people: new Map(), local: null, muted: false,
             camOn: false, ice: cfg.ice_servers || [], timers: [], startedAt: Date.now(), view: 'full', root: null,
             tiles: new Map(), selfTile: null, gen: Math.random(), released: new Map(), early: new Map(),
-            queue: [], queueFull: false, warned: false,
+            queue: [], queueFull: false, warned: false, moves: [],
         };
         G.call = call;
         try {
@@ -449,10 +449,19 @@
         if (Array.isArray(out.ice_servers) && out.ice_servers.length) call.ice = out.ice_servers;
         G.dismissed.delete(call.id);
         buildStage(call);
+        // A tab told as gone while the answer was on its way (and not told as back since): its leave may be newer than
+        // the answer's list, which was read when the join was made.
+        const gone = new Set();
+        call.moves.splice(0).forEach((ev) => {
+            if (ev.call_id !== call.id) return;
+            const key = String(ev.actor_id) + '|' + ev.device;
+            if (ev.call_event === 'left') gone.add(key); else gone.delete(key);
+        });
         // The one who joins offers to each person already in the call.
         (out.call.people || []).forEach((p) => {
             if (String(p.user_id) === me()) return;
             if (!p.device) return;
+            if (gone.has(String(p.user_id) + '|' + p.device)) return;
             const peer = addPeer(call, String(p.user_id), p.device, true);
             offer(call, peer);
         });
@@ -1118,10 +1127,17 @@
         const ev = e.detail || {};
         const call = G.call;
         // Joining, its answer not here yet. A setup message to this tab is kept until the answer gives the call's
-        // id (an offer from someone who joined just after arrives first). Joined, left and ended frames are not:
-        // the answer's list of people is newer than any of them, and replayed over it they would close a fresh
-        // connection, or this tab itself. A change after the answer comes as an offer or through alive.
+        // id (an offer from someone who joined just after arrives first). A tab's leaving and joining told to the
+        // people in the call (this tab's join has taken its place) are kept to be read against the answer's list:
+        // a leave told after the list was read is newer than it. Nothing else is replayed over the answer (it would
+        // close a fresh connection, or this tab itself); a change after the answer comes as an offer or through
+        // alive.
         if (call && call.id === null && String(ev.conversation_id) === call.conversationId) {
+            if ((ev.call_event === 'left' || ev.call_event === 'joined') && ev.device && String(ev.actor_id) !== me()) {
+                if (call.moves.length >= QUEUE_MAX) call.moves.shift();
+                call.moves.push(ev);
+                return;
+            }
             if (ev.call_event !== 'signal' || ev.to_device !== DEVICE) return;
             // Full: the oldest go (the newest are the ones still current), and the console says so once a call.
             if (call.queue.length >= QUEUE_MAX) {

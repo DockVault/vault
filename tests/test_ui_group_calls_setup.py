@@ -4,6 +4,7 @@ Real browsers, each with a fake microphone and camera:
 
   * two people pressing Join at the same moment both end up connected to everyone, with sound;
   * an offer that arrives before the join's own answer (someone joined just after) is kept and answered, not lost;
+    someone who leaves while that answer is on its way gets no tile;
   * when both sides of a pair offer at once, one offer stands (the same rule on both sides) and the pair connects;
     the offer that lost, reaching the other side late, is not applied;
   * an offer that is lost is offered again, more than once, until the pair connects;
@@ -838,6 +839,36 @@ def test_a_join_given_up_whose_answer_comes_after_joining_again_does_not_end_the
     assert {p["user_id"] for p in r.json()["call"]["people"]} == {ada["id"], bob["id"]}
     _connected_within([a, b], 5)
     _sound_flows(a)
+    assert errors == [], errors
+
+def test_someone_leaving_while_a_join_answer_is_on_its_way_gets_no_tile(browsers, trio):
+    """cyd joins; her join has taken its place, and its answer (listing ada and bob) is still on its way when bob
+    leaves. Her page is told bob left before the answer comes: it neither shows bob nor offers to him."""
+    ada, bob, cyd = trio
+    title, _ = _team(trio)
+    errors = []
+    a, b, d = (_page(br, u, errors) for br, u in zip(browsers, trio))
+    for p in (a, b, d):
+        _open(p, title)
+    _start(a)
+    _join_button(b).click()
+    _connected_within([a, b], 20)
+    to_bob = []
+    d.on("request", lambda r: to_bob.append(1) if r.url.endswith("/signal")
+         and json.loads(r.post_data).get("to_user") == bob["id"] else None)
+    held = _Held(d)
+    _join_button(d).click()
+    held.wait(d)
+    b.locator(".group-call-stage").get_by_role("button", name="Leave the call").click()
+    a.wait_for_function("(id) => !window.GroupCalls._state.call.people.has(id)", arg=bob["id"], timeout=10000)
+    d.wait_for_timeout(1500)                          # bob's left frame is on cyd's socket by now
+    held.release(d)
+    _connected_within([a, d], 20)
+    d.wait_for_timeout(1000)
+    assert d.evaluate("(id) => window.GroupCalls._state.call.people.has(id)", bob["id"]) is False
+    expect(d.locator(f".group-call-tile[data-user='{bob['id']}']")).to_have_count(0)
+    assert to_bob == []
+    _sound_flows(d)
     assert errors == [], errors
 
 def test_a_window_joining_while_another_window_of_the_same_person_joins_stays_in_the_call(browsers, trio):
