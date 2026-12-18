@@ -44,6 +44,9 @@ The rule: helpful security is on by default unless it is an edge case or cannot 
 - `.env.example` ships `INTERNAL_TLS=on`.
 - `python3 dockvault.py update` to 0.40.0 or later writes a random `REDIS_PASSWORD` wherever `.env` has none, and
   turns encryption on where `.env` has no `INTERNAL_TLS` line (below).
+- A new volume set (`python3 dockvault.py volumes`, or setup's "deploy a new set") keeps the source `.env`'s
+  `INTERNAL_TLS` line, an empty one included (that is off, as update reads it); with no line it follows setup: on,
+  except on Docker Desktop and on an engine that remaps users, where it is off and that is said.
 
 ## Certificates
 

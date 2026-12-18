@@ -3125,6 +3125,12 @@ DESKTOP_TLS_OFF = ("This is Docker Desktop, where encrypted connections to the d
                    "yet: they stay off for now (INTERNAL_TLS=off). python3 dockvault.py tls on turns them on once the "
                    "deployment runs (and puts them back off if the vault does not come up with them).")
 
+# What setup and a new volume set say on an engine that remaps users (userns-remap), where root in the database's and
+# the cache's containers is not this host's root and could not read their keys.
+REMAPPED_TLS_OFF = ("This Docker engine maps users (userns-remap), so the connections to the database and the cache "
+                    "stay unencrypted (INTERNAL_TLS=off): root in their containers could not read their keys. "
+                    "docs/design/database-and-cache-encryption.md says how to turn it on there.")
+
 
 def internal_tls_due(env, version):
     """Whether update turns INTERNAL_TLS on: the deployment has moved to ``version``, 0.40.0 or later, and .env has no
@@ -4170,12 +4176,14 @@ def refuse_an_admin_surface_that_is_none(env, pal):
         raise SystemExit(2)
 
 
-def new_set_config(current_env, new_prefix, new_id, desktop=False):
+def new_set_config(current_env, new_prefix, new_id, engine_off=False):
     """Config for a FRESH set (born together with its own .env): keep the current .env's NON-secret
     settings (server, admin, ports, mode, flags) but generate BRAND-NEW secrets - a new set is new
     data, so it must get its own ENCRYPTION_KEY / DB password - and stamp the new volume prefix +
     deployment id. The paired secrets and volumes are created together, upholding the bundle invariant.
-    ``desktop``: Docker runs as Docker Desktop, where a source .env with no INTERNAL_TLS line gives off (as setup)."""
+    ``engine_off``: the engine is one setup leaves encryption off on (Docker Desktop, or one that remaps users),
+    where a source .env with no INTERNAL_TLS line gives off, as setup does. A line that is there but empty is the
+    source's own off, as update reads it."""
     def truthy(k):
         return (current_env.get(k) or "").strip().lower() in ("1", "true", "yes", "on")
     # A new set is a new admin. Carry the source .env's admin password if it still has one, but a
@@ -4187,10 +4195,10 @@ def new_set_config(current_env, new_prefix, new_id, desktop=False):
         "server_name": current_env.get("SERVER_NAME") or _allowed_hosts_name(current_env.get("ALLOWED_HOSTS")) or "localhost",
         "encryption_key": gen_fernet_key(), "jwt_secret_key": gen_hex(32),
         "vault_db_password": gen_hex(16), "redis_password": gen_hex(24),
-        # Encrypted database and cache connections: as the source .env has them; when it says nothing, on, except on
-        # Docker Desktop (not proven there yet, as setup).
+        # Encrypted database and cache connections: as the source .env has them; when it has no line, on, except
+        # where setup leaves them off (Docker Desktop, not proven there yet; an engine that remaps users).
         "internal_tls": "on" if internal_tls_on(current_env) or (
-            not (current_env.get("INTERNAL_TLS") or "").strip() and not desktop) else "off",
+            "INTERNAL_TLS" not in current_env and not engine_off) else "off",
         "admin_username": current_env.get("ADMIN_USERNAME") or "admin",
         "admin_email": current_env.get("ADMIN_EMAIL") or "admin@example.com",
         "admin_password": src_admin_pw or gen_hex(12),
@@ -8686,10 +8694,7 @@ class DockVault:
         kind = docker_engine_kind()
         if kind == "remapped":
             internal_tls = "off"
-            print(pal.paint("  This Docker engine maps users (userns-remap), so the connections to the database and "
-                            "the cache stay unencrypted (INTERNAL_TLS=off): root in their containers could not read "
-                            "their keys. docs/design/database-and-cache-encryption.md says how to turn it on there.",
-                            "yellow"))
+            print(pal.paint("  " + REMAPPED_TLS_OFF, "yellow"))
         elif docker_desktop(kind):
             internal_tls = "off"
             print(pal.paint("  " + DESKTOP_TLS_OFF, "yellow"))
@@ -12516,12 +12521,16 @@ class DockVault:
         self._finish_update(tag)
 
     def _new_set_config(self, env, new_prefix, new_id):
-        """new_set_config for this host: where the source .env has no INTERNAL_TLS line, whether Docker runs as Docker
-        Desktop is asked (only then), and an off for that reason is said."""
-        desktop = not (env.get("INTERNAL_TLS") or "").strip() and docker_desktop(docker_engine_kind())
-        if desktop:
-            print(self.pal.paint("  " + DESKTOP_TLS_OFF, "yellow"))
-        return new_set_config(env, new_prefix, new_id, desktop=desktop)
+        """new_set_config for this host: where the source .env has no INTERNAL_TLS line, what the Docker engine is is
+        asked (only then), and an off for its sake is said, as setup does: an engine that remaps users, or Docker
+        Desktop."""
+        said = None
+        if "INTERNAL_TLS" not in env:
+            kind = docker_engine_kind()
+            said = REMAPPED_TLS_OFF if kind == "remapped" else DESKTOP_TLS_OFF if docker_desktop(kind) else None
+        if said:
+            print(self.pal.paint("  " + said, "yellow"))
+        return new_set_config(env, new_prefix, new_id, engine_off=bool(said))
 
     def _finish_update(self, tag):
         """The end of update, once every stage ran: whether the new version is healthy; then encrypted connections to

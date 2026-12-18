@@ -1308,9 +1308,12 @@ def test_update_does_not_turn_it_on_where_it_must_not(tmp_path, monkeypatch, cap
 
 @pytest.mark.parametrize("env_text, engine, expected, asked", [
     ("", "desktop", "off", True),                       # no line, Docker Desktop: off, as setup, and said
+    ("", "remapped", "off", True),                      # no line, an engine that remaps users: off, as setup, and said
     ("", "plain", "on", True),                          # no line elsewhere: on
+    ("", "rootless", "on", True),
     ("INTERNAL_TLS=on\n", "desktop", "on", False),      # the source's own word is kept; the engine is not asked
     ("INTERNAL_TLS=off\n", "plain", "off", False),
+    ("INTERNAL_TLS=\n", "plain", "off", False),         # an empty line is the source's own off, as update reads it
 ])
 def test_a_new_volume_set_leaves_it_off_on_docker_desktop_as_setup_does(tmp_path, monkeypatch, capsys, env_text,
                                                                        engine, expected, asked):
@@ -1320,9 +1323,12 @@ def test_a_new_volume_set_leaves_it_off_on_docker_desktop_as_setup_does(tmp_path
     monkeypatch.setattr(dv, "docker_desktop", lambda kind: kind == "desktop")
     cfg = tool._new_set_config(dv.parse_env(env_text), "dockvault-x1", "x1")
     assert cfg["internal_tls"] == expected and (seen == ["asked"]) is asked
-    assert ("Docker Desktop" in capsys.readouterr().out) is (expected == "off" and asked)
+    out = capsys.readouterr().out
+    assert ("Docker Desktop" in out) is (expected == "off" and asked and engine == "desktop")
+    assert (dv.REMAPPED_TLS_OFF in out) is (engine == "remapped" and asked)
+    assert dv.internal_tls_due(dv.parse_env(env_text), "v0.40.0") is (env_text == "")
     assert dv.new_set_config({}, "dockvault-x1", "x1")["internal_tls"] == "on"
-    assert dv.new_set_config({}, "dockvault-x1", "x1", desktop=True)["internal_tls"] == "off"
+    assert dv.new_set_config({}, "dockvault-x1", "x1", engine_off=True)["internal_tls"] == "off"
     # Both places that make a new set go through the helper that asks.
     import re
     source = (ROOT / "dockvault.py").read_text(encoding="utf-8")
@@ -1381,6 +1387,9 @@ def test_the_design_note_says_where_it_is_not_proven_and_what_its_limits_are():
         _flat_section(design, "## Existing deployments"))
     assert "(not on Docker Desktop, where they are not proven yet: update leaves them off there and says so)" in (
         _flat_section("README.md", "### Upgrading to 0.40.0"))
+    # A new volume set follows setup where the source .env has no line, and keeps an empty one as off.
+    assert ("with no line it follows setup: on, except on Docker Desktop and on an engine that remaps users, where it "
+            "is off and that is said") in _flat_section(design, "## Defaults")
     # Update does not turn it on by itself on Docker Desktop, so nothing says it retries there.
     assert "turns it on with `python3 dockvault.py update` (not on Docker Desktop) or" in _flat_section(
         design, "# Encrypted connections")
