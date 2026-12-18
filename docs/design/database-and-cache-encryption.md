@@ -110,6 +110,10 @@ up, as before. The cache's health check connects over TLS, by the name in its ce
 
 ## Existing deployments
 
+What follows is the tool of 0.40.0 or later, so update the checkout first (`git pull`, or `git checkout v0.40.0`).
+The `dockvault.py` of an older release moves the deployment to the new version but knows nothing of this: the
+connections stay unencrypted until `python3 dockvault.py tls on`, run afterwards with the new tool.
+
 `python3 dockvault.py update`, moving to a release that has this (0.40.0 or later), first writes a random
 `REDIS_PASSWORD` wherever `.env` has none (and gives none from a file), whether the connections end up encrypted or
 not: the cache then answers no one without it, and every release reads that line. The update itself then runs as
@@ -158,7 +162,8 @@ renew anything until one line is left, and `status` says why.
 An image older than 0.40.0 (going back with update, or a `DOCKVAULT_IMAGE` set by hand) has no certificate maker and
 cannot speak TLS to Redis. The tool knows it by the version the image says it is (its version label; for a local
 build, which says none, by the maker's absence). The start then takes the `INTERNAL_TLS` line out of `.env` (no line
-means off), says so, and starts it unencrypted; the next update to 0.40.0 or later turns it on again. It does not
+means off), says so, and starts it unencrypted; the next update to 0.40.0 or later turns it on again, run with a
+checkout of 0.40.0 or later (with an older one, `python3 dockvault.py tls on` afterwards). It does not
 write `off`, which every later update would keep. An image that says it is 0.40.0 or later and has no maker is
 reported as broken, and nothing is started.
 

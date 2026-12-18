@@ -950,3 +950,25 @@ def test_update_does_not_turn_it_on_where_it_must_not(tmp_path, monkeypatch, cap
     tool._finish_update(tag)
     assert ("turn on", True) not in seen and ("sign in" in seen) is healthy
     assert ("tls on turns them on" in capsys.readouterr().out) is said
+
+
+def _flat_section(path, heading):
+    text = (ROOT / path).read_text(encoding="utf-8")
+    section = text[text.index(heading):]
+    level = heading.split(" ")[0]
+    end = section.find("\n%s " % level, len(heading))
+    return " ".join(section[:end if end > 0 else None].split())
+
+
+def test_the_upgrade_notes_say_to_update_the_checkout_first():
+    # The dockvault.py of an older release moves the deployment to 0.40.0 without turning anything on.
+    import re
+    for path, heading in (("README.md", "### Upgrading to 0.40.0"),
+                          ("docs/design/database-and-cache-encryption.md", "## Existing deployments")):
+        said = _flat_section(path, heading)
+        assert "update the checkout first (`git pull`, or `git checkout v0.40.0`)" in said, path
+        assert re.search(r"older release moves the deployment to (the new version|0\.40\.0)[^.]*dockvault\.py tls on`,"
+                         r" run afterwards with the new tool", said), path
+        # Going back below 0.40.0, then forward again: the update that turns it on again is the new tool's.
+        assert re.search(r"turns it on again[^.]*checkout (is|of) 0\.40\.0 or later[^.]*dockvault\.py tls on` "
+                         r"afterwards", said), path

@@ -870,8 +870,10 @@ able to do.
 
 ### Upgrading to 0.40.0
 
-- **Encrypted connections to the database and the cache:** `python dockvault.py update` turns them on once 0.40.0
-  reports healthy, where `.env` has no `INTERNAL_TLS` line: the certificates in `./tls`, a random `REDIS_PASSWORD`
+- **Encrypted connections to the database and the cache:** update the checkout first (`git pull`, or
+  `git checkout v0.40.0`): the `dockvault.py` of an older release moves the deployment to 0.40.0 but does not turn
+  them on (`python dockvault.py tls on`, run afterwards with the new tool, does). Then `python dockvault.py update`
+  turns them on once 0.40.0 reports healthy, where `.env` has no `INTERNAL_TLS` line: the certificates in `./tls`, a random `REDIS_PASSWORD`
   if there is none (update writes one wherever there is none, encrypted or not), and a restart, which the vault
   itself must then prove (it reaches the database over an encrypted connection, and the cache). If it does not, the
   `INTERNAL_TLS` line is put back and the deployment restarted unencrypted, on 0.40.0; an interrupted switch is
@@ -879,7 +881,8 @@ able to do.
   of your own, stop the automatic switch with what to do. A deployment upgraded by hand runs unencrypted until it is
   turned on (`python dockvault.py tls on`, or the steps in
   [the design note](docs/design/database-and-cache-encryption.md#existing-deployments)). Going back below 0.40.0
-  takes the `INTERNAL_TLS` line out, so the next update to 0.40.0 or later turns it on again.
+  takes the `INTERNAL_TLS` line out, so the next update to 0.40.0 or later turns it on again, once the checkout is
+  0.40.0 or later too (`git pull` first); with an older checkout, `python dockvault.py tls on` afterwards.
 
 ### Upgrading to 0.34.0
 
