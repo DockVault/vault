@@ -426,6 +426,14 @@ REACHED = """() => Array.from(document.querySelectorAll('.call-stage .call-contr
                  hit: !!top && b.contains(top) };
     })"""
 
+# How the call's buttons stand: the left edge of each one shown, and whether their row (a column, sideways) scrolls.
+COLUMN = """() => {
+    const c = document.querySelector('.call-stage .call-controls');
+    const lefts = Array.from(c.querySelectorAll('.call-btn')).filter((b) => b.offsetParent !== null)
+        .map((b) => Math.round(b.getBoundingClientRect().left));
+    return { lefts, overflow: getComputedStyle(c).overflowY, more: c.scrollHeight - c.clientHeight };
+}"""
+
 # Where an element is, and whether it is the topmost thing at its middle and at its four corners (6 points in, past a
 # rounded corner). With a text, the line said to this person says it while it is measured, and nothing again after.
 WHOLE = """([selector, text]) => {
@@ -448,7 +456,8 @@ def _inside(seen: dict, width: int, height: int) -> None:
 
 def test_a_window_too_short_for_the_call_buttons_scrolls_them_and_cuts_nothing_off(media_browser, pair):  # noqa: F811
     """A window held sideways with less height than the call's buttons take in one column (a phone's split screen,
-    800 by 180 here): the column scrolls, and each button can be brought into the window at its full size; the line
+    800 by 180 here): the buttons stay in one column, a button wide, which scrolls (not wrapped into a second column
+    that takes room from the picture), and each button can be brought into the window at its full size; the line
     said to this person and the devices menu, beside the column, are shown whole."""
     ada, bob = pair
     _conversation(bob, ada)
@@ -460,6 +469,9 @@ def test_a_window_too_short_for_the_call_buttons_scrolls_them_and_cuts_nothing_o
     _connected(b)
     a.set_viewport_size({"width": 800, "height": 180})
     a.wait_for_timeout(300)
+    column = a.evaluate(COLUMN)
+    # One column, a button wide (the picture keeps its room), that scrolls: not wrapped into a second column.
+    assert len(set(column["lefts"])) == 1 and column["overflow"] in ("auto", "scroll") and column["more"] > 0, column
     buttons = a.evaluate(REACHED)
     assert len(buttons) == 5, buttons
     for seen in buttons:
