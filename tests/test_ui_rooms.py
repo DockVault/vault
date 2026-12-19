@@ -14,6 +14,7 @@
   * nothing of this writes an error to the console (but the browser's own line for a refused request).
 """
 import re
+import time
 import uuid
 from urllib.parse import urlparse
 
@@ -225,6 +226,62 @@ def test_back_from_a_channels_files_is_the_room_and_channel_and_a_refresh_keeps_
     expect(page.locator(".rooms-card", has_text="Harbour deal")).to_be_visible(timeout=15000)
     expect(page.locator(".rooms-room-name")).to_have_count(0)
     assert errors == []
+
+
+def test_a_refresh_while_the_room_is_being_read_still_comes_back_to_it(page: Page, people, errors):
+    """The room is read again on Back from its files, and after a refresh. A refresh during either stops that
+    request with no answer, which says nothing about the room: it is kept. A room the server says is not there is
+    forgotten, and the list is shown."""
+    ada, ada_u = people("ada")
+    rid = _ok(ada.post("/rooms", json={"name": "Harbour deal"}))["id"]
+    _channel(ada, rid, "Pricing")
+    _login(page, ada_u["_username"], ada_u["_password"])
+    _open_rooms(page)
+    page.locator(".rooms-card", has_text="Harbour deal").click()
+    page.locator(".rooms-channel-item", has_text="Pricing").click()
+    expect(page.locator(".rooms-channel-item.active")).to_contain_text("Pricing")
+    _channel_bar_button(page, "Files").click()
+    expect(page.locator("#vault-view-section")).to_be_visible(timeout=10000)
+    held = []
+    hold = {"next": 1}
+
+    def maybe_hold(route):
+        if hold["next"]:
+            hold["next"] -= 1
+            held.append(route)                                         # never answered: the refresh stops it
+        else:
+            route.continue_()
+
+    def wait_held(n):
+        end = time.monotonic() + 15
+        while len(held) < n:
+            assert time.monotonic() < end, f"{len(held)} of {n} requests for the room were held"
+            page.wait_for_timeout(50)
+
+    page.route(re.compile(rf"/rooms/{rid}$"), maybe_hold)
+    page.click("#close-vault-btn")                                     # Back reads the room again
+    wait_held(1)
+    hold["next"] = 1                                                   # and so does the page after the refresh
+    page.reload()
+    wait_held(2)
+    page.reload()
+    expect(page.locator(".rooms-room-name")).to_have_text("Harbour deal", timeout=15000)
+    expect(page.locator(".rooms-channel-item.active")).to_contain_text("Pricing")
+    # With no answer while the room is on the page, it stays there, and the page says so.
+    page.unroute_all()
+    page.route(re.compile(rf"/rooms/{rid}$"), lambda route: route.abort())
+    page.click("#nav-rooms")
+    expect(page.locator(".toast").last).to_be_visible(timeout=10000)
+    expect(page.locator(".rooms-room-name")).to_have_text("Harbour deal")
+    page.unroute_all()
+    errors.clear()                                                     # the stopped request's own line
+    # Erased meanwhile: the server says so, and the room is forgotten.
+    _ok(ada.post(f"/rooms/{rid}/close"))
+    _ok(ada.delete(f"/rooms/{rid}"))
+    page.reload()
+    expect(page.get_by_role("button", name="New room").first).to_be_visible(timeout=15000)
+    expect(page.locator(".rooms-room-name")).to_have_count(0)
+    assert page.evaluate("() => sessionStorage.getItem('dv_room')") is None
 
 
 def test_a_guest_views_a_read_only_rooms_file_and_is_offered_no_download(page: Page, people, errors):

@@ -245,14 +245,15 @@
         // After a refresh: the room and channel this tab had open, if they are still this account's.
         const kept = remembered();
         if (kept && await openRoom(kept.room, { kept })) return;
-        await showList();
+        await showList({ keep: !!remembered() });
     }
 
-    async function showList() {
+    // ``opts.keep``: the room kept for a refresh stays kept (it could not be read just now).
+    async function showList(opts) {
         if (window.Chat && window.Chat.unmountChannel) window.Chat.unmountChannel();
         R.room = null;
         R.channelId = null;
-        forget();
+        if (!(opts && opts.keep)) forget();
         const root = page();
         if (!root) return;
         const head = el('div', 'rooms-head');
@@ -308,15 +309,20 @@
 
     // ``opts.kept``: the room, tab and channel kept from before a refresh; a room no longer this account's is then
     // dropped quietly. Returns whether the room is shown.
+    // Only the server's own word (it is not there, or not this account's) takes a room away. A request with no
+    // answer, which is also what a refresh makes of one under way, or an answer about something else (too many
+    // requests) leaves it: the room on the page stays there, and the one kept for a refresh stays kept.
     async function openRoom(id, opts) {
         const kept = opts && opts.kept;
         const root = page();
         if (!root) return false;
         let room;
         try { room = await api(`/rooms/${enc(id)}`); } catch (e) {
-            if (kept) { forget(); return false; }
+            const gone = !!e && (e.status === 403 || e.status === 404);
+            if (kept) { if (gone) forget(); return false; }
             fail(e, 'The room could not be opened');
-            if (R.room) { R.room = null; await showList(); }
+            // A room asked for from elsewhere (want) has only its id yet: there is no page of it to stay on.
+            if (R.room && (gone || R.room.name === undefined)) { R.room = null; await showList(); }
             return false;
         }
         if (kept) { R.tab = kept.tab || 'channels'; R.channelId = kept.channel || null; R.picked = !!kept.picked; }
