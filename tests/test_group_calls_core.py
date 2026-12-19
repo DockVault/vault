@@ -1238,7 +1238,11 @@ def test_after_an_outage_a_place_that_did_not_count_before_it_shows_no_screen_wh
                                                                                                     monkeypatch):
     """cy's place is noted as showing her screen since two minutes ago, bob's since one: his began while hers did not
     count. Then the server cannot hear the tabs for a minute, and cy's tab is the first heard from after it: her
-    place is taken up (the outage counts against nobody), but bob is the one showing a screen."""
+    place is taken up (the outage counts against nobody), but bob is the one showing a screen.
+
+    The two notes are written here by hand: the server ends a place that does not count before anyone else may begin
+    (the test of a place gone silent while another begins shows it), so they cannot both arise. This and the next
+    test hold the rule kept for it should they ever: the later share is kept."""
     w = team
     call_id, _, _ = _start(w, w.ada, w.gid)
     _join(w, w.bob, call_id)
@@ -1303,6 +1307,43 @@ def test_a_word_that_the_tab_shows_none_does_not_end_a_share_begun_after_it_arri
         gc.alive(db, _me(db, w.ada), call_id, tab(str(w.ada)[:4]), sharing=False)
         db.commit()
     assert not _shown(w, call_id, w.ada)
+
+
+@pytest.mark.parametrize("word", [{"sharing": False}, {"screen": "stop"}], ids=["sharing False", "stop"])
+def test_a_word_that_the_tab_shows_none_arriving_after_a_begin_ends_it_however_long_the_begin_waited(
+        team, monkeypatch, word):
+    """ada's page asks again to show her screen, and that begin waits 5 s for the call's locks; she presses Stop 2 s
+    after it arrived, and her tab's word that it shows none is read after the begin went through. That word arrived
+    after the begin did: it ends the share (the share is noted from the begin's arrival, not from when it had the
+    locks), and bob may show his."""
+    w = team
+    call_id, _, _ = _start(w, w.ada, w.gid)
+    _join(w, w.bob, call_id)
+    base = datetime.utcnow()
+    clock = [base]
+    real_locked = gc._locked_call
+
+    class _Clock(datetime):
+        @classmethod
+        def utcnow(cls):
+            return clock[0]
+
+    def _waited(db, call_id):
+        clock[0] = clock[0] + timedelta(seconds=5)          # the locks, had 5 s after the word arrived
+        return real_locked(db, call_id)
+
+    monkeypatch.setattr(gc, "datetime", _Clock)
+    monkeypatch.setattr(gc, "_locked_call", _waited)
+    _share(w, w.ada, call_id)
+    assert _since_shown(w, call_id, w.ada) == base
+    clock[0] = base + timedelta(seconds=2)                  # her word that it shows none arrived 2 s after the begin
+    with _db(w) as db:
+        gc.alive(db, _me(db, w.ada), call_id, tab(str(w.ada)[:4]), **word)
+        db.commit()
+    assert not _shown(w, call_id, w.ada)
+    clock[0] = base + timedelta(seconds=10)
+    _share(w, w.bob, call_id)
+    assert _sharing(w, w.ada, call_id) == str(w.bob)
 
 
 def test_a_member_who_may_message_none_of_the_others_may_still_start_a_group_call(team, monkeypatch):

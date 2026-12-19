@@ -301,9 +301,11 @@ with the place (Leave, the tab closed, moved to another tab, silent for 45 s, it
 call ended), when its person stops it, when the browser's own Stop ends the capture, and when the setting is turned off (the tab's next word
 that it is there learns it); an ended place keeps no time a screen was shown from. A place taken up again after it
 went silent shows no screen until its page asks again, so someone who began showing theirs meanwhile keeps their turn;
-the time the server could not hear the tabs (an outage, a restart) is not counted, so a share goes on through it. Of
-two places that both count again after an outage, each noted as showing a screen (the later one began while the
-earlier did not count), the later is kept, whichever tab is heard from first.
+the time the server could not hear the tabs (an outage, a restart) is not counted, so a share goes on through it. A
+place that does not count is ended before anyone else may begin, so two places are never both noted as showing a
+screen; should two ever be, the later is kept, whichever tab is heard from first. A share is noted from when its
+begin arrived, not from when it had the call's locks: a word that the tab shows none, read after the begin, ends it
+if it arrived after the begin did, however long the begin waited.
 Beginning is counted against the limits as a start or a join is (a refusal for them is in the answer too). Only the
 people in the call are told who shows a screen.
 

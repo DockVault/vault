@@ -629,13 +629,15 @@ def alive(db, me, call_id, device: str, *, sharing: Optional[bool] = None, scree
                             for p in _present(db, call, now) if p is not place))):
             place.sharing_at = None
     gone, taken = _sweep_why(db, call, now)
-    refused = _begin(db, me, call, device, now) if screen == "begin" else None
+    refused = _begin(db, me, call, device, now, arrived) if screen == "begin" else None
     return Left(call, False, was == ACTIVE and call.state == ENDED, tuple(gone), taken=taken, refused=refused)
 
 
-def _begin(db, me, call, device, now) -> Optional[tuple]:
+def _begin(db, me, call, device, now, arrived) -> Optional[tuple]:
     """This tab begins showing its screen in ``call`` (locked, swept): None, or why not (Left.refused). Only while
-    showing a screen is on, and only while nobody else in the call shows one (naming them)."""
+    showing a screen is on, and only while nobody else in the call shows one (naming them). The share is noted from
+    when the begin arrived (``arrived``), not from when it had the locks: a word that the tab shows none, read after
+    it, ends it if it arrived after the begin did, however long the begin waited for the locks."""
     if call.state != ACTIVE:
         return ("gone", ENDED_TEXT)
     places = _present(db, call, now)
@@ -649,7 +651,7 @@ def _begin(db, me, call, device, now) -> Optional[tuple]:
         name = chat._usernames(db, [other.user_id]).get(str(other.user_id)) or "Someone"
         return ("taken", sharing_taken(name))
     if mine.sharing_at is None:
-        mine.sharing_at = now
+        mine.sharing_at = min(arrived, now)
     return None
 
 
