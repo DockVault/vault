@@ -1146,10 +1146,10 @@ STAYS_IN_ROOM = "Files of a secure room stay in the room."
 PREVIEW_ONLY = "You can view the files of this room's vault in your browser, but not download or copy them."
 KEPT_FROM_GUESTS = ("This channel's files are kept from people from outside, so they are not copied or moved to a "
                     "vault people from outside can open. One of the room's admins or managers may do it, if they are "
-                    "one of the vault's own people.")
+                    "not a person from outside themselves.")
 VIEW_ONLY_FOR_GUESTS = ("People from outside may only view this vault's files, so they are not copied or moved to a "
                         "vault where people from outside could download them. One of the room's admins or managers "
-                        "may do it, if they are one of the vault's own people.")
+                        "may do it, if they are not a person from outside themselves.")
 
 
 def is_room_vault(vault) -> bool:
@@ -1201,7 +1201,7 @@ def copy_refusal(db, user, source, dest) -> Optional[str]:
     or None. Two marks are kept: an internal-only channel's files go to no vault people from outside open, and a vault
     read-only for them sends its files to none where people from outside may download. Nothing else is asked: a
     private channel that is not internal-only is no copy boundary for its members, who may copy its files into a
-    room-wide vault. The room's admins and managers who are of the vault's own people, who decide both marks, may.
+    room-wide vault. The room's admins and managers who are not people from outside, who decide both marks, may.
     This stops the server's own copy or move, not a person who downloads a file and uploads it again where they may.
     Says nothing of either vault's files or people."""
     if not _reaches_guests(db, dest, unknown=True):
