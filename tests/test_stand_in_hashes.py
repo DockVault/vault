@@ -411,11 +411,19 @@ def test_a_sign_in_for_a_name_that_is_no_account_checks_that_names_stand_in(Sess
         _sign_in(Session, name)
     assert door == [("password", S.for_name(name)) for name in NAMES[:12]]
     assert {stored for _, stored in door} == set(S.installed().hashes)
-    # Typed another way, the same name is given the same stand-in, by username or by address.
+    # Typed another way, the same name is given the same stand-in, by username or by address: over many names, so
+    # that a sign-in passing the name as typed (not as counted) is caught whatever the deployment's key, and the
+    # inputs are checked to tell the two apart at all.
+    typed = []
+    for name in NAMES[:32]:
+        local, domain = name.split("@")
+        typed.append(("email", f"{local.upper()}@{domain.title()}", name))
+        typed.append(("either", f" {local}@{domain.upper()}", name))
+    assert any(S.for_name(way) != S.for_name(name) for _, way, name in typed)
     door.clear()
-    for mode, way in (("email", "NOBODY-0@Example.com"), ("either", " nobody-0@example.COM")):
+    for mode, way, _ in typed:
         _sign_in(Session, way, mode)
-    assert door == [("password", S.for_name(NAMES[0]))] * 2
+    assert door == [("password", S.for_name(name)) for _, _, name in typed]
 
 
 def test_a_temporary_credential_that_is_not_there_checks_a_stand_in_for_temporary_credentials(Session, door):
