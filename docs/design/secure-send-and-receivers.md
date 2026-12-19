@@ -533,6 +533,11 @@ is stored.
 - **Audit.** A `file_move` row for each file moved (with `receiver_id`), and a
   `receiver_moved_to_main_vault` row for each press (how many moved and not, the folder; `failure` when a
   file was not moved). The link itself is not changed; the answer gives its `status`.
+- **The page.** Each link on the Upload links page (its card and its row in the Links table) has *Move to
+  my vault* while the person has a main vault (`MainVault.main()` answers `available`), and none
+  otherwise. After a move a dialog says how many files moved and where, names each file not moved with
+  its reason, says when files are left for another press, opens the new folder, and offers to end the
+  link (the page's own *Revoke*, with its confirmation) while the link still takes uploads.
 
 ### 3.4 Admin surface
 

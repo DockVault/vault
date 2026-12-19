@@ -26567,13 +26567,26 @@ function _showReceiverCreateControl() {
 }
 
 // ---- Owner: my receivers ------------------------------------------------------------------------
+// The person's main vault as GET /vaults/default answers it (static/js/main-vault.js), asked with the list of upload
+// links: "Move to my vault" is offered on each link only while there is one to move into. Null otherwise.
+let _rcMainVault = null;
+
+async function _rcAskMainVault() {
+    if (!window.MainVault || typeof window.MainVault.main !== 'function') return null;
+    try {
+        const main = await window.MainVault.main();
+        return (main && main.available && main.vault_id) ? main : null;
+    } catch (_) { return null; }
+}
+
 async function loadMyReceivers() {
     if (_accountHasKeypair === null) await _refreshAccountKeypairFlag();
     setupReceiverUI();
     const host = _rcEl('receivers-list'); if (!host) return;
     host.replaceChildren(_el('div', 'spinner'));
     try {
-        const data = await apiRequest('/receivers', { silent: true });
+        const [data, main] = await Promise.all([apiRequest('/receivers', { silent: true }), _rcAskMainVault()]);
+        _rcMainVault = main;
         const receivers = (data && data.receivers) || [];
         renderMyReceivers(receivers);            // Links tab (table)
         renderReceiverVaults(receivers);          // Drop vaults tab (cards)
@@ -26658,6 +26671,7 @@ function renderReceiverVaults(receivers) {
             extend.addEventListener('click', () => openExtendExpiry('receiver', r.id, r.expires_at, 'this upload link', () => loadMyReceivers(), r.extend_ceiling));
             actions.appendChild(extend);
         }
+        if (typeof _rcMainVault !== 'undefined' && _rcMainVault) actions.appendChild(_rcMoveButton(r, 'btn btn-secondary btn-sm'));
         actions.appendChild(open); actions.appendChild(info); card.appendChild(actions);
         grid.appendChild(card);
     });
@@ -26838,6 +26852,7 @@ function renderMyReceivers(receivers) {
             op.addEventListener('click', () => { closeModal(); openVault(r.vault_id, { from: 'uploadlinks' }); });
             actTd.appendChild(op);
         }
+        if (typeof _rcMainVault !== 'undefined' && _rcMainVault) actTd.appendChild(_rcMoveButton(r, 'btn btn-ghost btn-sm'));
         // The link's details, where its retention is changed; the same dialog as a drop-vault card's.
         const inf = _el('button', 'btn btn-ghost btn-sm rc-info-btn', 'Info'); inf.type = 'button';
         inf.addEventListener('click', () => openReceiverInfoModal(r));
@@ -26867,6 +26882,104 @@ async function revokeReceiver(id) {
     if (!ok) return;
     try { await apiRequest('/receivers/' + id + '/revoke', { method: 'POST' }); showSuccess('Upload link revoked'); await loadMyReceivers(); }
     catch (e) { showError((e && e.message) || 'Could not revoke the upload link'); }
+}
+
+// "Move to my vault" on an upload link (its card and its row): what the link received goes into the person's main
+// vault, under Uploaded files, in a folder named after the link (POST /receivers/{id}/move-to-main-vault). The answer
+// says what moved and what did not, and why; a file not moved stays in the link's vault. DOM APIs only.
+function _rcMoveButton(r, cls) {
+    const b = _el('button', cls + ' rc-move-btn', 'Move to my vault'); b.type = 'button';
+    b.title = 'Move the files this link received into your main vault, under Uploaded files';
+    b.addEventListener('click', () => rcMoveToMainVault(r, b));
+    return b;
+}
+
+async function rcMoveToMainVault(r, button) {
+    const ok = await showConfirm('Move the files this upload link received into your main vault? They go into the '
+        + 'folder Uploaded files, in a folder named after the link. A file that cannot be moved stays in the '
+        + 'link\u2019s vault.', 'Move to my vault', null, 'Move');
+    if (!ok) return;
+    if (button) button.disabled = true;
+    let out;
+    try {
+        out = await apiRequest('/receivers/' + encodeURIComponent(r.id) + '/move-to-main-vault', { method: 'POST' });
+    } catch (e) {
+        if (button) button.disabled = false;
+        showError(serverSaid(e, 'The files could not be moved. Try again later.'));
+        return;
+    }
+    _rcShowMoveResult(r, out || {});
+    await loadMyReceivers();
+}
+
+// How many names of each kind the dialog lists; the rest are counted.
+const _RC_MOVE_SHOWN = 50;
+
+function _rcFileCount(n) { return n + (n === 1 ? ' file' : ' files'); }
+
+// What a move answered, in a dialog: how many files moved and where to, each file not moved with its reason, and
+// what can be done next: open the folder, end the link (while it still takes uploads), or close.
+function _rcShowMoveResult(r, out) {
+    document.querySelectorAll('.rc-move-modal').forEach(m => m.remove());
+    const moved = Array.isArray(out.moved) ? out.moved : [];
+    const notMoved = Array.isArray(out.not_moved) ? out.not_moved : [];
+    const left = Number(out.left) > 0 ? Number(out.left) : 0;
+    const modal = _el('div', 'modal active rc-move-modal');
+    modal.setAttribute('role', 'dialog'); modal.setAttribute('aria-modal', 'true');
+    const content = _el('div', 'modal-content'); content.style.maxWidth = '560px';
+    const header = _el('div', 'modal-header');
+    header.appendChild(_el('h3', '', 'Move to my vault'));
+    const close = _el('button', 'modal-close', '\u00d7'); close.type = 'button'; close.setAttribute('aria-label', 'Close');
+    close.addEventListener('click', () => modal.remove()); header.appendChild(close);
+    const body = _el('div', 'modal-body');
+    const where = (out.root_folder_name || 'Uploaded files') + ' / ' + (out.folder_name || r.label || 'Upload link');
+    let said;
+    if (!moved.length && !notMoved.length) said = 'This link\u2019s vault held nothing to move.';
+    else if (!notMoved.length) said = _rcFileCount(moved.length) + ' moved to ' + where + ' in your main vault.';
+    else if (!moved.length) said = 'No file was moved. The files stay in the link\u2019s vault.';
+    else said = _rcFileCount(moved.length) + ' moved to ' + where + ' in your main vault. '
+        + _rcFileCount(notMoved.length) + ' could not be moved and stay in the link\u2019s vault.';
+    body.appendChild(_el('p', 'rc-move-said', said));
+    const list = (title, items, line, cls) => {
+        if (!items.length) return;
+        body.appendChild(_el('h4', 'text-sm font-medium mt-md', title));
+        const ul = _el('ul', 'text-sm ' + cls);
+        items.slice(0, _RC_MOVE_SHOWN).forEach(item => ul.appendChild(_el('li', '', line(item))));
+        if (items.length > _RC_MOVE_SHOWN) ul.appendChild(_el('li', 'text-tertiary', 'and ' + _rcFileCount(items.length - _RC_MOVE_SHOWN) + ' more'));
+        body.appendChild(ul);
+    };
+    list('Not moved', notMoved, f => (f.name || 'A file') + ': ' + (f.reason || 'It could not be moved.'), 'rc-move-not-moved');
+    list('Moved', moved, f => f.name || 'A file', 'rc-move-moved');
+    if (left) body.appendChild(_el('p', 'text-secondary text-sm mt-md rc-move-left', left
+        + (left === 1 ? ' more file waits' : ' more files wait') + ' in the link\u2019s vault. Press Move to my vault '
+        + 'again to move ' + (left === 1 ? 'it.' : 'them.')));
+    const open = out.status === 'active' || out.status === 'paused';
+    if (open) body.appendChild(_el('p', 'text-secondary text-sm mt-md', 'The link still takes uploads. End it if you '
+        + 'need no more files through it.'));
+    const actions = _el('div', 'flex gap-sm mt-md rc-move-actions');
+    if (out.folder_id && moved.length) {
+        const see = _el('button', 'btn btn-primary btn-sm', 'Open the folder'); see.type = 'button';
+        see.addEventListener('click', async () => {
+            modal.remove();
+            await openVault(out.vault_id, { from: 'uploadlinks' });
+            if (state.currentVaultId !== out.vault_id) return;      // the unlock was cancelled
+            state.currentPath = out.root_folder_id ? [{ id: out.root_folder_id, name: out.root_folder_name || 'Uploaded files' }] : [];
+            await openFolder(out.folder_id, out.folder_name || 'Upload link');
+        });
+        actions.appendChild(see);
+    }
+    if (open) {
+        const end = _el('button', 'btn btn-secondary btn-sm', 'End the link'); end.type = 'button';
+        end.addEventListener('click', () => { modal.remove(); revokeReceiver(r.id); });
+        actions.appendChild(end);
+    }
+    const done = _el('button', 'btn btn-ghost btn-sm', 'Close'); done.type = 'button';
+    done.addEventListener('click', () => modal.remove());
+    actions.appendChild(done);
+    body.appendChild(actions);
+    content.appendChild(header); content.appendChild(body); modal.appendChild(content);
+    modal.addEventListener('click', (ev) => { if (ev.target === modal) modal.remove(); });
+    document.body.appendChild(modal);
 }
 
 // ---- Owner: create a receiver -------------------------------------------------------------------
