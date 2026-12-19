@@ -50,7 +50,28 @@ class _Sent:
                 and not row[2].startswith("auth/sign-out")]
 
 
+# Before the page loads: when the app's socket opened, and how many of the page's requests are on their way.
+WATCH_START_UP = """(() => {
+    window.__socketOpenAt = 0;
+    window.__inFlight = 0;
+    const f = window.fetch;
+    window.fetch = function (...args) {
+        window.__inFlight += 1;
+        const done = () => { window.__inFlight -= 1; };
+        return f.apply(this, args).then((r) => { done(); return r; }, (e) => { done(); throw e; });
+    };
+    window.addEventListener('dockvault:socket', (e) => {
+        if (e.detail && e.detail.state === 'open') window.__socketOpenAt = Date.now();
+    });
+})();"""
+
+# The chat, the calls and the group calls each ask the server again 1.5 s after the socket opens (what reached no
+# subscription yet): past that, with nothing on its way, the app has sent what it sends as it starts.
+STARTED = "() => window.__socketOpenAt > 0 && Date.now() - window.__socketOpenAt > 2000 && window.__inFlight === 0"
+
+
 def _login(page: Page, user) -> str:
+    page.add_init_script(script=WATCH_START_UP)
     page.goto("/")
     expect(page.locator("#login-screen")).to_be_visible(timeout=15000)
     page.fill("#username", user["_username"])
@@ -61,6 +82,8 @@ def _login(page: Page, user) -> str:
         page.click("#login-form button[type=submit]")
         expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
     page.wait_for_load_state("networkidle", timeout=15000)
+    # So are the requests the app sends once its socket has opened, for the same reason.
+    page.wait_for_function(STARTED, timeout=15000, polling=100)
     # The page that shows the app: after the sign-out a new page is put in its place, which says why.
     mark_old(page)
     return page.evaluate("() => authToken")
