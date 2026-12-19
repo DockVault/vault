@@ -671,6 +671,32 @@ def test_the_end_at_the_upgrade_is_the_latest_own_change_whatever_came_before(db
         "ada": False, "sam": True, "kim": True, "lou": False}
 
 
+def test_an_audit_row_with_no_time_does_not_stop_the_fill(db, monkeypatch):
+    """The vault writes every audit row with a time, but restored or hand-made rows may lack one. ann's own change and
+    the take-back of her password have none: the fill finishes and records nothing for her (such a row says nothing of
+    the 14 days before the upgrade), and still records bea's own change of 3 days before. Were the fill to fail, the
+    column would not be added and every start would fail the same way. Mutation: the time compared unchecked: caught."""
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "audit_log_retention_days", 0)
+    now = datetime(2026, 12, 19, 12, 0)
+    ann, bea = (User(username=n, password_hash="x") for n in ("ann", "bea"))
+    db.add_all([ann, bea])
+    db.commit()
+    _row(db, "self_account_update", now - timedelta(days=3), by=ann, details={"fields": ["password"]})
+    _row(db, "password_reset_at_promotion", now - timedelta(days=2), resource=ann)
+    _row(db, "self_account_update", now - timedelta(days=3), by=bea, details={"fields": ["password"]})
+    db.commit()
+    db.query(AuditLog).filter((AuditLog.user_id == ann.id) | (AuditLog.resource_id == str(ann.id))).update(
+        {AuditLog.timestamp: None}, synchronize_session=False)
+    db.commit()
+    assert db.query(AuditLog).filter(AuditLog.timestamp.is_(None)).count() == 2
+    assert po.fill_ended_at_upgrade(db, now) == 1
+    db.commit()
+    db.expire_all()
+    assert {u.username: db.get(User, u.id).password_set_by_other_ended_at for u in (ann, bea)} == {
+        "ann": None, "bea": now - timedelta(days=3)}
+
+
 @pytest.mark.parametrize("gone", ["a pass deleted rows of those days", "a pass that does not say what it deleted",
                                   "the deployment keeps rows 7 days", "nothing deleted", "rows deleted before"])
 def test_when_rows_of_the_14_days_before_the_upgrade_may_be_gone_accounts_wait_from_the_upgrade(db, monkeypatch,

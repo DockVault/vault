@@ -291,10 +291,11 @@ def _ended_from_audit(db, since: datetime) -> dict:
     (app/core/audit_archive.py) or been deleted; they may name an actor whose account was deleted since, and are then
     read as naming nobody; and an earlier release wrote the person's own change when it set the same password again,
     which kept the mark. So an account waits 14 days from its latest change of its own, even where the password that
-    change replaced was its own too. One older than ``since`` holds nothing and is not recorded."""
+    change replaced was its own too. One older than ``since`` holds nothing and is not recorded, nor is one with no
+    time (the vault writes none, but restored or hand-made rows may lack it): it says nothing of those days."""
     ended = {}
     for account, kind, _setter, when in _events(db, _ACTIONS + ("password_reset_at_promotion",)):
-        if kind in (OWN, TAKEN_BACK) and when > since:
+        if kind in (OWN, TAKEN_BACK) and when is not None and when > since:
             ended[account] = when
     return ended
 
