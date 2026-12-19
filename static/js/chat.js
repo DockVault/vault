@@ -2197,13 +2197,15 @@
         view.sendBtn.disabled = true;
         view.checking = true;
         try {
+            const names = await uploadNames(view, ups);
             await api(`/chat/conversations/${encodeURIComponent(id)}/files/check`, {
                 method: 'POST',
                 body: JSON.stringify({
                     files: chips.filter((f) => !f.local).map((f) => ({ vault_id: f.vault_id, file_id: f.file_id })),
-                    // Of a file from this computer only its size and the part of its name after the last dot.
-                    uploads: ups.map((f) => ({ size: f.size || 0,
-                        extension: (f.name || '').includes('.') ? f.name.split('.').pop().toLowerCase() : '' })),
+                    // Of a file from this computer only its size and the part after the last dot of the name it
+                    // goes up under.
+                    uploads: ups.map((f, i) => ({ size: f.size || 0,
+                        extension: names[i].includes('.') ? names[i].split('.').pop().toLowerCase() : '' })),
                 }),
             });
         } catch (e) {
@@ -2281,6 +2283,21 @@
         const view = S.channelView;
         if (!view || view.id !== cid) return;
         loadChannelInfo(view).then(() => { if (channelPanel && view.id === cid) channelPanel.refresh(); });
+    }
+
+    // The names the files from this computer go up under, in order, as uploadOne gives them: each free in the
+    // channel's vault's top folder and among those before it (a second ".env" goes up as ".env - 1", which the
+    // vault's file types judge by its own last dot). One already up keeps its name.
+    async function uploadNames(view, ups) {
+        const info = view.channelInfo;
+        const own = info && info.id === view.id ? info.own : null;
+        const taken = own && ups.some((f) => !f.sentAs) ? await namesIn(own.id) : new Set();
+        return ups.map((f) => {
+            if (f.sentAs) return f.name || '';
+            const name = typeof uniqueUploadName === 'function' ? uniqueUploadName(f.name || '', taken) : (f.name || '');
+            taken.add(name);
+            return name;
+        });
     }
 
     // The names in a vault's top folder (an upload never takes one of them).
