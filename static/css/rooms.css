@@ -47,8 +47,14 @@ button.rooms-card:focus-visible { outline: 2px solid var(--brand-secondary); out
 .rooms-body.rooms-split {
     display: grid; grid-template-columns: 240px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 0;
     /* A frame of its own height, as the Chats page has: the messages scroll inside it, the message box stays in view
-       and "Go to the newest message" has a list to go down. */
-    height: calc(100vh - var(--navbar-height, 3rem) - 13rem); min-height: 380px;
+       and "Go to the newest message" has a list to go down. It takes the window's height below its own top
+       (--rooms-frame-top, measured by static/js/rooms.js fitFrame, as the room's head may wrap), less the page's
+       bottom margin (--rooms-frame-bottom, measured there too); dvh, where the browser has it, leaves out a phone's
+       toolbars. */
+    --rooms-frame-bottom: 2.5rem;
+    height: calc(100vh - var(--rooms-frame-top, calc(var(--navbar-height, 3rem) + 10rem)) - var(--rooms-frame-bottom));
+    height: calc(100dvh - var(--rooms-frame-top, calc(var(--navbar-height, 3rem) + 10rem)) - var(--rooms-frame-bottom));
+    min-height: 380px;
     border: 1px solid var(--surface-3); border-radius: 12px; overflow: hidden; background: var(--surface-0);
 }
 .rooms-rail { padding: 12px; border-right: 1px solid var(--surface-3); background: var(--surface-1); overflow-y: auto; }
@@ -121,20 +127,20 @@ button.rooms-card:focus-visible { outline: 2px solid var(--brand-secondary); out
 
 /* A phone: the channel list and a channel in turns, with Back to the list (static/js/rooms.js), as in Chats. */
 @media (max-width: 760px) {
-    .rooms-body.rooms-split {
-        grid-template-columns: minmax(0, 1fr); height: calc(100vh - var(--navbar-height, 3rem) - 11rem); min-height: 360px;
-    }
+    .rooms-body.rooms-split { grid-template-columns: minmax(0, 1fr); --rooms-frame-bottom: 1.25rem; min-height: 360px; }
     .rooms-rail { border-right: 0; }
     .rooms-split:not(.is-picked) .rooms-channel { display: none; }
     .rooms-split.is-picked .rooms-rail { display: none; }
     .rooms-back { display: inline-flex; }
-    /* The channel's name on the first line, its actions on a second that scrolls sideways. */
+    /* The channel's name on the first line (a long one wraps, read whole), its actions below, on as many lines as
+       they take: nothing sits off the screen in a row that scrolls sideways. */
     .rooms-channel-bar { gap: 4px 6px; padding: 6px 8px 6px 4px; }
-    .rooms-channel-bar .rooms-channel-title { flex: 1; }
-    .rooms-channel-bar .rooms-actions {
-        order: 3; flex: 1 0 100%; margin: 0; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none;
-    }
+    .rooms-channel-bar .rooms-channel-title { flex: 1; white-space: normal; overflow-wrap: anywhere; }
+    .rooms-channel-bar .rooms-actions { order: 3; flex: 1 0 100%; margin: 0; flex-wrap: wrap; }
     .rooms-channel-bar .rooms-actions .btn { flex: none; }
+    /* The room's pages fit the width, on a second line where they must, instead of scrolling sideways. */
+    .rooms-tabs { flex-wrap: wrap; overflow-x: visible; gap: 0 2px; }
+    .rooms-tabs .tab-btn { padding: .5rem .5rem; }
 }
 /* The Files tab: the room's own vaults, then the channels' (static/js/rooms.js filesGroup). */
 .rooms-files-group { margin-bottom: var(--space-lg, 24px); }

@@ -545,6 +545,13 @@ def test_a_channel_is_a_chat_in_a_frame_of_its_own_with_search(page: Page, peopl
     box = composer.bounding_box()
     assert box["y"] + box["height"] <= 900, box
     assert page.evaluate("() => document.scrollingElement.scrollHeight") <= 900 + 4
+    # Something shown above the room later (a notice) moves it down: the frame is fitted again, the box stays in view.
+    page.evaluate("""() => { const d = document.createElement('div'); d.className = 'probe-notice';
+        d.style.height = '160px'; document.getElementById('rooms-section').prepend(d); }""")
+    page.wait_for_function("""() => { const c = document.querySelector('#rooms-section .chat-composer');
+        return c && c.getBoundingClientRect().bottom <= innerHeight; }""", timeout=5000)
+    page.evaluate("() => document.querySelector('.probe-notice').remove()")
+    page.wait_for_function("() => document.scrollingElement.scrollHeight <= innerHeight + 4", timeout=5000)
     scroller = page.locator("#rooms-section .chat-scroll")
     assert scroller.evaluate("n => n.scrollHeight > n.clientHeight + 100")
     # Going up shows "Go to the newest message", which goes back down.
@@ -569,35 +576,73 @@ def test_a_channel_is_a_chat_in_a_frame_of_its_own_with_search(page: Page, peopl
     assert errors == []
 
 
+LONG_CHANNEL = "Pricing for the northern quay freight, pallets and the late fees"
+
+
 def test_on_a_phone_the_channels_and_a_channel_show_in_turns(page: Page, people, errors):
-    _ada, ada_u, _rid, _cid = _room_with_talk(people, "Ebb room")
+    ada, _ada_u = people("ada")
+    bob, bob_u = people("bob")
+    # A long room name and the overseer's chip wrap the room's head onto more lines: the frame still fits below it.
+    room = _ok(ada.post("/rooms", json={"name": "Ebb room for the northern quay freight and pallet talks"}))
+    rid = room["id"]
+    _ok(ada.post(f"/rooms/{rid}/members", json={"user_id": bob_u["id"], "role": "manager"}))
+    _ok(ada.patch(f"/rooms/{rid}/members/{bob_u['id']}", json={"overseer": True}))
+    cid = _channel(ada, rid, LONG_CHANNEL, people=[bob_u["id"]])
+    for i in range(40):
+        who = ada if i % 2 else bob
+        _ok(who.post(f"/chat/conversations/{cid}/messages", json={"text": f"line {i} about the made-up freight rate"}))
     page.set_viewport_size({"width": 390, "height": 844})
-    _login(page, ada_u["_username"], ada_u["_password"])
+    _login(page, bob_u["_username"], bob_u["_password"])
     page.evaluate("() => navigateToSection('rooms')")
     expect(page.locator("#rooms-section")).to_be_visible()
     page.locator(".rooms-card", has_text="Ebb room").click()
+    head = page.locator(".rooms-room-head")
+    expect(head.locator(".rooms-chip", has_text="overseer")).to_be_visible()
+    assert head.bounding_box()["height"] > 60, "the head should wrap onto more lines"
     rail = page.locator(".rooms-rail")
     channel = page.locator("section.rooms-channel")
     # The list first, with no channel marked as the one open ...
     expect(rail).to_be_visible()
     expect(channel).to_be_hidden()
     expect(page.locator(".rooms-channel-item.active")).to_have_count(0)
-    page.locator(".rooms-channel-item", has_text="Pricing").click()
+    page.locator(".rooms-channel-item", has_text="Pricing for the northern").click()
     # ... then the channel alone, whole, with Back to the list.
     expect(rail).to_be_hidden()
     expect(page.locator("#rooms-section .chat-text", has_text="line 39 about")).to_be_visible(timeout=10000)
     composer = page.locator("#rooms-section .chat-composer")
     expect(composer).to_be_in_viewport()
     assert composer.bounding_box()["y"] + composer.bounding_box()["height"] <= 844
-    # The channel's name is read whole; its actions are on a line of their own.
+    # The channel's name is read whole; its actions are below it, every one on the screen.
     title = page.locator(".rooms-channel-title")
-    expect(title).to_have_text("Pricing")
-    assert title.evaluate("n => n.scrollWidth <= n.clientWidth")
+    expect(title).to_have_text(LONG_CHANNEL)
+    assert title.evaluate("n => n.scrollWidth <= n.clientWidth && n.scrollHeight <= n.clientHeight + 1")
+    actions = page.locator(".rooms-channel-bar .rooms-actions")
+    tb = title.bounding_box()
+    assert actions.bounding_box()["y"] >= tb["y"] + tb["height"] - 1
+    assert actions.evaluate("n => n.scrollWidth <= n.clientWidth")
+    for box in [b.bounding_box() for b in actions.locator(".btn").all() if b.is_visible()]:
+        assert box["x"] >= 0 and box["x"] + box["width"] <= 390, box
     back = page.get_by_role("button", name="Back to the channels")
     expect(back).to_be_visible()
     back.click()
     expect(rail).to_be_visible()
     expect(channel).to_be_hidden()
+    assert errors == []
+
+
+def test_on_a_phone_the_rooms_pages_fit_the_width(page: Page, people, errors):
+    """An admin has five of a room's pages: on a phone they no longer run off the side in a row that scrolls."""
+    ada, ada_u = people("ada")
+    _ok(ada.post("/rooms", json={"name": "Narrow room"}))
+    page.set_viewport_size({"width": 390, "height": 844})
+    _login(page, ada_u["_username"], ada_u["_password"])
+    page.evaluate("() => navigateToSection('rooms')")
+    page.locator(".rooms-card", has_text="Narrow room").click()
+    tabs = page.locator(".rooms-tabs")
+    expect(tabs.locator(".tab-btn")).to_have_text(["Channels", "People", "Files", "Invitations", "Settings"])
+    assert tabs.evaluate("n => n.scrollWidth <= n.clientWidth")
+    for box in [b.bounding_box() for b in tabs.locator(".tab-btn").all()]:
+        assert box["x"] >= 0 and box["x"] + box["width"] <= 390, box
     assert errors == []
 
 

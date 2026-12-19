@@ -97,6 +97,35 @@
         });
     }
 
+    // The channel's frame takes the height the window has below the room's head and tabs (static/css/rooms.css):
+    // where its top is, measured, since a long room name or its chips wrap the head onto more lines; and the page's
+    // own margin below it, which each look of the app sets.
+    function fitFrame() {
+        const split = page() && page().querySelector('.rooms-split');
+        if (!split || !split.offsetParent) return;       // not on the page, or the Rooms page not shown
+        const main = split.closest('.main-content');
+        const top = split.getBoundingClientRect().top + (document.scrollingElement || document.documentElement).scrollTop
+            + (main ? main.scrollTop : 0);
+        split.style.setProperty('--rooms-frame-top', `${Math.max(0, Math.round(top))}px`);
+        const below = main ? parseFloat(getComputedStyle(main).paddingBottom) || 0 : 0;
+        split.style.setProperty('--rooms-frame-bottom', `${Math.round(below) + 8}px`);
+    }
+    // Measured again when anything above it moves: the window's size, or the page or the room's head growing (a
+    // notice shown above, a head that wraps), once a frame.
+    let refitting = false;
+    function refit() {
+        if (refitting) return;
+        refitting = true;
+        requestAnimationFrame(() => { refitting = false; fitFrame(); });
+    }
+    window.addEventListener('resize', refit);
+    if (window.ResizeObserver) {
+        const watch = new ResizeObserver(refit);
+        watch.observe(document.body);
+        const main = document.querySelector('.main-content');
+        if (main) watch.observe(main);
+    }
+
     function fail(e, fallback) {
         if (typeof showToast === 'function') showToast((e && e.message) || fallback, 'error');
     }
@@ -333,6 +362,7 @@
         const turns = phone() && !R.picked;
         body.classList.toggle('is-picked', !turns);
         body.replaceChildren(rail, main);
+        fitFrame();
         try { R.channels = (await api(`/rooms/${enc(R.room.id)}/channels`)).channels || []; } catch (e) {
             fail(e, 'The channels could not be read');
             return;
