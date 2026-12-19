@@ -1008,7 +1008,8 @@ def post(db, me, conversation_id, text, *, client_id=None, reply_to=None, files=
 
 
 def _a_file_went(db, sources) -> bool:
-    """Whether a file or a vault of ``sources`` no longer exists (read after a refused commit)."""
+    """Whether a file or a vault of ``sources`` no longer exists (read after a refused commit). Deleting a vault
+    deletes its files first, so a vault gone is a file gone: the vault question is defence in depth."""
     from app.core.models import File, Vault
     files = {s.file_id for s in sources}
     vaults = {s.vault_id for s in sources}
@@ -1259,7 +1260,12 @@ def _check_refs(db, me, conv, files) -> list:
     factor a share asks) is asked: a reference gives no one anything new. Everyone who reads the channel reads its
     vault and the room-wide vaults, and a channel's vault never becomes another channel's, so an internal-only
     channel's files never reach a channel people from outside read. Each file is read FOR KEY SHARE, so it cannot be
-    deleted before the message is written."""
+    deleted before the message is written.
+
+    Who may send at all (the room, the channel, a temporary credential, the room's second factor) was asked by
+    membership() before this, and a vault that fits the channel is one its reader reads: the vault_powers question is
+    defence in depth, reached only if the sender lost the channel or the room between the two (a removal committed
+    meanwhile), and then answered as any file out of reach."""
     from app.core import file_expiry, rooms
     from app.core.models import File, Vault
     if not cs.value(cs.ATTACHMENTS):

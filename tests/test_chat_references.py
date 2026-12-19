@@ -150,6 +150,45 @@ def test_any_file_outside_the_channels_reach_is_no_such_file_in_the_same_words(c
     assert [r.state for r in _rows(w, message_id=mid)] == ["ref"]
 
 
+def test_someone_from_outside_points_at_the_rooms_files_a_read_only_vaults_too(channel):
+    """A guest of the room sends references as anyone in the channel does: to a room-wide vault and to the channel's
+    vault, also once it is marked read-only (they view its files, so they may point at them)."""
+    w = channel
+    with w.factory() as db:
+        R.change_vault(db, _me(db, w.ada), w.rid, w.cvault, read_only=True)
+    mid = _post(w, w.eve, w.cid, [(w.rvault, w.terms), (w.cvault, w.deck)])
+    assert [(r.state, r.holder_id, r.vault_id, r.file_id) for r in _rows(w, message_id=mid)] == [
+        ("ref", w.eve, w.rvault, w.terms), ("ref", w.eve, w.cvault, w.deck)]
+    assert [(c["available"], c["can_download"], c["sent"]) for c in _cards(w, w.eve, w.cid, mid)] == [
+        (True, True, True), (True, False, True)]
+    assert [(c["available"], c["can_download"], c["sent"]) for c in _cards(w, w.bob, w.cid, mid)] == [
+        (True, True, False), (True, True, False)]
+
+
+def test_a_send_with_files_is_refused_for_a_temporary_credential_a_missing_second_factor_and_after_removal(channel):
+    """Asked before any file is looked at: a temporary credential, a sign-in without the second factor the room asks,
+    and someone taken out of the channel send nothing, whatever they point at."""
+    w = channel
+    picks = [(str(w.cvault), str(w.deck)), (str(w.rvault), str(w.terms))]
+    with w.factory() as db:
+        assert _chat_status(chat.post, db, _me(db, w.bob, temp=True), w.cid, "x", files=picks) == (
+            403, "A temporary credential cannot use secure rooms.")
+    with w.factory() as db:
+        db.get(m.Room, w.rid).require_second_factor = True
+        db.commit()
+    with w.factory() as db:
+        assert _chat_status(chat.post, db, _signed(db, w.bob, mfa=False), w.cid, "x", files=picks) == (
+            403, R.SECOND_FACTOR)
+        assert chat.post(db, _signed(db, w.bob), w.cid, "x", files=picks[:1]).made
+        db.get(m.Room, w.rid).require_second_factor = False
+        db.commit()
+    with w.factory() as db:
+        R.remove_from_channel(db, _me(db, w.ada), w.rid, w.cid, w.bob)
+    with w.factory() as db:
+        assert _chat_status(chat.post, db, _me(db, w.bob), w.cid, "x", files=picks) == (404, chat.NOT_FOUND)
+    assert [r.holder_id for r in _rows(w, state="ref")] == [w.bob]          # only the one sent with the second factor
+
+
 def test_a_file_with_its_own_password_a_closed_room_files_turned_off_and_too_many_files_are_refused(channel):
     w = channel
     locked = _file(w, w.cvault, "locked.pdf", password_hash="x")
