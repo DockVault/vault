@@ -125,6 +125,7 @@ ROUTES = {
     "DELETE /chat/presence": USER,
     "GET /chat/conversations/{conversation_id}/messages": USER,
     "POST /chat/conversations/{conversation_id}/messages": USER,
+    "POST /chat/conversations/{conversation_id}/files/check": USER,
     "GET /chat/messages/{message_id}": USER,
     "PATCH /chat/messages/{message_id}": USER,
     "POST /chat/messages/{message_id}/delete": USER,

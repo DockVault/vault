@@ -32,6 +32,9 @@ NOT_RECORDED = {
         "an edit of the caller's own message: content, which never enters the audit log; the message shows it was edited",
     ("app/api/chat_router.py", "POST /chat/conversations/{conversation_id}/clear"):
         "hides the conversation's past from the caller only; nobody else's view or data changes",
+    ("app/api/chat_router.py", "POST /chat/conversations/{conversation_id}/files/check"):
+        "asks whether a channel message's files can be sent, before any is uploaded; nothing is written (the message, "
+        "once sent, is recorded with its files)",
     ("app/api/chat_router.py", "POST /chat/conversations/{conversation_id}/read"):
         "the caller's own read position",
     ("app/api/chat_router.py", "POST /chat/conversations/{conversation_id}/typing"):
