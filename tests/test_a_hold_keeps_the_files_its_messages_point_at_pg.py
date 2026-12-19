@@ -812,6 +812,33 @@ def test_the_purge_leaves_the_file_while_the_hold_stands_and_through_the_delay_a
                 f=str(deck)) == 1
 
 
+def test_a_file_kept_for_messages_alone_is_read_until_their_hold_is_past_its_purge(held):
+    """A file of a vault no hold covers, kept only because a message under a hold points at it, has no purge date of
+    its own. A case reads it while the hold stands and while its release waits for the purge; once the purge time has
+    come it is due, as the purge finds it, though the purge has not taken it yet."""
+    from app.core import case_access
+    w = held
+    terms, _blob = _store(w, w.rvault, w.ada, "terms.pdf")
+    _post(w, w.ada, w.cid, [(w.rvault, terms)])
+    case = _approve(w, _room_chats(w))
+    _delete(w, w.ada, terms)
+
+    def read():
+        with w.factory() as db:
+            return db.query(m.HeldFile.id).filter(
+                m.HeldFile.id == terms, case_access._not_due(m.HeldFile, legal_holds.utcnow())).count()
+    dated = "SELECT purge_after IS NOT NULL FROM held_files WHERE id = :f"
+    assert (_kept(w, terms), _one(w, dated, f=terms), read()) == ("deleted", False, 1)
+    _release(w, case, purge_in=timedelta(days=1))
+    assert (_one(w, dated, f=terms), read()) == (False, 1)
+    with w.engine.begin() as c:
+        c.execute(text("UPDATE legal_hold_vaults SET purge_after = :t WHERE case_id = :c"),
+                  {"t": legal_holds.utcnow() - timedelta(minutes=1), "c": case})
+    assert (_kept(w, terms), read()) == ("deleted", 0)
+    assert _purge(w) == 1
+    assert _kept(w, terms) is None
+
+
 def test_a_release_undone_before_the_purge_keeps_the_file(held):
     w = held
     deck, blob, case = _kept_deck(w)
