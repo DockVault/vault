@@ -2570,8 +2570,12 @@ def test_a_vault_administrator_hands_a_room_over_and_reads_nothing_of_it(deal, m
         assert _status(R.hand_over, db, _me(db, sam), w.rid, erin)[0] == 403
     monkeypatch.setattr(admin_power, "administration_served_here", lambda: True)
     _close(w)
-    with w.factory() as db:                                        # a closed room is handed over as an open one
-        R.hand_over(db, _me(db, sam), w.rid, erin)
+    with w.factory() as db:              # a closed room is not handed over: it is read through a compliance case
+        for step in (lambda: R.hand_over(db, _me(db, sam), w.rid, erin),
+                     lambda: R.may_hand_over(db, _me(db, sam), w.rid, erin),
+                     lambda: R.hand_over_people(db, _me(db, sam), w.rid)):
+            assert _status(step) == (409, R.HAND_OVER_CLOSED)
+        assert R.membership(db, w.rid, erin) is None
         R.delete_room(db, _me(db, w.ada), w.rid)
         assert _status(R.hand_over, db, _me(db, sam), w.rid, w.bob) == (404, R.NOT_FOUND)
         assert _status(R.hand_over_people, db, _me(db, sam), w.rid) == (404, R.NOT_FOUND)
@@ -3136,6 +3140,11 @@ def test_handing_a_room_over_asks_the_password_and_a_strong_second_factor_every_
         with pytest.raises(HTTPException) as refused:
             call(sam, "earned", missing)
         assert (refused.value.status_code, refused.value.detail) == (404, R.NOT_FOUND) and asked == []
+    closed = _room(w, name="Closed room")
+    _close(w, closed)
+    with pytest.raises(HTTPException) as refused:
+        call(sam, "earned", closed)
+    assert (refused.value.status_code, refused.value.detail) == (409, R.HAND_OVER_CLOSED) and asked == []
     assert call(sam, "earned") == {"id": str(rid), "admin": {"id": str(w.bob), "username": "bob"}}
     assert admin(w.bob) and not admin(sam)
     with w.factory() as db:

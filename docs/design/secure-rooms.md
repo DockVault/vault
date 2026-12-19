@@ -51,20 +51,21 @@ Rules that hold whatever the table says:
   that is the only admin of a room cannot be made an account from outside (the administrator is told which room).
 - An account made external loses its admin role and overseer mark in every room at once, and leaves every
   internal-only channel.
-- The vault's administrators see every room's name, state, dates, admins and how many are in it, never what is
-  written or kept in it. An administrator may **hand a room over** to recover one whose admins are gone, or to have a
-  closed one read or erased: they choose one of the vault's own active people (not someone from outside, not a
-  temporary administrator; a temporary credential is no account), who becomes its admin and reads all of it. That
-  person is independent of the administrator, by the rules an auditor's grant follows: not an administrator or someone
-  holding or proposed for the auditor right, not an account an administrator locked, not one whose password someone
-  else set or whose sign-in someone else changed in the last 14 days, and not one the administrator made, or an
-  administrator they made or who made them one made. The people the page offers are only those. The
-  administrator does not join the room and reads nothing of it; one who chooses themselves is refused and told that
-  reading a room needs an approved compliance case that names it (section 7). A hand-over is confirmed as a step of
-  compliance access is: the administrator's password and a TOTP code, a recovery code or a passkey, every time, never
-  an email code (an administrator with none of them sets one up first); it is written in the audit log
-  (`room_handed_over`, a warning) and said in the room's General channel, naming the new admin. Before the hand-over
-  an administrator made themselves a room's admin (`room_taken_over`); those audit rows and channel lines still read.
+- The vault's administrators see every room's name, state, dates, admins and how many are in it, never what is written
+  or kept in it. An administrator may **hand an open room over** to recover one whose admins are gone: they choose one
+  of the vault's own active people (not someone from outside, not a temporary administrator; a temporary credential is
+  no account), who becomes its admin and reads all of it. That person is independent of the administrator, by the
+  rules an auditor's grant follows: not an administrator or someone holding or proposed for the auditor right, not an
+  account an administrator locked, not one whose password someone else set or whose sign-in someone else changed in
+  the last 14 days, and not one the administrator made, or an administrator they made or who made them one made. The
+  people the page offers are only those. The administrator does not join the room and reads nothing of it; one who
+  chooses themselves is refused and told that reading a room needs an approved compliance case that names it
+  (section 7). A hand-over is confirmed as a step of compliance access is: the administrator's password and a TOTP
+  code, a recovery code or a passkey, every time, never an email code (an administrator with none of them sets one up
+  first); it is written in the audit log (`room_handed_over`, a warning) and said in the room's General channel,
+  naming the new admin. A closed room is not handed over: what it holds is read through a compliance case that names
+  it, and it is erased when its keeping time ends. Before the hand-over an administrator made themselves a room's
+  admin (`room_taken_over`); those audit rows and channel lines still read.
 
 ## 3. Who may come in
 

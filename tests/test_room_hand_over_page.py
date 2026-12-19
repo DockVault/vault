@@ -51,6 +51,8 @@ def test_the_list_of_every_room_hands_a_room_over_to_a_person_found_on_the_serve
     assert "take-over" not in src and "takeOver" not in src
     listing = _function(src, "showAdministration")
     assert "handOver(room)" in listing and "'Take over'" not in listing
+    # Offered for an open room only: a closed one is read through a compliance case.
+    assert "if (room.state === 'active') {" in listing
     hand = _function(src, "handOver")
     assert "pickHandOver(room)" in hand
     assert "post(`/admin/rooms/${enc(room.id)}/hand-over`, { user_id: person.id })" in hand

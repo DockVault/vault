@@ -1197,7 +1197,7 @@
                 el('td', null, (room.admins || []).map((a) => a.username).join(', ') || 'None'),
                 el('td', null, String(room.members)), el('td', null, String(room.guests)));
             const cell = el('td');
-            if (room.state !== 'erased') {
+            if (room.state === 'active') {          // a closed room is read through a compliance case
                 cell.appendChild(btn('btn btn-secondary btn-sm', 'Hand over', () => handOver(room),
                     `Hand ${room.name} over to someone`));
             }

@@ -657,7 +657,8 @@ def add_member(db, me, room_id, user_id, *, role: str = MEMBER):
 def left_without_admin(db, user) -> list:
     """The names of the open rooms ``user`` is the only active admin of among the vault's own: made an account from
     outside (which is never a room's admin), it would leave them with nobody to run them. A closed room changes
-    nothing more (a vault administrator takes it over to read or delete it); an erased one holds nothing."""
+    nothing more: it is read only, read further only through a compliance case that names it, and erased when its
+    keeping time ends; an erased one holds nothing."""
     from app.core.models import Room, RoomMember
     rows = (db.query(RoomMember.room_id)
             .filter(RoomMember.user_id == user.id, RoomMember.room_role == ADMIN).all())
@@ -2058,6 +2059,10 @@ HAND_OVER_TO_WHOM = ("Hand the room over to one of this vault's own active peopl
                      "temporary administrator or a temporary credential.")
 ALREADY_ITS_ADMIN = "That person is already an admin of the room."
 HAND_OVER_LISTED = 20
+# A closed room is not handed over: whoever it went to would read all it holds, which for a room nobody runs any more
+# is what a compliance case is for. It is erased when its keeping time ends.
+HAND_OVER_CLOSED = ("A closed room is not handed over. What it holds is read through a compliance case that names it, "
+                    "and it is erased when its keeping time ends.")
 # The person a room goes to reads everything in it, so they must be independent of the administrator who hands it
 # over, as an auditor must be of whoever approves their grant (app/core/auditor_rights.py preconditions,
 # app/core/independence.py): otherwise the administrator could read the room through them.
@@ -2098,6 +2103,17 @@ def _not_independent(db, me, target, now=None):
     return None
 
 
+def _room_to_hand_over(db, room_id):
+    """The room an administrator would hand over: 404 when it is not there or erased, 409 when it is closed."""
+    from app.core.models import Room
+    room = db.get(Room, room_id)
+    if room is None or room.state == ERASED:
+        raise RoomError(404, NOT_FOUND)
+    if room.state != ACTIVE:
+        raise RoomError(409, HAND_OVER_CLOSED)
+    return room
+
+
 def _hand_over_target(db, me, room_id, user_id):
     """``(account, its membership or None)`` for the person ``me`` would hand ``room_id`` over to: one of the vault's
     own active people, never ``me``, never a temporary administrator (a temporary credential is no account),
@@ -2120,13 +2136,10 @@ def _hand_over_target(db, me, room_id, user_id):
 
 
 def may_hand_over(db, me, room_id, user_id) -> None:
-    """Refuse whoever may not hand the room over, a room that is not there, and a person it may not go to, before the
-    administrator is asked to confirm it (hand_over asks them all again, under the room's turn)."""
-    from app.core.models import Room
+    """Refuse whoever may not hand the room over, a room that is not there or is closed, and a person it may not go
+    to, before the administrator is asked to confirm it (hand_over asks them all again, under the room's turn)."""
     _need_deployment_admin(me)
-    room = db.get(Room, _uuid(room_id))
-    if room is None or room.state == ERASED:
-        raise RoomError(404, NOT_FOUND)
+    room = _room_to_hand_over(db, _uuid(room_id))
     _hand_over_target(db, me, room.id, user_id)
 
 
@@ -2136,11 +2149,9 @@ def hand_over_people(db, me, room_id, text: str = "") -> list:
     already its admins, and only those independent of the administrator (_not_independent). Nothing of the room: not
     whether a person is in it (the administrators see how many are, never who), nor what it holds."""
     from app.core import contacts
-    from app.core.models import Room, RoleEnum, RoomMember, User
+    from app.core.models import RoleEnum, RoomMember, User
     _need_deployment_admin(me)
-    room = db.get(Room, _uuid(room_id))
-    if room is None or room.state == ERASED:
-        raise RoomError(404, NOT_FOUND)
+    room = _room_to_hand_over(db, _uuid(room_id))
     admins = db.query(RoomMember.user_id).filter(RoomMember.room_id == room.id, RoomMember.room_role == ADMIN)
     query = db.query(User).filter(User.is_active.is_(True), User.role != RoleEnum.EXTERNAL,
                                   User.role != RoleEnum.ADMIN, User.admin_run_id.is_(None), User.id != me.id,
@@ -2178,18 +2189,16 @@ def overview(db, me) -> list:
 
 
 def hand_over(db, me, room_id, user_id):
-    """A vault administrator hands a room over to one of the vault's own people, who becomes its admin (to recover a
-    room whose admins are gone, or to have a closed one read or erased by someone who may): audited by the caller,
-    and said in its General channel. The administrator does not join the room. Not an erased room. Returns
-    ``(room, the new admin, the room role they had before or None)``."""
-    from app.core.models import Room, RoomMember
+    """A vault administrator hands an open room over to one of the vault's own people, who becomes its admin (to
+    recover a room whose admins are gone): audited by the caller, and said in its General channel. The administrator
+    does not join the room. Not a closed or erased room (_room_to_hand_over). Returns ``(room, the new admin, the
+    room role they had before or None)``."""
+    from app.core.models import RoomMember
     _need_deployment_admin(me)
     rid = _uuid(room_id)
     _turn(db, rid)
     db.expire_all()
-    room = db.get(Room, rid)
-    if room is None or room.state == ERASED:
-        raise RoomError(404, NOT_FOUND)
+    room = _room_to_hand_over(db, rid)
     target, theirs = _hand_over_target(db, me, rid, user_id)
     before = theirs.room_role if theirs is not None else None
     if theirs is None:
