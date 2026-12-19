@@ -87,7 +87,7 @@
         function settle() {
             if (!B.moved) return;
             B.moved = false;
-            const next = ui.list.querySelector('button:not(:disabled), input:not(:disabled)')
+            const next = ui.list.querySelector('button:not(:disabled):not([aria-disabled="true"]), input:not(:disabled)')
                 || ui.crumbs.querySelector('.chat-crumb:last-of-type');
             if (next) { try { next.focus({ preventScroll: false }); } catch (_) {} }
         }
@@ -187,11 +187,18 @@
             settle();
         }
 
+        // A row of a list: an item that holds the row's button, which stays a button to a screen reader.
+        function listItem(row) {
+            const item = el('div', 'chat-picker-item');
+            item.setAttribute('role', 'listitem');
+            item.appendChild(row);
+            return item;
+        }
+
         function vaultRow(v) {
             const zk = v.type === 'zero_knowledge';
             const row = el('button', 'chat-picker-row chat-picker-vault' + (zk ? ' is-blocked' : ''));
             row.type = 'button';
-            row.setAttribute('role', 'listitem');
             row.appendChild(icon(zk ? 'shield' : 'vault'));
             const text = el('span', 'chat-picker-text');
             text.appendChild(el('span', 'chat-picker-name', zk ? (v.name || 'Zero-knowledge vault') : (v.name || 'Vault')));
@@ -203,12 +210,14 @@
             if (v.note) bits.push(v.note);
             text.appendChild(el('span', 'chat-picker-sub', bits.join(' · ')));
             row.appendChild(text);
-            if (zk) row.disabled = true;
+            // A zero-knowledge vault cannot be opened here, but its row still takes the focus, so the keyboard and a
+            // screen reader reach the reason.
+            if (zk) row.setAttribute('aria-disabled', 'true');
             else {
                 if (v.has_password) row.appendChild(icon('lock', 'icon-sm chat-picker-lock'));
                 row.addEventListener('click', go(() => enterVault(v)));
             }
-            return row;
+            return listItem(row);
         }
 
         async function enterVault(v) {
@@ -272,7 +281,6 @@
         function folderRow(item) {
             const row = el('button', 'chat-picker-row chat-picker-folder');
             row.type = 'button';
-            row.setAttribute('role', 'listitem');
             row.appendChild(icon('folder'));
             const text = el('span', 'chat-picker-text');
             text.appendChild(el('span', 'chat-picker-name', item.name));
@@ -280,7 +288,7 @@
             row.appendChild(text);
             row.appendChild(icon('chevron-right', 'icon-sm chat-picker-go'));
             row.addEventListener('click', go(() => { B.path.push({ id: item.id, name: item.name }); showFolder(); }));
-            return row;
+            return listItem(row);
         }
 
         function fileOf(v, item) {

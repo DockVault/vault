@@ -334,6 +334,15 @@ def test_the_vault_beside_the_conversation_on_a_wide_screen(page: Page, pair, er
     zk = panel.locator(".chat-picker-vault", has_text="Sealed notes")
     expect(zk).to_be_disabled()
     expect(zk).to_contain_text("its files can be sent only after downloading them")
+    # Each row is a button in a list item; the zero-knowledge one takes the focus, so its reason is reached, and
+    # does nothing when pressed.
+    assert zk.evaluate("b => [b.tagName, b.parentElement.getAttribute('role'), b.closest('[role=list]') !== null]") \
+        == ["BUTTON", "listitem", True]
+    expect(panel.get_by_role("button", name=re.compile("Sealed notes"))).to_have_count(1)
+    zk.focus()
+    expect(zk).to_be_focused()
+    zk.click(force=True)
+    expect(panel.locator(".chat-picker-vault", has_text=projects["name"])).to_be_visible()   # still the vaults
     page.unroute(VAULTS)
 
     _with_a_file_password(page)
