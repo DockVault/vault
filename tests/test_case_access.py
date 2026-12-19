@@ -292,6 +292,24 @@ def test_a_kept_file_opens_with_its_status_and_one_due_for_its_purge_does_not(db
     assert _refusal(ca.open_file, db, case.id, kept.id, people.uma).reason == ca.NO_SUCH_FILE
 
 
+def test_a_kept_file_an_earlier_release_dated_opens_for_a_case_whose_hold_came_after(db, people, storage):
+    """A file kept under an earlier hold, whose release dated it and whose date has passed, is kept again by the
+    hold an approved case places on its vault: the date goes, as an undo clears it, and the case opens the file."""
+    f = _file(db, storage, people.v1, content=b"kept before")
+    columns = {c.name: getattr(f, c.name) for c in m.HeldFile.__table__.columns if hasattr(f, c.name)}
+    db.delete(f)
+    db.commit()
+    kept = m.HeldFile(**columns, kept_at=ca.utcnow(), kept_reason="deleted", kept_by="system",
+                      purge_after=ca.utcnow() - timedelta(minutes=1))
+    db.add(kept)
+    db.commit()
+    case = _case(db, people, _vaults(people.v1))
+    db.refresh(kept)
+    assert kept.purge_after is None
+    found, body = _read(db, case, kept, people.uma)
+    assert body == b"kept before" and found.status == ca.KEPT_DELETED
+
+
 def test_a_live_file_past_its_expiry_still_opens_for_the_case_as_expired(db, people, storage):
     f = _file(db, storage, people.v1, expires_at=ca.utcnow() - timedelta(hours=1))
     case = _case(db, people, _vaults(people.v1))

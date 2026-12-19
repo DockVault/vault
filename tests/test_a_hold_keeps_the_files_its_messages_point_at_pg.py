@@ -850,6 +850,42 @@ def test_a_file_kept_for_messages_alone_is_read_until_their_hold_is_past_its_pur
     assert _kept(w, terms) is None
 
 
+def test_a_file_an_earlier_release_dated_is_read_while_a_later_hold_keeps_it(held):
+    """A file and a folder deleted under a hold on the room-wide vault are kept; the hold is released and its purge
+    time passes, so they are due. Before the purge takes them, a second case places a hold on the vault: the purge
+    now leaves them, and their purge time goes, as an undo clears it, so the case reads them."""
+    from app.core import case_access
+    w = held
+    first = _approve(w, [], vaults=[w.rvault])
+    with w.factory() as db:                  # confirmed, so its placer may place another hold on the vault later
+        assert legal_holds.confirm(db, db.get(m.ComplianceCase, first)) == 1
+        db.commit()
+    note, _blob = _store(w, w.rvault, w.ada, "note.txt")
+    _delete(w, w.ada, note)
+    with w.factory() as db:
+        svc = vs.VaultService(db, PermissionService(db))
+        drafts = svc.create_folder(w.rvault, "Drafts", _me(db, w.ada)).id
+        assert svc.delete_folder_tree(w.rvault, drafts, _me(db, w.ada)).folder_deleted
+    _release(w, first, purge_in=-timedelta(minutes=1))
+    with w.engine.begin() as c:
+        for table, kept in (("held_files", note), ("held_folders", drafts)):
+            c.execute(text(f"UPDATE {table} SET purge_after = :t WHERE id = :k"),
+                      {"t": legal_holds.utcnow() - timedelta(minutes=1), "k": kept})
+
+    def read():
+        with w.factory() as db:
+            now = legal_holds.utcnow()
+            return tuple(db.query(model.id).filter(model.id == kept, case_access._not_due(model, now)).count()
+                         for model, kept in ((m.HeldFile, note), (m.HeldFolder, drafts)))
+    assert (_kept(w, note), read()) == ("deleted", (0, 0))
+    _approve(w, [], vaults=[w.rvault])
+    dated = "SELECT (SELECT count(*) FROM held_files WHERE id = :f AND purge_after IS NULL)" \
+            " + (SELECT count(*) FROM held_folders WHERE id = :d AND purge_after IS NULL)"
+    assert (_kept(w, note), read(), _one(w, dated, f=note, d=drafts)) == ("deleted", (1, 1), 2)
+    _purge(w)
+    assert (_kept(w, note), read()) == ("deleted", (1, 1))
+
+
 def test_a_release_undone_before_the_purge_keeps_the_file(held):
     w = held
     deck, blob, case = _kept_deck(w)

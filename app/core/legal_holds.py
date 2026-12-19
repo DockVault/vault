@@ -752,6 +752,9 @@ def place_hold_only(db, placer, vault_ids: Iterable, *, purpose: str, legal_basi
                               placed_by_username=placer.username, placed_at=now, confirm_by_deadline=deadline))
         _audit(db, "hold_placed", case, actor=placer, vault_id=v.id,
                details={"confirm_by": _iso(deadline), "hold_only": True})
+    # What an earlier release kept of these vaults is kept again until this hold ends: its purge time goes, as an
+    # undo clears it, and the next release or lapse sets it again.
+    _set_kept_purge(db, [v.id for v in vaults], None)
     for c in chats:
         db.add(ComplianceCaseScope(case_id=case.id, kind=c.kind, target_id=c.target_id))
     for person, why in people.items():
@@ -910,7 +913,8 @@ def _close_hold_only(db, case, *, by, by_name: str, reason: Optional[str], now: 
 
 
 def _set_kept_purge(db, vault_ids, when: Optional[datetime]) -> None:
-    """Show on the kept rows of vaults no hold stands on when they will be purged (or None: not, after an undo)."""
+    """Show on the kept rows of vaults no hold stands on when they will be purged (or None: not, after an undo or
+    once a hold is placed on them again)."""
     from app.core.models import HeldFile, HeldFolder
     for vid in vault_ids:
         for model in (HeldFile, HeldFolder):

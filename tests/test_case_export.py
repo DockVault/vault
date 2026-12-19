@@ -630,10 +630,10 @@ def test_every_file_leaves_out_what_the_case_may_not_export_instead_of_refusing_
     old = _file(db, storage, people.v1, name="old.txt")
     old.created_at = old.updated_at = ca.utcnow() - timedelta(days=400)
     due = _kept(db, _file(db, storage, people.v1, name="purged.txt"))
-    due.purge_after = ca.utcnow() - timedelta(minutes=1)
-    db.commit()
     case = _case(db, people, _vaults(people.v1, zk, pv), can_export=True,
                  files_from=ca.utcnow() - timedelta(days=30))
+    due.purge_after = ca.utcnow() - timedelta(minutes=1)          # after the case's hold, which clears a date
+    db.commit()
     out = _prepare(db, people, case, every=True)
     assert db.get(m.ComplianceExport, uuid.UUID(out["export_id"])).file_ids == [str(keep.id)]
 
