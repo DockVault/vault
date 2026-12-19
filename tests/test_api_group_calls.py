@@ -6,11 +6,13 @@
   * refusals: group calls off (the setting), a direct conversation, someone not in the conversation (answered as if
     the call did not exist), a call joined from a second tab moves the place there.
 """
+import subprocess
 import time
+import uuid
 
 import pytest
 
-from _chat_settings_live import put_chat_setting
+from _chat_settings_live import REDIS, forget_step_ups, put_chat_setting
 from test_api_calls import calls_on  # noqa: F401 -- calls are off until an administrator turns them on
 from test_api_chat import _ok, _start, people  # noqa: F401
 
@@ -129,3 +131,26 @@ def test_off_by_the_setting(admin, people):
         assert _ok(ca.get(f"/chat/conversations/{cid}/group-call")) == {"call": None, "available": False}
     finally:
         _set_group_calls(admin, True)
+
+
+def test_forgetting_the_step_ups_forgets_only_the_test_administrators(admin):
+    """A test that forgets its administrator's password confirmations leaves every other account's alone: a run
+    shared with other tests, or another suite on the same stack, keeps the limit it has reached."""
+    from conftest import step_up_entries
+    other = str(uuid.uuid4())
+    key = f"sf_step_up:198.51.100.7:{other}"
+    r = subprocess.run(["docker", "exec", REDIS, "redis-cli", "zadd", key, str(int(time.time())), "kept"],
+                       capture_output=True, text=True, timeout=30)
+    if "No such container" in (r.stderr or ""):
+        pytest.skip("no cache container on this host to plant a step-up in")
+    assert r.returncode == 0, r.stderr[:300]
+    try:
+        r = put_chat_setting(admin, KEY, True)
+        assert r.status_code == 200, r.text
+        assert step_up_entries(admin.user["id"]), "the administrator's own step-up was not counted"
+        assert forget_step_ups(admin) is True
+        assert step_up_entries(admin.user["id"]) == set()
+        assert step_up_entries(other) == {f"{key} kept"}, "another account's step-up was forgotten too"
+    finally:
+        subprocess.run(["docker", "exec", REDIS, "redis-cli", "del", key], capture_output=True, text=True,
+                       timeout=30)

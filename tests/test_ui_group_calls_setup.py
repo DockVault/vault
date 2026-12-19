@@ -1076,7 +1076,7 @@ def test_video_calls_turned_off_during_a_video_call_the_next_offer_has_no_pictur
         while not lost:
             assert time.monotonic() < end, "bob never offered"
             b.wait_for_timeout(100)
-        forget_step_ups()
+        forget_step_ups(admin)
         _set_call_video(admin, False)
         took = time.monotonic() - lost[0]
         switched = time.time() * 1000                   # the pages' clock (the computer's), before any offer goes

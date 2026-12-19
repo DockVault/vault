@@ -1,25 +1,34 @@
 """Changing a setting of Settings, Chats and rooms on a running vault: each change asks for the administrator's
 password again (admin.chat.write), and the vault takes ten such answers in five minutes from one person and address. A
 suite that changes several reaches that limit, so a refusal for it (429) is waited out, once, for as long as the answer
-says. A test whose change must be made quickly forgets those counted before it (forget_step_ups)."""
+says. A test whose change must be made quickly forgets the confirmations its administrator made before it
+(forget_step_ups)."""
 import os
 import subprocess
 import time
 
-from conftest import skip_if_container_absent
+from conftest import step_up_entries
 
 WINDOW = 300        # seconds: the step-up limit's window (POST /auth/second-factor/step-up)
 REDIS = os.environ.get("VAULT_REDIS_CONTAINER", "vault-redis")
 
 
-def forget_step_ups():
-    """Forget the password confirmations the vault has counted toward its limit (in the stack's cache), so the next
-    setting changed is not held up for minutes by those of the tests before."""
-    r = subprocess.run(["docker", "exec", REDIS, "sh", "-c",
-                        "redis-cli --scan --pattern 'sf_step_up:*' | xargs -r redis-cli del"],
-                       capture_output=True, text=True, timeout=30)
-    skip_if_container_absent(r, REDIS)
-    assert r.returncode == 0, r.stderr[:300]
+def forget_step_ups(admin) -> bool:
+    """Forget the password confirmations ``admin``'s account has made toward the vault's limit (its windows in the
+    stack's cache, one for each address; no other account's), so the next setting it changes is not held up for
+    minutes by those of the tests before. False where the stack has no cache container to reach (a remote one): the
+    confirmations stay, and the caller's own checks decide."""
+    user_id = (admin.user or {}).get("id")
+    assert user_id, "the administrator's account id is needed to find its step-up windows"
+    there = subprocess.run(["docker", "exec", REDIS, "true"], capture_output=True, text=True, timeout=30)
+    if "No such container" in (there.stderr or ""):
+        return False
+    for key in sorted({entry.split(" ", 1)[0] for entry in step_up_entries(user_id)}):
+        r = subprocess.run(["docker", "exec", REDIS, "redis-cli", "del", key], capture_output=True, text=True,
+                           timeout=30)
+        assert r.returncode == 0, r.stderr[:300]
+    assert step_up_entries(user_id) == set(), "the administrator's step-up windows were not emptied"
+    return True
 
 
 def put_chat_setting(admin, key, value):
