@@ -27,11 +27,21 @@ pytestmark = pytest.mark.ui
 MEDIA_FLAGS = ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream",
                "--autoplay-policy=no-user-gesture-required"]
 
+# Every microphone, camera and screen track the page is given, so a test can see whether any is left running.
 TRACKS = """(() => {
     window.__tracks = [];
     const md = navigator.mediaDevices;
     const real = md.getUserMedia.bind(md);
     md.getUserMedia = async (c) => { const s = await real(c); s.getTracks().forEach((t) => window.__tracks.push(t)); return s; };
+    // A screen shown too, wrapped where the browser keeps it, so a page's own script can still take it away.
+    const shown = window.MediaDevices && MediaDevices.prototype.getDisplayMedia;
+    if (shown) {
+        MediaDevices.prototype.getDisplayMedia = async function (c) {
+            const s = await shown.call(this, c);
+            s.getTracks().forEach((t) => window.__tracks.push(t));
+            return s;
+        };
+    }
 })();"""
 
 

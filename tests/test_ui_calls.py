@@ -56,12 +56,21 @@ def pair(admin):
             pass
 
 
-# Every microphone and camera track the page is given, so a test can see whether any is left running.
+# Every microphone, camera and screen track the page is given, so a test can see whether any is left running.
 TRACKS = """(() => {
     window.__tracks = [];
     const md = navigator.mediaDevices;
     const real = md.getUserMedia.bind(md);
     md.getUserMedia = async (c) => { const s = await real(c); s.getTracks().forEach((t) => window.__tracks.push(t)); return s; };
+    // A screen shown too, wrapped where the browser keeps it, so a page's own script can still take it away.
+    const shown = window.MediaDevices && MediaDevices.prototype.getDisplayMedia;
+    if (shown) {
+        MediaDevices.prototype.getDisplayMedia = async function (c) {
+            const s = await shown.call(this, c);
+            s.getTracks().forEach((t) => window.__tracks.push(t));
+            return s;
+        };
+    }
 })();"""
 
 
@@ -370,7 +379,7 @@ HIDDEN = """(persisted) => {
 def test_closing_the_tab_closes_the_calls_connection_at_once(media_browser, pair, kept):
     """bob closes his tab during a call: his page closes its connection there and then (the relay frees what it held
     for it at once, as a group call's page does), and ada's call ends. A page the browser keeps to go back to ends the
-    call on the page too: shown again, no call screen, and no microphone left on."""
+    call on the page too: shown again, no call screen, and no microphone left on, nor the screen bob was showing."""
     ada, bob = pair
     _conversation(bob, ada)
     errors = []
@@ -383,6 +392,10 @@ def test_closing_the_tab_closes_the_calls_connection_at_once(media_browser, pair
     card.get_by_role("button", name="Accept", exact=True).click()
     _connected(a)
     _connected(b)
+    if kept:
+        b.locator(".call-stage").get_by_role("button", name="Show your screen").click()
+        b.wait_for_function("() => window.Calls._state.call.sharing && window.__tracks.some((t) =>"
+                            " t.kind === 'video' && t.readyState === 'live')", timeout=10000)
     left = b.evaluate(HIDDEN, kept)
     assert left["open"] == 0
     if kept:
