@@ -16,8 +16,8 @@ touch, held upright or sideways:
     differ; a phone held upright puts the tiles one under another, so a laptop's picture fills each across the phone;
     a tap shows a picture whole;
   * each side sends its voice in a stream apart from its picture's, so a picture late on a slow upload never holds
-    the voice back with it; a camera's picture is sent within limits (smaller from a phone), as the browser's own
-    report of what it sends says too, and a screen as it is;
+    the voice back with it; a camera's picture is sent within limits (smaller from a phone, not from a tablet), as
+    the browser's own report of what it sends says too, and a screen as it is;
   * nothing of this writes an error to the console.
 """
 import time
@@ -37,6 +37,8 @@ pytestmark = pytest.mark.ui
 LAPTOP = {"viewport": {"width": 1280, "height": 800}}
 PHONE_UPRIGHT = {"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touch": True,
                  "device_scale_factor": 2}
+TABLET_UPRIGHT = {"viewport": {"width": 820, "height": 1180}, "is_mobile": True, "has_touch": True,
+                  "device_scale_factor": 2}
 PHONE_SIDEWAYS = {"viewport": {"width": 844, "height": 390}, "is_mobile": True, "has_touch": True,
                   "device_scale_factor": 2}
 # Sideways, with less height still, as with the browser's own bar showing. A browser run with no window has no such
@@ -561,6 +563,30 @@ def test_a_camera_is_sent_within_its_limits_and_a_screen_as_it_is(media_browser,
     a.wait_for_function(CAMERA_SENT, timeout=10000)
     _within(a.evaluate(SENT), 1500000, 30, 720)
     a.locator(".call-stage").get_by_role("button", name="Leave").click()
+    assert errors == [], errors
+
+
+def test_a_tablet_asks_for_its_camera_as_a_phone_does_and_sends_it_as_a_laptop_does(media_browser, pair):  # noqa: F811
+    """A tablet has a touch screen, as a phone has: held upright its camera gives an upright picture, so it asks for it
+    by height only. Its upload is not a phone's, and the phone's lower limits were measured on a phone's upload: a
+    tablet sends its camera at a laptop's limits."""
+    ada, bob = pair
+    _conversation(bob, ada)
+    errors = []
+    a = _page(media_browser, ada, errors)
+    b = _page(media_browser, bob, errors, TABLET_UPRIGHT, (CAMERA_ASKED,))
+    _video_call(a, b, bob)
+    _connected(a)
+    _connected(b)
+    b.wait_for_function(CAMERA_SENT, timeout=10000)
+    asked = b.evaluate("() => window.__cameraAsked")
+    assert asked and all("height" in x and "width" not in x for x in asked), asked
+    sent = b.evaluate(SENT)
+    _within(sent, 1500000, 30, 720)
+    assert sent["encoding"]["maxBitrate"] > 800000 and sent["encoding"]["maxFramerate"] > 24, sent
+    _sends_within(b, 1500000, 30, 720)
+    a.locator(".call-stage").get_by_role("button", name="Leave").click()
+    expect(b.locator(".call-stage")).to_have_count(0, timeout=10000)
     assert errors == [], errors
 
 

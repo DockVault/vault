@@ -238,13 +238,21 @@
         return Object.assign(size, more || {});
     }
 
-    // The most a camera's picture is sent at: from a phone or tablet 480 lines on its short side, 0.8 Mbit/s and 24
-    // frames a second; from other devices 720 lines, 1.5 Mbit/s and 30. A picture sent at more fills a slow upload,
-    // and the voice waits behind it; at no more, it leaves most uploads room to spare, and its size suits its
-    // bitrate, so the browser does not have to lower it on its own (which the quality reading would take for an
-    // upload that cannot keep up). Each step the quality reading lowers it goes from these.
+    // A phone: a touch screen, and a small one (less than 600 points on its short side, where a tablet has more).
+    function phoneDevice() {
+        const s = window.screen;
+        const short = s ? Math.min(s.width || 0, s.height || 0) : 0;
+        return touchDevice() && (!short || short < 600);
+    }
+
+    // The most a camera's picture is sent at: from a phone 480 lines on its short side, 0.8 Mbit/s and 24 frames a
+    // second; from other devices, a tablet too, 720 lines, 1.5 Mbit/s and 30 (the lower limits were measured on a
+    // phone's upload). A picture sent at more fills a slow upload, and the voice waits behind it; at no more, it
+    // leaves most uploads room to spare, and its size suits its bitrate, so the browser does not have to lower it on
+    // its own (which the quality reading would take for an upload that cannot keep up). Each step the quality
+    // reading lowers it goes from these.
     function cameraLimits(track) {
-        const phone = touchDevice();
+        const phone = phoneDevice();
         const set = track && track.getSettings ? track.getSettings() : {};
         const short = Math.min(set.width || 0, set.height || 0);
         const lines = phone ? 480 : 720;

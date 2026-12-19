@@ -96,6 +96,13 @@ new negotiation. Mute, camera and screen states go on a data channel between the
 server. If the connection drops, the caller restarts it (an ICE restart) once; the call ends if it cannot be made
 again within 15 s.
 
+**The picture sent.** A camera's picture goes at no more than 480 lines on its short side, 0.8 Mbit/s and 24 frames
+a second from a phone (a touch screen less than 600 points on its short side), and at no more than 720 lines,
+1.5 Mbit/s and 30 from other devices, a tablet too (the lower limits were measured on a phone's upload). A picture sent
+at more fills a slow upload and the sound waits behind it; within these, the browser need not lower it on its own. A
+phone or tablet asks for its camera by height only, as one held upright gives an upright picture. A screen shown is
+sent as the browser sends one, keeping its size.
+
 ## 3. Decisions taken on the owner's behalf
 
 | Question | Decision | Why |
