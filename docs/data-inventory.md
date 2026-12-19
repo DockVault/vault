@@ -856,10 +856,10 @@ Each person's limits and extras:
   written while it was on among them (a main vault at the whole quota, an upload link's total); a person then past
   their quota gets back what their vaults set aside past it when their main vault is next read (`GET /vaults/default`):
   in `vault_storage_grants` and `vaults.size_limit`, the vault of each of their ended upload links is set to what it
-  holds and what its open uploads will add, and a main vault still at the size of their quota to half of what is left,
-  never below what it holds. Only the person's own grants change; no file is touched, and a live link keeps its total.
-  Each vault made smaller is recorded in `audit_logs` as a system act (`vault_size_fitted`: the vault, its owner, its
-  size and the owner's grant before and after).
+  holds and what its resumable uploads still open will add, and a main vault still at the size of their quota to half
+  of what is left, never below what it holds. Only the person's own grants change; no file is touched, and a live link
+  keeps its total. Each vault made smaller is recorded in `audit_logs` as a system act (`vault_size_fitted`: the vault,
+  its owner, its size and the owner's grant before and after).
 - `system_settings` holds two more, `default_zero_knowledge_entitled` and `default_public_links_entitled`
   (switches, on by default): whether an account with no answer of its own may make zero-knowledge vaults and
   publish public links. They hold no personal data; a change is recorded as `settings_updated` with its value

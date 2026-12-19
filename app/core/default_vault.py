@@ -466,12 +466,13 @@ def fit_storage(db, user) -> bool:
     only such grants, or a limit lowered by an administrator, bring them here. While they are past it:
 
       * the vault of each of their upload links that has ended (account_limits.live_link) is set to what it holds and
-        what the uploads still open into it will add (at least one byte: a size of 0 is read as no size limit). No
-        upload reaches it any more. A live link keeps its whole total, which it was made with and may still receive;
+        what the resumable uploads still open into it will add (_open_upload_bytes; at least one byte: a size of 0 is
+        read as no size limit). No upload reaches it any more. A live link keeps its whole total, which it was made
+        with and may still receive;
       * then, if they are still past it and their main vault is still at the size of their storage limit
         (main_vault_size, the size it had while it set nothing aside), it is set to the size a main vault made now
         would have, half of what is left beside the rest (_half_of_what_is_left, never above what is left), and never
-        below what it holds and what the uploads open into it will add. A main vault of another size is the owner's
+        below what it holds and what its resumable uploads will add. A main vault of another size is the owner's
         own, and stays.
 
     Each vault's row is locked (FOR NO KEY UPDATE, read fresh) before its size is read and written: a file stored into
@@ -535,8 +536,16 @@ def _own_grant(db, vault_id, user_id):
 
 
 def _open_upload_bytes(db, vault_id, now) -> int:
-    """What the uploads still open into the vault ``vault_id`` will add: their sessions' sizes, as the upload routes
-    count an open session (active, not past its expiry)."""
+    """What the resumable uploads still open into the vault ``vault_id`` will add: their sessions' sizes, as the upload
+    routes count an open session (active, not past its expiry), an upload link's among them.
+
+    Only resumable uploads leave a row while they are in flight. A single-request upload, an SFTP put, a copy or move
+    into the vault and a file sent in a chat leave none, so they are not counted. That is safe: each claims its room
+    only once its bytes are written, under the vault's row lock (VaultService._claim_room), so it is either counted
+    before the fit reads the vault or checked against the new size, and one that no longer fits is refused whole,
+    nothing of it kept. No file already stored is touched. The fit runs only for a person past their storage limit; a
+    main vault keeps at least half of what is left (fit_storage), and an ended link's vault receives nothing through
+    its link any more."""
     from sqlalchemy import func
     from app.core.models import ChunkedUploadSession
     return int(db.query(func.coalesce(func.sum(ChunkedUploadSession.total_size), 0))
@@ -546,10 +555,10 @@ def _open_upload_bytes(db, vault_id, now) -> int:
 
 def _lower_own_grant(db, vault_id, owner_id, now, at_least: int = 0) -> int:
     """Lower ``owner_id``'s own grant on the vault ``vault_id`` they own, in the caller's transaction, so the vault's
-    size is what it holds plus what its open uploads will add, or ``at_least`` when that is more, and never above
-    what it was. Its row is locked first (fit_storage). Each vault changed is recorded, in the same transaction, as a
-    system act (FITTED_ACTION) naming the vault, its owner, and its size and the owner's grant before and after.
-    Returns how many bytes the owner got back."""
+    size is what it holds plus what its open resumable uploads will add (_open_upload_bytes), or ``at_least`` when that
+    is more, and never above what it was. Its row is locked first (fit_storage). Each vault changed is recorded, in the
+    same transaction, as a system act (FITTED_ACTION) naming the vault, its owner, and its size and the owner's grant
+    before and after. Returns how many bytes the owner got back."""
     from sqlalchemy import func
     from app.core.models import Vault, VaultStorageGrant
     vault = (db.query(Vault).filter(Vault.id == vault_id)
