@@ -2,7 +2,7 @@
 
   * the Rooms page lists a person's rooms; a room opens on its channels, the General channel shows its messages
     with the chat's own view, a message written there is sent and one from another member arrives live; a channel
-    offers no attachments (its files are the channel's vault), and the Chats page does not list it;
+    offers the room's files to attach (tests/test_ui_room_channel_files.py), and the Chats page does not list it;
   * an account from outside the vault sees nothing in the side menu but Rooms, lands there, and opens the room's
     files in the Files view; Back from them is the room again, never the vault list;
   * Back from a channel's files is that room and channel, with Rooms marked in the side menu meanwhile, and a refresh
@@ -96,8 +96,8 @@ def test_a_room_opens_on_its_channel_and_messages_arrive_live(page: Page, people
     expect(page.locator(".rooms-channel-item.active")).to_contain_text("General")
     composer = page.locator("#rooms-section .chat-input")
     expect(composer).to_be_visible()
-    # A channel takes no attachments: its files are the channel's vault.
-    expect(page.locator('#rooms-section .chat-tool[aria-label="Attach files"]')).to_be_hidden()
+    # A channel's message takes the room's files (tests/test_ui_room_channel_files.py).
+    expect(page.locator('#rooms-section .chat-tool[aria-label="Attach files"]')).to_be_visible()
     composer.fill("hello room")
     composer.press("Enter")
     expect(page.locator("#rooms-section .chat-text", has_text="hello room")).to_be_visible(timeout=10000)

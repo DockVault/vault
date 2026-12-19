@@ -456,7 +456,8 @@
         const local = {
             _local: true, id: null, client_id: clientId, seq: 0, conversation_id: id, kind: 'text',
             sender_id: S.me, sender_name: currentUser.username, text, created_at: new Date().toISOString(),
-            files: (e.files || []).map((f) => ({ id: 'local-' + f.file_id, name: f.name, size: f.size, state: 'sending' })),
+            files: (e.files || []).map((f) => ({ id: 'local-' + (f.file_id || f.key), name: f.name, size: f.size, mime: f.mime,
+                state: 'sending' })),
             reply_to: e.replyTo ? { id: e.replyTo.id, text: e.replyTo.text, sender_name: e.replyTo.sender_name } : null,
             _state: 'sending',
         };
@@ -466,10 +467,12 @@
         const body = { text, client_id: clientId };
         if (e.replyTo) body.reply_to = e.replyTo.id;
         if (e.files && e.files.length) {
-            body.files = e.files.map((f) => ({ vault_id: f.vault_id, file_id: f.file_id }));
+            body.files = e.files.filter((f) => f.file_id).map((f) => ({ vault_id: f.vault_id, file_id: f.file_id }));
             body.vault_passwords = e.passwords || {};
         }
         try {
+            // A room's channel: its files from this computer go up first, and join body.files (sendInChannel).
+            if (e.prepare) await e.prepare(local, body);
             const out = await api(`/chat/conversations/${encodeURIComponent(id)}/messages`, {
                 method: 'POST', body: JSON.stringify(body),
             });
@@ -482,6 +485,7 @@
             local._state = 'failed';
             local._error = (err && err.message) || 'Not sent';
             local._body = body;
+            local._prepare = e.prepare || null;
             emit('messages', id);
             return false;
         }
@@ -492,6 +496,7 @@
         local._state = 'sending';
         emit('messages', id);
         try {
+            if (local._prepare) await local._prepare(local, local._body);
             const out = await api(`/chat/conversations/${encodeURIComponent(id)}/messages`, {
                 method: 'POST', body: JSON.stringify(local._body),
             });
@@ -766,7 +771,7 @@
             const row = el('div', 'chat-composer-row');
             this.attach = button('chat-tool', null, 'paperclip', 'Attach files');
             this.attach.setAttribute('aria-haspopup', 'menu');
-            this.attach.addEventListener('click', () => popMenu([
+            this.attach.addEventListener('click', () => popMenu(channelAttachMenu(this) || [
                 { label: 'From your vaults', icon: 'vault', run: () => this.pickFiles() },
                 { label: 'Upload from this computer', icon: 'upload', run: () => this.fileInput.click() },
             ], { anchor: this.attach, opener: this.attach }));
@@ -860,6 +865,7 @@
         // Files chosen on this computer: put in the person's main vault (its top folder), then attached as files of
         // the vault are. Shown as chips while they go up.
         async uploadFiles(list) {
+            if (inChannel(this)) { addComputerFiles(this, list); return; }
             const most = setting('max_files_per_message', 10);
             const room = most - this.files.length;
             if (room <= 0) { showToast(`A message carries at most ${most} files.`, 'info'); return; }
@@ -932,9 +938,9 @@
             const left = most - this.input.value.length;
             this.counter.textContent = left < 200 ? `${left} characters left` : '';
             this.counter.classList.toggle('is-over', over);
-            // A room's channel takes no attachments: its files go to the channel's vault (static/js/rooms.js).
+            // A room's channel takes the room's files, where the view shows them beside it (mountChannel).
             const c = this.id ? conv(this.id) : null;
-            this.attach.hidden = !setting('attachments', true) || !!this.editing || !!(c && c.room_id);
+            this.attach.hidden = !setting('attachments', true) || !!this.editing || !!(c && c.room_id && !inChannel(this));
             syncVaultButton(this);
             this.composer.classList.toggle('is-ready', !this.sendBtn.disabled);
         }
@@ -1361,7 +1367,8 @@
             const text = el('div', 'chat-file-text');
             text.appendChild(el('span', 'chat-file-name', f.name || 'file'));
             const sub = el('span', 'chat-file-sub');
-            if (f.state === 'pending' || f.state === 'sending') sub.textContent = mine ? 'Sending…' : 'Arriving…';
+            if (f.note) sub.textContent = f.note;          // a file from this computer, in a channel (sendInChannel)
+            else if (f.state === 'pending' || f.state === 'sending') sub.textContent = mine ? 'Sending…' : 'Arriving…';
             else if (f.state === 'failed') sub.textContent = REASONS[f.reason] || REASONS.error;
             else if (outOfReach(f)) {
                 sub.textContent = [bytes(f.size), outOfReachText(f)].filter(Boolean).join(' · ');
@@ -1530,10 +1537,12 @@
             box.replaceChildren();
             box.hidden = !this.files.length;
             this.files.forEach((f, i) => {
-                const chip = el('span', 'chat-chip' + (f.uploading ? ' is-uploading' : ''));
+                const chip = el('span', 'chat-chip' + (f.uploading ? ' is-uploading' : '') + (f.why ? ' is-refused' : ''));
                 chip.appendChild(icon(fileIcon(f), 'icon-sm'));
                 chip.appendChild(el('span', 'chat-chip-name', f.name));
                 chip.appendChild(el('span', 'chat-chip-size', f.uploading ? 'Uploading…' : bytes(f.size)));
+                // Why the message's files were refused at Send (sendInChannel): nothing was sent or uploaded.
+                if (f.why) chip.appendChild(el('span', 'chat-chip-why', f.why));
                 const x = button('chat-chip-x', null, 'x', `Remove ${f.name}`);
                 x.addEventListener('click', () => { this.files.splice(i, 1); this.renderChips(); this.updateSend(); });
                 chip.appendChild(x);
@@ -1568,6 +1577,7 @@
             if (!text && !this.files.length) return;
             if (text.length > setting('max_message_length', 4000)) return;
             if (this.files.some((f) => f.uploading)) { showToast('Wait for the upload to finish, then send.', 'info'); return; }
+            if (this.files.length && inChannel(this)) { await sendInChannel(this, text); return; }
             const extra = { replyTo: this.replyTo, files: this.files.slice(), passwords: Object.assign({}, this.passwords) };
             this.input.value = '';
             this.replyTo = null;
@@ -1902,14 +1912,15 @@
 
     // What a drag over a conversation would add to the message being written: a file of the vault beside it
     // ('vault'), files from the computer ('computer'), or nothing (null). Nothing while no conversation is open, while
-    // a message is being edited, where the person cannot write or files are turned off, and in a room's channel. A
+    // a message is being edited, where the person cannot write or files are turned off; in a room's channel, what
+    // channelDropKind says. A
     // drag that started in the page (a picture in a message) is never files from the computer (app.js
     // dragHasComputerFiles); what is not taken here, the page's guard (app.js guardPageDrops) makes do nothing.
     function dropKind(view, e) {
         if (!view.id || view.editing || view.input.disabled || view.composer.hidden) return null;
         if (!setting('attachments', true)) return null;
         const c = conv(view.id);
-        if (c && c.room_id) return null;
+        if (c && c.room_id) return channelDropKind(view, e);
         const types = Array.from((e.dataTransfer && e.dataTransfer.types) || []);
         if (window.ChatPicker && types.includes(window.ChatPicker.TYPE)) return 'vault';
         if (typeof dragHasComputerFiles === 'function' && dragHasComputerFiles(e)) return 'computer';
@@ -2015,7 +2026,7 @@
         const b = view.vaultBtn;
         if (!b) return;
         const c = view.id ? conv(view.id) : null;
-        b.hidden = !view.vaultHost || !setting('attachments', true) || !!view.editing || !!(c && c.room_id);
+        b.hidden = !view.vaultHost || !setting('attachments', true) || !!view.editing || !!(c && c.room_id && !inChannel(view));
         const open = !!(view.vaultHost && view.vaultHost.isOpen());
         b.setAttribute('aria-expanded', String(open));
         b.classList.toggle('is-on', open);
@@ -2065,6 +2076,285 @@
         if (host) host.hidden = true;
         const shell = document.querySelector('#chats-section .chat-shell');
         if (shell) shell.classList.remove('vault-open');
+    }
+
+    // ------------------------------------------------------------------ files in a room's channel
+    //
+    // A channel's message points at files of the room's vaults where they are (no copy): its own vault ("Channel
+    // files") and the room's vaults, listed in the panel beside it. Files from this computer become chips and go up
+    // only at Send, in order, each step only once the one before has passed: the check (nothing is uploaded or written
+    // when it refuses, and the chips say why), the channel's vault (got, or made the first time), the uploads (under a
+    // free name, never replacing a file), the message. A message that fails after its files went up keeps them in the
+    // channel's files; Try again sends the message with them.
+
+    const CHANNEL_VAULT_KEY = 'dockvault.rooms.vault';
+    const NAME_TAKEN = /already exists/i;
+
+    // The view shows a room's channel, with the room's files beside it (mountChannel).
+    function inChannel(view) {
+        const c = view && view.id ? conv(view.id) : null;
+        return !!(c && c.room_id && view.vaultHost && view.vaultHost.channel);
+    }
+
+    // What the room says of the channel shown: whether it is open, its vaults this person reaches, and the channel's
+    // own vault among them (none until someone adds the first file).
+    async function loadChannelInfo(view) {
+        const c = view && view.id ? conv(view.id) : null;
+        if (!c || !c.room_id) return null;
+        const id = view.id;
+        let info;
+        try {
+            const enc = encodeURIComponent;
+            const [room, out] = await Promise.all([api(`/rooms/${enc(c.room_id)}`), api(`/rooms/${enc(c.room_id)}/vaults`)]);
+            const vaults = (out && out.vaults) || [];
+            info = { id, room_id: String(c.room_id), open: !!(room && room.state === 'active'), vaults,
+                own: vaults.find((v) => String(v.channel_id) === id) || null };
+        } catch (_) {
+            info = { id, room_id: String(c.room_id), open: false, vaults: [], own: null };
+        }
+        if (view.id !== id) return null;
+        view.channelInfo = info;
+        view.updateSend();
+        return info;
+    }
+
+    // Files from this computer can go into the channel's vault: the room is open, and the person adds files to it,
+    // or it is not made yet (the check at Send says when they cannot make it).
+    function channelTakesUploads(view) {
+        const info = view.channelInfo;
+        if (!inChannel(view) || !info || info.id !== view.id || !info.open) return false;
+        return info.own ? !!info.own.can_add : true;
+    }
+
+    function channelDropKind(view, e) {
+        if (!inChannel(view)) return null;
+        const types = Array.from((e.dataTransfer && e.dataTransfer.types) || []);
+        if (window.ChatPicker && types.includes(window.ChatPicker.TYPE)) return 'vault';
+        if (channelTakesUploads(view) && typeof dragHasComputerFiles === 'function' && dragHasComputerFiles(e)) return 'computer';
+        return null;
+    }
+
+    // The paperclip in a channel: the room's files beside the conversation, and files from this computer where they
+    // can go. null outside a channel.
+    function channelAttachMenu(view) {
+        if (!inChannel(view)) return null;
+        return [
+            { label: 'From the room’s files', icon: 'vault', run: () => view.vaultHost.toggle(view, true) },
+            channelTakesUploads(view) && { label: 'Upload from this computer', icon: 'upload', run: () => view.fileInput.click() },
+        ];
+    }
+
+    // Files from this computer, as chips of the message: nothing goes up before Send.
+    function addComputerFiles(view, list) {
+        if (!channelTakesUploads(view)) { showToast('You cannot add files to this channel’s files.', 'info'); return; }
+        const most = setting('max_files_per_message', 10);
+        const room = most - view.files.length;
+        if (room <= 0) { showToast(`A message carries at most ${most} files.`, 'info'); return; }
+        const take = list.slice(0, room);
+        if (list.length > room) showToast(`A message carries at most ${most} files: ${room} added.`, 'info');
+        take.forEach((f) => view.files.push({ key: newClientId(), local: f, name: f.name, size: f.size, mime: f.type || '' }));
+        view.renderChips();
+        view.addedLine.textContent = '';
+        const said = take.length === 1 ? `Added ${take[0].name} to your message` : `Added ${take.length} files to your message`;
+        setTimeout(() => { view.addedLine.textContent = said; }, 30);
+    }
+
+    async function sendInChannel(view, text) {
+        const id = view.id;
+        const c = conv(id);
+        const chips = view.files.slice();
+        const ups = chips.filter((f) => f.local);
+        if (view.checking) return;          // Enter again while the check runs sends nothing twice
+        chips.forEach((f) => { delete f.why; });
+        view.sendBtn.disabled = true;
+        view.checking = true;
+        try {
+            await api(`/chat/conversations/${encodeURIComponent(id)}/files/check`, {
+                method: 'POST',
+                body: JSON.stringify({
+                    files: chips.filter((f) => !f.local).map((f) => ({ vault_id: f.vault_id, file_id: f.file_id })),
+                    uploads: ups.length, upload_bytes: ups.reduce((n, f) => n + (f.size || 0), 0),
+                }),
+            });
+        } catch (e) {
+            const why = (e && e.message) || 'These files cannot be sent here.';
+            chips.forEach((f) => { f.why = why; });
+            if (view.id === id) {
+                view.renderChips();
+                view.addedLine.textContent = '';
+                setTimeout(() => { view.addedLine.textContent = why; }, 30);
+            }
+            return;
+        } finally {
+            view.checking = false;
+            if (view.id === id) view.updateSend();
+        }
+        if (view.id !== id) return;
+        const extra = { replyTo: view.replyTo, files: chips,
+            prepare: ups.length ? (local, body) => uploadIntoChannel(c.room_id, id, chips, local, body) : null };
+        view.input.value = '';
+        view.replyTo = null;
+        view.files = view.files.filter((f) => !chips.includes(f));      // one added while the check ran stays
+        view.renderBanner();
+        view.renderChips();
+        view.autosize();
+        view.stuckToBottom = true;
+        await send(id, text, extra);
+    }
+
+    // Before a channel's message is posted: its files from this computer into the channel's vault's top folder,
+    // then the message's files in the order of its chips. A file already up (a Try again) is not sent again; the
+    // first that fails stops the message, which keeps Try again (send, retry).
+    async function uploadIntoChannel(roomId, cid, chips, local, body) {
+        const shown = (chip) => (local.files || []).find((x) => x.id === 'local-' + (chip.file_id || chip.key)) || {};
+        const say = () => emit('messages', cid);
+        const left = chips.filter((chip) => chip.local && !chip.sentAs);
+        if (left.length) {
+            left.forEach((chip) => Object.assign(shown(chip), { state: 'sending', note: 'Uploading…' }));
+            say();
+            let outcomes;
+            try {
+                if (typeof uploadManager === 'undefined' || typeof uploadManager.enqueueNamed !== 'function') {
+                    throw new Error('Uploading is not available here.');
+                }
+                const enc = encodeURIComponent;
+                const vault = await api(`/rooms/${enc(roomId)}/channels/${enc(cid)}/vault`, { method: 'POST' });
+                const taken = await namesIn(vault.id);
+                outcomes = await Promise.all(left.map((chip) => uploadOne(vault.id, chip, taken)));
+                outcomes.forEach((o) => { if (o.file) o.vault_id = vault.id; });
+            } catch (e) {
+                const why = (e && e.message) || 'The file could not be uploaded.';
+                left.forEach((chip) => Object.assign(shown(chip), { state: 'failed', note: why }));
+                say();
+                throw e;
+            }
+            let why = null;
+            outcomes.forEach((o, i) => {
+                const chip = left[i];
+                if (o.file) {
+                    chip.sentAs = { vault_id: o.vault_id, file_id: o.file.id };
+                    Object.assign(shown(chip), { name: o.file.name, state: 'sending', note: 'Already in Channel files' });
+                } else {
+                    why = why || o.why;
+                    Object.assign(shown(chip), { state: 'failed', note: o.why });
+                }
+            });
+            say();
+            if (outcomes.some((o) => o.file)) channelFilesChanged(cid);
+            if (why) throw new Error(why);
+        }
+        body.files = chips.map((f) => (f.local ? f.sentAs : { vault_id: f.vault_id, file_id: f.file_id }));
+    }
+
+    // The channel's files changed (a file went up): the panel and what the composer offers follow.
+    function channelFilesChanged(cid) {
+        const view = S.channelView;
+        if (!view || view.id !== cid) return;
+        loadChannelInfo(view).then(() => { if (channelPanel && view.id === cid) channelPanel.refresh(); });
+    }
+
+    // The names in a vault's top folder (an upload never takes one of them).
+    async function namesIn(vaultId) {
+        try {
+            const root = await api(`/vaults/${encodeURIComponent(vaultId)}/files`);
+            return new Set(((root && root.items) || []).map((i) => i.name));
+        } catch (_) {
+            return new Set();
+        }
+    }
+
+    // One file through the vault's own uploader, under a free name; a name taken while it went up is tried once
+    // more, under the next free one. {file: {id, name}} or {why}.
+    function uploadOne(vaultId, chip, taken) {
+        return new Promise((resolve) => {
+            let tries = 0;
+            const go = () => {
+                tries += 1;
+                const name = typeof uniqueUploadName === 'function' ? uniqueUploadName(chip.name, taken) : chip.name;
+                taken.add(name);
+                uploadManager.enqueueNamed([{ file: chip.local, name, watch: {
+                    done: (up) => resolve(up && up.id ? { file: { id: up.id, name: up.name || name } }
+                        : { why: 'The file could not be uploaded.' }),
+                    failed: (why) => {
+                        if (tries < 2 && NAME_TAKEN.test(String(why || ''))) {
+                            namesIn(vaultId).then((names) => { names.forEach((n) => taken.add(n)); go(); });
+                            return;
+                        }
+                        resolve({ why: why || 'The file could not be uploaded.' });
+                    },
+                } }], { vaultId, folderId: null });
+            };
+            go();
+        });
+    }
+
+    // The room's files beside a channel: a right column on a wide screen, an overlay on a medium one, a sheet on a
+    // phone (static/css/chat.css), in the channel's own part of the page (static/js/rooms.js showChannel).
+    let channelPanel = null;
+
+    function channelParts(root) {
+        if (root._chatParts && root._chatParts.conv.parentNode === root) return root._chatParts;
+        root.replaceChildren();
+        root.classList.add('chat-channel-shell');
+        const convEl = el('div', 'chat-channel-conv');
+        const panel = el('aside', 'chat-vault-panel');
+        panel.id = 'chat-channel-vault-panel';
+        panel.hidden = true;
+        root.append(convEl, panel);
+        root._chatParts = { root, conv: convEl, panel };
+        return root._chatParts;
+    }
+
+    function channelVaultHost(parts) {
+        return {
+            channel: true,
+            panelId: parts.panel.id,
+            isOpen: () => !parts.panel.hidden,
+            toggle: (view, on) => {
+                const open = on === undefined ? parts.panel.hidden : !!on;
+                setChannelPanel(view, parts, open);
+                if (open) setTimeout(() => { const f = parts.panel.querySelector('.chat-vault-close'); if (f) f.focus(); }, 0);
+            },
+        };
+    }
+
+    function setChannelPanel(view, parts, on, quiet) {
+        if (!window.ChatPicker) on = false;
+        if (on && !channelPanel) {
+            channelPanel = window.ChatPicker.mount(parts.panel, {
+                title: 'Room files',
+                homeLabel: 'Room files',
+                sources: () => channelSources(view),
+                onAdd: (f) => addVaultFile(view, f),
+                onClose: () => {
+                    setChannelPanel(view, parts, false);
+                    if (view.vaultBtn && !view.vaultBtn.hidden) view.vaultBtn.focus();
+                },
+            });
+        }
+        parts.panel.hidden = !on;
+        parts.root.classList.toggle('vault-open', !!on);
+        if (on && channelPanel) channelPanel.open();
+        if (!quiet) { try { localStorage.setItem(CHANNEL_VAULT_KEY, on ? 'open' : 'closed'); } catch (_) {} }
+        syncVaultButton(view);
+    }
+
+    // The panel's sections in a channel: its own vault, then the room's vaults (never another channel's, which the
+    // room does not list to people outside it and a message here may not point at).
+    async function channelSources(view) {
+        const info = await loadChannelInfo(view);
+        if (!info) return [];
+        const row = (v, name) => ({ id: v.id, name, type: 'standard', has_password: false, file_count: v.files,
+            note: v.can_download === false ? 'View only' : '' });
+        return [
+            { title: 'This channel', empty: 'No files in this channel yet', vaults: info.own ? [row(info.own, 'Channel files')] : [] },
+            { title: 'Room vaults', vaults: info.vaults.filter((v) => !v.channel_id).map((v) => row(v, v.name || 'Room files')) },
+        ];
+    }
+
+    function forgetChannelPanel() {
+        if (channelPanel) channelPanel.forget();
+        channelPanel = null;
     }
 
     // ------------------------------------------------------------------ the page
@@ -3133,10 +3423,23 @@
         const id = String(channel.id);
         S.channels.set(id, Object.assign({}, S.channels.get(id) || {}, channel));
         S.byId.set(id, S.channels.get(id));
-        if (S.channelView && S.channelView.root !== root) { S.channelView.destroy(); S.channelView = null; }
-        if (!S.channelView) S.channelView = new ConversationView(root, {});
-        S.channelView.show(id);
-        return S.channelView;
+        // The conversation, and the room's files beside it.
+        const parts = channelParts(root);
+        if (S.channelView && S.channelView.root !== parts.conv) {
+            S.channelView.destroy();
+            S.channelView = null;
+            forgetChannelPanel();
+        }
+        if (!S.channelView) S.channelView = new ConversationView(parts.conv, { vault: channelVaultHost(parts) });
+        const view = S.channelView;
+        view.channelInfo = null;
+        view.show(id);
+        let open = false;
+        try { open = localStorage.getItem(CHANNEL_VAULT_KEY) === 'open'; } catch (_) { open = false; }
+        forgetChannelPanel();               // the files of the channel shown, never the one before
+        setChannelPanel(view, parts, open && setting('attachments', true), true);
+        loadChannelInfo(view);
+        return view;
     }
 
     function unmountChannel() {
@@ -3144,6 +3447,7 @@
         S.channelView.show(null);
         S.channelView.destroy();
         S.channelView = null;
+        forgetChannelPanel();
     }
 
     window.Chat = { start, openPage, reset, openFloat, openConversation, want, mountChannel, unmountChannel, _state: S };

@@ -8,8 +8,10 @@
  *       A dialog: tick files, across folders and vaults, up to the most a message may carry (the paperclip's
  *       "From your vaults").
  *
- *   ChatPicker.mount(el, {onAdd, onClose, title}) -> {open(), refresh(), forget()}
+ *   ChatPicker.mount(el, {onAdd, onClose, title, sources, homeLabel}) -> {open(), refresh(), forget()}
  *       A panel beside the conversation: each file has an Add button, and its row can be dragged into the message.
+ *       ``sources()``: in place of the person's vaults, a promise of sections [{title, empty, vaults}] (a room's
+ *       channel: its own vault and the room's vaults; static/js/chat.js).
  *       ``onAdd({vault_id, file_id, name, size, mime, password})`` adds it. A dragged row carries only a random token
  *       of type ChatPicker.TYPE; ChatPicker.dragged(token) gives the file back while the drag lasts, in this page
  *       only. Nothing else (no name, no id) goes with the drag, so a row dropped on another page or program gives it
@@ -103,7 +105,7 @@
             const nav = ui.crumbs;
             nav.replaceChildren();
             if (o.home !== false) {
-                const home = el('button', 'chat-crumb', 'Vaults');
+                const home = el('button', 'chat-crumb', o.homeLabel || 'Vaults');
                 home.type = 'button';
                 home.addEventListener('click', go(() => showVaults()));
                 nav.appendChild(home);
@@ -129,6 +131,7 @@
             crumbs();
             placed();
             const mine = ++B.seq;
+            if (o.sources) return showSources(mine);
             message('Loading your vaults…');
             let vaults = [];
             try {
@@ -148,6 +151,42 @@
             settle();
         }
 
+        // The vaults ``o.sources`` gives, in their sections, each under its title; a section with none says so
+        // (its ``empty``), or is left out when it has no such words.
+        async function showSources(mine) {
+            message('Loading…');
+            let sections = [];
+            try {
+                sections = await o.sources();
+            } catch (e) {
+                if (!live() || mine !== B.seq) return;
+                message('These files could not be read.', e && e.message);
+                settle();
+                return;
+            }
+            if (!live() || mine !== B.seq) return;
+            const shown = (sections || []).filter((sec) => (sec.vaults && sec.vaults.length) || sec.empty);
+            if (!shown.length) { message('No files here yet.'); settle(); return; }
+            // Each section is a group of its own list: the panel's list holds the groups, not rows.
+            ui.list.replaceChildren();
+            ui.list.setAttribute('role', 'presentation');
+            shown.forEach((sec) => {
+                const group = el('div', 'chat-picker-group');
+                group.setAttribute('role', 'group');
+                group.setAttribute('aria-label', sec.title);
+                const head = el('div', 'chat-picker-section', sec.title);
+                head.setAttribute('aria-hidden', 'true');
+                const rows = el('div', 'chat-picker-rows');
+                rows.setAttribute('role', 'list');
+                if (sec.vaults && sec.vaults.length) sec.vaults.forEach((v) => rows.appendChild(vaultRow(v)));
+                else rows.appendChild(el('p', 'chat-picker-none', sec.empty));
+                group.append(head, rows);
+                ui.list.appendChild(group);
+            });
+            placed();
+            settle();
+        }
+
         function vaultRow(v) {
             const zk = v.type === 'zero_knowledge';
             const row = el('button', 'chat-picker-row chat-picker-vault' + (zk ? ' is-blocked' : ''));
@@ -161,6 +200,7 @@
             if (zk) bits.push('Zero-knowledge vault: its files can be sent only after downloading them');
             else if (v.has_password) bits.push('Asks for its password');
             if (Number.isInteger(v.file_count) && !zk) bits.push(v.file_count === 1 ? '1 file' : `${v.file_count} files`);
+            if (v.note) bits.push(v.note);
             text.appendChild(el('span', 'chat-picker-sub', bits.join(' · ')));
             row.appendChild(text);
             if (zk) row.disabled = true;
@@ -212,6 +252,7 @@
                 return;
             }
             if (!live() || mine !== B.seq) return;
+            ui.list.setAttribute('role', 'list');
             let items = ((out && out.items) || []).filter((i) => !i.in_progress);
             if (o.mode === 'folder') items = items.filter((i) => i.type === 'folder');
             items.sort((a, b) => (a.type === 'folder' ? 0 : 1) - (b.type === 'folder' ? 0 : 1) || String(a.name).localeCompare(String(b.name)));
@@ -478,7 +519,7 @@
         close.addEventListener('click', () => { if (o.onClose) o.onClose(); });
         head.append(title, close);
         const crumbs = el('nav', 'chat-picker-crumbs chat-vault-crumbs');
-        crumbs.setAttribute('aria-label', 'Where you are in your vaults');
+        crumbs.setAttribute('aria-label', o.sources ? 'Where you are in these files' : 'Where you are in your vaults');
         const body = el('div', 'chat-vault-body');
         const list = el('div', 'chat-picker-list');
         list.setAttribute('role', 'list');
@@ -498,6 +539,8 @@
             passwords: {},
             draggable: () => !narrow(),
             onAdd: (f) => { if (o.onAdd) o.onAdd(f); },
+            sources: o.sources || null,
+            homeLabel: o.homeLabel || null,
         });
         let started = false;
         return {

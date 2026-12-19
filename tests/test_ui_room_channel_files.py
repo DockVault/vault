@@ -1,0 +1,415 @@
+"""UI: files in a secure room's channel (static/js/chat.js mountChannel and its channel's files, chat-picker.js).
+
+  * the room's files beside a channel (docked on a wide screen, over the conversation on a medium one, a sheet on a
+    phone), in two sections: This channel (its own vault, "No files in this channel yet" until it has one) and Room
+    vaults; never the person's own vaults; opening it never makes the channel's vault; it stays open or closed;
+  * a file dragged from either section, or added with its button, is sent as a pointer to the file where it is:
+    every member sees the card, and nothing is copied;
+  * a file from the computer goes up only at Send, in order: the check, the channel's vault (made then), the upload
+    under a free name (never replacing a file), the message;
+  * the check refusing: nothing is uploaded or written, and the chips say why;
+  * a message that fails after its file went up: the message keeps Try again, the card says the file is already in
+    the channel's files, and Try again sends the message without uploading it again;
+  * someone from outside in a read-only channel vault is offered no file from the computer, by drop or by the
+    paperclip, and may still send a pointer to a file they can view.
+"""
+import base64
+import re
+import time
+import uuid
+
+import pytest
+from playwright.sync_api import Page, expect
+
+from _chat_settings_live import put_chat_setting
+from conftest import ApiClient, BASE_URL, unique
+
+pytestmark = pytest.mark.ui
+
+# A 1x1 PNG.
+PIXEL = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+
+# A file from the computer dragged over the channel and let go there. Returns whether the page took the dragover and
+# the drop (cancelled them) and showed its veil.
+DROP = """([name]) => {
+    const dt = new DataTransfer();
+    dt.items.add(new File(['dropped bytes'], name, {type: 'text/plain'}));
+    const at = document.querySelector('#rooms-section .chat-scroll');
+    const over = new DragEvent('dragover', {bubbles: true, cancelable: true, dataTransfer: dt});
+    at.dispatchEvent(over);
+    const veil = !!document.querySelector('#rooms-section .chat-drop-veil:not([hidden])');
+    const drop = new DragEvent('drop', {bubbles: true, cancelable: true, dataTransfer: dt});
+    at.dispatchEvent(drop);
+    return {over: over.defaultPrevented, drop: drop.defaultPrevented, veil};
+}"""
+
+PANEL = "#chat-channel-vault-panel"
+MESSAGES = re.compile(r".*/chat/conversations/[0-9a-f-]{36}/messages$")
+
+
+def _ok(r, code=200):
+    assert r.status_code == code, (r.status_code, r.text)
+    return r.json()
+
+
+def _login(page: Page, user):
+    page.goto("/")
+    expect(page.locator("#login-screen")).to_be_visible()
+    page.fill("#username", user["_username"])
+    page.fill("#password", user["_password"])
+    page.click("#login-form button[type=submit]")
+    expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
+
+
+@pytest.fixture
+def people(admin):
+    made = []
+
+    def make(first="ada", *, role="user", domain="example.com"):
+        name = unique(first)
+        user = admin.create_user(username=name, role=role, email=f"{name}@{domain}")
+        made.append(user["id"])
+        if role == "user":
+            r = admin.post(f"/permissions/users/{user['id']}/grant", json={"endpoint_group": "ROOM_CREATE"})
+            assert r.status_code == 200, (r.status_code, r.text)
+        c = ApiClient(BASE_URL)
+        c.login(user["_username"], user["_password"])
+        return c, user
+
+    yield make
+    for uid in made:
+        try:
+            admin.delete_user(uid)
+        except Exception:  # noqa: BLE001 -- best-effort cleanup
+            pass
+
+
+@pytest.fixture
+def errors(page: Page):
+    seen = []
+    page.on("console", lambda m: seen.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: seen.append(str(e)))
+    return seen
+
+
+def _room(owner, member, name):
+    room = _ok(owner.post("/rooms", json={"name": name}))
+    _ok(owner.post(f"/rooms/{room['id']}/members", json={"user_id": member["id"], "role": "member"}))
+    return room
+
+
+def _channel_vault(c, room):
+    return _ok(c.post(f"/rooms/{room['id']}/channels/{room['general_id']}/vault", json={}))["id"]
+
+
+def _channel_vault_of(c, room):
+    found = [v for v in _ok(c.get(f"/rooms/{room['id']}/vaults"))["vaults"] if v["channel_id"] == room["general_id"]]
+    return found[0]["id"] if found else None
+
+
+def _upload(c, vault_id, name, body=b"made up", mime="text/plain"):
+    _ok(c.post(f"/vaults/{vault_id}/files", files=[("files", (name, body, mime))]))
+    return _names(c, vault_id)[name]
+
+
+def _names(c, vault_id):
+    return {i["name"]: i["id"] for i in _ok(c.get(f"/vaults/{vault_id}/files"))["items"] if i.get("type") != "folder"}
+
+
+def _files_seen(c, room, text):
+    for m in _ok(c.get(f"/chat/conversations/{room['general_id']}/messages"))["messages"]:
+        if m.get("text") == text:
+            return [(f["name"], f["state"], f["available"]) for f in m.get("files") or []]
+    return None
+
+
+def _open_room(page: Page, name):
+    expect(page.locator("#nav-rooms")).to_be_visible(timeout=10000)
+    page.click("#nav-rooms")
+    expect(page.locator("#rooms-section")).to_be_visible()
+    page.locator(".rooms-card", has_text=name).click()
+    expect(page.locator("#rooms-section .chat-input")).to_be_visible(timeout=15000)
+
+
+def _open_panel(page: Page):
+    page.locator("#rooms-section .chat-vault-toggle").click()
+    panel = page.locator(PANEL)
+    expect(panel).to_be_visible()
+    return panel
+
+
+def _section(panel, title):
+    return panel.locator(f'.chat-picker-group[aria-label="{title}"]')
+
+
+def _sent(page: Page, text):
+    row = page.locator("#rooms-section .chat-row.is-mine", has_text=text)
+    expect(row.locator(".chat-file").first).to_be_visible(timeout=20000)
+    return row
+
+
+def _requests(page: Page):
+    """What the page asks, in order: the check, the channel's vault, an upload started, a message posted."""
+    seen = []
+
+    def note(r):
+        path = r.url.split("?", 1)[0]
+        if r.method != "POST":
+            return
+        if path.endswith("/files/check"):
+            seen.append("check")
+        elif re.search(r"/rooms/[0-9a-f-]{36}/channels/[0-9a-f-]{36}/vault$", path):
+            seen.append("vault")
+        elif re.search(r"/vaults/[0-9a-f-]{36}/uploads$", path):
+            seen.append("upload")
+        elif MESSAGES.match(path):
+            seen.append("message")
+    page.on("request", note)
+    return seen
+
+
+# --------------------------------------------------------------------------- the room's files beside a channel
+
+def test_room_files_beside_a_channel_are_sent_where_they_are(page: Page, people, errors):
+    ada, ada_u = people("ada")
+    bob, bob_u = people("bob")
+    room = _room(ada, bob_u, unique("Falcon deal"))
+    cvault = _channel_vault(ada, room)
+    terms = _upload(ada, cvault, "terms.txt", b"the terms")
+    rvaults = _ok(ada.post(f"/rooms/{room['id']}/vaults", json={"name": "Deal papers"}))["vaults"]
+    rvault = [v for v in rvaults if v["name"] == "Deal papers"][0]["id"]
+    deck = _upload(ada, rvault, "deck.pdf", b"%PDF-1.4 made up", "application/pdf")
+    own = ada.create_vault(name=unique("Private"))
+    page.set_viewport_size({"width": 1440, "height": 900})
+    _login(page, ada_u)
+    _open_room(page, room["name"])
+    expect(page.locator('#rooms-section .chat-tool[aria-label="Attach files"]')).to_be_visible()
+
+    panel = _open_panel(page)
+    view = page.locator("#rooms-section .rooms-channel-view").bounding_box()
+    box = panel.bounding_box()
+    conv = page.locator("#rooms-section .chat-channel-conv").bounding_box()
+    assert abs((box["x"] + box["width"]) - (view["x"] + view["width"])) <= 2 and box["width"] >= 300, (box, view)
+    assert conv["x"] + conv["width"] <= box["x"] + 1, (conv, box)          # beside the conversation, not over it
+    expect(_section(panel, "This channel").locator(".chat-picker-vault", has_text="Channel files")).to_be_visible()
+    expect(_section(panel, "Room vaults").locator(".chat-picker-vault", has_text="Deal papers")).to_be_visible()
+    expect(panel).not_to_contain_text(own["name"])                          # never the person's own vaults
+    expect(panel).not_to_contain_text("Your vaults")
+
+    _section(panel, "This channel").locator(".chat-picker-vault", has_text="Channel files").click()
+    row = panel.locator(".chat-vault-file", has_text="terms.txt")
+    expect(row).to_be_visible()
+    row.drag_to(page.locator("#rooms-section .chat-scroll"))
+    expect(page.locator("#rooms-section .chat-chip", has_text="terms.txt")).to_be_visible()
+    panel.locator(".chat-crumb", has_text="Room files").click()
+    _section(panel, "Room vaults").locator(".chat-picker-vault", has_text="Deal papers").click()
+    panel.locator(".chat-vault-file", has_text="deck.pdf").locator(".chat-vault-add").click()
+    expect(page.locator("#rooms-section .chat-chip", has_text="deck.pdf")).to_be_visible()
+
+    seen = _requests(page)
+    text = page.locator("#rooms-section .chat-input")
+    text.fill("for the call")
+    text.press("Enter")
+    mine = _sent(page, "for the call")
+    expect(mine.locator(".chat-file-name", has_text="terms.txt")).to_be_visible()
+    expect(mine.locator(".chat-file-name", has_text="deck.pdf")).to_be_visible()
+    assert seen == ["check", "message"], seen                               # nothing to upload, no vault asked
+    assert sorted(_files_seen(bob, room, "for the call")) == [("deck.pdf", "ref", True), ("terms.txt", "ref", True)]
+    assert _names(ada, cvault) == {"terms.txt": terms} and _names(ada, rvault) == {"deck.pdf": deck}   # no copy
+
+    # The panel stays open from one visit to the next, and closed once closed.
+    page.reload()
+    _open_room(page, room["name"])
+    expect(page.locator(PANEL)).to_be_visible()
+    page.locator(PANEL).locator(".chat-vault-close").click()
+    expect(page.locator(PANEL)).to_be_hidden()
+    page.reload()
+    _open_room(page, room["name"])
+    expect(page.locator(PANEL)).to_be_hidden()
+    assert errors == []
+
+
+def test_room_files_as_an_overlay_and_as_a_phones_sheet(page: Page, people, errors):
+    ada, ada_u = people("ada")
+    _bob, bob_u = people("bob")
+    room = _room(ada, bob_u, unique("Heron deal"))
+    page.set_viewport_size({"width": 1000, "height": 800})
+    _login(page, ada_u)
+    _open_room(page, room["name"])
+    panel = _open_panel(page)
+    view = page.locator("#rooms-section .rooms-channel-view").bounding_box()
+    box = panel.bounding_box()
+    assert box["x"] > view["x"] + 50 and abs((box["x"] + box["width"]) - (view["x"] + view["width"])) <= 2, (box, view)
+    expect(page.locator("#rooms-section .chat-input")).to_be_visible()     # the message box stays in sight beside it
+    expect(_section(panel, "This channel")).to_contain_text("No files in this channel yet")
+    assert _channel_vault_of(ada, room) is None                             # opening the panel made no vault
+    page.keyboard.press("Escape")
+    expect(panel).to_be_hidden()
+
+    page.set_viewport_size({"width": 390, "height": 844})
+    panel = _open_panel(page)
+    view = page.locator("#rooms-section .rooms-channel-view").bounding_box()
+    box = panel.bounding_box()
+    assert abs(box["x"] - view["x"]) <= 2 and abs(box["width"] - view["width"]) <= 2, (box, view)
+    assert errors == []
+
+
+# --------------------------------------------------------------------------- files from the computer
+
+def test_a_file_from_the_computer_goes_up_only_at_send_under_a_free_name(page: Page, people, errors):
+    ada, ada_u = people("ada")
+    bob, bob_u = people("bob")
+    room = _room(ada, bob_u, unique("Osprey deal"))
+    page.set_viewport_size({"width": 1440, "height": 900})
+    _login(page, ada_u)
+    _open_room(page, room["name"])
+    panel = _open_panel(page)
+    seen = _requests(page)
+
+    took = page.evaluate(DROP, ["notes.txt"])
+    assert took == {"over": True, "drop": True, "veil": True}, took
+    expect(page.locator("#rooms-section .chat-chip", has_text="notes.txt")).to_be_visible()
+    page.wait_for_timeout(1000)
+    assert seen == [] and _channel_vault_of(ada, room) is None              # nothing before Send
+    expect(_section(panel, "This channel")).to_contain_text("No files in this channel yet")
+    text = page.locator("#rooms-section .chat-input")
+    text.fill("first notes")
+    text.press("Enter")
+    first = _sent(page, "first notes")
+    expect(first.locator(".chat-file-name", has_text="notes.txt")).to_be_visible()
+    expect(page.locator("#rooms-section .chat-failed")).to_have_count(0)
+    assert seen == ["check", "vault", "upload", "message"], seen
+    cvault = _channel_vault_of(ada, room)
+    names = _names(ada, cvault)
+    assert list(names) == ["notes.txt"], names
+    assert _files_seen(bob, room, "first notes") == [("notes.txt", "ref", True)]
+    expect(_section(panel, "This channel").locator(".chat-picker-vault", has_text="Channel files")).to_be_visible()
+
+    # The same name again: a free name, and the first file is still the one it was.
+    took = page.evaluate(DROP, ["notes.txt"])
+    assert took["drop"], took
+    text.fill("second notes")
+    text.press("Enter")
+    second = _sent(page, "second notes")
+    expect(second.locator(".chat-file-name", has_text="notes - 1.txt")).to_be_visible()
+    after = _names(ada, cvault)
+    assert after == {"notes.txt": names["notes.txt"], "notes - 1.txt": after["notes - 1.txt"]}, after
+    assert _files_seen(bob, room, "second notes") == [("notes - 1.txt", "ref", True)]
+    assert errors == []
+
+
+@pytest.fixture
+def attachments_back(admin):
+    yield
+    put_chat_setting(admin, "chat_attachments_enabled", True)
+
+
+def test_the_check_refusing_uploads_nothing_and_the_chips_say_why(page: Page, people, admin, errors, attachments_back):
+    ada, ada_u = people("ada")
+    bob, bob_u = people("bob")
+    room = _room(ada, bob_u, unique("Plover deal"))
+    page.set_viewport_size({"width": 1440, "height": 900})
+    _login(page, ada_u)
+    _open_room(page, room["name"])
+    seen = _requests(page)
+    assert page.evaluate(DROP, ["plan.txt"])["drop"]
+    expect(page.locator("#rooms-section .chat-chip", has_text="plan.txt")).to_be_visible()
+
+    _ok(put_chat_setting(admin, "chat_attachments_enabled", False))
+    why, end = None, time.monotonic() + 20      # each web process reads a changed setting within its refresh interval
+    while time.monotonic() < end:
+        r = ada.post(f"/chat/conversations/{room['general_id']}/files/check",
+                     json={"files": [], "uploads": 1, "upload_bytes": 13})
+        if r.status_code == 403:
+            why = r.json()["detail"]
+            break
+        time.sleep(1)
+    assert why, "the setting did not reach the web process"
+
+    text = page.locator("#rooms-section .chat-input")
+    text.fill("the plan")
+    text.press("Enter")
+    expect(page.locator("#rooms-section .chat-chip", has_text="plan.txt").locator(".chat-chip-why")).to_have_text(why)
+    page.wait_for_timeout(800)
+    assert seen == ["check"], seen                                          # nothing uploaded, made or posted
+    assert _channel_vault_of(ada, room) is None
+    assert _files_seen(bob, room, "the plan") is None
+    assert text.input_value() == "the plan"                                 # the message is still there to send
+    assert [e for e in errors if "403" not in e] == []                      # the browser's line for the refusal
+
+
+def test_a_message_that_fails_after_its_upload_is_sent_again_without_uploading(page: Page, people, errors):
+    ada, ada_u = people("ada")
+    bob, bob_u = people("bob")
+    room = _room(ada, bob_u, unique("Tern deal"))
+    page.set_viewport_size({"width": 1440, "height": 900})
+    _login(page, ada_u)
+    _open_room(page, room["name"])
+    seen = _requests(page)
+    refused = []
+
+    def once(route):
+        if route.request.method == "POST" and not refused:
+            refused.append(True)
+            route.fulfill(status=409, content_type="application/json",
+                          body='{"detail": "The room is read only now."}')
+        else:
+            route.continue_()
+    page.route(MESSAGES, once)
+
+    assert page.evaluate(DROP, ["minutes.txt"])["drop"]
+    text = page.locator("#rooms-section .chat-input")
+    text.fill("minutes attached")
+    text.press("Enter")
+    failed = page.locator("#rooms-section .chat-row.is-mine", has_text="minutes attached")
+    expect(failed.locator(".chat-failed")).to_contain_text("The room is read only now.", timeout=20000)
+    expect(failed.locator(".chat-file-sub")).to_have_text("Already in Channel files")
+    cvault = _channel_vault_of(ada, room)
+    assert list(_names(ada, cvault)) == ["minutes.txt"]
+    assert seen == ["check", "vault", "upload", "message"], seen
+
+    failed.locator(".chat-failed .chat-link", has_text="Try again").click()
+    expect(page.locator("#rooms-section .chat-failed")).to_have_count(0, timeout=15000)
+    sent = _sent(page, "minutes attached")
+    expect(sent.locator(".chat-file-name", has_text="minutes.txt")).to_be_visible()
+    assert seen == ["check", "vault", "upload", "message", "message"], seen    # the message again, not the file
+    assert list(_names(ada, cvault)) == ["minutes.txt"]
+    assert _files_seen(bob, room, "minutes attached") == [("minutes.txt", "ref", True)]
+    assert [e for e in errors if "409" not in e] == []
+
+
+# --------------------------------------------------------------------------- someone from outside
+
+def test_someone_from_outside_in_a_read_only_channel_vault_gets_no_file_from_the_computer(page: Page, people, errors):
+    ada, _ada_u = people("ada")
+    dom = f"{uuid.uuid4().hex[:10]}.example"
+    eve, eve_u = people("eve", role="external", domain=dom)
+    room = _ok(ada.post("/rooms", json={"name": unique("Supplier room")}))
+    _ok(ada.post(f"/rooms/{room['id']}/allow", json={"kind": "domain", "value": dom}))
+    _ok(ada.post(f"/rooms/{room['id']}/members", json={"user_id": eve_u["id"], "role": "member"}))
+    cvault = _channel_vault(ada, room)
+    _upload(ada, cvault, "deck.png", PIXEL, "image/png")
+    _ok(ada.patch(f"/rooms/{room['id']}/vaults/{cvault}", json={"read_only": True}))
+    page.set_viewport_size({"width": 1440, "height": 900})
+    _login(page, eve_u)
+    _open_room(page, room["name"])
+
+    page.locator('#rooms-section .chat-tool[aria-label="Attach files"]').click()
+    expect(page.locator(".chat-menu-item")).to_have_text(["From the room’s files"])
+    page.keyboard.press("Escape")
+    took = page.evaluate(DROP, ["mine.txt"])
+    assert took == {"over": False, "drop": False, "veil": False}, took
+    expect(page.locator("#rooms-section .chat-chip")).to_have_count(0)
+
+    panel = _open_panel(page)
+    channel_files = _section(panel, "This channel").locator(".chat-picker-vault", has_text="Channel files")
+    expect(channel_files).to_contain_text("View only")
+    expect(panel).not_to_contain_text("Your vaults")
+    channel_files.click()
+    panel.locator(".chat-vault-file", has_text="deck.png").locator(".chat-vault-add").click()
+    text = page.locator("#rooms-section .chat-input")
+    text.fill("this one")
+    text.press("Enter")
+    _sent(page, "this one")
+    assert _files_seen(eve, room, "this one") == [("deck.png", "ref", True)]
+    assert errors == []
