@@ -23549,10 +23549,9 @@ function setupFileDragDrop() {
     if (filesTab.dataset.dropWired) return;
     filesTab.dataset.dropWired = '1';
     
-    // Prevent default drag behaviors
+    // Prevent default drag behaviors (a drop anywhere else on the page: guardPageDrops)
     ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(eventName => {
         filesTab.addEventListener(eventName, preventDefaults, false);
-        document.body.addEventListener(eventName, preventDefaults, false);
     });
     
     function preventDefaults(e) {
@@ -23577,7 +23576,9 @@ function setupFileDragDrop() {
     filesTab.addEventListener('drop', async (e) => {
         const dt = e.dataTransfer;
         const files = dt.files;
-        
+        // A picture dragged from the page (a message's, a preview's) is not a file from the computer.
+        if (!dragHasComputerFiles(e)) return;
+
         if (files.length > 0) {
             console.log(`Dropped ${files.length} file(s)`);
             showInfo(`Uploading ${files.length} file(s)...`);
@@ -23587,6 +23588,42 @@ function setupFileDragDrop() {
     
     console.log('✓ Drag-and-drop setup complete');
 }
+
+// Dragging over the page: one guard, set up when the page loads.
+//   * A file dragged from the computer and let go anywhere but a drop zone does nothing. Without this, the browser
+//     opens the file in place of the app (and a draft being written is lost); a drop zone (the Files tab, a
+//     conversation) takes the drop itself.
+//   * A drag that starts in the page (a picture in a message, selected text, a link) is never a file from the
+//     computer, even where the browser hands it over as one: dragstart marks it with DRAG_PAGE_TYPE, and a drop zone
+//     ignores the files of a drag that carries that mark. The mark travels with the drag itself, so it holds even
+//     when the element the drag started on is redrawn away and never hears its dragend.
+// It never stops an event: the zones below it see every drag as before.
+const DRAG_PAGE_TYPE = 'application/x-dockvault-page';
+const DRAG_FILE_TYPE = 'application/x-dockvault-file';
+
+function dragTypes(e) {
+    const t = e && e.dataTransfer && e.dataTransfer.types;
+    return t ? Array.from(t) : [];
+}
+
+// Whether a drag carries files from the computer: files, and no mark of a drag that started in the page.
+function dragHasComputerFiles(e) {
+    const types = dragTypes(e);
+    return types.includes('Files') && !types.includes(DRAG_PAGE_TYPE);
+}
+
+(function guardPageDrops() {
+    document.addEventListener('dragstart', (e) => {
+        try { if (e.dataTransfer) e.dataTransfer.setData(DRAG_PAGE_TYPE, '1'); } catch (_) { /* not writable */ }
+    }, true);
+    ['dragover', 'drop'].forEach((name) => document.addEventListener(name, (e) => {
+        const types = dragTypes(e);
+        if (!types.includes('Files') && !types.includes(DRAG_FILE_TYPE)) return;
+        if (e.defaultPrevented) return;         // a drop zone took it
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
+    }));
+})();
 
 // Create new folder
 async function createFolder() {

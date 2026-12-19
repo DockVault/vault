@@ -697,6 +697,7 @@
             this.stuckToBottom = true;
             this.nodes = new Map();
             this.build();
+            wireDrops(this, (opts && opts.dropZone) || root);
             S.views.add(this);
         }
 
@@ -1603,6 +1604,7 @@
             if (!url || !ic.isConnected) return;
             const img = el('img', 'chat-file-thumb');
             img.alt = '';
+            img.draggable = false;          // a picture of a message is never dragged off as a file
             img.src = url;
             ic.replaceChildren(img);
             ic.classList.add('has-thumb');
@@ -1814,6 +1816,79 @@
         }
     }
 
+    // ------------------------------------------------------------------ files dropped on a conversation
+
+    // What a drag over a conversation would add to the message being written: files from the computer ('computer'),
+    // or nothing (null). Nothing while no conversation is open, while a message is being edited, where the person
+    // cannot write or files are turned off, and in a room's channel. A drag that started in the page (a picture in a
+    // message) is never files from the computer (app.js dragHasComputerFiles); what is not taken here, the page's
+    // guard (app.js guardPageDrops) makes do nothing.
+    function dropKind(view, e) {
+        if (!view.id || view.editing || view.input.disabled || view.composer.hidden) return null;
+        if (!setting('attachments', true)) return null;
+        const c = conv(view.id);
+        if (c && c.room_id) return null;
+        if (typeof dragHasComputerFiles === 'function' && dragHasComputerFiles(e)) return 'computer';
+        return null;
+    }
+
+    // The whole conversation (``zone``) takes the drop, with a veil saying so while a drag is over it. A zone keeps
+    // its listeners when a new view is drawn into it (a room's channel opened again): they act for the latest view.
+    function wireDrops(view, zone) {
+        if (!zone) return;
+        zone._dropView = view;
+        let veil = zone.querySelector(':scope > .chat-drop-veil');
+        if (!veil) {
+            veil = el('div', 'chat-drop-veil');
+            veil.hidden = true;
+            const words = el('div', 'chat-drop-veil-inner');
+            words.append(icon('upload', 'icon'), el('span', null, 'Drop to add to your message'));
+            veil.appendChild(words);
+            zone.appendChild(veil);
+        }
+        if (zone.dataset.dropWired) return;
+        zone.dataset.dropWired = '1';
+        zone.classList.add('chat-drop-zone');
+        const shown = (on) => {
+            const v = zone.querySelector(':scope > .chat-drop-veil');
+            if (v) v.hidden = !on;
+        };
+        zone.addEventListener('dragover', (e) => {
+            if (!dropKind(zone._dropView, e)) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'copy';
+            shown(true);
+        });
+        zone.addEventListener('dragleave', (e) => {
+            if (!e.relatedTarget || !zone.contains(e.relatedTarget)) shown(false);
+        });
+        zone.addEventListener('drop', (e) => {
+            shown(false);
+            const view = zone._dropView;
+            const kind = dropKind(view, e);
+            if (!kind) return;
+            e.preventDefault();
+            takeDrop(view, kind, e);
+        });
+    }
+
+    // A drop adds its files to the message; the text box keeps the focus and the caret where they were, so the person
+    // goes on writing.
+    function takeDrop(view, kind, e) {
+        const input = view.input;
+        const at = [input.selectionStart, input.selectionEnd];
+        const keep = () => {
+            if (!input.isConnected || input.disabled) return;
+            input.focus({ preventScroll: true });
+            try { input.setSelectionRange(at[0], at[1]); } catch (_) { /* not a text field now */ }
+        };
+        if (kind === 'computer') {
+            const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
+            if (files.length) Promise.resolve(view.uploadFiles(files)).finally(keep);
+        }
+        keep();
+    }
+
     // ------------------------------------------------------------------ the page
 
     function page() { return document.getElementById('chats-section'); }
@@ -1870,7 +1945,7 @@
         top.id = 'chat-main-head';
         const body = el('div', 'chat-main-body');
         main.append(top, body);
-        pageView = new ConversationView(body, {});
+        pageView = new ConversationView(body, { dropZone: main });
         let collapsed = false;
         try { collapsed = localStorage.getItem('dockvault.chat.rail') === 'collapsed'; } catch (_) { collapsed = false; }
         setRailCollapsed(collapsed, true);

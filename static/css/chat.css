@@ -752,3 +752,18 @@ body:has(.upload-tray.open) .chat-float, body:has(#upload-tray[style*="block"]) 
     .chat-tool.chat-back { display: inline-flex; }
     .chat-emoji { right: 8px; left: 8px; width: auto; }
 }
+
+/* ---- files dropped on a conversation (chat.js wireDrops) ------------------------------- */
+.chat-drop-zone { position: relative; }
+.chat-drop-veil {
+    position: absolute; inset: 0; z-index: 2; pointer-events: none;
+    display: flex; align-items: center; justify-content: center;
+    background: color-mix(in srgb, var(--chat-canvas) 80%, transparent);
+    border: 2px dashed color-mix(in srgb, var(--brand-secondary) 70%, transparent);
+    border-radius: var(--chat-r-sm);
+}
+.chat-drop-veil[hidden] { display: none; }
+.chat-drop-veil-inner {
+    display: inline-flex; align-items: center; gap: 8px; padding: 10px 18px; border-radius: 999px;
+    background: var(--chat-panel); color: var(--text-primary); font-weight: 600; box-shadow: var(--shadow-md);
+}
