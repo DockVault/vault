@@ -1620,6 +1620,7 @@ def _attachments_for(db, me, message_ids) -> dict:
     vault_ids = {a.vault_id for a, _ in rows if a.state == "ref" and a.file_id and a.vault_id}
     vaults = {v.id: v for v in db.query(Vault).filter(Vault.id.in_(vault_ids)).all()} if vault_ids else {}
     powers = {vid: rooms.vault_powers(db, me, vault) for vid, vault in vaults.items()}
+    downloads = bool(powers) and _may_download_files(db, me)
     for a, written in rows:
         item = attachment_dict(a, written=written, now=now, me_id=me.id)
         if a.file_id in expired:
@@ -1629,7 +1630,7 @@ def _attachments_for(db, me, message_ids) -> dict:
             if not (power and power.get("read")):
                 _out_of_reach(item, gone=False)
             else:
-                item["can_download"] = bool(power.get("download"))
+                item["can_download"] = bool(power.get("download")) and downloads
                 item["vault_label"] = _vault_label(vaults[a.vault_id])
         out.setdefault(a.message_id, []).append(item)
     return out
@@ -1648,6 +1649,14 @@ def _expired_files(db, file_ids) -> set:
     if not file_ids or not file_expiry.enforcement_enabled():
         return set()
     return {r[0] for r in db.query(File.id).filter(File.id.in_(set(file_ids)), file_expiry.expired_clause()).all()}
+
+
+def _may_download_files(db, me) -> bool:
+    """Whether ``me`` may download files at all, as the download asks (the FILE_DOWNLOAD permission). Someone from
+    outside holds no permission group: in a room vault they reach, the room decides instead (vault_powers)."""
+    from app.core import rooms
+    from app.core.endpoint_permissions import endpoint_permission_denial
+    return rooms.is_external(me) or endpoint_permission_denial(db, me, "FILE_DOWNLOAD") is None
 
 
 def _out_of_reach(item: dict, *, gone: bool) -> dict:
@@ -1797,7 +1806,7 @@ def _open_reference(db, me, row) -> dict:
     out.update({"available": True, "vault_id": str(f.vault_id), "file_id": str(f.id),
                 "folder_id": str(f.folder_id) if f.folder_id else None, "folder_name": folder_name,
                 "mime": mime, "size": size, "vault_has_password": bool(vault.password_hash),
-                "can_download": bool(powers.get("download")),
+                "can_download": bool(powers.get("download")) and _may_download_files(db, me),
                 # A room vault takes no shares, so a small picture counts no share's preview: drawn for a picture
                 # of a type a browser shows and no larger than THUMBNAIL_MAX.
                 "thumbnail": bool(THUMBNAIL_TYPES.fullmatch(mime or "") and size <= THUMBNAIL_MAX

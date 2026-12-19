@@ -231,6 +231,29 @@ def test_someone_from_outside_sees_a_read_only_vaults_file_and_may_not_download_
     assert str(refused.value) == R.PREVIEW_ONLY
 
 
+def test_someone_not_allowed_to_download_files_is_offered_no_download(channel, monkeypatch):
+    """The download asks the account's own permission to download files: someone of the vault without it sees the
+    cards and opens them, but is offered no download, and the permission is asked once for the page however many
+    cards. Someone from outside holds no permission group: in the room's vaults the room decides."""
+    from app.core import endpoint_permissions as ep
+    w = channel
+    mid = _post(w, w.ada, w.cid, [(w.cvault, w.deck), (w.rvault, w.terms)])
+    w.denied.add("FILE_DOWNLOAD")
+    asked = []
+    real = ep.endpoint_permission_denial
+    monkeypatch.setattr(ep, "endpoint_permission_denial",
+                        lambda db, user, group, kwargs=None: asked.append(group) or real(db, user, group, kwargs))
+    assert [(c["available"], c["can_download"]) for c in _cards(w, w.bob, w.cid, mid)] == [(True, False)] * 2
+    assert asked == ["FILE_DOWNLOAD"]
+    (first, _second) = _rows(w, message_id=mid)
+    opened = _open(w, w.bob, first.id)
+    assert opened["available"] and opened["can_download"] is False
+    assert [c["can_download"] for c in _cards(w, w.eve, w.cid, mid)] == [True, True]
+    assert _open(w, w.eve, first.id)["can_download"] is True
+    w.denied.discard("FILE_DOWNLOAD")
+    assert [c["can_download"] for c in _cards(w, w.bob, w.cid, mid)] == [True, True]
+
+
 def test_the_list_asks_the_room_once_per_vault_however_many_cards(channel, monkeypatch):
     """Two channels of six messages each, every message of one with a file of its vault, one message of the other:
     the pages read with as many statements, and the room is asked once for each."""
