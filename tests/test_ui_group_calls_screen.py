@@ -78,6 +78,15 @@ PICTURE_LINES = """() => {
 # Every screen this page was given, ``n`` of them, has stopped (the browser no longer captures it).
 ENDED = "(n) => window.__screens.length === n && window.__screens.every((t) => t.readyState === 'ended')"
 
+# From now on, every message the page shows is noted, even one gone again before it is looked for (a check that
+# none is in view is retried until it holds, and a message goes away by itself).
+TOASTS_FROM_NOW = """() => {
+    window.__toasts = [];
+    new MutationObserver((changes) => changes.forEach((c) => c.addedNodes.forEach((n) => {
+        if (n.classList && n.classList.contains('toast')) window.__toasts.push(n.textContent.trim());
+    }))).observe(document.getElementById('toast-container'), { childList: true });
+}"""
+
 # The page is kept by the browser to go back to: what it still records just after (microphone, camera, screen).
 KEPT = """() => {
     window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
@@ -288,17 +297,18 @@ def test_while_a_screen_is_chosen_or_begun_the_tab_does_not_say_it_shows_none(br
     hold[0] = True
     _share_button(a).click()
     _wait_until(a, lambda: len(held) == 2, "the second begin was not sent")
-    a.locator(".group-call-stage").get_by_role("button", name="Leave the call").click()
+    with a.expect_response(lambda r: r.url.endswith("/leave"), timeout=15000):
+        a.locator(".group-call-stage").get_by_role("button", name="Leave the call").click()
     a.wait_for_function(ENDED, arg=2, timeout=5000)
-    # The held begin reaches the vault after she left: refused in its answer (she has no place), which a page that
-    # left tells her nothing of.
+    # The held begin reaches the vault after she left: refused in its answer (she has no place, or the call ended
+    # with her), which a page that left tells her nothing of, whatever its words.
+    a.evaluate(TOASTS_FROM_NOW)
     with a.expect_response(lambda r: r.url.endswith("/alive") and begin(r.request), timeout=15000) as answered:
         held[1].continue_()
     assert answered.value.status == 200
     assert (answered.value.json().get("screen_refused") or {}).get("why") == "gone", answered.value.json()
-    a.wait_for_timeout(1000)
-    for text in ("window", "could not be shown", "showing their screen"):
-        expect(a.locator("#toast-container .toast", has_text=text)).to_have_count(0)
+    a.wait_for_timeout(1500)
+    assert a.evaluate("() => window.__toasts") == []
     assert errors == [], errors
 
 
