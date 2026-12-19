@@ -99,7 +99,8 @@ class _Gate:
 @pytest.fixture
 def ended(pg_url, tmp_path, monkeypatch):  # noqa: F811
     """cy under the personal profile (what links receive is kept 10 days after they end), and an upload link of hers
-    that has ended (revoked) with nothing in its vault."""
+    that has ended (revoked) with nothing in its vault, marked as a revocation under those days marks it
+    (receivers.keep_days_applied)."""
     monkeypatch.setattr(settings, "file_storage_path", str(tmp_path / "storage"))
     monkeypatch.setattr(settings, "deployment_profile", deployment_profile.PERSONAL)
     monkeypatch.setattr(settings, "admin_surface", "on_demand")
@@ -114,7 +115,7 @@ def ended(pg_url, tmp_path, monkeypatch):  # noqa: F811
             size_limit=MIB)
         receiver = m.Receiver(owner_id=cy, vault_id=drop.id, label="Signed pages", kind="standard",
                               token_hash=secrets.token_hex(32), token_len=20, secret_kind="none",
-                              max_total_bytes=MIB, revoked=True)
+                              max_total_bytes=MIB, revoked=True, retention_days=10, keep_days_applied=True)
         db.add(receiver)
         db.commit()
         assert emptied_link_vaults.applies(db)

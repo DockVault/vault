@@ -733,14 +733,17 @@ from where the last run stopped, round again from the first, so vaults that stay
 never keep the run from the others. With file expiry switched off the sweep deletes none. A vault a
 legal hold keeps anything of is never deleted (the database refuses it too), nor one a share (active, not expired)
 or a public link (neither revoked nor expired) still reaches, and nothing is deleted without the setting (the
-standard profile's default: an ended link's vault stays until its owner deletes it). On the standard profile, where
-an administrator sets it, two more conditions keep what was there before: only a link whose retention is the number
-in force goes (`receivers.retention_days`, which a link made under the setting is given, and one made before is given
-when it is next revoked, used up or extended), so setting it deletes no vault of a link that had ended before, nor of
-one made before that then expires on its own, nor of one that ended under another number; and a vault its owner
-gave a folder, a member or a department stays. Under the personal profile, whose preset holds from a link's making,
-a link's folders go with its vault, and only a share or a public link keeps it. The sweep's select and the check
-under the lock ask the same conditions, in SQL. What the vault
+standard profile's default: an ended link's vault stays until its owner deletes it). On every profile only the
+vault of a link given the days goes: `receivers.keep_days_applied`, set when the link is made under the setting, and
+for one made before when it next receives a file, is revoked, used up or extended under it
+(`upload_link_deadlines._expiry_on`), and never cleared, whatever number is set later. It records the fact, where
+comparing the link's retention with the days in force took a link type's own default (7 or 30 days, say) for it. So
+setting the days deletes no vault of a link that had ended while none were set, whatever its retention, nor of one
+made before that then expires on its own without receiving a file; a link that ended before 0.40.0 has none. On
+the standard profile, where an administrator sets it, a vault its owner gave a folder, a member or a department
+stays too. Under the personal profile, whose preset holds from a link's making, a link's folders go with its vault,
+and only a share or a public link keeps it. The sweep's select and the check under the lock ask the same conditions,
+in SQL. What the vault
 holds is counted under its row lock (`FOR UPDATE`, read fresh), so a file stored into it meanwhile (an upload, a
 copy or a move into it, each of which takes that lock as its row is written) is either counted, keeping the vault,
 or refused, the vault gone (`tests/test_emptied_upload_link_vaults_pg.py`). The link's row is locked next, after

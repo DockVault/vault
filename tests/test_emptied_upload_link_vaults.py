@@ -9,8 +9,9 @@ sweep deleting the last file past its deadline, which deletes the vault in the s
 does (its rows, its storage grant, its directory) with the link's row, recorded in one vault_deleted audit row. Kept:
 a live link's vault, a paused one's, empty or not; a vault with an upload in progress; a vault a legal hold keeps
 anything of; a vault a share or a public link reaches; and any link's vault where nothing is kept after a link ends
-(the standard profile's default). Where an administrator sets the days on the standard profile, also the vault of a
-link that had ended before they were set, and a vault its owner gave a folder, a member or a department.
+(the standard profile's default); the vault of a link never given the days (receivers.keep_days_applied), one that
+had ended before they were set among them, whatever its retention. Where an administrator sets the days on the
+standard profile, also a vault its owner gave a folder, a member or a department.
 
 Offline, on a real database (tests/test_account_limits_enforcement.py's people); tests/
 test_emptied_upload_link_vaults_pg.py runs the deletion against a file stored at the same moment on PostgreSQL. The
@@ -30,8 +31,9 @@ from test_account_limits_enforcement import (  # noqa: F401
     _settings, _store, api, m, people, world)
 from test_host_accounts import _insert
 from test_upload_link_move_to_main_vault import _folder, _main, _move, _put
+from test_upload_link_personal_defaults import _extend, _make
 
-from app.core import emptied_link_vaults, file_expiry, kept_tables
+from app.core import emptied_link_vaults, file_expiry, kept_tables, upload_link_deadlines
 
 pytestmark = pytest.mark.unit
 
@@ -397,14 +399,124 @@ def test_on_the_standard_profile_setting_the_days_deletes_no_vault_of_a_link_tha
     _went(p, made, made_vault, by=None)
 
 
-def test_on_the_standard_profile_a_link_ended_under_another_number_of_days_keeps_its_vault(
+def test_on_the_standard_profile_a_link_given_the_days_goes_whatever_number_is_set_later(
         people, monkeypatch):  # noqa: F811 -- the fixture imported above
+    """A link made while 7 days are set was given them: its emptied vault goes once it has ended, also after the
+    number is changed to 30, where comparing its retention (7) with the days in force kept it for good."""
     p = _standard(people, monkeypatch, days=7)
     link, vault = _link(p)
     _end_link(p.w, p.id, {"id": str(link)}, "expired")
     _settings(p.w, public_receivers_enabled=True, receiver_keep_days_after_close=30)
     _sweep(p, monkeypatch)
+    _went(p, link, vault, by=None)
+
+
+def test_on_the_standard_profile_days_equal_to_a_link_types_retention_delete_no_vault_of_a_link_that_had_ended(
+        people, monkeypatch):  # noqa: F811 -- the fixture imported above
+    """A link type keeps what its links receive 30 days (its retention default), so each link of it has that
+    retention. Two of its links ended before an administrator sets 30 days kept after a link ends, one revoked and
+    emptied by its owner as the days are set, one expired with nothing in it: neither vault goes, at the delete or at
+    the sweep, though their retention is now the days in force. A link of the same type revoked once they are set
+    goes. Mutation: the link's retention compared with the days in force instead of the mark: both vaults go, caught."""
+    p = _standard(people, monkeypatch, days=None)
+    _change(p.w, "receiver_tags", p.tag, retention_default_days=30)
+    revoked, revoked_vault = _link(p)
+    last = _store(p.w, revoked_vault, p.id, KIB)
+    assert _revoke(p.w, p.id, revoked)["vault_deleted"] is False
+    expired, expired_vault = _link(p)
+    _end_link(p.w, p.id, {"id": str(expired)}, "expired")
+    assert [_rows(p.w, "receivers", id=i)[0]["retention_days"] for i in (revoked, expired)] == [30, 30]
+    _settings(p.w, public_receivers_enabled=True, receiver_keep_days_after_close=30)
+    answer = _delete_file(p, revoked_vault, last)
+    assert "vault_deleted" not in answer, answer
+    _sweep(p, monkeypatch)
+    _kept(p, revoked, revoked_vault)
+    _kept(p, expired, expired_vault)
+
+    later, later_vault = _link(p)
+    assert _revoke(p.w, p.id, later)["vault_deleted"] is True
+    _went(p, later, later_vault, by=p.id)
+
+
+def _mark(p, link_id):
+    return _rows(p.w, "receivers", id=link_id)[0]["keep_days_applied"]
+
+
+def _given_a_file(p, link_id, *, uses_it_up=False):
+    """A file received through the link, as the finish stamps it (upload_link_deadlines.after_upload) with the days
+    in force; ``uses_it_up``: the upload that ends the link (its last allowed one)."""
+    from app.core.account_limits import stored_settings
+    from app.core.receiver_policy import keep_days_after_close
+    vault_id = _rows(p.w, "receivers", id=link_id)[0]["vault_id"]
+    arrived = _store(p.w, vault_id, p.id, KIB)
+    with p.w.factory() as db:
+        r = db.get(m.Receiver, link_id)
+        if uses_it_up:
+            r.max_uploads = r.upload_count = 1
+        upload_link_deadlines.after_upload(db, r, arrived, keep_days_after_close(stored_settings(db)))
+        db.commit()
+
+
+def test_a_link_is_marked_as_given_the_days_when_made_given_a_file_used_up_revoked_or_extended_under_them(
+        people, monkeypatch):  # noqa: F811 -- the fixture imported above
+    """The mark (receivers.keep_days_applied) is written by the link's making while the days are set, and by each
+    thing that gives a link made before them the days: an upload, the upload that uses it up, its revocation, its
+    extension. None of these writes it while no days are set. Mutations: the mark not written at the making, or not by
+    upload_link_deadlines._expiry_on: caught."""
+    p = _standard(people, monkeypatch, days=None)
+    ways = ("given a file", "used up", "revoked", "extended")
+
+    def _made():
+        return uuid.UUID(_make(p.w, p.id, p.tag, ttl_hours=72)["id"])
+
+    def _given(how, link_id):
+        if how == "revoked":                    # with a file in its vault, so the vault and the link stay
+            _store(p.w, _rows(p.w, "receivers", id=link_id)[0]["vault_id"], p.id, KIB)
+            _revoke(p.w, p.id, link_id)
+        elif how == "extended":
+            _extend(p.w, p.id, link_id, datetime.utcnow() + timedelta(days=5))
+        else:
+            _given_a_file(p, link_id, uses_it_up=how == "used up")
+
+    without = {how: _made() for how in ways}
+    before = {how: _made() for how in ways}
+    for how, link_id in without.items():
+        _given(how, link_id)
+    assert {how: _mark(p, link_id) for how, link_id in {**without, "made": _made()}.items()} == dict.fromkeys(
+        (*ways, "made")), "marked while no days are set"
+
+    _settings(p.w, public_receivers_enabled=True, receiver_keep_days_after_close=7)
+    for how, link_id in before.items():
+        _given(how, link_id)
+    assert {how: _mark(p, link_id) for how, link_id in {**before, "made": _made()}.items()} == dict.fromkeys(
+        (*ways, "made"), True)
+
+
+def _without_the_mark_kept(p, monkeypatch):
+    """A link that ended under a release before the mark, its row left as that release leaves it (revoked, no mark),
+    its last file deleted by its owner once the days are in force: the vault stays, at the delete and at the sweep.
+    Marked, the same vault goes at the sweep's next run."""
+    link, vault = _link(p)
+    last = _store(p.w, vault, p.id, KIB)
+    _change(p.w, "receivers", link, revoked=True, keep_days_applied=None)
+    answer = _delete_file(p, vault, last)
+    assert "vault_deleted" not in answer, answer
+    _sweep(p, monkeypatch)
     _kept(p, link, vault)
+    _change(p.w, "receivers", link, keep_days_applied=True)
+    _sweep(p, monkeypatch)
+    _went(p, link, vault, by=None)
+
+
+def test_under_the_personal_profile_a_link_without_the_mark_keeps_its_emptied_vault(mia, monkeypatch):
+    """Mutation: the mark not asked under the personal profile: the vault goes at the delete, caught."""
+    _without_the_mark_kept(mia, monkeypatch)
+
+
+def test_on_the_standard_profile_a_link_without_the_mark_keeps_its_emptied_vault(
+        people, monkeypatch):  # noqa: F811 -- the fixture imported above
+    """Mutation: the link's retention (the days in force, 7) compared instead of the mark: the vault goes, caught."""
+    _without_the_mark_kept(_standard(people, monkeypatch), monkeypatch)
 
 
 @pytest.mark.parametrize("given", ["folder", "member", "department", "share", "public link"])

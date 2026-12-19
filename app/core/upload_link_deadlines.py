@@ -18,8 +18,11 @@ the sweep, and a later deadline must not bring it back (with the deployment's en
 past their deadline are deleted once it is on again).
 
 The link's expiry passing needs nothing: the files have that deadline already. Links made before the setting keep
-what they had until their next end, revocation or extension, which then gives their files the deadline above and
-turns their vault's expiry on at the number of days. Files of links that ended before keep the deadline they have.
+what they had until their next upload, end, revocation or extension, which then gives their files the deadline above
+and turns their vault's expiry on at the number of days. Files of links that ended before keep the deadline they have.
+Each of these also marks the link as given the days (receivers.keep_days_applied, as a link made while they are set
+is marked at its making): only such a link's vault goes once it has ended and holds nothing
+(app/core/emptied_link_vaults.py).
 
 Each of these writes the link's row, its vault's row and its files' rows in one transaction. Their callers lock the
 vault's row and then the link's first (lock_link), and the files' rows after both. A finishing upload takes them in
@@ -62,12 +65,15 @@ def _ended(receiver, now: datetime) -> bool:
 
 def _expiry_on(db, receiver, days: int) -> None:
     """The drop vault's expiry on at ``days`` days, as the link's retention says: the sweep deletes only from a vault
-    whose expiry is on, and a start clears the deadlines of a vault whose expiry is off."""
+    whose expiry is on, and a start clears the deadlines of a vault whose expiry is off. And the link marked as given
+    the days (receivers.keep_days_applied): once it has ended and its vault holds nothing, the vault goes with it
+    (app/core/emptied_link_vaults.py), which a link never given them never does."""
     from app.core.models import Vault
     vault = db.get(Vault, receiver.vault_id)
     if vault is not None and (vault.expire_files_after_days != days or (vault.expire_files_unit or "days") != "days"):
         vault.expire_files_after_days, vault.expire_files_unit = days, "days"
     receiver.retention_days = days
+    receiver.keep_days_applied = True
 
 
 def _stamp(db, receiver, deadline: Optional[datetime], now: datetime) -> int:

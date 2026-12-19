@@ -2686,6 +2686,12 @@ class Receiver(Base):
     # so N concurrent anonymous uploads can't race past the cap.
     reserved_bytes = Column(BigInteger, nullable=False, default=0)
     retention_days = Column(Integer, nullable=True)            # uploads expire after this many days
+    # Whether the link was given the days what it received is kept after it ends (receiver_keep_days_after_close):
+    # set when it is made, receives a file, is extended or ends while they are set (app/core/upload_link_deadlines.py,
+    # _expiry_on), and never cleared. Only such a link's vault goes, with the link, once the link has ended and nothing
+    # is left in it (app/core/emptied_link_vaults.py). NULL on a link never given them, every link made before this
+    # column among them, whose vault never goes so. Nullable, no default; an older release ignores it.
+    keep_days_applied = Column(Boolean, nullable=True)
 
     paused = Column(Boolean, nullable=False, default=False)    # temporarily stop accepting uploads
     revoked = Column(Boolean, nullable=False, default=False)

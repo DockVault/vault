@@ -19885,10 +19885,10 @@ async def create_receiver(
         overrides.pop(k, None)
     # The deployment's own limits, below the tag's (receiver_max_open_days, receiver_keep_days_after_close).
     _limits_blob = _global_settings_blob(db)
+    keep_days = receiver_policy.keep_days_after_close(_limits_blob)
     try:
         pol = receiver_policy.resolve_receiver_policy(
-            tag, overrides, max_open_days=receiver_policy.max_open_days(_limits_blob),
-            keep_days=receiver_policy.keep_days_after_close(_limits_blob))
+            tag, overrides, max_open_days=receiver_policy.max_open_days(_limits_blob), keep_days=keep_days)
     except receiver_policy.PolicyViolation as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -19943,7 +19943,10 @@ async def create_receiver(
             secret_kind=pol["secret_kind"], password_hash=password_hash, envelope=None,
             expires_at=expires_at, max_uploads=pol["max_uploads"],
             max_file_bytes=pol["max_file_bytes"], max_total_bytes=int(total_bytes),
-            retention_days=pol["retention_days"], message=message)
+            retention_days=pol["retention_days"],
+            # Made while what links receive is kept after they end: its vault goes once it has ended and holds
+            # nothing (app/core/emptied_link_vaults.py). NULL otherwise, as a link given them later is marked then.
+            keep_days_applied=True if keep_days else None, message=message)
         db.add(made["receiver"])
         db.flush()
 
@@ -19981,7 +19984,7 @@ async def create_receiver(
     except Exception:
         pass
     out = _receiver_public_dict(receiver, tag, most_days=receiver_policy.max_open_days(_limits_blob),
-                                keep_days=receiver_policy.keep_days_after_close(_limits_blob))
+                                keep_days=keep_days)
     out["token"] = token
     out["url_path"] = f"/u/{token}"
     return out
@@ -33111,6 +33114,10 @@ END $$;""",
             "ALTER TABLE receivers ADD COLUMN IF NOT EXISTS token_enc TEXT",
             # Which address that copy is of (an upload link's address can be replaced). Nullable.
             "ALTER TABLE receivers ADD COLUMN IF NOT EXISTS token_enc_for VARCHAR(16)",
+            # Whether an upload link was given the days what it received is kept after it ends (see
+            # Receiver.keep_days_applied): only such a link's emptied vault goes once it has ended. Nullable, no
+            # default: a link from before is never given them so, and its vault stays; an older release ignores it.
+            "ALTER TABLE receivers ADD COLUMN IF NOT EXISTS keep_days_applied BOOLEAN",
             "ALTER TABLE public_links ADD COLUMN IF NOT EXISTS message TEXT",
             "ALTER TABLE note_public_links ADD COLUMN IF NOT EXISTS message TEXT",
             # The surface a session was signed in on, and whether administrator power applied where a temporary

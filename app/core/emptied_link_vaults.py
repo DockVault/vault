@@ -31,19 +31,20 @@ share or a public link still reaches (one active and not expired, one neither re
 default_vault.adoptable reads them); a vault a legal hold keeps anything of (kept_tables.vault_keeps, and the
 database refuses its deletion too).
 
-On the standard profile, where an administrator sets the days (none are set there before 0.40), also never:
+Nor, on every profile, the vault of a link never given the days: only a link marked as given them goes
+(receivers.keep_days_applied). A link made while they are set is marked at its making (the create route), and one
+made before they were set when it next receives a file, is revoked, used up or extended while they are set
+(upload_link_deadlines._expiry_on). The mark records that this happened; it is never inferred from the link's
+retention, which a link type's own default (7 or 30 days, say) can make equal to the days set later. So setting the
+days deletes no vault of a link that had ended while none were set, nor of one made before that then expires on its
+own without receiving a file: those vaults stay as their owners left them. A link once marked stays marked, whatever
+number of days is set later. A link that ended under 0.39 or earlier, which knew no such days, has no mark, and its
+vault never goes here.
 
-  * the vault of a link that ended before the days were set, or under another number of them: only a link whose
-    retention is the days in force (receivers.retention_days) goes. A link made while they are set is given them as
-    its retention (receiver_policy.resolve_receiver_policy), and one made before is given them when it is next
-    revoked, used up or extended (upload_link_deadlines._expiry_on); one made before that expires on its own keeps
-    its vault, as its files keep their deadlines. So setting them deletes nothing of the links that had ended, whose
-    vaults stayed as their owners left them;
-  * a vault its owner gave more than its link made: a folder, a member or a department.
-
-Under the personal profile the days are its preset, in force from a link's making, and a link's own folders go with
-its vault; there only the share and the public link above keep an emptied vault. Both the sweep's select and the
-check under the vault's lock ask the same conditions, as SQL (_goes).
+On the standard profile, where an administrator sets the days (none are set there before 0.40), also never a vault
+its owner gave more than its link made: a folder, a member or a department. Under the personal profile the days are
+its preset, and a link's own folders go with its vault; there only the share and the public link above keep an
+emptied vault. Both the sweep's select and the check under the vault's lock ask the same conditions, as SQL (_goes).
 
 What the vault holds is counted under the vault's row lock (FOR UPDATE, read fresh), taken first: a file stored into
 the vault meanwhile (an upload, a copy or a move into it, which take that row's lock as their row is written:
@@ -126,10 +127,11 @@ def _goes(db, now: datetime) -> Optional[tuple]:
     if not days:
         return None
     vault = Receiver.vault_id
-    goes = (_ended(now), *_holds_nothing(vault, now), *_reached_by_no_link(vault, now))
+    goes = (_ended(now), Receiver.keep_days_applied.is_(True), *_holds_nothing(vault, now),
+            *_reached_by_no_link(vault, now))
     if deployment_profile.is_personal():
         return goes
-    return goes + (Receiver.retention_days == int(days), *_as_its_link_made_it(vault))
+    return goes + _as_its_link_made_it(vault)
 
 
 def remove_if_emptied(db, receiver_id, *, actor=None, ip_address: Optional[str] = None,
