@@ -497,12 +497,13 @@ def _names_the_type_header(tree):
 
 
 def test_no_answer_is_typed_outside_that_list_or_through_a_header_of_its_own():
-    """The list above reads the API's modules for answers that are given a type. Outside them one answer is, a
-    JSON one. And no answer anywhere has a Content-Type written into its headers, where it would take the place
+    """The list above reads the API's modules for answers that are given a type. Outside them two answers are, a
+    JSON one and the web app's manifest (JSON too, read by the browser to add the vault to a Home Screen). And no answer anywhere has a Content-Type written into its headers, where it would take the place
     of the type the answer was given and stand outside the list: the header is named in two places only, the
     middleware reading the type of an answer, and the fixed JSON refusal of a request body that is too large.
     A third names it on a request the vault sends, not on an answer it gives: the form the single sign-on client
-    posts to an identity provider's token endpoint."""
+    posts to an identity provider's token endpoint; and a fourth, the encrypted notice the vault posts to a
+    browser's push service."""
     typed, named = {}, {}
     for path in sorted((ROOT / "app").rglob("*.py")):
         where = path.relative_to(ROOT / "app").as_posix()
@@ -511,11 +512,13 @@ def test_no_answer_is_typed_outside_that_list_or_through_a_header_of_its_own():
         found = _names_the_type_header(ast.parse(path.read_text(encoding="utf-8")))
         if found:
             named[where] = found
-    assert typed == {"core/response_hash_utils.py": ["'application/json'"]}
+    assert typed == {"core/response_hash_utils.py": ["'application/json'"],
+                     "routers/info.py": ["'application/manifest+json'"]}
     assert named == {
         "api/api_server.py": ["response.headers.get('content-type', '')"],
         "core/body_limit.py": ["(b'content-type', b'application/json')"],
         "services/oidc_client.py": ["{'Content-Type': 'application/x-www-form-urlencoded'}"],
+        "core/web_push.py": ["request.add_header('Content-Type', 'application/octet-stream')"],
     }
 
 

@@ -573,6 +573,7 @@ def test_every_public_route_budget_answers_503_while_the_limiter_cannot_count(mo
 OTHER_MODULES = {
     "chat_router.py": {"_charge": 503},
     "email_studio_router.py": {"_rate_limit": 503},
+    "push_router.py": {"_charge": 503},
     "rooms_router.py": {"_charge": 503, "_public_charge": 503},
     "sso_router.py": {"_limit_start": 503, "_invitation_for_start": 503, "_claim_handover": 503,
                       "backchannel_logout": "its own answer", "_note_refused_logout": "writes nothing"},
@@ -607,6 +608,7 @@ def test_every_budget_outside_the_main_module_that_fails_closed_answers_503_too(
     monkeypatch.setattr(RL.rate_limiter, "check_rate_limit", _cannot_count)
     from app.api import chat_router as CH
     from app.api import email_studio_router as E
+    from app.api import push_router as PU
     from app.api import rooms_router as RM
     from app.api import sso_router as S
     monkeypatch.setattr(E._rate_limiter, "check_rate_limit", _cannot_count)
@@ -617,6 +619,7 @@ def test_every_budget_outside_the_main_module_that_fails_closed_answers_503_too(
         ("chat_router.py", "_charge"): lambda: CH._charge(SimpleNamespace(id="u-1"), (1, 60, "x")),
         ("email_studio_router.py", "_rate_limit"):
             lambda: E._rate_limit("admin-1", limit=1, window=60, prefix="x", detail="too many"),
+        ("push_router.py", "_charge"): lambda: PU._charge(SimpleNamespace(id="u-1"), (1, 60, "x")),
         ("rooms_router.py", "_charge"): lambda: RM._charge(SimpleNamespace(id="u-1"), (1, 60, "x")),
         ("rooms_router.py", "_public_charge"): lambda: RM._public_charge(_request(PLAIN), "t" * 43),
         ("sso_router.py", "_limit_start"): lambda: S._limit_start(PLAIN),

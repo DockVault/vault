@@ -884,7 +884,12 @@ def test_nothing_inside_the_filter_compresses_and_the_vault_sets_no_content_enco
     setting = re.compile(r"content[-_]encoding", re.I)
     sources = {p.relative_to(ROOT).as_posix() for p in (ROOT / "app").rglob("*.py")
                if setting.search(p.read_text(encoding="utf-8"))}
-    assert sources == {"app/core/response_tripwire.py"}
+    assert sources == {"app/core/response_tripwire.py", "app/core/web_push.py"}
+    # The notices to a browser's push service: a request the vault sends (encrypted, RFC 8291), never an answer.
+    push = [line.strip() for line in (ROOT / "app" / "core" / "web_push.py").read_text(encoding="utf-8").splitlines()
+            if setting.search(line)]
+    assert [line for line in push if "b\"Content-Encoding: " not in line] == [
+        'request.add_header("Content-Encoding", "aes128gcm")']
     assert websocket_guard.server_options()["ws_per_message_deflate"] is False
     assert "Where compression sits" in rt.__doc__ and "content-encoding" in rt.__doc__
 
