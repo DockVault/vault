@@ -509,6 +509,10 @@ def test_no_connection_is_left_open_as_calls_are_placed_answered_and_ended(media
             assert out.json()["call"]["state"] == "ringing", out.text
             return out.json()["call"]["id"]
 
+        def live_state(call_id):
+            live = caller.get("/chat/calls/live").json()["calls"]
+            return next((c.get("state") for c in live if c.get("id") == call_id), None)
+
         def outcome_of(call_id):
             messages = caller.get(f"/chat/conversations/{with_cy}/messages").json()["messages"]
             calls = [(m.get("system") or {}).get("call") or {} for m in messages if m["kind"] == "system"]
@@ -573,6 +577,10 @@ def test_no_connection_is_left_open_as_calls_are_placed_answered_and_ended(media
         a.locator(".call-stage").get_by_role("button", name="Leave").click()
         a.wait_for_function("() => !window.Calls.inCall()", timeout=10000)
         _none_stray(a)
+        # Her page has left at once; the vault learns it when her end arrives. Rung before that, she would still be
+        # in cy's call for the vault, and bob's call would end at once as busy (nothing on bob's page waits for her
+        # end, as it does when the call left is his own).
+        _until(a, lambda: live_state(from_cy) is None, "ada's end of cy's call did not reach the vault")
 
         # bob and cy ring ada again; she presses Accept on both while the settings are read: bob's call, answered
         # first, goes on, and cy's is declined.
