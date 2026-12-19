@@ -107,8 +107,11 @@ def test_sharing_enabled_settings_key_bool_only_and_effective(admin):
     # bool accepted + reflected in GET /settings (effective overlay)
     assert admin.put("/settings", json={"sharing_enabled": True}).status_code == 200
     assert admin.get("/settings").json().get("sharing_enabled") is True
-    assert admin.put("/settings", json={"sharing_enabled": False}).status_code == 200
-    assert admin.get("/settings").json().get("sharing_enabled") is False
+    try:
+        assert admin.put("/settings", json={"sharing_enabled": False}).status_code == 200
+        assert admin.get("/settings").json().get("sharing_enabled") is False
+    finally:        # on again, as a new deployment has it: later tests send files in chats, which it refuses when off
+        assert admin.put("/settings", json={"sharing_enabled": True}).status_code == 200
 
 
 def test_patch_explicit_null_on_required_field_rejected_not_500(admin):
