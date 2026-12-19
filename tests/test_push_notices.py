@@ -534,6 +534,17 @@ def test_the_administrators_switch_off_takes_every_device_sends_nothing_and_refu
         assert pn.refusal(_me(db, w.sid)) == "This account is not active."
 
 
+def test_the_personal_profile_leaves_notices_to_its_administrator_and_has_only_chat_ones():
+    from types import SimpleNamespace
+    from app.core import deployment_profile as dp
+    personal = SimpleNamespace(deployment_profile="personal")
+    assert dp.is_personal(personal)
+    assert not dp.pins(push_settings.ENABLED, personal)
+    assert dp.registered_value(push_settings.ENABLED, personal) is None       # the default, on, as anywhere
+    for key in ("rooms_enabled", "chat_calls_enabled", "chat_group_calls_enabled"):
+        assert dp.registered_value(key, personal) is False                   # no rooms and no calls there
+
+
 def test_a_name_in_a_notice_has_no_control_or_direction_characters_and_a_bound():
     assert pn.clean_name("\u202eada\u0000 \u2066lovelace\u200b") == "ada lovelace"
     assert pn.clean_name("x" * 200) == "x" * pn.NAME_MOST
