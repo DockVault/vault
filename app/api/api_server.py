@@ -32620,6 +32620,24 @@ END $$;""",
                 print(f"⚠ users.password_set_by columns skipped: {e}")
                 recorder.record(origin_step, SchemaStep.OUTCOME_FAILED, str(e))
 
+            # When a password someone else set last stopped being each account's (the same module): the column is
+            # added and filled for the accounts there already, once, in one transaction, after the columns above,
+            # which the filling reads. Not a string in the list above, for the same reason as those.
+            ended_step = "conditional: users.password_set_by_other_ended_at, filled once"
+            try:
+                from app.core import password_origin
+                db.execute(text("SET LOCAL lock_timeout = 0"))
+                held = password_origin.add_ended_column_once(db)
+                db.commit()
+                recorder.record(ended_step, SchemaStep.OUTCOME_APPLIED)
+                if held is not None:
+                    print(f"[OK] Password origin: {held} account(s) given the time a password someone else set "
+                          "ended, from the audit log or the upgrade")
+            except Exception as e:
+                db.rollback()
+                print(f"⚠ users.password_set_by_other_ended_at skipped: {e}")
+                recorder.record(ended_step, SchemaStep.OUTCOME_FAILED, str(e))
+
             # Case-insensitive uniqueness on users.email. Deliberately NOT a string in the list
             # above, because it is conditional: a deployment that already holds two addresses
             # differing only in case cannot build this index at all.

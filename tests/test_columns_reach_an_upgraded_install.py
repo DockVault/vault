@@ -58,17 +58,19 @@ def _start():
 def _start_statements() -> list:
     """The statements the start's migrations hold: the literals inside _run_lightweight_migrations, the
     module-level statements it names (AUDIT_ROW_COLUMNS_DDL), and the users' columns it adds through
-    password_origin.add_columns_once."""
+    password_origin.add_columns_once and password_origin.add_ended_column_once."""
     tree, func = _start()
     named = {n.id for n in ast.walk(func) if isinstance(n, ast.Name)}
     out = _strings(func)
     for node in tree.body:
         if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in named for t in node.targets):
             out += _strings(node.value)
-    calls = [n for n in ast.walk(func) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
-             and n.func.attr == "add_columns_once" and getattr(n.func.value, "id", "") == "password_origin"]
-    if calls:
-        out.append(password_origin.COLUMNS_DDL)
+    called = {n.func.attr for n in ast.walk(func) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+              and getattr(n.func.value, "id", "") == "password_origin"}
+    for helper, statement in (("add_columns_once", password_origin.COLUMNS_DDL),
+                              ("add_ended_column_once", password_origin.ENDED_DDL)):
+        if helper in called:
+            out.append(statement)
     return out
 
 
@@ -104,7 +106,8 @@ def test_the_guard_sees_the_columns_it_is_about():
     new = set(_new_on_older_tables())
     for column in (("active_sessions", "zk_envelope_released_at"), ("credential_changes", "envelope_released_at"),
                    ("user_keypairs", "registered_after_admin_change"), ("vaults", "rotation_owed_epoch"),
-                   ("audit_logs", "case_id"), ("users", "password_set_by_other_at")):
+                   ("audit_logs", "case_id"), ("users", "password_set_by_other_at"),
+                   ("users", "password_set_by_other_ended_at")):
         assert column in new and column in _added_at_start(), column
     assert set(older.TABLES) <= set(m.Base.metadata.tables), "a table 0.33.5 had is no longer declared"
     assert ("vaults", "a_column_nobody_adds") not in _added_at_start()
@@ -162,7 +165,9 @@ def test_the_start_runs_what_the_guard_reads():
     _tree, func = _start()
     body = ast.unparse(func)
     assert "AUDIT_ROW_COLUMNS_DDL" in body and "password_origin.add_columns_once(db)" in body
-    assert "db.execute(text(COLUMNS_DDL))" in Path(password_origin.__file__).read_text(encoding="utf-8")
+    assert "password_origin.add_ended_column_once(db)" in body
+    helpers = Path(password_origin.__file__).read_text(encoding="utf-8")
+    assert "db.execute(text(COLUMNS_DDL))" in helpers and "db.execute(text(ENDED_DDL))" in helpers
 
 
 def test_the_older_schema_listed_is_0_33_5s(tmp_path):

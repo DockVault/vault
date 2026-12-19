@@ -215,16 +215,51 @@ def test_an_account_an_administrator_creates_holds_a_password_the_administrator_
         assert verify_password("Admin-Chosen-8x!", db.get(User, made.id).password_hash)
 
 
+def _ended(db, user):
+    db.expire_all()
+    return db.get(User, user.id).password_set_by_other_ended_at
+
+
 def test_the_persons_own_change_clears_it_but_the_same_password_again_does_not(db, world):
-    ada, bob = _user(db, "ada", RoleEnum.ADMIN), _user(db, "bob")
+    """The person's own change clears the mark and records when the password someone else set ended (whoever set it
+    could have made the change, signed in as them); the same password again does neither, and a change to a
+    password already their own records nothing."""
+    ada, bob, cid = _user(db, "ada", RoleEnum.ADMIN), _user(db, "bob"), _user(db, "cid")
     po.set_by_other(bob, ada.id)
     db.commit()
     run_coroutine(api.update_own_account(body=api.SelfUpdate(current_password=OLD, new_password=OLD),
                                          request=_request(), current_user=bob, db=db))
     assert _marked(db, bob) == (ada.id, True), "the same password again: whoever set it still knows it"
+    assert _ended(db, bob) is None
+    before = datetime.utcnow()
     run_coroutine(api.update_own_account(body=api.SelfUpdate(current_password=OLD, new_password="Mine-Now-8x!"),
                                          request=_request(), current_user=bob, db=db))
     assert _marked(db, bob) == (None, False)
+    assert before <= _ended(db, bob) <= datetime.utcnow()
+    run_coroutine(api.update_own_account(body=api.SelfUpdate(current_password=OLD, new_password="Hers-Too-8x!"),
+                                         request=_request(), current_user=cid, db=db))
+    assert _ended(db, cid) is None
+
+
+def test_the_end_of_a_password_someone_else_set_is_recorded_wherever_the_person_sets_their_own(db, world):
+    """Every way the person sets their own password in place of one someone else set records when: a reset link they
+    asked for, their own password through an administrator's route. Someone else setting it records nothing (the
+    mark refuses meanwhile), nor does a link another account made."""
+    ada, bob, cid, dee = (_user(db, "ada", RoleEnum.ADMIN), _user(db, "bob"), _user(db, "cid"),
+                          _user(db, "dee", RoleEnum.ADMIN))
+    for person in (bob, cid, dee):
+        po.set_by_other(person, ada.id, datetime.utcnow() - timedelta(days=30))
+    db.commit()
+    assert _use(db, _link(db, bob, created_by=None, made_by_other=False)) == {"ok": True}
+    assert _marked(db, bob) == (None, False) and _ended(db, bob) is not None
+    assert _use(db, _link(db, cid, created_by=ada.id, made_by_other=True)) == {"ok": True}
+    run_coroutine(api.update_user(user_id=cid.id, user_update=api.UserUpdate(password="Admin-Chosen-8x!"),
+                                  current_user=ada, db=db, request=_request()))
+    assert _marked(db, cid) == (ada.id, True) and _ended(db, cid) is None
+    api._apply_credential_change(db, cc.PASSWORD, dee, {"password_hash": "h"}, actor_id=dee.id, actor_name="dee",
+                                 for_someone_else=False)
+    db.commit()
+    assert _marked(db, dee) == (None, False) and _ended(db, dee) is not None
 
 
 def test_a_password_nobody_knows_is_marked_for_its_own_hash_only():
@@ -531,6 +566,114 @@ def test_the_columns_are_filled_only_when_they_are_added(monkeypatch):
     monkeypatch.setattr(po, "columns_exist", lambda db: False)
     assert po.add_columns_once(fake) == 3
     assert ran[-2:] == [po.COLUMNS_DDL, "backfill"]
+
+
+def test_existing_accounts_get_the_end_of_a_password_someone_else_set_from_the_audit_log(db, monkeypatch):
+    """At the upgrade each account gets the newest end the audit rows show: its own password set where the row before
+    said someone else's, or where no row before said whose (the rows before may be archived or gone). Not an account
+    made with a password only it knew, nor one whose own password replaced its own, nor one someone else set it for
+    (the mark refuses it), nor one the rows say nothing of: with the rows of the 14 days before the upgrade all
+    there, those accounts are held by nothing."""
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "audit_log_retention_days", 0)
+    now = datetime(2026, 12, 19, 12, 0)
+    ada = User(username="ada", password_hash="x", role=RoleEnum.ADMIN)
+    names = ("lately_own", "own_unknown_before", "signed_up", "invited", "set_now", "untouched", "long_own",
+             "linked_by_ada")
+    p = {n: User(username=n, password_hash="x") for n in names}
+    db.add_all([ada, *p.values()])
+    db.commit()
+    _row(db, "user_updated", now - timedelta(days=30), by=ada, resource=p["lately_own"],
+         details={"changes": {"password": "changed"}})
+    _row(db, "self_account_update", now - timedelta(days=3), by=p["lately_own"], details={"fields": ["password"]})
+    _row(db, "password_reset_completed", now - timedelta(days=5), by=p["own_unknown_before"])
+    _row(db, "account_self_signup", now - timedelta(days=60), by=p["signed_up"], resource=p["signed_up"])
+    _row(db, "self_account_update", now - timedelta(days=2), by=p["signed_up"], details={"fields": ["password"]})
+    _row(db, "account_invitation_accepted", now - timedelta(days=60), by=p["invited"])
+    _row(db, "self_account_update", now - timedelta(days=2), by=p["invited"], details={"fields": ["password"]})
+    _row(db, "user_updated", now - timedelta(days=1), by=ada, resource=p["set_now"],
+         details={"changes": {"password": "changed"}})
+    _row(db, "user_created", now - timedelta(days=90), by=ada, resource=p["long_own"])
+    _row(db, "self_account_update", now - timedelta(days=40), by=p["long_own"], details={"fields": ["password"]})
+    _row(db, "password_reset_link_minted", now - timedelta(days=4), by=ada,
+         details={"target_user_id": str(p["linked_by_ada"].id)})
+    _row(db, "password_reset_completed", now - timedelta(days=4, hours=-1), by=p["linked_by_ada"])
+    db.commit()
+    po.backfill_from_audit(db)
+    db.commit()
+    assert po.fill_ended_at_upgrade(db, now) == 3
+    db.commit()
+    db.expire_all()
+    assert {n: db.get(User, u.id).password_set_by_other_ended_at for n, u in p.items()} == {
+        "lately_own": now - timedelta(days=3), "own_unknown_before": now - timedelta(days=5), "signed_up": None,
+        "invited": None, "set_now": None, "untouched": None, "long_own": now - timedelta(days=40),
+        "linked_by_ada": None}
+
+
+@pytest.mark.parametrize("gone", ["a pass deleted rows of those days", "a pass that does not say what it deleted",
+                                  "the deployment keeps rows 7 days", "nothing deleted", "rows deleted before"])
+def test_when_rows_of_the_14_days_before_the_upgrade_may_be_gone_accounts_wait_from_the_upgrade(db, monkeypatch,
+                                                                                                gone):
+    """When the audit rows that would show a recent end may have been deleted (the pruner says so, or the deployment
+    keeps rows for less than 14 days), every account whose password is its own and typeable, with no end within the
+    14 days, gets the upgrade time. Not an account whose password someone else set (refused as such), nor one whose
+    password nobody can type, nor one whose end the rows show within the 14 days. Nothing is deleted within them
+    (or only before them): the accounts are held by nothing."""
+    from app.core.config import settings
+    now = datetime(2026, 12, 19, 12, 0)
+    monkeypatch.setattr(settings, "audit_log_retention_days", 7 if gone == "the deployment keeps rows 7 days" else 0)
+    ada = User(username="ada", password_hash="x", role=RoleEnum.ADMIN)
+    own, old_end, lately, theirs, nobody = (User(username=n, password_hash=hash_password(OLD)) for n in
+                                            ("own", "old_end", "lately", "theirs", "nobody"))
+    db.add_all([ada, own, old_end, lately, theirs, nobody])
+    db.commit()
+    po.set_by_other(theirs, ada.id, now - timedelta(days=40))
+    nobody.password_hash = hash_password("random-bytes-nobody-keeps")
+    po.mark_nobody_knows(nobody)
+    _row(db, "user_updated", now - timedelta(days=50), by=ada, resource=old_end,
+         details={"changes": {"password": "changed"}})
+    _row(db, "self_account_update", now - timedelta(days=20), by=old_end, details={"fields": ["password"]})
+    _row(db, "self_account_update", now - timedelta(days=6), by=lately, details={"fields": ["password"]})
+    newest = {"a pass deleted rows of those days": now - timedelta(days=2),
+              "rows deleted before": now - timedelta(days=15)}.get(gone)
+    if gone != "nothing deleted" and gone != "the deployment keeps rows 7 days":
+        details = {} if gone == "a pass that does not say what it deleted" else {
+            "job": "audit_logs", "table": "audit_logs", "deleted": 40, "oldest": "2026-11-01T00:00:00Z",
+            "newest": newest.isoformat() + "Z"}
+        db.add(AuditLog(action="retention_pruned", status="success", resource_type="table", resource_id="audit_logs",
+                        details=details, timestamp=now - timedelta(days=1)))
+    db.commit()
+    held = gone not in ("nothing deleted", "rows deleted before")
+    assert po.fill_ended_at_upgrade(db, now) == (4 if held else 2)
+    db.commit()
+    db.expire_all()
+    got = {u.username: db.get(User, u.id).password_set_by_other_ended_at
+           for u in (ada, own, old_end, lately, theirs, nobody)}
+    assert got == {"ada": now if held else None, "own": now if held else None,
+                   "old_end": now if held else now - timedelta(days=20), "lately": now - timedelta(days=6),
+                   "theirs": None, "nobody": None}
+
+
+def test_the_boot_adds_the_end_column_and_fills_it_once():
+    source = (Path(__file__).resolve().parent.parent / "app" / "api" / "api_server.py").read_text(encoding="utf-8")
+    body = source[source.index("def _run_lightweight_migrations():"):source.index("def _verify_retired_object_id_triggers")]
+    assert body.count("password_origin.add_ended_column_once(db)") == 1
+    # After the columns it reads.
+    assert body.index("password_origin.add_columns_once(db)") < body.index("password_origin.add_ended_column_once(db)")
+    assert po.ENDED_DDL == "ALTER TABLE users ADD COLUMN IF NOT EXISTS password_set_by_other_ended_at TIMESTAMP"
+    assert User.__table__.c.password_set_by_other_ended_at.nullable
+    assert User.__table__.c.password_set_by_other_ended_at.server_default is None
+
+
+def test_the_end_column_is_filled_only_when_it_is_added(monkeypatch):
+    ran = []
+    fake = SimpleNamespace(execute=lambda stmt, *a: ran.append(str(stmt)))
+    monkeypatch.setattr(po, "fill_ended_at_upgrade", lambda db, now=None: ran.append("fill") or 4)
+    monkeypatch.setattr(po, "ended_column_exists", lambda db: True)
+    assert po.add_ended_column_once(fake) is None and ran == []
+    monkeypatch.setattr(po, "ended_column_exists", lambda db: False)
+    assert po.add_ended_column_once(fake) == 4
+    assert ran[-2:] == [po.ENDED_DDL, "fill"]
 
 
 def test_a_password_taken_back_at_a_promotion_leaves_the_record_that_the_account_had_one(db, world):

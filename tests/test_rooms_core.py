@@ -2689,17 +2689,18 @@ def test_a_room_is_handed_only_to_someone_the_administrator_could_not_sign_in_as
     as them: not an administrator, nor someone holding or proposed for the auditor right; not an account an
     administrator locked; not an account made in the last 14 days, whoever made it (an administrator who was deleted or
     demoted since, a sign-up, a provider's first sign-in); not one whose password someone else set, unless the account
-    signs in only through a provider (a password nobody can type alone is not enough); not one for which a reset link
-    someone else made is open (also one from before links recorded that); not one whose sign-in someone else changed in
-    the last 14 days (its address, its password, its password taken back at a promotion); not one to which a provider's
-    identity was linked in the last 14 days other than by the person (by address, by an administrator); not one with a
-    change to its sign-in waiting for approval. Each is refused before anything changes, and none is among the people
-    the page offers. Taken: an account the administrator made, 30 days old, with a password of its own; one that signs
-    in only through a provider; one a step past each rule (a link expired, used, or asked for by the person; a password
-    taken back 15 days ago; an identity linked 15 days ago, or by the person; a held change expired, or denied).
-    Mutations: each rule dropped, the 14 days shortened, an account of unknown age let through, the provider's exception
-    dropped or widened to any password nobody can type, a used or expired link counted, a link the person asked for
-    counted, a link the person made counted, an expired or decided request counted: caught."""
+    signs in only through a provider (a password nobody can type alone is not enough), or did until less than 14 days
+    ago; not one for which a reset link someone else made is open (also one from before links recorded that); not one
+    whose sign-in someone else changed in the last 14 days (its address, its password, its password taken back at a
+    promotion); not one to which a provider's identity was linked in the last 14 days other than by the person (by
+    address, by an administrator); not one with a change to its sign-in waiting for approval. Each is refused before
+    anything changes, and none is among the people the page offers. Taken: an account the administrator made, 30 days
+    old, with a password of its own; one that signs in only through a provider; one a step past each rule (a link
+    expired, used, or asked for by the person; a password of its own for 15 days; a password taken back 15 days ago; an
+    identity linked 15 days ago, or by the person; a held change expired, or denied). Mutations: each rule dropped, the
+    14 days shortened, an account of unknown age let through, the provider's exception dropped or widened to any
+    password nobody can type, a used or expired link counted, a link the person asked for counted, a link the person
+    made counted, an expired or decided request counted: caught."""
     from datetime import timedelta
     from app.core import admin_power, password_origin
     w = deal
@@ -2763,6 +2764,13 @@ def test_a_room_is_handed_only_to_someone_the_administrator_could_not_sign_in_as
             db.commit()
         return uid
 
+    def ended(uid, days_ago):
+        """A password someone else set for ``uid``, replaced by one of their own ``days_ago``."""
+        with w.factory() as db:
+            db.get(m.User, uid).password_set_by_other_ended_at = now - timedelta(days=days_ago)
+            db.commit()
+        return uid
+
     def taken_back(uid, days_ago):
         """The audit row of ``uid``'s password taken back when zed made them an administrator, ``days_ago``."""
         with w.factory() as db:
@@ -2789,6 +2797,8 @@ def test_a_room_is_handed_only_to_someone_the_administrator_could_not_sign_in_as
         person("nul", days=None): R.HAND_OVER_UNKNOWN_AGE,                                # of unknown age
         person("pam", password_set_by_other_at=now): R.HAND_OVER_PASSWORD_NOT_OWN,
         person("tak", nobody_knows=True): R.HAND_OVER_PASSWORD_NOT_OWN,        # nobody can type it, no provider
+        ended(person("mae"), 3): R.HAND_OVER_PASSWORD_LATELY_OWN,
+        ended(person("meg"), 13): R.HAND_OVER_PASSWORD_LATELY_OWN,
         link(person("lin"), zed): R.HAND_OVER_OPEN_LINK,
         link(person("lio"), zed, made_by_other=None): R.HAND_OVER_OPEN_LINK,  # from before links recorded it
         changed(person("ric"), 3): R.HAND_OVER_RECENT_CHANGE,
@@ -2808,7 +2818,7 @@ def test_a_room_is_handed_only_to_someone_the_administrator_could_not_sign_in_as
              person("sso", nobody_knows=True, sso_only=True), person("kid", created_by=zed),
              link(person("lix"), zed, minutes=-1), link(person("liu"), zed, used=True),
              link(person("lis"), made_by_other=False), link(person("lit"), made_by_other=None),
-             taken_back(person("tbo"), 15), linked(person("leo"), 15), linked(person("les"), 3, by="self"),
+             ended(person("mel"), 15), taken_back(person("tbo"), 15), linked(person("leo"), 15), linked(person("les"), 3, by="self"),
              held(person("hex"), days_left=-1), held(person("hed"), status="denied")]
     with w.factory() as db:
         assert password_origin.is_set_by_other(db.query(m.User).filter(m.User.username == "sso").one())
@@ -2830,8 +2840,8 @@ def test_someone_made_an_administrator_and_at_once_made_one_no_more_is_not_hande
     back, and he is handed the link that chooses her next one) and at once makes her one no more. Her password is now
     one nobody can type, but she does not sign in only through a provider: the hand-over, its check and the picker
     refuse her. sam then uses the link and, signed in as pam, changes the password again, so that it counts as her
-    own: she is still refused, for the 14 days after her password was taken back. Mutations: the provider's exception
-    widened to any password nobody can type, the password taken back not counted: caught."""
+    own: she is still refused, for the 14 days after that change. Mutations: the provider's exception widened to any
+    password nobody can type: caught."""
     import importlib
     from datetime import timedelta
     from types import SimpleNamespace
@@ -2893,7 +2903,65 @@ def test_someone_made_an_administrator_and_at_once_made_one_no_more_is_not_hande
                                              request=request, current_user=_me(db, pam), db=db))
     with w.factory() as db:
         assert not password_origin.is_set_by_other(db.get(m.User, pam))  # the record now says her own
-    refused(R.HAND_OVER_RECENT_CHANGE)
+    refused(R.HAND_OVER_PASSWORD_LATELY_OWN)
+
+
+def test_a_password_someone_else_set_counts_as_the_persons_only_14_days_after_they_change_it(deal, monkeypatch):
+    """sam made pam 30 days ago with a password he chose. He signs in as pam and changes it: it now counts as her own
+    (whoever is signed in as her could have changed it), but for the 14 days after the change the hand-over, its check
+    and the picker refuse her; 13 days on still, 15 days on she is taken. bea changed a password of her own the same
+    day: she is offered. Mutations: the end not recorded, recorded on any change of one's own password, not read, the
+    14 days shortened: caught."""
+    import importlib
+    from datetime import timedelta
+    from types import SimpleNamespace
+    from _async_run import run_coroutine
+    from app.core import admin_power, password_origin, rate_limiter
+    from app.core import credential_changes as cc
+    from app.core.security import hash_password
+    api = importlib.import_module("app.api.api_server")
+    w = deal
+    monkeypatch.setattr(admin_power, "administration_served_here", lambda: True)
+    for name in ("_notify_users", "_notify_credential_change", "_fire_action_email", "_enforce_step_up",
+                 "_revoke_sessions"):
+        monkeypatch.setattr(api, name, lambda *a, **k: None)
+    monkeypatch.setattr(api, "_validate_password_policy", lambda db, pw: None)
+    monkeypatch.setattr(rate_limiter.rate_limiter, "check_rate_limit", lambda **kw: (True, 0, 0))
+    request = SimpleNamespace(headers={}, client=SimpleNamespace(host="192.0.2.45"), base_url="https://vault.example/")
+    sam = _person(w, "sam", role=m.RoleEnum.ADMIN, email="sam@vault.example")
+    pam = _person(w, "pam", email="pam@vault.example")
+    bea = _person(w, "bea", email="bea@vault.example")
+    _aged(w, sam, pam, bea)
+    with w.factory() as db:
+        for uid, word in ((pam, "Set-By-Sam-1!"), (bea, "Her-Own-1!")):
+            db.get(m.User, uid).password_hash = hash_password(word)
+        password_origin.set_by_other(db.get(m.User, pam), sam, datetime.utcnow() - timedelta(days=30))
+        db.commit()
+    for uid, old, new in ((pam, "Set-By-Sam-1!", "Changed-As-Pam-2!"), (bea, "Her-Own-1!", "Her-Own-2!")):
+        with w.factory() as db:
+            run_coroutine(api.update_own_account(body=api.SelfUpdate(current_password=old, new_password=new),
+                                                 request=request, current_user=_me(db, uid), db=db))
+    start = cc.utcnow()
+
+    def days_on(days):
+        monkeypatch.setattr(cc, "utcnow", lambda: start + timedelta(days=days))
+
+    def refused():
+        with w.factory() as db:
+            for call in (R.hand_over, R.may_hand_over):
+                assert _status(call, db, _me(db, sam), w.rid, pam) == (400, R.HAND_OVER_PASSWORD_LATELY_OWN)
+            offered = {p["id"] for p in R.hand_over_people(db, _me(db, sam), w.rid)["people"]}
+            assert str(pam) not in offered and str(bea) in offered
+            assert R.membership(db, w.rid, pam) is None
+    with w.factory() as db:
+        assert not password_origin.is_set_by_other(db.get(m.User, pam))      # her own, for every other rule
+    refused()
+    days_on(13)
+    refused()
+    days_on(15)
+    with w.factory() as db:
+        R.hand_over(db, _me(db, sam), w.rid, pam)
+    assert _role(w, w.rid, pam) == (R.ADMIN, False)
 
 
 def test_the_hand_over_picker_reads_on_past_people_it_leaves_out_and_says_why(deal, monkeypatch):
@@ -2951,6 +3019,8 @@ def test_the_hand_over_picker_reads_on_past_people_it_leaves_out_and_says_why(de
     # account signs in only through one, and the room's own admins, whom the picker leaves out too.
     assert "nobody else changed" in R.HAND_OVER_WHO and "no administrator" not in R.HAND_OVER_WHO
     assert "only through a provider" in R.HAND_OVER_WHO and "the room's admins" in R.HAND_OVER_WHO
+    assert "a password of their own for at least 14 days" in R.HAND_OVER_WHO
+    assert "Until less than 14 days ago" in R.HAND_OVER_PASSWORD_LATELY_OWN
     assert "is not recorded" in R.HAND_OVER_UNKNOWN_AGE and "wait" not in R.HAND_OVER_UNKNOWN_AGE
 
 

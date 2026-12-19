@@ -254,6 +254,11 @@ class User(Base):
     # (app/core/password_origin.py, note_it_was_known): the account has had a password, which the rule for
     # accounts made at a first sign-in through a provider asks (app/core/sso_only.py). Nullable.
     had_a_password_at = Column(DateTime, nullable=True)
+    # When a password someone else set last stopped being the account's: the person replaced it with their own
+    # (app/core/password_origin.py). A secure room is not handed to the account for 14 days after it
+    # (app/core/rooms.py). Nullable, no default, added by the boot DDL, which fills it once for the accounts there
+    # already; an earlier release reads and writes the table without it.
+    password_set_by_other_ended_at = Column(DateTime, nullable=True)
 
     # How many times the account's sessions were ended as a whole (a new password, a second-factor reset, a
     # sign-out everywhere, a lock or a deactivation). A sign-in notes the count it read with the account, and is

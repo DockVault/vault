@@ -2146,6 +2146,8 @@ HAND_OVER_UNKNOWN_AGE = ("When that person's account was made is not recorded, s
                          "someone else.")
 HAND_OVER_PASSWORD_NOT_OWN = ("Someone else set that person's password, so they could sign in as them. The person "
                               "sets a password of their own first.")
+HAND_OVER_PASSWORD_LATELY_OWN = ("Until less than 14 days ago, that person's password was one someone else set. Hand "
+                                 "the room to someone else, or wait until those 14 days have passed.")
 HAND_OVER_OPEN_LINK = ("Someone else made a password reset link for that person that is still open. Hand the room to "
                        "someone else, or wait until the link is used or expires.")
 HAND_OVER_RECENT_CHANGE = ("Someone else changed how that person signs in within the last 14 days. Hand the room to "
@@ -2164,10 +2166,10 @@ HAND_OVER_NARROW = ("Only the first accounts in name order were read, and there 
                     "address to narrow the search.")
 # What the picker says when it leaves people out (or finds nobody): never a bare "Nobody found".
 HAND_OVER_WHO = ("Only people you could not sign in as are listed: accounts at least 14 days old, with a password of "
-                 "their own or signing in only through a provider, whose sign-in nobody else changed or linked to a "
-                 "provider in the last 14 days, with no reset link someone else made still open and no change to "
-                 "their sign-in waiting for approval; and not administrators, auditors, locked accounts or the room's "
-                 "admins already.")
+                 "their own for at least 14 days or signing in only through a provider, whose sign-in nobody else "
+                 "changed or linked to a provider in the last 14 days, with no reset link someone else made still open "
+                 "and no change to their sign-in waiting for approval; and not administrators, auditors, locked "
+                 "accounts or the room's admins already.")
 
 
 def _not_independent(db, me, target, now=None):
@@ -2175,18 +2177,21 @@ def _not_independent(db, me, target, now=None):
     administrator could sign in as, or who reaches other people's data already. An administrator or an auditor (or
     one proposed: app/core/privileged_accounts.py); an account an administrator locked; an account made in the last
     14 days, by anyone (an administrator, a sign-up, a provider's first sign-in); one whose password someone else set,
-    unless the account signs in only through its provider (``users.sso_only``: not any password nobody can type);
-    one for which a reset link someone else made is still open; one whose sign-in someone else changed in the last
+    unless the account signs in only through its provider (``users.sso_only``: not any password nobody can type), or
+    was until less than 14 days ago (``users.password_set_by_other_ended_at``: the one who set it could have signed
+    in as the person and changed it); one for which a reset link someone else made is still open; one whose sign-in someone else changed in the last
     14 days (its password, a reset link, its second factor, its address, an SSH key or a passkey, or its password
     taken back when it was made an administrator); one to which a provider's identity was linked in the last 14
     days, other than by the person themselves; one with a change to its sign-in waiting for approval.
     ``me`` is not asked: what an administrator can do after the hand-over (reset the person's password, or sign in as
     them at a provider they run) is recorded, and the hand-over tells the room and the other administrators.
 
-    Not stopped: an account prepared 14 days ahead, new or existing. An administrator who set an existing account's
-    password, then signed in as the person and changed it (the password then counts as the person's own), or who
-    moved its address to a mailbox they hold and later used the forgot-password form (which sends to the new address
-    once 14 days have passed), passes these rules after 14 days."""
+    A person who changes a password an administrator set (at their first sign-in, say) waits 14 days from that
+    change before a room can be handed to them: the administrator could have signed in as them and made it.
+
+    Not stopped: an account prepared 14 days ahead, new or existing. An administrator who moved its address to a
+    mailbox they hold and later used the forgot-password form (which sends to the new address once 14 days have
+    passed) passes these rules after 14 days."""
     from app.core import password_origin, privileged_accounts
     from app.core import credential_changes as cc
     from app.services.auth_service import admin_locked
@@ -2203,6 +2208,8 @@ def _not_independent(db, me, target, now=None):
         return HAND_OVER_NEW_ACCOUNT
     if password_origin.is_set_by_other(target) and not _signs_in_only_through_a_provider(target):
         return HAND_OVER_PASSWORD_NOT_OWN
+    if password_origin.set_by_other_ended_since(target, now - HAND_OVER_TENURE):
+        return HAND_OVER_PASSWORD_LATELY_OWN
     if _open_link_by_another(db, target, now):
         return HAND_OVER_OPEN_LINK
     if cc.last_applied(db, target.id, now) is not None or _password_taken_back(db, target, now):

@@ -25,9 +25,15 @@ sessions end, and the person sets a new one through a link to their own inbox (a
 _take_back_password_at_promotion); and an administrator whose current password someone else set may
 not approve a held change (credential_changes.refusal_reason).
 
+``users.password_set_by_other_ended_at`` records when a password someone else set last stopped being the
+account's: the person replaced it with one of their own (whoever was signed in as them: the one who set it could
+have done it). A secure room is not handed to the account for 14 days after it (app/core/rooms.py), so signing in
+as the person and changing the password one set for them does not make it "theirs" at once. It is kept on the
+account, not read from the audit log, which retention may delete sooner.
+
 This module never commits: each caller changes the account in its own transaction.
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from sqlalchemy import text
@@ -37,6 +43,11 @@ from sqlalchemy import text
 COLUMNS_DDL = ("ALTER TABLE users"
                " ADD COLUMN IF NOT EXISTS password_set_by UUID REFERENCES users(id) ON DELETE SET NULL,"
                " ADD COLUMN IF NOT EXISTS password_set_by_other_at TIMESTAMP")
+# The same for users.password_set_by_other_ended_at: add_ended_column_once. Nullable, with no default, so an earlier
+# release reads and writes the table without knowing it.
+ENDED_DDL = "ALTER TABLE users ADD COLUMN IF NOT EXISTS password_set_by_other_ended_at TIMESTAMP"
+# How long after it ended a password someone else set still counts (app/core/rooms.py waits the same 14 days).
+ENDED_WINDOW_DAYS = 14
 
 HOST_OPERATOR = "operator@host"
 
@@ -51,10 +62,20 @@ def set_by_other(user, setter_id, now: Optional[datetime] = None) -> None:
     user.password_set_by_other_at = now or _now()
 
 
-def set_by_self(user) -> None:
-    """The person set their own password."""
+def set_by_self(user, now: Optional[datetime] = None) -> None:
+    """The person set their own password. When the one it replaces was set by someone else, that one ended now:
+    whoever set it could have signed in as the person and made this change."""
+    if is_set_by_other(user):
+        user.password_set_by_other_ended_at = now or _now()
     user.password_set_by = None
     user.password_set_by_other_at = None
+
+
+def set_by_other_ended_since(user, since: datetime) -> bool:
+    """Whether a password someone else set stopped being ``user``'s after ``since``
+    (``users.password_set_by_other_ended_at``)."""
+    when = getattr(user, "password_set_by_other_ended_at", None)
+    return when is not None and when > since
 
 
 def _digest(password_hash) -> str:
@@ -129,19 +150,24 @@ def _link_maker(row, account: str):
     return who
 
 
-def derive_from_audit(db) -> dict:
-    """{account id (str): (setter id or None, when)} for every account whose current password the audit log
-    says someone else set, reading the rows oldest first so the newest event decides. An account the log
-    says nothing about is not in it (its password counts as its own). A reset link used is judged by the
-    newest link made for that account before it: made by another account, the password counts as that
-    account's; asked for by the person, or made on the host, as the person's own."""
+# What a password event of the audit log did to whose the password is: someone else set it, the person set it, or
+# the account was made with no password anyone else knew.
+OTHER, OWN, MADE = "other", "own", "made"
+# The rows of accounts made with no password anyone else knew: by sign-up or from an invitation (the person chose
+# it), at a first sign-in through a provider (nobody knows it). Read only at the upgrade (_ended_from_audit).
+_MADE_OWN = ("account_self_signup", "account_invitation_accepted", "sso_account_created")
+
+
+def _events(db, actions=_ACTIONS):
+    """(account id (str), OTHER / OWN / MADE, setter id or None, when) for each audit row among ``actions`` that
+    says whose an account's password became, oldest first. A reset link used is judged by the newest link made for
+    that account before it (derive_from_audit)."""
     from app.core.models import AuditLog
     names = None
-    state = {}        # account -> (setter id or None, when) when someone else set it; None when its own
     links = {}        # account -> the maker of the newest reset link for it: (made by another, maker id)
     rows = (db.query(AuditLog.action, AuditLog.user_id, AuditLog.username, AuditLog.resource_id,
                      AuditLog.details, AuditLog.timestamp)
-            .filter(AuditLog.action.in_(_ACTIONS), AuditLog.status == "success")
+            .filter(AuditLog.action.in_(actions), AuditLog.status == "success")
             .order_by(AuditLog.timestamp, AuditLog.id)
             .yield_per(2000))
     for row in rows:
@@ -151,7 +177,7 @@ def derive_from_audit(db) -> dict:
             account = row.resource_id
             who = _other_than(row, account) if account else None
             if who is not None:
-                state[account] = (who[1], row.timestamp) if who[0] else None
+                yield (account, OTHER, who[1], row.timestamp) if who[0] else (account, OWN, None, row.timestamp)
         elif action in ("user_updated", "USER_UPDATED"):
             changes = details.get("changes")
             account = row.resource_id
@@ -159,7 +185,7 @@ def derive_from_audit(db) -> dict:
                 continue
             who = _other_than(row, account)
             if who is not None:
-                state[account] = (who[1], row.timestamp) if who[0] else None
+                yield (account, OTHER, who[1], row.timestamp) if who[0] else (account, OWN, None, row.timestamp)
         elif action == "credential_change_approved":
             account = row.resource_id
             if not account:
@@ -169,7 +195,7 @@ def derive_from_audit(db) -> dict:
                 if names is None:
                     from app.core.models import User
                     names = {n: i for i, n in db.query(User.id, User.username).all()}
-                state[account] = (names.get(details.get("requested_by")), row.timestamp)
+                yield account, OTHER, names.get(details.get("requested_by")), row.timestamp
             elif details.get("kind") == "reset_link":
                 # Its maker is the administrator who approved it (or the host operator).
                 links[account] = _link_maker(row, account)
@@ -182,10 +208,24 @@ def derive_from_audit(db) -> dict:
                 continue
             account = str(row.user_id)
             made_by_other, maker = links.pop(account, (False, None))
-            state[account] = (maker, row.timestamp) if made_by_other else None
+            yield (account, OTHER, maker, row.timestamp) if made_by_other else (account, OWN, None, row.timestamp)
         elif action == "self_account_update":
             if row.user_id is not None and "password" in (details.get("fields") or []):
-                state[str(row.user_id)] = None
+                yield str(row.user_id), OWN, None, row.timestamp
+        elif action in _MADE_OWN:
+            if row.user_id is not None:
+                yield str(row.user_id), MADE, None, row.timestamp
+
+
+def derive_from_audit(db) -> dict:
+    """{account id (str): (setter id or None, when)} for every account whose current password the audit log
+    says someone else set, reading the rows oldest first so the newest event decides. An account the log
+    says nothing about is not in it (its password counts as its own). A reset link used is judged by the
+    newest link made for that account before it: made by another account, the password counts as that
+    account's; asked for by the person, or made on the host, as the person's own."""
+    state = {}        # account -> (setter id or None, when) when someone else set it; None when its own
+    for account, kind, setter, when in _events(db):
+        state[account] = (setter, when) if kind == OTHER else None
     # An account that joined by invitation or signed up chose its first password, and no row before that
     # can name it, so those rows are not read.
     return {account: value for account, value in state.items() if value is not None}
@@ -228,3 +268,108 @@ def add_columns_once(db) -> Optional[int]:
     db.execute(text("SET LOCAL lock_timeout = 0"))
     db.execute(text(COLUMNS_DDL))
     return backfill_from_audit(db)
+
+
+# --------------------------------------------------------------------------- the end of a password someone else set,
+# --------------------------------------------------------------------------- at the upgrade
+
+def _ended_from_audit(db) -> dict:
+    """{account id (str): when a password someone else set last stopped being its own} as the audit rows in the table
+    show: the person set one of their own when the row before said it was someone else's, or when no row before said
+    whose it was. Earlier rows may have moved into the archive (app/core/audit_archive.py) or been deleted, so a
+    change to a password of the person's own with nothing before it counts: the one it replaced may have been
+    someone else's. An account made by sign-up, from an invitation or at a first sign-in through a provider started
+    with no password anyone else knew."""
+    whose, ended = {}, {}
+    for account, kind, _setter, when in _events(db, _ACTIONS + _MADE_OWN):
+        if kind == OWN and whose.get(account, OTHER) == OTHER:
+            ended[account] = when
+        whose[account] = OTHER if kind == OTHER else OWN
+    return ended
+
+
+# The audit pruner's job (app/core/retention.py): its retention_pruned rows name the newest row each pass deleted.
+_AUDIT_JOB = "audit_logs"
+
+
+def _parse_iso(value) -> Optional[datetime]:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        when = datetime.fromisoformat(value[:-1] if value.endswith("Z") else value)
+    except ValueError:
+        return None
+    return when if when.tzinfo is None else when.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def rows_may_be_gone_since(db, since: datetime) -> bool:
+    """Whether audit rows written after ``since`` may have been deleted, so the table may lack the row that would
+    show a password someone else set coming to an end: the audit pruner says it deleted some (each of its
+    ``retention_pruned`` rows names the newest row its pass deleted; they are administration rows, which the size
+    cap never deletes, kept a year by default, and a pass that deletes one writes its own), or
+    AUDIT_LOG_RETENTION_DAYS keeps rows for less than that (as a release before the pruner deleted them). A pruner's
+    row that does not say what it deleted counts."""
+    from app.core.config import settings
+    from app.core.models import AuditLog
+    days = getattr(settings, "audit_log_retention_days", 0)
+    if isinstance(days, int) and not isinstance(days, bool) and 0 < days < ENDED_WINDOW_DAYS:
+        return True
+    rows = (db.query(AuditLog.details)
+            .filter(AuditLog.action == "retention_pruned", AuditLog.resource_id == _AUDIT_JOB,
+                    AuditLog.timestamp >= since))
+    for (details,) in rows:
+        newest = _parse_iso(details.get("newest")) if isinstance(details, dict) else None
+        if newest is None or newest >= since:
+            return True
+    return False
+
+
+def ended_column_exists(db) -> bool:
+    return db.execute(text(
+        "SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() "
+        "AND table_name = 'users' AND column_name = 'password_set_by_other_ended_at'")).first() is not None
+
+
+def fill_ended_at_upgrade(db, now: Optional[datetime] = None) -> int:
+    """Fill ``users.password_set_by_other_ended_at`` for the accounts there before the column, in the caller's
+    transaction; returns how many got a time. Each gets the newest end the audit rows show (_ended_from_audit). An
+    account they show none for may still have replaced a password someone else set with one of its own in the last
+    14 days, with nothing on the account to say so: when the rows of those days may be gone (rows_may_be_gone_since),
+    every such account gets the upgrade time, and waits 14 days, unless its password is someone else's (refused as
+    such until the person sets one, which writes the time) or one nobody can type. An account whose rows of those
+    days are all there and show no end is not held: its password has been its own for at least 14 days."""
+    from types import SimpleNamespace
+    from app.core.models import User
+    now = now or _now()
+    existing = {str(i): i for (i,) in db.query(User.id).all()}
+    filled = set()
+    for account, when in _ended_from_audit(db).items():
+        if account in existing:
+            db.query(User).filter(User.id == existing[account]).update(
+                {User.password_set_by_other_ended_at: when}, synchronize_session=False)
+            filled.add(existing[account])
+    since = now - timedelta(days=ENDED_WINDOW_DAYS)
+    if rows_may_be_gone_since(db, since):
+        rows = (db.query(User.id, User.password_hash, User.password_nobody_knows)
+                .filter(User.password_set_by_other_at.is_(None))
+                .filter(User.password_set_by_other_ended_at.is_(None)
+                        | (User.password_set_by_other_ended_at < since)).all())
+        held = [i for i, stored, mark in rows
+                if not nobody_knows(SimpleNamespace(password_hash=stored, password_nobody_knows=mark))]
+        for start in range(0, len(held), 500):
+            db.query(User).filter(User.id.in_(held[start:start + 500])).update(
+                {User.password_set_by_other_ended_at: now}, synchronize_session=False)
+        filled.update(held)
+    return len(filled)
+
+
+def add_ended_column_once(db, now: Optional[datetime] = None) -> Optional[int]:
+    """On a deployment whose ``users`` table has no ``password_set_by_other_ended_at`` yet (upgraded from an earlier
+    release), add it and fill it (fill_ended_at_upgrade) in the caller's transaction, and return how many accounts got
+    a time. None when it was there already: filled once, when it is added. A password an earlier release sets
+    afterwards is not recorded, as for the two columns above."""
+    if ended_column_exists(db):
+        return None
+    db.execute(text("SET LOCAL lock_timeout = 0"))
+    db.execute(text(ENDED_DDL))
+    return fill_ended_at_upgrade(db, now)
