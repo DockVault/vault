@@ -36,9 +36,10 @@ PHONE_UPRIGHT = {"viewport": {"width": 390, "height": 844}, "is_mobile": True, "
                  "device_scale_factor": 2}
 PHONE_SIDEWAYS = {"viewport": {"width": 844, "height": 390}, "is_mobile": True, "has_touch": True,
                   "device_scale_factor": 2}
-# Sideways, with the browser's own bar showing: less height still.
-PHONE_SIDEWAYS_BAR = {"viewport": {"width": 780, "height": 330}, "is_mobile": True, "has_touch": True,
-                      "device_scale_factor": 2}
+# Sideways, with less height still, as with the browser's own bar showing. A browser run with no window has no such
+# bar, so this is a shorter window and no more: the call's window taking the height the bar leaves is not tried here.
+PHONE_SIDEWAYS_SHORT = {"viewport": {"width": 780, "height": 330}, "is_mobile": True, "has_touch": True,
+                        "device_scale_factor": 2}
 
 # The video this page asks the browser for, each time it asks for a camera.
 CAMERA_ASKED = """(() => {
@@ -335,8 +336,8 @@ def test_a_phone_held_upright_asks_for_its_camera_in_no_shape_and_is_shown_whole
     assert errors == [], errors
 
 
-@pytest.mark.parametrize("device", [PHONE_SIDEWAYS, PHONE_SIDEWAYS_BAR, PHONE_UPRIGHT],
-                         ids=["sideways", "sideways with the browser's bar", "upright"])
+@pytest.mark.parametrize("device", [PHONE_SIDEWAYS, PHONE_SIDEWAYS_SHORT, PHONE_UPRIGHT],
+                         ids=["sideways", "short sideways", "upright"])
 def test_a_phone_sees_a_screen_shown_whole_and_large(media_browser, pair, device):  # noqa: F811
     ada, bob = pair
     _conversation(bob, ada)
@@ -567,8 +568,8 @@ def test_a_wide_picture_fills_a_wide_tile_is_whole_in_an_upright_one_and_a_tap_s
     assert errors == [], errors
 
 
-@pytest.mark.parametrize("device", [PHONE_SIDEWAYS, PHONE_SIDEWAYS_BAR, PHONE_UPRIGHT],
-                         ids=["sideways", "sideways with the browser's bar", "upright"])
+@pytest.mark.parametrize("device", [PHONE_SIDEWAYS, PHONE_SIDEWAYS_SHORT, PHONE_UPRIGHT],
+                         ids=["sideways", "short sideways", "upright"])
 def test_a_phone_sees_a_screen_shown_in_a_group_call_whole_and_large(browsers, trio, device):  # noqa: F811
     ada, bob, _ = trio
     errors = []
