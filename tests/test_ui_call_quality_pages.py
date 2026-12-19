@@ -7,7 +7,10 @@ upload), then good ones again. On that side:
   * the other person's sign goes from good to poor, as bars and a word, with a plain tooltip; and back to good;
   * this person is told, once, in plain words, what will help ("turning video off"), in a region read out politely;
     and the words go when the connection is good again;
-  * the camera's picture is sent smaller and slower while it struggles, and as before once it is good again;
+  * the camera's picture is sent smaller and slower while it struggles, and as before once it is good again; a screen
+    shown meanwhile keeps its size and is only sent slower;
+  * in a group call, only the connection that struggles is lowered, and one poor connection among good ones is the
+    other person's: this person is told nothing;
   * nothing of it goes to the server or to the console.
 
 Both in a group call (static/js/group_calls.js) and in a call between two (static/js/calls.js); the readings are
@@ -37,9 +40,25 @@ STATS = """(() => {
     };
 })();"""
 
+# The same, but readings for the connection with one person only (window.__statsBy: their id -> readings), in a
+# group call; the others' connections give window.__stats.
+STATS_BY = """(() => {
+    const real = RTCPeerConnection.prototype.getStats;
+    RTCPeerConnection.prototype.getStats = function (...args) {
+        if (args.length) return real.apply(this, args);
+        const by = window.__statsBy || {};
+        const c = window.GroupCalls && window.GroupCalls._state.call;
+        let fake = window.__stats;
+        if (c) c.people.forEach((peer, id) => { if (peer.pc === this && by[id]) fake = by[id]; });
+        if (!fake) return real.apply(this, args);
+        return Promise.resolve(new Map(fake.map((s) => [s.id, s])));
+    };
+})();"""
+
 POOR = _reading(rtt=0.8, out_loss=0.1, why="bandwidth")
 GOOD = _reading()
 STRUGGLING = "Your connection is struggling: turning video off will help."
+STRUGGLING_SCREEN = "Your connection is struggling: stopping the screen you show will help."
 # Words of the readings that must never leave the page.
 STATS_WORDS = ("roundTripTime", "fractionLost", "qualityLimitationReason", "availableOutgoingBitrate", "jitter",
                "freezeCount", "struggling", "poor")
@@ -59,6 +78,17 @@ GROUP_PICTURE = """() => Array.from(window.GroupCalls._state.call.people.values(
     const e = (t.sender.getParameters().encodings || [])[0] || {};
     return { scale: e.scaleResolutionDownBy, fps: e.maxFramerate, rate: e.maxBitrate, sending: !!t.sender.track };
 })"""
+
+# What each connection of a group call sends on its picture line, by whom it is with.
+PICTURE_BY = """() => {
+    const out = {};
+    window.GroupCalls._state.call.people.forEach((p, id) => {
+        const t = p.pc.getTransceivers().find((x) => x.receiver.track && x.receiver.track.kind === 'video');
+        const e = (t.sender.getParameters().encodings || [])[0] || {};
+        out[id] = { scale: e.scaleResolutionDownBy, fps: e.maxFramerate, rate: e.maxBitrate, step: p.quality ? p.quality.step : 0 };
+    });
+    return out;
+}"""
 
 PAIR_PICTURE = """() => {
     const pc = window.Calls._state.call.pc;
@@ -166,13 +196,83 @@ def test_a_call_between_two_shows_a_struggling_connection_and_sends_less_until_i
     assert a.evaluate("() => window.__said") == [STRUGGLING]
     assert a.evaluate(PAIR_PICTURE) == {"scale": 4, "fps": 10, "rate": None, "sending": True}
 
+    # ada shows her screen while it still struggles: the screen keeps its size, and is only sent slower; the words now
+    # say what will help with a screen.
+    a.locator(".call-stage").get_by_role("button", name="Show your screen").click()
+    a.wait_for_function("() => window.Calls._state.call.sharing === true", timeout=10000)
+    expect(hint).to_have_text(STRUGGLING_SCREEN, timeout=10000)
+    a.wait_for_function("""() => { const pc = window.Calls._state.call.pc;
+        const t = pc.getTransceivers().find((x) => x.receiver.track && x.receiver.track.kind === 'video');
+        const e = (t.sender.getParameters().encodings || [])[0] || {};
+        return e.scaleResolutionDownBy === 1 && e.maxFramerate === 4; }""", timeout=5000)
+    assert a.evaluate(PAIR_PICTURE) == {"scale": 1, "fps": 4, "rate": None, "sending": True}
+
     a.evaluate("(s) => { window.__stats = s; }", GOOD)
     expect(sign).to_have_attribute("data-level", "good", timeout=10000)
     expect(hint).to_have_text("", timeout=10000)
     a.wait_for_function("() => window.Calls._state.call.quality.step === 0", timeout=15000)
     assert a.evaluate(PAIR_PICTURE) == {"scale": 1, "fps": None, "rate": None, "sending": True}
-    assert a.evaluate("() => window.__said") == [STRUGGLING, ""]
+    assert a.evaluate("() => window.__said") == [STRUGGLING, STRUGGLING_SCREEN, ""]
     a.locator(".call-stage").get_by_role("button", name="Leave").click()
     expect(b.locator(".call-stage")).to_have_count(0, timeout=10000)
+    _nothing_left_the_page(sent, said)
+    assert errors == [], errors
+
+
+def test_in_a_group_call_only_the_struggling_connection_is_lowered_and_a_screen_only_slower(browsers, trio):  # noqa: F811
+    """ada, bob and cyd in a video call. ada's connection with bob struggles (her upload to him holds the picture
+    back, much is lost); the one with cyd is good. Only what goes to bob is lowered; one poor connection among good
+    ones is bob's side, so ada is told nothing about her own. She then shows her screen: what goes to bob keeps the
+    screen's size and is only sent slower, what goes to cyd is as for anyone; good again, as for anyone."""
+    ada, bob, cyd = trio
+    title, _ = _team(trio)
+    errors, sent, said = [], [], []
+    a = _group_page(browsers[0], ada, errors, STATS_BY)
+    b = _group_page(browsers[1], bob, errors)
+    d = _group_page(browsers[2], cyd, errors)
+    _kept(a, sent, said)
+    for p in (a, b, d):
+        _open(p, title)
+    a.evaluate(FAST, GOOD)
+    a.locator(".group-call-start-btn", has_text="With video").click()
+    expect(a.locator(".group-call-stage")).to_be_visible(timeout=15000)
+    _join_button(b).click()
+    _join_button(d).click()
+    _connected_within([a, b, d], 30)
+    hint = a.locator(".group-call-stage .call-hint")
+    expect(hint).to_have_text("")
+    a.evaluate(WATCH_HINT, ".group-call-stage .call-hint")
+
+    a.evaluate("([id, s]) => { window.__statsBy = { [id]: s }; }", [bob["id"], POOR])
+    a.wait_for_function("(id) => window.GroupCalls._state.call.people.get(id).quality.step === 2", arg=bob["id"],
+                        timeout=10000)
+    a.wait_for_timeout(1500)                            # several readings more
+    sent_to = a.evaluate(PICTURE_BY)
+    assert sent_to[bob["id"]] == {"scale": 4, "fps": 5, "rate": 62500, "step": 2}, sent_to
+    assert sent_to[cyd["id"]] == {"scale": 1, "fps": 15, "rate": 250000, "step": 0}, sent_to
+    expect(a.locator(f".group-call-tile[data-user='{bob['id']}'] .call-signal")).to_have_attribute("data-level", "poor")
+    expect(a.locator(f".group-call-tile[data-user='{cyd['id']}'] .call-signal")).to_have_attribute("data-level", "good")
+    assert a.evaluate("() => window.__said") == []
+    expect(hint).to_have_text("")
+
+    a.locator(".group-call-stage").get_by_role("button", name="Show your screen").click()
+    a.wait_for_function("() => window.GroupCalls._state.call.sharing === true", timeout=10000)
+    a.wait_for_function("""([b, c]) => { const out = {};
+        window.GroupCalls._state.call.people.forEach((p, id) => {
+            const t = p.pc.getTransceivers().find((x) => x.receiver.track && x.receiver.track.kind === 'video');
+            out[id] = ((t.sender.getParameters().encodings || [])[0] || {}).maxFramerate; });
+        return out[b] === 1 && out[c] === 5; }""", arg=[bob["id"], cyd["id"]], timeout=5000)
+    sent_to = a.evaluate(PICTURE_BY)
+    screen = sent_to[cyd["id"]]["scale"]
+    assert screen >= 1 and sent_to[cyd["id"]] == {"scale": screen, "fps": 5, "rate": 500000, "step": 0}, sent_to
+    assert sent_to[bob["id"]] == {"scale": screen, "fps": 1, "rate": 500000, "step": 2}, sent_to
+
+    a.evaluate("() => { window.__statsBy = null; }")
+    a.wait_for_function("(id) => window.GroupCalls._state.call.people.get(id).quality.step === 0", arg=bob["id"],
+                        timeout=15000)
+    a.wait_for_timeout(600)
+    sent_to = a.evaluate(PICTURE_BY)
+    assert sent_to[bob["id"]] == sent_to[cyd["id"]] == {"scale": screen, "fps": 5, "rate": 500000, "step": 0}, sent_to
+    assert a.evaluate("() => window.__said") == []
     _nothing_left_the_page(sent, said)
     assert errors == [], errors
