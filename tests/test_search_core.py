@@ -346,7 +346,9 @@ def test_past_a_lookup_limit_people_are_left_out_and_the_channels_still_answered
 
 def test_a_lookup_is_charged_only_when_the_chats_search_would_look_anyone_up(box, limits, monkeypatch):
     """The chat's people search finds nobody for one character under prefix discovery or the everyone reach: such a
-    search is not charged on the lookup's limits. Under the contacts reach and exact or no discovery any text is."""
+    search is not charged on the lookup's limits. Under the contacts reach and exact or no discovery any text is.
+    The everyone reach's rule holds whatever the discovery mode, so it is tried under each: under prefix discovery
+    alone it could not be told from the directory's own rule."""
     w = box
     _person(w, "bobby", email="bobby@vault.example")
     real = C.policy
@@ -354,6 +356,7 @@ def test_a_lookup_is_charged_only_when_the_chats_search_would_look_anyone_up(box
     monkeypatch.setattr(C, "policy", lambda db=None, **k: real(db, **k)._replace(discovery=discovery["value"]))
     cases = [(cs.REACH_DIRECTORY, C.PREFIX, False), (cs.REACH_DIRECTORY, C.EXACT, True),
              (cs.REACH_DIRECTORY, C.OFF, True), (cs.REACH_EVERYONE, C.PREFIX, False),
+             (cs.REACH_EVERYONE, C.EXACT, False), (cs.REACH_EVERYONE, C.OFF, False),
              (cs.REACH_CONTACTS, C.PREFIX, True)]
     for reach, mode, one_letter in cases:
         w.chat[cs.REACH] = reach
