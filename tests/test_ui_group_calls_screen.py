@@ -280,7 +280,15 @@ def test_while_a_screen_is_chosen_or_begun_the_tab_does_not_say_it_shows_none(br
     _wait_until(a, lambda: len(held) == 2, "the second begin was not sent")
     a.locator(".group-call-stage").get_by_role("button", name="Leave the call").click()
     a.wait_for_function(ENDED, arg=2, timeout=5000)
-    held[1].continue_()
+    # The held begin reaches the vault after she left: refused in its answer (she has no place), which a page that
+    # left tells her nothing of.
+    with a.expect_response(lambda r: r.url.endswith("/alive") and begin(r.request), timeout=15000) as answered:
+        held[1].continue_()
+    assert answered.value.status == 200
+    assert (answered.value.json().get("screen_refused") or {}).get("why") == "gone", answered.value.json()
+    a.wait_for_timeout(1000)
+    for text in ("window", "could not be shown", "showing their screen"):
+        expect(a.locator("#toast-container .toast", has_text=text)).to_have_count(0)
     assert errors == [], errors
 
 
