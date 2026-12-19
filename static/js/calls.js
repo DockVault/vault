@@ -986,7 +986,13 @@
         const keepAudio = document.getElementById('call-remote-audio');
         const keepVideo = document.getElementById('call-remote-video');
         const keepSelf = document.getElementById('call-self-video');
-        const frame = el('div', call.view === 'full' ? 'call-stage' : 'call-mini');
+        const devices = document.getElementById('call-devices');
+        // The window already open in the same view is drawn again inside, not made anew: a new one opens with a fade
+        // from nothing, and at each press of the microphone or camera the chat behind would show through.
+        const kind = call.view === 'full' ? 'call-stage' : 'call-mini';
+        const open = r.firstElementChild;
+        const frame = open && open.className === kind ? open : el('div', kind);
+        frame.replaceChildren();
         frame.setAttribute('role', 'region');
         frame.setAttribute('aria-label', `Call with ${call.peer.username}`);
 
@@ -1103,7 +1109,6 @@
         }
         controls.appendChild(keyed(roundButton('is-danger is-wide', 'phone-off', call.state === 'ringing' ? 'Cancel' : 'Leave', () => hangUp('ended')), 'leave'));
         frame.appendChild(controls);
-        const devices = document.getElementById('call-devices');
         if (devices) {
             if (call.view === 'full') controls.appendChild(devices);
             else closeDevices();
@@ -1115,7 +1120,7 @@
             frame.addEventListener('keydown', stageKeys);
         }
 
-        r.replaceChildren(frame);
+        if (r.firstElementChild !== frame || r.childElementCount !== 1) r.replaceChildren(frame);
         const again = focusedKey && frame.querySelector(`[data-key="${focusedKey}"]`);
         // Shrinking gives the focus back to the page; otherwise a control keeps it, or the call takes it as it opens.
         if (closing && returnFocus()) { /* back on the page */ }
@@ -1123,9 +1128,12 @@
         else if ((focusedKey || opening) && call.view === 'full') frame.focus({ preventScroll: true });
         attachRemote(call);
         if (self.srcObject) self.play().catch(() => {});
-        if (call.view === 'mini') {
-            frame.addEventListener('dblclick', (e) => { if (!e.target.closest('button')) expand(); });
-        }
+        if (call.view === 'mini') frame.addEventListener('dblclick', miniDoubleClick);
+    }
+
+    // A double click on the small window (not on one of its buttons) opens the call.
+    function miniDoubleClick(e) {
+        if (!e.target.closest('button')) expand();
     }
 
     function keyed(button, key) {

@@ -1,0 +1,161 @@
+"""UI: a call between a phone and a laptop, in two-person calls (static/js/calls.js) and group calls
+(static/js/group_calls.js). Real browsers with a fake microphone and camera; the phone is a phone-sized page with
+touch, held upright or sideways:
+
+  * pressing the microphone or camera button leaves the call's window as it is, the same window, never faded: a
+    window made anew fades in from nothing, and the chat behind showed through at each press;
+  * nothing of this writes an error to the console.
+"""
+import time
+
+import pytest
+from playwright.sync_api import Page, expect
+
+from conftest import BASE_URL
+from test_api_calls import calls_on  # noqa: F401 -- calls are off until an administrator turns them on
+from test_api_group_calls import group_calls_on  # noqa: F401
+from test_ui_calls import TRACKS, _connected, _conversation, _open_conversation, media_browser, pair  # noqa: F401
+from test_ui_group_calls import _open, browsers, trio  # noqa: F401
+from test_ui_group_calls_setup import _connected_within, _team
+
+pytestmark = pytest.mark.ui
+
+LAPTOP = {"viewport": {"width": 1280, "height": 800}}
+PHONE_UPRIGHT = {"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touch": True,
+                 "device_scale_factor": 2}
+# Watches the call's window from now on, frame by frame: the least opacity it shows, and whether it stays the same one.
+WATCH = """(selector) => {
+    const w = window.__watch = { node: document.querySelector(selector), least: 1, on: true };
+    const look = () => {
+        const now = document.querySelector(selector);
+        if (now) w.least = Math.min(w.least, Number(getComputedStyle(now).opacity));
+        if (w.on) requestAnimationFrame(look);
+    };
+    requestAnimationFrame(look);
+}"""
+WATCHED = """(selector) => {
+    const w = window.__watch;
+    w.on = false;
+    return { same: document.querySelector(selector) === w.node, least: w.least };
+}"""
+
+def _page(browser, user, errors, device=LAPTOP, init=()) -> Page:
+    ctx = browser.new_context(base_url=BASE_URL, permissions=["microphone", "camera"], **device)
+    for script in (TRACKS,) + tuple(init):
+        ctx.add_init_script(script)
+    page = ctx.new_page()
+    page.on("console", lambda m: errors.append(f"{user['_username']}: {m.text}")
+            if m.type == "error" and "Failed to load resource" not in m.text else None)
+    page.on("pageerror", lambda e: errors.append(f"{user['_username']}: {e}"))
+    page.goto("/")
+    expect(page.locator("#login-screen")).to_be_visible()
+    page.fill("#username", user["_username"])
+    page.fill("#password", user["_password"])
+    page.click("#login-form button[type=submit]")
+    expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
+    page.wait_for_function("() => window.dockvaultSocketState === 'open'", timeout=15000)
+    page.wait_for_timeout(800)
+    return page
+
+
+def _open_here(page: Page, conversation_id: str, title: str):
+    """Opens a conversation on a phone-sized page (its menu folded away), as a link to it would."""
+    page.evaluate("(id) => { window.Chat.want(id); document.getElementById('nav-chats').click(); }", conversation_id)
+    expect(page.locator(".chat-head-title")).to_have_text(title, timeout=10000)
+
+
+def _video_call(laptop: Page, phone: Page, phone_user):
+    """The laptop rings the phone with video; the phone answers with video. Returns when the phone's answer came back
+    (by this computer's clock, the vault's too)."""
+    _open_conversation(laptop, phone_user["_username"])
+    laptop.locator("#chat-main-head .chat-call-btn[data-call=video]").click()
+    card = phone.locator(".call-incoming")
+    expect(card).to_contain_text("Incoming video call", timeout=10000)
+    with phone.expect_response(lambda r: r.url.endswith("/answer"), timeout=15000) as out:
+        card.get_by_role("button", name="Accept with video", exact=True).click()
+    assert out.value.status == 200, out.value.status
+    return time.time()
+
+
+def _press_and_watch(page: Page, selector: str, button: str) -> dict:
+    # The window has finished opening (it fades in as it opens): what is watched is the press alone.
+    page.wait_for_function("(s) => { const n = document.querySelector(s); return !!n && !n.getAnimations().length; }",
+                           arg=selector, timeout=5000)
+    page.evaluate(WATCH, selector)
+    page.locator(selector).get_by_role("button", name=button, exact=True).click()
+    page.wait_for_timeout(450)
+    return page.evaluate(WATCHED, selector)
+
+
+# --------------------------------------------------------------------------------------------- two-person calls
+
+
+def test_pressing_the_microphone_or_camera_leaves_the_call_window_as_it_is(media_browser, pair):  # noqa: F811
+    ada, bob = pair
+    _conversation(bob, ada)
+    errors = []
+    a = _page(media_browser, ada, errors)
+    b = _page(media_browser, bob, errors, PHONE_UPRIGHT)
+    _video_call(a, b, bob)
+    _connected(a)
+    _connected(b)
+    for page in (a, b):
+        for button in ("Mute", "Unmute", "Turn camera off", "Turn camera on"):
+            seen = _press_and_watch(page, ".call-stage", button)
+            assert seen == {"same": True, "least": 1}, (button, seen)
+    # The small window too.
+    a.locator(".call-stage").get_by_role("button", name="Shrink the call").click()
+    expect(a.locator(".call-mini")).to_be_visible(timeout=5000)
+    for button in ("Mute", "Unmute"):
+        seen = _press_and_watch(a, ".call-mini", button)
+        assert seen == {"same": True, "least": 1}, (button, seen)
+    # Opening it again still fades it in once (a new window).
+    a.locator(".call-mini").get_by_role("button", name="Open the call").click()
+    expect(a.locator(".call-stage")).to_be_visible(timeout=5000)
+    a.locator(".call-stage").get_by_role("button", name="Leave").click()
+    expect(b.locator(".call-stage")).to_have_count(0, timeout=10000)
+    assert errors == [], errors
+
+
+# --------------------------------------------------------------------------------------------- group calls
+
+
+def _group(made, people, errors, phone_device, phone_init=(), laptop_init=(), video=True):
+    """ada starts a group call on a laptop; bob is the phone, not yet joined. Returns (laptop, phone, since):
+    ``since`` is when the vault noted the call begun (by this computer's clock, the vault's too)."""
+    ada, bob, _ = people
+    title, cid = _team(people)
+    a = _page(made[0], ada, errors, LAPTOP, laptop_init)
+    b = _page(made[1], bob, errors, phone_device, phone_init)
+    _open(a, title)
+    _open_here(b, cid, title)
+    with a.expect_response(lambda r: r.url.endswith("/group-call") and r.request.method == "POST",
+                           timeout=15000) as out:
+        a.locator(".group-call-start-btn", has_text="With video" if video else "Start a group call").click()
+    assert out.value.status in (200, 201), out.value.status
+    since = time.time()
+    expect(a.locator(".group-call-stage")).to_be_visible(timeout=15000)
+    return a, b, since
+
+
+def _join(phone: Page, video=True):
+    card = phone.locator(".group-call-card")
+    expect(card).to_be_visible(timeout=15000)
+    card.get_by_role("button", name="Join with video" if video else "Join", exact=True).click()
+    expect(phone.locator(".group-call-stage")).to_be_visible(timeout=15000)
+
+
+def test_pressing_the_microphone_or_camera_leaves_the_group_call_window_as_it_is(browsers, trio):  # noqa: F811
+    errors = []
+    a, b, _ = _group(browsers, trio, errors, PHONE_UPRIGHT)
+    _join(b)
+    _connected_within([a, b], 30)
+    for page in (a, b):
+        for button in ("Mute", "Unmute", "Turn the camera off", "Turn the camera on"):
+            seen = _press_and_watch(page, ".group-call-stage", button)
+            assert seen == {"same": True, "least": 1}, (button, seen)
+    for page in (a, b):
+        page.locator(".group-call-stage").get_by_role("button", name="Leave the call").click()
+    assert errors == [], errors
+
+
