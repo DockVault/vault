@@ -171,10 +171,11 @@ People are the chat's own people search (`chat.search_people`: its reach rule, d
 and department scope), for someone the chat serves only; an account from outside the vault never searches people and
 is never found. Channels are the titles of the channels of the caller's own secure rooms: a member of the room and
 seated in the channel, a closed room only for the vault's own people, an internal-only channel never for someone from
-outside, and a room that asks for a second factor only to a sign-in that used one. Titles are sealed at rest and there
-is no index: the caller's own seats are read (at most 500, newest first, as the chat's list reads them) and their
-titles opened for that answer only. A temporary credential and a temporary administrator are refused (403), and so is
-anyone neither the chat nor the rooms serve. Each search is charged on the chat's search limit (the same count as
+outside, and a room that asks for a second factor only to a sign-in that used one. These are conditions of the query,
+so a seat the caller may not open now is never read. Titles are sealed at rest and there is no index: the caller's own
+seats are read newest first, a page at a time, and their titles opened for that answer only, until 20 match or every
+seat the caller can hold has been read (their rooms times the 200 channels a room holds at most). A temporary
+credential and a temporary administrator are refused (403), and so is anyone neither the chat nor the rooms serve. Each search is charged on the chat's search limit (the same count as
 `GET /chat/people`), and a name typed for people on the lookup's limits per account and per address; past a limit it
 answers 429, while the limiter cannot be reached 503, and every answer comes no sooner than the lookup's least time.
 Nothing is written to the audit log, and the access log drops the query's value. A person found opens a small card

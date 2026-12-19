@@ -8,9 +8,10 @@ the channels of one's own secure rooms. It finds nothing the place it comes from
 - Channels: the titles of the channels of the secure rooms the caller is in and may open now. Secure rooms turned
   on, a member of the room and seated in the channel, a closed room only for the vault's own people, an internal-only
   channel never for someone from outside, and a room that asks for a second factor only to a sign-in that used one:
-  the rules chat._gate and rooms.find apply to a channel opened. Titles are sealed at rest and there is no index, so
-  the caller's own seats are read (at most SCANNED, newest first, as the chat lists them) and their titles opened
-  here, for this answer only.
+  the rules chat._gate and rooms.find apply to a channel opened. These are conditions of the query, so a seat the
+  caller may not open now is never read. Titles are sealed at rest and there is no index: the caller's own seats are
+  read newest first, PAGE at a time, and their titles opened here for this answer only, until LIMIT match or every
+  seat the caller can hold has been read (their rooms times rooms.MAX_CHANNELS, the most a room holds).
 
 A temporary credential and a temporary administrator never search; anyone else may while the chat or secure rooms
 serve them. Nothing is written: no audit row, no record of what was typed.
@@ -23,10 +24,9 @@ from typing import Optional
 SEARCH_OFF = "Search is not available to this account."
 TEMPORARY = "A temporary credential cannot search."
 
-# The most channels one answer names, and the most of the caller's seats read to find them (chat.list_for reads as
-# many).
+# The most channels one answer names, and how many of the caller's seats are read at a time to find them.
 LIMIT = 20
-SCANNED = 500
+PAGE = 200
 # The longest text searched; the rest is ignored, as the chat's people search ignores it.
 MAX_TEXT = 255
 
@@ -74,30 +74,49 @@ def channels(db, me, text, *, limit: int = LIMIT) -> list:
     from app.core import chat, rooms
     from app.core.models import ChatConversation, ChatMember, Room, RoomMember
     outside = rooms.is_external(me)
-    q = (db.query(ChatConversation, Room)
+    newest = func.coalesce(ChatConversation.last_message_at, ChatConversation.created_at)
+    q = (db.query(ChatConversation, Room, newest)
          .join(ChatMember, and_(ChatMember.conversation_id == ChatConversation.id, ChatMember.user_id == me.id))
          .join(Room, Room.id == ChatConversation.room_id)
          .join(RoomMember, and_(RoomMember.room_id == Room.id, RoomMember.user_id == me.id))
          # As the room's own list of channels (chat.list_for): one cleared shows again once something new is said.
-         .filter(or_(ChatMember.cleared_at.is_(None), ChatConversation.last_seq > ChatMember.cleared_seq)))
+         .filter(or_(ChatMember.cleared_at.is_(None), ChatConversation.last_seq > ChatMember.cleared_seq))
+         # The room lets them in now (rooms.reachable): open, or closed for the vault's own people only.
+         .filter(Room.state == rooms.ACTIVE if outside else Room.state.in_((rooms.ACTIVE, rooms.CLOSED))))
+    if not getattr(me, "_mfa_at", None):
+        q = q.filter(Room.require_second_factor.isnot(True))            # rooms.second_factor_refusal
     if outside:
         q = q.filter(ChatConversation.internal_only.isnot(True))
-    rows = (q.order_by(func.coalesce(ChatConversation.last_message_at, ChatConversation.created_at).desc(),
-                       ChatConversation.id)
-            .limit(SCANNED).all())
+    # Every seat the caller can hold: no room holds more than rooms.MAX_CHANNELS channels.
+    bound = (db.query(func.count(RoomMember.room_id)).filter(RoomMember.user_id == me.id).scalar() or 0) \
+        * rooms.MAX_CHANNELS
     found = []
     room_names: dict = {}
-    for conv, room in rows:
-        if not rooms.reachable(room, me) or rooms.second_factor_refusal(room, me):
-            continue
-        if outside and conv.internal_only:
-            continue
-        title = chat.unseal(conv.id, conv.enc_title, "title") or ""
-        if needle not in _fold(title):
-            continue
-        if room.id not in room_names:
-            room_names[room.id] = rooms.name_of(room)
-        found.append({"id": str(conv.id), "room_id": str(room.id), "title": title, "room": room_names[room.id],
-                      "internal_only": bool(conv.internal_only), "closed": room.state == rooms.CLOSED})
+    read = 0
+    last = None
+    while len(found) < limit and read < bound:
+        page = q
+        if last is not None:
+            page = page.filter(or_(newest < last[0], and_(newest == last[0], ChatConversation.id > last[1])))
+        rows = page.order_by(newest.desc(), ChatConversation.id).limit(min(PAGE, bound - read)).all()
+        if not rows:
+            break
+        read += len(rows)
+        last = (rows[-1][2], rows[-1][0].id)
+        for conv, room, _when in rows:
+            # The query's conditions, checked again on what it read.
+            if not rooms.reachable(room, me) or rooms.second_factor_refusal(room, me):
+                continue
+            if outside and conv.internal_only:
+                continue
+            title = chat.unseal(conv.id, conv.enc_title, "title") or ""
+            if needle not in _fold(title):
+                continue
+            if room.id not in room_names:
+                room_names[room.id] = rooms.name_of(room)
+            found.append({"id": str(conv.id), "room_id": str(room.id), "title": title, "room": room_names[room.id],
+                          "internal_only": bool(conv.internal_only), "closed": room.state == rooms.CLOSED})
+            if len(found) >= limit:
+                break
     found.sort(key=lambda c: (not _fold(c["title"]).startswith(needle), _fold(c["title"]), _fold(c["room"])))
-    return found[:limit]
+    return found

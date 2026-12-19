@@ -7,6 +7,8 @@
   * channels: only the channels of rooms the caller is in and seated in, an internal-only one never for someone from
     outside (a seat planted by hand included), a room that asks for a second factor only with one, a closed room
     only for the vault's own people, nothing once out of the room or while rooms are off;
+  * every seat is read, a page at a time, up to what the caller can hold; a seat the caller may not open now is not
+    read at all;
   * the route: refused (403) as the core says, charged on the chat's own search limit and, for a name typed for
     people, on the lookup's limits per account and per address, 429 past a limit and 503 while the limiter cannot be
     reached, every answer (a refusal too) no sooner than the lookup's least time, and nothing in the audit log.
@@ -241,6 +243,32 @@ def test_a_cleared_channel_is_found_again_once_something_new_is_said(box):
     assert _titles(w, w.bob, "plans") == []
     _say(w, plans, w.ada, "second")
     assert _titles(w, w.bob, "plans") == ["Plans"]
+
+
+def test_every_seat_is_read_a_page_at_a_time_up_to_what_one_can_hold(box, monkeypatch):
+    """The seats are read newest first a page at a time, so an older channel is found behind newer ones; seats of a
+    room the sign-in may not open now are not read at all, so they never use up what is read; and no more is read
+    than the caller's rooms can hold (their rooms times the channels a room holds at most)."""
+    w = box
+    _channel(w, w.rid, w.ada, "Old plans")
+    for n in range(3):
+        _channel(w, w.rid, w.ada, f"Newer {n}")
+    # ada's seats in the deal's room: General, the old channel and three newer ones (five).
+    guarded = _room(w, w.ada, "Guarded")
+    for n in range(3):
+        _channel(w, guarded, w.ada, f"Guarded {n}")
+    with w.factory() as db:
+        R.set_second_factor(db, _signed(db, w.ada, mfa=True), guarded, True)
+    # Four seats in a room that asks for a second factor, every one newer than the deal room's.
+    monkeypatch.setattr(S, "PAGE", 1)
+    assert _titles(w, w.ada, "plans") == ["Old plans"]                  # behind newer channels, a seat at a time
+    monkeypatch.setattr(R, "MAX_CHANNELS", 3)                          # two rooms: at most six seats read
+    # Without a second factor the guarded room's seats are not read: the old channel is within the six.
+    assert _titles(w, w.ada, "plans") == ["Old plans"]
+    # With one they are, ahead of it: past six seats nothing more is read.
+    assert _titles(w, w.ada, "plans", mfa=True) == []
+    monkeypatch.setattr(R, "MAX_CHANNELS", 200)
+    assert _titles(w, w.ada, "plans", mfa=True) == ["Old plans"]
 
 
 # --------------------------------------------------------------------------- the route
