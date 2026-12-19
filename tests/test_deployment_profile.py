@@ -343,12 +343,26 @@ def test_nobody_turns_rooms_or_calls_on_inside_a_personal_deployment(deployment,
             settings_registry.store(None, key, True)
         row, = settings_registry.describe([key])
         assert row["locked"] is True and row["value"] is False and row["source"] == "locked", row
+        # The Settings pages' rows say why, in the profile's words, not the .env advice of a lock.
+        assert row["pinned"] is True and row["locked_reason"] == P.REASON, row
     rows = {r["key"]: r for r in settings_catalogue.entries(current="0.40.0")}
     for key in P.REGISTERED:
         assert rows[key]["locked"] and rows[key]["reason"] == P.REASON and rows[key]["value"] == "off", rows[key]
     assert not rows["chat_enabled"]["locked"]
     deployment.profile(P.STANDARD)
     assert not any(settings_registry.is_locked(settings_registry.spec_for(k)) for k in P.REGISTERED)
+    row, = settings_registry.describe(["rooms_enabled"])
+    assert row["pinned"] is False and row["locked_reason"] is None, row
+
+
+def test_a_locked_room_setting_says_the_lock_keeps_its_default(deployment, monkeypatch):
+    """No .env line sets a room setting: locked with SETTINGS_LOCKED_KEYS, it keeps its default, and its row says so
+    instead of naming an .env line it does not have."""
+    deployment.profile(P.STANDARD)
+    monkeypatch.setattr(settings, "settings_locked_keys", "rooms_enabled")
+    row, = settings_registry.describe(["rooms_enabled"])
+    assert row["locked"] is True and row["pinned"] is False and row["env"] is None, row
+    assert row["locked_reason"] == settings_catalogue.kept_at_default_reason()
 
 
 def test_the_settings_pages_show_the_preset_set_by_your_provider_and_take_it_back(deployment):

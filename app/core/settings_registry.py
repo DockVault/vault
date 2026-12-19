@@ -723,7 +723,10 @@ def resolve(key: str):
 
 def describe(keys: Optional[Iterable[str]] = None) -> list[dict]:
     """One row per setting, for the panel: the value in force and where it came from (``source``: default,
-    env, admin or locked), the deployment's value, the stored value, the bounds, and the labels."""
+    env, admin or locked), the deployment's value, the stored value, the bounds, and the labels. A locked row says
+    why (``locked_reason``, the words the Settings pages' "Set by your provider" list shows), and ``pinned`` whether
+    the deployment's profile holds it, which nobody here can lift."""
+    from app.core import settings_catalogue
     settings = _deployment_settings()
     stored = _cache.rows
     wanted = None if keys is None else set(keys)
@@ -747,6 +750,8 @@ def describe(keys: Optional[Iterable[str]] = None) -> list[dict]:
             "floor_env": spec.floor.upper() if isinstance(spec.floor, str) else None,
             "ceiling_env": spec.ceiling.upper() if isinstance(spec.ceiling, str) else None,
             "unavailable": spec.unavailable() if spec.unavailable is not None else None,
+            "pinned": _pinned(spec, settings) is not None,
+            "locked_reason": settings_catalogue.locked_reason(spec, settings),
         })
     return rows
 

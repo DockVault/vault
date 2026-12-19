@@ -30,6 +30,17 @@ def reason(env: str = "") -> str:
             f"here. Whoever runs the vault changes it there.")
 
 
+def locked_reason(spec, settings=None) -> Optional[str]:
+    """Why the registry's setting ``spec`` cannot be changed on the pages, or None while nothing locks it: the
+    deployment's profile pins it, an .env line sets it under SETTINGS_LOCKED_KEYS, or the lock keeps its default."""
+    from app.core import deployment_profile
+    if not registry.is_locked(spec, settings):
+        return None
+    if registry._pinned(spec, settings) is not None:
+        return deployment_profile.REASON
+    return reason(_spec_env(spec)) if spec.env else kept_at_default_reason()
+
+
 def kept_at_default_reason() -> str:
     """Why a locked setting that no .env line sets cannot be changed on the pages: the lock holds its default."""
     return ("Locked by your provider with SETTINGS_LOCKED_KEYS: no .env line sets it, so it keeps its default and "
@@ -68,12 +79,9 @@ def entries(*, current: str, seen: Optional[str] = None, settings=None) -> list[
     rows = []
     for spec in registry.all_specs():
         row = _row(spec.key, spec, current, seen, "setting")
-        if registry.is_locked(spec, settings):
+        why = locked_reason(spec, settings)
+        if why is not None:
             value = registry._resolve(spec, stored, settings)[0]
-            if registry._pinned(spec, settings) is not None:
-                why = deployment_profile.REASON
-            else:
-                why = reason(_spec_env(spec)) if spec.env else kept_at_default_reason()
             _lock(row, registry.shown(spec, value), why)
         rows.append(row)
     for listed in registry.all_listed():

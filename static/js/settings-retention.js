@@ -257,7 +257,11 @@
             value.appendChild(el('strong', null, shown(row, row.value)));
             item.appendChild(value);
             let why;
-            if (row.locked) {
+            if (row.locked && (row.locked_reason || !row.env)) {
+                // The server's words: the deployment's profile, or a lock that keeps the default (no .env line).
+                why = row.locked_reason || 'Locked by your provider with SETTINGS_LOCKED_KEYS, so it cannot be ' +
+                    'changed here. Whoever runs the vault can lift the lock.';
+            } else if (row.locked) {
                 why = `Set by your provider and locked (SETTINGS_LOCKED_KEYS). Whoever runs the vault changes it: ` +
                     `${envLine(row)} in .env, then restart the vault (python dockvault.py restart).`;
             } else if (row.unavailable) {
@@ -274,16 +278,20 @@
     }
 
     // The Chats and rooms page draws the chat's settings (app/core/chat_settings.py) and, under their own heading,
-    // the secure rooms' (app/core/room_settings.py), with the same rows.
-    const CHAT_GROUPS = [['chat', null], ['rooms', 'Secure rooms']];
+    // the secure rooms' (app/core/room_settings.py), with the same rows. A group may name its switch: where the
+    // deployment's profile holds that switch off, the group's settings change nothing, so they are not drawn (the
+    // switch itself is listed under "Set by your provider", with the reason).
+    const CHAT_GROUPS = [['chat', null], ['rooms', 'Secure rooms', 'rooms_enabled']];
 
     function renderGroups(box, groups) {
         if (!box || !S.data) return;
         box.replaceChildren();
         const rows = S.data.settings || [];
-        groups.forEach(([group, title]) => {
+        groups.forEach(([group, title, switchKey]) => {
             const mine = rows.filter((r) => r.group === group);
             if (!mine.length) return;
+            const sw = switchKey ? rows.find((r) => r.key === switchKey) : null;
+            if (sw && sw.pinned && !sw.value) return;
             const section = el('section', 'retention-group');
             section.dataset.group = group;
             section.dataset.settingGroup = '';   // hidden while every setting in it is (settings-levels.js)
