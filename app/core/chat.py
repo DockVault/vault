@@ -1391,32 +1391,34 @@ def _extension(ext) -> str:
 
 def _check_channel_uploads(db, me, conv, uploads) -> None:
     """What the upload asks of each file from the computer (app/api/api_server.py, init_chunked_upload), asked of
-    ``uploads`` ([(size, extension)]) before any is sent, in its words: the channel's vault takes files from ``me``
-    (or ``me`` may make it); ``me`` may upload files; the vault takes files of each type and of each size; and the
-    vault's own size limit, the room's space, the deployment's storage limit and the free space the storage keeps
-    leave room for them all. A size over the largest file is refused before the room's space is asked, so the
-    answer tells nobody more of the room's total than the upload does."""
+    ``uploads`` ([(size, extension)]) before any is sent, in its words and its order: ``me`` may make the channel's
+    vault when it has none; ``me`` may upload files; the vault, when it is there, takes files from ``me``; the vault
+    takes files of each type and of each size; and the vault's own size limit, the room's space, the deployment's
+    storage limit and the free space the storage keeps leave room for them all. A size over the largest file is
+    refused before the room's space is asked, so the answer tells nobody more of the room's total than the upload
+    does."""
     from fastapi import HTTPException
     from app.api import api_server as api
     from app.core import endpoint_permissions, rooms
     from app.core.models import Vault
     vault = db.query(Vault).filter(Vault.channel_id == conv.id).first()
-    if vault is not None:
-        powers = rooms.vault_powers(db, me, vault)
-        if not (vault.is_active and powers and powers.get("write")):
-            raise ChatError(403, NO_CHANNEL_UPLOAD)
-    else:
-        # As rooms.channel_vault makes it: a standard vault, which one required to make zero-knowledge vaults does
-        # not make.
+    if vault is None:
+        # Making the channel's vault is the page's first step. As rooms.channel_vault makes it: a standard vault,
+        # which one required to make zero-knowledge vaults does not make.
         why = rooms.vault_type_refusal(db, me)
         if why:
             raise ChatError(403, rooms.CHANNEL_REQUIRES_ZERO_KNOWLEDGE if why == rooms.REQUIRES_ZERO_KNOWLEDGE else why)
-    # The permission to upload files. Someone from outside holds none, and in a room vault they reach the room
-    # stands in for it, as it will in the channel's vault made for them (endpoint_permissions.ROOM_FILE_GROUPS).
+    # The permission to upload files, which the upload asks before the vault. Someone from outside holds none, and in
+    # a room vault they reach the room stands in for it, as it will in the channel's vault made for them
+    # (endpoint_permissions.ROOM_FILE_GROUPS).
     denied = endpoint_permissions.endpoint_permission_denial(db, me, "FILE_UPLOAD",
                                                              {"vault_id": vault.id if vault is not None else None})
     if denied and not (vault is None and rooms.is_external(me)):
         raise ChatError(403, NO_UPLOAD_PERMISSION)
+    if vault is not None:
+        powers = rooms.vault_powers(db, me, vault)
+        if not (vault.is_active and powers and powers.get("write")):
+            raise ChatError(403, NO_CHANNEL_UPLOAD)
     allowed, largest = api._upload_policy(db)
     owner = None
     if vault is not None:

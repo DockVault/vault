@@ -199,6 +199,22 @@ def test_the_check_asks_the_permission_to_upload_files(fresh, monkeypatch):
     assert _written(w) == before
 
 
+def test_in_a_channel_with_a_vault_the_permission_to_upload_is_asked_before_the_vaults_write_power(fresh, monkeypatch):
+    """In the upload's order: its route asks the permission to upload files before it reads the vault and whether
+    the vault takes files from someone. So someone who lacks both is told of the permission, and once they hold it,
+    of the vault."""
+    from app.core import endpoint_permissions as ep
+    w = fresh
+    monkeypatch.setattr(ep, "endpoint_permission_denial", _REAL_DENIAL)
+    held = {"bob": False}
+    monkeypatch.setattr(ep, "holds_groups", lambda db, user, group: group != "FILE_UPLOAD" or held["bob"])
+    monkeypatch.setattr(R, "vault_powers", lambda db, me, vault: {"read": True, "write": False})
+    assert _refused(w, w.bob, w.cid, uploads=_ups(1, 10)) == (
+        403, "You do not have permission to access this resource. Required permission: FILE_UPLOAD")
+    held["bob"] = True
+    assert _refused(w, w.bob, w.cid, uploads=_ups(1, 10)) == (403, chat.NO_CHANNEL_UPLOAD)
+
+
 def test_the_check_asks_the_file_types_and_the_largest_file_of_each(fresh, monkeypatch):
     """Each file from the computer: its type in the vault's allowed types, its size within the largest file, in the
     upload's words, whatever the other files are."""
