@@ -29,7 +29,7 @@ import time
 import pytest
 from playwright.sync_api import expect
 
-from _chat_settings_live import put_chat_setting
+from _chat_settings_live import forget_step_ups, put_chat_setting
 from conftest import ApiClient, BASE_URL, unique
 from test_api_calls import calls_on  # noqa: F401
 from test_api_group_calls import _set_group_calls, group_calls_on  # noqa: F401
@@ -1033,13 +1033,19 @@ def test_with_video_calls_off_a_group_call_connects_with_sound(browsers, trio, a
         _set_call_video(admin, True)
 
 
+# The time a page waits for a connection before it offers again (CONNECT_MS in static/js/group_calls.js), in seconds.
+CONNECT_S = 20
+
+
 def test_video_calls_turned_off_during_a_video_call_the_next_offer_has_no_picture_and_the_pair_connects(
         browsers, trio, admin):
     """A video group call. bob's offers to ada are lost on the way while an administrator turns video calls off. His
     next offer (a retry) must not carry a picture, which the server would refuse, and ada's answer neither: the pair
-    connects, with sound, and the cameras stop. Offers made while the switch is being made (it can take minutes when
-    the administrator's password confirmations reach their limit) go once it is made, and the server refuses those
-    with a picture (the page then offers again without one): only offers and answers made after the switch count."""
+    connects, with sound, and the cameras stop. Offers made while the switch is being made go once it is made, and the
+    server refuses those with a picture (the page then offers again without one): only offers and answers made after
+    the switch count. So the switch must be made before bob's page tries again, or the retry is not tested: the
+    password confirmations counted before this test are forgotten (at their limit the switch waits minutes), and the
+    test fails if the switch still took longer."""
     ada, bob, _ = trio
     title, _ = _team(trio)
     errors = []
@@ -1053,7 +1059,7 @@ def test_video_calls_turned_off_during_a_video_call_the_next_offer_has_no_pictur
 
     def drop_offers_until_off(route):
         if _offer_in(route.request.post_data) and not off:
-            lost.append(1)
+            lost.append(time.monotonic())
             route.fulfill(status=200, content_type="application/json", body="{}")   # gone, as on a bad network
             return
         route.continue_()
@@ -1070,9 +1076,12 @@ def test_video_calls_turned_off_during_a_video_call_the_next_offer_has_no_pictur
         while not lost:
             assert time.monotonic() < end, "bob never offered"
             b.wait_for_timeout(100)
+        forget_step_ups()
         _set_call_video(admin, False)
+        took = time.monotonic() - lost[0]
+        switched = time.time() * 1000                   # the pages' clock (the computer's), before any offer goes
         off.append(1)
-        switched = b.evaluate("() => Date.now()")
+        assert took < CONNECT_S - 2, f"retry not exercised: the switch was made {took:.1f} s after bob's first offer"
         _connected_within([a, b], 60)
         _sound_flows(a)
         _sound_flows(b)
