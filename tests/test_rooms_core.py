@@ -3151,33 +3151,47 @@ def test_handing_a_room_over_asks_the_password_and_a_strong_second_factor_every_
         assert R.membership(db, rid, sam) is None
 
 
-def test_the_hand_over_is_written_in_the_audit_log_as_a_warning(place, monkeypatch):
-    """The row names the room by id, who it went to and the room role they had; never the room's name. Mutations: the
-    row's action or its details changed: caught."""
+def test_the_hand_over_is_written_in_the_audit_log_as_a_warning_in_its_own_commit(place, monkeypatch):
+    """The row names who handed the room over and from where, the room by id, who it went to and the room role they
+    had; never the room's name. It is written in the hand-over's own commit: a row that cannot be written undoes the
+    hand-over, and nothing after the commit can lose it. Mutations: the row's action or its details changed, the row
+    added after the commit: caught."""
     from types import SimpleNamespace
     from app.api import rooms_router as routes
+    from app.core import active_factors as af
     from app.core import admin_power
     from app.core import second_factor as sf
+    from app.services.audit_logger import AuditLogger
+    from test_host_accounts import _rows
     w = place
     rid = _room(w)
     sam = _person(w, "sam", role=m.RoleEnum.ADMIN, email="sam@vault.example")
+    cara = _person(w, "cara", email="cara@vault.example")
     monkeypatch.setattr(admin_power, "administration_served_here", lambda: True)
     monkeypatch.setattr(sf, "consume_step_up_receipt", lambda db, **kw: kw["action"] == "admin.room.hand_over")
-    from app.core import active_factors as af
     monkeypatch.setattr(af, "active_factors", lambda db, uid: af.ActiveFactors(code_method="totp", passkeys=0))
     monkeypatch.setattr(routes, "_charge", lambda *a, **k: None)
     monkeypatch.setattr(routes, "_nudge_room", lambda *a, **k: None)
-    written = []
-    monkeypatch.setattr(routes, "_audit", lambda db, request, user, action, **kw: written.append((user.id, action, kw)))
     with w.factory() as db:
         request = SimpleNamespace(headers={"X-Second-Factor": "earned"}, state=SimpleNamespace(), cookies={},
-                                  client=None)
+                                  client=SimpleNamespace(host="203.0.113.7"))
         routes.hand_over_room(str(rid), routes.HandOver(user_id=str(w.bob)), request, current_user=_me(db, sam), db=db)
-    assert written == [(sam, "room_handed_over", {"resource_id": rid,
-                                                  "details": {"target_user_id": str(w.bob), "from_role": None}})]
+    rows = [r for r in _rows(w, "audit_logs") if r["action"] == "room_handed_over"]
+    assert [(r["user_id"], r["status"], r["ip_address"], r["resource_type"], r["resource_id"], r["details"])
+            for r in rows] == [(sam, "success", "203.0.113.7", "room", str(rid),
+                                {"target_user_id": str(w.bob), "from_role": None})]
     from app.core import audit_catalog, audit_privacy
     assert audit_catalog.lookup("room_handed_over").severity == "warning"
     assert {audit_privacy.DETAIL_KEYS[k] for k in ("target_user_id", "from_role")} == {audit_privacy.IDENTIFIER}
+
+    def unwritable(self, **kw):
+        raise RuntimeError("the audit log cannot be written")
+    monkeypatch.setattr(AuditLogger, "build_row", unwritable)
+    with w.factory() as db:
+        with pytest.raises(RuntimeError):
+            R.hand_over(db, _me(db, sam), rid, cara)
+    with w.factory() as db:
+        assert R.membership(db, rid, cara) is None
 
 
 # --------------------------------------------------------------------------- a guest's username

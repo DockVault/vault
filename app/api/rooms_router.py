@@ -174,10 +174,11 @@ class HandOver(BaseModel):
 @router.post("/admin/rooms/{room_id}/hand-over")
 def hand_over_room(room_id: str, body: HandOver, request: Request, current_user: User = Depends(get_current_user),
                    db: Session = Depends(get_db)):
-    """A vault administrator hands the room over to one of the vault's own people, who becomes its admin (to recover
-    one whose admins are gone, or to have a closed one read or erased). The administrator does not join it: reading a
-    room is a compliance case that names it. Asks for their password again, and any second factor they have. Audited,
-    and said in the room's General channel."""
+    """A vault administrator hands an open room over to one of the vault's own people, who becomes its admin (to
+    recover one whose admins are gone). The administrator does not join it: reading a room is a compliance case that
+    names it. Confirmed as a step of compliance access is (the password and a TOTP code, a recovery code or a
+    passkey). Audited in the hand-over's own commit, and said in the room's General channel."""
+    from app.api.api_server import get_client_ip
     _charge(current_user, rooms.CHANGE_LIMIT)
     try:
         rooms.may_hand_over(db, current_user, room_id, body.user_id)
@@ -185,11 +186,9 @@ def hand_over_room(room_id: str, body: HandOver, request: Request, current_user:
         _raise(exc)
     _hand_over_step_up(db, current_user, request)
     try:
-        room, target, before = rooms.hand_over(db, current_user, room_id, body.user_id)
+        room, target, before = rooms.hand_over(db, current_user, room_id, body.user_id, ip=get_client_ip(request))
     except rooms.RoomError as exc:
         _raise(exc)
-    _audit(db, request, current_user, "room_handed_over", resource_id=room.id,
-           details={"target_user_id": str(target.id), "from_role": before})
     _nudge_room(db, room.id)
     return {"id": str(room.id), "admin": {"id": str(target.id), "username": target.username}}
 
