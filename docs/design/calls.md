@@ -332,8 +332,10 @@ What is in use: the relay's log records no allocation at the level it runs at (i
 - **Group calls beyond six, and with less upload**: a mesh sends each picture once to each other person, so it stays
   small (320x180, 15 frames a second; a screen at most 1280 wide, 5 frames a second); larger calls need a media server
   (SFU).
-- **A media server for bigger calls**, when built, is optional per deployment; calls fall back to the mesh, up to six
-  people, while it is down.
+- **A media server for bigger calls.** Planned, and optional per deployment: it is a service of its own to run, size
+  and keep secure (a media server decrypts the media it forwards unless each frame is also encrypted between the
+  browsers, as planned below), and a mesh of six covers the calls of the preview. While a deployment's media server is down, calls of up to six fall
+  back to the mesh, and larger ones cannot be held until it is back.
 - **Post-quantum protection of the call's media.** WebRTC's keys are agreed by the browsers in DTLS. Post-quantum key
   agreement there needs DTLS 1.3 with ML-KEM in both browsers; browsers are adding it, but it is not yet on by
   default everywhere (Firefox turned it off by default for WebRTC after handshakes stalled through relays), and a
