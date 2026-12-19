@@ -192,8 +192,10 @@ def test_a_call_between_two_shows_a_struggling_connection_and_sends_less_until_i
     expect(sign).to_have_attribute("data-level", "good")
     assert hint.get_attribute("aria-live") == "polite" and hint.get_attribute("role") == "status"
     expect(hint).to_have_text("")
+    # The camera's picture within a laptop's limits (720 lines, 30 frames a second, 1.5 Mbit/s), not lowered.
+    a.wait_for_function(f"() => ({PAIR_PICTURE})().rate === 1500000", timeout=5000)
     before = a.evaluate(PAIR_PICTURE)
-    assert before["sending"] and before["scale"] in (None, 1) and before["fps"] is None, before
+    assert before == {"scale": 1, "fps": 30, "rate": 1500000, "sending": True}, before
 
     a.evaluate(WATCH_HINT, "#call-hint")
     a.evaluate("(s) => { window.__stats = s; }", POOR)
@@ -204,7 +206,7 @@ def test_a_call_between_two_shows_a_struggling_connection_and_sends_less_until_i
     a.wait_for_function(PAIR_STEP_IS, arg=2, timeout=10000)
     a.wait_for_timeout(1500)
     assert a.evaluate("() => window.__said") == [STRUGGLING]
-    assert a.evaluate(PAIR_PICTURE) == {"scale": 4, "fps": 10, "rate": None, "sending": True}
+    assert a.evaluate(PAIR_PICTURE) == {"scale": 4, "fps": 10, "rate": 375000, "sending": True}
 
     # ada shows her screen while it still struggles: the screen keeps its size, and is only sent slower; the words now
     # say what will help with a screen.

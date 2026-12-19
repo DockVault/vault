@@ -10,7 +10,7 @@ touch, held upright or sideways:
     one to a wide one, which looks zoomed in); its upright picture is shown whole on the laptop;
   * a phone held sideways sees a screen shown from the laptop whole and large, with nothing of the call over it;
   * each side sends its voice in a stream apart from its picture's, so a picture late on a slow upload never holds
-    the voice back with it;
+    the voice back with it; a camera's picture is sent within limits (smaller from a phone), a screen as it is;
   * nothing of this writes an error to the console.
 """
 import time
@@ -116,6 +116,17 @@ SEEN = """(selector) => {
     }
     return { fit, picture: [v.videoWidth, v.videoHeight], box: [x0, y0, w, h].map(Math.round),
              page: [innerWidth, innerHeight], over };
+}"""
+
+# What the two-person call's picture line sends: the browser's way of giving way under strain, its encodings (the
+# most bits and frames a second, and how far its size is cut), and the short side of the picture given to it.
+SENT = """() => {
+    const s = window.Calls._state.call.pc.getSenders().find((x) => x.track && x.track.kind === 'video');
+    if (!s) return null;
+    const p = s.getParameters();
+    const set = s.track.getSettings();
+    return { preference: p.degradationPreference || null, encoding: (p.encodings || [])[0] || {},
+             short: Math.min(set.width || 0, set.height || 0), screen: s.track.contentHint === 'detail' };
 }"""
 
 # The stream each line of a connection sends in, as the page's own description of the connection says it: pairs of
@@ -330,6 +341,46 @@ def test_the_voice_goes_in_a_stream_of_its_own_so_a_late_picture_never_holds_it_
     _connected(b)
     for page in (a, b):
         _voice_apart(page, "two")
+    a.locator(".call-stage").get_by_role("button", name="Leave").click()
+    assert errors == [], errors
+
+
+def _within(sent: dict, most_bits: int, most_frames: int, most_lines: int) -> None:
+    """A camera's picture sent within its limits (a step of the quality reading may have lowered it further)."""
+    enc = sent["encoding"]
+    assert sent["preference"] == "balanced" and not sent["screen"], sent
+    assert 0 < enc.get("maxBitrate", 0) <= most_bits and 0 < enc.get("maxFramerate", 0) <= most_frames, sent
+    assert sent["short"] / enc.get("scaleResolutionDownBy", 1) <= most_lines + 0.5, sent
+
+
+def test_a_camera_is_sent_within_its_limits_and_a_screen_as_it_is(media_browser, pair):  # noqa: F811
+    """A camera's picture sent at no more than 480 lines, 0.8 Mbit/s and 24 frames a second from a phone (720 lines,
+    1.5 Mbit/s and 30 from a laptop) leaves a slow upload room for the voice, and the browser need not lower it on
+    its own: measured on a 1.5 Mbit/s upload, the phone's picture then stayed at 480 lines and 24 frames a second
+    where without limits it went up and down between 90 and 720 lines, and its voice came about 0.12 s late in place
+    of 0.25 s. A screen shown is sent as the browser sends one (keeping its size), and the camera's limits come back
+    when it stops."""
+    ada, bob = pair
+    _conversation(bob, ada)
+    errors = []
+    a = _page(media_browser, ada, errors)
+    b = _page(media_browser, bob, errors, PHONE_UPRIGHT)
+    _video_call(a, b, bob)
+    _connected(a)
+    _connected(b)
+    camera = f"() => {{ const x = ({SENT})(); return !!x && x.preference === 'balanced' && !x.screen; }}"
+    for page in (a, b):
+        page.wait_for_function(camera, timeout=10000)
+    _within(b.evaluate(SENT), 800000, 24, 480)
+    _within(a.evaluate(SENT), 1500000, 30, 720)
+    a.locator(".call-stage").get_by_role("button", name="Show your screen").click()
+    a.wait_for_function(f"() => {{ const x = ({SENT})(); return !!x && x.screen"
+                        " && x.preference === 'maintain-resolution'; }", timeout=10000)
+    shown = a.evaluate(SENT)
+    assert "maxBitrate" not in shown["encoding"] and shown["encoding"].get("scaleResolutionDownBy", 1) == 1, shown
+    a.locator(".call-stage").get_by_role("button", name="Stop showing your screen").click()
+    a.wait_for_function(camera, timeout=10000)
+    _within(a.evaluate(SENT), 1500000, 30, 720)
     a.locator(".call-stage").get_by_role("button", name="Leave").click()
     assert errors == [], errors
 

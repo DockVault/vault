@@ -217,13 +217,33 @@
 
     // ------------------------------------------------------------------ media
 
+    // A phone or tablet (a touch screen as its pointer).
+    function touchDevice() {
+        return !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+    }
+
     // The camera, asked for at about 720 lines: on a phone or tablet by height only, in no shape (asked for a wide
     // picture, a phone held upright cuts its upright one to a wide one, which looks zoomed in on the other side);
     // elsewhere a wide picture, as webcams give.
     function cameraAsk(more) {
-        const touch = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
-        const size = touch ? { height: { ideal: 720 } } : { width: { ideal: 1280 }, height: { ideal: 720 } };
+        const size = touchDevice() ? { height: { ideal: 720 } } : { width: { ideal: 1280 }, height: { ideal: 720 } };
         return Object.assign(size, more || {});
+    }
+
+    // The most a camera's picture is sent at: from a phone or tablet 480 lines on its short side, 0.8 Mbit/s and 24
+    // frames a second; from other devices 720 lines, 1.5 Mbit/s and 30. A picture sent at more fills a slow upload,
+    // and the voice waits behind it; at no more, it leaves most uploads room to spare, and its size suits its
+    // bitrate, so the browser does not have to lower it on its own (which the quality reading would take for an
+    // upload that cannot keep up). Each step the quality reading lowers it goes from these.
+    function cameraLimits(track) {
+        const phone = touchDevice();
+        const set = track && track.getSettings ? track.getSettings() : {};
+        const short = Math.min(set.width || 0, set.height || 0);
+        const lines = phone ? 480 : 720;
+        return {
+            maxBitrate: phone ? 800000 : 1500000, maxFramerate: phone ? 24 : 30,
+            scaleResolutionDownBy: short > lines ? short / lines : 1,
+        };
     }
 
     async function getMedia(video) {
@@ -271,7 +291,7 @@
             remote: new MediaStream(), remoteDevice: null, sendChain: Promise.resolve(), pendingLocal: [],
             pendingRemote: [], startedAt: 0, answeredAt: null, timers: [], muted: false, camOn: false, sharing: false,
             peerState: { mic: true, cam: false, screen: false }, restarted: false, ready: null,
-            quality: null, lowered: false, offerSent: false,
+            quality: null, offerSent: false,
             // The stream the voice goes out in, apart from the picture's (local). A browser keeps the sound and the
             // picture of one stream in step: on a slow upload the picture waits to be sent, and the voice waited with
             // it, late by as long. In a call the voice comes first; the picture may show a moment after it.
@@ -366,6 +386,7 @@
             call.state = 'connected';
             call.reconnecting = false;
             watchSpeech(call);
+            adaptPicture(call);
         } else if (s === 'disconnected') {
             call.reconnecting = true;
         } else if (s === 'failed') {
@@ -455,7 +476,10 @@
             const pc = makePeer(call);
             const mic = call.local.getAudioTracks()[0];
             pc.addTransceiver(mic, { direction: 'sendrecv', streams: [call.voice] });
-            if (pictureAllowed()) pc.addTransceiver(call.cam || 'video', { direction: 'sendrecv', streams: [call.local] });
+            if (pictureAllowed()) {
+                pc.addTransceiver(call.cam || 'video',
+                    { direction: 'sendrecv', streams: [call.local], sendEncodings: [cameraLimits(call.cam)] });
+            }
             else pc.addTransceiver('video', { direction: 'recvonly' });
             const offer = await pc.createOffer();
             await pc.setLocalDescription(offer);
@@ -968,7 +992,10 @@
             if (call.cam) { call.local.removeTrack(call.cam); call.cam.stop(); }
             call.cam = track;
             call.local.addTrack(track);
-            if (!call.sharing) { const sender = videoSender(call); if (sender) await sender.replaceTrack(track); }
+            if (!call.sharing) {
+                const sender = videoSender(call);
+                if (sender) { await sender.replaceTrack(track); adaptPicture(call); }
+            }
             render();
         } catch (_) {
             dropUnused(call, s);
@@ -1280,18 +1307,19 @@
         if (!before || before.shown !== call.quality.shown) render();
     }
 
-    // The picture sent, lowered by the step the connection is at (a camera smaller and slower, a screen only slower);
-    // back at the first step, as the browser sends it on its own.
+    // The picture sent: a camera's within its limits (cameraLimits), a screen's as the browser sends it, each lowered
+    // by the step the connection is at (a camera smaller and slower, a screen only slower). Under strain a camera's
+    // picture gives way in size and frame rate both; a screen's keeps its size, so its text stays readable.
     function adaptPicture(call) {
         const Q = window.CallQuality;
         const s = videoSender(call);
-        if (!Q || !s) return;
+        if (!s) return;
         const step = call.quality ? call.quality.step : 0;
-        if (!step && !call.lowered) return;
-        call.lowered = step > 0;
         try {
             const p = s.getParameters();
-            const want = Q.lowered(call.sharing ? 'screen' : 'camera', step, {});
+            const base = call.sharing ? {} : cameraLimits(s.track);
+            const want = Q ? Q.lowered(call.sharing ? 'screen' : 'camera', step, base) : base;
+            p.degradationPreference = call.sharing ? 'maintain-resolution' : 'balanced';
             p.encodings = (p.encodings && p.encodings.length ? p.encodings : [{}]).map((x) => {
                 delete x.maxFramerate;
                 delete x.maxBitrate;
