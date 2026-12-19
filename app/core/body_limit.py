@@ -135,6 +135,9 @@ _PUBLIC_ROUTES: Sequence[Tuple[Tuple[str, ...], str]] = (
     # Device sync: the device secret is resolved after the framework has read the body.
     (_POST, "/device/sync-credential"),
     (_POST, "/device/refresh"),
+    # Ending a session: its token in the header, possibly one already ended, and one short word in the body (whether
+    # the person asked for the sign-out), read before the token is checked.
+    (_POST, "/auth/sign-out"),
 )
 
 # (methods, route template, rule, why). The first rule that matches a request applies.

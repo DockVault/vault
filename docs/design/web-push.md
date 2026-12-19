@@ -59,11 +59,19 @@ Microsoft's for Edge on Windows).
 **The subscription** (`push_subscriptions`, app/core/models.py). The browser's push address (`endpoint`), its public
 key (`p256dh`, a P-256 point) and the 16-byte secret it shares only with this server (`auth`) are kept for the
 person, tied to the
-sign-in they were given in (`session_id`, a foreign key with ON DELETE CASCADE, as is `user_id`), with `until`, the
-end of that sign-in's token, and whether the sign-in had a second factor. Past `until` the sign-in cannot be resumed
-without the password (a renewal needs a token still in force), so the device gets nothing more; each renewal ("Stay
-signed in", the session warning's button) moves `until` to the new token's end, never past the sign-in's renewal
-limit. At most 10 per person (the oldest goes). An address held by another account is refused (409): one person
+sign-in they were given in (`session_id`, a foreign key with ON DELETE CASCADE, as is `user_id`), with two times, and
+whether the sign-in had a second factor. `until` is the end of that sign-in's token: each renewal ("Stay signed in",
+the session warning's button) moves it to the new token's end. `kept_until` is the sign-in's renewal limit: when the
+person signed in plus the **Stay signed in for at most** limit (24 hours by default, up to 30 days), which a renewal
+keeps (counted from the same sign-in, it changes only if the administrator changed the limit). Until `until` the
+device's notices follow the person's choice of names. After it the sign-in has ended (it cannot be resumed without
+the password) and, until `kept_until`, every notice to the device names nobody: the vault's name as its title and the
+fewest words, "New message", "Incoming call", "Missed call", "Missed group call", "Group call started" (no group, no
+room, no kind of call), and it opens the vault's front page, which asks to sign in. The words are chosen on the
+server; the worker shows what arrives. After `kept_until` nothing is sent and the pruner deletes the row. A sign-out
+the page makes without being asked (its session ran out, or a request was refused) ends the session as any sign-out
+does, and says so in its body (`{"notices": "keep"}`): the device's `until` is cut to that moment and it is marked
+`ended_unasked`, so it keeps getting those notices until `kept_until`. At most 10 per person (the oldest goes). An address held by another account is refused (409): one person
 cannot take another's notices away, nor receive them. The page subscribes again at each sign-in, which moves the row
 to the session in force; a renewal of a session carries its rows to the new session row.
 
@@ -73,8 +81,9 @@ the calls' notices (200 jobs), one for messages (1000). The route returns at onc
 behind a message's fan-out, and a full lane drops its own new job only, so a burst of messages never costs a call's
 notice (a notice is a hint: the page shows everything when opened). A job reads, in one short database session: the
 conversation, the recipients (the people the event's live frames go to, minus the actor, minus those who muted the
-conversation for a message), the devices of each (session not revoked, account active, `until` not passed; for a room
-that asks for a second factor, only devices whose sign-in had one, as the room's frames), each person's choice of
+conversation for a message), the devices of each (account active, `kept_until` not passed, session not revoked or
+ended by a sign-out nobody asked for; for a room that asks for a second factor, only devices whose sign-in had one, as
+the room's frames), which of them still have a sign-in (session standing, `until` not passed), each person's choice of
 names, and then for each person the "in front" mark and the once-a-minute and once-a-call marks in the cache. That
 session is closed before the first send: no database transaction is held while a push service is called. Before each
 send the administrator's switch is read again, and an incoming call's notice (or a group call's start) goes only
@@ -113,18 +122,21 @@ never written anywhere or logged.
   service's name up itself; the server still looks it up first and refuses a private answer, so it must be able to
   resolve those names.
 
-**What ends a subscription.** A sign-out on the device (`/auth/sign-out`, `/api/logout`); any revocation of the
-account's sessions (`_revoke_sessions`: sign-out everywhere, an administrator's lock, a deactivation, a password reset
-by the person or anyone else, a provider's logout); the account's deletion (the database cascade, which an earlier
-release also runs); the person turning notices off on the device; a 404 or 410; the end of the sign-in's token when
-nothing renewed it (the pruner's `push_devices` job, and the send skips such a row); the session pruner (cascade); the administrator's switch
-off. An automatic lock after wrong passwords does not end them: it ends no session (otherwise anyone could silence a
+**What ends a subscription.** A sign-out the person asked for on the device (`/auth/sign-out` without the body above,
+`/api/logout`); any revocation of the account's sessions (`_revoke_sessions`: sign-out everywhere by the person or an
+administrator, an administrator's lock, a deactivation, a password change or reset by the person or anyone else, a
+provider's logout), also of a session that had already ended; the account's deletion (the database cascade, which an
+earlier release also runs); the person turning notices off on the device; a 404 or 410; the sign-in's renewal limit
+(the send skips such a row, and the pruner's `push_devices` job deletes it, every 15 minutes by default); the session
+pruner (cascade, never before the limit: it keeps a session's row 30 days, and the limit is at most 30 days); the
+administrator's switch off. An automatic lock after wrong passwords does not end them: it ends no session (otherwise anyone could silence a
 person's notices by typing wrong passwords). In the browser, a sign-out the person asked for unsubscribes when the
 subscription was given for the person signing out (`dockvault.push.owner` in local storage) and closes the notices it
 shows, and a sign-in that finds one given for another account unsubscribes it and closes them first: a shared
 computer never shows the last person's notices. A session that ran out (the warning unanswered) or that the server
-refused keeps the browser's subscription and its owner: the server has deleted the device with the session, and the
-same person's next sign-in on that browser gives it again, so notices resume without asking the browser again.
+refused keeps the browser's subscription and its owner: the server keeps the device, its notices naming nobody, until
+the renewal limit, and the same person's next sign-in on that browser gives it again (moving it to the new sign-in,
+with names), so notices resume without asking the browser again.
 
 **One service worker.** The handlers (`push`, `notificationclick`) are in `/download-sw.js`, scope `/`, the worker the
 streamed downloads use: one worker for one scope. The worker shows every push (a browser requires it), reads only the
@@ -146,6 +158,10 @@ data inventory and the README name it, and an administrator can turn it off for 
 - Kept as built: a guest of a secure room may turn notices on like anyone; the room's notices name nothing. An
   automatic lock after wrong passwords ends no session, so it ends no notices (otherwise anyone could silence a
   person's notices by typing wrong passwords).
+- After a sign-in ends without a sign-out the person asked for, its devices get notices without names until the
+  sign-in's renewal limit (24 hours by default), so a phone left alone still hears of a missed call; a shared
+  computer left signed in shows the next person only that something happened, never who or what, and a sign-in of
+  another person on that browser turns the subscription off. Signing out stops them at once.
 - A notice is a hint: a full queue, a service that does not answer, or a server without the internet loses it, and
   nothing else changes.
 - The "in front" mark counts a page that is visible and has the focus; a page that goes to the background says so at

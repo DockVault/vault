@@ -1521,12 +1521,14 @@ def renew(db, user, old: dict, *, client_ip: Optional[str], now: Optional[dateti
         new_session = auth._create_session(user, None, client_ip, expires_at=now + SESSION_ROW_LIFETIME,
                                            channel=auth.WEB, commit=False)
         carry_renewed_provider_session(db, old_row, new_session)
-        # The devices this sign-in turned notices on for keep them, until the new token ends
-        # (app/core/push_notices.py).
+        # The devices this sign-in turned notices on for keep them: with names until the new token ends, without
+        # until the sign-in's renewal limit (app/core/push_notices.py).
         from app.core import push_notices
         new_row = (db.query(ActiveSession.id)
                    .filter(ActiveSession.session_token == hash_session_token(new_session)).first())
-        push_notices.carry(db, old_row.id, new_row[0] if new_row else None, until=expires_at)
+        push_notices.carry(db, old_row.id, new_row[0] if new_row else None, until=expires_at,
+                           kept_until=datetime.fromtimestamp(auth_time, tz=timezone.utc)
+                           + api._session_renewal_limit(db))
         # Ends the old session and commits: the new session and the old one's end become visible together.
         _row, ended = api._end_web_session(db, old_session, user_id=user_id)
     except BaseException:

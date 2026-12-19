@@ -31268,9 +31268,14 @@ async def get_dashboard_summary(
     }
 
 
-def _end_web_session(db, session_token: str, user_id=None):
+def _end_web_session(db, session_token: str, user_id=None, keep_notices: bool = False):
     """End the session behind ``session_token`` (the plain value inside a token) at once. Returns (its row, or
     None when there is none, or it is not ``user_id``'s; whether this call ended it). Commits.
+
+    The devices that sign-in turned notices on for (app/core/push_notices.py) get no more, unless ``keep_notices``
+    says the sign-out was not one the person asked for (the page found its session run out or refused): then, if
+    this call ended the session, they keep getting notices without names until the sign-in's renewal limit. A
+    session already ended keeps what its end decided.
 
     Its row is marked inactive and `revoked`, so its token is refused on every request even while the Redis
     denylist cannot be read (get_current_user, the upload size check in app/core/live_session.py and the
@@ -31297,9 +31302,13 @@ def _end_web_session(db, session_token: str, user_id=None):
         db.flush()
         release_ended_session_slots(db, _TC_ended, ActiveSession, {session.temp_credential_id})
     # The devices this sign-in turned notices on for get no more (app/core/push_notices.py): a shared computer never
-    # shows the next person the last one's.
+    # shows the next person the last one's. A sign-out nobody asked for keeps them, without names, until the
+    # sign-in's renewal limit.
     from app.core import push_notices
-    push_notices.forget_session(db, session.id)
+    if not keep_notices:
+        push_notices.forget_session(db, session.id)
+    elif ended:
+        push_notices.end_unasked(db, session.id)
     db.commit()
     return session, ended
 
@@ -31506,11 +31515,18 @@ async def logout(
 _sign_out_bearer = HTTPBearer(auto_error=False)
 
 
+class SignOutIn(BaseModel):
+    """What a sign-out may say besides its token: ``notices`` "keep", sent by the page for a sign-out the person did
+    not ask for (app/core/push_notices.py)."""
+    notices: Optional[str] = Field(None, max_length=8)
+
+
 @app.post("/auth/sign-out")
 def sign_out(
     request: Request,
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(_sign_out_bearer),
     db: Session = Depends(get_db),
+    body: Optional[SignOutIn] = None,
 ):
     """End the session of the token sent, on the server, at once: the web app calls it on every sign-out.
 
@@ -31530,6 +31546,10 @@ def sign_out(
       signs out after its session has run out, and the row stays listed as signed in until it is ended. Ending
       a session is all it allows; it lets no request in.
     - The account's state does not matter: a locked or deactivated account's session is ended as well.
+    - Notices of calls and messages (app/core/push_notices.py): the devices of the session get no more, unless the
+      page says in its body (``{"notices": "keep"}``) that the person did not ask for this sign-out (its session ran
+      out, or was refused); then they get notices without names until the sign-in's renewal limit. Without it they
+      stop, so a caller that says nothing stops them.
     - Idempotent: a second call, from this tab or another holding the same token, answers 200 again with
       session_ended false, and records nothing.
     - The call that ends the session records the sign-out as POST /api/logout does (the audit log's logout row,
@@ -31551,7 +31571,8 @@ def sign_out(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED,
                             detail="Invalid authentication credentials",
                             headers={"WWW-Authenticate": "Bearer"})
-    session, ended = _end_web_session(db, session_token, user_id=user_id)
+    keep_notices = body is not None and body.notices == "keep"
+    session, ended = _end_web_session(db, session_token, user_id=user_id, keep_notices=keep_notices)
     # The denylist holds the session's token for what is left of its life, as logout does; only for a session this
     # token is the account's own (one naming another account's session ends nothing, there or in the database).
     exp = payload.get("exp")

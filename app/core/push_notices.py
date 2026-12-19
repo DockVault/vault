@@ -22,14 +22,22 @@ conversation the chat nudges, the people a call rings), and never to the person 
 What a notice says: who wrote or called (their username) and what happened ("New message", "Missed call"), never what
 was written, and nothing at all of a secure room ("New message in a secure room", "Missed call in a secure room"; no
 name, no room, no channel, and it opens the vault's front page). A person may hide the names on all their devices.
-A secure room that asks for a sign-in with a second factor sends its notices only to a device whose sign-in had one,
-as its live frames.
+A device whose sign-in has ended is sent the fewest words (ENDED_WORDS: "New message", "Incoming call", "Missed
+call", "Missed group call", "Group call started"), with the vault's name as the title, whatever the person chose, and
+it opens the vault's front page, which asks to sign in. A secure room that asks for a sign-in with a second factor
+sends its notices only to a device whose sign-in had one, as its live frames.
 
-Which devices. A device the person turned notices on for, in a sign-in that has not ended (app/core/models.py
-PushSubscription: tied to the session, deleted with it) and can still be resumed without the password: until its
-token ends, moved forward at each renewal ("Stay signed in"), never past the sign-in's own end. At most
-MOST_PER_PERSON per person (the oldest goes). A device whose push service answers 404 or 410 is deleted. While the
-administrator's switch (app/core/push_settings.py) is off nothing is sent and every device is deleted.
+Which devices. A device the person turned notices on for (app/core/models.py PushSubscription), up to its sign-in's
+renewal limit (``kept_until``: when the person signed in, plus the limit the administrator set; 24 hours by
+default). While the sign-in lives (``until``, the end of its token, moved forward at each renewal, "Stay signed in")
+its notices follow the person's choice of names; once it has ended without a sign-out the person asked for (its token
+ran out, or the page found it refused and signed out on its own: end_unasked), they name nobody, until the limit,
+after which nothing is sent and the pruner deletes the row. A sign-out the person asked for deletes the session's
+devices, and so does every revocation of the account's sessions (a sign-out everywhere, by the person or an
+administrator, a password change, a lock, a deactivation, a provider's logout), the account's deletion and the
+administrator's switch. At most MOST_PER_PERSON per person (the oldest goes). A device whose push service answers 404
+or 410 is deleted. While the administrator's switch (app/core/push_settings.py) is off nothing is sent and every
+device is deleted.
 
 "In front of them": a page that is visible and has the focus says so every HERE_EVERY seconds (POST /push/here), and
 says when it stops (the same, with here false); the mark lives in the cache for HERE_TTL seconds. It is never shown
@@ -96,6 +104,10 @@ GROUP_MISSED = "group_missed"
 ANSWERED = "answered"
 DECLINED = "declined"
 KINDS = (MESSAGE, RING, MISSED, GROUP_STARTED, GROUP_MISSED, ANSWERED, DECLINED)
+# What a device whose sign-in has ended is told: no name, no group, no room, no kind of call, whatever the person chose.
+ENDED_WORDS = {MESSAGE: "New message", RING: "Incoming call", MISSED: "Missed call", GROUP_MISSED: "Missed group call",
+               GROUP_STARTED: "Group call started", ANSWERED: "Answered on another device",
+               DECLINED: "Declined on another device"}
 
 ADDED_ACTION = "push_device_added"
 REMOVED_ACTION = "push_device_removed"
@@ -126,6 +138,18 @@ def refusal(user) -> Optional[str]:
     return None
 
 
+def kept_words(limit: timedelta) -> str:
+    """How long after a sign-in its devices get notices (the renewal limit), as the device dialog says it: "24
+    hours", "30 days", "90 minutes"."""
+    minutes = max(1, int(round(limit.total_seconds() / 60)))
+    if minutes % 60:
+        return f"{minutes} minutes"
+    hours = minutes // 60
+    if hours >= 48 and hours % 24 == 0:
+        return f"{hours // 24} days"
+    return "1 hour" if hours == 1 else f"{hours} hours"
+
+
 def clean_name(name) -> Optional[str]:
     """A name as a notice shows it: no control or direction characters, spaces folded, at most NAME_MOST long."""
     if not isinstance(name, str):
@@ -147,11 +171,12 @@ def _present(db) -> bool:
 
 
 def subscribe(db, user, session_row, *, endpoint: str, p256dh: str, auth: str, second_factor: bool = False,
-              until: datetime, now: Optional[datetime] = None):
-    """Keep this browser's permission for ``user`` in this sign-in (``session_row``). Refuses an endpoint the rule
-    refuses, keys that are not keys, and an endpoint another account holds (409). The same endpoint again (a page
-    that subscribes once more) is updated in place and moves to this sign-in. The person's oldest devices beyond
-    MOST_PER_PERSON go. Does not commit."""
+              until: datetime, kept_until: datetime, now: Optional[datetime] = None):
+    """Keep this browser's permission for ``user`` in this sign-in (``session_row``): with names (as the person
+    chooses) until its token ends (``until``), without them until its renewal limit (``kept_until``), both naive UTC.
+    Refuses an endpoint the rule refuses, keys that are not keys, and an endpoint another account holds (409). The
+    same endpoint again (a page that subscribes once more) is updated in place and moves to this sign-in. The person's
+    oldest devices beyond MOST_PER_PERSON go. Does not commit."""
     PS = _model()
     now = now or datetime.utcnow()
     why = web_push.endpoint_problem(endpoint)
@@ -175,7 +200,9 @@ def subscribe(db, user, session_row, *, endpoint: str, p256dh: str, auth: str, s
     row.p256dh = p256dh
     row.auth = auth
     row.second_factor = bool(second_factor)
-    row.until = until
+    row.until = min(until, kept_until)
+    row.kept_until = kept_until
+    row.ended_unasked = False
     db.flush()
     keep = (db.query(PS.id).filter(PS.user_id == user.id)
             .order_by(PS.created_at.desc(), PS.id.desc()).limit(MOST_PER_PERSON).subquery())
@@ -192,11 +219,24 @@ def forget_endpoint(db, user, endpoint) -> int:
 
 
 def forget_session(db, session_id) -> int:
-    """The permissions given in one sign-in, deleted (its sign-out). Does not commit."""
+    """The permissions given in one sign-in, deleted (a sign-out the person asked for). Does not commit."""
     if session_id is None or not _present(db):
         return 0
     PS = _model()
     return db.query(PS).filter(PS.session_id == session_id).delete(synchronize_session=False)
+
+
+def end_unasked(db, session_id, now: Optional[datetime] = None) -> int:
+    """One sign-in ended by a sign-out nobody asked for (the page found its session run out or refused): its devices
+    stay, from now on without names, until its renewal limit. Called only by the call that ended the session; a
+    session already ended keeps what its end decided. Does not commit."""
+    if session_id is None or not _present(db):
+        return 0
+    PS = _model()
+    now = now or datetime.utcnow()
+    mine = db.query(PS).filter(PS.session_id == session_id)
+    mine.filter(PS.until > now).update({PS.until: now}, synchronize_session=False)
+    return mine.update({PS.ended_unasked: True}, synchronize_session=False)
 
 
 def forget_revoked(db, *, user_id=None, session_ids=None, ended=()) -> int:
@@ -239,15 +279,24 @@ def forget_all(db) -> int:
     return db.query(_model()).delete(synchronize_session=False)
 
 
-def carry(db, old_session_id, new_session_id, *, until: Optional[datetime] = None) -> int:
-    """A renewed sign-in keeps its devices: their permissions move to the new session, and last until its new token
-    ends (``until``, naive UTC or aware). In the renewal's transaction."""
+def _naive(when: datetime) -> datetime:
+    return when.astimezone(timezone.utc).replace(tzinfo=None) if when.tzinfo else when
+
+
+def carry(db, old_session_id, new_session_id, *, until: Optional[datetime] = None,
+          kept_until: Optional[datetime] = None) -> int:
+    """A renewed sign-in keeps its devices: their permissions move to the new session, with names until its new token
+    ends (``until``, naive UTC or aware). Their renewal limit is the sign-in's (``kept_until``): counted from the same
+    sign-in, it is the one they had, unless the administrator has changed the limit since. In the renewal's
+    transaction."""
     if old_session_id is None or new_session_id is None or not _present(db):
         return 0
     PS = _model()
     values = {PS.session_id: new_session_id}
     if until is not None:
-        values[PS.until] = until.astimezone(timezone.utc).replace(tzinfo=None) if until.tzinfo else until
+        values[PS.until] = _naive(until)
+    if kept_until is not None:
+        values[PS.kept_until] = _naive(kept_until)
     return db.query(PS).filter(PS.session_id == old_session_id).update(values, synchronize_session=False)
 
 
@@ -401,8 +450,12 @@ def _username(db, user_id) -> Optional[str]:
     return clean_name(db.query(User.username).filter(User.id == uid).scalar())
 
 
-def wording(kind: str, *, room: bool, group: bool, name: Optional[str], brand: str, video: bool = False) -> tuple:
-    """(title, body) of a notice. ``name`` None: names hidden, or none to give. A secure room names nothing."""
+def wording(kind: str, *, room: bool, group: bool, name: Optional[str], brand: str, video: bool = False,
+            ended: bool = False) -> tuple:
+    """(title, body) of a notice. ``name`` None: names hidden, or none to give. A secure room names nothing. To a
+    device whose sign-in has ended (``ended``): the vault's name and the fewest words, whatever else is given."""
+    if ended:
+        return brand, ENDED_WORDS.get(kind, ENDED_WORDS[MESSAGE])
     if room:
         body = "Missed call in a secure room" if kind in (MISSED, GROUP_MISSED) else "New message in a secure room"
         return brand, body
@@ -425,18 +478,19 @@ def wording(kind: str, *, room: bool, group: bool, name: Optional[str], brand: s
 
 
 def notice(kind: str, *, conversation_id: str, call_id: Optional[str], room: bool, group: bool, name: Optional[str],
-           brand: str, video: bool = False) -> dict:
+           brand: str, video: bool = False, ended: bool = False) -> dict:
     """The notice the service worker shows (static/js/download-sw.js): its title, its words, the tag that replaces
     an earlier notice of the same conversation or call, and the address it opens. A secure room's names nothing and
-    opens the front page."""
-    title, body = wording(kind, room=room, group=group, name=name, brand=brand, video=video)
+    opens the front page; so does one to a device whose sign-in has ended (``ended``), where the vault asks to sign
+    in."""
+    title, body = wording(kind, room=room, group=group, name=name, brand=brand, video=video, ended=ended)
     if room:
         tag = "room-call" if kind in (MISSED, GROUP_MISSED) else "room-message"
         url = "/"
     else:
         tag = (f"call-{call_id}" if kind in (RING, MISSED, GROUP_STARTED, GROUP_MISSED, ANSWERED, DECLINED)
                and call_id else f"chat-{conversation_id}")
-        url = f"/#chat={conversation_id}"
+        url = "/" if ended else f"/#chat={conversation_id}"
     return {"v": 1, "kind": kind, "title": title, "body": body, "tag": tag, "url": url,
             "ring": kind == RING}
 
@@ -478,16 +532,21 @@ def _muted(db, conversation_id, user_ids) -> set:
     return {str(r[0]) for r in rows}
 
 
-def _devices(db, user_ids, now: datetime, *, second_factor_only: bool):
+def _devices(db, user_ids, now: datetime, *, second_factor_only: bool) -> list:
+    """The devices of ``user_ids`` that get a notice now, each with whether its sign-in still lives: (device, alive).
+    Only an active account's, before the renewal limit, and of a session nobody revoked, or one a sign-out nobody
+    asked for ended. A sign-in lives while its session stands and its token has not run out."""
+    from sqlalchemy import or_
     from app.core.models import ActiveSession, User
     PS = _model()
     ids = [i for i in (_uuid(u) for u in user_ids) if i is not None]
-    q = (db.query(PS).join(ActiveSession, ActiveSession.id == PS.session_id).join(User, User.id == PS.user_id)
-         .filter(PS.user_id.in_(ids), ActiveSession.revoked.is_(False), User.is_active.is_(True),
-                 PS.until > now))
+    q = (db.query(PS, ActiveSession.revoked).join(ActiveSession, ActiveSession.id == PS.session_id)
+         .join(User, User.id == PS.user_id)
+         .filter(PS.user_id.in_(ids), User.is_active.is_(True), PS.kept_until > now,
+                 or_(ActiveSession.revoked.is_(False), PS.ended_unasked.is_(True))))
     if second_factor_only:
         q = q.filter(PS.second_factor.is_(True))
-    return q.all()
+    return [(d, not revoked and not d.ended_unasked and d.until > now) for d, revoked in q.all()]
 
 
 def candidates(db, job: Job) -> list:
@@ -560,25 +619,29 @@ def _plan(db, job: Job, now: datetime) -> Optional[_Plan]:
         return None
     second_factor_only = room and bool(chat.asks_second_factor(db, conv.id))
     by_person = {}
-    for d in _devices(db, people, now, second_factor_only=second_factor_only):
+    for d, alive in _devices(db, people, now, second_factor_only=second_factor_only):
         if job.skip_session and str(d.session_id) == job.skip_session:
             continue                      # the device that answered or declined knows it
-        by_person.setdefault(str(d.user_id), []).append(d)
-    devices = [d for uid, mine in by_person.items() if due(job, uid) for d in mine]
+        by_person.setdefault(str(d.user_id), []).append((d, alive))
+    devices = [pair for uid, mine in by_person.items() if due(job, uid) for pair in mine]
     if not devices:
         return None
-    hidden = hiding_names(db, {str(d.user_id) for d in devices})
+    hidden = hiding_names(db, {str(d.user_id) for d, alive in devices if alive})
     brand = _brand_name(db)
-    name = None if room else _username(db, job.actor_id)
     group = getattr(conv, "kind", None) == chat.GROUP
-    shown = {}
-    for hide in (False, True):
-        shown[hide] = web_push.notice_bytes(notice(job.kind, conversation_id=str(conv.id), call_id=job.call_id,
-                                                   room=room, group=group, name=None if hide else name, brand=brand,
-                                                   video=job.video))
+    name = None if room or not any(alive for _d, alive in devices) else _username(db, job.actor_id)
+
+    def shown(**how):
+        return web_push.notice_bytes(notice(job.kind, conversation_id=str(conv.id), call_id=job.call_id, room=room,
+                                            group=group, brand=brand, video=job.video, **how))
+
+    # A device whose sign-in has ended gets the fewest words whatever the person chose (wording); one whose sign-in
+    # lives, the person's choice of names.
+    bodies = {"named": shown(name=name), "hidden": shown(name=None), "ended": shown(name=None, ended=True)}
     ttl, urgency = _ttl_and_urgency(job.kind)
     sends = [_Send(str(d.user_id), d.id, _host(d.endpoint), web_push.Subscription(d.endpoint, d.p256dh, d.auth),
-                   shown[str(d.user_id) in hidden]) for d in devices]
+                   bodies["ended" if not alive else "hidden" if str(d.user_id) in hidden else "named"])
+             for d, alive in devices]
     return _Plan(sends, ttl, urgency)
 
 

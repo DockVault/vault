@@ -1,7 +1,7 @@
 """The routes of notices through the browsers' push services (app/core/push_notices.py), for signed-in people.
 
 - ``GET /push/config``: whether this account may turn notices on here, the vault's public key for the browser's
-  subscription, and whether names are hidden. Never an address.
+  subscription, whether names are hidden, and how long after a sign-in its devices get notices. Never an address.
 - ``POST /push/subscriptions``: turn notices on for this browser, in this sign-in (the browser's push address and
   keys). Recorded in the audit log, without the address.
 - ``POST /push/unsubscribe``: turn them off for this browser. Recorded.
@@ -97,19 +97,28 @@ def _session_row(db, user, payload):
     return db.query(ActiveSession).filter(ActiveSession.session_token == hash_session_token(session_token)).first()
 
 
+def _renewal_limit(db):
+    from app.api.api_server import _session_renewal_limit
+    return _session_renewal_limit(db)
+
+
 def _session_and_until(db, request, user):
-    """The session row of this request's token, and the end of that token: past it the sign-in cannot be resumed
-    without the password (a renewal needs a token still valid), so no notice is sent after it. A renewal moves it
-    to the new token's end (push_notices.carry), up to the end of the sign-in itself."""
+    """The session row of this request's token, the end of that token, and the sign-in's renewal limit (when the
+    person signed in, ``auth_time``, plus the limit the administrator set). Until the token's end the device's notices
+    may name people (a renewal moves it to the new token's end: push_notices.carry); after it the sign-in has ended,
+    and they name nobody until the renewal limit; after that, nothing is sent."""
     payload = _token_payload(request)
     if not (getattr(user, "_session_token", None) or payload.get("session_token")):
         raise HTTPException(status_code=401, detail="This session has ended.")
     row = _session_row(db, user, payload)
     try:
         ends = int(payload.get("exp"))
+        signed_in = int(payload.get("auth_time") or payload.get("iat"))
     except (TypeError, ValueError):
         raise HTTPException(status_code=401, detail="This session has ended.") from None
-    return row, datetime.fromtimestamp(ends, tz=timezone.utc).replace(tzinfo=None)
+    limit = datetime.fromtimestamp(signed_in, tz=timezone.utc) + _renewal_limit(db)
+    return (row, datetime.fromtimestamp(ends, tz=timezone.utc).replace(tzinfo=None),
+            limit.replace(tzinfo=None))
 
 
 @router.get("/push/config")
@@ -118,6 +127,8 @@ def push_config(request: Request, current_user: User = Depends(get_current_user)
     out = {"available": why is None, "reason": why, "here_every": push_notices.HERE_EVERY}
     if why is None:
         out["key"] = web_push.application_server_key()
+        # How long after a sign-in its devices get notices, for the dialog to say (the renewal limit).
+        out["kept_for"] = push_notices.kept_words(_renewal_limit(db))
         # "This device": the browser of this sign-in, whose push address the page never has to send to be known.
         row = _session_row(db, current_user, _token_payload(request))
         out.update(push_notices.state(db, current_user, session_id=row.id if row is not None else None))
@@ -129,14 +140,15 @@ def push_subscribe(body: SubscriptionIn, request: Request, current_user: User = 
                    db: Session = Depends(get_db)):
     _refused(current_user)
     _charge(current_user, push_notices.CHANGE_LIMIT)
-    row, until = _session_and_until(db, request, current_user)
+    row, until, kept_until = _session_and_until(db, request, current_user)
     from app.core.models import PushSubscription
     known = db.query(PushSubscription.id).filter(PushSubscription.user_id == current_user.id,
                                                  PushSubscription.endpoint == body.endpoint).first()
     try:
         push_notices.subscribe(db, current_user, row, endpoint=body.endpoint, p256dh=body.keys.p256dh,
                                auth=body.keys.auth,
-                               second_factor=bool(getattr(current_user, "_mfa_at", None)), until=until)
+                               second_factor=bool(getattr(current_user, "_mfa_at", None)), until=until,
+                               kept_until=kept_until)
     except push_notices.PushError as exc:
         db.rollback()
         raise HTTPException(status_code=exc.status, detail=exc.detail)

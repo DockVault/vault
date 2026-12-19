@@ -275,7 +275,8 @@ def test_the_web_door_slot_release_is_wired_on_logout_terminate_and_the_reaper()
     ended = api_src[api_src.index("def _end_web_session("):api_src.index('@app.post("/api/logout")')]
     assert "release_ended_session_slots(" in ended
     assert "_end_web_session(db, session_token)" in _fn('@app.post("/api/logout")')
-    assert "_end_web_session(db, session_token, user_id=user_id)" in _fn('@app.post("/auth/sign-out")')
+    assert "_end_web_session(db, session_token, user_id=user_id, keep_notices=keep_notices)" in _fn(
+        '@app.post("/auth/sign-out")')
     assert "release_ended_session_slots(" in _fn("async def terminate_temp_credential_sessions(")
     start = api_src.index("async def cleanup_expired_sessions")
     reaper = api_src[start:api_src.index("\ndef ", start + 1)]     # the reaper's own body, to the next function

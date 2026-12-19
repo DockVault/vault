@@ -154,14 +154,16 @@ def _sign_in(w, who, *, revoked=False):
     return sid, token
 
 
-def _device(w, who, *, session=None, second_factor=False, until=None, path=None):
-    """A device of ``who`` with notices on: (its browser, its session id, the session's plain token)."""
+def _device(w, who, *, session=None, second_factor=False, until=None, kept_until=None, path=None):
+    """A device of ``who`` with notices on: (its browser, its session id, the session's plain token). Its sign-in's
+    token ends at ``until`` (in an hour), its renewal limit at ``kept_until`` (in a day)."""
     sid, token = session or _sign_in(w, who)
     browser = Browser(path or f"ok/{uuid.uuid4().hex}")
     with _db(w) as db:
         pn.subscribe(db, _me(db, who), db.get(m.ActiveSession, sid), endpoint=browser.endpoint, p256dh=browser.p256dh,
                      auth=browser.auth, second_factor=second_factor,
-                     until=until or datetime.utcnow() + timedelta(hours=24))
+                     until=until or datetime.utcnow() + timedelta(hours=1),
+                     kept_until=kept_until or datetime.utcnow() + timedelta(hours=24))
         db.commit()
     return browser, sid, token
 
@@ -208,10 +210,13 @@ def test_a_message_notifies_the_other_members_never_the_writer_nor_who_muted_it_
     assert {(t, u) for _e, _n, t, u in w.sent} == {(pn.TTL_MESSAGE, "normal")}
 
 
-def test_a_device_whose_sign_in_ended_or_whose_account_is_off_or_past_its_limit_gets_nothing(push):
+def test_a_device_whose_session_was_revoked_or_whose_account_is_off_or_past_its_limit_gets_nothing(push):
+    """A revoked session's devices are deleted with the revocation; one left behind still gets nothing, as an account
+    turned off and a device past its sign-in's renewal limit."""
     w = push
     ended, sid, _ = _device(w, w.bob)
-    late, _, _ = _device(w, w.bob, until=datetime.utcnow() - timedelta(seconds=1))
+    late, _, _ = _device(w, w.bob, until=datetime.utcnow() - timedelta(hours=2),
+                         kept_until=datetime.utcnow() - timedelta(seconds=1))
     live, _, _ = _device(w, w.bob)
     with w.engine.begin() as c:
         t = w.md.tables["active_sessions"]
@@ -395,13 +400,14 @@ def test_an_address_or_keys_the_rule_refuses_and_another_accounts_address_are_re
                                        ("https://fcm.googleapis.com@evil.example/x", good.p256dh, good.auth),
                                        (good.endpoint.replace(HOST, "fcm.googleapis.com"), good.p256dh, "AAAA")]:
             with pytest.raises(pn.PushError) as refused:
-                pn.subscribe(db, me, row, endpoint=endpoint, p256dh=p256dh, auth=auth, until=until)
+                pn.subscribe(db, me, row, endpoint=endpoint, p256dh=p256dh, auth=auth, until=until, kept_until=until)
             assert refused.value.status == 400
     _device(w, w.ada, path="ok/shared")
     with _db(w) as db:
         with pytest.raises(pn.PushError) as taken:
             pn.subscribe(db, _me(db, w.bob), db.get(m.ActiveSession, sid), endpoint=f"https://{HOST}/ok/shared",
-                         p256dh=good.p256dh, auth=good.auth, until=datetime.utcnow() + timedelta(hours=1))
+                         p256dh=good.p256dh, auth=good.auth, until=datetime.utcnow() + timedelta(hours=1),
+                         kept_until=datetime.utcnow() + timedelta(hours=1))
         assert taken.value.status == 409
     assert len(_devices(w, w.ada)) == 1 and _devices(w, w.bob) == []
     # A session of someone else, or one that ended, takes nothing.
@@ -411,7 +417,8 @@ def test_an_address_or_keys_the_rule_refuses_and_another_accounts_address_are_re
         for session in (ended, adas):
             with pytest.raises(pn.PushError) as gone:
                 pn.subscribe(db, _me(db, w.bob), db.get(m.ActiveSession, session), endpoint=good.endpoint,
-                             p256dh=good.p256dh, auth=good.auth, until=datetime.utcnow() + timedelta(hours=1))
+                             p256dh=good.p256dh, auth=good.auth, until=datetime.utcnow() + timedelta(hours=1),
+                             kept_until=datetime.utcnow() + timedelta(hours=1))
             assert gone.value.status == 401
 
 
@@ -452,24 +459,20 @@ def test_a_renewed_sign_in_keeps_its_devices(push, monkeypatch):
     assert row["session_id"] == new["id"] != sid and row["endpoint"] == browser.endpoint
 
 
-def test_a_device_gets_notices_while_its_sign_in_can_be_resumed_and_no_longer(push, monkeypatch):
-    """Turned on through the route, a device lasts as long as the token of its sign-in: once that token has run out
-    nothing renews it, so no notice follows. A renewal ("Stay signed in") moves the device to the new token's end."""
+def _turned_on_through_the_route(w, monkeypatch, *, minutes=30):
+    """bob turns notices on through the route, in a sign-in of a minute ago whose token lasts ``minutes``: (the
+    browser, the token's claims, the row)."""
     from types import SimpleNamespace
     from app.api import push_router
     from app.core.security import create_access_token
-    from app.services import auth_service, sign_in
-    monkeypatch.setattr(auth_service, "denylist_token", lambda token, ttl: None)
-    monkeypatch.setattr(auth_service, "_best_effort_cache", lambda *a, **k: None, raising=False)
     monkeypatch.setattr(push_router, "_charge", lambda user, limits: None)
-    w = push
     sid, token = _sign_in(w, w.bob)
     now = int(time.time())
     claims = {"sub": str(w.bob), "username": "bob", "session_token": token, "is_temporary": False,
               "auth_time": now - 60, "amr": ["pwd"]}
-    jwt_text = create_access_token(dict(claims), expires_delta=timedelta(minutes=30))
+    jwt_text = create_access_token(dict(claims), expires_delta=timedelta(minutes=minutes))
     payload = jwt.decode(jwt_text, options={"verify_signature": False})
-    browser = Browser("ok/resumed")
+    browser = Browser(f"ok/{uuid.uuid4().hex}")
     body = push_router.SubscriptionIn(endpoint=browser.endpoint,
                                       keys=push_router.Keys(p256dh=browser.p256dh, auth=browser.auth))
     with _db(w) as db:
@@ -479,24 +482,95 @@ def test_a_device_gets_notices_while_its_sign_in_can_be_resumed_and_no_longer(pu
                                                          client=None),
                                    current_user=user, db=db)
     (row,) = _rows(w, "push_subscriptions", user_id=w.bob)
-    ends = datetime.fromtimestamp(payload["exp"], tz=timezone.utc).replace(tzinfo=None)
-    assert row["until"] == ends
-    job = pn.Job(pn.MESSAGE, str(w.cid), str(w.ada), (str(w.bob),))
-    _deliver(w, job, now=ends + timedelta(seconds=1))              # the token ran out: nothing renews it
-    assert w.sent == []
+    return browser, payload, row
+
+
+def _at(epoch):
+    return datetime.fromtimestamp(epoch, tz=timezone.utc).replace(tzinfo=None)
+
+
+def test_after_its_token_ends_a_device_gets_notices_without_names_until_the_renewal_limit_then_none(push, monkeypatch):
+    """Turned on through the route, a device keeps two times: its token's end, until which its notices name who wrote
+    or called (the person hides no names here), and its sign-in's renewal limit (when the person signed in, plus 24
+    hours by default). Between them the sign-in has ended: every notice names nobody, says the fewest words and opens
+    the front page, which asks to sign in. After the limit nothing is sent, and the pruner deletes the row."""
+    from app.core import retention
+    w = push
+    browser, payload, row = _turned_on_through_the_route(w, monkeypatch)
+    ends = _at(payload["exp"])
+    limit = _at(payload["auth_time"]) + timedelta(hours=24)
+    assert (row["until"], row["kept_until"], row["ended_unasked"]) == (ends, limit, False)
+    with _db(w) as db:
+        assert pn.hiding_names(db, [str(w.bob)]) == set()
+    message = pn.Job(pn.MESSAGE, str(w.cid), str(w.ada), (str(w.bob),))
+    _deliver(w, message, now=ends - timedelta(seconds=5))
+    assert [(n["title"], n["body"], n["url"]) for n in _to(w, browser)] == [("ada", "New message", f"/#chat={w.cid}")]
+    w.sent.clear()
     w.redis.keys.clear()
-    _deliver(w, job, now=ends - timedelta(seconds=5))              # still in force: the notice goes
-    assert [e for e, *_ in w.sent] == [browser.endpoint]
-    # Stay signed in: the renewal carries the device to the new token's end.
+    call = str(uuid.uuid4())
+    after = ends + timedelta(seconds=1)
+    for job in (message, pn.Job(pn.MESSAGE, str(w.gid), str(w.ada), (str(w.bob),)),
+                pn.Job(pn.RING, str(w.cid), str(w.ada), (str(w.bob),), call_id=call, video=True),
+                pn.Job(pn.MISSED, str(w.cid), str(w.ada), (str(w.bob),), call_id=call),
+                pn.Job(pn.GROUP_STARTED, str(w.gid), str(w.ada), (str(w.bob),), call_id=str(uuid.uuid4())),
+                pn.Job(pn.GROUP_MISSED, str(w.gid), str(w.ada), (str(w.bob),), call_id=str(uuid.uuid4()))):
+        _deliver(w, job, now=after)
+    shown = _to(w, browser)
+    assert [(n["kind"], n["title"], n["body"], n["url"]) for n in shown] == [
+        ("message", BRAND, "New message", "/"), ("message", BRAND, "New message", "/"),
+        ("ring", BRAND, "Incoming call", "/"), ("missed", BRAND, "Missed call", "/"),
+        ("group_started", BRAND, "Group call started", "/"), ("group_missed", BRAND, "Missed group call", "/")]
+    assert shown[2]["ring"] is True and shown[2]["tag"] == shown[3]["tag"] == f"call-{call}"
+    # Past the renewal limit: nothing, and the pruner deletes the row.
+    w.sent.clear()
+    w.redis.keys.clear()
+    _deliver(w, pn.Job(pn.MISSED, str(w.cid), str(w.ada), (str(w.bob),), call_id=str(uuid.uuid4())),
+             now=limit + timedelta(seconds=1))
+    _deliver(w, message, now=limit + timedelta(seconds=1))
+    assert w.sent == []
+    job = next(j for j in retention.JOBS if j.name == "push_devices")
+    p = retention.Pass(w.factory, now=limit - timedelta(seconds=1), batch_rows=50)
+    p.job_name = job.name
+    assert job.run(p).deleted == 0 and _devices(w, w.bob) == [browser.endpoint]
+    p = retention.Pass(w.factory, now=limit + timedelta(seconds=1), batch_rows=50)
+    p.job_name = job.name
+    assert job.run(p).deleted == 1 and _devices(w, w.bob) == []
+
+
+def test_a_renewal_keeps_the_notices_named_and_the_renewal_limit(push, monkeypatch):
+    """Stay signed in: the renewal moves the device's named end to the new token's end, and keeps its renewal limit;
+    after the old token's end the notices still name who wrote."""
+    from app.services import auth_service, sign_in
+    monkeypatch.setattr(auth_service, "denylist_token", lambda token, ttl: None)
+    monkeypatch.setattr(auth_service, "_best_effort_cache", lambda *a, **k: None, raising=False)
+    w = push
+    browser, payload, row = _turned_on_through_the_route(w, monkeypatch)
+    ends, limit = row["until"], row["kept_until"]
     with _db(w) as db:
         renewed = sign_in.renew(db, _me(db, w.bob), dict(payload), client_ip="127.0.0.1",
                                 now=datetime.fromtimestamp(payload["exp"] - 30, tz=timezone.utc))
     (row,) = _rows(w, "push_subscriptions", user_id=w.bob)
     assert row["until"] == renewed.expires_at.replace(tzinfo=None) > ends
-    w.sent.clear()
-    w.redis.keys.clear()
-    _deliver(w, job, now=ends + timedelta(seconds=1))
-    assert [e for e, *_ in w.sent] == [browser.endpoint]
+    assert row["kept_until"] == limit and row["ended_unasked"] is False
+    _deliver(w, pn.Job(pn.MESSAGE, str(w.cid), str(w.ada), (str(w.bob),)), now=ends + timedelta(seconds=1))
+    assert [(n["title"], n["body"]) for n in _to(w, browser)] == [("ada", "New message")]
+
+
+def test_the_dialog_is_told_the_renewal_limit_in_words(push):
+    from datetime import timedelta as td
+    from types import SimpleNamespace
+    from app.api import push_router
+    assert [pn.kept_words(td(hours=h)) for h in (1, 24, 36, 48, 720)] == [
+        "1 hour", "24 hours", "36 hours", "2 days", "30 days"]
+    assert pn.kept_words(td(minutes=90)) == "90 minutes"
+    # The configuration the dialog reads carries it (the default limit here), so the dialog names a time.
+    w = push
+    _sid, token = _sign_in(w, w.bob)
+    with _db(w) as db:
+        user = _me(db, w.bob)
+        user._session_token = token
+        out = json.loads(push_router.push_config(request=SimpleNamespace(headers={}), current_user=user, db=db).body)
+    assert out["kept_for"] == "24 hours"
 
 
 # --------------------------------------------------------------------------- what ends a device
@@ -523,10 +597,36 @@ def test_nothing_records_when_a_device_was_sent_a_notice(push):
     (after,) = _rows(w, "push_subscriptions", endpoint=browser.endpoint)
     assert after == before
     assert set(after) == {"id", "user_id", "session_id", "endpoint", "p256dh", "auth", "second_factor", "until",
-                          "created_at"}
+                          "kept_until", "ended_unasked", "created_at"}
 
 
-def test_a_sign_out_on_the_device_ends_its_devices_and_no_other(push):
+def _sign_out(w, token, notices=None, *, who=None):
+    """POST /auth/sign-out with ``token`` of ``who`` (bob), saying ``notices`` ("keep": a sign-out the person did not
+    ask for)."""
+    from types import SimpleNamespace
+    from app.api import api_server as api
+    from app.core.security import create_access_token
+    jwt_text = create_access_token({"sub": str(who or w.bob), "username": "x", "session_token": token,
+                                    "is_temporary": False}, expires_delta=timedelta(minutes=5))
+    with _db(w) as db:
+        return api.sign_out(SimpleNamespace(headers={}, client=None),
+                            credentials=SimpleNamespace(credentials=jwt_text), db=db,
+                            body=None if notices is None else api.SignOutIn(notices=notices))
+
+
+@pytest.fixture
+def quiet_sign_out(monkeypatch):
+    """The sign-out's records that need the live app (the denylist, the live event, the audit row), left out."""
+    from app.api import api_server as api
+    from app.services import auth_service
+    monkeypatch.setattr(auth_service, "denylist_token", lambda token, ttl: None)
+    monkeypatch.setattr(api, "broadcast_event", lambda *a, **k: None)
+    monkeypatch.setattr(api, "get_client_ip", lambda request: "198.51.100.7")
+
+
+def test_a_sign_out_the_person_asked_for_ends_its_devices_at_once_and_no_other(push, quiet_sign_out):
+    """The sign-out button: the page says nothing more than its token, and the session's devices get nothing from
+    then on, also one that a sign-out nobody asked for kept before (another tab of the same session)."""
     from app.api import api_server as api
     w = push
     _, _, token = _device(w, w.bob)
@@ -534,6 +634,76 @@ def test_a_sign_out_on_the_device_ends_its_devices_and_no_other(push):
     with _db(w) as db:
         api._end_web_session(db, token, user_id=w.bob)
     assert _devices(w, w.bob) == [other.endpoint]
+    kept, _, kept_token = _device(w, w.bob)
+    assert _sign_out(w, kept_token, "keep")["session_ended"] is True
+    assert kept.endpoint in _devices(w, w.bob)
+    assert _sign_out(w, kept_token)["session_ended"] is False                  # the person asks, from another tab
+    assert _devices(w, w.bob) == [other.endpoint]
+    _, _, asked = _device(w, w.bob)
+    assert _sign_out(w, asked)["session_ended"] is True
+    _deliver(w, pn.Job(pn.MISSED, str(w.cid), str(w.ada), (str(w.bob),), call_id=str(uuid.uuid4())))
+    assert [e for e, *_ in w.sent] == [other.endpoint] and _devices(w, w.bob) == [other.endpoint]
+
+
+def test_a_sign_out_nobody_asked_for_keeps_the_devices_without_names_until_the_renewal_limit(push, quiet_sign_out):
+    """The page found its session run out or refused and signed out on its own, saying so: the session ends (its
+    token is refused from then on), and its devices keep getting notices, at once without names, until the sign-in's
+    renewal limit. A session that something else had already ended keeps what that decided."""
+    w = push
+    browser, sid, token = _device(w, w.bob, until=datetime.utcnow() + timedelta(minutes=20))
+    assert _sign_out(w, token, "keep") == {"signed_out": True, "session_ended": True}
+    (session,) = _rows(w, "active_sessions", id=sid)
+    assert session["revoked"] is True
+    (row,) = _rows(w, "push_subscriptions", user_id=w.bob)
+    assert row["ended_unasked"] is True and row["until"] <= datetime.utcnow()
+    _post(w, w.ada, w.cid)
+    _deliver(w)
+    assert [(n["title"], n["body"], n["url"]) for n in _to(w, browser)] == [(BRAND, "New message", "/")]
+    w.sent.clear()
+    _deliver(w, pn.Job(pn.MISSED, str(w.cid), str(w.ada), (str(w.bob),), call_id=str(uuid.uuid4())),
+             now=row["kept_until"] + timedelta(seconds=1))
+    assert w.sent == []
+    # Ended by an administrator first: a later sign-out of the page that keeps notices brings none back.
+    _, revoked_sid, revoked_token = _device(w, w.dee)
+    from app.api import api_server as api
+    with _db(w) as db:
+        api._revoke_sessions(db, session_ids=[revoked_sid])
+        db.commit()
+    assert _devices(w, w.dee) == []
+    with w.engine.begin() as c:
+        c.execute(w.md.tables["push_subscriptions"].insert().values(
+            id=uuid.uuid4(), user_id=w.dee, session_id=revoked_sid, endpoint=f"https://{HOST}/ok/left-behind",
+            p256dh=browser.p256dh, auth=browser.auth, second_factor=False, until=datetime.utcnow(),
+            kept_until=datetime.utcnow() + timedelta(hours=1), ended_unasked=False, created_at=datetime.utcnow()))
+    assert _sign_out(w, revoked_token, "keep", who=w.dee)["session_ended"] is False
+    (left,) = _rows(w, "push_subscriptions", user_id=w.dee)
+    assert left["ended_unasked"] is False
+    w.sent.clear()
+    _deliver(w, pn.Job(pn.MISSED, str(w.cid), str(w.ada), (str(w.dee),), call_id=str(uuid.uuid4())))
+    assert w.sent == []
+
+
+def test_an_administrator_ending_the_sessions_stops_the_devices_whose_sign_in_had_ended(push, quiet_sign_out):
+    """The devices that still get notices after their sign-in ended (its token ran out; a sign-out nobody asked for)
+    stop at once when an administrator ends the person's sessions, or that one session."""
+    from app.api import api_server as api
+    w = push
+    ran_out, ran_out_sid, _ = _device(w, w.bob, until=datetime.utcnow() - timedelta(minutes=5))
+    unasked, _, unasked_token = _device(w, w.bob)
+    _sign_out(w, unasked_token, "keep")
+    _deliver(w, pn.Job(pn.MISSED, str(w.cid), str(w.ada), (str(w.bob),), call_id=str(uuid.uuid4())))
+    assert sorted(e for e, *_ in w.sent) == sorted([ran_out.endpoint, unasked.endpoint])
+    with _db(w) as db:
+        api._revoke_sessions(db, session_ids=[ran_out_sid])                   # that one session
+        db.commit()
+    assert _devices(w, w.bob) == [unasked.endpoint]
+    with _db(w) as db:
+        api._revoke_sessions(db, user_id=w.bob)                               # every session of the person
+        db.commit()
+    assert _devices(w, w.bob) == []
+    w.sent.clear()
+    _deliver(w, pn.Job(pn.MISSED, str(w.cid), str(w.ada), (str(w.bob),), call_id=str(uuid.uuid4())))
+    assert w.sent == []
 
 
 @pytest.mark.parametrize("how", ["account", "sessions", "keep-this-one"])
@@ -637,8 +807,9 @@ def test_the_configuration_knows_the_device_of_this_sign_in_and_no_other(push):
 def test_the_pruner_takes_the_devices_past_their_limit(push, monkeypatch):
     from app.core import retention
     w = push
-    late, _, _ = _device(w, w.bob, until=datetime.utcnow() - timedelta(minutes=1))
-    live, _, _ = _device(w, w.bob)
+    late, _, _ = _device(w, w.bob, until=datetime.utcnow() - timedelta(hours=2),
+                         kept_until=datetime.utcnow() - timedelta(minutes=1))
+    live, _, _ = _device(w, w.bob, until=datetime.utcnow() - timedelta(minutes=1))     # its token ran out: kept
     job = next(j for j in retention.JOBS if j.name == "push_devices")
     p = retention.Pass(w.factory, now=datetime.utcnow(), batch_rows=50)
     p.job_name = job.name

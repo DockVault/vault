@@ -155,6 +155,25 @@ def test_a_sign_out_ends_that_devices_notices_and_no_other(person, route):
     assert _endpoints(person["id"]) == [theirs["endpoint"]]
 
 
+def test_a_sign_out_nobody_asked_for_keeps_the_device_until_an_administrator_ends_the_sessions(person, admin):
+    """The page's own sign-out, after its session ran out or was refused, says so: the session ends (its token is
+    refused), the device stays, marked, for notices without names; an administrator ending the person's sessions
+    takes it at once."""
+    here = _signed_in(person)
+    mine = _browser()
+    _ok(here.post("/push/subscriptions", json=mine))
+    r = here.post("/auth/sign-out", json={"notices": "keep"})
+    assert r.status_code == 200 and r.json()["session_ended"] is True, r.text
+    assert here.get("/push/config").status_code == 401
+    assert _endpoints(person["id"]) == [mine["endpoint"]]
+    out = psql("SELECT ended_unasked::text || ' ' || (until <= now() at time zone 'utc')::text || ' ' || "
+               "(kept_until > now() at time zone 'utc')::text FROM push_subscriptions "
+               f"WHERE user_id = '{uuid.UUID(str(person['id']))}'")
+    assert out.split() == ["true", "true", "true"], out
+    assert admin.post(f"/users/{person['id']}/terminate-sessions").status_code == 200
+    assert _devices(person["id"]) == 0
+
+
 def _two_devices(person):
     for _ in range(2):
         _ok(_signed_in(person).post("/push/subscriptions", json=_browser()))

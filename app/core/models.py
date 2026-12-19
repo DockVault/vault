@@ -1701,11 +1701,16 @@ class PushSubscription(Base):
     """One browser's permission to be sent notices (web push) for one person, given on that device
     (app/core/push_notices.py, app/core/web_push.py).
 
-    Tied to the sign-in it was given in: deleted with that session (a sign-out, any revocation of the
-    account's sessions, the session pruner), with the account, when the person turns notices off there, when
-    the push service answers 404 or 410, and while the administrator's switch is off. ``until`` is the end of
-    the sign-in's token, moved to the new token's end at each renewal ("Stay signed in"): past it the sign-in
-    cannot be resumed without the password, so no notice is sent after it, and the pruner deletes the row.
+    Tied to the sign-in it was given in: deleted with that session (a sign-out the person asked for, any
+    revocation of the account's sessions, the session pruner), with the account, when the person turns notices
+    off there, when the push service answers 404 or 410, and while the administrator's switch is off.
+
+    Two times: ``until``, the end of the sign-in's token, moved to the new token's end at each renewal ("Stay
+    signed in"); and ``kept_until``, the sign-in's renewal limit (when the person signed in, plus the limit the
+    administrator set), which a renewal keeps. Until ``until`` the notices follow the person's choice of names;
+    after it, the sign-in has ended and they name nobody, until ``kept_until``, after which nothing is sent and
+    the pruner deletes the row. ``ended_unasked``: the sign-in was ended by a sign-out nobody asked for (the page
+    found its session run out or refused), which revokes the session but keeps its devices on those terms.
 
     A whole new table, so create_all builds it on fresh and upgraded databases alike. Both foreign keys
     delete in the database (ON DELETE CASCADE), so an earlier release that knows nothing of the table still
@@ -1724,6 +1729,8 @@ class PushSubscription(Base):
     # its notices only to such a browser, as its live frames.
     second_factor = Column(Boolean, nullable=False, default=False)
     until = Column(DateTime, nullable=False)
+    kept_until = Column(DateTime, nullable=False)
+    ended_unasked = Column(Boolean, nullable=False, default=False, server_default='false')
     # When notices were turned on there (or given again at a sign-in). When a notice was last sent is not kept.
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 

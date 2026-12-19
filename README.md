@@ -838,12 +838,15 @@ firewalled install is never affected. Leave it off for offline deployments.
 
 From 0.40.0 a person can turn on notices of missed calls and new messages for each of their devices (account menu,
 **Notices on this device**), so a phone shows them while the vault's page is closed or in the background. Nothing is
-sent until a person turns notices on for a device, and only while that sign-in lasts, also with the vault closed:
-until its session ends (the session timeout), and longer each time the person chooses **Stay signed in** when an open
-page warns that the session ends, up to the **Stay signed in for at most** limit. A session that has ended cannot be
-resumed without the password, so its notices stop; signing out turns them off for that device. On an iPhone or
-iPad, the vault must first be added to the Home Screen (iOS 16.4 or later). A notice says who wrote or called (or
-nobody, where the person hides names), never what was written; a secure room's notice names nothing.
+sent until a person turns notices on for a device. Notices reach that device for up to the **Stay signed in for at
+most** limit (24 hours by default) after the person signed in on it, also with the vault closed, and without names
+once the sign-in has ended: while it lasts (until its session times out, and longer each time the person chooses
+**Stay signed in** when an open page warns that the session ends) a notice says who wrote or called (or nobody, where
+the person hides names); after it, every notice says only what happened ("New message", "Missed call") and opens the
+vault, which asks to sign in. Signing out stops them on that device at once, and so does an administrator ending the
+person's sessions, a password change, a lock or deactivation of the account, and the switch below. A notice never
+says what was written; a secure room's notice names nothing. On an iPhone or iPad, the vault must first be added to
+the Home Screen (iOS 16.4 or later).
 
 **An outbound request to a third party.** Each notice goes from your server to the push service of the person's
 browser: Google (`fcm.googleapis.com`), Mozilla (`updates.push.services.mozilla.com`,
