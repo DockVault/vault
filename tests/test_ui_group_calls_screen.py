@@ -13,7 +13,7 @@ Real browsers, each with a fake microphone and camera, and the browser's fake sc
   * showing a screen turned off during a share stops it, the capture with it, and the button goes;
   * while a person chooses which screen, and while their begin is on its way to the vault, their tab's word that it
     is there says nothing of their screen (said "none" and noted after the begin, it would end the share the vault had
-    just noted).
+    just noted); leaving while a begin is on its way stops capturing the screen chosen there and then.
   * a call begun with video and showing a screen both off has picture lines that only receive: showing a screen
     turned on later is refused there (leave and join again), before the browser asks which screen.
 """
@@ -240,8 +240,8 @@ def test_while_a_screen_is_chosen_or_begun_the_tab_does_not_say_it_shows_none(br
     _start(a)
     _join_button(b).click()
     _connected_within([a, b], 30)
-    held, words = [], []
-    a.route("**/chat/group-calls/*/screen", lambda route: held.append(route))
+    held, words, hold = [], [], [True]
+    a.route("**/chat/group-calls/*/screen", lambda route: held.append(route) if hold[0] else route.continue_())
     a.on("request", lambda r: words.append(json.loads(r.post_data or "{}")) if r.url.endswith("/alive") else None)
 
     # The browser asks which screen, and ada takes her time: the tab's next word that it is there (every 15 s) says
@@ -262,6 +262,18 @@ def test_while_a_screen_is_chosen_or_begun_the_tab_does_not_say_it_shows_none(br
     held[0].continue_()
     _sees(b, ada["id"])
     assert a.evaluate("() => window.GroupCalls._state.call.sharing") is True
+
+    # She stops, and begins again; she leaves while that begin is held on its way: the browser stops capturing the
+    # screen she chose there and then, not once the vault answers.
+    hold[0] = False
+    a.locator(".group-call-stage").get_by_role("button", name="Stop showing your screen").click()
+    b.wait_for_function(NO_SCREEN, timeout=15000)
+    hold[0] = True
+    _share_button(a).click()
+    _wait_until(a, lambda: len(held) == 2, "the second begin was not sent")
+    a.locator(".group-call-stage").get_by_role("button", name="Leave the call").click()
+    a.wait_for_function(ENDED, arg=2, timeout=5000)
+    held[1].continue_()
     assert errors == [], errors
 
 

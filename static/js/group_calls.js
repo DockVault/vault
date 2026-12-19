@@ -482,6 +482,7 @@
             camOn: false, ice: cfg.ice_servers || [], timers: [], startedAt: Date.now(), view: 'full', root: null,
             tiles: new Map(), selfTile: null, gen: Math.random(), released: new Map(), early: new Map(),
             queue: [], queueFull: false, warned: false, moves: [], sharing: false, screen: null, screenBusy: false,
+            pendingScreen: null,
             // The calls of this conversation told as ended while the answer was on its way.
             ended: new Set(),
             // Network addresses hidden when the call began, or since (the answers to the join and to each word that
@@ -586,7 +587,9 @@
         call.people.clear();
         stopStream(call.local);
         stopStream(call.screen);          // a screen shown ends with the call (the server ends it with the place)
+        stopStream(call.pendingScreen);   // and one chosen whose begin is still on its way
         call.screen = null;
+        call.pendingScreen = null;
         call.sharing = false;
         if (call.root) call.root.remove();
         call.root = null;
@@ -1394,15 +1397,19 @@
         const track = stream.getVideoTracks()[0];
         if (G.call !== call || !track) { stopStream(stream); return; }
         try { track.contentHint = 'detail'; } catch (_) { /* not supported: the browser's own choice */ }
+        // Kept on the call while the begin is on its way, so leaving (or a page the browser keeps) stops capturing it
+        // there and then rather than when the vault answers.
         call.screenPending = true;
+        call.pendingScreen = stream;
         try {
             await post(screenPath(call), { device: DEVICE, on: true });
         } catch (e) {
             stopStream(stream);
-            toast((e && e.message) || 'Your screen could not be shown.', e && e.status === 409 ? 'info' : 'error');
+            if (G.call === call) toast((e && e.message) || 'Your screen could not be shown.', e && e.status === 409 ? 'info' : 'error');
             return;
         } finally {
             call.screenPending = false;
+            if (call.pendingScreen === stream) call.pendingScreen = null;
         }
         // Left meanwhile (the place, and its share, ended with it), or stopped from the browser's own bar already.
         if (G.call !== call || track.readyState === 'ended') {
