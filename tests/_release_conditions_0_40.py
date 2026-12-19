@@ -49,7 +49,7 @@ SUMMARY = {
         "refuses to start while either is recorded, and python dockvault.py update refuses to go back unless "
         "--force-downgrade is given. Take out what is to be kept, close and delete every room, and deactivate or delete "
         "the accounts their invitations made; for the second, deactivate the accounts from outside or set the three "
-        "settings back (Settings, Chat). The check lists the records."),
+        "settings back (Settings, Chats and rooms). The check lists the records."),
     "going-back-chats-and-encryption": (
         "Going back: 0.39.1 has no chats, so nobody reads or writes them there. Messages, the record of calls and what "
         "a legal hold kept of chats stay in the database, unread and not deleted by any retention period, until 0.40.0 "
@@ -67,7 +67,7 @@ SUMMARY = {
         "python dockvault.py tls on."),
     "chats-from-the-first-start": (
         "From the first start on 0.40.0 people find and message each other (Chats), as far as the discovery settings "
-        "and their own choices let them. To leave chats off, turn Chat off in Settings, Chat, right after the upgrade. "
+        "and their own choices let them. To leave chats off, turn Chat off in Settings, Chats and rooms, right after the upgrade. "
         "Whoever may create vaults gets a main vault at their next sign-in to the web app. It does not count toward "
         "their vault limit, but its size comes out of their storage limit: 10 GB, or what is left of it when that is "
         "less but at least 1 GB. They can make it smaller. Secure rooms are there too, but only administrators, and whoever "

@@ -144,8 +144,8 @@ def test_the_rows_listed_are_those_0_40_0_introduced_and_they_stop_a_rollback():
     _reason, rooms = rbm.texts(rbm.SECURE_ROOMS)
     assert "close and delete every room" in rooms and "close and delete every room" in text
     _reason, outside = rbm.texts(rbm.FROM_OUTSIDE)
-    assert "Deactivate the accounts from outside, or set the three back in Settings, Chat" in outside
-    assert "deactivate the accounts from outside or set the three settings back (Settings, Chat)" in text
+    assert "Deactivate the accounts from outside, or set the three back in Settings, Chats and rooms" in outside
+    assert "deactivate the accounts from outside or set the three settings back (Settings, Chats and rooms)" in text
     assert len(rbm.FROM_OUTSIDE_NARROWED) == 3
 
 
@@ -206,7 +206,7 @@ def test_the_chats_text_is_the_settings_own_defaults():
     assert chat_settings.ENABLED not in personal
     text = rc.SUMMARY["chats-from-the-first-start"]
     for words in ("people find and message each other", "does not count toward their vault limit",
-                  "turn Chat off in Settings, Chat", "only administrators, and whoever they give the permission to",
+                  "turn Chat off in Settings, Chats and rooms", "only administrators, and whoever they give the permission to",
                   "at their next sign-in to the web app",
                   "Calls are off until an administrator turns them on", "no rooms and no calls"):
         assert words in text, words
