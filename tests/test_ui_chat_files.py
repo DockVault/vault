@@ -418,6 +418,28 @@ def _overlay_leaves_the_message_box(page: Page, panel):
     assert page.evaluate(on_top, ".chat-main .chat-send")                      # nor over Send
 
 
+def test_a_panel_mounted_again_after_it_was_forgotten_closes_once(page: Page, pair, errors):
+    """A sign-out forgets the panel and a sign-in mounts it again on the same element: Escape then closes it once,
+    not once for every earlier mount."""
+    ada, _bob = pair
+    page.set_viewport_size({"width": 900, "height": 800})
+    _login(page, ada["_username"], ada["_password"])
+    closed = page.evaluate("""() => {
+        const host = document.createElement('aside');
+        document.body.appendChild(host);
+        let closed = 0;
+        for (let i = 0; i < 3; i++) {
+            const panel = window.ChatPicker.mount(host, { title: 'Your vaults', onClose: () => { closed += 1; } });
+            if (i < 2) panel.forget();
+        }
+        host.hidden = false;
+        host.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        host.remove();
+        return closed; }""")
+    assert closed == 1, closed
+    assert errors == []
+
+
 def test_the_vault_as_an_overlay_and_as_a_phones_sheet(page: Page, pair, browser, errors):
     ada, bob = pair
     ada_c, bob_c = _client(ada), _client(bob)
@@ -433,7 +455,7 @@ def test_the_vault_as_an_overlay_and_as_a_phones_sheet(page: Page, pair, browser
     panel.locator(".chat-vault-file", has_text="plan.txt").drag_to(page.locator(".chat-main .chat-input"),
                                                                     target_position={"x": 24, "y": 12})
     expect(page.locator(".chat-main .chat-chip", has_text="plan.txt")).to_be_visible()
-    panel.locator(".chat-vault-file", has_text="plan.txt").click()
+    page.locator(".chat-main .chat-input").focus()                             # after a drop the focus is here
     page.keyboard.press("Escape")
     expect(panel).to_be_hidden()
     page.set_viewport_size({"width": 800, "height": 700})                      # near the narrow end of the range
@@ -451,6 +473,10 @@ def test_the_vault_as_an_overlay_and_as_a_phones_sheet(page: Page, pair, browser
         expect(phone.locator(".chat-main .chat-input")).to_be_visible(timeout=15000)
         phone.locator(".chat-main .chat-input").fill("draft kept")
         sheet = _open_panel(phone)
+        expect(sheet.locator(".chat-vault-close")).to_be_focused()
+        for key in ["Tab"] * 6 + ["Shift+Tab"] * 8:                            # round the sheet, never behind it
+            phone.keyboard.press(key)
+            assert phone.evaluate("() => document.getElementById('chat-vault-panel').contains(document.activeElement)"), key
         box, under = sheet.bounding_box(), phone.locator(".chat-shell").bounding_box()
         assert abs(box["x"] - under["x"]) <= 1 and box["width"] >= under["width"] - 2 and box["height"] > 500, (box, under)
         sheet.locator(".chat-picker-vault", has_text=projects["name"]).click()

@@ -535,13 +535,31 @@
         body.appendChild(list);
         const hint = el('p', 'chat-vault-hint', 'Drag a file into your message, or press Add.');
         host.append(head, crumbs, body, hint);
-        host.addEventListener('keydown', (e) => {
-            // The overlay and the phone's sheet close with Escape; the docked panel stays where it is.
-            if (e.key === 'Escape' && window.matchMedia && window.matchMedia('(max-width: 1099px)').matches && o.onClose) {
-                e.stopPropagation();
-                o.onClose();
-            }
-        });
+        // The overlay and the phone's sheet close with Escape, wherever the focus is (after a drop it is in the
+        // message box), unless something else took the key: a dialog, a message being edited. The docked panel stays.
+        const onKey = (e) => {
+            if (e.key === 'Tab') { keepFocusIn(e); return; }
+            if (e.key !== 'Escape' || e.defaultPrevented || host.hidden || !o.onClose) return;
+            if (!(window.matchMedia && window.matchMedia('(max-width: 1099px)').matches)) return;
+            const at = e.target instanceof Element ? e.target : null;
+            if (at && !host.contains(at) && at.closest('.modal, [role="dialog"], [role="menu"]')) return;
+            if (document.querySelector('.modal.active')) return;
+            e.stopPropagation();
+            o.onClose();
+        };
+        // On a phone the sheet covers the conversation: Tab goes round the sheet and never behind it. (The message
+        // box under it stays readable, so "Added … to your message" is still read out.)
+        function keepFocusIn(e) {
+            if (host.hidden || !host.contains(document.activeElement)) return;
+            if (!(window.matchMedia && window.matchMedia('(max-width: 760px)').matches)) return;
+            const can = Array.from(host.querySelectorAll('button, input, [tabindex]:not([tabindex="-1"])'))
+                .filter((x) => !x.disabled && x.offsetParent !== null);
+            if (!can.length) return;
+            const first = can[0], last = can[can.length - 1];
+            if (e.shiftKey && (document.activeElement === first || document.activeElement === host)) { e.preventDefault(); last.focus(); }
+            else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+        }
+        document.addEventListener('keydown', onKey);
         const b = browser({ list, crumbs }, {
             mode: 'add',
             passwords: {},
@@ -558,6 +576,7 @@
                 b.stop();
                 Object.keys(b.passwords).forEach((k) => { delete b.passwords[k]; });
                 tokens.clear();
+                document.removeEventListener('keydown', onKey);
                 host.replaceChildren();
             },
         };
