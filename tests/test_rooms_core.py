@@ -2505,6 +2505,25 @@ def test_a_room_is_not_made_where_its_vaults_could_not_be(place, monkeypatch):
         assert str(made.id) in [v["id"] for v in R.vaults(db, _me(db, w.ada), rid)]
 
 
+def test_a_closed_room_offers_no_channel_vault_to_make(place):
+    """A closed room makes no channel's vault (channel_vault: nothing in it changes). Its list of vaults still said
+    the caller may make one, and only the page's own check of the room's state kept Add files away. The list says
+    so for the room as it is. Mutation: the room's state left out of the answer: caught."""
+    from app.api import rooms_router
+    w = place
+    rid = _room(w)
+    with w.factory() as db:
+        seat = R._general(db, rid).id
+        listed = rooms_router.list_room_vaults(str(rid), current_user=_me(db, w.ada), db=db)
+        assert listed["may_make_channel_vault"] is True and listed["vaults"] == []
+        R.close(db, _me(db, w.ada), rid)
+    with w.factory() as db:
+        ada = _me(db, w.ada)
+        assert rooms_router.list_room_vaults(str(rid), current_user=ada, db=db)["may_make_channel_vault"] is False
+        assert _status(R.channel_vault, db, ada, rid, seat) == (409, R.READ_ONLY)
+        assert db.query(m.Vault).filter(m.Vault.channel_id == seat).count() == 0
+
+
 # --------------------------------------------------------------------------- taking a room over is confirmed
 
 def test_taking_a_room_over_asks_the_password_every_time(place, monkeypatch):

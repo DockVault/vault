@@ -504,11 +504,24 @@ def test_add_files_is_not_offered_to_a_guest_in_a_read_only_vault(page: Page, pe
 
 
 def test_add_files_is_not_offered_in_a_closed_room(page: Page, people, errors):
+    """A closed room changes nothing, so Add files is not offered there, even before the channel's vault exists (the
+    first press would make it). The room's list of vaults says the vault cannot be made; the page also asks the room's
+    state itself. The list is answered here as if the vault could be made, so only the page's own check can hide the
+    button, and a made vault (whose own answer hides it) is not what hides it."""
     ada, ada_u = people("ada")
     room = _ok(ada.post("/rooms", json={"name": "Shut room"}))
     rid = room["id"]
-    _ok(ada.post(f"/rooms/{rid}/channels/{room['general_id']}/vault", json={}))
     _ok(ada.post(f"/rooms/{rid}/close", json={}))
+    assert _ok(ada.get(f"/rooms/{rid}/vaults")) == {"vaults": [], "may_make_channel_vault": False}
+    asked = []
+
+    def as_if_it_could_be_made(route):
+        answer = route.fetch()
+        body = answer.json()
+        body["may_make_channel_vault"] = True
+        asked.append(body["vaults"])
+        route.fulfill(response=answer, json=body)
+    page.route(re.compile(r".*/rooms/[^/?]+/vaults(\?.*)?$"), as_if_it_could_be_made)
     _login(page, ada_u["_username"], ada_u["_password"])
     _open_rooms(page)
     page.locator(".rooms-card", has_text="Shut room").click()
@@ -516,6 +529,9 @@ def test_add_files_is_not_offered_in_a_closed_room(page: Page, people, errors):
     add = page.locator(".rooms-channel-bar .rooms-add-files")
     expect(add).to_have_attribute("data-decided", "hidden", timeout=10000)
     expect(add).to_be_hidden()
+    # No vault was made, or listed: the closed room's state alone hid it.
+    assert all(vaults == [] for vaults in asked)
+    assert _ok(ada.get(f"/rooms/{rid}/vaults"))["vaults"] == []
     assert errors == []
 
 
