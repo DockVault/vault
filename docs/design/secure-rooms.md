@@ -57,23 +57,25 @@ Rules that hold whatever the table says:
   no account), who becomes its admin and reads all of it. The administrator must not be able to sign in as that
   person, so it is not an administrator or someone holding or proposed for the auditor right (they reach other
   people's data already), not an account an administrator locked, not an account made in the last 14 days by anyone
-  (an administrator, a sign-up or a provider's first sign-in), not one whose password someone else set (unless nobody
-  can type it: the account signs in only through a provider), and not one whose sign-in someone else changed in the
-  last 14 days (its password, a reset link, its second factor, its address, an SSH key or a passkey). Who made the
-  account is not asked: its maker can be deleted or demoted, and in a vault whose one administrator made everyone no
-  room could ever be handed over. The people the page offers are only those, and it says why when it leaves people
-  out. What these rules do not stop: an account prepared 14 days ahead; an administrator who resets the person's
-  password or changes their address after the hand-over (recorded as a change to their sign-in, and the person is
-  told); an administrator who runs the provider the person signs in through, who reaches them there. The control for
-  those is the hand-over's own record: the room's General channel names the new admin, and the audit row names the
-  administrator. The administrator does not join the room and reads nothing of it; one who
-  chooses themselves is refused and told that reading a room needs an approved compliance case that names it
-  (section 7). A hand-over is confirmed as a step of compliance access is: the administrator's password and a TOTP
-  code, a recovery code or a passkey, every time, never an email code (an administrator with none of them sets one up
-  first); it is written in the audit log (`room_handed_over`, a warning) and said in the room's General channel,
-  naming the new admin. A closed room is not handed over: what it holds is read through a compliance case that names
-  it, and it is erased when its keeping time ends. Builds before the first release that had rooms let an administrator
-  make themselves a room's admin instead (`room_taken_over`); such audit rows and channel lines still read.
+  (an administrator, a sign-up or a provider's first sign-in), not one whose password someone else set (unless the
+  account signs in only through its provider; a password nobody can type is not enough, as one taken back at a
+  promotion leaves the account none to sign in with), not one for which a password reset link someone else made is
+  still open, and not one whose sign-in someone else changed in the last 14 days (its password, a reset link, its
+  second factor, its address, an SSH key or a passkey, or its password taken back when it was made an administrator).
+  Who made the account is not asked: its maker can be deleted or demoted, and in a vault whose one administrator made
+  everyone no room could ever be handed over. The people the page offers are only those, and it says why when it
+  leaves people out. What these rules do not stop: an account prepared 14 days ahead; an administrator who resets the
+  person's password or changes their address after the hand-over (recorded as a change to their sign-in, and the
+  person is told); an administrator who runs the provider the person signs in through, who reaches them there. The
+  control for those is the hand-over's own record: the room's General channel names the new admin, and the audit row
+  names the administrator. The administrator does not join the room and reads nothing of it; one who chooses
+  themselves is refused and told that reading a room needs an approved compliance case that names it (section 7). A
+  hand-over is confirmed as a step of compliance access is: the administrator's password and a TOTP code, a recovery
+  code or a passkey, every time, never an email code (an administrator with none of them sets one up first); it is
+  written in the audit log (`room_handed_over`, a warning) and said in the room's General channel, naming the new
+  admin. A closed room is not handed over: what it holds is read through a compliance case that names it, and it is
+  erased when its keeping time ends. Builds before the first release that had rooms let an administrator make
+  themselves a room's admin instead (`room_taken_over`); such audit rows and channel lines still read.
 
 ## 3. Who may come in
 

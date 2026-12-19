@@ -2133,10 +2133,10 @@ HAND_OVER_CLOSED = ("A closed room is not handed over. What it holds is read thr
                     "and it is erased when its keeping time ends.")
 # The person a room goes to reads everything in it, so the administrator who hands it over must not be able to sign
 # in as them: otherwise the administrator could read the room through them. An account at least 14 days old (the
-# tenure app/core/credential_changes.py asks of an approver), with a password of its own or one nobody can type (it
-# signs in only through a provider), whose sign-in no administrator changed in the last 14 days. Who made the account
-# is not asked: an account's maker can be deleted or demoted, and in a vault whose one administrator made everyone,
-# no room could ever be handed over.
+# tenure app/core/credential_changes.py asks of an approver), with a password of its own or signing in only through
+# its provider, with no open reset link someone else made, whose sign-in nobody else changed in the last 14 days. Who
+# made the account is not asked: an account's maker can be deleted or demoted, and in a vault whose one administrator
+# made everyone, no room could ever be handed over.
 HAND_OVER_PRIVILEGED = ("Hand the room over to someone who is not an administrator and holds no auditor right: "
                         "they reach other people's data already.")
 HAND_OVER_LOCKED = "That person's account is locked by an administrator."
@@ -2144,9 +2144,14 @@ HAND_OVER_NEW_ACCOUNT = ("That person's account is less than 14 days old. Hand t
                          "it is 14 days old.")
 HAND_OVER_PASSWORD_NOT_OWN = ("Someone else set that person's password, so they could sign in as them. The person "
                               "sets a password of their own first.")
+HAND_OVER_OPEN_LINK = ("Someone else made a password reset link for that person that is still open. Hand the room to "
+                       "someone else, or wait until the link is used or expires.")
 HAND_OVER_RECENT_CHANGE = ("Someone else changed how that person signs in within the last 14 days. Hand the room to "
                            "someone else, or wait until those 14 days have passed.")
 HAND_OVER_TENURE = timedelta(days=14)
+# The audit row of a password taken back when its holder was made an administrator (app/api/api_server.py,
+# _take_back_password_at_promotion): a change to how they sign in that someone else made.
+PASSWORD_TAKEN_BACK = "password_reset_at_promotion"
 # What the picker says when it leaves people out (or finds nobody): never a bare "Nobody found".
 HAND_OVER_WHO = ("Only people you could not sign in as are listed: accounts at least 14 days old, with a password of "
                  "their own or signing in only through your provider, whose sign-in no administrator changed in the "
@@ -2158,8 +2163,10 @@ def _not_independent(db, me, target, now=None):
     administrator could sign in as, or who reaches other people's data already. An administrator or an auditor (or
     one proposed: app/core/privileged_accounts.py); an account an administrator locked; an account made in the last
     14 days, by anyone (an administrator, a sign-up, a provider's first sign-in); one whose password someone else set,
-    unless nobody can type it (the account signs in only through a provider); one whose sign-in someone else changed
-    in the last 14 days (its password, a reset link, its second factor, its address, an SSH key or a passkey).
+    unless the account signs in only through its provider (``users.sso_only``: not any password nobody can type);
+    one for which a reset link someone else made is still open; one whose sign-in someone else changed in the last
+    14 days (its password, a reset link, its second factor, its address, an SSH key or a passkey, or its password
+    taken back when it was made an administrator).
     ``me`` is not asked: what an administrator can do after the hand-over (reset the person's password, or sign in as
     them at a provider they run) is recorded, and the hand-over tells the room."""
     from app.core import password_origin, privileged_accounts
@@ -2173,11 +2180,45 @@ def _not_independent(db, me, target, now=None):
     # An account whose making time is not known is treated as new: refused, never let through.
     if target.created_at is None or target.created_at > now - HAND_OVER_TENURE:
         return HAND_OVER_NEW_ACCOUNT
-    if password_origin.is_set_by_other(target) and not password_origin.nobody_knows(target):
+    if password_origin.is_set_by_other(target) and not _signs_in_only_through_a_provider(target):
         return HAND_OVER_PASSWORD_NOT_OWN
-    if cc.last_applied(db, target.id, now) is not None:
+    if _open_link_by_another(db, target, now):
+        return HAND_OVER_OPEN_LINK
+    if cc.last_applied(db, target.id, now) is not None or _password_taken_back(db, target, now):
         return HAND_OVER_RECENT_CHANGE
     return None
+
+
+def _signs_in_only_through_a_provider(target) -> bool:
+    """Whether nobody can sign in to ``target`` with a password: the account signs in only through its provider
+    (``users.sso_only``: the password door refuses it, and no reset link is made or honoured for it) and its password
+    is the one nobody can type that the flag wrote. Not any password nobody can type: one taken back at a promotion
+    leaves the account with no provider to sign in through, and the next password it gets is one somebody chooses."""
+    from app.core import password_origin
+    return bool(getattr(target, "sso_only", False)) and password_origin.nobody_knows(target)
+
+
+def _open_link_by_another(db, target, now) -> bool:
+    """Whether a password reset link another account made for ``target`` is still open (not used, not expired):
+    whoever holds it can choose the person's password. One the person asked for, or the host operator made, goes to
+    the person or stays on the host."""
+    from sqlalchemy import and_, or_
+    from app.core.models import PasswordResetToken as Link
+    made_by_another = or_(Link.made_by_other.is_(True),
+                          and_(Link.made_by_other.is_(None), Link.created_by.isnot(None),
+                               Link.created_by != Link.user_id))
+    return db.query(Link.id).filter(Link.user_id == target.id, Link.consumed_at.is_(None), Link.expires_at > now,
+                                    made_by_another).first() is not None
+
+
+def _password_taken_back(db, target, now) -> bool:
+    """Whether ``target``'s password was taken back at a promotion within the last 14 days: whoever made them an
+    administrator may have been handed the link that chooses the next one (when no email could go), and the person
+    may have been made one no more since. Read from that step's audit row, written in the promotion's own commit."""
+    from app.core.models import AuditLog
+    return db.query(AuditLog.id).filter(AuditLog.action == PASSWORD_TAKEN_BACK, AuditLog.status == "success",
+                                        AuditLog.resource_type == "user", AuditLog.resource_id == str(target.id),
+                                        AuditLog.timestamp > now - HAND_OVER_TENURE).first() is not None
 
 
 def _room_to_hand_over(db, room_id):
