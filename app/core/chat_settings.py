@@ -95,7 +95,9 @@ _spec(CALLS, "bool", False, "Calls (experimental)",
       "administrator turns it on. The sound and picture go straight between the two browsers, encrypted, and never "
       "through this server; only who called whom, when and for how long is kept.")
 _spec(CALL_VIDEO, "bool", True, "Video in calls",
-      "Whether calls may carry the camera's picture. Off: audio calls only.")
+      "Whether calls may carry the camera's picture. Off: the pages send no camera. The server refuses every "
+      "picture only while showing a screen is off too; with it on, a call keeps a line for a screen shown, and the "
+      "camera is left out by the people's own pages.")
 _spec(CALL_SCREEN, "bool", True, "Showing a screen in calls",
       "Whether people may show their screen, a window or a browser tab during a call, between two people and in "
       "group calls. In a group call one person at a time shows a screen, sent once to each other person.")

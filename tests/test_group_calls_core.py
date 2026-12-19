@@ -958,6 +958,15 @@ def test_a_picture_goes_while_video_or_showing_a_screen_is_on_and_none_with_both
     assert _signal(w, w.ada, call_id, w.bob).to_user == w.bob            # sound only still goes
 
 
+def test_the_video_setting_says_a_picture_is_refused_only_with_showing_a_screen_off_too():
+    """An administrator who turns video off to keep calls to sound is told what that does: the pages send no camera,
+    and the server refuses a picture only while showing a screen is off too."""
+    from app.core import settings_registry as registry
+    text = registry.spec_for(cs.CALL_VIDEO).help
+    assert "audio calls only" not in text
+    assert "showing a screen is off too" in text and "pages" in text
+
+
 # --------------------------------------------------------------------------- showing a screen
 
 def _share(w, who, call_id, on=True, device=None):
