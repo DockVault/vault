@@ -191,6 +191,30 @@ def test_a_drop_is_refused_while_editing_or_with_files_turned_off_and_past_the_l
     assert [e for e in errors if "403" not in e] == []
 
 
+LINK = """([target]) => {
+    const dt = new DataTransfer();
+    dt.setData('text/uri-list', 'https://example.org/elsewhere');
+    const at = document.querySelector(target);
+    const over = new DragEvent('dragover', {bubbles: true, cancelable: true, dataTransfer: dt});
+    at.dispatchEvent(over);
+    const drop = new DragEvent('drop', {bubbles: true, cancelable: true, dataTransfer: dt});
+    at.dispatchEvent(drop);
+    return [over.defaultPrevented, drop.defaultPrevented];
+}"""
+
+
+def test_a_link_let_go_on_the_page_does_not_take_the_tab_away(page: Page, pair, errors):
+    ada, bob = pair
+    cid = _direct(_client(bob), ada)
+    _login(page, ada["_username"], ada["_password"])
+    _open_conversation(page, cid)
+    for where in (".chat-rail", ".chat-main .chat-scroll", ".sidebar"):
+        assert page.evaluate(LINK, [where]) == [True, True], where              # the browser does not follow it
+    assert page.evaluate(LINK, [".chat-main .chat-input"]) == [False, False]   # a text field takes it as text
+    expect(page.locator(".chat-main .chat-chip")).to_have_count(0)
+    assert errors == []
+
+
 def test_a_drag_that_starts_in_the_page_is_never_a_file(page: Page, pair, admin, errors):
     ada, bob = pair
     ada_c, bob_c = _client(ada), _client(bob)

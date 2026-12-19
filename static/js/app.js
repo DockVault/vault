@@ -23616,9 +23616,13 @@ function dragHasComputerFiles(e) {
     document.addEventListener('dragstart', (e) => {
         try { if (e.dataTransfer) e.dataTransfer.setData(DRAG_PAGE_TYPE, '1'); } catch (_) { /* not writable */ }
     }, true);
+    // A link let go on the page (from another window) would take the tab to it and lose what is open; into a text
+    // field it stays the field's own text.
+    const linkOnPage = (e, types) => types.includes('text/uri-list') && !(e.target instanceof Element
+        && e.target.closest('input, textarea, [contenteditable=""], [contenteditable="true"]'));
     ['dragover', 'drop'].forEach((name) => document.addEventListener(name, (e) => {
         const types = dragTypes(e);
-        if (!types.includes('Files') && !types.includes(DRAG_FILE_TYPE)) return;
+        if (!types.includes('Files') && !types.includes(DRAG_FILE_TYPE) && !linkOnPage(e, types)) return;
         if (e.defaultPrevented) return;         // a drop zone took it
         e.preventDefault();
         if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
