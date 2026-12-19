@@ -6928,21 +6928,20 @@ def _reset_pepper() -> str:
 
 
 def _resolve_reset_user(db: Session, identifier: str):
-    """Resolve a username OR email to an ACTIVE user, or None. Case-insensitive."""
+    """The ACTIVE account a forgot-password request names, or None: by its username, else (an identifier with an "@")
+    by its address, each found as a sign-in finds it (app/core/username_identity.py find_user_by_username, its letters
+    A to Z in any case and none of two accounts that differ only in case; app/core/email_identity.py
+    find_user_by_email_as_typed). So a name means the same account at the reset as at the sign-in, and a link never
+    goes to whichever of such a pair the database returns first."""
     ident = (identifier or "").strip()
     if not ident:
         return None
-    from sqlalchemy import func as _f
-    from app.core.email_identity import find_user_by_email
-    u = db.query(User).filter(User.is_active.is_(True),
-                              _f.lower(User.username) == ident.lower()).first()
-    if u is None and "@" in ident:
-        # Reuse the canonical email resolver (SQL-folds both sides, exactly like the unique index), then
-        # honour the active-only rule.
-        cand = find_user_by_email(db, ident)
-        if cand is not None and getattr(cand, "is_active", True):
-            u = cand
-    return u
+    from app.core.email_identity import find_user_by_email_as_typed
+    from app.core.username_identity import find_user_by_username
+    u = find_user_by_username(db, ident)
+    if (u is None or not u.is_active) and "@" in ident:
+        u = find_user_by_email_as_typed(db, ident)
+    return u if u is not None and u.is_active else None
 
 
 def _mint_reset_link(db: Session, user, base_url: str, *, created_by_id,

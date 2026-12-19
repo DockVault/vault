@@ -200,6 +200,37 @@ def test_the_exact_name_wins_and_a_third_case_of_a_pair_is_no_account(Session, l
     assert _counted(Session, upper) == _counted(Session, lower) == (0, {})
 
 
+def test_a_forgotten_password_finds_the_account_a_sign_in_would(Session):
+    """A forgot-password request names the account a sign-in by the same name would reach, and no other: a username
+    with its letters A to Z in any case, a pair an earlier release made by each name typed exactly and by neither in a
+    third case (the link never goes to whichever the database returns first), any other letter as stored, an address
+    with only A to Z in another case; never an inactive account. Mutations: the database's fold for the username
+    (lower() on both sides), the database's fold for the address, .first() of a pair, the active rule dropped:
+    caught."""
+    from app.api import api_server as api
+    bob = _add(Session, "Bob", email="bob@example.test")
+    upper, lower = _add(Session, "Ann"), _add(Session, "ann")
+    kim = _add(Session, "kim", email="kim@example.test")
+    gone = _add(Session, "Gus", email="gus@example.test")
+    s = Session()
+    s.get(User, gone).is_active = False
+    s.commit()
+
+    def found(typed):
+        user = api._resolve_reset_user(s, typed)
+        return None if user is None else user.id
+    try:
+        for typed in ("Bob", "bob", " BOB ", "bob@example.test", "BOB@Example.Test"):
+            assert found(typed) == bob, typed
+        assert (found("Ann"), found("ann"), found("ANN")) == (upper, lower, None)
+        for typed in ("K\u0130M", "K\u0130M@EXAMPLE.TEST", "Bobby", "", "   "):
+            assert found(typed) is None, typed
+        assert found("kim") == found("KIM@example.test") == kim
+        assert found("Gus") is None and found("gus@example.test") is None
+    finally:
+        s.close()
+
+
 def test_a_temporary_administrator_is_found_by_its_drawn_name_exactly(Session, limits, names):
     """Its name in another case is no account's: a wrong password under it counts nothing against the account (from
     the web address or SFTP a drawn name typed exactly is refused before any lookup; tests/test_run_admin_doors.py)."""
