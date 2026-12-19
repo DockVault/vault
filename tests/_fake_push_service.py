@@ -9,7 +9,8 @@ deployment it never may.
 
 Each request is recorded: its path, headers and body. What the server answers depends on the path's first part:
 ``ok`` 201, ``gone`` 410, ``nf`` 404, ``limit`` 429, ``fail`` 500, ``redirect`` 302 to ``/ok/after``, ``big`` 200
-with a large body, ``slow`` an answer after ``slow_seconds``.
+with a large body (``written``: how much of it went before the vault closed the connection), ``slow`` an answer
+after ``slow_seconds``.
 """
 import contextlib
 import json
@@ -67,11 +68,15 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         if kind == "redirect":
             self.send_header("Location", f"https://{HOST}/ok/after")
-        payload = b"x" * service.big_bytes if kind == "big" else b""
-        self.send_header("Content-Length", str(len(payload)))
+        size = service.big_bytes if kind == "big" else 0
+        self.send_header("Content-Length", str(size))
         self.end_headers()
+        chunk = b"x" * 65536
         try:
-            self.wfile.write(payload)
+            while service.written < size:
+                part = chunk[:size - service.written]
+                self.wfile.write(part)
+                service.written += len(part)
         except OSError:
             pass
 
@@ -95,6 +100,7 @@ class PushService:
         self.requests = []
         self.slow_seconds = 3
         self.big_bytes = 2 * 1024 * 1024
+        self.written = 0                 # how much of a large answer the vault took before it stopped reading
         self._thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self._thread.start()
 

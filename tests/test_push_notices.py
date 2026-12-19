@@ -531,6 +531,13 @@ def test_the_administrators_switch_off_takes_every_device_sends_nothing_and_refu
         assert pn.refusal(_me(db, w.bob)) is None
         temp = _me(db, w.bob, temp=True)
         assert pn.refusal(temp) == "A temporary credential cannot turn on notices."
+        assert pn.refusal(_me(db, w.sid)) == "This account is not active."
+
+
+def test_a_name_in_a_notice_has_no_control_or_direction_characters_and_a_bound():
+    assert pn.clean_name("\u202eada\u0000 \u2066lovelace\u200b") == "ada lovelace"
+    assert pn.clean_name("x" * 200) == "x" * pn.NAME_MOST
+    assert pn.clean_name("\u200b\u0000") is None and pn.clean_name(None) is None
 
 
 def test_the_switch_is_registered_on_by_default_and_a_value_not_read_counts_as_off(monkeypatch):
@@ -627,6 +634,27 @@ def test_a_declined_or_answered_call_is_not_a_missed_one(push):
                                      current_user=_me(db, w.bob), db=db)
     _deliver(w)
     assert [n["kind"] for n in _to(w, bob)] == ["ring", "ring"]
+
+
+def test_a_group_call_is_missed_only_by_the_members_who_never_joined_it(push):
+    from app.api import chat_router
+    w = push
+    bob, _, _ = _device(w, w.bob)
+    dee, _, _ = _device(w, w.dee)
+    with _db(w) as db:
+        started = chat_router.start_group_call(w.gid, chat_router.CallStart(kind="audio", device=TAB_A), None,
+                                               current_user=_me(db, w.ada), db=db)
+        group_id = uuid.UUID(json.loads(started.body)["call"]["id"])
+    with _db(w) as db:
+        chat_router.join_group_call(group_id, chat_router.CallDevice(device=TAB_B), None,
+                                    current_user=_me(db, w.dee), db=db)
+    for who, tab in ((w.ada, TAB_A), (w.dee, TAB_B)):              # the last one out ends it
+        with _db(w) as db:
+            chat_router.leave_group_call(group_id, chat_router.CallDevice(device=tab), None,
+                                         current_user=_me(db, who), db=db)
+    _deliver(w)
+    assert [n["kind"] for n in _to(w, bob)] == ["group_started", "group_missed"]
+    assert [n["kind"] for n in _to(w, dee)] == ["group_started"]
 
 
 def test_the_readme_and_the_data_inventory_name_the_push_services_the_vault_sends_to():

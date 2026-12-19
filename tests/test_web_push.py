@@ -239,10 +239,13 @@ def test_a_redirect_is_never_followed_and_drops_the_address(tmp_path, monkeypatc
 
 def test_the_answer_is_read_only_to_a_small_cap(tmp_path, monkeypatch):
     with push_service(tmp_path, monkeypatch) as service:
-        service.big_bytes = 64 * 1024 * 1024
+        service.big_bytes = 256 * 1024 * 1024
         started = time.monotonic()
         assert wp.send(_sub(Browser(), "big/x"), _notice(), ttl=60) == wp.SENT
         assert time.monotonic() - started < 5
+        time.sleep(0.5)
+        # What the connection's buffers held when the vault stopped reading, never the whole answer.
+        assert service.written < 64 * 1024 * 1024, service.written
 
 
 def test_a_service_that_does_not_answer_is_given_up_within_the_time(tmp_path, monkeypatch):
