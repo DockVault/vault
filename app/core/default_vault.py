@@ -485,6 +485,10 @@ def fit_storage(db, user) -> bool:
     if account_limits.unreserved(db):
         return False
     account_limits.take_vault_turn(db, user.id)
+    # Asked again in the turn, from the settings as they are now: a switch turned on while this waited sets nothing
+    # aside, and nothing is fitted under it.
+    if account_limits.unreserved(db):
+        return False
     limit = api._account_quota_bytes(db, user)
     if limit is None:
         return False

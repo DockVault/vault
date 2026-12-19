@@ -24,7 +24,7 @@ from test_account_limits_enforcement import (  # noqa: F401
     _settings, _vault, al, api, m, people, world)
 
 from app.api import default_vault_router as dr
-from app.core import default_vault
+from app.core import default_vault, settings_store
 
 pytestmark = pytest.mark.unit
 
@@ -216,6 +216,26 @@ def test_an_ended_links_vault_is_set_to_what_it_holds_and_its_open_uploads_and_a
     assert _vault_size(people.w, ended_vault) == _grant(people.w, ended_vault, people.mia) == 1500
     assert _vault_size(people.w, live_vault) == _grant(people.w, live_vault, people.mia) == MIB
     assert _vault_size(people.w, main) == (2 * GIB - MIB - 1500) // 2
+
+
+def test_a_switch_turned_on_while_the_fit_waits_for_its_turn_fits_nothing(people, monkeypatch):
+    """The switch turned on again while the fit waits for mia's turn at her vaults: asked again in the turn, under the
+    settings as they are then, nothing is fitted. She is past her limit through a vault of her own alone (3 GB of her
+    2 GB), so the count without her main vault and links would still send the fit on. Mutation: the switch not asked
+    again in the turn: the ended link's vault set to one byte, caught."""
+    _main_vault, (ended,) = _made_while_counted(people, monkeypatch)
+    _update(people.w, "receivers", uuid.UUID(ended["id"]), revoked=True)
+    _used(people.w, people.mia, 3 * GIB)
+    turn = al.take_vault_turn
+
+    def turned_on_meanwhile(db, user_id):
+        _settings(people.w, public_receivers_enabled=True, storage_counts_stored_bytes=True)
+        settings_store.forget(db)
+        return turn(db, user_id)
+    monkeypatch.setattr(al, "take_vault_turn", turned_on_meanwhile)
+    _main(people.w, people.mia)
+    ended_vault = uuid.UUID(ended["vault_id"])
+    assert _vault_size(people.w, ended_vault) == _grant(people.w, ended_vault, people.mia) == MIB
 
 
 def test_an_ended_links_empty_vault_keeps_one_byte_never_no_size_limit(people, monkeypatch):
