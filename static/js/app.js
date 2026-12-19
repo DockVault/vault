@@ -4298,6 +4298,10 @@ function _writeSignedOutKeys() {
     try { window.name = SIGNED_OUT_NAME + JSON.stringify({ c: _reasonCode(_endedReason), t: _endedTold }); } catch (_) {}
 }
 
+// How long a sign-out waits for the notices of this browser to be closed and its push address turned off
+// (static/js/push.js reset) before the page is replaced: a push service slow to answer never holds the page longer.
+const PUSH_RESET_WAIT_MS = 1500;
+
 function _replacePageAfterSignOut(signOutOver, reason, told, asked) {
     if (_replacing) return;
     _replacing = true;
@@ -4430,8 +4434,10 @@ function logout(how, reason) {
     // Notices on this device (static/js/push.js): a sign-out the person asked for turns them off in this browser too,
     // so the next person on it never sees this one's; a session that ran out keeps them for the same person's next
     // sign-in here.
+    // The page waits for it (at most PUSH_RESET_WAIT_MS) before it is replaced, so the notices shown are closed.
+    let pushReset = null;
     if (window.Push && typeof window.Push.reset === 'function') {
-        try { window.Push.reset(mode, how === SIGN_OUT_ASKED); } catch (_) {}
+        try { pushReset = window.Push.reset(mode, how === SIGN_OUT_ASKED); } catch (_) {}
     }
     // The search box: what was typed, the results and a person's card go too (static/js/search.js).
     if (window.TopSearch && typeof window.TopSearch.reset === 'function') { try { window.TopSearch.reset(); } catch (_) {} }
@@ -4455,6 +4461,11 @@ function logout(how, reason) {
     }
     // Then the session is ended on the server (see above), after that save.
     if (mode === 'end') signOutOver = _endServerSession(endingToken, callsEnding, how === SIGN_OUT_ASKED);
+    if (pushReset && typeof pushReset.then === 'function') {
+        const pushDone = Promise.race([Promise.resolve(pushReset).catch(() => {}),
+            new Promise((resolve) => setTimeout(resolve, PUSH_RESET_WAIT_MS))]);
+        signOutOver = Promise.all([signOutOver, pushDone]).then(([address]) => address);
+    }
     if (window.SessionWatch) SessionWatch.disarm();
     authToken = null;
     currentUser = null;

@@ -51,8 +51,11 @@ FAKE_PUSH = r"""(() => {
     endpoint: s.sub.endpoint,
     options: { userVisibleOnly: true, applicationServerKey: unb64(s.sub.key) },
     toJSON() { return { endpoint: s.sub.endpoint, keys: { p256dh: '__P256__', auth: '__AUTH__' } }; },
-    async unsubscribe() { const now = read(); now.sub = null; now.unsubscribed = (now.unsubscribed || 0) + 1;
-                          write(now); return true; },
+    async unsubscribe() {
+      // A push service slow to answer (Firefox waits for its reply): '__fake_push_slow' milliseconds.
+      const slow = Number(localStorage.getItem('__fake_push_slow') || 0);
+      if (slow) await new Promise((r) => setTimeout(r, slow));
+      const now = read(); now.sub = null; now.unsubscribed = (now.unsubscribed || 0) + 1; write(now); return true; },
   } : null;
   PushManager.prototype.getSubscription = async function () { return made(read()); };
   PushManager.prototype.subscribe = async function (options) {
@@ -264,3 +267,42 @@ def test_a_push_to_the_vaults_worker_shows_the_notice_the_server_sent(tab, perso
     tags = page.evaluate("async () => (await (await navigator.serviceWorker.ready).getNotifications()).map((n) => "
                          "[n.tag, n.title, n.body])")
     assert ["notice", "New notice", "Open the vault to see it."] in tags
+
+
+def _listed_worker(page, cdp_found):
+    _until(lambda: cdp_found, "the worker's registration was not listed")
+    (reg,) = {r["registrationId"]: r for r in cdp_found if r["scopeURL"] == BASE_URL + "/"}.values()
+    return reg["registrationId"]
+
+
+def _shown(page):
+    return page.evaluate("""async () => (await (await navigator.serviceWorker.ready).getNotifications())
+        .map((n) => [n.tag, n.body])""")
+
+
+def test_a_sign_out_the_person_asked_for_leaves_no_notice_shown_even_while_the_push_service_is_slow(tab, person):
+    """The notices the browser shows are closed before the page is replaced, also when the push service takes long to
+    answer the turning off: the page waits a short while at most, and the next person sees none of them."""
+    page = tab
+    cdp = page.context.new_cdp_session(page)
+    found = []
+    cdp.on("ServiceWorker.workerRegistrationUpdated",
+           lambda e: found.extend(r for r in e["registrations"] if not r.get("isDeleted")))
+    cdp.send("ServiceWorker.enable")
+    sign_in_on_the_tab(page, person)
+    _turn_on(page)
+    registration = _listed_worker(page, found)
+    cid = str(uuid.uuid4())
+    cdp.send("ServiceWorker.deliverPushMessage", {"origin": BASE_URL, "registrationId": registration,
+                                                   "data": json.dumps({"v": 1, "kind": "message", "title": "ada",
+                                                                       "body": "New message", "tag": f"chat-{cid}",
+                                                                       "url": f"/#chat={cid}", "ring": False})})
+    _until(lambda: _shown(page) == [[f"chat-{cid}", "New message"]], "the worker showed no notice")
+    page.evaluate("() => localStorage.setItem('__fake_push_slow', '8000')")
+    started = time.monotonic()
+    _sign_out_through_the_menu(page)
+    assert time.monotonic() - started < 6, "the page waited on the push service"
+    expect(page.locator("#login-screen")).to_be_visible(timeout=15000)
+    assert _shown(page) == [], "a notice of the person who signed out is still shown"
+    assert page.errors == []
+

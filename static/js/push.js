@@ -449,7 +449,9 @@
     // when it was given for the person signing out (the server deletes it with the session). A session that ran out
     // or was refused keeps the address and its owner: the server keeps the device, its notices naming nobody, until
     // the sign-in's renewal limit, and start() gives it again at the same person's next sign-in. A tab told that
-    // another tab signed out, or leaving alone, only stops saying it is in front.
+    // another tab signed out, or leaving alone, only stops saying it is in front. Returns a promise, settled once the
+    // shown notices are closed and the address turned off: the page waits for it, a short while, before it goes.
+    // The notices are closed first, on their own: a push service slow to answer the turning off never keeps them.
     function reset(mode, asked) {
         const leaving = me();
         P.turn += 1;
@@ -463,10 +465,12 @@
             if (body) body.replaceChildren();
         }
         P.config = null;
-        if (mode !== 'end' || !asked || !leaving) return;
+        if (mode !== 'end' || !asked || !leaving) return Promise.resolve();
         const mine = owner() === leaving;
         if (mine) setOwner(null);
-        existing().then((sub) => (sub && mine ? sub.unsubscribe() : null)).catch(() => {}).then(closeShown);
+        const closing = closeShown();
+        const turningOff = existing().then((sub) => (sub && mine ? sub.unsubscribe() : null)).catch(() => {});
+        return Promise.all([closing, turningOff]).then(() => {}, () => {});
     }
 
     function wire() {

@@ -38,7 +38,7 @@ const KEY = b64url(Buffer.concat([Buffer.from([4]), Buffer.alloc(64, 7)]));
 const OTHER_KEY = b64url(Buffer.concat([Buffer.from([4]), Buffer.alloc(64, 9)]));
 const tick = () => new Promise((r) => setTimeout(r, 20));
 
-function page({ owner = null, sub = null, user = 'u1', permission = 'granted' } = {}) {
+function page({ owner = null, sub = null, user = 'u1', permission = 'granted', hang = false } = {}) {
     const log = [];
     const store = new Map(owner ? [['dockvault.push.owner', owner]] : []);
     const state = { sub: null, registered: false };
@@ -46,7 +46,12 @@ function page({ owner = null, sub = null, user = 'u1', permission = 'granted' } 
         endpoint,
         options: { applicationServerKey: Uint8Array.from(Buffer.from(key.replace(/-/g, '+').replace(/_/g, '/'), 'base64')).buffer },
         toJSON: () => ({ endpoint, keys: { p256dh: 'P256', auth: 'AUTH' } }),
-        unsubscribe: async () => { log.push(['unsubscribe', endpoint]); if (state.sub && state.sub.endpoint === endpoint) state.sub = null; return true; },
+        unsubscribe: async () => {
+            log.push(['unsubscribe', endpoint]);
+            if (hang) await new Promise(() => {});          // a push service that never answers
+            if (state.sub && state.sub.endpoint === endpoint) state.sub = null;
+            return true;
+        },
     });
     if (sub) { state.sub = subscription(sub.endpoint, sub.key); state.registered = true; }
     const shown = [1, 2].map((n) => ({ close: () => { log.push(['close', n]); } }));
@@ -131,6 +136,7 @@ const out = {};
 
     for (const [name, opts, mode, asked] of [
         ['end_mine', { owner: 'u1', sub: { endpoint: OLD, key: KEY } }, 'end', true],
+        ['end_mine_slow', { owner: 'u1', sub: { endpoint: OLD, key: KEY }, hang: true }, 'end', true],
         ['end_not_mine', { owner: 'someone-else', sub: { endpoint: OLD, key: KEY } }, 'end', true],
         ['ran_out', { owner: 'u1', sub: { endpoint: OLD, key: KEY } }, 'end', false],
         ['refused', { owner: 'u1', sub: { endpoint: OLD, key: KEY } }, 'end', undefined],
@@ -138,10 +144,12 @@ const out = {};
         ['another_tab_asked', { owner: 'u1', sub: { endpoint: OLD, key: KEY } }, 'tab', true],
     ]) {
         const p = page(opts);
-        p.Push.reset(mode, asked);
+        let settled = false;
+        const answer = p.Push.reset(mode, asked);
+        if (answer && typeof answer.then === 'function') answer.then(() => { settled = true; });
         for (let i = 0; i < 5; i += 1) await tick();
         out['reset_' + name] = { unsubscribed: calls(p.log, 'unsubscribe').length, owner: p.owned(),
-                                 closed: calls(p.log, 'close').length };
+                                 closed: calls(p.log, 'close').length, settled };
     }
 
     let p = page({ owner: null });
@@ -202,8 +210,15 @@ def test_a_subscription_made_for_another_key_of_the_vault_is_turned_off(seen):
 
 
 def test_a_sign_out_the_person_asked_for_turns_off_their_subscription_and_closes_what_it_shows(seen):
-    assert seen["reset_end_mine"] == {"unsubscribed": 1, "owner": None, "closed": 2}
-    assert seen["reset_end_not_mine"] == {"unsubscribed": 0, "owner": "someone-else", "closed": 2}
+    assert seen["reset_end_mine"] == {"unsubscribed": 1, "owner": None, "closed": 2, "settled": True}
+    assert seen["reset_end_not_mine"] == {"unsubscribed": 0, "owner": "someone-else", "closed": 2, "settled": True}
+
+
+def test_the_notices_shown_are_closed_at_once_even_while_the_push_service_has_not_answered_the_turning_off(seen):
+    """The person's own sign-out closes the notices the browser shows on a path of its own: a push service slow to
+    answer the turning off (Firefox waits for its reply) never keeps them for the next person, and the promise the
+    page waits on settles only once both are done."""
+    assert seen["reset_end_mine_slow"] == {"unsubscribed": 1, "owner": None, "closed": 2, "settled": False}
 
 
 @pytest.mark.parametrize("case", ["ran_out", "refused", "another_tab", "another_tab_asked"])
@@ -211,14 +226,18 @@ def test_a_session_that_ran_out_or_was_refused_keeps_the_subscription_for_the_sa
     """A session that ran out (the warning unanswered) or that the server refused signs out without being asked:
     the browser keeps its subscription and its owner, and start() gives it again at that person's next sign-in. A tab
     told that another tab signed out leaves both to that tab."""
-    assert seen[f"reset_{case}"] == {"unsubscribed": 0, "owner": "u1", "closed": 0}
+    assert seen[f"reset_{case}"] == {"unsubscribed": 0, "owner": "u1", "closed": 0, "settled": True}
 
 
 def test_the_page_tells_push_whether_the_person_asked_to_sign_out():
     """app.js's logout hands Push.reset whether the sign-out was the person's own choice: a refused request and an
     unanswered session warning call logout() without it."""
     app = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
-    assert "window.Push.reset(mode, how === SIGN_OUT_ASKED)" in app
+    assert "pushReset = window.Push.reset(mode, how === SIGN_OUT_ASKED)" in app
+    # The page is replaced once that is done, or after a short while at most.
+    assert "signOutOver = Promise.all([signOutOver, pushDone])" in app
+    assert re.search(r"const PUSH_RESET_WAIT_MS = (\d+);", app) and 500 <= int(
+        re.search(r"const PUSH_RESET_WAIT_MS = (\d+);", app).group(1)) <= 2000
     watch = (ROOT / "static" / "js" / "session-watch.js").read_text(encoding="utf-8")
     assert re.search(r"logout\(undefined\s*[,)]", watch), "the warning's own end signs out unasked"
 
@@ -245,3 +264,4 @@ def test_turning_notices_off_turns_the_subscription_off_and_tells_the_server(see
 
 def test_a_click_on_a_notice_opens_only_a_conversation_of_the_vault(seen):
     assert seen["opened"] == [["want", CID], ["section", "chats"]]
+
