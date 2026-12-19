@@ -139,8 +139,11 @@ never written anywhere or logged.
 **What ends a subscription.** A sign-out the person asked for on the device (`/auth/sign-out` without the body above,
 `/api/logout`); any revocation of the account's sessions (`_revoke_sessions`: sign-out everywhere by the person or an
 administrator, an administrator's lock, a deactivation, a password change or reset by the person or anyone else, a
-provider's logout), also of a session that had already ended; the account's deletion (the database cascade, which an
-earlier release also runs); the person turning notices off on the device; a 404 or 410; the sign-in's renewal limit
+provider's logout), also of a session that had already ended; a second factor of the person's own changed (an
+authenticator app set up, replaced or turned off, a passkey added or removed: `push_notices.forget_ended`, in the
+change's transaction) ends the devices of the person's sign-ins that had ended (signed out, asked or not, or past
+their token's end) and keeps those of the sign-ins that still live; the account's deletion (the database cascade,
+which an earlier release also runs); the person turning notices off on the device; a 404 or 410; the sign-in's renewal limit
 (the send skips such a row, and the pruner's `push_devices` job deletes it, every 15 minutes by default); the session
 pruner (cascade, never before the limit: it keeps a session's row 30 days, and the limit is at most 30 days); the
 administrator's switch off. An automatic lock after wrong passwords does not end them: it ends no session (otherwise anyone could silence a

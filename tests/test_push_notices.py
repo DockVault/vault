@@ -14,7 +14,7 @@ way a sign-in ends in app/api/api_server.py).
     refused, at most ten devices a person (the oldest goes), a renewed sign-in keeps its devices;
   * what ends a device: a 404 or 410 (or an address the rule now refuses) at a send, a sign-out on the device, a
     revocation of the account's sessions (a sign-out everywhere, a lock, a password reset, a provider's logout), a
-    deactivation, the account's deletion, turning notices off on the device, the end of the renewal limit (the
+    second factor of the person's own changed (the devices whose sign-in had ended), a deactivation, the account's deletion, turning notices off on the device, the end of the renewal limit (the
     pruner), and the administrator's switch turned off (the change itself, every send and the pruner);
   * through the routes, to a push service on this host: a message, a missed call, a group call missed, each one
     encrypted request per device, which the service reads back with the browser's keys.
@@ -855,6 +855,95 @@ def test_a_revocation_of_the_accounts_sessions_ends_their_devices(push, how):
             api._revoke_sessions(db, user_id=w.bob, except_session_token=token)
         db.commit()
     assert _devices(w, w.bob) == ([this.endpoint] if how == "keep-this-one" else [])
+    assert _devices(w, w.ada) == [adas.endpoint]
+
+
+OWN_FACTOR_CHANGES = ["authenticator set up", "authenticator turned off", "passkey added", "passkey removed"]
+
+
+def _own_factor_change(w, monkeypatch, how):
+    """bob changes a second factor of his own through its route (``how``: one of OWN_FACTOR_CHANGES). What the route
+    does besides is stood in for: its step-up, its reads of the account's turn, the browser's answer of a new
+    passkey, the owner's notice and the record. The revocation of the other sessions after an authenticator is set
+    up fails here, so what is checked is the change's own transaction."""
+    from types import SimpleNamespace
+    from app.api import api_server as api
+    from app.core import auditor_rights, webauthn_challenges, webauthn_settings
+    from app.services import sign_in
+    from app.services import webauthn_service as ws
+    for name in ("refuse_a_factor_the_sign_in_could_not_finish", "refuse_enrollment_before_the_accounts_factor",
+                 "refuse_a_passkey_at_the_administrations_hold"):
+        monkeypatch.setattr(sign_in, name, lambda *a, **k: None)
+    for name in ("_factor_before_another_from_a_session", "_session_still_stands_in_the_turn", "_passkey_notice",
+                 "_passkey_audit"):
+        monkeypatch.setattr(api, name, lambda *a, **k: None)
+
+    def the_revocation_fails(*a, **k):
+        raise RuntimeError("the revocation after the change did not run")
+    monkeypatch.setattr(api, "_revoke_sessions", the_revocation_fails)
+    request = SimpleNamespace(headers={}, client=None)
+    now = datetime.utcnow()
+    with _db(w) as db:
+        bob = _me(db, w.bob)
+        if how == "authenticator set up":
+            db.add(m.SecondFactorEnrollment(user_id=w.bob, method="totp", secret_enc="x", status="unconfirmed",
+                                            confirmed_at=now))
+            db.commit()
+            monkeypatch.setattr(api, "_sf_recovery_remaining", lambda db, user_id: 10)
+            out = run_coroutine(api.acknowledge_recovery_codes(request=request, principal=(bob, None), db=db))
+            assert out == {"enrolled": True, "method": "totp"}
+        elif how == "authenticator turned off":
+            db.add(m.SecondFactorEnrollment(user_id=w.bob, method="totp", secret_enc="x", status="active",
+                                            confirmed_at=now))
+            db.commit()
+            monkeypatch.setattr(api, "_second_factor_effective", lambda db, user: {"required": False})
+            monkeypatch.setattr(auditor_rights, "after_own_factor_removed", lambda db, user: None)
+            out = run_coroutine(inspect.unwrap(api.disable_second_factor)(request=request, current_user=bob, db=db))
+            assert out == {"disabled": True}
+        elif how == "passkey removed":
+            key = m.WebAuthnCredential(user_id=w.bob, credential_id=b"the phone's", public_key_cose=b"cose",
+                                       cose_alg=-7, label="phone")
+            db.add(key)
+            db.commit()
+            monkeypatch.setattr(api, "_passkey_last_factor_refusal", lambda db, user, row: None)
+            out = run_coroutine(inspect.unwrap(api.remove_my_passkey)(key.id, request=request, current_user=bob,
+                                                                      db=db))
+            assert out == {"removed": True}
+        else:
+            monkeypatch.setattr(api, "_passkeys_enabled", lambda db: True)
+            monkeypatch.setattr(webauthn_challenges, "take", lambda challenge_id, purpose: SimpleNamespace(
+                challenge_bytes=b"challenge", user_id=str(w.bob)))
+            monkeypatch.setattr(api, "_passkey_relying_party", lambda db: SimpleNamespace(rp_id="vault.test"))
+            monkeypatch.setattr(api, "_passkey_policy", lambda db: SimpleNamespace(attestation="none"))
+            monkeypatch.setattr(ws, "verify_registration", lambda rp, policy, **k: SimpleNamespace(
+                credential_id=b"the laptop's", public_key_cose=b"cose", cose_alg=-7, sign_count=0, transports=(),
+                aaguid=None, backup_eligible=False, backup_state=False, uv_initialized=True, discoverable=True))
+            monkeypatch.setattr(webauthn_settings, "device_bound_for", lambda user: False)
+            monkeypatch.setattr(api, "_passkey_public", lambda db, row, now=None: {"provisional": False,
+                                                                                   "label": "laptop"})
+            body = api.PasskeyRegisterVerifyRequest(challenge_id="c1", credential={}, label="laptop")
+            run_coroutine(api.passkey_register_verify(body=body, request=request, principal=(bob, None), db=db))
+            assert len(_rows(w, "webauthn_credentials", user_id=w.bob)) == 1
+
+
+@pytest.mark.parametrize("how", OWN_FACTOR_CHANGES)
+def test_the_persons_own_second_factor_change_stops_the_devices_whose_sign_in_had_ended(push, quiet_sign_out,
+                                                                                        monkeypatch, how):
+    """A lost phone whose sign-in had ended (its token ran out, or a sign-out nobody asked for) still gets nameless
+    notices until the renewal limit. The person adds or removes a passkey, or sets up, replaces or turns off an
+    authenticator app: in the same transaction those devices go. The devices of a sign-in that still lives (the
+    one that made the change among them) stay, and so do another person's."""
+    w = push
+    now = datetime.utcnow()
+    this, _, _ = _device(w, w.bob)
+    live, _, _ = _device(w, w.bob)
+    ran_out, _, _ = _device(w, w.bob, until=now - timedelta(minutes=5))
+    unasked, _, unasked_token = _device(w, w.bob)
+    _sign_out(w, unasked_token, "keep")
+    adas, _, _ = _device(w, w.ada, until=now - timedelta(minutes=5))
+    assert _devices(w, w.bob) == sorted([this.endpoint, live.endpoint, ran_out.endpoint, unasked.endpoint])
+    _own_factor_change(w, monkeypatch, how)
+    assert _devices(w, w.bob) == sorted([this.endpoint, live.endpoint])
     assert _devices(w, w.ada) == [adas.endpoint]
 
 

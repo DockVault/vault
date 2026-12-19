@@ -35,7 +35,8 @@ ran out, or the page found it refused and signed out on its own: end_unasked), t
 after which nothing is sent and the pruner deletes the row. A sign-out the person asked for deletes the session's
 devices, and so does every revocation of the account's sessions (a sign-out everywhere, by the person or an
 administrator, a password change, a lock, a deactivation, a provider's logout), the account's deletion and the
-administrator's switch. At most MOST_PER_PERSON per person (the oldest goes). A device whose push service answers 404
+administrator's switch. A second factor of the person's own changed (forget_ended) deletes the devices of their
+sign-ins that have ended and keeps those that live. At most MOST_PER_PERSON per person (the oldest goes). A device whose push service answers 404
 or 410 is deleted. While the administrator's switch (app/core/push_settings.py) is off nothing is sent and every
 device is deleted.
 
@@ -269,6 +270,33 @@ def forget_revoked(db, *, user_id=None, session_ids=None, ended=()) -> int:
         over |= {str(r[0]) for r in db.query(ActiveSession.id).filter(ActiveSession.id.in_(ask),
                                                                      ActiveSession.revoked.is_(True)).all()}
     gone = list({r.id for r in found if str(r.session_id) in over})
+    if not gone:
+        return 0
+    return db.query(PS).filter(PS.id.in_(gone)).delete(synchronize_session=False)
+
+
+def forget_ended(db, user_id, now: Optional[datetime] = None) -> int:
+    """The person changed a second factor of their own (an authenticator app set up, replaced or turned off, a
+    passkey added or removed): the devices of their sign-ins that have ended are deleted, those signed out (asked or
+    not) and those whose token ran out, so a lost phone whose sign-in had ended learns of no call or message any
+    more. A sign-in that still lives keeps its devices. The devices are read first (at most MOST_PER_PERSON), then
+    their sessions. In the change's transaction; does not commit."""
+    from app.core.models import ActiveSession
+    if user_id is None or not _present(db):
+        return 0
+    PS = _model()
+    now = now or datetime.utcnow()
+    found = db.query(PS.id, PS.session_id, PS.ended_unasked, PS.until).filter(PS.user_id == user_id).all()
+    if not found:
+        return 0
+    ask = list({r.session_id for r in found
+                if r.session_id is not None and not r.ended_unasked and r.until is not None and r.until > now})
+    standing = set()
+    if ask:
+        standing = {str(r[0]) for r in db.query(ActiveSession.id).filter(ActiveSession.id.in_(ask),
+                                                                         ActiveSession.revoked.is_(False)).all()}
+    gone = [r.id for r in found if str(r.session_id) not in standing or r.ended_unasked
+            or r.until is None or r.until <= now]
     if not gone:
         return 0
     return db.query(PS).filter(PS.id.in_(gone)).delete(synchronize_session=False)

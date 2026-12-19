@@ -13478,6 +13478,10 @@ async def acknowledge_recovery_codes(
     enr.status = "active"
     # Set up again after an administrator's reset: the requirement that asked for it is met.
     current_user.second_factor_reset_at = None
+    # A second factor of the person's own changed: the devices of their sign-ins that have ended get no more
+    # notices (app/core/push_notices.py), in this transaction.
+    from app.core import push_notices
+    push_notices.forget_ended(db, current_user.id)
     if pending is not None:
         # Recorded with the enrollment itself, in its transaction. The sign-in it was set up at may be held for
         # another step after this, or refused: the factor stands on the account all the same, and a record
@@ -13546,6 +13550,10 @@ async def disable_second_factor(
     # An auditor right bound to this factor ends with it (app/core/auditor_rights.py).
     from app.core import auditor_rights
     auditor_rights.after_own_factor_removed(db, current_user)
+    # A second factor of the person's own changed: the devices of their sign-ins that have ended get no more
+    # notices (app/core/push_notices.py), in this transaction.
+    from app.core import push_notices
+    push_notices.forget_ended(db, current_user.id)
     db.commit()
     try:
         AuditLogger(db).log_action(action="second_factor_disabled", status="success", user=current_user,
@@ -14155,6 +14163,10 @@ async def passkey_register_verify(
     # ...and a requirement the server's operator lifted for the account (its browser could make no passkey) is
     # no longer needed: the account meets the requirement like anyone, and owes it again should the key go.
     webauthn_settings.end_lifting(user)
+    # A second factor of the person's own changed: the devices of their sign-ins that have ended get no more
+    # notices (app/core/push_notices.py), in this transaction.
+    from app.core import push_notices
+    push_notices.forget_ended(db, user.id)
     db.commit()
     shown = _passkey_public(db, row, now)
     # Whether anything older on the account can confirm it: the page offers Confirm, and words its toast, by this.
@@ -14256,6 +14268,10 @@ async def remove_my_passkey(
     label = row.label or ""
     passkey_id_text = str(row.id)
     db.delete(row)
+    # A second factor of the person's own changed: the devices of their sign-ins that have ended get no more
+    # notices (app/core/push_notices.py), in this transaction.
+    from app.core import push_notices
+    push_notices.forget_ended(db, current_user.id)
     db.commit()
     _passkey_audit(db, current_user, request, "passkey_removed", {"passkey_id": passkey_id_text})
     named = f"the passkey \"{label}\"" if label else "a passkey"
