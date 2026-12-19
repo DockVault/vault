@@ -1754,8 +1754,9 @@ def test_an_approval_the_plan_has_no_place_for_is_recorded_and_spends_no_confirm
     """Approving a room guest's request for the administrator role makes them one of the vault's own, which takes a
     user place. With none left the approval is refused before the approver's step-up is asked for, so no confirmation
     is spent on it; a place taken while the step-up was asked is refused at the approval's commit. Either way the
-    refused approval is recorded, with why. Mutations: the place judged only at the commit, the refusal at the
-    commit not recorded: caught."""
+    refused approval is recorded, with why; another refusal of the same status is not recorded as a place wanting.
+    Mutations: the place judged only at the commit, the refusal at the commit not recorded, any refusal of that status
+    recorded as the cap's: caught."""
     import importlib
     from datetime import timedelta
     from types import SimpleNamespace
@@ -1811,6 +1812,17 @@ def test_an_approval_the_plan_has_no_place_for_is_recorded_and_spends_no_confirm
     assert written == [("sso_admin_approved", "failure", "user_cap", "nina")]
     del written[:], asked[:]
     monkeypatch.setattr(settings, "plan_max_users", taken + 1)
+    # Any other refusal of the approval, of the same status, is not recorded as a place wanting.
+    real_approve = sso_groups.approve
+
+    def refuse(*a, **k):
+        raise HTTPException(status_code=400, detail="Some other reason.")
+    monkeypatch.setattr(sso_groups, "approve", refuse)
+    with pytest.raises(HTTPException) as refused:
+        decide()
+    assert refused.value.detail == "Some other reason." and written == [] and unchanged()
+    monkeypatch.setattr(sso_groups, "approve", real_approve)
+    del asked[:]
     decide()
     assert asked == [sam] and written == [("sso_admin_approved", "success", None, "nina")]
     with w.factory() as db:

@@ -119,8 +119,9 @@ def _decide(db, request_id, current_user, request: Request, *, approve: bool):
         if target is not None and api._guest_takes_a_place(target, "admin"):
             try:
                 api._enforce_user_cap(db)
-            except HTTPException:
-                _no_place(db, current_user, client_ip, row, target_name)
+            except HTTPException as refused:
+                if _for_want_of_a_place(refused):
+                    _no_place(db, current_user, client_ip, row, target_name)
                 raise
     _step_up(db, current_user, request)       # may commit (a receipt is used once)
     row = _request_or_404(db, request_id, lock=True)
@@ -130,7 +131,7 @@ def _decide(db, request_id, current_user, request: Request, *, approve: bool):
         try:
             outcome = sso_groups.approve(db, row, current_user, http_request=request)
         except HTTPException as refused:
-            if refused.status_code == 400:      # no user place left (the approval was rolled back)
+            if _for_want_of_a_place(refused):   # no user place left (the approval was rolled back)
                 _no_place(db, current_user, client_ip, row, target_name)
             raise
     else:
@@ -140,6 +141,13 @@ def _decide(db, request_id, current_user, request: Request, *, approve: bool):
                     details={"user_id": str(row.user_id), "provider_id": str(row.provider_id),
                              "target_username": target_name})
     return {"request": _public(db, row, current_user), **outcome}
+
+
+def _for_want_of_a_place(refused) -> bool:
+    """Whether an approval's refusal is the plan's user cap (app/api/api_server.py _enforce_user_cap raises it from
+    host_accounts.NoPlace), and not any other refusal that happens to share its status."""
+    from app.core import host_accounts
+    return isinstance(refused.__cause__, host_accounts.NoPlace)
 
 
 def _no_place(db, approver, ip, row, target_name) -> None:
