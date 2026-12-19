@@ -161,13 +161,28 @@ def test_forgetting_the_step_ups_forgets_only_the_test_administrators(admin):
 SCREEN_KEY = "chat_call_screen_share"
 
 
-def _set_screen(admin, c, value):
+def _wait_call_setting(admin, key, value, what):
+    """Wait until the vault answers with ``value`` for ``key`` four times in a row (each worker of the vault reads
+    settings on its own: a page loaded before every one has it may read the old one). The settings are read at most
+    30 times a minute per person, refused reads counted too: one read at a time, and a refused one waits as told."""
+    end = time.monotonic() + 90
+    seen = 0
+    while seen < 4:
+        assert time.monotonic() < end, f"{what} was not turned {'on' if value else 'off'}"
+        r = admin.get("/chat/calls/config")
+        if r.status_code == 429:
+            time.sleep(int(r.headers.get("Retry-After") or 5) + 1)
+            continue
+        assert r.status_code == 200, r.text
+        seen = seen + 1 if r.json().get(key) is value else 0
+        if not seen:
+            time.sleep(0.5)
+
+
+def _set_screen(admin, value):
     r = put_chat_setting(admin, SCREEN_KEY, value)
     assert r.status_code == 200, r.text
-    end = time.monotonic() + 30
-    while sum(_ok(c.get("/chat/calls/config")).get("screen_share") is value for _ in range(4)) < 4:
-        assert time.monotonic() < end, f"showing a screen was not turned {'on' if value else 'off'}"
-        time.sleep(0.5)
+    _wait_call_setting(admin, "screen_share", value, "showing a screen")
 
 
 def test_one_person_at_a_time_shows_a_screen(admin, people):
@@ -187,11 +202,11 @@ def test_one_person_at_a_time_shows_a_screen(admin, people):
         _ok(ca.post(f"/chat/group-calls/{call['id']}/alive", json={"device": TAB_A, "sharing": False}))
         assert _ok(cb.post(screen, json={"device": TAB_B, "on": True}))["call"]["sharing"] == str(bob["id"])
         _ok(cb.post(screen, json={"device": TAB_B, "on": False}))
-        _set_screen(admin, ca, False)
+        _set_screen(admin, False)
         r = ca.post(screen, json={"device": TAB_A, "on": True})
         assert r.status_code == 403, r.text
         assert _ok(ca.post(f"/chat/group-calls/{call['id']}/alive", json={"device": TAB_A}))["screen_share"] is False
     finally:
-        _set_screen(admin, ca, True)
+        _set_screen(admin, True)
         for c, tab in ((ca, TAB_A), (cb, TAB_B)):
             c.post(f"/chat/group-calls/{call['id']}/leave", json={"device": tab})

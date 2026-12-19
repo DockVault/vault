@@ -34,7 +34,7 @@ from playwright.sync_api import expect
 from _chat_settings_live import forget_step_ups, put_chat_setting
 from conftest import ApiClient, BASE_URL, unique
 from test_api_calls import calls_on  # noqa: F401
-from test_api_group_calls import _set_group_calls, group_calls_on  # noqa: F401
+from test_api_group_calls import _set_group_calls, _wait_call_setting, group_calls_on  # noqa: F401
 from test_ui_group_calls import TRACKS, _mesh, _open, _page, _sign_in, _sound_flows, browsers, trio  # noqa: F401
 
 pytestmark = pytest.mark.ui
@@ -375,24 +375,6 @@ def test_a_lost_offer_is_offered_again_until_the_pair_connects(browsers, trio):
     _sound_flows(a)
     _sound_flows(b)
     assert errors == [], errors
-
-
-def _wait_call_setting(admin, key, value, what):
-    """Wait until the vault answers with ``value`` for ``key`` four times in a row (each worker of the vault reads
-    settings on its own: a page loaded before every one has it may read the old one). The settings are read at most
-    30 times a minute per person, refused reads counted too: one read at a time, and a refused one waits as told."""
-    end = time.monotonic() + 90
-    seen = 0
-    while seen < 4:
-        assert time.monotonic() < end, f"{what} was not turned {'on' if value else 'off'}"
-        r = admin.get("/chat/calls/config")
-        if r.status_code == 429:
-            time.sleep(int(r.headers.get("Retry-After") or 5) + 1)
-            continue
-        assert r.status_code == 200, r.text
-        seen = seen + 1 if r.json().get(key) is value else 0
-        if not seen:
-            time.sleep(0.5)
 
 
 def _set_call_video(admin, value):
