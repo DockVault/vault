@@ -213,12 +213,19 @@ def test_channels_reach_their_people_and_people_from_outside_reach_nothing_else(
     r = ada.post(f"/rooms/{rid}/channels/{staff['id']}/members", json={"people": [eve_u["id"]]})
     assert r.status_code == 403
 
-    # A channel is managed from its room, and takes no files from personal vaults.
+    # A channel is managed from its room, and its messages point only at the room's own files: a file of a personal
+    # vault, like one that does not exist, is no such file, and nothing is written.
     assert ada.patch(f"/chat/conversations/{dd['id']}", json={"title": "x"}).status_code == 409
     assert ada.post(f"/chat/conversations/{dd['id']}/leave").status_code == 409
-    r = bob.post(f"/chat/conversations/{dd['id']}/messages",
-                 json={"text": "file", "files": [{"vault_id": str(uuid.uuid4()), "file_id": str(uuid.uuid4())}]})
-    assert r.status_code == 409
+    own = bob.create_vault(name=unique("own"))
+    r = _upload(bob, own["id"], "personal.txt", b"not the room's")
+    assert r.status_code == 200, r.text
+    personal = {"vault_id": own["id"], "file_id": r.json()["files"][0]["id"]}
+    before = _texts(bob, dd["id"])
+    for named in (personal, {"vault_id": str(uuid.uuid4()), "file_id": str(uuid.uuid4())}):
+        r = bob.post(f"/chat/conversations/{dd['id']}/messages", json={"text": "file", "files": [named]})
+        assert (r.status_code, r.json().get("detail")) == (404, "No such file."), r.text
+    assert _texts(bob, dd["id"]) == before
 
     # Out of the room, out of every channel at once.
     _ok(ada.delete(f"/rooms/{rid}/members/{eve_u['id']}"))
