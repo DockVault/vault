@@ -1256,6 +1256,27 @@ def test_after_an_outage_the_later_share_is_kept_whichever_tab_is_heard_from_fir
     assert not _shown(w, call_id, w.cy) and _sharing(w, w.ada, call_id) == str(w.bob)
 
 
+def test_a_word_that_the_tab_shows_none_does_not_end_a_share_begun_after_it_arrived(team):
+    """ada's tab says it shows no screen, then she presses Share; her begin goes through first, and her earlier word
+    is read only after it (it waited for the call's locks). That word is older than her share: she keeps showing it.
+    A Stop that arrived before a begin is older too. A word that arrived after the begin ends it, as ever."""
+    w = team
+    call_id, _, _ = _start(w, w.ada, w.gid)
+    _join(w, w.bob, call_id)
+    # The begin, noted just after this word arrives (as when it waited for the locks while the begin went through).
+    _shown_since(w, call_id, w.ada, datetime.utcnow() + timedelta(seconds=30))
+    for word in ({"sharing": False}, {"screen": "stop"}):
+        with _db(w) as db:
+            gc.alive(db, _me(db, w.ada), call_id, tab(str(w.ada)[:4]), **word)
+            db.commit()
+        assert _shown(w, call_id, w.ada), word
+    _shown_since(w, call_id, w.ada, datetime.utcnow() - timedelta(seconds=1))
+    with _db(w) as db:
+        gc.alive(db, _me(db, w.ada), call_id, tab(str(w.ada)[:4]), sharing=False)
+        db.commit()
+    assert not _shown(w, call_id, w.ada)
+
+
 def test_a_member_who_may_message_none_of_the_others_may_still_start_a_group_call(team, monkeypatch):
     w = team
     monkeypatch.setattr(chat, "may_message", lambda *a, **k: False)

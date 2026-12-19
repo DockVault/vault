@@ -549,7 +549,8 @@ def alive(db, me, call_id, device: str, *, sharing: Optional[bool] = None, scree
     """This tab is still in the call. Answers the call as it stands; a person no longer a member of the conversation
     (removed, the room left or closed) is taken out of the call here. ``sharing`` False: the tab shows no screen
     (its stop may have been lost on the way), and its place shows none from now; also so while showing a screen is
-    turned off.
+    turned off. Not when the place began showing one after this word arrived (it waited for the call's locks
+    meanwhile, as a begin went through): the word is older than the share.
 
     ``screen``: a press of Share ("begin") or Stop ("stop"), carried by this word so that nothing on its way (the
     request's path, its answer's status) tells it from any other. Stop is the word that the tab shows none. Begin
@@ -561,6 +562,7 @@ def alive(db, me, call_id, device: str, *, sharing: Optional[bool] = None, scree
         raise chat.ChatError(400, "Not a screen to begin or stop.")
     if screen == "stop":
         sharing = False
+    arrived = datetime.utcnow()
     require(me)
     device = calls._device(device)
     from app.core.models import ChatGroupCall, ChatGroupCallParticipant as P
@@ -620,7 +622,8 @@ def alive(db, me, call_id, device: str, *, sharing: Optional[bool] = None, scree
         # another place began showing one after this place did, as it can only have while this one did not count
         # (after an outage that began then, both count again): the later one began under the check, so it is the one
         # kept, whichever of the two tabs is heard from first.
-        if (not counted or sharing is False or not cs.value(cs.CALL_SCREEN)
+        stopped = sharing is False and not (place.sharing_at is not None and place.sharing_at > arrived)
+        if (not counted or stopped or not cs.value(cs.CALL_SCREEN)
                 or (place.sharing_at is not None
                     and any(p.sharing_at is not None and p.sharing_at > place.sharing_at
                             for p in _present(db, call, now) if p is not place))):
