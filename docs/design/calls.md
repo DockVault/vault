@@ -204,7 +204,7 @@ stops it).
 The release that ships this adds three tables, `chat_calls`, `chat_group_calls` and `chat_group_call_participants`,
 made at the first start (new tables need no step of `_run_lightweight_migrations`, which adds columns to tables that
 exist). Its entry in `docs/upgrade-matrix.json` (the version's notes, their "Schema:" sentence) and its release notes
-are written at the release. Going back to 0.39.0 needs no restore and no row in `data_requirements`: 0.39.0 serves no
+are written at the release. Going back to 0.39.1 needs no restore and no row in `data_requirements`: 0.39.1 serves no
 chats, so these rows are not read there and open nothing again, and the database's own cascades remove a deleted
 account's or conversation's rows; a call left going on is ended by the sweep once this release runs again.
 
