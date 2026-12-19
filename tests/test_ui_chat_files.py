@@ -459,6 +459,35 @@ def test_a_panel_left_open_opens_again_when_chats_is_shown_not_at_sign_in(page: 
     assert errors == []
 
 
+def test_signing_out_drops_what_the_panel_held(page: Page, pair, errors):
+    """What a sign-out runs (the chat's reset) drops the panel's drags and what it showed, and closes it."""
+    ada, bob = pair
+    ada_c = _client(ada)
+    locked = _vault_with_a_folder(ada_c, "Locked", password="Vault-Passw0rd!x")
+    cid = _direct(_client(bob), ada)
+    page.set_viewport_size({"width": 1440, "height": 900})
+    _login(page, ada["_username"], ada["_password"])
+    _open_conversation(page, cid)
+    panel = _open_panel(page)
+    panel.locator(".chat-picker-vault", has_text=locked["name"]).click()
+    page.locator("#confirm-modal-input").fill("Vault-Passw0rd!x")
+    page.locator("#confirm-modal-confirm-btn").click()
+    panel.locator(".chat-picker-folder", has_text="Docs").click()
+    expect(panel.locator(".chat-vault-file", has_text="plan.txt")).to_be_visible()
+    token = page.evaluate("""() => { const row = [...document.querySelectorAll('.chat-vault-file')]
+        .find((r) => r.textContent.includes('plan.txt'));
+        const dt = new DataTransfer();
+        row.dispatchEvent(new DragEvent('dragstart', {bubbles: true, cancelable: true, dataTransfer: dt}));
+        return dt.getData(window.ChatPicker.TYPE); }""")                   # a drag under way: never ended
+    held = page.evaluate("(t) => window.ChatPicker.dragged(t)", token)
+    assert held and held["name"] == "plan.txt" and held.get("password"), held      # the drag carries the password
+    page.evaluate("() => window.Chat.reset()")
+    assert page.evaluate("(t) => window.ChatPicker.dragged(t)", token) is None
+    assert page.evaluate("""() => { const p = document.getElementById('chat-vault-panel');
+        return !p || (p.hidden && p.childElementCount === 0 && !p.textContent.includes('plan.txt')); }""")
+    assert errors == []
+
+
 def test_a_panel_mounted_again_after_it_was_forgotten_closes_once(page: Page, pair, errors):
     """A sign-out forgets the panel and a sign-in mounts it again on the same element: Escape then closes it once,
     not once for every earlier mount."""
@@ -613,8 +642,30 @@ def test_a_dragged_row_carries_nothing_but_a_token_and_a_forged_one_adds_nothing
     for value in carried.values():
         assert "plan" not in value and projects["id"] not in value and file_id not in value
 
-    # A token from elsewhere, made up or one whose drag has ended, adds nothing.
-    for forged in ("0" * 32, token):
+    # The same through the browser's own drag (with whatever the browser adds itself), let go on a place that is not
+    # the app's, as another page would be.
+    page.evaluate("""() => { const at = document.createElement('div'); at.id = 'not-the-app';
+        Object.assign(at.style, {position: 'fixed', left: '0', bottom: '0', width: '220px', height: '140px', zIndex: '99999',
+            background: '#eee'});
+        at.addEventListener('dragover', (e) => e.preventDefault());
+        at.addEventListener('drop', (e) => { e.preventDefault(); const data = {};
+            for (const t of e.dataTransfer.types) data[t] = e.dataTransfer.getData(t);
+            window.letGo = {data, files: e.dataTransfer.files.length}; });
+        document.body.appendChild(at); }""")
+    panel.locator(".chat-vault-file", has_text="plan.txt").drag_to(page.locator("#not-the-app"))
+    page.wait_for_function("() => !!window.letGo")
+    let_go = page.evaluate("() => window.letGo")
+    assert sorted(let_go["data"]) == ["application/x-dockvault-file", "application/x-dockvault-page"], let_go
+    assert let_go["files"] == 0, let_go
+    for value in let_go["data"].values():
+        assert "plan" not in value and projects["id"] not in value and file_id not in value
+    page.evaluate("() => document.getElementById('not-the-app').remove()")
+    expect(page.locator(".chat-main .chat-chip")).to_have_count(0)
+    ended = let_go["data"]["application/x-dockvault-file"]
+    expect(panel.locator(".chat-vault-file.is-dragging")).to_have_count(0)       # the drag has ended
+
+    # A token from elsewhere, made up or one whose drag has ended (each drag's), adds nothing.
+    for forged in ("0" * 32, token, ended):
         page.evaluate("""(token) => { const dt = new DataTransfer(); dt.setData('application/x-dockvault-file', token);
             const at = document.querySelector('.chat-main .chat-scroll');
             at.dispatchEvent(new DragEvent('dragover', {bubbles: true, cancelable: true, dataTransfer: dt}));
