@@ -397,12 +397,16 @@ def test_a_tab_with_no_place_that_is_the_first_request_after_an_outage_takes_nob
     _age_places(w, call_id, seconds=60)
     _age_places(w, other_id, seconds=60)
     monkeypatch.setattr(gc, "_LAST_HEARD", datetime.utcnow() - timedelta(seconds=60), raising=False)
+    heard = gc._LAST_HEARD
     if how == "leaves":
         left, ended = _leave(w, w.bob, call_id, tab(str(w.bob)[:4]))
         assert not left and not ended
     else:
         out = _alive(w, w.bob, call_id)
         assert out.gone == () and not out.ended_now
+    # Not a tab heard from: the next silence is not counted from it (were it, a call of his that had ended meanwhile
+    # would speak for no place, and dee's tab, next, would take fay's place for silent).
+    assert gc._LAST_HEARD == heard
     assert _in(w, call_id) == sorted(str(u) for u in (w.ada, w.cy))
     assert _alive(w, w.dee, other_id).gone == ()
     assert _in(w, other_id) == sorted(str(u) for u in (w.dee, w.fay))
