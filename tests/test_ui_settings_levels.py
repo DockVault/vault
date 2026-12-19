@@ -43,6 +43,8 @@ def levels_admin(admin):
 
 
 def _login(page: Page, user, skin="v2", viewport=WIDE):
+    lost = []                    # without static/js/ui-boot.js the page keeps the first skin: say which file was lost
+    page.on("requestfailed", lambda r: lost.append(f"{r.url} ({r.failure})"))
     page.set_viewport_size(viewport)
     page.goto("/")
     page.evaluate("ui => localStorage.setItem('ui', ui)", skin)
@@ -53,7 +55,7 @@ def _login(page: Page, user, skin="v2", viewport=WIDE):
     page.click("#login-form button[type=submit]")
     expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
     applied = page.evaluate("() => document.documentElement.getAttribute('data-ui') || 'v1'")
-    assert applied == skin, f"skin {skin!r} did not apply (got {applied!r})"
+    assert applied == skin, f"skin {skin!r} did not apply (got {applied!r}); requests that failed: {lost}"
 
 
 def _open(page: Page):
