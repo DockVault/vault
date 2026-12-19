@@ -17224,10 +17224,30 @@ def _may_extend(db, current_user, owner_id) -> bool:
     return owner_id == current_user.id or acts_as_admin(current_user)
 
 
+async def _in_a_worker_thread(db, fn, /, *args):
+    """``fn(*args)``, a route's work on its database session ``db`` that waits for row locks, in a worker thread, as
+    the sign-in renewal waits for its turn: a wait for a lock never holds the event loop. Run to its end once started.
+    When it raises, ``db`` is rolled back in that thread first, so no lock it took outlives it."""
+    from starlette.concurrency import run_in_threadpool
+
+    def _rolled_back_when_it_fails():
+        try:
+            return fn(*args)
+        except BaseException:
+            try:
+                db.rollback()
+            except Exception:  # noqa: BLE001 -- the error fn raised is the one the request answers for
+                pass
+            raise
+    return await run_in_threadpool(_rolled_back_when_it_fails)
+
+
 def _extend_expiry(db, request, current_user, *, item, kind, id_key, owner_id, body, ceiling,
-                   extra: dict = None, with_expiry=None) -> dict:
+                   extra: dict = None, with_expiry=None, lock=None) -> dict:
     """Move ``item.expires_at`` later, within ``ceiling`` (None: no ceiling). A long extension (more than
-    _EXTEND_LONG_DAYS from now) is under the fixed step-up. ``with_expiry()``, when given, runs once the expiry has
+    _EXTEND_LONG_DAYS from now) is under the fixed step-up. ``lock()``, when given, locks the item's rows and reads the
+    item again, after the step-up and before the expiry moves; it raises when the item may no longer be extended, and
+    the new expiry must then still be later than the item's. ``with_expiry()``, when given, runs once the expiry has
     moved, in the same transaction. Returns the details the caller records."""
     if not _may_extend(db, current_user, owner_id):
         raise HTTPException(status_code=404, detail="Not found.")
@@ -17250,6 +17270,12 @@ def _extend_expiry(db, request, current_user, *, item, kind, id_key, owner_id, b
             f"This {kind}'s type allows an expiry no later than {_readable_utc(ceiling)}."))
     if new - now > timedelta(days=_EXTEND_LONG_DAYS):
         _extend_long_step_up(db, current_user, request)
+    if lock is not None:
+        lock()
+        # Read again under the lock: an extension that committed meanwhile may have moved the expiry already.
+        current = item.expires_at
+        if current is None or new <= current:
+            raise HTTPException(status_code=400, detail="The new expiry must be later than the current one.")
     item.expires_at = new
     if with_expiry is not None:
         with_expiry()
@@ -17445,31 +17471,49 @@ async def extend_note_link(link_id: uuid.UUID, body: ExtendExpiryBody, request: 
 @app.post("/receivers/{receiver_id}/extend")
 async def extend_receiver(receiver_id: uuid.UUID, body: ExtendExpiryBody, request: Request,
                           current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    r = db.query(Receiver).filter(Receiver.id == receiver_id).first()
-    if r is None or not _may_extend(db, current_user, r.owner_id):
-        raise HTTPException(status_code=404, detail="Not found.")
-    status = _receiver_status(r)
-    if status not in ("active", "paused"):
-        raise HTTPException(status_code=400, detail=f"Only an active or paused upload link can be extended; this one is {status}.")
-    tag = _link_type_for_extension(
-        db, db.query(ReceiverTag).filter(ReceiverTag.id == r.tag_id).first() if r.tag_id else None,
-        "upload link", r.owner_id, receiver_policy.public_receivers_enabled(_global_settings_blob(db)),
-        caller=current_user)
-    blob = _global_settings_blob(db)
-    most_days = receiver_policy.max_open_days(blob)
-    ceiling = _ceiling(r.created_at, hours=tag.max_ttl_hours) if tag.max_ttl_hours else None
-    ceiling = _within_open_days(r, ceiling, most_days)
-    keep = receiver_policy.keep_days_after_close(blob)
-    details = _extend_expiry(db, request, current_user, item=r, kind="upload link", id_key="receiver_id",
-                             owner_id=r.owner_id, body=body, ceiling=ceiling,
-                             with_expiry=lambda: upload_link_deadlines.extended(db, r, keep))
-    _record_extension(lambda: AuditLogger(db).log_action(
-        action="receiver_extended", status="success", user=current_user, resource_type="receiver",
-        resource_id=str(r.id), ip_address=get_client_ip(request), details=details))
-    by_owner = r.owner_id == current_user.id
-    return _extend_answer(_receiver_public_dict(r, tag, most_days=most_days, keep_days=keep) if by_owner else {},
-                          item=r,
-                          ceiling=ceiling, by_owner=by_owner)
+    """Move an upload link's expiry later, and with it its files' deadlines where what a link received is kept a
+    number of days after it ends (upload_link_deadlines.extended). The link's vault's row and then the link's are
+    locked before the expiry moves (upload_link_deadlines.lock_link), the order an upload finishing into the link
+    takes them, and the link is asked again under them; in a worker thread, so a wait for them never holds the event
+    loop."""
+    def _open_to_extension(r):
+        status = _receiver_status(r)
+        if status not in ("active", "paused"):
+            raise HTTPException(status_code=400, detail=f"Only an active or paused upload link can be extended; this one is {status}.")
+
+    def _extend():
+        r = db.query(Receiver).filter(Receiver.id == receiver_id).first()
+        if r is None or not _may_extend(db, current_user, r.owner_id):
+            raise HTTPException(status_code=404, detail="Not found.")
+        _open_to_extension(r)
+
+        def _locked():
+            # Read again under the locks (``r`` with them): revoked, used up or expired meanwhile, it is not extended.
+            if upload_link_deadlines.lock_link(db, receiver_id) is None:
+                raise HTTPException(status_code=404, detail="Not found.")
+            _open_to_extension(r)
+
+        tag = _link_type_for_extension(
+            db, db.query(ReceiverTag).filter(ReceiverTag.id == r.tag_id).first() if r.tag_id else None,
+            "upload link", r.owner_id, receiver_policy.public_receivers_enabled(_global_settings_blob(db)),
+            caller=current_user)
+        blob = _global_settings_blob(db)
+        most_days = receiver_policy.max_open_days(blob)
+        ceiling = _ceiling(r.created_at, hours=tag.max_ttl_hours) if tag.max_ttl_hours else None
+        ceiling = _within_open_days(r, ceiling, most_days)
+        keep = receiver_policy.keep_days_after_close(blob)
+        details = _extend_expiry(db, request, current_user, item=r, kind="upload link", id_key="receiver_id",
+                                 owner_id=r.owner_id, body=body, ceiling=ceiling, lock=_locked,
+                                 with_expiry=lambda: upload_link_deadlines.extended(db, r, keep))
+        _record_extension(lambda: AuditLogger(db).log_action(
+            action="receiver_extended", status="success", user=current_user, resource_type="receiver",
+            resource_id=str(r.id), ip_address=get_client_ip(request), details=details))
+        by_owner = r.owner_id == current_user.id
+        return _extend_answer(_receiver_public_dict(r, tag, most_days=most_days, keep_days=keep) if by_owner else {},
+                              item=r,
+                              ceiling=ceiling, by_owner=by_owner)
+
+    return await _in_a_worker_thread(db, _extend)
 
 
 def _within_open_days(r, ceiling, most_days=None):
@@ -20182,33 +20226,53 @@ async def revoke_receiver(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Revoke one of MY receivers (immediate; the link stops accepting uploads). The dedicated vault and
-    its already-received files stay — delete the receiver to remove the vault. Where the deployment keeps what a link
-    received a number of days after the link ends (receiver_keep_days_after_close), revoking ends it now: its files
-    are deleted that many days from now (upload_link_deadlines.ended), and its owner is reminded before
-    (app/core/expiry_reminders.py); the web app's confirmation says so. There a link whose vault holds nothing goes,
-    with its vault, at once (app/core/emptied_link_vaults.py; ``vault_deleted`` says so), and so does one revoked
-    again once its vault holds nothing."""
+    """Revoke one of MY receivers (immediate; the link stops accepting uploads). Its vault and the files it already
+    received stay: where the deployment keeps nothing a number of days after a link ends, until the vault is deleted.
+    Where it does (receiver_keep_days_after_close), revoking ends it now: its files are deleted that many days from now
+    (upload_link_deadlines.ended), and its owner is reminded before (app/core/expiry_reminders.py); the web app's
+    confirmation says so. There a link whose vault holds nothing goes, with its vault, at once
+    (app/core/emptied_link_vaults.py; ``vault_deleted`` says so), and so does one revoked again once its vault holds
+    nothing.
+
+    The link's vault's row and then the link's are locked before the link changes (upload_link_deadlines.lock_link),
+    the order an upload finishing into the link takes them, and the link is read again under them; in a worker
+    thread, so a wait for them never holds the event loop."""
     if getattr(current_user, "_is_temp_session", False):
         raise HTTPException(status_code=403, detail="A temporary session cannot manage upload links.")
-    r = db.query(Receiver).filter(Receiver.id == receiver_id,
-                                  Receiver.owner_id == current_user.id).first()
-    if not r:
+    client_ip = get_client_ip(request)
+
+    def _revoke():
+        r = db.query(Receiver).filter(Receiver.id == receiver_id,
+                                      Receiver.owner_id == current_user.id).first()
+        if not r:
+            raise HTTPException(status_code=404, detail="Upload link not found")
+        _revoke_locked(db, receiver_id, current_user, client_ip, action="receiver_revoke")
+        gone = emptied_link_vaults.remove_if_emptied(db, receiver_id, actor=current_user, ip_address=client_ip)
+        return {"ok": True, "id": str(receiver_id), "revoked": True, "vault_deleted": gone}
+    return await _in_a_worker_thread(db, _revoke)
+
+
+def _revoke_locked(db, receiver_id, actor, client_ip, *, action, details=None) -> None:
+    """Revoke the upload link ``receiver_id`` under its vault's row and its own (upload_link_deadlines.lock_link), read
+    again under them, and commit; where what a link received is kept a number of days after it ends, its files count
+    them from now (upload_link_deadlines.ended). Recorded as ``action``. A link revoked meanwhile is left as it is; one
+    gone meanwhile (its vault deleted) is answered 404."""
+    keep = receiver_policy.keep_days_after_close(_global_settings_blob(db))
+    r = upload_link_deadlines.lock_link(db, receiver_id)
+    if r is None:
         raise HTTPException(status_code=404, detail="Upload link not found")
-    if not r.revoked:
-        r.revoked = True
-        # Where what a link received is kept a number of days after it ends, they count from now.
-        upload_link_deadlines.ended(db, r, receiver_policy.keep_days_after_close(_global_settings_blob(db)))
-        db.commit()
-        try:
-            AuditLogger(db).log_action(
-                action="receiver_revoke", status="success", user=current_user,
-                resource_type="receiver", resource_id=str(receiver_id), ip_address=get_client_ip(request))
-        except Exception:
-            pass
-    gone = emptied_link_vaults.remove_if_emptied(db, receiver_id, actor=current_user,
-                                                 ip_address=get_client_ip(request))
-    return {"ok": True, "id": str(receiver_id), "revoked": True, "vault_deleted": gone}
+    if r.revoked:
+        db.rollback()
+        return
+    r.revoked = True
+    upload_link_deadlines.ended(db, r, keep)
+    db.commit()
+    try:
+        AuditLogger(db).log_action(
+            action=action, status="success", user=actor, resource_type="receiver", resource_id=str(receiver_id),
+            details=details, ip_address=client_ip)
+    except Exception:
+        pass
 
 
 @app.post("/receivers/{receiver_id}/move-to-main-vault")
@@ -20426,24 +20490,21 @@ async def admin_revoke_receiver(
     the deployment keeps what a link received a number of days after the link ends (receiver_keep_days_after_close),
     revoking ends it now, its files are deleted that many days from now (upload_link_deadlines.ended), and its owner
     is reminded before; the web app's confirmation says so. There a link whose vault holds nothing goes, with its
-    vault, at once (app/core/emptied_link_vaults.py; ``vault_deleted`` says so)."""
-    r = db.query(Receiver).filter(Receiver.id == receiver_id).first()
-    if not r:
-        raise HTTPException(status_code=404, detail="Upload link not found")
-    if not r.revoked:
-        r.revoked = True
-        upload_link_deadlines.ended(db, r, receiver_policy.keep_days_after_close(_global_settings_blob(db)))
-        db.commit()
-        try:
-            AuditLogger(db).log_action(
-                action="receiver_admin_revoke", status="success", user=current_user,
-                resource_type="receiver", resource_id=str(receiver_id),
-                details={"owner_id": str(r.owner_id)}, ip_address=get_client_ip(request))
-        except Exception:
-            pass
-    gone = emptied_link_vaults.remove_if_emptied(db, receiver_id, actor=current_user,
-                                                 ip_address=get_client_ip(request))
-    return {"ok": True, "id": str(receiver_id), "revoked": True, "vault_deleted": gone}
+    vault, at once (app/core/emptied_link_vaults.py; ``vault_deleted`` says so).
+
+    The link's vault's row and then the link's are locked before the link changes, as the owner's revoke does
+    (_revoke_locked); in a worker thread, so a wait for them never holds the event loop."""
+    client_ip = get_client_ip(request)
+
+    def _revoke():
+        r = db.query(Receiver).filter(Receiver.id == receiver_id).first()
+        if not r:
+            raise HTTPException(status_code=404, detail="Upload link not found")
+        _revoke_locked(db, receiver_id, current_user, client_ip, action="receiver_admin_revoke",
+                       details={"owner_id": str(r.owner_id)})
+        gone = emptied_link_vaults.remove_if_emptied(db, receiver_id, actor=current_user, ip_address=client_ip)
+        return {"ok": True, "id": str(receiver_id), "revoked": True, "vault_deleted": gone}
+    return await _in_a_worker_thread(db, _revoke)
 
 
 # --- Anonymous upload path: session OPEN (reserve-at-open + bind to receiver) -----------------------
@@ -21082,10 +21143,13 @@ async def receiver_complete_upload(
                 raise _no_room(refused, "This upload would exceed the link's space.", anonymous=True) from None
 
         def _count_the_upload():
-            # The link's row, locked last: after the turns and the vault's row finalize has taken (_claim_room), in the
-            # order set_receiver_retention takes the vault's row and the link's. Read again under the lock, and counted
-            # in the transaction that writes the file's row: two uploads finishing at once each count, and the one that
-            # would pass the link's limit on uploads is refused here (finalize removes its file; nothing of it is kept).
+            # Counted in the transaction that writes the file's row, from the link's row read again under its lock.
+            # The count is safe because finishes into the link take turns at its vault's row (finalize's _claim_room,
+            # held to this commit): two uploads finishing at once each count, and the one that would pass the link's
+            # limit on uploads is refused here (finalize removes its file; nothing of it is kept). The link's row is
+            # taken after the vault's: the order every writer that changes both the link and its vault takes them
+            # (upload_link_deadlines.lock_link; the link's revocation, extension and retention, the deletion of its
+            # emptied vault). The link's other writers take its row alone.
             link = (db.query(Receiver).filter(Receiver.id == receiver.id)
                     .populate_existing().with_for_update().first())
             if link is None or (link.max_uploads is not None
@@ -21159,9 +21223,14 @@ async def receiver_complete_upload(
         _receiver_refund_upload(db, receiver.id, session_id, session.total_size)
         try:
             # Where what a link received is kept a number of days after it ends: this file's deadline is the link's
-            # end and those days (app/core/upload_link_deadlines.py).
-            upload_link_deadlines.after_upload(db, receiver, file.id,
-                                               receiver_policy.keep_days_after_close(_global_settings_blob(db)))
+            # end and those days (app/core/upload_link_deadlines.py). That writes the link's vault's row, the link's
+            # and the files', so the vault's and then the link's are locked first and read again: the order the upload
+            # took them to count itself and the link's revocation and extension take them, so none of them waits on
+            # this while this waits on it, and this reads what one of them committed before it.
+            keep = receiver_policy.keep_days_after_close(_global_settings_blob(db))
+            if keep and upload_link_deadlines.lock_link(db, receiver.id) is None:
+                keep = None                              # gone with its vault meanwhile: nothing left to stamp
+            upload_link_deadlines.after_upload(db, receiver, file.id, keep)
             db.delete(session)
             db.commit()
         except Exception:

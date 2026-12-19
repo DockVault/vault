@@ -19,11 +19,32 @@ past their deadline are deleted once it is on again).
 The link's expiry passing needs nothing: the files have that deadline already. Links made before the setting keep
 what they had until their next end, revocation or extension, which then gives their files the deadline above and
 turns their vault's expiry on at the number of days. Files of links that ended before keep the deadline they have.
+
+Each of these writes the link's row, its vault's row and its files' rows in one transaction. Their callers lock the
+vault's row and then the link's first (lock_link), the order a finishing upload takes them as it counts itself
+(VaultService._claim_room, then the link's row), and the files' rows after both. So an upload's stamp, the link's end
+and its extension come one after the other, each reading what the one before it wrote, and no two of them, or of
+them and a finishing upload, wait for each other.
 """
 from __future__ import annotations
 
 from datetime import datetime, timedelta
 from typing import Optional
+
+
+def lock_link(db, receiver_id):
+    """Lock the vault of the upload link ``receiver_id`` and then the link, each read again under its lock, in
+    ``db``'s transaction, which keeps both until it ends. Returns the link, or None when it is gone (its vault deleted,
+    and the link with it).
+
+    Taken before anything of the link changes: a row read again replaces what the session holds of it, changes not
+    yet written included. The vault's row is taken FOR NO KEY UPDATE, as a finish takes it."""
+    from app.core.models import Receiver, Vault
+    vault_id = db.query(Receiver.vault_id).filter(Receiver.id == receiver_id).scalar()
+    if vault_id is None:
+        return None
+    db.query(Vault).filter(Vault.id == vault_id).populate_existing().with_for_update(key_share=True).first()
+    return db.query(Receiver).filter(Receiver.id == receiver_id).populate_existing().with_for_update().first()
 
 
 def _open_deadline(receiver, days: int) -> Optional[datetime]:

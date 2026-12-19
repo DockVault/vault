@@ -470,10 +470,12 @@ note-link page, its `HEAD` answer among them). Then:
    the final name decided **server-side**: an anonymous uploader is never told a name is taken (a 409
    would be a filename-existence oracle and a way to pre-claim names against other uploaders), so a
    clash is resolved by suffixing (`name (2).ext`) at finalize. The `upload_count` increment is made in
-   the transaction that writes the file's row, with the link's row locked after the vault's and read
-   again under the lock: two finishes at once each count, and the one that would pass `max_uploads` is
-   refused (the uniform 404) and keeps nothing; a revoked, paused or expired link is refused when the
-   finish gets its slot. Then the owner notification
+   the transaction that writes the file's row, from the link's row read again under its lock. Finishes
+   into one link take turns at its vault's row (finalize's lock, held to that commit), so two finishes at
+   once each count, and the one that would pass `max_uploads` is refused (the uniform 404) and keeps
+   nothing; a revoked, paused or expired link is refused when the finish gets its slot. The link's row is
+   taken after the vault's, the order every writer that changes both the link and its vault takes them
+   (§5.2); the link's other writers take its row alone. Then the owner notification
    (`_notify_users([owner], "receiver_upload", …)` with **no filename in the body**, for the sealed-name
    reason `create_share` records) and the optional email action `receiver_upload_received`
    (`OPTIONAL`, off by default, in `ACTION_CATALOG`).
@@ -696,10 +698,11 @@ the days after it. A file already past its deadline keeps it: it is gone to ever
 The link's expiry passing needs no write: its files already carry that deadline. A link made
 before the setting keeps its files' deadlines until its next end, revocation or extension, which gives them the
 deadline above and turns its vault's expiry on at the number of days (the sweep deletes only from a vault whose
-expiry is on). The upload's stamp and an end or extension of the same link are not ordered against each other (no lock
-is taken for it): an upload that finishes as the link is revoked may keep the open link's deadline, later than the
-revocation's (none, for a link that never expires), and one that finishes as the link is extended may keep the
-deadline before the extension. Neither deletes a file sooner than its owner is told: the owner is told 3 days and
+expiry is on). An upload's stamp, the link's end (revoked by its owner or an administrator) and its extension each lock
+the link's vault's row and then the link's first, read again, the order an upload takes them as it counts itself, so
+they come one after the other and each reads what the one before it committed: an upload that finishes as the link is
+revoked gets an ended link's deadline, not the open link's, and one that finishes as it is extended the extension's
+(`tests/test_upload_link_end_and_finish_pg.py`). The owner is told 3 days and
 1 day before the first of a link's files goes, whether or not the link has ended, once each, by an in-app notice and the email "Files an upload link received are about to be
 deleted" (`upload_link_files_deletion`, always sent where the vault sends email), both pointing at Move to my vault
 (§3.3a) (`app/core/expiry_reminders.py`, kind `receiver_files`). The confirmation before a link is revoked says it,
