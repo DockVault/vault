@@ -275,7 +275,10 @@ def test_allow_all_vaults_mode_requires_acknowledgment(page: Page, admin, admin_
     vid = _zk_vault(admin)  # owned by admin -> in scope of an 'all' mint
     held_vault_routes = []
     try:
-        _login(page, admin_creds["username"], admin_creds["password"])
+        # The dashboard asks for the same list once the main vault has answered: let that one pass, so the one held
+        # below is the dialog's.
+        with page.expect_response(lambda r: r.request.method == "GET" and r.url.split("?")[0].endswith("/vaults")):
+            _login(page, admin_creds["username"], admin_creds["password"])
         page.route("**/vaults", lambda route: held_vault_routes.append(route))
         with page.expect_request("**/vaults"):
             _open_temp_modal(page)
