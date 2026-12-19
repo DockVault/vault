@@ -65,10 +65,22 @@ TRUNCATE while a hold stands or kept rows wait.
 After the release the copies wait for the same delay as kept files (a release can be undone until then), and the same
 job purges them, recorded.
 
-**Files sent in a chat are vault files** and are held where they lie. A covered person's own copies are in their vaults,
-which the case covers with them; a room's files are in the room's vaults. A file someone sent from a vault the case does
-not cover, and that its owner then deletes, is not kept: the case shows its name, size, sender and date, and says the
-file is not in a vault of the case.
+**Files sent in a chat are vault files** and are held where they lie. In a chat between people, each recipient gets a
+copy in their main vault, and the sender's file stays where it was: a covered person's own copies are in their vaults,
+which the case covers with them. A file someone sent from a vault the case does not cover, and that its owner then
+deletes, is not kept: the case shows its name, size, sender and date, and says the file is not in a vault of the case.
+
+**In a room's channel, a message points at the file** where it is, in one of the room's vaults: nobody gets a copy, so
+that file is the only one. While a channel is under a hold, every file a message of the channel points at is kept when
+it is deleted, by whatever path (deleted in its vault, its channel deleted, the room erased), as the files of a held
+vault are. A vault that holds such a file cannot be deleted: deleting it, its channel or the room is refused, and the
+answer says that messages under a legal hold point at files in it. It names no case, since whoever deletes the vault was
+never told of one; the refusal is recorded under the case. Its older key versions are not retired meanwhile, so the file
+can still be opened. A file is known by the id it had when it was sent, which a message keeps even after the file goes.
+This keeps the file; it does not widen what the case reads (section 4). A file kept this way is purged as the
+conversation's kept messages are: not while a case that covers the conversation has a hold that stands, nor while a
+released one waits for its purge. A file moved within its vault keeps its id and stays reachable; one moved to another
+vault is a new file, and the message no longer reaches it (the original is kept if a hold covers it).
 
 Calls leave one line in the conversation (who called, when, for how long). What was said is never recorded.
 
@@ -76,9 +88,15 @@ Calls leave one line in the conversation (who called, when, for how long). What 
 
 The case's auditor, inside its window, opens **Chats** beside the case's files: the conversations covered, the people in
 each, how many messages fall in the case. A conversation is read a page at a time, from its start or from its latest
-message. A file sent in it opens in the case's viewer when the case covers a vault that holds a copy. A message shows its
-sender, time and text; one that was edited shows each earlier text with when it was replaced, and one that was deleted
-shows what it said and when it went, marked as such. An earlier text can be shown only from the moment a hold kept it.
+message. A file sent in it opens in the case's viewer when the case covers a vault that holds it (or a copy of it), also
+after it was deleted under a hold: it is found by the id it had when it was sent. Each file is judged by its own dates
+(when it was uploaded and last changed), not the message's: a file uploaded before the case's dates is not opened even
+when the message falls inside them. A file not opened says why: "Not opened: outside the case's dates", "outside the
+folders the case covers" or "not in a vault the case covers"; the export's text and manifest say the same. Choosing a
+room's channels for a case does not open their files: the case opens them only with the room's vaults, and the case's
+picker says so when the channels are chosen without them. A message shows its sender, time and text; one that was edited
+shows each earlier text with when it was replaced, and one that was deleted shows what it said and when it went, marked
+as such. An earlier text can be shown only from the moment a hold kept it.
 
 Each page read is recorded before it is answered (`case_chat_viewed`: the conversation, the first and last message, how
 many), and counts in the hourly limit on views; the list of conversations is recorded too (`case_chats_listed`, once in
@@ -91,7 +109,8 @@ A case that covers chats and allows exports can put conversations in the archive
 `chats/`, a `.json` file with everything section 4 shows, for a machine, and a `.txt` of the same conversation, for a
 person. Both are listed in the manifest with their SHA-256, as each file is. In the text a message's own lines are
 indented, so what someone wrote cannot pass for another message. A file sent in a chat is not added by its conversation:
-it is exported with the files of the vault it is in, and both name it by the same id.
+it is exported with the files of the vault it is in, and both name it by the same id. A file the case does not open is
+listed with its name, size and the reason it was not opened.
 
 Every page written is checked against the case as reading it is: an export stops when the access ends or the conversation
 leaves the case, and is recorded as stopped. Each conversation written, whole or not, is recorded (`case_chat_exported`,

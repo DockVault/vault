@@ -174,7 +174,7 @@ from the start. An internal-only channel's files are not copied or moved to a va
 by the room's admins and managers who are not people from outside (section 6).
 A channel is the chat's own conversation view, with everything the chat has, except:
 
-- no attachments: a channel's files are its vault (section 6);
+- a file sent in a message stays in the room's vault it is in, and the message points at it (section 6);
 - group calls as a group conversation has them (a preview, off unless an administrator turns them on). People from
   outside take no part in them: they cannot start or join one and are not told of one;
 - its name and people are changed in the room, not with a group's controls.
@@ -208,6 +208,16 @@ server's copy, not a person who downloads a file and uploads it again where they
 A room vault may be marked **read-only for guests**: people from outside view its files in the browser, but cannot
 download, copy or add any. (Unmarked, a guest may download.) A preview sends the file to their browser, so it cannot
 stop them keeping what they see; the room's page says so to the vault's own people.
+
+**Files in a channel's messages.** A message in a channel carries files of the room, not copies: the files of the
+channel's vault and of the room-wide vaults, dragged or added from a panel beside the conversation. A file dropped from
+the computer is added to the channel's vault when the message is sent (under a free name when the name is taken, never
+replacing a file), and only after the server has said the channel takes it. Everyone in the channel sees the file's
+card; what they may do with it is what the room lets them do in its vault (someone from outside in a vault read-only
+for guests views it and is offered no download). A message never carries a file of anyone's own vaults, nor of another
+channel's vault: a person's own files go into a channel through its vault. A file deleted or moved out of its vault is
+shown as no longer there. The message keeps the id of the file it pointed at, so a legal hold keeps the files a held
+channel's messages point at, and a case reads them (chat-holds-and-export.md, sections 3 and 4).
 
 A room's files count toward nobody's own storage. All its vaults together may take `rooms_storage_gb` (Settings, Chats and rooms:
 10 GB unless the administrator sets another amount or no limit, never more than `PLAN_ROOM_STORAGE_GB`), and they count
