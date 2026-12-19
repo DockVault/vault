@@ -552,8 +552,8 @@ def alive(db, me, call_id, device: str, *, sharing: Optional[bool] = None, scree
     turned off. Not when the place began showing one after this word arrived (it waited for the call's locks
     meanwhile, as a begin went through): the word is older than the share.
 
-    ``screen``: a press of Share ("begin") or Stop ("stop"), carried by this word so that nothing on its way (the
-    request's path, its answer's status) tells it from any other. Stop is the word that the tab shows none. Begin
+    ``screen``: a press of Share ("begin"), carried by this word so that nothing on its way (the request's path, its
+    answer's status) tells it from any other; "stop" is read as ``sharing`` False, the word a Stop rides in. Begin
     is read after the call is swept, under the same locks: refused (``refused``, the answer stays a tab's word) while
     someone else in the call shows a screen, while showing a screen is turned off, or when the tab has no place in
     the call. Nothing about a screen shown is recorded: no audit row, and the place keeps only, while it goes on,
@@ -651,23 +651,6 @@ def _begin(db, me, call, device, now) -> Optional[tuple]:
     if mine.sharing_at is None:
         mine.sharing_at = now
     return None
-
-
-def stop_uncounted(db, me, call_id, device: str) -> None:
-    """A press of Stop said while the counts of requests cannot be kept (their store away), when a tab's word that it
-    is there is refused (alive is not reached): this tab's place shows no screen from now, and nothing else is done,
-    no place taken for silent or heard from. The place is looked for among those not ended, silent or not: every
-    word was refused meanwhile, so after 45 s every place looks silent. Anything refused here (no such call, not a
-    member) is let go: the word is answered as refused all the same."""
-    from app.core.models import ChatGroupCall
-    device = calls._device(device)
-    peek = db.get(ChatGroupCall, calls._uuid(call_id))
-    _member_or_404(db, me, peek)
-    call = _locked_call(db, call_id)
-    _member_or_404(db, me, call)                          # again, under the locks
-    for place in _live_places(db, call.id):
-        if str(place.user_id) == str(me.id) and place.device == device:
-            place.sharing_at = None
 
 
 # Network candidates in one setup message, at most: a page sends those it found in the last moment together, so a

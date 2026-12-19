@@ -1006,6 +1006,26 @@ def leave_group_call(call_id: uuid.UUID, body: CallDevice, request: Request,
     return {"call": group_calls.call_dict(db, out.call, current_user.id)}
 
 
+class GroupCallWordFailed(RuntimeError):
+    """A tab's word that it is in a group call failed, whatever it carried: raised in place of the failure, so that
+    the server's log of it (its class and where it was raised, app/core/safe_log.py exception_outline) is the same
+    for every word, and never names a step of a screen begun."""
+
+
+def _rollback(db) -> None:
+    try:
+        db.rollback()
+    except Exception:  # noqa: BLE001 -- the connection itself may be gone: the request's session ends with it
+        pass
+
+
+def _lock_wait_ran_out(exc) -> bool:
+    from app.api.api_server import LOCK_WAIT_RAN_OUT
+    from sqlalchemy.exc import OperationalError
+    return (isinstance(exc, OperationalError)
+            and getattr(getattr(exc, "orig", None), "pgcode", None) == LOCK_WAIT_RAN_OUT)
+
+
 @router.post("/chat/group-calls/{call_id}/alive")
 def group_call_alive(call_id: uuid.UUID, body: GroupAlive, request: Request,
                      current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
@@ -1014,36 +1034,40 @@ def group_call_alive(call_id: uuid.UUID, body: GroupAlive, request: Request,
     the page's next connections do); and whether showing a screen is still on (turned off: the page stops showing
     one).
 
-    It also carries a press of Share or Stop (``screen``), so that no request reveals a screen shown by its path or
-    its status, to this server's logs or to a proxy's: a screen not begun is said in the answer
-    (``screen_refused``), whose status is that of any other such word. Beginning is counted against the limits as a
-    start or a join is (a refusal for them is said in the answer too); stopping is a word that the tab shows none.
-    The screen goes between the browsers; the others learn it from the sharer's page, and nothing about it is
-    recorded (no audit row).
+    It also carries a press of Share (``screen`` "begin"), and a Stop as the word that the tab shows none
+    (``sharing`` false; "stop" is read the same), so that no request reveals a screen shown, to this server's logs
+    or to a proxy's: not by its path, nor its status (a screen not begun is said in the answer, ``screen_refused``),
+    nor its size (who shows a screen is said at one length, group_calls.NOBODY for nobody), nor a line of its own
+    (none is written for an answered word, app/core/log_redaction.py unlogged_request). Beginning is counted against
+    the limits as a start or a join is (a refusal for them is said in the answer too). The screen goes between the
+    browsers; the others learn it from the sharer's page, and nothing about it is recorded (no audit row).
 
-    While the counts cannot be kept (their store away), such a word is refused (503); a Stop said with it is kept
-    first, as a leave goes through then (refusing it would only keep the tab shown as showing a screen), and the
-    answer is the same refusal."""
+    Every word is answered alike whatever it carries when it cannot be: while the counts cannot be kept (their store
+    away), refused (503) before anything is read (a Stop is kept with the tab's first word after; meanwhile nobody can
+    begin, as a begin is refused alike); a statement that waited too long for a lock, the busy answer; any other
+    failure, one raised here, so that what the log says of it names no step of a begin."""
     _group_ready(current_user)
-    if not _charge(current_user, calls.ALIVE_LIMIT, frees=body.screen == "stop"):
-        try:
-            group_calls.stop_uncounted(db, current_user, call_id, body.device or "")
-            db.commit()
-        except chat.ChatError:
-            db.rollback()
-        raise HTTPException(status_code=503, detail=UNAVAILABLE)
+    _charge(current_user, calls.ALIVE_LIMIT)
     screen, limited = body.screen, None
-    if screen == "begin":
-        try:
-            _charge(current_user, calls.CALL_LIMIT)
-        except HTTPException as exc:
-            screen, limited = None, ("limit", exc.detail)
     try:
+        if screen == "begin":
+            try:
+                _charge(current_user, calls.CALL_LIMIT)
+            except HTTPException as exc:
+                screen, limited = None, ("limit", exc.detail)
         out = group_calls.alive(db, current_user, call_id, body.device or "", sharing=body.sharing, screen=screen)
+        db.commit()
     except chat.ChatError as exc:
-        db.rollback()
+        _rollback(db)
         _raise(exc)
-    db.commit()
+    except HTTPException:
+        _rollback(db)
+        raise
+    except Exception as exc:  # noqa: BLE001 -- any failure is answered as any word's is, naming no step of a begin
+        _rollback(db)
+        if _lock_wait_ran_out(exc):
+            raise                                   # the busy answer (app/api/api_server.py), naming the route only
+        raise GroupCallWordFailed() from None
     if out.outsider and (out.left_now or any(str(u) == str(current_user.id) for u, _ in out.gone)):
         # No longer a member (removed, the room left or closed): their own request took them out, or found their
         # place gone silent before (it ended when it was last heard from, as the call's record then says).

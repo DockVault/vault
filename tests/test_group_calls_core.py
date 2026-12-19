@@ -1901,8 +1901,8 @@ def test_leaving_a_call_goes_through_while_the_limits_cannot_be_counted(team, mo
 def test_beginning_to_show_a_screen_is_counted_as_a_join_is_and_stopping_as_a_word_that_the_tab_is_there(
         team, monkeypatch):
     """A begin is counted as the tab's word that it is there (which carries it), and against the same few a minute as
-    a start or a join; a stop only as the word, which goes through while the counts cannot be kept (as a leave
-    does). A begin refused by its limit is said in the answer: the word itself goes through, and nothing is begun."""
+    a start or a join; a stop only as the word, counted as every word is. A begin refused by its limit is said in the
+    answer: the word itself goes through, and nothing is begun."""
     from fastapi import HTTPException
     from app.api import chat_router
     from app.core import calls
@@ -1915,8 +1915,9 @@ def test_beginning_to_show_a_screen_is_counted_as_a_join_is_and_stopping_as_a_wo
     for screen in ("begin", "stop", None):
         route(chat_router.group_call_alive, call_id, chat_router.GroupAlive(device=tab("adaa"), screen=screen),
               who=w.ada)
-    assert counted == [(calls.ALIVE_LIMIT, {"frees": False}), (calls.CALL_LIMIT, {}),
-                       (calls.ALIVE_LIMIT, {"frees": True}), (calls.ALIVE_LIMIT, {"frees": False})]
+    route(chat_router.group_call_alive, call_id, chat_router.GroupAlive(device=tab("adaa"), sharing=False), who=w.ada)
+    assert counted == [(calls.ALIVE_LIMIT, {}), (calls.CALL_LIMIT, {}), (calls.ALIVE_LIMIT, {}),
+                       (calls.ALIVE_LIMIT, {}), (calls.ALIVE_LIMIT, {})]
 
     def limited(user, limits, **kw):
         if limits == calls.CALL_LIMIT:
@@ -1929,10 +1930,12 @@ def test_beginning_to_show_a_screen_is_counted_as_a_join_is_and_stopping_as_a_wo
     assert not _shown(w, call_id)
 
 
-def test_while_the_limits_cannot_be_counted_a_screen_shown_can_still_stop_but_none_can_begin(team, monkeypatch):
-    """The store that keeps the request counts is away. ada, showing her screen, stops: it goes through (refusing it
-    would only keep her shown as showing one), and the call shows nobody. bob's begin is refused (503) and he shows
-    nothing."""
+def test_while_the_limits_cannot_be_counted_every_word_is_refused_alike_and_a_stop_is_kept_with_the_next(
+        team, monkeypatch):
+    """The store that keeps the request counts is away. ada, showing her screen, stops: her tab's words say so (an older
+    page's Stop too), and each is refused as any word then is (503), before anything is read, so nothing on its way or
+    in the server's work tells it from another; her turn is still noted. bob's begin is refused alike, so nobody can
+    take the turn meanwhile. The store back, her tab's next word lets it go, and bob may begin."""
     from fastapi import HTTPException
     from app.api import chat_router
     from app.core import rate_limiter as rl
@@ -1951,49 +1954,80 @@ def test_while_the_limits_cannot_be_counted_a_screen_shown_can_still_stop_but_no
             return True, 0, 0
         raise rl.RateLimiterUnavailable("away")
     monkeypatch.setattr(rl.rate_limiter, "check_rate_limit", away)
-    # Her Stop is kept, and answered as any word is then: refused, the same way.
+    read = []
+    alive = gc.alive
+    monkeypatch.setattr(gc, "alive", lambda *a, **kw: read.append(kw) or alive(*a, **kw))
     answers = []
-    for body in (chat_router.GroupAlive(device=tab("adaa")), chat_router.GroupAlive(device=tab("adaa"), screen="stop")):
+    for body in (chat_router.GroupAlive(device=tab("adaa")), chat_router.GroupAlive(device=tab("adaa"), sharing=False),
+                 chat_router.GroupAlive(device=tab("adaa"), screen="stop")):
         with pytest.raises(HTTPException) as e:
             route(chat_router.group_call_alive, call_id, body, who=w.ada)
-        answers.append((e.value.status_code, e.value.detail))
-    assert answers[0] == answers[1] == (503, chat_router.UNAVAILABLE)
-    assert _sharing(w, w.bob, call_id) is None and not _shown(w, call_id)
+        answers.append((e.value.status_code, e.value.detail, e.value.headers))
+    assert answers == [(503, chat_router.UNAVAILABLE, None)] * 3
+    assert read == [] and _shown(w, call_id, w.ada)
     with pytest.raises(HTTPException) as e:
         route(chat_router.group_call_alive, call_id, chat_router.GroupAlive(device=tab("bobb"), screen="begin"),
               who=w.bob)
-    assert e.value.status_code == 503 and not _shown(w, call_id)
+    assert (e.value.status_code, e.value.detail) == (503, chat_router.UNAVAILABLE) and not _shown(w, call_id, w.bob)
+
+    monkeypatch.setattr(rl.rate_limiter, "check_rate_limit", lambda *a, **kw: (True, 0, 0))
+    route(chat_router.group_call_alive, call_id, chat_router.GroupAlive(device=tab("adaa"), sharing=False), who=w.ada)
+    assert not _shown(w, call_id)
+    out = route(chat_router.group_call_alive, call_id, chat_router.GroupAlive(device=tab("bobb"), screen="begin"),
+                who=w.bob)
+    assert out["screen_refused"] is None and _sharing(w, w.ada, call_id) == str(w.bob)
 
 
-def test_a_stop_while_the_limits_have_not_been_counted_for_a_minute_is_kept(team, monkeypatch):
-    """The store that keeps the request counts has been away for a minute, so every tab's word was refused and every
-    place looks silent. ada presses Stop: answered as any word then (refused), but kept, though her place looks
-    silent; nothing else is done (no place ends, none is heard from)."""
-    from fastapi import HTTPException
+def _failing(exc):
+    def fail(*a, **kw):
+        raise exc
+    return fail
+
+
+def _lock_wait():
+    from sqlalchemy.exc import OperationalError
+
+    class Ran(Exception):
+        pgcode = "55P03"
+    return OperationalError("SELECT 1", {}, Ran())
+
+
+def test_a_word_that_fails_is_answered_alike_whatever_it_carries_and_names_no_step_of_a_begin(team, monkeypatch):
+    """A database error inside a begin, or inside a plain word, is raised in its place by the route, from one line,
+    with nothing chained: the server's log of it (its class and where it was raised) is the same for both and names no
+    step of a begin. A statement whose lock wait ran out is let through as it is, in both, to be answered busy (503,
+    naming the route only), as any request's is. Nothing either did is kept."""
+    from sqlalchemy.exc import IntegrityError
     from app.api import chat_router
-    from app.core import rate_limiter as rl
+    from app.core.safe_log import exception_outline
     w = team
-    charge = chat_router._charge
     route, _rows, _sent = _routes(w, monkeypatch)
     route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("adaa")), who=w.ada)
     call_id = _in_call(w)
     route(chat_router.join_group_call, call_id, chat_router.CallDevice(device=tab("bobb")), who=w.bob)
-    route(chat_router.group_call_alive, call_id, chat_router.GroupAlive(device=tab("adaa"), screen="begin"), who=w.ada)
-    assert _shown(w, call_id, w.ada)
-    _age_places(w, call_id, seconds=60)
-    monkeypatch.setattr(chat_router, "_charge", charge)
+    begin = chat_router.GroupAlive(device=tab("adaa"), screen="begin")
+    plain = chat_router.GroupAlive(device=tab("adaa"))
 
-    def away(*a, **kw):
-        if kw.get("fail_open", True):
-            return True, 0, 0
-        raise rl.RateLimiterUnavailable("away")
-    monkeypatch.setattr(rl.rate_limiter, "check_rate_limit", away)
-    with pytest.raises(HTTPException) as e:
-        route(chat_router.group_call_alive, call_id, chat_router.GroupAlive(device=tab("adaa"), screen="stop"),
-              who=w.ada)
-    assert (e.value.status_code, e.value.detail) == (503, chat_router.UNAVAILABLE)
+    def failed(body, where, exc):
+        with monkeypatch.context() as m:
+            m.setattr(*where, _failing(exc))
+            with pytest.raises(Exception) as e:
+                route(chat_router.group_call_alive, call_id, body, who=w.ada)
+        return e.value
+
+    for exc in (IntegrityError("INSERT", {}, Exception("duplicate")), RuntimeError("broken")):
+        in_begin = failed(begin, (gc, "_begin", exc), exc)
+        in_word = failed(plain, (gc, "_sweep_why", exc), exc)
+        for got in (in_begin, in_word):
+            assert type(got) is chat_router.GroupCallWordFailed
+            assert got.__cause__ is None and got.__suppress_context__
+        outline = exception_outline(in_begin)
+        assert outline == exception_outline(in_word)
+        assert "_begin" not in outline and "group_calls.py" not in outline and "screen" not in outline.lower()
+    for where, body in (((gc, "_begin"), begin), ((gc, "_sweep_why"), plain)):
+        exc = _lock_wait()
+        assert failed(body, where, exc) is exc
     assert not _shown(w, call_id)
-    assert sorted(_in(w, call_id)) == sorted([str(w.ada), str(w.bob)])
 
 
 def test_a_leave_while_the_limits_cannot_be_counted_ends_only_that_place(team, monkeypatch):
