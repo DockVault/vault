@@ -127,6 +127,9 @@
 .call-main {
     position: relative; min-height: 0; overflow: hidden;
     display: grid; place-items: center; padding: 1rem;
+    /* One cell the size of the space: a picture is fitted into it whole, whatever its shape (a phone held upright
+       sends an upright one), never made larger than the space and cut. */
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
 }
 .call-who { display: flex; flex-direction: column; align-items: center; gap: 1rem; }
 .call-who-name { font-size: 1.35rem; font-weight: 500; }

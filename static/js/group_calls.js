@@ -317,6 +317,15 @@
 
     // ------------------------------------------------------------------ media
 
+    // The camera, asked for at about 180 lines (a tile is small): on a phone or tablet by height only, in no shape
+    // (asked for a wide picture, a phone held upright cuts its upright one to a wide one, which looks zoomed in);
+    // elsewhere a wide picture, as webcams give.
+    function cameraAsk(more) {
+        const touch = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+        const size = touch ? { height: { ideal: 180 } } : { width: { ideal: 320 }, height: { ideal: 180 } };
+        return Object.assign(size, more || {});
+    }
+
     async function getMedia(video) {
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
             throw new Error('This browser cannot make calls here. Calls need a secure (https) address.');
@@ -325,7 +334,7 @@
         try {
             return await navigator.mediaDevices.getUserMedia({
                 audio,
-                video: video ? { width: { ideal: 320 }, height: { ideal: 180 }, frameRate: { ideal: 15, max: 15 } } : false,
+                video: video ? cameraAsk({ frameRate: { ideal: 15, max: 15 } }) : false,
             });
         } catch (e) {
             if (video && e && (e.name === 'NotFoundError' || e.name === 'OverconstrainedError')) {

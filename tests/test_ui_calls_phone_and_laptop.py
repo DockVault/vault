@@ -6,6 +6,8 @@ touch, held upright or sideways:
     window made anew fades in from nothing, and the chat behind showed through at each press;
   * the call's time is the same on both sides, counted from when the vault noted the call answered (a group call:
     begun), whatever each device's own clock says and however long each took to connect or to join;
+  * a phone held upright asks for its camera by height only, in no shape (asked for a wide picture, it cuts its upright
+    one to a wide one, which looks zoomed in); its upright picture is shown whole on the laptop;
   * nothing of this writes an error to the console.
 """
 import time
@@ -25,6 +27,41 @@ pytestmark = pytest.mark.ui
 LAPTOP = {"viewport": {"width": 1280, "height": 800}}
 PHONE_UPRIGHT = {"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touch": True,
                  "device_scale_factor": 2}
+# The video this page asks the browser for, each time it asks for a camera.
+CAMERA_ASKED = """(() => {
+    window.__cameraAsked = [];
+    const md = navigator.mediaDevices;
+    const real = md.getUserMedia.bind(md);
+    md.getUserMedia = async (c) => {
+        if (c && c.video) window.__cameraAsked.push(JSON.parse(JSON.stringify(c.video)));
+        return real(c);
+    };
+})();"""
+
+# A phone held upright: its camera gives an upright picture (360 by 640, moving).
+UPRIGHT_PICTURE = """(() => {
+    const md = navigator.mediaDevices;
+    const real = md.getUserMedia.bind(md);
+    md.getUserMedia = async (c) => {
+        const s = await real(c);
+        if (!c || !c.video) return s;
+        const canvas = Object.assign(document.createElement('canvas'), { width: 360, height: 640 });
+        const g = canvas.getContext('2d');
+        let n = 0;
+        setInterval(() => {
+            n += 1;
+            g.fillStyle = `hsl(${(n * 7) % 360} 60% 45%)`;
+            g.fillRect(0, 0, 360, 640);
+            g.fillStyle = '#fff';
+            g.fillRect(40, (n * 9) % 600, 280, 40);
+        }, 66);
+        const picture = canvas.captureStream(15).getVideoTracks()[0];
+        s.getVideoTracks().forEach((t) => { s.removeTrack(t); t.stop(); });
+        s.addTrack(picture);
+        return s;
+    };
+})();"""
+
 # This device's own clock runs 2.6 s ahead.
 CLOCK_AHEAD = """(() => {
     const real = Date.now.bind(Date);
@@ -46,6 +83,31 @@ WATCHED = """(selector) => {
     w.on = false;
     return { same: document.querySelector(selector) === w.node, least: w.least };
 }"""
+
+# Where a picture is seen in its element (shown whole, the part of the element it fills), and what of the page is
+# over it: the topmost element at 81 points across the picture, other than the picture itself and its own name.
+SEEN = """(selector) => {
+    const v = document.querySelector(selector);
+    if (!v || !v.videoWidth) return { error: 'no picture' };
+    const r = v.getBoundingClientRect();
+    const k = v.videoWidth / v.videoHeight;
+    const fit = getComputedStyle(v).objectFit;
+    let w = r.width, h = r.height;
+    if (fit === 'contain') { if (w / h > k) w = h * k; else h = w / k; }
+    const x0 = r.left + (r.width - w) / 2, y0 = r.top + (r.height - h) / 2;
+    const over = [];
+    for (let i = 0; i <= 8; i++) for (let j = 0; j <= 8; j++) {
+        const x = x0 + 1 + (w - 2) * i / 8, y = y0 + 1 + (h - 2) * j / 8;
+        const top = document.elementFromPoint(x, y);
+        if (top === v || (top && top.closest('.group-call-cap'))) continue;
+        const name = !top ? 'off the page'
+            : (typeof top.className === 'string' && top.className ? top.className : top.tagName);
+        if (!over.includes(name)) over.push(name);
+    }
+    return { fit, picture: [v.videoWidth, v.videoHeight], box: [x0, y0, w, h].map(Math.round),
+             page: [innerWidth, innerHeight], over };
+}"""
+
 
 def _page(browser, user, errors, device=LAPTOP, init=()) -> Page:
     ctx = browser.new_context(base_url=BASE_URL, permissions=["microphone", "camera"], **device)
@@ -174,6 +236,30 @@ def test_both_sides_show_the_same_call_time_whatever_their_clocks_and_connection
     assert errors == [], errors
 
 
+def test_a_phone_held_upright_asks_for_its_camera_in_no_shape_and_is_shown_whole(media_browser, pair):  # noqa: F811
+    ada, bob = pair
+    _conversation(bob, ada)
+    errors = []
+    a = _page(media_browser, ada, errors, LAPTOP, (CAMERA_ASKED,))
+    b = _page(media_browser, bob, errors, PHONE_UPRIGHT, (CAMERA_ASKED, UPRIGHT_PICTURE))
+    _video_call(a, b, bob)
+    _connected(a)
+    _connected(b)
+    # The phone: by height only. The laptop: a wide picture, as before.
+    for asked in b.evaluate("() => window.__cameraAsked"):
+        assert "height" in asked and "width" not in asked and "aspectRatio" not in asked, asked
+    for asked in a.evaluate("() => window.__cameraAsked"):
+        assert asked["width"]["ideal"] > asked["height"]["ideal"], asked
+    # The laptop shows the phone's upright picture whole, with nothing over it.
+    a.wait_for_function("() => { const v = document.getElementById('call-remote-video');"
+                        " return v && v.videoHeight > v.videoWidth; }", timeout=15000)
+    seen = a.evaluate(SEEN, "#call-remote-video")
+    assert seen["fit"] == "contain" and seen["over"] == [], seen
+    a.locator(".call-stage").get_by_role("button", name="Leave").click()
+    expect(b.locator(".call-stage")).to_have_count(0, timeout=10000)
+    assert errors == [], errors
+
+
 # --------------------------------------------------------------------------------------------- group calls
 
 
@@ -224,6 +310,26 @@ def test_everyone_in_a_group_call_sees_the_same_call_time(browsers, trio):  # no
     _join(b)
     _connected_within([a, b], 30)
     _same_time([(a, ".group-call-stage .call-top-status"), (b, ".group-call-stage .call-top-status")], since)
+    for page in (a, b):
+        page.locator(".group-call-stage").get_by_role("button", name="Leave the call").click()
+    assert errors == [], errors
+
+
+def test_a_phone_held_upright_joins_a_group_call_asking_in_no_shape_and_is_shown_whole(browsers, trio):  # noqa: F811
+    ada, bob, _ = trio
+    errors = []
+    a, b, _ = _group(browsers, trio, errors, PHONE_UPRIGHT, (CAMERA_ASKED, UPRIGHT_PICTURE), (CAMERA_ASKED,))
+    _join(b)
+    _connected_within([a, b], 30)
+    for asked in b.evaluate("() => window.__cameraAsked"):
+        assert "height" in asked and "width" not in asked and "aspectRatio" not in asked, asked
+    for asked in a.evaluate("() => window.__cameraAsked"):
+        assert asked["width"]["ideal"] > asked["height"]["ideal"], asked
+    tile = f".group-call-tile[data-user='{bob['id']}'] video"
+    a.wait_for_function("(s) => { const v = document.querySelector(s); return v && !v.hidden"
+                        " && v.videoHeight > v.videoWidth; }", arg=tile, timeout=20000)
+    seen = a.evaluate(SEEN, tile)
+    assert seen["fit"] == "contain" and seen["over"] == [], seen
     for page in (a, b):
         page.locator(".group-call-stage").get_by_role("button", name="Leave the call").click()
     assert errors == [], errors

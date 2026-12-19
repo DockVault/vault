@@ -217,6 +217,15 @@
 
     // ------------------------------------------------------------------ media
 
+    // The camera, asked for at about 720 lines: on a phone or tablet by height only, in no shape (asked for a wide
+    // picture, a phone held upright cuts its upright one to a wide one, which looks zoomed in on the other side);
+    // elsewhere a wide picture, as webcams give.
+    function cameraAsk(more) {
+        const touch = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+        const size = touch ? { height: { ideal: 720 } } : { width: { ideal: 1280 }, height: { ideal: 720 } };
+        return Object.assign(size, more || {});
+    }
+
     async function getMedia(video) {
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
             throw new Error('This browser cannot make calls here. Calls need a secure (https) address.');
@@ -225,7 +234,7 @@
         try {
             return await navigator.mediaDevices.getUserMedia({
                 audio,
-                video: video ? { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } } : false,
+                video: video ? cameraAsk({ frameRate: { ideal: 30 } }) : false,
             });
         } catch (e) {
             if (video && e && (e.name === 'NotFoundError' || e.name === 'OverconstrainedError')) {
@@ -793,7 +802,7 @@
             if (C.config && C.config.video === false) { toast('Video is turned off on this vault.', 'info'); return; }
             let stream;
             try {
-                stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 }, deviceId: call.camDevice ? { exact: call.camDevice } : undefined } });
+                stream = await navigator.mediaDevices.getUserMedia({ video: cameraAsk(call.camDevice ? { deviceId: { exact: call.camDevice } } : null) });
             } catch (_) {
                 toast('The camera could not be opened.', 'error');
                 return;
@@ -949,7 +958,7 @@
         if (!call.camOn) return;
         let s = null;
         try {
-            s = await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: id }, width: { ideal: 1280 }, height: { ideal: 720 } } });
+            s = await navigator.mediaDevices.getUserMedia({ video: cameraAsk({ deviceId: { exact: id } }) });
             if (C.call !== call || !call.camOn) { stopStream(s); return; }
             const track = s.getVideoTracks()[0];
             if (call.cam) { call.local.removeTrack(call.cam); call.cam.stop(); }
