@@ -442,6 +442,23 @@ def _overlay_leaves_the_message_box(page: Page, panel):
     assert page.evaluate(on_top, ".chat-main .chat-send")                      # nor over Send
 
 
+def test_a_panel_left_open_opens_again_when_chats_is_shown_not_at_sign_in(page: Page, pair, errors):
+    ada, bob = pair
+    cid = _direct(_client(bob), ada)
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.goto("/")
+    page.evaluate("() => localStorage.setItem('dockvault.chat.vault', 'open')")
+    _login(page, ada["_username"], ada["_password"])
+    expect(page.locator("#nav-chats")).to_be_visible(timeout=10000)
+    page.wait_for_function("() => !!document.querySelector('#chats-section .chat-shell')")   # the page is built
+    panel = page.locator("#chat-vault-panel")
+    assert panel.evaluate("p => [p.hidden, p.childElementCount]") == [True, 0]   # nothing mounted, nothing listed
+    _open_conversation(page, cid)
+    expect(panel).to_be_visible()
+    expect(panel.locator(".chat-picker-vault").first).to_be_visible()
+    assert errors == []
+
+
 def test_a_panel_mounted_again_after_it_was_forgotten_closes_once(page: Page, pair, errors):
     """A sign-out forgets the panel and a sign-in mounts it again on the same element: Escape then closes it once,
     not once for every earlier mount."""

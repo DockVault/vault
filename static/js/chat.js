@@ -2014,7 +2014,7 @@
     // A file of the person's vaults, added to the message being written (from the panel's Add button or a row
     // dragged in). At most the files a message carries; one file once.
     function addVaultFile(view, f) {
-        if (!view.id || view.editing) return false;
+        if (!view.id || view.editing || !setting('attachments', true)) return false;
         const say = (text) => { view.addedLine.textContent = ''; setTimeout(() => { view.addedLine.textContent = text; }, 30); };
         if (view.files.some((x) => x.file_id && String(x.file_id) === String(f.file_id))) {
             say(`${f.name} is already in your message`);
@@ -2392,6 +2392,23 @@
     // ------------------------------------------------------------------ the page
 
     function page() { return document.getElementById('chats-section'); }
+
+    // The panel left open last time opens again when the Chats page is first shown, not at sign-in: a person who
+    // goes elsewhere does not have their vaults listed for a panel they do not see.
+    function vaultPanelOnShow() {
+        const p = page();
+        if (!p) return;
+        const open = () => { if (window.innerWidth > 760 && setting('attachments', true)) setVaultPanel(true, true); };
+        if (p.classList.contains('active')) { open(); return; }
+        if (S.vaultWatch) S.vaultWatch.disconnect();
+        S.vaultWatch = new MutationObserver(() => {
+            if (!p.classList.contains('active')) return;
+            S.vaultWatch.disconnect();
+            S.vaultWatch = null;
+            open();
+        });
+        S.vaultWatch.observe(p, { attributes: true, attributeFilter: ['class'] });
+    }
 
     let pageView = null;
     let detail = null;
@@ -3345,7 +3362,7 @@
             const pref = (() => { try { return localStorage.getItem('dockvault.chat.detail'); } catch (_) { return null; } })();
             toggleDetail(pref !== 'closed' && window.innerWidth > 1180);
             const vaultPref = (() => { try { return localStorage.getItem(VAULT_KEY); } catch (_) { return null; } })();
-            if (vaultPref === 'open' && window.innerWidth > 760 && setting('attachments', true)) setVaultPanel(true, true);
+            if (vaultPref === 'open') vaultPanelOnShow();
             await loadConversations();
             restoreFloat();
             heartbeat();
@@ -3388,6 +3405,7 @@
         if (window.ChatEmoji) window.ChatEmoji.close();
         forgetThumbs();
         if (window.CSS && CSS.highlights) CSS.highlights.delete('chat-find');
+        if (S.vaultWatch) { S.vaultWatch.disconnect(); S.vaultWatch = null; }
         S.ready = false;
         S.loading = null;
         S.config = null;
