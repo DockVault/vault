@@ -20255,7 +20255,7 @@ async def revoke_receiver(
     return await _in_a_worker_thread(db, _revoke)
 
 
-def _revoke_locked(db, receiver_id, actor, client_ip, *, action, details=None) -> None:
+def _revoke_locked(db, receiver_id, actor, client_ip, action, *, details=None) -> None:
     """Revoke the upload link ``receiver_id`` under its vault's row and its own (upload_link_deadlines.lock_link), read
     again under them, and commit; where what a link received is kept a number of days after it ends, its files count
     them from now (upload_link_deadlines.ended). Recorded as ``action``. A link revoked meanwhile is left as it is; one

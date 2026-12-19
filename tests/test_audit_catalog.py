@@ -30,6 +30,7 @@ PASS_THROUGH = {
     ("app/api/api_server.py", "_audit_note_link_tag"),
     ("app/api/api_server.py", "_audit_receiver_tag"),
     ("app/api/api_server.py", "_audit_share_tag"),
+    ("app/api/api_server.py", "_revoke_locked"),
     ("app/api/chat_router.py", "_audit"),
     ("app/core/group_calls.py", "audit"),
     ("app/core/group_calls.py", "_audit_write"),
