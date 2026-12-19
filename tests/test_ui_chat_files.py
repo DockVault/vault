@@ -530,6 +530,21 @@ def test_a_received_copy_moved_to_a_folder_keeps_its_card(page: Page, pair, erro
     expect(preview.locator("#file-preview-body pre")).to_have_text("the plan", timeout=10000)
     expect(preview.locator("#file-preview-go")).to_contain_text("Show in its vault")
     preview.locator(".modal-close").click()
+    expect(card.locator('.chat-file-btn[aria-label="Show in its vault"]')).to_have_count(1)
+
+    # After a reload, and on the Files tab's own move back into Shared, the card says where the copy is.
+    page.reload()
+    _open_conversation(page, cid)
+    expect(card).to_be_visible()
+    expect(card).not_to_contain_text("in your Shared folder")
+    expect(card.locator('.chat-file-btn[aria-label="Show in its vault"]')).to_have_count(1)
+    moved = bob_c.post(f"/vaults/{main}/files/{copy['file_id']}/move",
+                       json={"dest_vault_id": main, "dest_folder_id": shared, "replace_same_name": False})
+    assert moved.status_code == 200, moved.text
+    page.reload()
+    _open_conversation(page, cid)
+    expect(card).to_contain_text("in your Shared folder")
+    expect(card.locator('.chat-file-btn[aria-label="Show in Shared"]')).to_have_count(1)
     assert errors == []
 
 

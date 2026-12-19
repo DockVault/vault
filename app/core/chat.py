@@ -1657,7 +1657,8 @@ def _shown_to(me_id):
 def _attachments_for(db, me, message_ids) -> dict:
     """{message id: [attachment as ``me`` sees it]}. A reference says whether ``me`` may open and download it, from
     what the room lets them do in its vault, asked once per vault on the page; one in a vault they no longer read
-    says nothing of where it is."""
+    says nothing of where it is. A copy ``me`` received says whether it is still in their Shared folder
+    (``in_shared``), asked once for the page."""
     from app.core import rooms
     from app.core.models import ChatAttachment, ChatConversation, ChatMessage, Vault
     if not message_ids:
@@ -1679,6 +1680,8 @@ def _attachments_for(db, me, message_ids) -> dict:
     homes = {r[0]: (r[1], r[2]) for r in db.query(ChatMessage.id, ChatConversation.id, ChatConversation.room_id)
              .join(ChatConversation, ChatConversation.id == ChatMessage.conversation_id)
              .filter(ChatMessage.id.in_({a.message_id for a, _ in rows if a.vault_id in powers}))} if powers else {}
+    in_shared = _in_shared_folder(db, {a.file_id for a, _ in rows
+                                       if a.state == "delivered" and a.holder_id == me.id and a.file_id})
     for a, written in rows:
         item = attachment_dict(a, written=written, now=now, me_id=me.id)
         if a.file_id in expired:
@@ -1690,8 +1693,19 @@ def _attachments_for(db, me, message_ids) -> dict:
             else:
                 item["can_download"] = bool(power.get("download")) and downloads
                 item["vault_label"] = _vault_label(vaults[a.vault_id])
+        if a.state == "delivered" and a.holder_id == me.id and item["available"]:
+            item["in_shared"] = a.file_id in in_shared
         out.setdefault(a.message_id, []).append(item)
     return out
+
+
+def _in_shared_folder(db, file_ids) -> set:
+    """The ids among ``file_ids`` of files that sit in a Shared folder (a default vault's system folder): one query."""
+    from app.core.models import File, SystemFolder
+    if not file_ids:
+        return set()
+    return {r[0] for r in db.query(File.id).join(SystemFolder, SystemFolder.folder_id == File.folder_id)
+            .filter(File.id.in_(file_ids), SystemFolder.role == "shared").all()}
 
 
 def _vault_label(vault) -> str:

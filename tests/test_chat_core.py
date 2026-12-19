@@ -736,6 +736,31 @@ def test_a_file_out_of_reach_says_whether_it_is_gone(room, monkeypatch):
     assert lost["vault_id"] is None and lost["file_id"] is None and "folder_id" not in lost
 
 
+def test_a_received_copy_says_whether_it_is_still_in_the_shared_folder(room):
+    """The list tells a copy's holder, from the server, whether it still sits in their Shared folder: so a card says
+    "in your Shared folder" only while it does, after a reload and on another device too. The sender's own row
+    says nothing of the kind."""
+    from app.core import default_vault as dv
+    w = room
+    with _db(w) as db:
+        home = dv.ensure(db, _me(db, w.bob))
+        db.commit()
+    cid, _ = _direct(w, w.ada, w.bob)
+    mid = _say(w, w.ada, cid, "two files")
+    reports = _insert(w, "folders", vault_id=home.vault_id, name="Reports")
+    ids = {}
+    for at, (name, folder) in enumerate((("in-shared.txt", home.shared_folder_id), ("filed.txt", reports))):
+        fid = _insert(w, "files", vault_id=home.vault_id, folder_id=folder, name=name, original_name=name,
+                      size_bytes=5, storage_path="x", mime_type="text/plain")
+        ids[name] = _insert(w, "chat_attachments", message_id=mid, holder_id=w.bob, vault_id=home.vault_id,
+                            file_id=fid, size_bytes=5, state="delivered", position=at)
+    _insert(w, "chat_attachments", message_id=mid, holder_id=w.ada, vault_id=home.vault_id, file_id=fid,
+            size_bytes=5, state="source", position=0)
+    listed = {f["id"]: f for m in _page(w, w.bob, cid)["messages"] for f in m["files"]}
+    assert (listed[str(ids["in-shared.txt"])]["in_shared"], listed[str(ids["filed.txt"])]["in_shared"]) == (True, False)
+    assert all("in_shared" not in f for m in _page(w, w.ada, cid)["messages"] for f in m["files"])
+
+
 def test_only_internal_accounts_that_may_create_vaults_get_a_main_vault(room):
     from app.core import default_vault as dv
     w = room

@@ -1382,7 +1382,7 @@
             else if (outOfReach(f)) {
                 sub.textContent = [bytes(f.size), outOfReachText(f)].filter(Boolean).join(' · ');
                 card.classList.add('is-out-of-reach');
-            } else sub.textContent = [fileKind(f), bytes(f.size), f.state === 'delivered' && !f.filed ? 'in your Shared folder' : '',
+            } else sub.textContent = [fileKind(f), bytes(f.size), f.state === 'delivered' && f.in_shared ? 'in your Shared folder' : '',
                 f.state === 'ref' && f.vault_label ? 'in ' + f.vault_label : ''].filter(Boolean).join(' · ');
             text.appendChild(sub);
             card.append(ic, text);
@@ -1401,7 +1401,7 @@
                 const acts = el('div', 'chat-file-actions');
                 const down = button('chat-file-btn', null, 'download', `Download ${f.name || 'file'}`);
                 down.addEventListener('click', () => downloadAttachment(f.id));
-                const show = button('chat-file-btn', null, 'folder', f.state === 'delivered' && !f.filed ? 'Show in Shared' : 'Show in its vault');
+                const show = button('chat-file-btn', null, 'folder', f.state === 'delivered' && f.in_shared ? 'Show in Shared' : 'Show in its vault');
                 show.addEventListener('click', () => openFile(f.id, {}));
                 // A room's read-only vault lets someone from outside view a file, not download it (the list says).
                 if (f.can_download !== false) acts.append(down);
@@ -1915,9 +1915,15 @@
             return;
         }
         showToast(to.folder_id ? `Moved to ${to.name}` : 'Moved to the top of the vault', 'success');
+        // Where the copy is now, as the server says (moved back into Shared, it says so again).
+        let inShared = false;
+        try {
+            const now = (await api(`/chat/attachments/${encodeURIComponent(f.id)}`)).attachment;
+            inShared = !!now && now.folder_role === 'shared';
+        } catch (_) { inShared = false; }
         let where = null;
         S.threads.forEach((t, cid) => t.messages.forEach((m) => (m.files || []).forEach((x) => {
-            if (String(x.id) === String(f.id)) { x.filed = true; where = cid; }
+            if (String(x.id) === String(f.id)) { x.in_shared = inShared; where = cid; }
         })));
         if (where) emit('messages', where);
     }
