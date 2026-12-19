@@ -511,6 +511,34 @@ def test_a_panel_mounted_again_after_it_was_forgotten_closes_once(page: Page, pa
     assert errors == []
 
 
+def test_escape_on_another_page_leaves_the_panel_left_open_in_chats(page: Page, pair, errors):
+    """The overlay left open in Chats is on no other page: Escape there neither closes it nor changes what is
+    remembered. Back in Chats it is open, and Escape there closes it."""
+    ada, bob = pair
+    cid = _direct(_client(bob), ada)
+    page.set_viewport_size({"width": 1000, "height": 800})
+    _login(page, ada["_username"], ada["_password"])
+    _open_conversation(page, cid)
+    panel = _open_panel(page)
+    remembered = "() => localStorage.getItem('dockvault.chat.vault')"
+    assert page.evaluate(remembered) == "open"
+
+    page.click('.sidebar-item[data-section="vaults"]')
+    expect(page.locator("#vaults-section")).to_be_visible()
+    expect(page.locator("#chats-section")).to_be_hidden()
+    page.keyboard.press("Escape")
+    assert page.evaluate(remembered) == "open"
+
+    page.click("#nav-chats")
+    expect(page.locator(".chat-main .chat-input")).to_be_visible()
+    expect(panel).to_be_visible()
+    page.locator(".chat-main .chat-input").focus()
+    page.keyboard.press("Escape")                                              # in Chats, Escape still closes it
+    expect(panel).to_be_hidden()
+    assert page.evaluate(remembered) == "closed"
+    assert errors == []
+
+
 def test_the_vault_as_an_overlay_and_as_a_phones_sheet(page: Page, pair, browser, errors):
     ada, bob = pair
     ada_c, bob_c = _client(ada), _client(bob)

@@ -535,11 +535,13 @@
         body.appendChild(list);
         const hint = el('p', 'chat-vault-hint', 'Drag a file into your message, or press Add.');
         host.append(head, crumbs, body, hint);
+        // On the page now: a panel left open in a section the person left is still not hidden, but has no box.
+        const shown = () => !host.hidden && host.isConnected && host.getClientRects().length > 0;
         // The overlay and the phone's sheet close with Escape, wherever the focus is (after a drop it is in the
         // message box), unless something else took the key: a dialog, a message being edited. The docked panel stays.
         const onKey = (e) => {
             if (e.key === 'Tab') { keepFocusIn(e); return; }
-            if (e.key !== 'Escape' || e.defaultPrevented || host.hidden || !o.onClose) return;
+            if (e.key !== 'Escape' || e.defaultPrevented || !shown() || !o.onClose) return;
             if (!(window.matchMedia && window.matchMedia('(max-width: 1099px)').matches)) return;
             const at = e.target instanceof Element ? e.target : null;
             if (at && !host.contains(at) && at.closest('.modal, [role="dialog"], [role="menu"]')) return;
@@ -550,7 +552,7 @@
         // On a phone the sheet covers the conversation: Tab goes round the sheet and never behind it. (The message
         // box under it stays readable, so "Added … to your message" is still read out.)
         function keepFocusIn(e) {
-            if (host.hidden || !host.contains(document.activeElement)) return;
+            if (!shown() || !host.contains(document.activeElement)) return;
             if (!(window.matchMedia && window.matchMedia('(max-width: 760px)').matches)) return;
             const can = Array.from(host.querySelectorAll('button, input, [tabindex]:not([tabindex="-1"])'))
                 .filter((x) => !x.disabled && x.offsetParent !== null);
