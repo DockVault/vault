@@ -3148,19 +3148,21 @@ class VaultService:
         already resolved vaults and checked ZK and the destination folder.
         """
         import hashlib
-        # A secure room's files stay in the room: copied or moved only between vaults of the same room, and never to
-        # more people from outside than its vault reaches (rooms.copy_refusal). Bringing a file into a room is allowed
-        # (the person chose to put it there).
+        # A secure room's files stay in the room: copied or moved only between vaults of the same room, and there as
+        # the room's two marks allow (rooms.copy_refusal: internal-only, read-only for people from outside). Bringing a
+        # file into a room is allowed (the person chose to put it there).
+        # A copy within one vault reaches nobody new: nothing more is read for it (a folder's copy comes here for each
+        # of its files).
+        same_vault = str(dest_vault_id) == str(source_file.vault_id)
         src_room = self.db.query(Vault.room_id).filter(Vault.id == source_file.vault_id).scalar()
-        dest_room = self.db.query(Vault.room_id).filter(Vault.id == dest_vault_id).scalar()
-        if src_room is not None:
+        if src_room is not None and not same_vault:
             from app.core import rooms
             from app.core.authorization import PermissionDeniedError
-            if src_room != dest_room:
+            dest = self.db.query(Vault).filter(Vault.id == dest_vault_id).first()
+            if dest is None or dest.room_id != src_room:
                 raise PermissionDeniedError(rooms.STAYS_IN_ROOM)
             why = rooms.copy_refusal(self.db, user,
-                                     self.db.query(Vault).filter(Vault.id == source_file.vault_id).first(),
-                                     self.db.query(Vault).filter(Vault.id == dest_vault_id).first())
+                                     self.db.query(Vault).filter(Vault.id == source_file.vault_id).first(), dest)
             if why:
                 raise PermissionDeniedError(why)
         # Quota: the destination gains a full copy of the bytes, so enforce the SAME two limits every

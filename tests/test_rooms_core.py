@@ -3597,7 +3597,8 @@ def test_a_file_kept_from_people_from_outside_is_not_copied_or_moved_where_they_
     its own (a folder too), never into a vault people from outside open: a room-wide vault, read-only or not, or a
     channel with them in it. The room's admins and managers of the vault's own decide who a channel keeps out, and
     may. Out of the room nothing goes, as before. The words name neither vault's files nor people. Mutations: the
-    check dropped, the source's or the destination's reach not asked, the managers not let through: caught."""
+    check dropped, the source's or the destination's reach not asked, the managers not let through, the rule asked
+    again for each file of a copy within one vault: caught."""
     from app.services.vault_service import VaultService
     w = carrying
     secret = _stored_file(w, w.staff_v, w.bob, "terms.txt", b"internal terms")
@@ -3607,8 +3608,15 @@ def test_a_file_kept_from_people_from_outside_is_not_copied_or_moved_where_they_
     assert _carry(w, "copy", w.bob, secret, _own_vault(w, w.bob)) == R.STAYS_IN_ROOM
     assert "terms" not in R.KEPT_FROM_GUESTS and "Staff" not in R.KEPT_FROM_GUESTS
     # The same people, or fewer: another internal-only channel's vault, the same vault, a folder within it.
+    asked = []
+    real_refusal = R.copy_refusal
+    monkeypatch.setattr(R, "copy_refusal", lambda db, user, source, dest: (
+        asked.append((source.id, dest.id)), real_refusal(db, user, source, dest))[1])
     into_board = _carry(w, "copy", w.bob, secret, w.board_v)
     assert isinstance(into_board, uuid.UUID) and _contents(w, into_board, w.bob) == b"internal terms"
+    assert asked == [(w.staff_v, w.board_v)]
+    # Within one vault (a file, a folder and its files) nobody new is reached, and the rule is not even asked.
+    del asked[:]
     assert isinstance(_carry(w, "copy", w.bob, secret, w.staff_v), uuid.UUID)
     with w.factory() as db:
         service = VaultService(db, PermissionService(db))
@@ -3618,6 +3626,8 @@ def test_a_file_kept_from_people_from_outside_is_not_copied_or_moved_where_they_
     before = _files_in(w, w.staff_v)
     assert isinstance(_carry(w, "folder", w.bob, folder, w.staff_v, into), uuid.UUID)
     assert _files_in(w, w.staff_v) == before + 1                 # the folder's file, copied with it
+    assert asked == []
+    monkeypatch.setattr(R, "copy_refusal", real_refusal)
     # A move: the room's delete power refuses a member first; given it, the copy's own check still refuses.
     assert _carry(w, "move", w.bob, secret, w.one) not in (R.KEPT_FROM_GUESTS, None)
     with monkeypatch.context() as patched:
