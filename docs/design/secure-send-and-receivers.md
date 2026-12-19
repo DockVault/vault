@@ -684,7 +684,8 @@ deadline counts from the link's end, not from its upload (`app/core/upload_link_
 open, its expiry and the days after it (none for a link that never expires, which only an administrator's setting
 without `receiver_max_open_days` allows); revoked, by its owner or an administrator, or used up by its last upload,
 that moment and the days after it, for every file it holds, in the commit that ends it; extended, the new expiry and
-the days after it. The link's expiry passing needs no write: its files already carry that deadline. A link made
+the days after it. A file already past its deadline keeps it: it is gone to every read, and the sweep deletes it.
+The link's expiry passing needs no write: its files already carry that deadline. A link made
 before the setting keeps its files' deadlines until its next end, revocation or extension, which gives them the
 deadline above and turns its vault's expiry on at the number of days (the sweep deletes only from a vault whose
 expiry is on). The upload's stamp and an end or extension of the same link are not ordered against each other (no lock

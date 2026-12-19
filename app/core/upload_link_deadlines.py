@@ -12,6 +12,10 @@ stamped as it arrives; this module moves the stamps to the link's end:
   (ended); a file whose upload finished after the end gets the same from its own finish;
 * an extension moves them with the expiry (extended).
 
+Each moves the deadline of a file still before its deadline only: a file past it is gone to every read and waits for
+the sweep, and a later deadline must not bring it back (with the deployment's enforcement off as well, whose files
+past their deadline are deleted once it is on again).
+
 The link's expiry passing needs nothing: the files have that deadline already. Links made before the setting keep
 what they had until their next end, revocation or extension, which then gives their files the deadline above and
 turns their vault's expiry on at the number of days. Files of links that ended before keep the deadline they have.
@@ -41,9 +45,14 @@ def _expiry_on(db, receiver, days: int) -> None:
     receiver.retention_days = days
 
 
-def _stamp(db, receiver, deadline: Optional[datetime], file_id=None) -> int:
+def _stamp(db, receiver, deadline: Optional[datetime], now: datetime, file_id=None) -> int:
+    """``deadline`` for the files of ``receiver``'s vault (or ``file_id`` alone) that are not past their own at
+    ``now``: what has passed its deadline stays past it (file_expiry.expired_clause, the sweep's own test)."""
+    from sqlalchemy import not_
+
+    from app.core import file_expiry
     from app.core.models import File
-    q = db.query(File).filter(File.vault_id == receiver.vault_id)
+    q = db.query(File).filter(File.vault_id == receiver.vault_id, not_(file_expiry.expired_clause(now)))
     if file_id is not None:
         q = q.filter(File.id == file_id)
     return q.update({File.expires_at: deadline}, synchronize_session=False)
@@ -58,9 +67,9 @@ def after_upload(db, receiver, file_id, days: Optional[int], now: Optional[datet
     _expiry_on(db, receiver, days)
     if _ended(receiver, now):
         # This upload used the link up (or it ended while the upload finished): its end is now.
-        _stamp(db, receiver, now + timedelta(days=days))
+        _stamp(db, receiver, now + timedelta(days=days), now)
         return
-    _stamp(db, receiver, _open_deadline(receiver, days), file_id=file_id)
+    _stamp(db, receiver, _open_deadline(receiver, days), now, file_id=file_id)
 
 
 def ended(db, receiver, days: Optional[int], now: Optional[datetime] = None) -> int:
@@ -70,13 +79,13 @@ def ended(db, receiver, days: Optional[int], now: Optional[datetime] = None) -> 
         return 0
     now = now or datetime.utcnow()
     _expiry_on(db, receiver, days)
-    return _stamp(db, receiver, now + timedelta(days=days))
+    return _stamp(db, receiver, now + timedelta(days=days), now)
 
 
-def extended(db, receiver, days: Optional[int]) -> int:
+def extended(db, receiver, days: Optional[int], now: Optional[datetime] = None) -> int:
     """``receiver``'s expiry has just moved: every file it holds is deleted ``days`` after the new expiry. In the
     caller's transaction."""
     if not days:
         return 0
     _expiry_on(db, receiver, days)
-    return _stamp(db, receiver, _open_deadline(receiver, days))
+    return _stamp(db, receiver, _open_deadline(receiver, days), now or datetime.utcnow())

@@ -227,3 +227,40 @@ def test_the_two_numbers_of_days_are_whole_days_or_none(value, ok):
         else:
             with pytest.raises(ValueError):
                 receiver_policy.validate_settings({key: value})
+
+
+@pytest.mark.parametrize("enforced", [True, False])
+def test_a_file_past_its_deadline_keeps_it_when_the_link_is_extended_or_ends(people, monkeypatch, enforced):
+    """A file past its deadline is gone to every read and waits for the sweep: an extension, a revocation or the
+    upload that uses the link up moves the deadline of the link's other files, never that one's back into the
+    future. With the deployment's enforcement off as well, whose files past their deadline go once it is on."""
+    from app.core import file_expiry
+    tag = _personal_links(people.w, monkeypatch, people.mia)
+    monkeypatch.setattr(file_expiry, "enforcement_enabled", lambda: enforced)
+    made = _make(people.w, people.mia, tag, ttl_hours=72)
+    link = _link(people.w, made["id"])
+    passed, live = (_store(people.w, link["vault_id"], people.mia, 10) for _ in range(2))
+    gone_at = datetime.utcnow() - timedelta(hours=1)
+    files = people.w.md.tables["files"]
+    with people.w.engine.begin() as c:
+        c.execute(files.update().where(files.c.id == passed).values(expires_at=gone_at))
+
+    def deadline(file_id):
+        return _rows(people.w, "files", id=file_id)[0]["expires_at"]
+
+    later = link["expires_at"] + 2 * DAY
+    _extend(people.w, people.mia, made["id"], later)
+    assert _close(deadline(live), later + 10 * DAY, slack=timedelta(seconds=2))
+    assert deadline(passed) == gone_at, "an extension brought a file past its deadline back"
+
+    _revoke(people.w, people.mia, made["id"])
+    assert _close(deadline(live), datetime.utcnow() + 10 * DAY)
+    assert deadline(passed) == gone_at, "a revocation brought a file past its deadline back"
+
+    # An upload that finishes after the end gives every file the end's deadline: still not the one past it.
+    arrived = _store(people.w, link["vault_id"], people.mia, 10)
+    with people.w.factory() as db:
+        upload_link_deadlines.after_upload(db, db.get(m.Receiver, link["id"]), arrived, 10)
+        db.commit()
+    assert _close(deadline(arrived), datetime.utcnow() + 10 * DAY)
+    assert deadline(passed) == gone_at, "an upload after the end brought a file past its deadline back"
