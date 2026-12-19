@@ -286,10 +286,17 @@ def test_a_tab_never_told_leaves_the_session_signed_in_since_its_uploads_and_the
         late.goto("/")
         expect(late.locator("#dashboard-screen")).to_be_visible(timeout=15000)
     assert late.evaluate("() => authToken") == token
-    # Never told: its channel is closed, and it sends nothing until the test asks (its own timers stopped, and the
-    # reads of its loading answered, the welcome tour's check a moment after it among them: one still on its way, or
-    # sent, after the sign-out would meet the ended session at once).
-    late.evaluate("() => { clearInterval(notifPollTimer); _signOutChannel.close(); _signOutChannel = null; }")
+    # Never told: its channel is closed, and it sends nothing until the test asks: the reads of its loading are
+    # answered, the welcome tour's check a moment after it among them, and whatever the page asks for on its own from
+    # here on (the unread count each minute, the chats and calls asked again a moment after the live socket opens) is
+    # held. One still on its way, or sent, after the sign-out would meet the ended session at once.
+    late.evaluate("""() => {
+        const send = window.fetch;
+        window.testAsks = false;
+        window.fetch = (...request) => window.testAsks ? send(...request) : new Promise(() => {});
+        _signOutChannel.close();
+        _signOutChannel = null;
+    }""")
     late.wait_for_load_state("networkidle")
     mark_old(late)
     sign_out(page)
@@ -308,7 +315,7 @@ def test_a_tab_never_told_leaves_the_session_signed_in_since_its_uploads_and_the
 
     with late.expect_response(lambda r: r.request.method == "GET" and r.url.endswith("/users/me"),
                               timeout=15000) as answered:
-        late.evaluate("() => { apiRequest('/users/me').catch(() => {}); }")
+        late.evaluate("() => { window.testAsks = true; apiRequest('/users/me').catch(() => {}); }")
     assert answered.value.status == 401
     assert "clear-site-data" not in answered.value.all_headers(), answered.value.all_headers()
     # The tab signs out of the ended session and is replaced by a page that shows the sign-in screen once, saying
