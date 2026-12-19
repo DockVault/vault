@@ -454,7 +454,9 @@ def test_the_unpublished_release_is_declared_so_and_the_published_one_is_the_new
     matrix = _matrix()
     unpublished, published = matrix["versions"][rc.INTO], matrix["versions"][rc.PUBLISHED_AS]
     assert unpublished["notes"].startswith("Not published.") and unpublished["support"] == {"eol": True, "secure": True}
-    assert published["support"] == {"eol": False, "secure": True}
     assert published["released"] >= unpublished["released"]
     assert matrix["lines"]["0.38"]["security_fixes_until"] == published["released"]
-    assert max(matrix["versions"], key=rc._version_key) == rc.PUBLISHED_AS
+    newest = max(matrix["versions"], key=rc._version_key)
+    if newest == rc.PUBLISHED_AS:         # until a later release is declared, which may end its support
+        assert published["support"] == {"eol": False, "secure": True}
+    assert rc._version_key(newest) >= rc._version_key(rc.PUBLISHED_AS)
