@@ -1772,9 +1772,12 @@ def _open_reference(db, me, row) -> dict:
     try:
         conv, member = membership(db, conv.id, me.id)
     except ChatError as exc:
-        if exc.status == 404:
-            raise ChatError(404, FILE_NOT_FOUND)
-        raise
+        # Whatever the gate says (secure rooms turned off, a temporary credential or administrator, not in the
+        # channel), no such file, as for any other id; only the room's second factor is said, to someone in the
+        # channel, who signs in again with it.
+        if exc.status == 403 and exc.detail == rooms.SECOND_FACTOR:
+            raise
+        raise ChatError(404, FILE_NOT_FOUND)
     if _visible(db, me, member, conv.id).filter(ChatMessage.id == msg.id).first() is None:
         raise ChatError(404, FILE_NOT_FOUND)
     out = attachment_dict(row, written=msg.created_at, me_id=me.id)

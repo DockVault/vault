@@ -35,6 +35,7 @@ from test_rooms_core import (_add, _channel, _channel_vault, _chat_status, _clos
 from app.core import chat  # noqa: E402
 from app.core import chat_settings as cs  # noqa: E402
 from app.core import models as m  # noqa: E402
+from app.core import room_settings as rs  # noqa: E402
 from app.core import rooms as R  # noqa: E402
 
 pytestmark = pytest.mark.unit
@@ -329,12 +330,17 @@ def test_a_reference_opens_only_for_someone_who_reads_its_channel_now(channel):
     assert (opened["available"], opened["vault_id"], opened["file_id"], opened["vault_name"], opened["name"]) == (
         True, str(w.cvault), str(w.deck), "Channel files", "deck.pdf")
     assert opened["can_download"] is True and opened["sent"] is False and _open(w, w.ada, row.id)["sent"] is True
-    with w.factory() as db:                                         # a temporary credential, a temporary administrator
-        assert _chat_status(chat.open_attachment, db, _me(db, w.bob, temp=True), row.id)[0] == 403
+    # A temporary credential, a temporary administrator, secure rooms turned off: no such file, as for any id.
+    with w.factory() as db:
+        assert _chat_status(chat.open_attachment, db, _me(db, w.bob, temp=True), row.id) == NO_SUCH_FILE
     with w.factory() as db:
         bob = _me(db, w.bob)
         bob.admin_run_id = uuid.uuid4().hex
-        assert _chat_status(chat.open_attachment, db, bob, row.id)[0] == 403
+        assert _chat_status(chat.open_attachment, db, bob, row.id) == NO_SUCH_FILE
+    w.values[rs.ENABLED] = False
+    with w.factory() as db:
+        assert _chat_status(chat.open_attachment, db, _me(db, w.bob), row.id) == NO_SUCH_FILE
+    del w.values[rs.ENABLED]
     with w.factory() as db:                                         # the room asks for a second factor
         db.get(m.Room, w.rid).require_second_factor = True
         db.commit()
