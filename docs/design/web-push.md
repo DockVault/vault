@@ -154,6 +154,10 @@ data inventory and the README name it, and an administrator can turn it off for 
 
 ## 5. Decisions and limits
 
+- A notice that replaces an incoming call's under the same tag (an answer or a decline elsewhere, a missed call)
+  waits for that ring's notice while it is still on its way to the push service, at most 10 seconds, so it never
+  reaches a device before the ring (where the ring would stand again). The push services do not promise to deliver
+  in order; this keeps the order in which the vault hands them over.
 - A ring answered or declined elsewhere is not closed (a push that shows nothing is not possible: Safari ends a
   subscription that receives one); its notice is replaced, under the same tag and without a sound, by "Answered on
   another device" or "Declined on another device" (section 2).

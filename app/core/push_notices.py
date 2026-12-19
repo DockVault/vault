@@ -433,6 +433,7 @@ class Job(NamedTuple):
     video: bool = False
     queued: float = 0.0          # when it was handed over (time.monotonic()); 0: now
     skip_session: Optional[str] = None   # the sign-in that answered or declined: its devices are not told
+    counted: bool = False        # an incoming call's notice counted as on its way when it was handed over
 
 
 def _brand_name(db) -> str:
@@ -722,7 +723,56 @@ def _taken(host: str) -> None:
         _backoff.pop(host, None)
 
 
+# An incoming call's notice on its way (handed over, or being sent): the notices that replace it under the same tag
+# (an answer or a decline elsewhere, a missed call) wait for it, at most RING_WAIT_SECONDS, so they never reach a
+# device before it, and an answer or a decline finds the mark a ring that reached a device leaves. Per process; the
+# web server is one.
+RING_WAIT_SECONDS = web_push.SEND_TIMEOUT_SECONDS + 2
+_rings_lock = threading.Condition()
+_rings_on_way: dict = {}         # call id -> how many of its incoming call's notices are on their way
+
+
+def _ring_on_way(call_id: Optional[str], by: int) -> None:
+    if not call_id:
+        return
+    with _rings_lock:
+        left = _rings_on_way.get(call_id, 0) + by
+        if left > 0:
+            _rings_on_way[call_id] = left
+        else:
+            _rings_on_way.pop(call_id, None)
+            _rings_lock.notify_all()
+
+
+def _after_rings(call_id: Optional[str], seconds: Optional[float] = None) -> bool:
+    """Wait until no incoming call's notice of ``call_id`` is on its way, at most ``seconds``. Whether none is."""
+    if not call_id:
+        return True
+    end = time.monotonic() + (RING_WAIT_SECONDS if seconds is None else seconds)
+    with _rings_lock:
+        while _rings_on_way.get(call_id):
+            left = end - time.monotonic()
+            if left <= 0:
+                return False
+            _rings_lock.wait(left)
+    return True
+
+
 def deliver(job: Job, *, now: Optional[datetime] = None, send=None) -> dict:
+    """Send ``job``'s notices now: returns counts by outcome (see _deliver)."""
+    if job.kind == RING:
+        if not job.counted:
+            _ring_on_way(job.call_id, 1)
+        try:
+            return _deliver(job, now=now, send=send)
+        finally:
+            _ring_on_way(job.call_id, -1)
+    if job.kind in (ANSWERED, DECLINED, MISSED):
+        _after_rings(job.call_id)
+    return _deliver(job, now=now, send=send)
+
+
+def _deliver(job: Job, *, now: Optional[datetime] = None, send=None) -> dict:
     """Send ``job``'s notices now: returns counts by outcome. No database transaction is held while the push services
     are called: the devices and the notices are read in one short session, closed before the first send; a device
     whose service answered 404 or 410, or whose address the rule now refuses, is deleted afterwards in another.
@@ -826,7 +876,15 @@ def later(job: Job) -> None:
     try:
         if not job.recipients or not push_settings.enabled():
             return
-        _lane(_lane_of(job.kind)).put_nowait(job._replace(queued=_monotonic()))
+        counted = job.kind == RING and bool(job.call_id)
+        if counted:
+            _ring_on_way(job.call_id, 1)
+        try:
+            _lane(_lane_of(job.kind)).put_nowait(job._replace(queued=_monotonic(), counted=counted))
+        except BaseException:
+            if counted:
+                _ring_on_way(job.call_id, -1)
+            raise
     except queue.Full:
         print(f"⚠ push: the notice queue is full; a notice of kind {job.kind} was dropped")
     except Exception as exc:  # noqa: BLE001

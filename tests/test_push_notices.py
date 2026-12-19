@@ -1198,6 +1198,47 @@ def test_a_ring_never_waits_behind_a_group_calls_fan_out(lanes, monkeypatch):
         gate.set()
 
 
+def test_an_answer_or_a_missed_call_waits_for_the_incoming_calls_notice_on_its_way(lanes, monkeypatch):
+    """A slow push service is still taking the incoming call's notice when the person answers elsewhere, or the call
+    ends: the notice that replaces it waits for it, so it reaches the device after the ring, never before it (where
+    the ring would stand again under the same tag), and an answer is not lost for want of the ring's mark."""
+    w = lanes
+    _device(w, w.bob)
+    order, ringing, gate = [], threading.Event(), threading.Event()
+
+    def send(sub, body, **kw):
+        kind = json.loads(body.decode("utf-8"))["kind"]
+        if kind == "ring":
+            ringing.set()
+            gate.wait(5)
+        order.append(kind)
+        return wp.SENT
+
+    monkeypatch.setattr(wp, "send", send)
+    for after in (pn.ANSWERED, pn.MISSED):
+        order.clear()
+        ringing.clear()
+        gate.clear()
+        call = str(uuid.uuid4())
+        pn.later(pn.Job(pn.RING, str(w.cid), str(w.ada), (str(w.bob),), call_id=call))
+        assert ringing.wait(5)
+        pn.later(pn.Job(after, str(w.cid), str(w.ada), (str(w.bob),), call_id=call))
+        time.sleep(0.5)
+        assert order == [], "the notice that replaces the ring went before it"
+        gate.set()
+        _wait_for(lambda: len(order) == 2, f"the {after} notice was lost")
+        assert order == ["ring", after]
+
+
+def _wait_for(check, what, seconds=5):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if check():
+            return
+        time.sleep(0.05)
+    raise AssertionError(what)
+
+
 def test_stopping_the_lanes_sends_what_they_hold_and_waits_for_their_threads(lanes, monkeypatch):
     w = lanes
     browser, _, _ = _device(w, w.bob)
