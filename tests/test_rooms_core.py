@@ -1662,12 +1662,48 @@ def test_a_rooms_guest_the_provider_makes_one_of_the_vaults_own_takes_a_place_th
             else:
                 with pytest.raises(sso.Refusal) as refused:
                     sso.take_its_place(db, found)
-                assert refused.value.code == sso.ACCOUNT_LIMIT
+                # The refusal names the account, whose failed sign-in it is.
+                assert (refused.value.code, refused.value.detail) == (sso.ACCOUNT_LIMIT, "user_cap")
+                assert refused.value.about is user
                 db.rollback()
         with w.factory() as db:
             after = _me(db, uid)
             assert (after.role == m.RoleEnum.USER) is works and (after.room_guest is False) is works
             assert host_accounts.places_taken(db)[0] == taken + (1 if works else 0)
+
+
+def test_a_rooms_guest_kept_out_for_want_of_a_place_is_not_told_of_their_address_and_the_administrators_are(
+        deal, monkeypatch):
+    """A room's guest whose provider's groups would make them one of the vault's own, kept out because the plan has no
+    user place left: the account's owner is not told that someone used their address (they signed in themselves),
+    the vault's active administrators are told that the provider's groups need a place for that person, at most once
+    a day for a provider and an account. Mutations: the refusal without the account, the notice for an address used:
+    caught."""
+    import importlib
+    from app.api import sso_router
+    from app.services import sso_sign_in as sso
+    api = importlib.import_module("app.api.api_server")
+    w = deal
+    pid = _sso_provider(w)
+    sam = _person(w, "sam", role=m.RoleEnum.ADMIN, email="sam@vault.example")
+    _person(w, "gone", role=m.RoleEnum.ADMIN, active=False, email="gone@vault.example")
+    told = []
+    monkeypatch.setattr(api, "_notify_users", lambda ids, kind, **kw: told.append((sorted(ids), kind, kw)))
+    with w.factory() as db:
+        row = db.get(m.SsoProvider, pid)
+        eve = _me(db, w.eve)
+        sso_router._tell_of_a_sign_in_kept_out(db, row, sso.Refusal(sso.ACCOUNT_LIMIT, "user_cap", about=eve))
+        assert [ids for ids, _, _ in told] == [[str(sam)]]
+        _, kind, said = told[0]
+        assert kind == "sign_in_policy_change" and said["target"] == "#users" and said["once"] is True
+        assert said["title"].endswith("needs a user place") and "eve, a guest of a secure room" in said["body"]
+        assert said["dedup_prefix"].startswith(f"sso_kept_out:{pid}:") and said["dedup_prefix"].endswith(
+            f":{w.eve}:place")
+        assert "your email address" not in said["body"]
+        # A refusal that names nobody tells nobody, as before.
+        del told[:]
+        sso_router._tell_of_a_sign_in_kept_out(db, row, sso.Refusal(sso.ACCOUNT_LIMIT, "user_cap"))
+        assert told == []
 
 
 def test_a_rooms_guest_an_administrator_approves_through_the_provider_takes_a_place_the_plan_must_have(

@@ -1037,11 +1037,15 @@ def take_its_place(db, found: Resolution) -> None:
     if not found.created:
         if getattr(found.user, "_takes_a_place", False):
             # A room's guest the provider's groups made one of the vault's own (sso_groups.apply, _set_role) takes a
-            # user place now, judged here as every other path that does it judges it.
+            # user place now, judged here as every other path that does it judges it. Refused for want of one, the
+            # refusal names the account: it is that account's failed sign-in (its audit row), and the administrators
+            # are told that its provider's groups need a place (the router's notice of a sign-in kept out).
             try:
                 _api()._enforce_user_cap(db, written=True, signing_in=True)
             except HTTPException as refused:
-                raise Refusal(BUSY, PLACES_BUSY) if refused.status_code == 503 else Refusal(ACCOUNT_LIMIT, "user_cap")
+                if refused.status_code == 503:
+                    raise Refusal(BUSY, PLACES_BUSY)
+                raise Refusal(ACCOUNT_LIMIT, "user_cap", about=found.user)
         return
     invited_as = found.invitation.username if found.invitation is not None else None
     try:

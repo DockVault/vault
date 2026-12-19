@@ -1422,7 +1422,10 @@ def _tell_of_a_sign_in_kept_out(db, row, refusal) -> None:
       account is made, the owner links the provider from Your account, and where that account never confirmed the
       address the administrators are told as well;
     - the identity is linked, and its account is turned off or locked by an administrator: nobody is told (the
-      audit row names the account), as telling its owner to link a provider it is linked to would be false.
+      audit row names the account), as telling its owner to link a provider it is linked to would be false;
+    - a room's guest the provider's groups made one of the vault's own found no user place left under the plan: the
+      owner is not told (they signed in themselves, and nothing about their address is wrong), the administrators
+      are, who free a place or change what the provider's groups give (:func:`_tell_of_a_guest_without_a_place`).
 
     No email: the notice is not something a stranger at the provider may send at will. Never raises."""
     user = getattr(refusal, "about", None)
@@ -1432,6 +1435,9 @@ def _tell_of_a_sign_in_kept_out(db, row, refusal) -> None:
     label = (getattr(row, "label", None) or getattr(row, "name", None) or "a provider").strip()
     spoken = sso_freshness.spoken_label(row) or label     # what the owner's sentences call it
     key = f"sso_kept_out:{row.id}:{datetime.utcnow():%Y-%m-%d}"
+    if getattr(refusal, "code", None) == sso.ACCOUNT_LIMIT:
+        _tell_of_a_guest_without_a_place(db, label, user, key)
+        return
     try:
         detail = getattr(refusal, "detail", "") or ""
         if detail == sso.HELD_ACCOUNT:
@@ -1493,6 +1499,28 @@ def _tell_of_a_sign_in_kept_out(db, row, refusal) -> None:
                                   target="#users", dedup_prefix=f"{key}:{user.id}", once=True)
     except Exception as exc:  # noqa: BLE001
         log.info("sso kept-out notice skipped: %s", type(exc).__name__)
+
+
+def _tell_of_a_guest_without_a_place(db, label, user, key) -> None:
+    """A room's guest signed in through a provider whose groups make them one of the vault's own people, which takes a
+    user place, and the plan has none left: they were kept out, as they were. The administrators are told, at most
+    once a day for a provider and an account, that the provider's groups need a place for that person. Never
+    raises."""
+    try:
+        from app.core import setting_changes
+        from app.core.models import RoleEnum
+        admins = [str(a.id) for a in db.query(User).filter(User.role == RoleEnum.ADMIN).all() if a.is_active]
+        if admins:
+            _api()._notify_users(
+                admins, setting_changes.SIGN_IN_NOTICE_TYPE,
+                title=f"A sign-in through {label} needs a user place",
+                body=(f"{user.username}, a guest of a secure room, signed in through {label}, whose groups make them "
+                      "one of this vault's own people. That takes a user place, and the plan has none left, so they "
+                      "were not signed in and stay a guest. Free a place on the Users page, or change which of "
+                      f"{label}'s groups make someone one of this vault's own."),
+                target="#users", dedup_prefix=f"{key}:{user.id}:place", once=True)
+    except Exception as exc:  # noqa: BLE001
+        log.info("sso no-place notice skipped: %s", type(exc).__name__)
 
 
 # Why an owner's unlink is refused before anything is asked of the provider (the reasons of owners_unlink_refusal).
