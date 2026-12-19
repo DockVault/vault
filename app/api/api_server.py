@@ -4008,7 +4008,8 @@ def _enforce_vault_count(db: Session, owner: User, *, past: bool = False) -> Non
                                                  actor=owner, ended=account_limits.ended_link_vaults(db, owner.id)))
 
 
-def _create_in_turn(db: Session, owner: User, size: int, vault_type: str = "standard", counted: bool = True) -> dict:
+def _create_in_turn(db: Session, owner: User, size: int, vault_type: str = "standard", counted: bool = True,
+                    with_vault=None) -> dict:
     """VaultService.create_vault's hooks for a vault of ``size`` bytes that ``owner`` funds: ``recheck``, in the
     insert's transaction just before the vault is added, takes the owner's turn (app/core/account_limits.py,
     take_vault_turn) and asks the vault count (409, as _enforce_vault_count) and the allocation budget (400, as
@@ -4018,7 +4019,8 @@ def _create_in_turn(db: Session, owner: User, size: int, vault_type: str = "stan
     them. ``counted`` False (an upload link's drop vault under the personal profile, not counted while its link is
     live: account_limits.drop_vaults_counted): the count is asked under the turn as the early answer asks it, refusing
     only an owner already past it (more vaults counted than it), so links ended one after another add no vault past
-    it; the budget is asked as for any vault.
+    it; the budget is asked as for any vault. ``with_vault``: more to write with the vault, in the same transaction,
+    after the grant (an upload link's row, so its vault never stands without it).
 
     For a zero-knowledge vault (``vault_type``) the recheck also reads again, under the turn, whether the owner's
     account still includes zero-knowledge vaults (400, as _resolve_vault_type_for_create): a change of it takes the
@@ -4045,9 +4047,11 @@ def _create_in_turn(db: Session, owner: User, size: int, vault_type: str = "stan
             db.rollback()
             raise
 
-    def with_vault(vault):
+    def write_with_vault(vault):
         _write_vault_grant(db, vault, owner.id, size)
-    return {"recheck": recheck, "with_vault": with_vault}
+        if with_vault is not None:
+            with_vault(vault)
+    return {"recheck": recheck, "with_vault": write_with_vault}
 
 
 def _take_allocation_turn(db: Session, actor: User) -> None:
@@ -19699,9 +19703,8 @@ async def create_receiver(
         raise HTTPException(status_code=400,
                             detail="Choose a total size for this upload link (max_total_bytes).")
     _enforce_vault_size(db, current_user, int(total_bytes))
-    # The owner's message is checked here, with the rest of the request, and not where the row is
-    # built: the drop vault below is committed first, so a message refused after it would leave a
-    # vault with no link, in the owner's list and counting against their vault cap, on every retry.
+    # The owner's message is checked here, with the rest of the request, before the drop vault and the
+    # link's row are written together below.
     message = _link_message(payload.message)
 
     password_hash = hash_password(pol["secret_value"]) if pol["secret_value"] is not None else None
@@ -19720,7 +19723,22 @@ async def create_receiver(
         raise HTTPException(status_code=500, detail="Could not allocate a link token; try again.")
 
     # Create the dedicated Standard vault (random name; the owner-facing label lives on the receiver
-    # row), funded entirely by a single owner grant.
+    # row), funded entirely by a single owner grant. The link's row is written with the vault, in the
+    # one transaction that writes the vault and its grant: a process stopped between two commits would
+    # leave a vault with no link, in the owner's list and counted against them.
+    made = {}
+
+    def _link_row(vault):
+        made["receiver"] = Receiver(
+            owner_id=current_user.id, vault_id=vault.id, tag_id=tag.id, label=(payload.label or None),
+            kind=pol["kind"], token_hash=token_hash, token_len=pol["token_len"],
+            secret_kind=pol["secret_kind"], password_hash=password_hash, envelope=None,
+            expires_at=expires_at, max_uploads=pol["max_uploads"],
+            max_file_bytes=pol["max_file_bytes"], max_total_bytes=int(total_bytes),
+            retention_days=pol["retention_days"], message=message)
+        db.add(made["receiver"])
+        db.flush()
+
     vault_service = VaultService(db, PermissionService(db))
     try:
         vault = vault_service.create_vault(
@@ -19730,26 +19748,18 @@ async def create_receiver(
             vault_type="standard",
             size_limit=int(total_bytes),
             expire_files_after_days=pol["retention_days"],
-            # The vault count and the budget asked again in the owner's turn, the grant written with the vault.
-            **_create_in_turn(db, current_user, int(total_bytes), counted=counted),
+            # The vault count and the budget asked again in the owner's turn; the grant and the link's
+            # row written with the vault.
+            **_create_in_turn(db, current_user, int(total_bytes), counted=counted, with_vault=_link_row),
         )
-    except (ValueError, IntegrityError):
-        db.rollback()
-        raise HTTPException(status_code=500, detail="Could not create the upload-link vault.")
-
-    receiver = Receiver(
-        owner_id=current_user.id, vault_id=vault.id, tag_id=tag.id, label=(payload.label or None),
-        kind=pol["kind"], token_hash=token_hash, token_len=pol["token_len"],
-        secret_kind=pol["secret_kind"], password_hash=password_hash, envelope=None,
-        expires_at=expires_at, max_uploads=pol["max_uploads"],
-        max_file_bytes=pol["max_file_bytes"], max_total_bytes=int(total_bytes),
-        retention_days=pol["retention_days"], message=message)
-    db.add(receiver)
-    try:
-        db.commit()
     except IntegrityError:
+        # The token's unique index: another link took it since it was checked above.
         db.rollback()
         raise HTTPException(status_code=409, detail="Link token collision; please try again.")
+    except ValueError:
+        db.rollback()
+        raise HTTPException(status_code=500, detail="Could not create the upload-link vault.")
+    receiver = made["receiver"]
     db.refresh(receiver)
     try:
         AuditLogger(db).log_action(
