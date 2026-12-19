@@ -1009,6 +1009,51 @@ def test_a_message_and_a_call_return_while_a_push_service_hangs(lanes, monkeypat
         gate.set()
 
 
+def test_a_muted_group_gets_no_notice_of_its_calls_but_a_two_person_call_still_rings(push):
+    """Mute holds for a group call's start and its end, as for messages; the person a two-person call rings is told
+    whatever the mute, as their page rings."""
+    w = push
+    bob, _, _ = _device(w, w.bob)
+    dee, _, _ = _device(w, w.dee)
+    with _db(w) as db:
+        chat.set_muted(db, _me(db, w.dee), w.gid, True)
+        chat.set_muted(db, _me(db, w.bob), w.cid, True)
+        db.commit()
+    group, call = str(uuid.uuid4()), str(uuid.uuid4())
+    for kind in (pn.GROUP_STARTED, pn.GROUP_MISSED):
+        _deliver(w, pn.Job(kind, str(w.gid), str(w.ada), (str(w.bob), str(w.dee)), call_id=group))
+    for kind in (pn.RING, pn.MISSED):
+        _deliver(w, pn.Job(kind, str(w.cid), str(w.ada), (str(w.bob),), call_id=call))
+    assert _to(w, dee) == []
+    assert [n["kind"] for n in _to(w, bob)] == ["group_started", "group_missed", "ring", "missed"]
+
+
+def test_a_groups_call_starting_again_and_again_tells_each_member_once_in_a_few_minutes(push):
+    w = push
+    bob, _, _ = _device(w, w.bob)
+    for _ in range(3):                                         # start, leave, start again: a new call each time
+        _deliver(w, pn.Job(pn.GROUP_STARTED, str(w.gid), str(w.ada), (str(w.bob),), call_id=str(uuid.uuid4())))
+    _deliver(w, pn.Job(pn.GROUP_STARTED, str(w.cid), str(w.ada), (str(w.bob),), call_id=str(uuid.uuid4())))
+    assert len(_to(w, bob)) == 2                               # once for each conversation
+    w.redis.now += pn.GROUP_START_EVERY + 1
+    _deliver(w, pn.Job(pn.GROUP_STARTED, str(w.gid), str(w.ada), (str(w.bob),), call_id=str(uuid.uuid4())))
+    assert len(_to(w, bob)) == 3
+
+
+def test_the_marks_of_a_calls_notices_last_only_as_long_as_the_call(push):
+    w = push
+    _device(w, w.bob)
+    call, group = str(uuid.uuid4()), str(uuid.uuid4())
+    for kind in (pn.RING, pn.MISSED):
+        _deliver(w, pn.Job(kind, str(w.cid), str(w.ada), (str(w.bob),), call_id=call))
+    for kind in (pn.GROUP_STARTED, pn.GROUP_MISSED):
+        _deliver(w, pn.Job(kind, str(w.gid), str(w.ada), (str(w.bob),), call_id=group))
+    lives = {k.split(":")[1] + ":" + k.split(":")[2]: round(t - w.redis.now) for k, t in w.redis.keys.items()}
+    assert lives == {"once:ring": pn.ONCE_RING_SECONDS, "once:missed": pn.ONCE_END_SECONDS,
+                     "group:" + str(w.bob): pn.GROUP_START_EVERY, "once:group_missed": pn.ONCE_END_SECONDS}
+    assert pn.ONCE_RING_SECONDS >= pn.TTL_RING and max(lives.values()) <= 300
+
+
 def test_the_readme_and_the_data_inventory_name_the_push_services_the_vault_sends_to():
     from pathlib import Path
     root = Path(__file__).resolve().parents[1]

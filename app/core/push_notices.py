@@ -10,9 +10,11 @@ conversation the chat nudges, the people a call rings), and never to the person 
 
 - an incoming call (two people), to the person rung, while none of their pages is in front of them (urgency high,
   kept by the push service only while the call rings);
-- a group call started, to its conversation's members, the same way; none for a secure room's channel;
+- a group call started, to its conversation's members who have not muted it, the same way, at most once in
+  GROUP_START_EVERY for each conversation and person; none for a secure room's channel;
 - a missed call: a two-person call that ended unanswered (the caller hung up, or nobody answered), to the person
-  rung, and a group call that ended, to the members who never joined it;
+  rung (whatever the mute, as the ring), and a group call that ended, to the members who never joined it and have not
+  muted the group;
 - a new message, to the conversation's members who have not muted it, while none of their pages is in front of them,
   at most one per conversation per person in RATE_SECONDS; the notice replaces the one before it on the device.
 
@@ -58,6 +60,14 @@ HERE_KEY = "push:here:"
 HERE_MOST_PAGES = 50
 RATE_KEY = "push:rate:"
 ONCE_KEY = "push:once:"
+# A group call's start is told to each member at most once in GROUP_START_EVERY seconds for each conversation, so
+# starting and leaving calls in a loop cannot ring a group's phones again and again.
+GROUP_START_KEY = "push:group:"
+GROUP_START_EVERY = 300
+# How long the mark that a call's notice went to a person is kept: as long as the call can still ring, and a little
+# for the notice of its end, which each call sends once.
+ONCE_RING_SECONDS = 60
+ONCE_END_SECONDS = 120
 # The person's choice to leave names out of their notices, in their preferences (app/api/api_server.py keeps it).
 HIDE_NAMES_PREF = "push_hide_names"
 TTL_RING = 45
@@ -457,9 +467,10 @@ def _devices(db, user_ids, now: datetime, *, second_factor_only: bool):
 
 def candidates(db, job: Job) -> list:
     """The ids (strings) of ``job``'s recipients who may get its notice at all: never the actor, never someone who
-    muted the conversation (a message)."""
+    muted the conversation (a message, a group call's start or its end). A two-person call rings the person called
+    whatever the mute, as their page does."""
     people = list(dict.fromkeys(str(r) for r in job.recipients if r is not None and str(r) != str(job.actor_id)))
-    if job.kind == MESSAGE and people:
+    if job.kind in (MESSAGE, GROUP_STARTED, GROUP_MISSED) and people:
         muted = _muted(db, job.conversation_id, people)
         people = [p for p in people if p not in muted]
     return people
@@ -467,14 +478,17 @@ def candidates(db, job: Job) -> list:
 
 def due(job: Job, uid: str, now_s: Optional[float] = None) -> bool:
     """Whether ``uid``, who has a device for it, gets ``job``'s notice now: not while a page of theirs is in front of
-    them (all but a missed call), each conversation at most once in RATE_SECONDS for a message, each call once for
-    each person and kind."""
+    them (all but a missed call), each conversation at most once in RATE_SECONDS for a message and in
+    GROUP_START_EVERY for a group call's start, each call once for each person and kind."""
     if job.kind in (MESSAGE, RING, GROUP_STARTED) and someone_here(uid, now_s):
         return False
     if job.kind == MESSAGE:
         return _first_in(f"{RATE_KEY}{uid}:{job.conversation_id}", RATE_SECONDS)
+    if job.kind == GROUP_STARTED:
+        return _first_in(f"{GROUP_START_KEY}{uid}:{job.conversation_id}", GROUP_START_EVERY)
     if job.call_id:
-        return _first_in(f"{ONCE_KEY}{job.kind}:{job.call_id}:{uid}", TTL_MISSED)
+        seconds = ONCE_RING_SECONDS if job.kind == RING else ONCE_END_SECONDS
+        return _first_in(f"{ONCE_KEY}{job.kind}:{job.call_id}:{uid}", seconds)
     return True
 
 

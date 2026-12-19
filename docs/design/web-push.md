@@ -21,12 +21,17 @@ Microsoft's for Edge on Windows).
   shows notices only for a web app on the Home Screen); the vault has a web app manifest (`/manifest.webmanifest`, the
   brand's name and logo) for that.
 - **Notices.**
-  - An incoming call, to the person rung (two-person calls) and to a group conversation's members when a group call
-    starts: "<name> · Incoming call" / "Incoming video call" / "Group call started". Urgent, and kept by the push
-    service only while the call rings (45 seconds; 2 minutes for a group call).
+  - An incoming call, to the person rung (two-person calls) and to a group conversation's members who have not muted
+    it when a group call starts: "<name> · Incoming call" / "Incoming video call" / "Group call started". Urgent, and
+    kept by the push service only while the call rings (45 seconds; 2 minutes for a group call). A group's start is
+    told to each member at most once in 5 minutes for each conversation, so starting and leaving calls in a loop
+    cannot ring the group's phones again and again.
   - A missed call: a two-person call the person did not answer (nobody answered, or the caller hung up first), and a
-    group call that ended, to the members who never joined it: "<name> · Missed call" / "Missed group call". It
-    replaces the incoming call's notice (same tag).
+    group call that ended, to the members who never joined it and have not muted the group: "<name> · Missed call" /
+    "Missed group call". It replaces the incoming call's notice (same tag).
+  - Mute: a muted conversation gets no notice of its messages, of its group calls starting, or of a group call
+    missed. A two-person call rings the person called whatever the mute, as their page does, and its missed call is
+    told the same way.
   - A new message, to the conversation's members who have not muted it: "<name> · New message" (or "New message in a
     group"; a group's name is sealed at rest and never sent). At most one a minute for each conversation and person;
     each replaces the one before it (one tag per conversation).
