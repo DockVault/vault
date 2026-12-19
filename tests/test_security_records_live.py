@@ -186,9 +186,11 @@ def test_a_record_the_database_refuses_never_costs_the_audit_row_or_the_answer(t
 # Inside the web container, on the application's own engine: the statement that looks up the name a failed
 # sign-in typed (as an account's, or as a temporary credential's) fails once at the server, as one waiting past
 # the connections' lock timeout behind a change to its table does. On PostgreSQL that aborts the transaction the
-# failure's audit row is written in, unless the lookup ran under a savepoint of it.
+# failure's audit row is written in, unless the lookup ran under a savepoint of it. The statement is known by its
+# table and by the function that asks (app/services/audit_logger.py), whatever the rest of its words.
 _LOOKUP_FAILS = r'''
 import json
+import traceback
 from datetime import datetime
 from sqlalchemy import event
 from app.core.database import SessionLocal, _require_engine
@@ -201,16 +203,16 @@ armed = []
 
 @event.listens_for(_require_engine(), "before_cursor_execute", retval=True)
 def _fail_once(conn, cursor, statement, parameters, context, executemany):
-    if armed and armed[0] in statement:
+    if armed and armed[0] in statement and any(frame.name == armed[1] for frame in traceback.extract_stack()):
         armed.clear()
         return LOCK_TIMEOUT, {}
     return statement, parameters
 
 out = {}
-for case, name, marker in CASES:
+for case, name, table, asks in CASES:
     start = datetime.utcnow()
     db = SessionLocal()
-    armed[:] = [marker]
+    armed[:] = [table, asks]
     try:
         record_id = AuditLogger(db).log_login_failure(name, "198.51.100.61", "Invalid credentials")
         answer = "answered"
@@ -232,11 +234,12 @@ print("OUTCOME=" + json.dumps(out))
 
 def test_a_lookup_that_fails_never_costs_the_audit_row_or_the_answer(temp_user):
     account, credential = temp_user["_username"], unique("temp_gone")
-    cases = [("account", account, "ORDER BY CASE"), ("credential", credential, "FROM temporary_credentials")]
+    cases = [("account", account, "FROM users", "account_named"),
+             ("credential", credential, "FROM temporary_credentials", "credential_named")]
     r = in_api_container(f"CASES = {cases!r}\n" + _LOOKUP_FAILS)
     out = json.loads([line for line in r.stdout.splitlines() if line.startswith("OUTCOME=")][-1][len("OUTCOME="):])
     try:
-        for case, name, _marker in cases:
+        for case, name, _table, _asks in cases:
             # The lookup's statement did fail; the failure was answered all the same, with its audit row and
             # its security record.
             assert out[case] == {"failed": True, "answer": "answered", "rows": 1, "record": name}, (case, out)
