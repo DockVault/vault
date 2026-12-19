@@ -11157,13 +11157,25 @@ function appSocketRetryDelay(retries, random) {
 }
 
 // Tell the page how the socket is doing: the "dockvault:socket" event with detail.state one of
-// connecting, open, closed or error, and the latest in window.dockvaultSocketState for a page opened
-// later. The Activity page shows "Delayed" and polls faster while it is not open.
+// connecting, open (the server took its token: appSocketSignedIn), closed or error, and the latest in
+// window.dockvaultSocketState for a page opened later. The Activity page shows "Delayed" and polls faster while it
+// is not open.
 function setAppSocketState(state) {
     window.dockvaultSocketState = state;
     try {
         window.dispatchEvent(new CustomEvent('dockvault:socket', { detail: { state: state } }));
     } catch (_) { /* a listener's fault is not the socket's */ }
+}
+
+// The server took the token of the socket's first message: it says so with a "connected" frame, and sends nothing
+// before it (a token it refuses, of a session that has ended, gets an error frame and a close). Only now is the
+// socket open for the page, so what the modules fetch on an open (the chat, calls and group calls ask again for what
+// may have been missed) is never sent with a token the server refuses. An open that follows an unplanned close (a
+// try after it): what was published meanwhile is fetched again; the first open of a sign-in has nothing to catch up.
+function appSocketSignedIn() {
+    appSocketOpenedAt = Date.now();
+    setAppSocketState('open');
+    if (appSocketRetries > 0) appSocketCatchUpSoon();
 }
 
 // Schedule at most ONE pending reconnect. Any newer schedule (or a direct connect) cancels the prior
@@ -11222,17 +11234,18 @@ function connectAppSocket() {
             if (appSocket !== ws) return;   // superseded by a newer connect
             clearTimeout(appSocketReconnectTimer);
             appSocketReconnectTimer = null;
-            appSocketOpenedAt = Date.now();
-            setAppSocketState('open');
-            // The token goes in the first message, never the URL (logs, history, Referer).
+            // The token goes in the first message, never the URL (logs, history, Referer). The socket is open for
+            // the page once the server has taken it (appSocketSignedIn).
             if (authToken) ws.send(JSON.stringify({ type: 'auth', token: authToken }));
-            // An open that follows an unplanned close (a try after it): what was published meanwhile is fetched
-            // again. The first open of a sign-in has nothing to catch up.
-            if (appSocketRetries > 0) appSocketCatchUpSoon();
         };
         ws.onmessage = (event) => {
             try {
-                handleSocketFrame(JSON.parse(event.data));
+                const frame = JSON.parse(event.data);
+                if (frame && frame.type === 'connected') {
+                    if (appSocket === ws) appSocketSignedIn();
+                    return;
+                }
+                handleSocketFrame(frame);
             } catch (error) {
                 console.error('Failed to read a socket frame:', error);
             }

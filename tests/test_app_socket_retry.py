@@ -14,7 +14,9 @@ A catch-up frame, which the server sends once its subscription stands again afte
 again what lost frames would have refreshed: once, at a random moment within thirty seconds, with the socket left as
 it is; frames that come while it waits add nothing, and signing out cancels it. A socket that opens after an unplanned
 close (any open after a try: a socket closed for falling behind, a server restart, a network drop, a refusal) arms the
-same fetch; the first open of a sign-in does not. The run tells the two kinds of timer apart: the reconnect's
+same fetch; the first open of a sign-in does not. A socket is open for the page (the "dockvault:socket" state, the
+catch-up) only once the server's "connected" frame says it took the token: one refused, of a session that ended,
+never is. The run tells the two kinds of timer apart: the reconnect's
 (live, fire) and the catch-up's (catchUpWaits, fireCatchUp), each at most one pending. What it fetches
 (``appSocketCatchUp``, just after the section) is run on its own with stand-ins for what it calls, and so is what the
 Activity page does with it (``onCatchUp`` and ``catchUp`` of ``static/js/activity.js``): a page hidden or paused then
@@ -54,7 +56,9 @@ class FakeSocket {
 FakeSocket.CONNECTING = 0; FakeSocket.OPEN = 1; FakeSocket.CLOSING = 2; FakeSocket.CLOSED = 3;
 global.WebSocket = FakeSocket;
 global.CustomEvent = class { constructor(type, init) { this.type = type; this.detail = init && init.detail; } };
-global.window = { location: { protocol: 'http:', host: 'vault.test' }, dispatchEvent() { return true; } };
+const states = [];                      // the socket's states the page was told (dockvault:socket)
+global.window = { location: { protocol: 'http:', host: 'vault.test' },
+                  dispatchEvent(e) { if (e.type === 'dockvault:socket') states.push(e.detail.state); return true; } };
 let clock = 1000000;
 Date.now = () => clock;
 let randomIs = null;                     // null: Node's own
@@ -75,10 +79,11 @@ function closeCurrent(event) {          // the server closes the current socket
     ws.readyState = FakeSocket.CLOSED;
     if (event === undefined) ws.onclose(); else ws.onclose(event);
 }
-function openCurrent() {                 // the current socket opens
+function openCurrent() {                 // the current socket opens, and the server takes its token
     const ws = current();
     ws.readyState = FakeSocket.OPEN;
     ws.onopen();
+    ws.onmessage({ data: JSON.stringify({ type: 'connected', message: 'Connected' }) });
 }
 // The pending reconnect timers (live) and catch-up timers (catchUpWaits), told apart by the catch-up's own handle.
 const reconnects = () => timers.filter(t => t.live && t.id !== appSocketCatchUpTimer);
@@ -310,6 +315,35 @@ for (const [name, code] of [['1013', 1013], ['4429', 4429]]) {
 }
 closeAppSocket();
 
+// A socket whose token the server refuses (a session that has ended: an error frame, then a close) is never open to
+// the page and arms no catch-up, after an unplanned close as well: nothing the page fetches on an open is sent with
+// that token. The server's "connected" frame, sent once it has taken the token, opens it.
+randomIs = 0.5;
+connectAppSocket();
+openCurrent();
+closeCurrent({ code: 1006 });
+fire();
+states.length = 0;
+const refusedToken = current();
+refusedToken.readyState = FakeSocket.OPEN;
+refusedToken.onopen();
+refusedToken.onmessage({ data: JSON.stringify({ type: 'error', message: 'Session has been terminated.' }) });
+out.refused_token = { states: states.slice(), catchUp: catchUpWaits(), sent: Array.from(refusedToken.sent,
+                                                                                         x => JSON.parse(x).type) };
+closeCurrent({ code: 1008 });
+out.refused_token_closed = states.slice();
+fire();
+states.length = 0;
+openCurrent();
+out.taken_token = { states: states.slice(), catchUp: catchUpWaits().length };
+// A "connected" frame of a socket already replaced opens nothing.
+const replaced = current();
+connectAppSocket();
+states.length = 0;
+replaced.onmessage({ data: JSON.stringify({ type: 'connected' }) });
+out.replaced_connected = states.slice();
+closeAppSocket();
+
 process.stdout.write(JSON.stringify(out));
 """
 
@@ -383,6 +417,17 @@ def test_a_socket_that_stayed_open_half_a_minute_starts_again_from_the_shortest_
     assert out["after_a_short_open"] == [16000], out
     assert out["after_a_steady_open"] == [2000], out
     assert out["auth_sent"] == ["auth"], out
+
+
+def test_the_socket_is_open_for_the_page_only_once_the_server_has_taken_its_token():
+    """chat.js, calls.js and group_calls.js ask again for what they may have missed when the socket opens, and the
+    page fetches what a reopened socket missed: with the token of a session that has ended, those requests were
+    refused and signed the tab out from under whatever else it was doing."""
+    out = _run(_section())
+    assert out["refused_token"] == {"states": [], "catchUp": [], "sent": ["auth"]}, out
+    assert out["refused_token_closed"] == ["closed"], out
+    assert out["taken_token"] == {"states": ["open"], "catchUp": 1}, out
+    assert out["replaced_connected"] == [], out
 
 
 def test_after_a_long_open_the_tries_that_never_open_keep_growing():
