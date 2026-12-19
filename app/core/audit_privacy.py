@@ -287,8 +287,9 @@ _IDENTIFIER_KEYS = (
     "since", "until",
     # a fault of the response filter (app/core/response_tripwire.py): the fixed name of the stage it failed at
     "stage",
-    # the chat: a call's id and length in seconds, the files a message sent (ids) and the file each copy came from
-    "call_id", "seconds", "file_ids", "source_file_id",
+    # the chat: a call's id and length in seconds, the files a message sent (ids) and the file each copy came from, and
+    # the message that points at files of a room's vaults
+    "call_id", "seconds", "file_ids", "source_file_id", "message_id",
     # an account deleted with its main vault: the vault row is marked as the main vault, and the account it went with
     "main_vault", "with_account",
     # secure rooms: a room's guest maximum, whether a person added is from outside, the overseer mark a member was

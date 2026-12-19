@@ -231,6 +231,8 @@ ACTIONS: Tuple[AuditAction, ...] = (
     AuditAction("chat_left", "chat", "Left a group chat", "info"),
     AuditAction("chat_message_deleted", "chat", "Message deleted for everyone", "info"),
     AuditAction("chat_files_sent", "chat", "Files sent in a chat", "notice"),
+    # A message in a secure room's channel that points at files of the room's vaults (no copy is made).
+    AuditAction("chat_files_referenced", "chat", "Room files added to a message", "info"),
     AuditAction("chat_file_delivered", "chat", "File delivered through a chat", "info"),
     AuditAction("chat_call", "chat", "Call", "info"),
     AuditAction("chat_group_call", "chat", "Group call", "info"),

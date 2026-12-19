@@ -1,26 +1,61 @@
-"""A chat's file rows keep the id of the file they were sent with (app/core/chat.py), and the start adds what a
-reference to a file needs before it builds the kept tables (app/api/api_server.py).
+"""Files in a secure room's channel, offline on a real database (app/core/chat.py, app/api/chat_router.py).
 
-What only PostgreSQL shows is tests/test_chat_references_pg.py's.
+In a channel a message carries no copy: it points at a file of the room's vaults where the file is (a ``ref`` row,
+held by the sender, with the file's id kept in ``sent_file_id``), and everyone who reads the channel sees it.
+
+  * what may be pointed at: a file of the channel's own vault or of a room-wide vault of the same room, which the
+    sender may read, live and without a password of its own; anything else is "No such file.", in the same words
+    whatever the reason; the switch, the limit and a closed room as for any message;
+  * the list: every reader of the channel sees the card, may download only what the room lets them download, and the
+    room is asked once per vault, however many cards;
+  * opening one asks what reading the channel asks, and says where the file is now;
+  * the route asks no second factor for a channel's files, and whether the caller is in the conversation first;
+  * a file sent in a chat keeps the id it pointed at on the sender's row and on each copy.
+
+What a legal hold keeps of them, the lock that keeps a file until its message is written, and the start's statements
+are tests/test_chat_references_pg.py's, on a real PostgreSQL.
 """
 import ast
 import uuid
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 
 from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
 
 from test_host_accounts import world  # noqa: E402,F401
-from test_rooms_core import _me, _own_vault, place  # noqa: E402,F401
+from test_rooms_core import (_add, _channel, _channel_vault, _chat_status, _close, _me, _own_vault, _room,  # noqa: E402
+                             _signed, _vault_of, deal, place)  # noqa: F401
 
 from app.core import chat  # noqa: E402
+from app.core import chat_settings as cs  # noqa: E402
 from app.core import models as m  # noqa: E402
+from app.core import rooms as R  # noqa: E402
 
 pytestmark = pytest.mark.unit
+
+NO_SUCH_FILE = (404, "No such file.")
+
+
+@pytest.fixture
+def channel(deal, monkeypatch):  # noqa: F811
+    """A channel of ada's room with bob and eve (from outside), its vault, and a room-wide vault, a file in each;
+    the chat's settings as ``channel.chat`` gives them."""
+    w = deal
+    w.chat = {}
+    real = cs.value
+    monkeypatch.setattr(cs, "value", lambda key: w.chat[key] if key in w.chat else real(key))
+    w.cid = _channel(w, w.rid, w.ada, people=[w.bob, w.eve])
+    w.cvault, _made = _channel_vault(w, w.rid, w.ada, w.cid)
+    w.rvault = _vault_of(w, w.rid, w.ada)
+    w.deck = _file(w, w.cvault, "deck.pdf")
+    w.terms = _file(w, w.rvault, "terms.pdf")
+    return w
 
 
 def _file(w, vault_id, name="file.pdf", *, size=5, mime="application/pdf", folder=None, **columns):
@@ -32,12 +67,313 @@ def _file(w, vault_id, name="file.pdf", *, size=5, mime="application/pdf", folde
     return fid
 
 
+def _post(w, who, cid, files, text="see this"):
+    with w.factory() as db:
+        return chat.post(db, _me(db, who), cid, text, files=[(str(v), str(f)) for v, f in files]).message.id
+
+
+def _cards(w, who, cid, message_id):
+    with w.factory() as db:
+        page = chat.page(db, _me(db, who), cid)["messages"]
+    (msg,) = [x for x in page if x["id"] == str(message_id)]
+    return msg["files"]
+
+
 def _rows(w, **where):
     with w.factory() as db:
         return db.query(m.ChatAttachment).filter_by(**where).order_by(m.ChatAttachment.position).all()
 
 
+def _messages(w, cid):
+    with w.factory() as db:
+        return db.query(m.ChatMessage).filter(m.ChatMessage.conversation_id == cid,
+                                              m.ChatMessage.kind == "text").count()
+
+
+def _open(w, who, attachment_id, **marks):
+    with w.factory() as db:
+        user = _me(db, who)
+        for key, value in marks.items():
+            setattr(user, key, value)
+        return chat.open_attachment(db, user, attachment_id)
+
+
+# --------------------------------------------------------------------------- what a message may point at
+
+def test_a_channels_message_points_at_the_rooms_files_where_they_are_for_everyone_in_the_channel(channel):
+    w = channel
+    mid = _post(w, w.ada, w.cid, [(w.cvault, w.deck), (w.rvault, w.terms)])
+    rows = _rows(w, message_id=mid)
+    assert [(r.state, r.holder_id, r.vault_id, r.file_id, r.sent_file_id, r.position) for r in rows] == [
+        ("ref", w.ada, w.cvault, w.deck, w.deck, 0), ("ref", w.ada, w.rvault, w.terms, w.terms, 1)]
+    assert all(r.reason is None and r.source_file_id is None for r in rows)
+    with w.factory() as db:
+        assert db.query(m.SharedItem).count() == 0                  # nobody is given anything
+    for who in (w.ada, w.bob, w.eve):
+        cards = _cards(w, who, w.cid, mid)
+        assert [(c["name"], c["state"], c["available"], c["can_download"], c["file_id"], c["vault_label"])
+                for c in cards] == [("deck.pdf", "ref", True, True, str(w.deck), "Channel files"),
+                                    ("terms.pdf", "ref", True, True, str(w.terms), "Deal papers")]
+        assert [c["sent"] for c in cards] == [who == w.ada] * 2
+    _add(w, w.rid, w.ada, w.erin)
+    with w.factory() as db:                                         # the room's other people do not read the channel
+        assert _chat_status(chat.page, db, _me(db, w.erin), w.cid)[0] == 404
+        for row in rows:
+            assert _chat_status(chat.open_attachment, db, _me(db, w.erin), row.id) == NO_SUCH_FILE
+
+
+def test_any_file_outside_the_channels_reach_is_no_such_file_in_the_same_words(channel, monkeypatch):
+    """Another channel's vault (one the sender is in), an internal-only channel's vault from a channel people from
+    outside read, another room's vault (one the sender administers), the sender's own vault, a file named with a vault
+    it is not in, and an expired file: each "No such file.", and nothing is written."""
+    from app.core.config import settings
+    w = channel
+    other = _channel(w, w.rid, w.ada, name="Board", people=[w.bob])
+    other_vault, _ = _channel_vault(w, w.rid, w.ada, other)
+    inner = _channel(w, w.rid, w.ada, name="Our side", people=[w.bob], internal_only=True)
+    inner_vault, _ = _channel_vault(w, w.rid, w.ada, inner)
+    elsewhere = _room(w, name="Other deal")
+    elsewhere_vault = _vault_of(w, elsewhere, w.ada)
+    own_vault = _own_vault(w, w.ada)
+    monkeypatch.setattr(settings, "enforce_file_expiry", True)
+    expired = _file(w, w.cvault, "old.pdf", expires_at=datetime.utcnow() - timedelta(minutes=1))
+    picks = [(other_vault, _file(w, other_vault)), (inner_vault, _file(w, inner_vault)),
+             (elsewhere_vault, _file(w, elsewhere_vault)), (own_vault, _file(w, own_vault)),
+             (w.cvault, w.terms), (w.cvault, expired)]
+    for pick in picks:
+        with w.factory() as db:
+            assert _chat_status(chat.post, db, _me(db, w.ada), w.cid, "x",
+                                files=[(str(w.cvault), str(w.deck)), (str(pick[0]), str(pick[1]))]) == NO_SUCH_FILE
+    assert _messages(w, w.cid) == 0 and _rows(w, state="ref") == []
+    # The internal-only channel's own files are its people's to point at, there.
+    mid = _post(w, w.bob, inner, [picks[1]])
+    assert [r.state for r in _rows(w, message_id=mid)] == ["ref"]
+
+
+def test_a_file_with_its_own_password_a_closed_room_files_turned_off_and_too_many_files_are_refused(channel):
+    w = channel
+    locked = _file(w, w.cvault, "locked.pdf", password_hash="x")
+    with w.factory() as db:
+        ada = _me(db, w.ada)
+        assert _chat_status(chat.post, db, ada, w.cid, "x", files=[(w.cvault, locked)]) == (
+            400, "A file with a password of its own cannot be sent in a chat.")
+        w.chat[cs.MAX_FILES] = 1
+        assert _chat_status(chat.post, db, ada, w.cid, "x", files=[(w.cvault, w.deck), (w.rvault, w.terms)]) == (
+            400, "A message carries at most 1 files.")
+        w.chat[cs.ATTACHMENTS] = False
+        assert _chat_status(chat.post, db, ada, w.cid, "x", files=[(w.cvault, w.deck)]) == (
+            403, "Sending files in messages is turned off on this vault.")
+    w.chat.clear()
+    _close(w)
+    with w.factory() as db:
+        assert _chat_status(chat.post, db, _me(db, w.ada), w.cid, "x", files=[(w.cvault, w.deck)])[0] == 409
+    assert _messages(w, w.cid) == 0
+
+
+# --------------------------------------------------------------------------- the list
+
+def test_someone_from_outside_sees_a_read_only_vaults_file_and_may_not_download_it(channel):
+    from app.core.authorization import PermissionDeniedError, PermissionService
+    from app.services.vault_service import VaultService
+    w = channel
+    with w.factory() as db:
+        R.change_vault(db, _me(db, w.ada), w.rid, w.cvault, read_only=True)
+    mid = _post(w, w.bob, w.cid, [(w.cvault, w.deck), (w.rvault, w.terms)])
+    assert [(c["available"], c["can_download"]) for c in _cards(w, w.eve, w.cid, mid)] == [(True, False),
+                                                                                          (True, True)]
+    assert [c["can_download"] for c in _cards(w, w.bob, w.cid, mid)] == [True, True]
+    (first, _second) = _rows(w, message_id=mid)
+    opened = _open(w, w.eve, first.id)
+    assert opened["available"] and opened["can_download"] is False and opened["file_id"] == str(w.deck)
+    with w.factory() as db:                                         # and the download itself still refuses
+        with pytest.raises(PermissionDeniedError) as refused:
+            VaultService(db, PermissionService(db))._resolve_download(w.deck, _me(db, w.eve), None, False)
+    assert str(refused.value) == R.PREVIEW_ONLY
+
+
+def test_the_list_asks_the_room_once_per_vault_however_many_cards(channel, monkeypatch):
+    """Two channels of six messages each, every message of one with a file of its vault, one message of the other:
+    the pages read with as many statements, and the room is asked once for each."""
+    import sqlalchemy as sa
+    w = channel
+    w.chat[cs.MAX_FILES] = 10
+    quiet = _channel(w, w.rid, w.ada, name="Quiet", people=[w.bob])
+    quiet_vault, _ = _channel_vault(w, w.rid, w.ada, quiet)
+    one = _file(w, quiet_vault)
+    for n in range(6):
+        _post(w, w.ada, w.cid, [(w.cvault, _file(w, w.cvault, f"{n}.pdf"))])
+        _post(w, w.ada, quiet, [(quiet_vault, one)] if n == 0 else [], text=f"note {n}")
+    for cid in (w.cid, quiet):                                      # what the first reads cache, cached
+        with w.factory() as db:
+            chat.page(db, _me(db, w.bob), cid)
+    asked = []
+    real = R.vault_powers
+    monkeypatch.setattr(R, "vault_powers", lambda db, user, vault: asked.append(vault.id) or real(db, user, vault))
+    counted = []
+
+    def count(*_a, **_k):
+        counted[-1] += 1
+    sa.event.listen(w.engine, "before_cursor_execute", count)
+    try:
+        sizes = []
+        for cid in (w.cid, quiet):
+            counted.append(0)
+            with w.factory() as db:
+                page = chat.page(db, _me(db, w.bob), cid)["messages"]
+            sizes.append(sum(len(x["files"]) for x in page))
+    finally:
+        sa.event.remove(w.engine, "before_cursor_execute", count)
+    assert sizes == [6, 1]
+    assert counted[0] == counted[1], counted
+    assert asked == [w.cvault, quiet_vault]
+
+
+def test_a_reference_shows_only_in_a_channel_and_a_copy_only_to_its_holder(channel):
+    """A row of the ``ref`` state in a conversation of the Chats page is shown to no one, and opens for no one."""
+    w = channel
+    with w.factory() as db:
+        cid = chat.open_direct(db, _me(db, w.ada), w.bob)[0].id
+    with w.factory() as db:
+        mid = chat.post(db, _me(db, w.ada), cid, "hello").message.id
+        aid = uuid.uuid4()
+        db.add(m.ChatAttachment(id=aid, message_id=mid, holder_id=w.ada, vault_id=w.cvault, file_id=w.deck,
+                                sent_file_id=w.deck, size_bytes=5, state="ref", position=0))
+        db.commit()
+    for who in (w.ada, w.bob):
+        assert _cards(w, who, cid, mid) == []
+        with w.factory() as db:
+            assert _chat_status(chat.open_attachment, db, _me(db, who), aid) == NO_SUCH_FILE
+            preview = [c for c in chat.list_for(db, _me(db, who)) if c["id"] == str(cid)][0]["last_message"]
+        assert preview["files"] == 0
+
+
+# --------------------------------------------------------------------------- opening one
+
+def test_a_reference_opens_only_for_someone_who_reads_its_channel_now(channel):
+    w = channel
+    mid = _post(w, w.ada, w.cid, [(w.cvault, w.deck)])
+    (row,) = _rows(w, message_id=mid)
+    opened = _open(w, w.bob, row.id)
+    assert (opened["available"], opened["vault_id"], opened["file_id"], opened["vault_name"], opened["name"]) == (
+        True, str(w.cvault), str(w.deck), "Channel files", "deck.pdf")
+    assert opened["can_download"] is True and opened["sent"] is False and _open(w, w.ada, row.id)["sent"] is True
+    with w.factory() as db:                                         # a temporary credential, a temporary administrator
+        assert _chat_status(chat.open_attachment, db, _me(db, w.bob, temp=True), row.id)[0] == 403
+    with w.factory() as db:
+        bob = _me(db, w.bob)
+        bob.admin_run_id = uuid.uuid4().hex
+        assert _chat_status(chat.open_attachment, db, bob, row.id)[0] == 403
+    with w.factory() as db:                                         # the room asks for a second factor
+        db.get(m.Room, w.rid).require_second_factor = True
+        db.commit()
+    with w.factory() as db:
+        assert _chat_status(chat.open_attachment, db, _signed(db, w.bob, mfa=False), row.id) == (403, R.SECOND_FACTOR)
+        assert chat.open_attachment(db, _signed(db, w.bob), row.id)["available"] is True
+        db.get(m.Room, w.rid).require_second_factor = False
+        db.commit()
+    with w.factory() as db:                                         # taken out of the channel
+        R.remove_from_channel(db, _me(db, w.ada), w.rid, w.cid, w.bob)
+    with w.factory() as db:
+        assert _chat_status(chat.open_attachment, db, _me(db, w.bob), row.id) == NO_SUCH_FILE
+        assert _chat_status(chat.open_attachment, db, _me(db, w.bob), uuid.uuid4()) == NO_SUCH_FILE
+
+
+def test_a_reference_says_where_its_file_is_now(channel, monkeypatch):
+    """Moved to a folder of its vault: still there, in that folder. Moved to another vault of the room (a copy there,
+    this one deleted), deleted or expired: gone, saying nothing of where it is."""
+    from app.core.config import settings
+    w = channel
+    monkeypatch.setattr(settings, "enforce_file_expiry", True)
+    moved, away, deleted, ending = (_file(w, w.cvault, f"{n}.pdf") for n in ("moved", "away", "deleted", "ending"))
+    mid = _post(w, w.ada, w.cid, [(w.cvault, f) for f in (moved, away, deleted, ending)])
+    rows = {r.file_id: r.id for r in _rows(w, message_id=mid)}
+    folder = uuid.uuid4()
+    with w.factory() as db:
+        db.add(m.Folder(id=folder, vault_id=w.cvault, name="Signed"))
+        db.flush()
+        db.get(m.File, moved).folder_id = folder
+        db.add(m.File(id=uuid.uuid4(), vault_id=w.rvault, name="away.pdf", original_name="away.pdf", size_bytes=5,
+                      storage_path="y"))
+        db.delete(db.get(m.File, away))
+        db.delete(db.get(m.File, deleted))
+        db.get(m.File, ending).expires_at = datetime.utcnow() - timedelta(minutes=1)
+        db.commit()
+    there = _open(w, w.bob, rows[moved])
+    assert (there["available"], there["folder_id"], there["folder_name"]) == (True, str(folder), "Signed")
+    for fid in (away, deleted, ending):
+        out = _open(w, w.bob, rows[fid])
+        assert (out["available"], out["gone"], out["vault_id"], out["file_id"]) == (False, True, None, None), fid
+    cards = {c["id"]: c for c in _cards(w, w.bob, w.cid, mid)}
+    assert [cards[str(rows[f])]["gone"] for f in (moved, away, deleted, ending)] == [False, True, True, True]
+    with w.factory() as db:                                         # the id it pointed at is kept on the row
+        assert {r.sent_file_id for r in db.query(m.ChatAttachment).filter_by(message_id=mid)} == {
+            moved, away, deleted, ending}
+
+
+# --------------------------------------------------------------------------- the route
+
+@pytest.fixture
+def route(channel, monkeypatch):
+    """chat_router.send_message called as the app calls it, with the second factor and the audit rows recorded."""
+    from app.api import api_server, chat_router
+    w = channel
+    w.asked, w.audited = [], []
+
+    def step_up(db, user, request, action):
+        w.asked.append((user.username, action))
+        raise HTTPException(status_code=401, detail="A second factor is needed.")
+    monkeypatch.setattr(api_server, "_enforce_step_up", step_up)
+    monkeypatch.setattr(chat_router, "_charge", lambda user, limits: None)
+    monkeypatch.setattr(chat_router, "_audit", lambda db, request, user, action, **kw: w.audited.append((action, kw)))
+    monkeypatch.setattr(chat, "nudge", lambda *a, **k: None)
+    monkeypatch.setattr(chat, "deliver_later", lambda *a, **k: None)
+
+    def send(who, cid, files):
+        body = chat_router.NewMessage(text="see this", files=[chat_router.FileRef(vault_id=str(v), file_id=str(f))
+                                                              for v, f in files])
+        with w.factory() as db:
+            return chat_router.send_message(cid, body, SimpleNamespace(headers={}, client=None),
+                                            current_user=_me(db, who), db=db)
+    w.send = send
+    return w
+
+
+def test_a_channels_files_ask_no_second_factor_and_a_stranger_is_answered_before_any(route):
+    w = route
+    out = w.send(w.bob, w.cid, [(w.cvault, w.deck), (w.rvault, w.terms), (w.cvault, w.deck)])
+    assert out["made"] and [f["state"] for f in out["message"]["files"]] == ["ref", "ref"]
+    assert w.asked == []
+    ((action, kw),) = w.audited
+    assert action == "chat_files_referenced" and kw["resource_id"] == w.cid
+    assert kw["details"] == {"message_id": out["message"]["id"], "count": 2,
+                             "vault_ids": sorted([str(w.cvault), str(w.rvault)]),
+                             "file_ids": [str(w.deck), str(w.terms)]}
+    _add(w, w.rid, w.ada, w.erin)
+    for stranger in (w.erin, w.olga):                               # in the room but not the channel; not in the room
+        with pytest.raises(HTTPException) as refused:
+            w.send(stranger, w.cid, [(w.cvault, w.deck)])
+        assert (refused.value.status_code, refused.value.detail) == (404, chat.NOT_FOUND)
+    with pytest.raises(HTTPException) as refused:                   # a conversation that is not there at all
+        w.send(w.bob, uuid.uuid4(), [(w.cvault, w.deck)])
+    assert refused.value.status_code == 404
+    assert w.asked == []
+
+
+def test_files_sent_in_a_person_chat_still_ask_the_second_factor_of_a_member_alone(route):
+    w = route
+    with w.factory() as db:
+        cid = chat.open_direct(db, _me(db, w.ada), w.bob)[0].id
+    with pytest.raises(HTTPException) as refused:
+        w.send(w.ada, cid, [(w.cvault, w.deck)])
+    assert refused.value.status_code == 401 and w.asked == [("ada", "share.create")]
+    with pytest.raises(HTTPException) as refused:                   # not in it: not found, before any second factor
+        w.send(w.erin, cid, [(w.cvault, w.deck)])
+    assert refused.value.status_code == 404 and w.asked == [("ada", "share.create")]
+    assert w.audited == []
+
+
 # --------------------------------------------------------------------------- the id a row pointed at, in the Chats
+
 def test_a_file_sent_in_a_chat_keeps_the_id_it_pointed_at_on_every_row(place, monkeypatch):  # noqa: F811
     """The sender's row keeps the file sent; a copy, once made, keeps the copy; a copy still on its way points at
     nothing yet."""
@@ -102,6 +438,7 @@ def test_a_file_sent_in_a_chat_keeps_the_id_it_pointed_at_on_every_row(place, mo
 
 
 # --------------------------------------------------------------------------- the start
+
 def test_the_start_adds_the_state_and_the_column_before_it_builds_the_kept_tables():
     """The kept tables copy the live tables' columns when they are installed: the statements that add ``ref`` and
     ``sent_file_id`` run before, or a kept attachment would have no ``sent_file_id`` until the next start."""

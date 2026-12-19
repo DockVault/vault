@@ -400,8 +400,9 @@ def _delivered(cid) -> None:
 def send_message(conversation_id: uuid.UUID, body: NewMessage, request: Request,
                  current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Write a message. With ``files`` (Standard vaults the caller may read; ``vault_passwords`` for those with a
-    password), each other member gets a copy in their main vault's Shared folder, made just after the answer. A
-    retry with the same ``client_id`` answers the message already written."""
+    password), each other member gets a copy in their main vault's Shared folder, made just after the answer. In a
+    secure room's channel ``files`` are files of the room's vaults, which the message points at where they are (no
+    copy, no password). A retry with the same ``client_id`` answers the message already written."""
     _ready_in(current_user)
     if body.client_id:
         # A retry of a message already written (its answer lost) is answered with it, before any charge or second
@@ -415,10 +416,18 @@ def send_message(conversation_id: uuid.UUID, body: NewMessage, request: Request,
     _charge(current_user, chat.SEND_LIMIT)
     if body.files:
         _charge(current_user, chat.FILES_LIMIT)
-        # Files sent are files shared: the second factor the sharing policy asks for a share, asked here too (the
-        # web app proves it and sends the message again with the same client_id).
-        from app.api.api_server import _enforce_step_up
-        _enforce_step_up(db, current_user, request, "share.create")
+        # Whether the caller is in the conversation first: a second factor asked of anyone would tell someone who is
+        # not in it whether its id is a room's channel.
+        try:
+            in_room = chat.membership(db, conversation_id, current_user.id)[0].room_id is not None
+        except chat.ChatError as exc:
+            _raise(exc)
+        if not in_room:
+            # Files sent are files shared: the second factor the sharing policy asks for a share, asked here too (the
+            # web app proves it and sends the message again with the same client_id). A file referenced in a
+            # room's channel is shared with no one: it stays where it is, for those who read it already.
+            from app.api.api_server import _enforce_step_up
+            _enforce_step_up(db, current_user, request, "share.create")
     passwords = {str(k): v for k, v in (body.vault_passwords or {}).items()
                  if isinstance(v, str) and len(v) <= 1024 and len(str(k)) <= 64}
     try:
@@ -429,7 +438,12 @@ def send_message(conversation_id: uuid.UUID, body: NewMessage, request: Request,
         _raise(exc)
     msg, conv = posted.message, posted.conversation
     if posted.made:
-        if body.files:
+        if body.files and conv.room_id is not None:
+            referenced = list(dict.fromkeys((str(f.vault_id), str(f.file_id)) for f in body.files))
+            _audit(db, request, current_user, "chat_files_referenced", resource_id=conv.id,
+                   details={"message_id": str(msg.id), "count": len(referenced),
+                            "vault_ids": sorted({v for v, _ in referenced}), "file_ids": [f for _, f in referenced]})
+        elif body.files:
             sent = list(dict.fromkeys((str(f.vault_id), str(f.file_id)) for f in body.files))
             _audit(db, request, current_user, "chat_files_sent", resource_id=conv.id,
                    details={"count": len(sent), "recipients": len(_others(db, conv.id, current_user.id)),

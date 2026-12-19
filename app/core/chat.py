@@ -70,6 +70,9 @@ PENDING_GIVES_UP = timedelta(hours=1)
 
 NOT_FOUND = "No such conversation."
 MESSAGE_NOT_FOUND = "No such message."
+# A file a message names that is not there for the person: one that does not exist, one in a vault the conversation
+# does not take files from, one they may not read. The same words for each, so a refusal says nothing of which.
+FILE_NOT_FOUND = "No such file."
 
 
 class ChatError(Exception):
@@ -869,7 +872,7 @@ def messages_out(db, me, rows) -> list:
         return []
     from app.core.models import ChatMember, ChatMessage, ChatMessageHide
     names = _names_for(db, rows)
-    files = _attachments_for(db, me.id, [m.id for m in rows])
+    files = _attachments_for(db, me, [m.id for m in rows])
     reply_ids = [m.reply_to_id for m in rows if m.reply_to_id]
     replies = {}
     if reply_ids:
@@ -968,13 +971,23 @@ def post(db, me, conversation_id, text, *, client_id=None, reply_to=None, files=
             raise ChatError(400, "The message you reply to is not in this conversation.")
     if conv.kind == DIRECT:
         _still_reachable(db, me, conv.id)
-    sources = _check_files(db, me, conv, files, passwords or {}) if files else []
+    in_room = conv.room_id is not None
+    if not files:
+        sources = []
+    elif in_room:
+        sources = _check_refs(db, me, conv, files)
+    else:
+        sources = _check_files(db, me, conv, files, passwords or {})
     conv = _locked(db, conv.id)
     msg = ChatMessage(id=uuid.uuid4(), conversation_id=conv.id, sender_id=me.id, kind="text", client_id=client_id,
                       reply_to_id=reply_id)
     msg.enc_body = seal(msg.id, text, "body")
     _stamp(db, conv, msg)
-    pending = _write_attachment_rows(db, me, conv, msg, sources) if sources else []
+    pending = []
+    if sources and in_room:
+        _write_ref_rows(db, me, msg, sources)
+    elif sources:
+        pending = _write_attachment_rows(db, me, conv, msg, sources)
     member.last_read_seq = msg.seq
     from sqlalchemy.exc import IntegrityError
     try:
@@ -983,10 +996,24 @@ def post(db, me, conversation_id, text, *, client_id=None, reply_to=None, files=
         db.rollback()
         done = (db.query(ChatMessage).filter(ChatMessage.conversation_id == conv.id, ChatMessage.sender_id == me.id,
                                              ChatMessage.client_id == client_id).first()) if client_id else None
-        if done is None:
-            raise
-        return Posted(done, conv, False, [])
+        if done is not None:
+            return Posted(done, conv, False, [])
+        if in_room and sources and _a_file_went(db, sources):
+            # A file deleted between the check and the commit (its row's foreign key refused): the file the person
+            # picked is not there, which is what they are told.
+            raise ChatError(404, FILE_NOT_FOUND)
+        raise
     return Posted(msg, conv, True, pending)
+
+
+def _a_file_went(db, sources) -> bool:
+    """Whether a file or a vault of ``sources`` no longer exists (read after a refused commit)."""
+    from app.core.models import File, Vault
+    files = {s.file_id for s in sources}
+    vaults = {s.vault_id for s in sources}
+    have_files = {r[0] for r in db.query(File.id).filter(File.id.in_(files)).all()}
+    have_vaults = {r[0] for r in db.query(Vault.id).filter(Vault.id.in_(vaults)).all()}
+    return have_files != files or have_vaults != vaults
 
 
 def already_written(db, me, conversation_id, client_id):
@@ -1135,7 +1162,7 @@ def _check_files(db, me, conv, files, passwords) -> list:
     from app.core import file_expiry
     from app.services.vault_service import VaultService
     from app.core.endpoint_permissions import endpoint_permission_denial
-    if conv.room_id is not None:
+    if conv.room_id is not None:                  # post sends a room's channel to _check_refs; never copies there
         raise ChatError(409, "Files in a room are kept in the room's own vault, not sent from yours.")
     if not cs.value(cs.ATTACHMENTS):
         raise ChatError(403, "Sending files in messages is turned off on this vault.")
@@ -1220,6 +1247,66 @@ def _open_vault(service, vault_id, me, password):
         raise ChatError(429, "Too many vault password attempts. Please try again later.")
     except (VaultNotFoundError, PermissionDeniedError, ResourceNotFoundError):
         raise ChatError(404, "A vault you picked files from is not there.")
+
+
+def _check_refs(db, me, conv, files) -> list:
+    """Each file of ``files`` as a Source, for a secure room's channel, where a file is not copied: the message points
+    at it where it is. A file of this channel's vault or of a room-wide vault of the same room, which ``me`` may read,
+    live, and without a password of its own; anything else is no such file, in the same words whatever the reason.
+
+    Nothing of what a copy asks (sharing turned on, the share types, who accepts files, the copies' sizes, the second
+    factor a share asks) is asked: a reference gives no one anything new. Everyone who reads the channel reads its
+    vault and the room-wide vaults, and a channel's vault never becomes another channel's, so an internal-only
+    channel's files never reach a channel people from outside read. Each file is read FOR KEY SHARE, so it cannot be
+    deleted before the message is written."""
+    from app.core import file_expiry, rooms
+    from app.core.models import File, Vault
+    if not cs.value(cs.ATTACHMENTS):
+        raise ChatError(403, "Sending files in messages is turned off on this vault.")
+    most = int(cs.value(cs.MAX_FILES))
+    if len(files) > most:
+        raise ChatError(400, f"A message carries at most {most} files.")
+    readable: dict = {}
+    seen = set()
+    out = []
+    for item in files:
+        try:
+            vault_id, file_id = uuid.UUID(str(item[0])), uuid.UUID(str(item[1]))
+        except (ValueError, TypeError, IndexError):
+            raise ChatError(400, "Each file is a vault id and a file id.")
+        if (vault_id, file_id) in seen:
+            continue
+        seen.add((vault_id, file_id))
+        if vault_id not in readable:
+            vault = db.query(Vault).filter(Vault.id == vault_id).first()
+            fits = (vault is not None and vault.is_active and vault.room_id == conv.room_id
+                    and (vault.channel_id is None or vault.channel_id == conv.id))
+            powers = rooms.vault_powers(db, me, vault) if fits else None
+            readable[vault_id] = bool(powers and powers.get("read"))
+        if not readable[vault_id]:
+            raise ChatError(404, FILE_NOT_FOUND)
+        q = db.query(File).filter(File.id == file_id, File.vault_id == vault_id, file_expiry.live_clause())
+        if db.get_bind().dialect.name == "postgresql":
+            q = q.with_for_update(read=True, key_share=True)
+        f = q.first()
+        if f is None:
+            raise ChatError(404, FILE_NOT_FOUND)
+        if f.password_hash:
+            raise ChatError(400, "A file with a password of its own cannot be sent in a chat.")
+        out.append(Source(vault_id, file_id, f.original_name or f.name or "file", f.mime_type,
+                          int(f.size_bytes or 0)))
+    return out
+
+
+def _write_ref_rows(db, me, msg, sources) -> None:
+    """One row per file, held by the sender, pointing at the file where it is; every reader of the channel sees it."""
+    from app.core.models import ChatAttachment
+    for pos, src in enumerate(sources):
+        row = ChatAttachment(id=uuid.uuid4(), message_id=msg.id, holder_id=me.id, vault_id=src.vault_id,
+                             file_id=src.file_id, sent_file_id=src.file_id, size_bytes=src.size, state="ref",
+                             position=pos)
+        row.enc_meta = _meta(row.id, src)
+        db.add(row)
 
 
 def _meta(row_id, src: Source) -> str:
@@ -1464,24 +1551,55 @@ def _take_back(service, file_id, recipient) -> None:
         log_failure("a withdrawn chat copy was not removed", exc)
 
 
-def _attachments_for(db, me_id, message_ids) -> dict:
-    """{message id: [attachment as ``me_id`` holds it]}"""
-    from app.core.models import ChatAttachment, ChatMessage
+def _shown_to(me_id):
+    """Which attachment rows a reader sees of the messages they read: those they hold (the file they sent, their copy)
+    and, in a secure room's channel only, every reference (``ref``), whoever sent it. A reference never shows in a
+    person chat, nor a row someone else holds anywhere. The query must join the message's conversation."""
+    from sqlalchemy import and_, or_
+    from app.core.models import ChatAttachment, ChatConversation
+    return or_(and_(ChatAttachment.holder_id == me_id, ChatAttachment.state != "ref"),
+               and_(ChatAttachment.state == "ref", ChatConversation.room_id.isnot(None)))
+
+
+def _attachments_for(db, me, message_ids) -> dict:
+    """{message id: [attachment as ``me`` sees it]}. A reference says whether ``me`` may open and download it, from
+    what the room lets them do in its vault, asked once per vault on the page; one in a vault they no longer read
+    says nothing of where it is."""
+    from app.core import rooms
+    from app.core.models import ChatAttachment, ChatConversation, ChatMessage, Vault
     if not message_ids:
         return {}
     rows = (db.query(ChatAttachment, ChatMessage.created_at)
             .join(ChatMessage, ChatMessage.id == ChatAttachment.message_id)
-            .filter(ChatAttachment.message_id.in_(message_ids), ChatAttachment.holder_id == me_id)
+            .join(ChatConversation, ChatConversation.id == ChatMessage.conversation_id)
+            .filter(ChatAttachment.message_id.in_(message_ids), _shown_to(me.id))
             .order_by(ChatAttachment.position).all())
     out: dict = {}
     now = datetime.utcnow()
-    expired = _expired_files(db, [a.file_id for a, _ in rows if a.file_id and a.state in ("source", "delivered")])
+    expired = _expired_files(db, [a.file_id for a, _ in rows
+                                  if a.file_id and a.state in ("source", "delivered", "ref")])
+    vault_ids = {a.vault_id for a, _ in rows if a.state == "ref" and a.file_id and a.vault_id}
+    vaults = {v.id: v for v in db.query(Vault).filter(Vault.id.in_(vault_ids)).all()} if vault_ids else {}
+    powers = {vid: rooms.vault_powers(db, me, vault) for vid, vault in vaults.items()}
     for a, written in rows:
-        item = attachment_dict(a, written=written, now=now)
+        item = attachment_dict(a, written=written, now=now, me_id=me.id)
         if a.file_id in expired:
             _out_of_reach(item, gone=True)
+        elif a.state == "ref" and item["available"]:
+            power = powers.get(a.vault_id)
+            if not (power and power.get("read")):
+                _out_of_reach(item, gone=False)
+            else:
+                item["can_download"] = bool(power.get("download"))
+                item["vault_label"] = _vault_label(vaults[a.vault_id])
         out.setdefault(a.message_id, []).append(item)
     return out
+
+
+def _vault_label(vault) -> str:
+    """How a reference names the room vault its file is in: a channel's vault is "Channel files"."""
+    from app.core import rooms
+    return rooms.CHANNEL_VAULT_NAME if vault.channel_id is not None else (vault.name or rooms.ROOM_VAULT_NAME)
 
 
 def _expired_files(db, file_ids) -> set:
@@ -1501,16 +1619,21 @@ def _out_of_reach(item: dict, *, gone: bool) -> dict:
 
 
 def _attachment_counts(db, me_id, message_ids) -> dict:
+    """{message id: how many of its attachments ``me_id`` sees} (_shown_to)."""
     from sqlalchemy import func
-    from app.core.models import ChatAttachment
+    from app.core.models import ChatAttachment, ChatConversation, ChatMessage
     if not message_ids:
         return {}
     return {r[0]: int(r[1]) for r in db.query(ChatAttachment.message_id, func.count(ChatAttachment.id))
-            .filter(ChatAttachment.message_id.in_(message_ids), ChatAttachment.holder_id == me_id)
+            .join(ChatMessage, ChatMessage.id == ChatAttachment.message_id)
+            .join(ChatConversation, ChatConversation.id == ChatMessage.conversation_id)
+            .filter(ChatAttachment.message_id.in_(message_ids), _shown_to(me_id))
             .group_by(ChatAttachment.message_id).all()}
 
 
-def attachment_dict(a, *, written=None, now=None) -> dict:
+def attachment_dict(a, *, written=None, now=None, me_id=None) -> dict:
+    """An attachment row as a message shows it. ``sent``: the row is the reader's (``me_id``) own: the file they sent,
+    or a reference they made."""
     meta = {}
     raw = unseal(a.id, a.enc_meta, "meta")
     if raw:
@@ -1522,7 +1645,8 @@ def attachment_dict(a, *, written=None, now=None) -> dict:
     reason = a.reason if state == "failed" else None
     if state == "pending" and written is not None and (now or datetime.utcnow()) - written > PENDING_GIVES_UP:
         state, reason = "failed", "interrupted"
-    held = state in ("source", "delivered")
+    # A row that points at a file: the file sent, a copy kept, a file referenced where it is.
+    held = state in ("source", "delivered", "ref")
     return {"id": str(a.id), "name": meta.get("name") or "file", "mime": meta.get("mime"),
             "size": int(a.size_bytes or 0), "state": state, "reason": reason,
             "available": bool(a.file_id) and held,
@@ -1532,20 +1656,23 @@ def attachment_dict(a, *, written=None, now=None) -> dict:
             "can_download": bool(a.file_id) and held,
             "vault_id": str(a.vault_id) if a.vault_id and held else None,
             "file_id": str(a.file_id) if a.file_id and held else None,
-            "sent": state == "source"}
+            "sent": state == "source" or (state == "ref" and me_id is not None and str(a.holder_id) == str(me_id))}
 
 
 def open_attachment(db, me, attachment_id) -> dict:
     """Where the file of an attachment ``me`` holds is now: its vault, folder and file, and whether the vault asks a
-    password; refused (404) for one ``me`` does not hold or whose file has gone."""
+    password; refused (404) for one ``me`` does not hold or whose file has gone. A reference in a room's channel
+    opens for every reader of the channel (_open_reference)."""
     from app.core import default_vault
     from app.core.models import ChatAttachment, ChatMessage, File, Folder, Vault
     try:
         aid = uuid.UUID(str(attachment_id))
     except (ValueError, TypeError):
         raise ChatError(404, "No such file.")
-    row = db.query(ChatAttachment).filter(ChatAttachment.id == aid, ChatAttachment.holder_id == me.id).first()
-    if row is None:
+    row = db.query(ChatAttachment).filter(ChatAttachment.id == aid).first()
+    if row is not None and row.state == "ref":
+        return _open_reference(db, me, row)
+    if row is None or row.holder_id != me.id:
         raise ChatError(404, "No such file.")
     msg = db.query(ChatMessage).filter(ChatMessage.id == row.message_id).first()
     if msg is None:
@@ -1582,6 +1709,58 @@ def open_attachment(db, me, attachment_id) -> dict:
                 # (a share counts its previews).
                 "thumbnail": bool(vault is not None and vault.owner_id == me.id and not vault.password_hash),
                 "vault_name": vault.name if vault is not None and vault.type == "standard" else None,
+                "folder_role": default_vault.system_role(db, f.folder_id)})
+    return out
+
+
+# The files a card may draw a small picture of by itself: the pictures a browser shows, at most this large.
+THUMBNAIL_TYPES = re.compile(r"image/(png|jpe?g|gif|webp|avif|bmp)", re.IGNORECASE)
+THUMBNAIL_MAX = 8 * 1024 * 1024
+
+
+def _open_reference(db, me, row) -> dict:
+    """Where the file a reference points at is now, for a reader of the room's channel it was sent in: the reader's
+    way into the conversation asked as for any message (the room, the channel, the second factor, a message they
+    still see), else no such file. A file deleted, moved to another vault or expired is gone; one in a vault the
+    reader no longer reads is out of reach and says nothing of where it is. The name is the one sealed when it was
+    sent."""
+    from app.core import default_vault, file_expiry, rooms
+    from app.core.models import ChatConversation, ChatMessage, File, Folder, Vault
+    msg = db.query(ChatMessage).filter(ChatMessage.id == row.message_id).first()
+    conv = db.query(ChatConversation).filter(ChatConversation.id == msg.conversation_id).first() if msg else None
+    if conv is None or conv.room_id is None:
+        raise ChatError(404, FILE_NOT_FOUND)
+    try:
+        conv, member = membership(db, conv.id, me.id)
+    except ChatError as exc:
+        if exc.status == 404:
+            raise ChatError(404, FILE_NOT_FOUND)
+        raise
+    if _visible(db, me, member, conv.id).filter(ChatMessage.id == msg.id).first() is None:
+        raise ChatError(404, FILE_NOT_FOUND)
+    out = attachment_dict(row, written=msg.created_at, me_id=me.id)
+    f = db.query(File).filter(File.id == row.file_id).first() if row.file_id else None
+    if f is None or file_expiry.is_expired(f):
+        return _out_of_reach(out, gone=True)
+    vault = db.query(Vault).filter(Vault.id == f.vault_id).first()
+    powers = rooms.vault_powers(db, me, vault) if vault is not None and vault.room_id == conv.room_id else None
+    if not (powers and powers.get("read")):
+        return _out_of_reach(out, gone=False)
+    folder_name = None
+    if f.folder_id:
+        folder = db.query(Folder).filter(Folder.id == f.folder_id).first()
+        folder_name = folder.name if folder is not None else None
+    mime = f.mime_type or out["mime"]
+    size = int(f.size_bytes or 0)
+    out.update({"available": True, "vault_id": str(f.vault_id), "file_id": str(f.id),
+                "folder_id": str(f.folder_id) if f.folder_id else None, "folder_name": folder_name,
+                "mime": mime, "size": size, "vault_has_password": bool(vault.password_hash),
+                "can_download": bool(powers.get("download")),
+                # A room vault takes no shares, so a small picture counts no share's preview: drawn for a picture
+                # of a type a browser shows and no larger than THUMBNAIL_MAX.
+                "thumbnail": bool(THUMBNAIL_TYPES.fullmatch(mime or "") and size <= THUMBNAIL_MAX
+                                  and not vault.password_hash),
+                "vault_name": _vault_label(vault),
                 "folder_role": default_vault.system_role(db, f.folder_id)})
     return out
 

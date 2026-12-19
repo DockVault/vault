@@ -1,6 +1,11 @@
-"""The start's statements for references to files in chats, on a real PostgreSQL in a throwaway container (docker):
-an install made before them widens its attachments' states, adds the column and its indexes, and the kept tables'
-check still passes; running them again changes nothing; a fresh database has all of it from the model.
+"""Files in a secure room's channel on a real PostgreSQL, in a throwaway container (docker): what only PostgreSQL shows.
+
+  * the start's statements: an install made before references widens its attachments' states, adds the column and
+    its indexes, and the kept tables' check still passes; running them again changes nothing; a fresh database has
+    all of it from the model;
+  * the lock: a file pointed at cannot be deleted between the check and the message's commit; a file deleted there
+    anyway (a lock let go) answers as no such file, never as a server error;
+  * what a legal hold keeps: a reference deleted with its message for everyone is kept with the file it pointed at.
 
 tests/test_chat_references.py holds the rest offline. Run: `pytest tests/test_chat_references_pg.py`.
 """
@@ -10,10 +15,12 @@ import shutil
 import socket
 import subprocess
 import time
+import uuid
 from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
 
 from _bare_api_env import set_bare_api_env
@@ -21,10 +28,13 @@ from _bare_api_env import set_bare_api_env
 set_bare_api_env()
 
 from _throwaway_pg import reclaim_stale  # noqa: E402
+from test_chat_references import _post, _rows, channel  # noqa: E402,F401
 from test_host_accounts import PEPPER  # noqa: E402
+from test_rooms_core import _me, deal, place  # noqa: E402,F401
 
 from app.api import api_server as api  # noqa: E402
 from app.core import audit_privacy, data_requirements, database, one_at_a_time  # noqa: E402
+from app.core import chat  # noqa: E402
 from app.core import kept_chats as kc  # noqa: E402
 from app.core import kept_tables as kt  # noqa: E402
 from app.core import models as m  # noqa: E402
@@ -193,3 +203,101 @@ def test_the_start_widens_an_older_installs_attachments_once_and_the_kept_tables
     with Session(bind=w.engine) as db:
         assert kc.problems(db) == []
         kc.verify(db)
+
+
+# --------------------------------------------------------------------------- the lock
+def test_a_file_pointed_at_cannot_be_deleted_until_its_message_is_written(channel, monkeypatch):  # noqa: F811
+    w = channel
+    refused = []
+    real = chat._lock
+
+    def lock(db, conversation_id):
+        with w.engine.connect() as other:                           # someone deletes the file meanwhile
+            other.execute(text("SET lock_timeout = '500ms'"))
+            try:
+                other.execute(text("DELETE FROM files WHERE id = :f"), {"f": w.deck})
+            except DBAPIError as exc:
+                refused.append(type(exc.orig).__name__)
+            other.rollback()
+        return real(db, conversation_id)
+    monkeypatch.setattr(chat, "_lock", lock)
+    mid = _post(w, w.ada, w.cid, [(w.cvault, w.deck)])
+    assert refused == ["LockNotAvailable"]
+    assert [(r.state, r.file_id) for r in _rows(w, message_id=mid)] == [("ref", w.deck)]
+    assert _one(w, "SELECT count(*) FROM files WHERE id = :f", f=w.deck) == 1
+
+
+def _deleted_meanwhile(w, monkeypatch, fid):
+    real = chat._lock
+
+    def lock(db, conversation_id):
+        with w.engine.begin() as other:
+            other.execute(text("DELETE FROM files WHERE id = :f"), {"f": fid})
+        return real(db, conversation_id)
+    monkeypatch.setattr(chat, "_lock", lock)
+
+
+def test_a_file_deleted_between_the_check_and_the_commit_is_no_such_file(channel, monkeypatch):  # noqa: F811
+    """The check's lock let go before the commit (as a path that took none would leave it): the file deleted then
+    answers as any file that is not there, and nothing is written."""
+    w = channel
+    real = chat._check_refs
+
+    def check_then_let_go(db, me, conv, files):
+        out = real(db, me, conv, files)
+        db.commit()
+        return out
+    monkeypatch.setattr(chat, "_check_refs", check_then_let_go)
+    _deleted_meanwhile(w, monkeypatch, w.deck)
+    with w.factory() as db:
+        with pytest.raises(chat.ChatError) as refused:
+            chat.post(db, _me(db, w.ada), w.cid, "the deck", files=[(w.cvault, w.deck)])
+    assert (refused.value.status, refused.value.detail) == (404, "No such file.")
+    assert _one(w, "SELECT count(*) FROM chat_messages WHERE conversation_id = :c AND kind = 'text'", c=w.cid) == 0
+    assert _rows(w) == []
+
+
+# --------------------------------------------------------------------------- what a hold keeps, what a case reads
+def _case(w, *, rooms=(), people=(), vaults=(), held=(), files_from=None):
+    """An active case over the chats of ``rooms`` and ``people``, with the vaults it reads, a hold standing on
+    ``held``, written as an approval leaves them."""
+    with w.factory() as db:
+        auditor = m.User(id=uuid.uuid4(), username="auditor-" + secrets.token_hex(3), password_hash="x",
+                         role=m.RoleEnum.USER, is_active=True)
+        db.add(auditor)
+        db.flush()
+        case = m.ComplianceCase(id=uuid.uuid4(), status="active", purpose="internal_investigation", legal_basis="x",
+                                justification_enc="x", owner_note_enc="x", auditor_id=auditor.id,
+                                auditor_username=auditor.username, files_from=files_from)
+        db.add(case)
+        db.flush()
+        for kind, targets in ((kc.ROOM_CHATS, rooms), (kc.PERSON_CHATS, people)):
+            for target in targets:
+                db.add(m.ComplianceCaseScope(case_id=case.id, kind=kind, target_id=target))
+        for vault in vaults:
+            db.add(m.ComplianceCaseVault(case_id=case.id, vault_id=vault, vault_type_at_approval="standard"))
+        for vault in held:
+            db.add(m.LegalHoldVault(case_id=case.id, vault_id=vault, placed_by_username="auditor"))
+        db.commit()
+        return case.id
+
+
+def _cover(w, case_id, conversation_id, through_id, through):
+    with w.factory() as db:
+        db.add(m.ComplianceCaseChat(case_id=case_id, conversation_id=conversation_id, through_id=through_id,
+                                    from_seq=0, through=through))
+        db.commit()
+
+
+def test_a_reference_deleted_under_a_hold_is_kept_with_the_file_it_pointed_at(channel):  # noqa: F811
+    w = channel
+    case = _case(w, rooms=[w.rid], held=[w.cvault])
+    _cover(w, case, w.cid, w.rid, "room")
+    mid = _post(w, w.ada, w.cid, [(w.cvault, w.deck)])
+    with w.factory() as db:
+        chat.delete(db, _me(db, w.ada), mid, "everyone")
+    assert _rows(w, message_id=mid) == []
+    with w.engine.connect() as c:
+        kept = c.execute(text("SELECT state, holder_id, vault_id, file_id, sent_file_id FROM held_chat_attachments "
+                              "WHERE message_id = :m"), {"m": mid}).all()
+    assert [tuple(k) for k in kept] == [("ref", w.ada, w.cvault, w.deck, w.deck)]

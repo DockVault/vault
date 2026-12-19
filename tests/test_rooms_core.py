@@ -735,7 +735,7 @@ def test_people_from_outside_talk_in_their_rooms_channels_and_nowhere_else(deal)
     assert seq > 0
 
 
-def test_a_channel_is_managed_from_its_room_and_takes_no_vault_files(deal):
+def test_a_channel_is_managed_from_its_room_and_takes_files_of_the_room_alone(deal):
     w = deal
     cid = _channel(w, w.rid, w.ada, people=[w.bob])
     with w.factory() as db:
@@ -745,8 +745,9 @@ def test_a_channel_is_managed_from_its_room_and_takes_no_vault_files(deal):
             with pytest.raises(chat.ChatError) as e:
                 call()
             assert e.value.status == 409
+        # A file of no vault of the room: no such file (a channel's message points at files of the room's vaults).
         status, detail = _chat_status(chat.post, db, ada, cid, "see attached", files=[(str(uuid.uuid4()), str(uuid.uuid4()))])
-        assert status == 409 and "room's own vault" in detail
+        assert (status, detail) == (404, "No such file.")
 
 
 def test_who_may_change_a_channels_people(deal):
