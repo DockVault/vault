@@ -1278,7 +1278,7 @@ def _open_vault(service, vault_id, me, password):
         raise ChatError(404, "A vault you picked files from is not there.")
 
 
-def _check_refs(db, me, conv, files) -> list:
+def _check_refs(db, me, conv, files, *, lock=True) -> list:
     """Each file of ``files`` as a Source, for a secure room's channel, where a file is not copied: the message points
     at it where it is. A file of this channel's vault or of a room-wide vault of the same room, which ``me`` may read,
     live, and without a password of its own; anything else is no such file, in the same words whatever the reason.
@@ -1287,7 +1287,7 @@ def _check_refs(db, me, conv, files) -> list:
     factor a share asks) is asked: a reference gives no one anything new. Everyone who reads the channel reads its
     vault and the room-wide vaults, and a channel's vault never becomes another channel's, so an internal-only
     channel's files never reach a channel people from outside read. The files are read FOR KEY SHARE, so none can be
-    deleted before the message is written.
+    deleted before the message is written (``lock``; not for a check that writes nothing, check_files).
 
     Who may send at all (the room, the channel, a temporary credential, the room's second factor) was asked by
     membership() before this, and a vault that fits the channel is one its reader reads: the vault_powers question is
@@ -1321,7 +1321,7 @@ def _check_refs(db, me, conv, files) -> list:
     # messages never wait for each other, and a deletion that takes the files in another order is ended by the
     # database rather than left waiting (post answers it as busy).
     q = (db.query(File).filter(File.id.in_({f for _, f in picked}), file_expiry.live_clause()).order_by(File.id))
-    if db.get_bind().dialect.name == "postgresql":
+    if lock and db.get_bind().dialect.name == "postgresql":
         q = q.with_for_update(read=True, key_share=True)
     found = {f.id: f for f in q.all()}
     out = []
@@ -1341,6 +1341,54 @@ def _in_channels_reach(vault, conversation_id, room_id) -> bool:
     vault of the same room, room-wide or the channel's own."""
     return (vault is not None and room_id is not None and vault.room_id == room_id
             and (vault.channel_id is None or vault.channel_id == conversation_id))
+
+
+NO_CHANNEL_UPLOAD = "You cannot add files to this channel's files."
+
+
+def check_files(db, me, conversation_id, files, *, uploads: int = 0, upload_bytes: int = 0) -> None:
+    """Whether a message of a secure room's channel may carry ``files`` (references, [(vault_id, file_id)]) and
+    ``uploads`` files from the computer, ``upload_bytes`` in all, asked before anything is uploaded or written: the
+    web app asks it at Send, so a refusal leaves nothing behind (no file uploaded, no channel vault made). Raises the
+    first refusal, in the words the steps after it would use; writes nothing and locks nothing.
+
+    Of the files from the computer only their number and size are known here (never a name): the channel's vault
+    takes them where the person may add files to it, or, where it does not exist yet, may make it; and the room has
+    space for them. The upload itself asks both again."""
+    conv, _member = membership(db, conversation_id, me.id)
+    if conv.room_id is None:
+        raise ChatError(400, "Only a room's channel checks its files before a message is sent.")
+    _room_open(db, conv)
+    if not cs.value(cs.ATTACHMENTS):
+        raise ChatError(403, "Sending files in messages is turned off on this vault.")
+    uploads, upload_bytes = max(0, int(uploads or 0)), max(0, int(upload_bytes or 0))
+    most = int(cs.value(cs.MAX_FILES))
+    if len({(str(v), str(f)) for v, f in files}) + uploads > most:
+        raise ChatError(400, f"A message carries at most {most} files.")
+    if files:
+        _check_refs(db, me, conv, files, lock=False)
+    if uploads:
+        _check_channel_uploads(db, me, conv, upload_bytes)
+
+
+def _check_channel_uploads(db, me, conv, size: int) -> None:
+    """The channel's vault takes files from ``me`` (or ``me`` may make it), and the room has ``size`` bytes left."""
+    from app.core import rooms
+    from app.core.models import Vault
+    vault = db.query(Vault).filter(Vault.channel_id == conv.id).first()
+    if vault is not None:
+        powers = rooms.vault_powers(db, me, vault)
+        if not (vault.is_active and powers and powers.get("write")):
+            raise ChatError(403, NO_CHANNEL_UPLOAD)
+    else:
+        # As rooms.channel_vault makes it: a standard vault, which one required to make zero-knowledge vaults does
+        # not make.
+        why = rooms.vault_type_refusal(db, me)
+        if why:
+            raise ChatError(403, rooms.CHANNEL_REQUIRES_ZERO_KNOWLEDGE if why == rooms.REQUIRES_ZERO_KNOWLEDGE else why)
+    limit = rooms.storage_limit()
+    if limit is not None and size > 0 and rooms.storage_used(db, conv.room_id) + size > limit:
+        raise ChatError(413, rooms.storage_text(limit))
 
 
 def _write_ref_rows(db, me, msg, sources) -> None:
