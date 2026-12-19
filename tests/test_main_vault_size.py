@@ -55,8 +55,8 @@ def _used(w, user_id, granted):
     (GIB, 0, GIB // 2),
     (2 * GIB, 0, GIB),
     (50 * GIB, 45 * GIB, 5 * GIB // 2),
-    (100 * GIB, 0, 10 * GIB),
-], ids=["1GB", "2GB", "50GB-45-used", "100GB"])
+    (16 * GIB, 0, 8 * GIB),
+], ids=["1GB", "2GB", "50GB-45-used", "16GB"])
 def test_the_main_vault_takes_half_of_what_is_left_and_a_link_still_fits_beside_it(people, monkeypatch, storage,
                                                                                     used, made):
     monkeypatch.setattr(api, "_enforce_step_up", lambda *a, **k: None)
@@ -70,6 +70,14 @@ def test_the_main_vault_takes_half_of_what_is_left_and_a_link_still_fits_beside_
     assert _size(people.w, main) == made
     assert _allocated(people.w, people.mia) == used + made
     assert _create_link(people.w, people.mia, tag)["token"]
+
+
+def test_at_most_10_gb(people):
+    """The cap a vault made with no size has: 10 GB of a 100 GB budget, not half of it. Unchanged by halving (made at
+    all of what was left, it was 10 GB too); it fails where the cap is dropped."""
+    _own(people.w, people.mia, storage_quota_bytes=100 * GIB)
+    main = _main(people.w, people.mia)
+    assert main["available"] is True and _size(people.w, main) == 10 * GIB
 
 
 def test_at_least_256_mb_and_none_below_it(people):
