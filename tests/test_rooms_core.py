@@ -1538,6 +1538,42 @@ def test_an_address_another_account_holds_is_answered_with_the_ways_on_that_work
                     403, R.ONLY_FROM_OUTSIDE)
 
 
+def test_the_address_is_looked_at_before_the_role_and_the_refusal_is_written(deal, monkeypatch):
+    """An account of the vault's own that does not hold the invited address is told the invitation is another's:
+    nothing is recorded against a room it was never invited to. The refusal of one that holds it is written to the
+    audit log for real, by the route after its rollback, with the account, the room, the invitation and the reason.
+    Mutations: the role looked at before the address; the refusal's row not written: caught."""
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from app.api import rooms_router as RR
+    w = deal
+    monkeypatch.setattr(RR, "_public_charge", lambda *a, **k: None)
+    request = SimpleNamespace(client=None, headers={})
+
+    def refused_rows(db):
+        return db.query(m.AuditLog).filter(m.AuditLog.action == "room_invitation_refused").all()
+    _, token = _invite(w, w.rid, w.ada, "nina@acme.example")
+    code = _code(w, token)
+    with w.factory() as db:
+        assert _status(R.accept_signed_in, db, _me(db, w.bob), token, code=code) == (403, R.NOT_YOUR_INVITATION)
+        with pytest.raises(HTTPException) as asked:
+            RR.join_with_invitation(RR.InvitationCode(token=token, code=code), request, _me(db, w.bob), db)
+        assert (asked.value.status_code, asked.value.detail) == (403, R.NOT_YOUR_INVITATION)
+    with w.factory() as db:
+        assert refused_rows(db) == []
+    kim = _person(w, "kim", email="kim@acme.example")
+    _, token = _invite(w, w.rid, w.ada, "kim@acme.example")
+    with w.factory() as db:
+        with pytest.raises(HTTPException) as asked:
+            RR.join_with_invitation(RR.InvitationCode(token=token, code=None), request, _me(db, kim), db)
+        assert (asked.value.status_code, asked.value.detail) == (403, R.ONLY_FROM_OUTSIDE)
+    with w.factory() as db:
+        inv = R.resolve(db, token)
+        (row,) = refused_rows(db)
+        assert (row.status, row.user_id, row.resource_type, row.resource_id) == ("failure", kim, "room", str(w.rid))
+        assert (row.details["invitation_id"], row.details["reason"]) == (str(inv.id), R.NOT_FROM_OUTSIDE)
+
+
 def test_an_invitation_is_withdrawn_by_its_maker_or_an_admin(deal):
     w = deal
     _add(w, w.rid, w.ada, w.olga, R.MANAGER)
