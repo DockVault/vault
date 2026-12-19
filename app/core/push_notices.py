@@ -77,8 +77,8 @@ GROUP_START_EVERY = 300
 # for the notice of its end, which each call sends once.
 ONCE_RING_SECONDS = 60
 ONCE_END_SECONDS = 120
-# That an incoming call's notice reached a device of the person: only then is its answer or decline elsewhere sent,
-# to replace it. As long as the call can ring.
+# That an incoming call's notice reached a device (push:rang:<call>:<device>): its answer or decline elsewhere is
+# sent to that device only, to replace it. As long as the call can ring.
 RANG_KEY = "push:rang:"
 # The person's choice to leave names out of their notices, in their preferences (app/api/api_server.py keeps it).
 HIDE_NAMES_PREF = "push_hide_names"
@@ -567,10 +567,8 @@ def due(job: Job, uid: str, now_s: Optional[float] = None) -> bool:
     """Whether ``uid``, who has a device for it, gets ``job``'s notice now: not while a page of theirs is in front of
     them (all but a missed call), each conversation at most once in RATE_SECONDS for a message and in
     GROUP_START_EVERY for a group call's start, each call once for each person and kind; an answer or a decline
-    elsewhere only to a person whose device got the incoming call's notice."""
+    elsewhere only to the devices that got the incoming call's notice (_plan)."""
     if job.kind in (MESSAGE, RING, GROUP_STARTED) and someone_here(uid, now_s):
-        return False
-    if job.kind in (ANSWERED, DECLINED) and not _marked(f"{RANG_KEY}{job.call_id}:{uid}"):
         return False
     if job.kind == MESSAGE:
         return _first_in(f"{RATE_KEY}{uid}:{job.conversation_id}", RATE_SECONDS)
@@ -625,6 +623,8 @@ def _plan(db, job: Job, now: datetime) -> Optional[_Plan]:
     for d, alive in _devices(db, people, now, second_factor_only=second_factor_only):
         if job.skip_session and str(d.session_id) == job.skip_session:
             continue                      # the device that answered or declined knows it
+        if job.kind in (ANSWERED, DECLINED) and not _marked(f"{RANG_KEY}{job.call_id}:{d.id}"):
+            continue                      # this device never showed the incoming call
         by_person.setdefault(str(d.user_id), []).append((d, alive))
     devices = [pair for uid, mine in by_person.items() if due(job, uid) for pair in mine]
     if not devices:
@@ -804,7 +804,7 @@ def _deliver(job: Job, *, now: Optional[datetime] = None, send=None) -> dict:
         elif outcome == web_push.SENT:
             _taken(item.host)
             if job.kind == RING:
-                _first_in(f"{RANG_KEY}{job.call_id}:{item.user_id}", ONCE_RING_SECONDS)
+                _first_in(f"{RANG_KEY}{job.call_id}:{item.device_id}", ONCE_RING_SECONDS)
     if gone:
         PS = _model()
         with database.get_db_context() as db:

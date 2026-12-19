@@ -1421,7 +1421,7 @@ def test_a_ring_answered_or_declined_on_one_device_is_replaced_quietly_on_the_ot
     the tablet's notice becomes "Answered on another device", under the same tag, as urgent as the ring and kept no
     longer; the phone is told nothing (it answered). Declined the same way. Nothing for a ring that reached no device
     (bob was in front of a page, or its sends failed), nothing for the caller, and a cancelled call is the missed
-    one, as before."""
+    one, as before. A device the ring never reached (its send failed) is told nothing either."""
     from app.api import chat_router
     w = push
     phone_sid, phone_token = _sign_in(w, w.bob)
@@ -1488,6 +1488,18 @@ def test_a_ring_answered_or_declined_on_one_device_is_replaced_quietly_on_the_ot
     _deliver(w)
     assert w.sent == []
     hang_up(lost)
+    w.jobs.clear()
+
+    half = ring()
+    w.answer = {tablet.endpoint: wp.FAILED}               # the ring reached the phone only
+    _deliver(w)
+    w.answer, w.sent[:] = {}, []
+    with _db(w) as db:                                    # answered on a computer that has no notices on
+        chat_router.answer_call(half, chat_router.CallDevice(device=TAB_B), current_user=_me(db, w.bob), db=db)
+    _deliver(w)
+    assert [(e, n["body"]) for e, n, *_ in w.sent] == [(phone.endpoint, "Answered on another device")]
+    hang_up(half)
+    w.sent.clear()
     w.jobs.clear()
 
     declined = ring()                                     # last: a decline holds the caller's next call a moment
