@@ -161,6 +161,27 @@ def _offer_in(post_data):
         return False
 
 
+# Notes when the page made each offer and answer, by the page's clock (the pages share the computer's clock), keyed by
+# its session line ("o="), which differs for each one a connection makes. The browser automation hands the test a
+# page's requests and responses only while the test waits on a page, and a page sends its setup messages to a person
+# one after another: neither tells when one was made.
+MADE_AT = """() => {
+    window.__madeAt = {};
+    const set = RTCPeerConnection.prototype.setLocalDescription;
+    RTCPeerConnection.prototype.setLocalDescription = function (...args) {
+        return set.apply(this, args).then((done) => {
+            const o = ((this.localDescription && this.localDescription.sdp) || '').match(/^o=.*$/m);
+            if (o && !(o[0] in window.__madeAt)) window.__madeAt[o[0]] = Date.now();
+            return done;
+        });
+    };
+}"""
+
+
+def _session_line(sdp):
+    return next((line for line in sdp.splitlines() if line.startswith("o=")), "")
+
+
 def test_when_both_sides_of_a_pair_offer_one_offer_stands_and_they_connect(browsers, trio):
     """True glare between bob and cyd. bob's join answer is held until cyd has joined, then given back with cyd in
     it, so bob offers to cyd; cyd's own offer to bob is held until bob's has gone out. Each side then gets the
@@ -1016,13 +1037,16 @@ def test_video_calls_turned_off_during_a_video_call_the_next_offer_has_no_pictur
         browsers, trio, admin):
     """A video group call. bob's offers to ada are lost on the way while an administrator turns video calls off. His
     next offer (a retry) must not carry a picture, which the server would refuse, and ada's answer neither: the pair
-    connects, with sound, and the cameras stop."""
+    connects, with sound, and the cameras stop. Offers made while the switch is being made (it can take minutes when
+    the administrator's password confirmations reach their limit) go once it is made, and the server refuses those
+    with a picture (the page then offers again without one): only offers and answers made after the switch count."""
     ada, bob, _ = trio
     title, _ = _team(trio)
     errors = []
     a, b = (_page(br, u, errors) for br, u in zip(browsers[:2], trio[:2]))
     for p in (a, b):
         _open(p, title)
+        p.evaluate(MADE_AT)
     off = []
     lost = []
     answers = []
@@ -1034,9 +1058,8 @@ def test_video_calls_turned_off_during_a_video_call_the_next_offer_has_no_pictur
             return
         route.continue_()
     b.route("**/chat/group-calls/*/signal", drop_offers_until_off)
-    for p in (a, b):          # what each page sends once video calls are off
-        p.on("response", lambda r: answers.append((r.request.post_data, r.status))
-             if r.url.endswith("/signal") and off else None)
+    for p in (a, b):
+        p.on("response", lambda r: answers.append((r.request.post_data, r.status)) if r.url.endswith("/signal") else None)
     try:
         a.locator(".group-call-start-btn", has_text="With video").click()
         expect(a.locator(".group-call-stage")).to_be_visible(timeout=15000)
@@ -1049,11 +1072,14 @@ def test_video_calls_turned_off_during_a_video_call_the_next_offer_has_no_pictur
             b.wait_for_timeout(100)
         _set_call_video(admin, False)
         off.append(1)
+        switched = b.evaluate("() => Date.now()")
         _connected_within([a, b], 60)
         _sound_flows(a)
         _sound_flows(b)
-        after = [(json.loads(body)["data"], status) for body, status in answers
-                 if body and json.loads(body).get("data", {}).get("type") in ("offer", "answer")]
+        made_at = {**a.evaluate("() => window.__madeAt"), **b.evaluate("() => window.__madeAt")}
+        sent = [(json.loads(body).get("data") or {}, status) for body, status in answers if body]
+        after = [(d, status) for d, status in sent if d.get("type") in ("offer", "answer")
+                 and made_at.get(_session_line(d.get("sdp") or ""), 0) >= switched]
         assert after and all(status == 200 for _, status in after), [status for _, status in after]
         assert not any(" sendrecv" in d["sdp"].split("m=video", 1)[-1].replace("a=", " ")
                        for d, _ in after if "m=video" in d["sdp"])
