@@ -57,13 +57,51 @@ STRAY = """() => {
     return window.__pcs.filter((pc) => pc.signalingState !== 'closed' && !held.has(pc)).length;
 }"""
 
-# Presses Try again on the tile of one person at a given moment of the clock (the pages share the computer's clock).
+# Presses Try again on the tile of one person at a given moment of the clock (the pages share the computer's clock),
+# and notes when it did.
 TRY_AGAIN_AT = """([id, at]) => {
     setTimeout(() => {
+        window.__pressedAt = Date.now();
         document.querySelector(`.group-call-tile[data-user="${id}"] .group-call-again`).click();
         window.__pressed = true;
     }, Math.max(0, at - Date.now()));
 }"""
+
+# Every setup message the page is told, as it is told it (whatever the page's own code then does with it).
+SIGNALS_IN = """(() => {
+    window.__signalsIn = [];
+    window.addEventListener('dockvault:group-call', (e) => {
+        const ev = e.detail || {};
+        if (ev.call_event !== 'signal') return;
+        const s = ev.signal || {};
+        window.__signalsIn.push({ t: Date.now(), from: String(ev.actor_id || ''), type: s.type, gen: s.gen });
+    });
+})();"""
+
+# How this page's connection with one person stands, for a failure to say why the pair did not come back.
+PAIR_STATE = """(id) => {
+    const c = window.GroupCalls._state.call;
+    const p = c && c.people.get(id);
+    return {
+        in_call: !!c,
+        peer: p ? { gen: p.gen, remoteGen: p.remoteGen, offerer: !!p.offerer, connected: !!p.connected,
+                    unreachable: !!p.unreachable, connection: p.pc.connectionState, signaling: p.pc.signalingState,
+                    ice: p.pc.iceConnectionState, made: p.createdAt } : null,
+        pressed: window.__pressedAt || null,
+        told: (window.__signalsIn || []).filter((s) => s.from === id),
+    };
+}"""
+
+
+def _sent_signals(page, kept):
+    """Keeps each setup message ``page`` sends: when, to whom, what kind, from which of its connections."""
+    def note(r):
+        if r.method == "POST" and r.url.endswith("/signal"):
+            body = json.loads(r.post_data or "{}")
+            data = body.get("data") or {}
+            kept.append({"t": int(time.time() * 1000), "to": body.get("to_user"), "type": data.get("type"),
+                         "gen": data.get("gen")})
+    page.on("request", note)
 
 
 def _counted_page(browser, user, errors):
@@ -72,6 +110,7 @@ def _counted_page(browser, user, errors):
     ctx = browser.new_context(base_url=BASE_URL, permissions=["microphone", "camera"])
     ctx.add_init_script(TRACKS)
     ctx.add_init_script(CONNECTIONS)
+    ctx.add_init_script(SIGNALS_IN)
     page = ctx.new_page()
     page.on("pageerror", lambda e: errors.append(f"{user['_username']}: {e}"))
     _sign_in(page, user)
@@ -165,13 +204,24 @@ def test_no_connection_is_left_open_as_the_call_changes_and_ends(browsers, trio)
     _settled(ada=a, bob_first_tab=old_tab, bob=b, cyd=d)
 
     # ada and bob press Try again on each other's tile at the same moment: both start the pair over, the two offers
-    # cross, and one stands.
+    # cross, and one stands. The presses are checked to have come at the same moment (a busy computer may run a timer
+    # late); should the pair not come back, the failure says how each side stands and which setup messages went.
+    sent = {"ada": [], "bob": []}
+    _sent_signals(a, sent["ada"])
+    _sent_signals(b, sent["bob"])
     at = int(time.time() * 1000) + 1000
     a.evaluate(TRY_AGAIN_AT, [bob["id"], at])
     b.evaluate(TRY_AGAIN_AT, [ada["id"], at])
     for p in (a, b):
         p.wait_for_function("() => window.__pressed === true", timeout=10000)
-    _connected_within([a, b, d], 60)
+    apart = abs(a.evaluate("() => window.__pressedAt") - b.evaluate("() => window.__pressedAt"))
+    assert apart <= 300, f"the two presses came {apart} ms apart, not at the same moment"
+    try:
+        _connected_within([a, b, d], 60)
+    except PlaywrightTimeout:
+        raise AssertionError("the pair did not come back after both pressed Try again: " + json.dumps({
+            "ada": a.evaluate(PAIR_STATE, bob["id"]), "bob": b.evaluate(PAIR_STATE, ada["id"]), "sent": sent,
+            "ada_id": ada["id"], "bob_id": bob["id"]})) from None
     _settled(ada=a, bob=b, cyd=d)
 
     # cyd's tab closes: its connections close there and then. The page stays (only the event came): once the vault
