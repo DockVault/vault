@@ -103,6 +103,27 @@ at more fills a slow upload and the sound waits behind it; within these, the bro
 phone or tablet asks for its camera by height only, as one held upright gives an upright picture. A screen shown is
 sent as the browser sends one, keeping its size.
 
+**The voice in a stream of its own.** A browser keeps the sound and the picture of one stream in step: it holds the
+sound until its picture can be shown. On a slow upload the picture waits to be sent, and the voice waited with it. So
+each page sends its voice in a stream of its own (in a group call, to everyone), and gives up keeping the two in
+step: the picture may show a little after its sound. Measured on a phone's upload, the camera within the phone's
+limits, in one-minute calls (five on each setting at 0.8 Mbit/s, four at 0.5), a beep spoken every second or so and a
+white square drawn on the picture as each was heard:
+
+- at 0.8 Mbit/s, 60 ms and 2 % lost: the voice came 0.17 s late in the middle either way. With the picture in its
+  stream, one beep in six came over 0.25 s late, up to 0.4 s: in one call in five the browser had not lowered the
+  picture, its frames queued on the upload, and the voice waited behind them; in its own stream, none came over
+  0.25 s (nine in ten under 0.21 s). The picture showed 0.11 s after its sound in the middle (nine in ten under
+  0.17 s), against 0.05 s kept in step;
+- at 0.5 Mbit/s, 80 ms and 5 % lost: no difference (the voice 0.20 s late either way, the picture 0.08 s after its
+  sound): the picture is lowered to its smallest at once and holds nothing back;
+- on a good connection: no difference (the voice under 0.1 s, the picture within a few hundredths of in step).
+
+The square is drawn a few hundredths of a second after its sound is heard, so each of these offsets is that much too
+large (the "kept in step" figure, which would be nothing, shows by how much). The voice keeps its own stream: a voice
+held back is what people heard on a slow upload, and a picture about a twentieth of a second further behind its sound
+there is the price.
+
 ## 3. Decisions taken on the owner's behalf
 
 | Question | Decision | Why |

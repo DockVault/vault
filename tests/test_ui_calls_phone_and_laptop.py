@@ -488,8 +488,10 @@ def _voice_apart(page: Page, where: str) -> None:
 
 def test_the_voice_goes_in_a_stream_of_its_own_so_a_late_picture_never_holds_it_back(media_browser, pair):  # noqa: F811
     """A browser keeps the sound and the picture of one stream in step. On a slow upload the picture waits to be sent,
-    and the voice waited with it: measured on a 1.5 Mbit/s upload, the voice came about 0.3 s late with the picture
-    in its stream, about 0.15 s in a stream of its own."""
+    and the voice waited with it: measured on a 0.8 Mbit/s upload (60 ms, 2 % lost), the camera within a phone's
+    limits, the voice came 0.17 s late in the middle either way, but in the picture's stream one beep in six came over
+    0.25 s late (up to 0.4 s, while the picture was not yet lowered), in a stream of its own none. The picture then
+    shows up to about 0.1 s after its sound (see the design notes)."""
     ada, bob = pair
     _conversation(bob, ada)
     errors = []
