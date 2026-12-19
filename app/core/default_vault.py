@@ -343,20 +343,29 @@ def reserved_size(db, user) -> int:
     from fastapi import HTTPException
     from app.api import api_server as api
     from app.core import storage_quota
-    size = api.DEFAULT_VAULT_SIZE_BYTES
     ceiling = storage_quota.quota_setting_bytes(api._settings_blob(db).get("max_vault_size"))
     headroom = storage_quota.account_headroom_bytes(api._account_quota_bytes(db, user),
                                                     api._account_allocated_bytes(db, user.id))
-    if headroom is not None:
-        size = min(size, max(FLOOR_BYTES, headroom // 2))
-    if ceiling is not None:
-        if ceiling < FLOOR_BYTES:
-            raise Unavailable(NO_STORAGE)
-        size = min(size, ceiling)
+    if ceiling is not None and ceiling < FLOOR_BYTES:
+        raise Unavailable(NO_STORAGE)
+    size = _half_of_what_is_left(headroom, ceiling)
     try:
         api._enforce_vault_size(db, user, size)
     except HTTPException:
         raise Unavailable(NO_STORAGE)
+    return size
+
+
+def _half_of_what_is_left(headroom, ceiling) -> int:
+    """The standard size of a main vault that sets its size aside (reserved_size): half of ``headroom`` (what the
+    person has left to allocate, None: no limit), at most DEFAULT_VAULT_SIZE_GB and at least FLOOR_BYTES, and never
+    above ``ceiling`` (the deployment's largest vault, None: none)."""
+    from app.api import api_server as api
+    size = api.DEFAULT_VAULT_SIZE_BYTES
+    if headroom is not None:
+        size = min(size, max(FLOOR_BYTES, headroom // 2))
+    if ceiling is not None:
+        size = min(size, ceiling)
     return size
 
 
@@ -415,6 +424,141 @@ def follow_storage_limit(db, user) -> None:
     db.flush()
     vault.size_limit = int(db.query(func.coalesce(func.sum(VaultStorageGrant.granted_bytes), 0))
                            .filter(VaultStorageGrant.vault_id == vault.id).scalar() or 0)
+
+
+def _fit_if_over(db, user) -> None:
+    """Where every grant counts (not account_limits.unreserved), a person whose grants are above their storage limit:
+    fit_storage, committed, when their main vault is read (answer). An unlocked look first, so a person within their
+    limit takes no turn and writes nothing. Never raises: what it could not do waits for the next read, and the main
+    vault is answered either way."""
+    from app.api import api_server as api
+    from app.core import account_limits
+    from app.core.safe_log import safe_event
+    if account_limits.temporary(user) or getattr(user, "_is_temp_session", False):
+        return
+    try:
+        if account_limits.unreserved(db):
+            return
+        limit = api._account_quota_bytes(db, user)
+        if limit is None or account_limits.allocated(db, user.id) <= limit:
+            return
+        if fit_storage(db, user):
+            db.commit()
+        else:
+            db.rollback()
+    except Exception as e:  # noqa: BLE001 -- the main vault is answered either way
+        try:
+            db.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        safe_event("default-vault.fit.failed", e)
+
+
+def fit_storage(db, user) -> bool:
+    """Give back the room a person's vaults set aside beyond their storage limit, where every grant counts (not
+    account_limits.unreserved), in the caller's transaction and under their turn at their vaults
+    (account_limits.take_vault_turn). Returns whether it changed anything.
+
+    Grants written while their main vault and their upload links' vaults set nothing aside (storage_counts_stored_bytes
+    on, or the personal profile) count again once it is off: a main vault at the whole storage limit and a link's
+    total, which the budget never asked, can then add up past the limit, and every new vault and link was refused. A
+    person never gets past their limit by their own choice where every grant counts (each grant asks the budget), so
+    only such grants, or a limit lowered by an administrator, bring them here. While they are past it:
+
+      * the vault of each of their upload links that has ended (account_limits.live_link) is set to what it holds and
+        what the uploads still open into it will add (at least one byte: a size of 0 is read as no size limit). No
+        upload reaches it any more. A live link keeps its whole total, which it was made with and may still receive;
+      * then, if they are still past it and their main vault is still at the size of their storage limit
+        (main_vault_size, the size it had while it set nothing aside), it is set to the size a main vault made now
+        would have, half of what is left beside the rest (_half_of_what_is_left, never above what is left), and never
+        below what it holds and what the uploads open into it will add. A main vault of another size is the owner's
+        own, and stays.
+
+    Each vault's row is locked (FOR NO KEY UPDATE, read fresh) before its size is read and written: a file stored into
+    it takes the same lock as it claims its room (VaultService._claim_room), so it is either counted here or checked
+    against the new size. Only the owner's own grant is lowered; what other people gave a vault stays theirs."""
+    from datetime import datetime
+    from sqlalchemy import and_, not_
+    from app.api import api_server as api
+    from app.core import account_limits
+    from app.core.models import DefaultVault, Receiver, Vault
+    if account_limits.unreserved(db):
+        return False
+    account_limits.take_vault_turn(db, user.id)
+    limit = api._account_quota_bytes(db, user)
+    if limit is None:
+        return False
+    allocated = account_limits.allocated(db, user.id)
+    if allocated <= limit:
+        return False
+    now = datetime.utcnow()
+    changed = False
+    ended = [row[0] for row in (db.query(Receiver.vault_id).join(Vault, Vault.id == Receiver.vault_id)
+                                .filter(Vault.owner_id == user.id, Vault.is_active == True,  # noqa: E712
+                                        not_(and_(*account_limits.live_link(now))))
+                                .order_by(Receiver.vault_id).all())]
+    for vault_id in ended:
+        freed = _lower_own_grant(db, vault_id, user.id, now)
+        allocated -= freed
+        changed = changed or freed > 0
+    if allocated <= limit:
+        return changed
+    main_id = db.query(DefaultVault.vault_id).filter(DefaultVault.user_id == user.id).scalar()
+    if main_id is None:
+        return changed
+    size = main_vault_size(db, user)
+    own = _own_grant(db, main_id, user.id)
+    if size is None or own is None or int(own) != int(size):
+        return changed
+    from app.core import storage_quota
+    left = max(0, limit - (allocated - int(own)))
+    ceiling = storage_quota.quota_setting_bytes(api._settings_blob(db).get("max_vault_size"))
+    standard = min(_half_of_what_is_left(left, ceiling), left)
+    freed = _lower_own_grant(db, main_id, user.id, now, at_least=standard)
+    return changed or freed > 0
+
+
+def _own_grant(db, vault_id, user_id):
+    from app.core.models import VaultStorageGrant
+    return (db.query(VaultStorageGrant.granted_bytes)
+            .filter(VaultStorageGrant.vault_id == vault_id, VaultStorageGrant.user_id == user_id).scalar())
+
+
+def _open_upload_bytes(db, vault_id, now) -> int:
+    """What the uploads still open into the vault ``vault_id`` will add: their sessions' sizes, as the upload routes
+    count an open session (active, not past its expiry)."""
+    from sqlalchemy import func
+    from app.core.models import ChunkedUploadSession
+    return int(db.query(func.coalesce(func.sum(ChunkedUploadSession.total_size), 0))
+               .filter(ChunkedUploadSession.vault_id == vault_id, ChunkedUploadSession.status == "active",
+                       ChunkedUploadSession.expires_at > now).scalar() or 0)
+
+
+def _lower_own_grant(db, vault_id, owner_id, now, at_least: int = 0) -> int:
+    """Lower ``owner_id``'s own grant on the vault ``vault_id`` they own, in the caller's transaction, so the vault's
+    size is what it holds plus what its open uploads will add, or ``at_least`` when that is more, and never above
+    what it was. Its row is locked first (fit_storage). Returns how many bytes the owner got back."""
+    from sqlalchemy import func
+    from app.core.models import Vault, VaultStorageGrant
+    vault = (db.query(Vault).filter(Vault.id == vault_id)
+             .populate_existing().with_for_update(key_share=True).first())
+    if vault is None or not vault.is_active or vault.owner_id != owner_id:
+        return 0
+    own = (db.query(VaultStorageGrant)
+           .filter(VaultStorageGrant.vault_id == vault_id, VaultStorageGrant.user_id == owner_id).first())
+    if own is None:
+        return 0
+    others = int(db.query(func.coalesce(func.sum(VaultStorageGrant.granted_bytes), 0))
+                 .filter(VaultStorageGrant.vault_id == vault_id, VaultStorageGrant.user_id != owner_id).scalar() or 0)
+    keep = max(1, int(vault.total_size_bytes or 0) + _open_upload_bytes(db, vault_id, now), int(at_least))
+    target = max(1, keep - others)
+    current = int(own.granted_bytes or 0)
+    if target >= current:
+        return 0
+    own.granted_bytes = target
+    db.flush()
+    vault.size_limit = others + target
+    return current - target
 
 
 def _add_fixed_folders(db, service, vault, user, reuse: bool = True) -> None:
@@ -580,7 +724,10 @@ def _root_folder_named(db, vault_id, name):
 
 
 def answer(db, user, *, ip_address=None) -> dict:
-    """GET /vaults/default: the default vault and its folders, made when missing; or why there is none."""
+    """GET /vaults/default: the default vault and its folders, made when missing; or why there is none. Where every
+    grant counts, a person past their storage limit gets back what their vaults set aside beyond it first
+    (_fit_if_over), so their main vault, and a new vault or link, have the room it frees."""
+    _fit_if_over(db, user)
     try:
         found = ensure(db, user, ip_address=ip_address)
     except Unavailable as why:

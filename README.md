@@ -649,7 +649,11 @@ docker exec vault python -m app.core.host_operator limits --username ada
   with the setting `storage_counts_stored_bytes` on, also how much the vaults they own may store, so a limit
   lowered below what they allocated stops new uploads into them, and their main vault and their upload links'
   vaults set nothing aside from it, the main vault's size being the limit; with it off their main vault is made at
-  half of what is left, at most 10 GB and at least 256 MB), `--vaults` (how many vaults they may own;
+  half of what is left, at most 10 GB and at least 256 MB; turned off after it was on, every grant counts again,
+  those written while it was on among them, and a person then past their limit gets back what their vaults set
+  aside past it when their main vault is next read: the vaults of their ended upload links are set to what they
+  hold, and a main vault still at the size of their limit to half of what is left, never below what it holds,
+  while a live link keeps its whole total until it ends), `--vaults` (how many vaults they may own;
   under `DEPLOYMENT_PROFILE=personal` their main vault, where files sent to them in a chat land, is one of them,
   and a person who already owns exactly one vault, theirs alone, has it taken as their main vault; there the vault
   of an upload link is not counted among them, live or ended, so it exists beside the vaults counted, while nothing

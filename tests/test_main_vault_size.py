@@ -7,8 +7,15 @@ sign-in took a 10 GB budget whole, or the last 5 GB of 50, and their next vault 
 (none below that, as before); where stored bytes count it sets nothing aside, as under the personal profile; and the
 budget's refusal names the main vault when it holds most of what the person set aside. Offline, on the real routes
 and a real database (tests/test_account_limits_enforcement.py's people), on the standard profile.
+
+Turning storage_counts_stored_bytes off makes every grant count again, those written while it was on among them: a
+main vault at the whole storage limit and the totals of upload links, which the budget never asked, added up past the
+limit, and every new vault and link was refused. Reading the main vault now gives back what the person's vaults set
+aside past their limit (default_vault.fit_storage): an ended link's vault is set to what it holds, and a main vault
+still at the size of the storage limit to half of what is left, never below what it holds.
 """
 import uuid
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -124,3 +131,115 @@ def test_the_refusal_does_not_name_a_main_vault_that_holds_less_than_half(people
     with pytest.raises(api.HTTPException) as refused:
         _create_sized(people.w, people.mia, 3)
     assert refused.value.status_code == 400 and "main vault" not in refused.value.detail, refused.value.detail
+
+
+# --------------------------------------------------------------------------- storage_counts_stored_bytes turned off
+
+def _update(w, table, row_id, **values):
+    t = w.md.tables[table]
+    with w.engine.begin() as c:
+        c.execute(t.update().where(t.c.id == row_id).values(**values))
+
+
+def _grant(w, vault_id, user_id):
+    return _rows(w, "vault_storage_grants", vault_id=vault_id, user_id=user_id)[0]["granted_bytes"]
+
+
+def _vault_size(w, vault_id):
+    return _rows(w, "vaults", id=vault_id)[0]["size_limit"]
+
+
+def _made_while_counted(people, monkeypatch, links=1):
+    """With storage_counts_stored_bytes on, on the standard profile: mia's main vault, at her whole 2 GB, and
+    ``links`` upload links of hers, their totals (1 MB each) set aside from nothing. Then the switch is turned off,
+    and every grant counts: 2 GB and the links' totals, past her 2 GB. Returns the main vault's id and the links' rows
+    as the create answered them."""
+    monkeypatch.setattr(api, "_enforce_step_up", lambda *a, **k: None)
+    _settings(people.w, public_receivers_enabled=True, storage_counts_stored_bytes=True)
+    tag = _receiver_tag(people.w)
+    _own(people.w, people.mia, storage_quota_bytes=2 * GIB)
+    main = _main(people.w, people.mia)
+    assert main["available"] is True and _size(people.w, main) == 2 * GIB
+    made = [_create_link(people.w, people.mia, tag) for _ in range(links)]
+    _settings(people.w, public_receivers_enabled=True)
+    assert _allocated(people.w, people.mia) == 2 * GIB + links * MIB
+    return uuid.UUID(main["vault_id"]), made
+
+
+def test_turned_off_a_main_vault_and_a_link_made_while_it_was_on_leave_room_for_a_new_vault(people, monkeypatch):
+    """Past her limit once the switch is off, mia's new vault was refused, whatever she stored. Her main vault read,
+    it is half of what is left beside the link (the link's whole total, live), and a vault of half a gigabyte fits.
+    Mutation: nothing given back where the main vault is read: the new vault is refused, caught."""
+    main, (link,) = _made_while_counted(people, monkeypatch)
+    with pytest.raises(api.HTTPException):
+        _create_sized(people.w, people.mia, 0.5)
+    assert _main(people.w, people.mia)["vault_id"] == str(main)
+    assert _vault_size(people.w, main) == (2 * GIB - MIB) // 2
+    assert _vault_size(people.w, uuid.UUID(link["vault_id"])) == MIB
+    assert _allocated(people.w, people.mia) <= 2 * GIB
+    assert _create_sized(people.w, people.mia, 0.5)
+
+
+def test_the_main_vault_keeps_what_it_holds_and_a_vault_fits_in_what_the_stored_bytes_leave(people, monkeypatch):
+    """1.8 GB stored in the main vault: it is set to that, not below, and a vault fits in the rest. Mutation: the main
+    vault set below what it holds, caught."""
+    main, _links = _made_while_counted(people, monkeypatch)
+    held = 1800 * MIB
+    _update(people.w, "vaults", main, total_size_bytes=held)
+    _main(people.w, people.mia)
+    assert _vault_size(people.w, main) == _grant(people.w, main, people.mia) == held
+    with pytest.raises(api.HTTPException):
+        _create_sized(people.w, people.mia, 0.25)
+    assert _create_sized(people.w, people.mia, 0.2)
+
+
+def test_an_ended_links_vault_is_set_to_what_it_holds_and_its_open_uploads_and_a_live_one_keeps_its_total(
+        people, monkeypatch):
+    """The first link revoked, 1000 bytes in its vault and an upload of 500 still open into it: its vault is set to
+    1500. The second, live, keeps its 1 MB. Mutations: the ended link's vault left at its total, or set below its open
+    upload, caught."""
+    main, (ended, live) = _made_while_counted(people, monkeypatch, links=2)
+    ended_vault, live_vault = uuid.UUID(ended["vault_id"]), uuid.UUID(live["vault_id"])
+    _update(people.w, "receivers", uuid.UUID(ended["id"]), revoked=True)
+    _update(people.w, "vaults", ended_vault, total_size_bytes=1000)
+    _insert(people.w, "chunked_upload_sessions", vault_id=ended_vault, user_id=people.mia, total_size=500,
+            total_chunks=1, status="active", expires_at=datetime.utcnow() + timedelta(hours=1))
+    _main(people.w, people.mia)
+    assert _vault_size(people.w, ended_vault) == _grant(people.w, ended_vault, people.mia) == 1500
+    assert _vault_size(people.w, live_vault) == _grant(people.w, live_vault, people.mia) == MIB
+    assert _vault_size(people.w, main) == (2 * GIB - MIB - 1500) // 2
+
+
+def test_an_ended_links_empty_vault_keeps_one_byte_never_no_size_limit(people, monkeypatch):
+    """Nothing in the ended link's vault: one byte, as a size of 0 would be read as no size limit at all."""
+    _main_vault, (ended,) = _made_while_counted(people, monkeypatch)
+    _update(people.w, "receivers", uuid.UUID(ended["id"]), revoked=True)
+    _main(people.w, people.mia)
+    assert _vault_size(people.w, uuid.UUID(ended["vault_id"])) == 1
+
+
+def test_within_the_limit_a_main_vault_its_owner_made_the_whole_limit_stays(people):
+    """With the switch off throughout: mia's main vault, made at half, set by her to her whole 2 GB, nothing else.
+    She is within her limit: read again, it stays at 2 GB. Mutation: a main vault at the limit set back whatever the
+    person allocated, caught."""
+    _own(people.w, people.mia, storage_quota_bytes=2 * GIB)
+    main = uuid.UUID(_main(people.w, people.mia)["vault_id"])
+    assert _vault_size(people.w, main) == GIB
+    grant = _rows(people.w, "vault_storage_grants", vault_id=main, user_id=people.mia)[0]
+    _update(people.w, "vault_storage_grants", grant["id"], granted_bytes=2 * GIB)
+    _update(people.w, "vaults", main, size_limit=2 * GIB)
+    _main(people.w, people.mia)
+    assert _vault_size(people.w, main) == 2 * GIB
+
+
+def test_past_a_lowered_limit_a_main_vault_of_its_owners_size_stays(people):
+    """Mia's main vault and a vault of her own, then her limit lowered below them by an administrator: past it, but her
+    main vault (1 GB) is not at the size of her limit (1.5 GB), so it is hers and stays. Mutation: any main vault set
+    back past the limit, caught."""
+    _own(people.w, people.mia, storage_quota_bytes=2 * GIB)
+    main = uuid.UUID(_main(people.w, people.mia)["vault_id"])
+    _used(people.w, people.mia, GIB)
+    _own(people.w, people.mia, storage_quota_bytes=1536 * MIB)
+    _main(people.w, people.mia)
+    assert _vault_size(people.w, main) == GIB
+
