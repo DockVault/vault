@@ -650,7 +650,7 @@ def _names_in(c, vault_id, folder_id):
     return {i["name"]: i["id"] for i in c.get(f"/vaults/{vault_id}/files", params={"folder_id": folder_id}).json()["items"]}
 
 
-def test_a_received_copy_moved_to_a_folder_keeps_its_card(page: Page, pair, errors):
+def test_a_received_copy_moved_to_a_folder_keeps_its_card(page: Page, pair, admin, errors):
     ada, bob = pair
     ada_c, bob_c = _client(ada), _client(bob)
     vault = ada_c.create_vault(name=unique("Projects"))
@@ -705,6 +705,16 @@ def test_a_received_copy_moved_to_a_folder_keeps_its_card(page: Page, pair, erro
     _open_conversation(page, cid)
     expect(card).to_contain_text("in your Shared folder")
     expect(card.locator('.chat-file-btn[aria-label="Show in Shared"]')).to_have_count(1)
+
+    # Someone who may not delete files may not move them either (the vault's move needs it): no Move is offered.
+    expect(card.locator('.chat-file-btn[title="Move to a folder…"]')).to_have_count(1)
+    revoked = admin.delete(f"/permissions/users/{bob['id']}/revoke/FILE_DELETE")
+    assert revoked.status_code == 200, revoked.text
+    page.reload()
+    _open_conversation(page, cid)
+    expect(card).to_contain_text("in your Shared folder")
+    expect(card.locator('.chat-file-btn[aria-label="Show in Shared"]')).to_have_count(1)
+    expect(card.locator('.chat-file-btn[title="Move to a folder…"]')).to_have_count(0)
     assert errors == []
 
 

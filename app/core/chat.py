@@ -1658,7 +1658,8 @@ def _attachments_for(db, me, message_ids) -> dict:
     """{message id: [attachment as ``me`` sees it]}. A reference says whether ``me`` may open and download it, from
     what the room lets them do in its vault, asked once per vault on the page; one in a vault they no longer read
     says nothing of where it is. A copy ``me`` received says whether it is still in their Shared folder
-    (``in_shared``), asked once for the page."""
+    (``in_shared``), asked once for the page, and whether they may move it to another folder (``can_move``: a move
+    needs the right to delete files)."""
     from app.core import rooms
     from app.core.models import ChatAttachment, ChatConversation, ChatMessage, Vault
     if not message_ids:
@@ -1682,6 +1683,7 @@ def _attachments_for(db, me, message_ids) -> dict:
              .filter(ChatMessage.id.in_({a.message_id for a, _ in rows if a.vault_id in powers}))} if powers else {}
     in_shared = _in_shared_folder(db, {a.file_id for a, _ in rows
                                        if a.state == "delivered" and a.holder_id == me.id and a.file_id})
+    asked: dict = {}
     for a, written in rows:
         item = attachment_dict(a, written=written, now=now, me_id=me.id)
         if a.file_id in expired:
@@ -1695,8 +1697,18 @@ def _attachments_for(db, me, message_ids) -> dict:
                 item["vault_label"] = _vault_label(vaults[a.vault_id])
         if a.state == "delivered" and a.holder_id == me.id and item["available"]:
             item["in_shared"] = a.file_id in in_shared
+            item["can_move"] = _may_move_files(db, me, a.vault_id, asked)
         out.setdefault(a.message_id, []).append(item)
     return out
+
+
+def _may_move_files(db, me, vault_id, asked: dict) -> bool:
+    """Whether ``me`` may move a file within ``vault_id`` (the vault's move route needs the right to delete files),
+    asked once per vault for the page."""
+    if vault_id not in asked:
+        from app.core.endpoint_permissions import endpoint_permission_denial
+        asked[vault_id] = endpoint_permission_denial(db, me, "FILE_DELETE", {"vault_id": vault_id}) is None
+    return asked[vault_id]
 
 
 def _in_shared_folder(db, file_ids) -> set:

@@ -1405,7 +1405,7 @@
                 show.addEventListener('click', () => openFile(f.id, {}));
                 // A room's read-only vault lets someone from outside view a file, not download it (the list says).
                 if (f.can_download !== false) acts.append(down);
-                if (f.state === 'delivered') acts.appendChild(fileItButton(f));
+                if (f.state === 'delivered' && f.can_move !== false) acts.appendChild(fileItButton(f));
                 acts.appendChild(show);
                 card.appendChild(acts);
             }

@@ -758,7 +758,10 @@ def test_a_received_copy_says_whether_it_is_still_in_the_shared_folder(room):
             size_bytes=5, state="source", position=0)
     listed = {f["id"]: f for m in _page(w, w.bob, cid)["messages"] for f in m["files"]}
     assert (listed[str(ids["in-shared.txt"])]["in_shared"], listed[str(ids["filed.txt"])]["in_shared"]) == (True, False)
-    assert all("in_shared" not in f for m in _page(w, w.ada, cid)["messages"] for f in m["files"])
+    assert all("in_shared" not in f and "can_move" not in f for m in _page(w, w.ada, cid)["messages"] for f in m["files"])
+    assert [f["can_move"] for f in listed.values()] == [True, True]
+    w.denied.add("FILE_DELETE")                                  # a move within a vault needs the right to delete files
+    assert [f["can_move"] for m in _page(w, w.bob, cid)["messages"] for f in m["files"]] == [False, False]
 
 
 def test_only_internal_accounts_that_may_create_vaults_get_a_main_vault(room):
