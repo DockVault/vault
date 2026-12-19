@@ -712,36 +712,74 @@ def _still_worth_sending(job: Job) -> bool:
     return True
 
 
-# A push service that answered 429 is not sent to again until the wait it asked for (or, without one, a wait that
-# doubles from BACKOFF_FIRST) has passed, either way at most BACKOFF_MOST. Per process; a notice meanwhile is not
-# sent.
+# A push service that answered 429 for a device is not sent to again for that device until the wait it asked for
+# (or, without one, a wait that doubles from BACKOFF_FIRST) has passed, either way at most BACKOFF_MOST: a device
+# whose service limits it holds back no other device of the same service. Only when the same service answers 429 for
+# HOST_BUSY_DEVICES different devices within HOST_BUSY_WINDOW seconds is it left alone for every device, for the
+# longest of those waits (at most BACKOFF_MOST). A notice taken ends the device's wait and the service's. Per
+# process; a notice meanwhile is not sent.
 BACKOFF_FIRST = 30
 BACKOFF_MOST = 600
+HOST_BUSY_DEVICES = 3
+HOST_BUSY_WINDOW = 60
+BACKOFF_KEPT_MOST = 5000
 _backoff_lock = threading.Lock()
-_backoff: dict = {}            # host -> (until, the last wait)
+_backoff: dict = {}            # endpoint, or ("host", host) -> (until, the last wait)
+_busy_seen: dict = {}          # host -> {endpoint: when it last answered 429}
 
 
 def _monotonic() -> float:
     return time.monotonic()
 
 
-def _waiting_on(host: str) -> bool:
+def _waiting_on(host: str, endpoint: Optional[str] = None) -> bool:
+    now = _monotonic()
     with _backoff_lock:
-        entry = _backoff.get(host)
-        return entry is not None and entry[0] > _monotonic()
+        for key in (("host", host), endpoint):
+            entry = _backoff.get(key) if key is not None else None
+            if entry is not None and entry[0] > now:
+                return True
+        return False
 
 
-def _told_to_wait(host: str, asked: Optional[int]) -> None:
+def _set_wait(key, asked: Optional[int], now: float) -> int:
+    last = _backoff.get(key, (0.0, 0))[1]
+    wait = asked if asked is not None else (min(last * 2, BACKOFF_MOST) if last else BACKOFF_FIRST)
+    wait = max(1, min(int(wait), BACKOFF_MOST))
+    _backoff[key] = (now + wait, wait)
+    return wait
+
+
+def _told_to_wait(host: str, endpoint: str, asked: Optional[int]) -> None:
+    now = _monotonic()
     with _backoff_lock:
-        last = _backoff.get(host, (0.0, 0))[1]
-        wait = asked if asked is not None else (min(last * 2, BACKOFF_MOST) if last else BACKOFF_FIRST)
-        wait = max(1, min(int(wait), BACKOFF_MOST))
-        _backoff[host] = (_monotonic() + wait, wait)
+        if len(_backoff) > BACKOFF_KEPT_MOST:
+            for k in [k for k, (until, _w) in _backoff.items() if until <= now]:
+                del _backoff[k]
+        wait = _set_wait(endpoint, asked, now)
+        seen = _busy_seen.setdefault(host, {})
+        seen[endpoint] = now
+        for e in [e for e, t in seen.items() if t <= now - HOST_BUSY_WINDOW]:
+            del seen[e]
+        if len(seen) > BACKOFF_KEPT_MOST:
+            seen.clear()
+        if len(seen) >= HOST_BUSY_DEVICES:
+            longest = max([wait] + [_backoff.get(e, (0.0, 0))[1] for e in seen])
+            _set_wait(("host", host), longest, now)
+        if len(_busy_seen) > BACKOFF_KEPT_MOST:
+            _busy_seen.clear()
 
 
-def _taken(host: str) -> None:
+def _taken(host: str, endpoint: Optional[str] = None) -> None:
     with _backoff_lock:
-        _backoff.pop(host, None)
+        _backoff.pop(("host", host), None)
+        if endpoint is not None:
+            _backoff.pop(endpoint, None)
+            seen = _busy_seen.get(host)
+            if seen is not None:
+                seen.pop(endpoint, None)
+                if not seen:
+                    _busy_seen.pop(host, None)
 
 
 # An incoming call's notice on its way (handed over, or being sent): the notices that replace it under the same tag
@@ -826,7 +864,7 @@ def _send_all(job: Job, plan: _Plan, key, send, counts: dict, gone: list, reache
     for item in plan.sends:
         if not _still_worth_sending(job):
             break
-        if _waiting_on(item.host):
+        if _waiting_on(item.host, item.subscription.endpoint):
             counts[web_push.BUSY] += 1
             continue
         answer: dict = {}
@@ -836,10 +874,10 @@ def _send_all(job: Job, plan: _Plan, key, send, counts: dict, gone: list, reache
         if outcome in (web_push.GONE, web_push.REFUSED):
             gone.append(item.device_id)
         elif outcome == web_push.BUSY:
-            _told_to_wait(item.host, answer.get("retry_after"))
+            _told_to_wait(item.host, item.subscription.endpoint, answer.get("retry_after"))
         elif outcome == web_push.SENT:
             reached.add(item.user_id)
-            _taken(item.host)
+            _taken(item.host, item.subscription.endpoint)
             if job.kind == RING:
                 _first_in(f"{RANG_KEY}{job.call_id}:{item.device_id}", ONCE_RING_SECONDS)
 

@@ -127,6 +127,7 @@ def push(room, monkeypatch):
     w.real_call_going = pn._call_going
     monkeypatch.setattr(pn, "_call_going", lambda job: True)
     monkeypatch.setattr(pn, "_backoff", {})
+    monkeypatch.setattr(pn, "_busy_seen", {})
     monkeypatch.setattr(pn, "later", lambda job: w.jobs.append(job))
     monkeypatch.setattr(chat, "nudge", lambda *a, **k: None)
     from app.core import calls, group_calls
@@ -1117,41 +1118,69 @@ def test_an_incoming_call_is_not_sent_once_nobody_can_answer_it(push, monkeypatc
     assert _to(w, bob) == []
 
 
-def test_a_push_service_that_asks_to_wait_is_left_alone_that_long(push, monkeypatch):
+def test_a_push_service_that_asks_to_wait_for_a_device_is_left_alone_that_long_for_that_device_only(push, monkeypatch):
+    """A 429 for one device (its endpoint) holds back that device only: another device on the same push service is
+    still sent to, an incoming call too. Only when the service answers 429 for several devices within a minute is it
+    left alone for all of them, for the longest wait, never beyond the most."""
     w = push
     clock = [1000.0]
     monkeypatch.setattr(pn, "_monotonic", lambda: clock[0])
-    _device(w, w.bob)
-    _device(w, w.cy)                                  # the same push service
+    bob, _, _ = _device(w, w.bob)
+    cy, _, _ = _device(w, w.cy)                       # the same push service
     job = pn.Job(pn.MESSAGE, str(w.gid), str(w.ada), (str(w.bob), str(w.cy)))
-    asked = []
+    limited = {bob.endpoint}
 
-    def busy_once(sub, body, *, answer=None, **kw):
+    def busy(sub, body, *, answer=None, **kw):
         w.sent.append((sub.endpoint,))
-        if not asked:
-            asked.append(1)
+        if sub.endpoint in limited:
             answer["retry_after"] = 120
             return wp.BUSY
         return wp.SENT
 
-    counts = pn.deliver(job, send=busy_once)
-    assert (len(w.sent), counts[wp.BUSY]) == (1, 2)          # the second device of that service is not tried
+    counts = pn.deliver(job, send=busy)
+    assert (counts[wp.BUSY], counts[wp.SENT]) == (1, 1)
+    w.sent.clear()
     clock[0] += 119
     w.redis.keys.clear()
-    assert pn.deliver(job, send=busy_once)[wp.BUSY] == 2 and len(w.sent) == 1
+    counts = pn.deliver(job, send=busy)
+    assert (counts[wp.BUSY], counts[wp.SENT], w.sent) == (1, 1, [(cy.endpoint,)])   # bob's is not tried
+    ring = pn.Job(pn.RING, str(w.cid), str(w.ada), (str(w.cy),), call_id=str(uuid.uuid4()))
+    assert pn.deliver(ring, send=busy)[wp.SENT] == 1               # a ring to another device of that service goes
+    limited.clear()
     clock[0] += 2
     w.redis.keys.clear()
-    assert pn.deliver(job, send=busy_once)[wp.SENT] == 2
+    w.sent.clear()
+    assert pn.deliver(job, send=busy)[wp.SENT] == 2
+    # Several devices limited at once: the whole service waits, for the longest wait.
+    dee, one, two = (f"https://{HOST}/ok/{uuid.uuid4().hex}" for _ in range(3))
+    pn._told_to_wait(HOST, bob.endpoint, 40)
+    pn._told_to_wait(HOST, one, 41)
+    assert not pn._waiting_on(HOST, dee)                           # two devices: still per device
+    pn._told_to_wait(HOST, two, None)
+    assert pn._waiting_on(HOST, dee) and pn._waiting_on(HOST)
+    assert pn._backoff[("host", HOST)][1] == 41
+    clock[0] += 42
+    assert not pn._waiting_on(HOST, dee)
+    # Older than the window, a device's 429 no longer counts toward the service's.
+    pn._busy_seen.clear()
+    pn._told_to_wait(HOST, bob.endpoint, 5)
+    pn._told_to_wait(HOST, cy.endpoint, 5)
+    clock[0] += pn.HOST_BUSY_WINDOW + 1
+    pn._told_to_wait(HOST, one, 5)
+    assert not pn._waiting_on(HOST, dee)
     # Without a wait asked for: it doubles from the first, up to the most; a notice taken ends it.
     waits = []
     for _ in range(7):
-        pn._told_to_wait("push.example", None)
-        waits.append(pn._backoff["push.example"][1])
+        pn._told_to_wait("push.example", "https://push.example/a", None)
+        waits.append(pn._backoff["https://push.example/a"][1])
     assert waits == [30, 60, 120, 240, 480, 600, 600]
-    pn._told_to_wait("push.example", 99999)
-    assert pn._backoff["push.example"][1] == pn.BACKOFF_MOST
-    pn._taken("push.example")
-    assert "push.example" not in pn._backoff
+    pn._told_to_wait("push.example", "https://push.example/a", 99999)
+    assert pn._backoff["https://push.example/a"][1] == pn.BACKOFF_MOST
+    for n in range(3):
+        pn._told_to_wait("push.example", f"https://push.example/{n}", 99999)
+    assert pn._backoff[("host", "push.example")][1] == pn.BACKOFF_MOST
+    pn._taken("push.example", "https://push.example/a")
+    assert "https://push.example/a" not in pn._backoff and ("host", "push.example") not in pn._backoff
 
 
 @pytest.fixture
