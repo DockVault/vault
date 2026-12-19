@@ -299,6 +299,47 @@ def test_a_channel_opens_its_files_again_beside_it_never_as_a_phones_sheet(page:
     assert errors == []
 
 
+# The panel's list as a screen reader is given it: its role and its name, and, for each list in the panel, the roles
+# of what it holds.
+LISTS = """(sel) => { const p = document.querySelector(sel), list = p.querySelector('.chat-picker-list');
+    return {role: list.getAttribute('role'), name: list.getAttribute('aria-label'),
+            lists: [...p.querySelectorAll('[role=list]')].map((l) => [...l.children].map((c) => c.getAttribute('role')))};
+}"""
+
+
+def test_the_panels_sections_are_read_as_lists_of_their_vaults(page: Page, people, errors):
+    """Showing sections, the panel's list is only their frame: no list role and no name. A section with vaults is a
+    list of them; an empty section's note is in no list. In a vault the panel's list is a named list of rows again."""
+    ada, ada_u = people("ada")
+    _bob, bob_u = people("bob")
+    room = _room(ada, bob_u, unique("Plover deal"))
+    rvaults = _ok(ada.post(f"/rooms/{room['id']}/vaults", json={"name": "Deal papers"}))["vaults"]
+    rvault = [v for v in rvaults if v["name"] == "Deal papers"][0]["id"]
+    _upload(ada, rvault, "deck.pdf", b"%PDF-1.4 made up", "application/pdf")
+    page.set_viewport_size({"width": 1440, "height": 900})
+    _login(page, ada_u)
+    _open_room(page, room["name"])
+    panel = _open_panel(page)
+    expect(_section(panel, "Room vaults").locator(".chat-picker-vault", has_text="Deal papers")).to_be_visible()
+    expect(_section(panel, "This channel")).to_contain_text("No files in this channel yet")
+    seen = page.evaluate(LISTS, PANEL)
+    assert seen["role"] == "presentation" and seen["name"] is None, seen
+    assert len(seen["lists"]) == 1 and set(seen["lists"][0]) == {"listitem"}, seen     # Room vaults' list only
+    expect(_section(panel, "This channel").locator(".chat-picker-rows")).not_to_have_attribute("role", "list")
+
+    _section(panel, "Room vaults").locator(".chat-picker-vault", has_text="Deal papers").click()
+    expect(panel.locator(".chat-vault-file", has_text="deck.pdf")).to_be_visible()
+    seen = page.evaluate(LISTS, PANEL)
+    assert seen["role"] == "list" and seen["name"] == "Files and folders", seen
+    assert len(seen["lists"]) == 1 and set(seen["lists"][0]) == {"listitem"}, seen
+
+    panel.locator(".chat-crumb", has_text="Room files").click()                # back to the sections: a frame again
+    expect(_section(panel, "Room vaults").locator(".chat-picker-vault", has_text="Deal papers")).to_be_visible()
+    seen = page.evaluate(LISTS, PANEL)
+    assert seen["role"] == "presentation" and seen["name"] is None, seen
+    assert errors == []
+
+
 # --------------------------------------------------------------------------- files from the computer
 
 def test_a_file_from_the_computer_goes_up_only_at_send_under_a_free_name(page: Page, people, errors):

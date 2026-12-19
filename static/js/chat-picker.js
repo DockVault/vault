@@ -169,7 +169,7 @@
             if (!shown.length) { message('No files here yet.'); settle(); return; }
             // Each section is a group of its own list: the panel's list holds the groups, not rows.
             ui.list.replaceChildren();
-            ui.list.setAttribute('role', 'presentation');
+            asSections();
             shown.forEach((sec) => {
                 const group = el('div', 'chat-picker-group');
                 group.setAttribute('role', 'group');
@@ -177,14 +177,30 @@
                 const head = el('div', 'chat-picker-section', sec.title);
                 head.setAttribute('aria-hidden', 'true');
                 const rows = el('div', 'chat-picker-rows');
-                rows.setAttribute('role', 'list');
-                if (sec.vaults && sec.vaults.length) sec.vaults.forEach((v) => rows.appendChild(vaultRow(v)));
-                else rows.appendChild(el('p', 'chat-picker-none', sec.empty));
+                if (sec.vaults && sec.vaults.length) {
+                    rows.setAttribute('role', 'list');
+                    sec.vaults.forEach((v) => rows.appendChild(vaultRow(v)));
+                } else rows.appendChild(el('p', 'chat-picker-none', sec.empty));   // no list: a list holds items only
                 group.append(head, rows);
                 ui.list.appendChild(group);
             });
             placed();
             settle();
+        }
+
+        // The panel's list, holding sections, is only their frame: role presentation and no name, which would undo the
+        // role (a named frame is read out as a container of its own). A folder's list gets its role and name back.
+        let listName = null;
+
+        function asSections() {
+            if (ui.list.hasAttribute('aria-label')) listName = ui.list.getAttribute('aria-label');
+            ui.list.setAttribute('role', 'presentation');
+            ui.list.removeAttribute('aria-label');
+        }
+
+        function asList() {
+            ui.list.setAttribute('role', 'list');
+            if (listName) ui.list.setAttribute('aria-label', listName);
         }
 
         // A row of a list: an item that holds the row's button, which stays a button to a screen reader.
@@ -261,7 +277,7 @@
                 return;
             }
             if (!live() || mine !== B.seq) return;
-            ui.list.setAttribute('role', 'list');
+            asList();
             let items = ((out && out.items) || []).filter((i) => !i.in_progress);
             if (o.mode === 'folder') items = items.filter((i) => i.type === 'folder');
             items.sort((a, b) => (a.type === 'folder' ? 0 : 1) - (b.type === 'folder' ? 0 : 1) || String(a.name).localeCompare(String(b.name)));
