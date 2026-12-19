@@ -10,7 +10,8 @@ touch, held upright or sideways:
     device's clock is set right between two calls;
   * a phone held upright asks for its camera by height only, in no shape (asked for a wide picture, it cuts its upright
     one to a wide one, which looks zoomed in); its upright picture is shown whole on the laptop;
-  * a phone held sideways sees a screen shown from the laptop whole and large, with nothing of the call over it;
+  * a phone held sideways sees a screen shown from the laptop whole and large, with nothing of the call over it; a
+    window too short for the call's buttons in a column scrolls them, and cuts off neither them nor what is beside them;
   * in a group call, a picture fills its tile when the two have the same orientation and is shown whole when they
     differ; a phone held upright puts the tiles one under another, so a laptop's picture fills each across the phone;
     a tap shows a picture whole;
@@ -369,6 +370,69 @@ def test_a_phone_sees_a_screen_shown_whole_and_large(media_browser, pair, device
     assert x >= 0 and y >= 0 and x + w <= page_w and y + h <= page_h, seen
     # Large: as wide as the page, or most of its height.
     assert w >= 0.9 * page_w or h >= 0.6 * page_h, seen
+    a.locator(".call-stage").get_by_role("button", name="Leave").click()
+    expect(b.locator(".call-stage")).to_have_count(0, timeout=10000)
+    assert errors == [], errors
+
+
+# Each of the call's buttons, scrolled into view: where it is, and whether it is the topmost thing at its middle.
+REACHED = """() => Array.from(document.querySelectorAll('.call-stage .call-controls .call-btn'))
+    .filter((b) => b.offsetParent !== null).map((b) => {
+        b.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        const r = b.getBoundingClientRect();
+        const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return { name: b.getAttribute('aria-label'), box: [r.left, r.top, r.right, r.bottom].map(Math.round),
+                 hit: !!top && b.contains(top) };
+    })"""
+
+# Where an element is, and whether it is the topmost thing at its middle and at its four corners (6 points in, past a
+# rounded corner). With a text, the line said to this person says it while it is measured, and nothing again after.
+WHOLE = """([selector, text]) => {
+    const n = document.querySelector(selector);
+    const was = n.textContent;
+    if (text) n.textContent = text;
+    const r = n.getBoundingClientRect();
+    const at = [[r.left + r.width / 2, r.top + r.height / 2], [r.left + 6, r.top + 6], [r.right - 6, r.top + 6],
+                [r.left + 6, r.bottom - 6], [r.right - 6, r.bottom - 6]];
+    const hit = at.every(([x, y]) => { const top = document.elementFromPoint(x, y); return !!top && n.contains(top); });
+    if (text) n.textContent = was;
+    return { box: [r.left, r.top, r.right, r.bottom].map(Math.round), hit };
+}"""
+
+
+def _inside(seen: dict, width: int, height: int) -> None:
+    left, top, right, bottom = seen["box"]
+    assert seen["hit"] and 0 <= left < right <= width and 0 <= top < bottom <= height, seen
+
+
+def test_a_window_too_short_for_the_call_buttons_scrolls_them_and_cuts_nothing_off(media_browser, pair):  # noqa: F811
+    """A window held sideways with less height than the call's buttons take in one column (a phone's split screen,
+    800 by 180 here): the column scrolls, and each button can be brought into the window at its full size; the line
+    said to this person and the devices menu, beside the column, are shown whole."""
+    ada, bob = pair
+    _conversation(bob, ada)
+    errors = []
+    a = _page(media_browser, ada, errors)
+    b = _page(media_browser, bob, errors, PHONE_UPRIGHT)
+    _video_call(a, b, bob)
+    _connected(a)
+    _connected(b)
+    a.set_viewport_size({"width": 800, "height": 180})
+    a.wait_for_timeout(300)
+    buttons = a.evaluate(REACHED)
+    assert len(buttons) == 5, buttons
+    for seen in buttons:
+        _inside(seen, 800, 180)
+        left, top, right, bottom = seen["box"]
+        assert right - left >= 43 and bottom - top >= 43, seen
+    _inside(a.evaluate(WHOLE, ["#call-hint", "Your connection cannot carry your picture well"]), 800, 180)
+    devices = a.locator(".call-stage").get_by_role("button", name="Microphone, camera and speaker")
+    devices.click()
+    expect(a.locator("#call-devices")).to_be_visible(timeout=5000)
+    _inside(a.evaluate(WHOLE, ["#call-devices", ""]), 800, 180)
+    devices.click()
+    expect(a.locator("#call-devices")).to_have_count(0, timeout=5000)
+    a.set_viewport_size(LAPTOP["viewport"])
     a.locator(".call-stage").get_by_role("button", name="Leave").click()
     expect(b.locator(".call-stage")).to_have_count(0, timeout=10000)
     assert errors == [], errors

@@ -260,9 +260,15 @@ body:has(.chat-float:not([hidden])) .call-mini { right: calc(360px + 2.25rem); }
 }
 /* A phone held sideways has little height. The call's name and time stay above the picture and its buttons go in a
    column beside it, so the picture keeps the height; what is said about the picture goes below it, and one's own
-   picture gives way to a screen shown: the screen is seen whole, with nothing of the call over it. */
+   picture gives way to a screen shown: the screen is seen whole, with nothing of the call over it. The column is one
+   button wide and scrolls when the window is too short for all of them (a phone's split screen): a column that
+   wrapped could run past the window's edge. It is no scroll box for the line said to this person and the devices
+   menu beside it: they are placed from the call's window, the column's width to its left, so nothing cuts them off. */
 @media (orientation: landscape) and (max-height: 500px) {
-    .call-stage:not(.is-mini) { grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto minmax(0, 1fr); }
+    .call-stage:not(.is-mini) {
+        grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto minmax(0, 1fr);
+        --call-rail: calc(44px + 1.2rem + 1px);
+    }
     .call-stage:not(.is-mini) .call-top { grid-column: 1; grid-row: 1; padding: .3rem .6rem .3rem .9rem; }
     .call-stage:not(.is-mini) .call-main {
         grid-column: 1; grid-row: 2; padding: .5rem; grid-template-rows: minmax(0, 1fr) auto;
@@ -275,16 +281,19 @@ body:has(.chat-float:not([hidden])) .call-mini { right: calc(360px + 2.25rem); }
         display: none;
     }
     .call-stage:not(.is-mini) .call-controls {
-        grid-column: 2; grid-row: 1 / -1; flex-direction: column; flex-wrap: wrap; justify-content: center;
+        grid-column: 2; grid-row: 1 / -1; flex-direction: column; flex-wrap: nowrap;
+        justify-content: center; justify-content: safe center;
+        position: static; box-sizing: border-box; width: var(--call-rail); overflow-y: auto; scrollbar-width: none;
         gap: .4rem; padding: .5rem .6rem; border-left: 1px solid var(--call-line);
     }
     .call-stage:not(.is-mini) .call-controls .call-btn,
-    .call-stage:not(.is-mini) .call-controls .call-btn.is-wide { width: 44px; height: 44px; }
+    .call-stage:not(.is-mini) .call-controls .call-btn.is-wide { width: 44px; height: 44px; flex: none; }
     .call-stage:not(.is-mini) .call-hint {
-        left: auto; right: calc(100% + .25rem); bottom: .5rem; transform: none; margin: 0; max-width: min(24rem, 55vw);
+        left: auto; right: calc(var(--call-rail) + .25rem); bottom: .5rem; transform: none; margin: 0;
+        max-width: min(24rem, 55vw);
     }
     .call-stage:not(.is-mini) .call-devices {
-        left: auto; right: calc(100% + .25rem); bottom: .5rem; transform: none;
+        left: auto; right: calc(var(--call-rail) + .25rem); bottom: .5rem; transform: none;
         max-height: calc(100dvh - 1rem); overflow: auto;
     }
 }
