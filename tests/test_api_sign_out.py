@@ -6,6 +6,8 @@ route ends the session as logout does and answers without that header. What is h
 
 - the session ends at once: its token is refused, the row is inactive and revoked, another session of the same
   account goes on; the answer clears nothing (no Clear-Site-Data, no cookie);
+- a body that is not the page's word ({"notices": "keep"}: not JSON, not an object, another word) is a sign-out the
+  person asked for, and ends the session all the same;
 - it is idempotent: a second call answers 200 again, says it ended nothing, and records nothing; of two calls at
   once, one ends the session and one sign-out is recorded; a call for a session already ended writes nothing to its
   row (a row revoked elsewhere and still listed as active is marked inactive);
@@ -104,6 +106,18 @@ def test_a_sign_out_ends_the_session_at_once_and_clears_nothing(person):
     _clears_nothing(again)
     assert _sign_outs_recorded(person["id"]) == before + 1, "a second sign-out of the same session was recorded"
 
+
+
+@pytest.mark.parametrize("body", ['{"notices": "keep"', '["keep"]', '"keep"', '{"notices": "keep them all"}'])
+def test_a_sign_out_whose_body_is_not_the_pages_word_ends_the_session_all_the_same(person, body):
+    """Only {"notices": "keep"} keeps the session's devices; a body that is not JSON, not an object, or another word
+    is a sign-out the person asked for: the session ends, never a refusal (422) that ends nothing."""
+    one = signed_in(person)
+    r = requests.post(f"{BASE_URL}/auth/sign-out", data=body.encode("utf-8"), timeout=30,
+                      headers={"Authorization": f"Bearer {one.token}", "Content-Type": "application/json"})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"signed_out": True, "session_ended": True}
+    assert one.get("/users/me").status_code == 401, "the signed-out token still works"
 
 def test_two_sign_outs_at_once_end_the_session_once(person):
     one = signed_in(person)

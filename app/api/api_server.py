@@ -31531,10 +31531,17 @@ async def logout(
 _sign_out_bearer = HTTPBearer(auto_error=False)
 
 
-class SignOutIn(BaseModel):
-    """What a sign-out may say besides its token: ``notices`` "keep", sent by the page for a sign-out the person did
-    not ask for (app/core/push_notices.py)."""
-    notices: Optional[str] = Field(None, max_length=8)
+async def _sign_out_keeps_notices(request: Request) -> bool:
+    """Whether a sign-out's body says the person did not ask for it: a JSON object whose ``notices`` is "keep", sent
+    by the page (app/core/push_notices.py). Read leniently: anything else (no body, another word, a body that is not
+    JSON or not an object, one that cannot be read) is a sign-out the person asked for, and it ends the session all
+    the same; nothing a caller sends here keeps a session from ending."""
+    try:
+        raw = await request.body()
+        said = json.loads(raw) if raw else None
+    except Exception:  # noqa: BLE001 -- unreadable or not JSON: the person's own sign-out
+        return False
+    return isinstance(said, dict) and said.get("notices") == "keep"
 
 
 @app.post("/auth/sign-out")
@@ -31542,7 +31549,7 @@ def sign_out(
     request: Request,
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(_sign_out_bearer),
     db: Session = Depends(get_db),
-    body: Optional[SignOutIn] = None,
+    keep_notices: bool = Depends(_sign_out_keeps_notices),
 ):
     """End the session of the token sent, on the server, at once: the web app calls it on every sign-out.
 
@@ -31565,7 +31572,7 @@ def sign_out(
     - Notices of calls and messages (app/core/push_notices.py): the devices of the session get no more, unless the
       page says in its body (``{"notices": "keep"}``) that the person did not ask for this sign-out (its session ran
       out, or was refused); then they get notices without names until the sign-in's renewal limit. Without it they
-      stop, so a caller that says nothing stops them.
+      stop, so a caller that says nothing, or anything else (_sign_out_keeps_notices), stops them.
     - Idempotent: a second call, from this tab or another holding the same token, answers 200 again with
       session_ended false, and records nothing.
     - The call that ends the session records the sign-out as POST /api/logout does (the audit log's logout row,
@@ -31587,7 +31594,6 @@ def sign_out(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED,
                             detail="Invalid authentication credentials",
                             headers={"WWW-Authenticate": "Bearer"})
-    keep_notices = body is not None and body.notices == "keep"
     session, ended = _end_web_session(db, session_token, user_id=user_id, keep_notices=keep_notices)
     # The denylist holds the session's token for what is left of its life, as logout does; only for a session this
     # token is the account's own (one naming another account's session ends nothing, there or in the database).

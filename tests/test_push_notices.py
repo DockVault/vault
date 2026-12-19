@@ -776,18 +776,32 @@ def test_nothing_records_when_a_device_was_sent_a_notice(push):
                           "kept_until", "ended_unasked", "created_at"}
 
 
-def _sign_out(w, token, notices=None, *, who=None):
+class _Sent:
+    """A request's body as the sign-out's reader takes it; None: one that cannot be read (the caller went away)."""
+
+    def __init__(self, raw):
+        self.raw = raw
+
+    async def body(self):
+        if self.raw is None:
+            raise ConnectionResetError("the caller went away")
+        return self.raw
+
+
+def _sign_out(w, token, notices=None, *, who=None, body=b""):
     """POST /auth/sign-out with ``token`` of ``who`` (bob), saying ``notices`` ("keep": a sign-out the person did not
-    ask for)."""
+    ask for), or sending ``body`` as it is."""
     from types import SimpleNamespace
     from app.api import api_server as api
     from app.core.security import create_access_token
     jwt_text = create_access_token({"sub": str(who or w.bob), "username": "x", "session_token": token,
                                     "is_temporary": False}, expires_delta=timedelta(minutes=5))
+    if notices is not None:
+        body = json.dumps({"notices": notices}).encode("utf-8")
+    keep = run_coroutine(api._sign_out_keeps_notices(_Sent(body)))
     with _db(w) as db:
         return api.sign_out(SimpleNamespace(headers={}, client=None),
-                            credentials=SimpleNamespace(credentials=jwt_text), db=db,
-                            body=None if notices is None else api.SignOutIn(notices=notices))
+                            credentials=SimpleNamespace(credentials=jwt_text), db=db, keep_notices=keep)
 
 
 @pytest.fixture
@@ -819,6 +833,23 @@ def test_a_sign_out_the_person_asked_for_ends_its_devices_at_once_and_no_other(p
     assert _sign_out(w, asked)["session_ended"] is True
     _deliver(w, pn.Job(pn.MISSED, str(w.cid), str(w.ada), (str(w.bob),), call_id=str(uuid.uuid4())))
     assert [e for e, *_ in w.sent] == [other.endpoint] and _devices(w, w.bob) == [other.endpoint]
+
+
+@pytest.mark.parametrize("body", [b"null", b"{}", b'{"notices": "KEEP"}', b'{"notices": "keep them"}',
+                                  b'{"notices": 1}', b'{"notices": "keep"', b'["keep"]', b'"keep"', b"keep",
+                                  b"\xff\xfe", None])
+def test_a_sign_out_that_says_anything_but_keep_is_the_persons_own_and_ends_the_session(push, quiet_sign_out, body):
+    """Only a JSON object whose "notices" is "keep" keeps the devices: anything else a caller sends (another word, a
+    body that is not JSON or not an object, one that cannot be read) is a sign-out the person asked for, which ends
+    the session and its devices, never a refusal that ends nothing."""
+    w = push
+    _, _, token = _device(w, w.bob)
+    other, _, _ = _device(w, w.bob)
+    assert _sign_out(w, token, body=body) == {"signed_out": True, "session_ended": True}
+    assert _devices(w, w.bob) == [other.endpoint]
+    kept, _, kept_token = _device(w, w.bob)
+    assert _sign_out(w, kept_token, body=b'{"notices": "keep", "and": "more"}')["session_ended"] is True
+    assert sorted([other.endpoint, kept.endpoint]) == _devices(w, w.bob)
 
 
 def test_a_sign_out_nobody_asked_for_keeps_the_devices_without_names_until_the_renewal_limit(push, quiet_sign_out):

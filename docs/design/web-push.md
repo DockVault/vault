@@ -72,7 +72,9 @@ room, no kind of call), and it opens the vault's front page, which asks to sign 
 server; the worker shows what arrives. After `kept_until` nothing is sent and the pruner deletes the row. A sign-out
 the page makes without being asked (its session ran out, or a request was refused) ends the session as any sign-out
 does, and says so in its body (`{"notices": "keep"}`): the device's `until` is cut to that moment and it is marked
-`ended_unasked`, so it keeps getting those notices until `kept_until`. At most 10 per person (the oldest goes). An address held by another account is refused (409): one person
+`ended_unasked`, so it keeps getting those notices until `kept_until`. Only that body does: anything else sent there
+(none, another word, a body that is not JSON or not an object) is a sign-out the person asked for, never a refusal
+that ends nothing. At most 10 per person (the oldest goes). An address held by another account is refused (409): one person
 cannot take another's notices away, nor receive them. The page subscribes again at each sign-in, which moves the row
 to the session in force; a renewal of a session carries its rows to the new session row.
 
