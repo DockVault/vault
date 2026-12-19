@@ -713,7 +713,8 @@ setting, that they stay in the link's vault). The personal profile also holds a 
 
 **An ended link's vault goes once nothing is left in it (from 0.40.0).** With `receiver_keep_days_after_close` set,
 the vault of a link that has ended (revoked, expired or used up; a paused link is live) is deleted at once, with its
-folders and the link, as soon as it holds no file and no upload in progress (`app/core/emptied_link_vaults.py`): the
+folders and the link, as soon as it holds no file and no upload in progress, unless something below keeps it
+(`app/core/emptied_link_vaults.py`): the
 link's row names its vault for the link's whole life and the database deletes it with the vault, as when the owner
 deletes the vault. It is deleted as every vault is (`VaultService.delete_vaults_rows_at_once`, then its directory),
 with a `vault_deleted` audit row carrying the link's id and the reason `upload_link_emptied`, in the same
@@ -724,8 +725,16 @@ vault (§3.3a), deleting a file or a folder of the vault, moving a file out of i
 expiry sweep after each run, for every ended link whose vault holds nothing: the run that deletes the last of a
 link's files deletes its vault; a vault emptied another way (SFTP, a link that expired with nothing in it, an upload
 refused as its link ended) goes at the next run. With file expiry switched off the sweep deletes none. A vault a
-legal hold keeps anything of is never deleted (the database refuses it too), and nothing is deleted without the
-setting (the standard profile's default: an ended link's vault stays until its owner deletes it). What the vault
+legal hold keeps anything of is never deleted (the database refuses it too), nor one a share (active, not expired)
+or a public link (neither revoked nor expired) still reaches, and nothing is deleted without the setting (the
+standard profile's default: an ended link's vault stays until its owner deletes it). On the standard profile, where
+an administrator sets it, two more conditions keep what was there before: only a link whose retention is the number
+in force goes (`receivers.retention_days`, which a link made under the setting is given, and one made before is given
+when it is next revoked, used up or extended), so setting it deletes no vault of a link that had ended before, nor of
+one made before that then expires on its own, nor of one that ended under another number; and a vault its owner
+gave a folder, a member or a department stays. Under the personal profile, whose preset holds from a link's making,
+a link's folders go with its vault, and only a share or a public link keeps it. The sweep's select and the check
+under the lock ask the same conditions, in SQL. What the vault
 holds is counted under its row lock (`FOR UPDATE`, read fresh), so a file stored into it meanwhile (an upload, a
 copy or a move into it, each of which takes that lock as its row is written) is either counted, keeping the vault,
 or refused, the vault gone (`tests/test_emptied_upload_link_vaults_pg.py`). Under the personal profile no link's

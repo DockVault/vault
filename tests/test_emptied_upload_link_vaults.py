@@ -8,7 +8,9 @@ its owner deleting the last file or the folder that holds it, moving the last fi
 sweep deleting the last file past its deadline, which deletes the vault in the same run. The vault goes as every vault
 does (its rows, its storage grant, its directory) with the link's row, recorded in one vault_deleted audit row. Kept:
 a live link's vault, a paused one's, empty or not; a vault with an upload in progress; a vault a legal hold keeps
-anything of; and any link's vault where nothing is kept after a link ends (the standard profile's default).
+anything of; a vault a share or a public link reaches; and any link's vault where nothing is kept after a link ends
+(the standard profile's default). Where an administrator sets the days on the standard profile, also the vault of a
+link that had ended before they were set, and a vault its owner gave a folder, a member or a department.
 
 Offline, on a real database (tests/test_account_limits_enforcement.py's people); tests/
 test_emptied_upload_link_vaults_pg.py runs the deletion against a file stored at the same moment on PostgreSQL. The
@@ -24,8 +26,8 @@ import pytest
 
 from _async_run import run_coroutine
 from test_account_limits_enforcement import (  # noqa: F401
-    KIB, _create_link, _end_link, _own, _personal_links, _raw, _receiver_tag, _request, _revoke, _rows, _settings,
-    _store, api, m, people, world)
+    KIB, _create_link, _end_link, _member, _own, _personal_links, _raw, _receiver_tag, _request, _revoke, _rows,
+    _settings, _store, api, m, people, world)
 from test_host_accounts import _insert
 from test_upload_link_move_to_main_vault import _folder, _main, _move, _put
 
@@ -289,3 +291,123 @@ def test_on_the_standard_profile_only_an_administrators_days_kept_delete_an_empt
         _kept(p, link, vault)
         assert _sweep(p, monkeypatch) == 0
         _kept(p, link, vault)
+
+
+# --------------------------------------------------------------------------- what else keeps an emptied vault
+
+def _standard(people, monkeypatch, days=7):  # noqa: F811 -- the fixture imported above
+    """mia on the standard profile, upload links on, what links receive kept ``days`` after they end (None: not set)."""
+    monkeypatch.setattr(api, "_enforce_step_up", lambda *a, **k: None)
+    _settings(people.w, public_receivers_enabled=True, receiver_keep_days_after_close=days)
+    return SimpleNamespace(w=people.w, id=people.mia, owen=people.owen, tag=_receiver_tag(people.w))
+
+
+def _change(w, table, row_id, **values):
+    t = w.md.tables[table]
+    with w.engine.begin() as c:
+        c.execute(t.update().where(t.c.id == row_id).values(**values))
+
+
+def _drop(w, table, **where):
+    t = w.md.tables[table]
+    with w.engine.begin() as c:
+        c.execute(t.delete().where(*[t.c[k] == v for k, v in where.items()]))
+
+
+def _give(p, vault, given, folder=None):
+    """Give the vault ``given`` (a folder, a member, a department, a share or a public link); returns what takes it
+    away again (a public link revoked, a share past its expiry)."""
+    if given == "folder":
+        made = _folder(p, vault, "Kept")
+        return lambda: _drop(p.w, "folders", id=made)
+    if given == "member":
+        _member(p.w, vault, p.owen, write=False)
+        return lambda: _drop(p.w, "vault_members", vault_id=vault)
+    if given == "department":
+        group = _insert(p.w, "groups", name="Readers")
+        _insert(p.w, "vault_group_access", vault_id=vault, group_id=group, permission="read")
+        return lambda: _drop(p.w, "vault_group_access", vault_id=vault)
+    if given == "share":
+        tag = _insert(p.w, "share_tags", name="Normal", is_active=True, max_lifetime_minutes=60,
+                      default_lifetime_minutes=60, allow_view_only=True, default_view_only=False,
+                      force_view_only=False, view_only_preview=False, allow_custom=True, allowed_audiences=[],
+                      allowed_department_ids=[], allowed_user_ids=[], blocked_user_ids=[], auto_enroll_new_users=False)
+        share = _insert(p.w, "shares", creator_id=p.id, vault_id=vault, tag_id=tag, target_type="vault",
+                        claim_audience="users", audience_user_ids=[str(p.owen)], audience_department_ids=[],
+                        expires_at=datetime.utcnow() + timedelta(days=1), view_only=False, view_only_preview=False,
+                        status="active")
+        return lambda: _change(p.w, "shares", share, expires_at=datetime.utcnow() - timedelta(minutes=1))
+    assert given == "public link"
+    made = _insert(p.w, "public_links", owner_id=p.id, token_hash=uuid.uuid4().hex, token_len=43, vault_id=vault,
+                   target_type="folder", target_folder_id=folder, secret_kind="none", use_count=0,
+                   download_count=0, bytes_served=0, revoked=False)
+    return lambda: _change(p.w, "public_links", made, revoked=True)
+
+
+def test_on_the_standard_profile_setting_the_days_deletes_no_vault_of_a_link_that_had_ended(
+        people, monkeypatch):  # noqa: F811 -- the fixture imported above
+    """Links that ended long before an administrator sets the days, their vaults emptied by their owners: none goes, at
+    the sweep or at a delete in one of them, nor that of a link made before that then expires on its own. A link
+    revoked while they are set goes, and so does one made while they are set, as the personal profile's do."""
+    p = _standard(people, monkeypatch, days=None)
+    earlier, earlier_vault = _link(p)
+    last = _store(p.w, earlier_vault, p.id, KIB)
+    assert _revoke(p.w, p.id, earlier)["vault_deleted"] is False
+    expiring, expiring_vault = _link(p)
+    revoked_later, revoked_later_vault = _link(p)
+    _settings(p.w, public_receivers_enabled=True, receiver_keep_days_after_close=7)
+    _end_link(p.w, p.id, {"id": str(expiring)}, "expired")
+    answer = _delete_file(p, earlier_vault, last)
+    assert "vault_deleted" not in answer, answer
+    _sweep(p, monkeypatch)
+    _kept(p, earlier, earlier_vault)
+    _kept(p, expiring, expiring_vault)
+    assert _revoke(p.w, p.id, earlier)["vault_deleted"] is False, "revoked again"
+    _kept(p, earlier, earlier_vault)
+
+    assert _revoke(p.w, p.id, revoked_later)["vault_deleted"] is True
+    _went(p, revoked_later, revoked_later_vault, by=p.id)
+    made, made_vault = _link(p)
+    _end_link(p.w, p.id, {"id": str(made)}, "expired")
+    _sweep(p, monkeypatch)
+    _went(p, made, made_vault, by=None)
+
+
+def test_on_the_standard_profile_a_link_ended_under_another_number_of_days_keeps_its_vault(
+        people, monkeypatch):  # noqa: F811 -- the fixture imported above
+    p = _standard(people, monkeypatch, days=7)
+    link, vault = _link(p)
+    _end_link(p.w, p.id, {"id": str(link)}, "expired")
+    _settings(p.w, public_receivers_enabled=True, receiver_keep_days_after_close=30)
+    _sweep(p, monkeypatch)
+    _kept(p, link, vault)
+
+
+@pytest.mark.parametrize("given", ["folder", "member", "department", "share", "public link"])
+def test_on_the_standard_profile_a_vault_given_more_than_its_link_made_stays(
+        people, monkeypatch, given):  # noqa: F811 -- the fixture imported above
+    """A folder, a member, a department, a share or a public link on an ended link's emptied vault keeps it, at the
+    revoke and at the sweep; taken away, the vault goes at the sweep's next run."""
+    p = _standard(people, monkeypatch)
+    link, vault = _link(p)
+    take_away = _give(p, vault, given)
+    assert _revoke(p.w, p.id, link)["vault_deleted"] is False
+    _sweep(p, monkeypatch)
+    _kept(p, link, vault)
+    take_away()
+    _sweep(p, monkeypatch)
+    _went(p, link, vault, by=None)
+
+
+@pytest.mark.parametrize("given", ["share", "public link"])
+def test_under_the_personal_profile_a_share_or_a_public_link_keeps_an_emptied_vault(mia, monkeypatch, given):
+    """There a link's own folders go with its vault, and a share or a public link keeps it; taken away, it goes."""
+    link, vault = _link(mia)
+    folder = _folder(mia, vault, "Scans")
+    take_away = _give(SimpleNamespace(w=mia.w, id=mia.id, owen=mia.ada), vault, given, folder=folder)
+    assert _revoke(mia.w, mia.id, link)["vault_deleted"] is False
+    _sweep(mia, monkeypatch)
+    _kept(mia, link, vault)
+    take_away()
+    _sweep(mia, monkeypatch)
+    _went(mia, link, vault, by=None)

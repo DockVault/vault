@@ -4,10 +4,11 @@ Where the deployment keeps what a link received a number of days after the link 
 app/core/receiver_policy.py: the personal profile's preset, which an administrator may set elsewhere), the vault of a
 link that has ended (revoked, expired or used up: account_limits.live_link) only holds what the link received until it
 is moved out (Move to my vault, app/core/upload_link_move.py), deleted by its owner, or deleted by the expiry sweep
-past its deadline. Once it holds no file, it is deleted at once, with its folders and with the link: a link's row
-names its vault for the link's whole life (receivers.vault_id), and the database deletes the row with the vault, as
-when the owner deletes the vault. It is deleted as every vault is (VaultService.delete_vaults_rows_at_once, then its
-directory), recorded as a ``vault_deleted`` audit row with the link's id and the reason, in the same transaction.
+past its deadline. Once it holds no file, it is deleted at once, with its folders and with the link, unless something
+below keeps it: a link's row names its vault for the link's whole life (receivers.vault_id), and the database deletes
+the row with the vault, as when the owner deletes the vault. It is deleted as every vault is
+(VaultService.delete_vaults_rows_at_once, then its directory), recorded as a ``vault_deleted`` audit row with the
+link's id and the reason, in the same transaction.
 
 Asked:
 
@@ -15,14 +16,31 @@ Asked:
     a link (its owner's and the administration's), Move to my vault, deleting a file or a folder in the link's vault,
     moving a file out of it. Their answers say whether the vault went (``vault_deleted``), so the page can say so;
   * by the expiry sweep, after each run (app/core/file_expiry.py, sweep_once), for every ended link whose vault holds
-    nothing: the run that deleted the last of its files deletes it, and a vault emptied another way (over SFTP, a link
-    that expired with nothing in it, an upload that failed as its link ended) goes at the sweep's next run. With file
-    expiry switched off (ENFORCE_FILE_EXPIRY=false) the sweep deletes nothing, and so none of these either.
+    nothing and nothing keeps: the run that deleted the last of its files deletes it, and a vault emptied another way
+    (over SFTP, a link that expired with nothing in it, an upload that failed as its link ended) goes at the sweep's
+    next run. With file expiry switched off (ENFORCE_FILE_EXPIRY=false) the sweep deletes nothing, and so none of
+    these either.
 
 Never deleted here: the vault of a live link (a paused link is live), empty or not; any link's vault where nothing is
 kept after a link ends (the standard profile's default: an ended link's vault stays until its owner deletes it); a
 vault with an upload in progress (an upload session still open: the sweep asks again once it has ended); a vault a
-legal hold keeps anything of (kept_tables.vault_keeps, and the database refuses its deletion too).
+share or a public link still reaches (one active and not expired, one neither revoked nor expired, as
+default_vault.adoptable reads them); a vault a legal hold keeps anything of (kept_tables.vault_keeps, and the
+database refuses its deletion too).
+
+On the standard profile, where an administrator sets the days (none are set there before 0.40), also never:
+
+  * the vault of a link that ended before the days were set, or under another number of them: only a link whose
+    retention is the days in force (receivers.retention_days) goes. A link made while they are set is given them as
+    its retention (receiver_policy.resolve_receiver_policy), and one made before is given them when it is next
+    revoked, used up or extended (upload_link_deadlines._expiry_on); one made before that expires on its own keeps
+    its vault, as its files keep their deadlines. So setting them deletes nothing of the links that had ended, whose
+    vaults stayed as their owners left them;
+  * a vault its owner gave more than its link made: a folder, a member or a department.
+
+Under the personal profile the days are its preset, in force from a link's making, and a link's own folders go with
+its vault; there only the share and the public link above keep an emptied vault. Both the sweep's select and the
+check under the vault's lock ask the same conditions, as SQL (_goes).
 
 What the vault holds is counted under the vault's row lock (FOR UPDATE, read fresh), taken first: a file stored into
 the vault meanwhile (an upload, a copy or a move into it, which take that row's lock as their row is written:
@@ -65,14 +83,50 @@ def _holds_nothing(vault_column, now: datetime) -> tuple:
                             ChunkedUploadSession.expires_at > now))
 
 
+def _reached_by_no_link(vault_column, now: datetime) -> tuple:
+    """The conditions of a vault no share and no public link reaches: no share that is active and not expired, no
+    public link neither revoked nor expired (as default_vault.adoptable reads them)."""
+    from sqlalchemy import exists, or_
+    from app.core.models import PublicLink, Share
+    return (~exists().where(Share.vault_id == vault_column, Share.status == "active", Share.expires_at > now),
+            ~exists().where(PublicLink.vault_id == vault_column, PublicLink.revoked.is_(False),
+                            or_(PublicLink.expires_at.is_(None), PublicLink.expires_at > now)))
+
+
+def _as_its_link_made_it(vault_column) -> tuple:
+    """The conditions of a vault given nothing its link did not make: no folder, no member, no department."""
+    from sqlalchemy import exists
+    from app.core.models import Folder, vault_group_access, vault_members
+    return (~exists().where(Folder.vault_id == vault_column),
+            ~exists().where(vault_members.c.vault_id == vault_column),
+            ~exists().where(vault_group_access.c.vault_id == vault_column))
+
+
+def _goes(db, now: datetime) -> Optional[tuple]:
+    """The conditions on ``receivers`` of a link whose vault goes now (module docstring), or None where none goes
+    (applies). Read from the settings in ``db``'s transaction."""
+    from app.core import deployment_profile
+    from app.core.account_limits import stored_settings
+    from app.core.models import Receiver
+    from app.core.receiver_policy import keep_days_after_close
+    days = keep_days_after_close(stored_settings(db))
+    if not days:
+        return None
+    vault = Receiver.vault_id
+    goes = (_ended(now), *_holds_nothing(vault, now), *_reached_by_no_link(vault, now))
+    if deployment_profile.is_personal():
+        return goes
+    return goes + (Receiver.retention_days == int(days), *_as_its_link_made_it(vault))
+
+
 def remove_if_emptied(db, receiver_id, *, actor=None, ip_address: Optional[str] = None,
                       now: Optional[datetime] = None) -> bool:
-    """Delete the vault of the upload link ``receiver_id``, and with it the link, when the link has ended and its vault
-    holds nothing, where what links receive is kept after they end (applies). ``actor``: the account whose action
-    emptied it or ended the link (what the audit row and a kept row record), None for the server's own (the sweep).
-    Ends ``db``'s transaction: committed when the vault went, rolled back when it did not. Returns whether it went.
-    Never raises: the work that emptied the vault or ended the link has committed already, and a vault left here is
-    the sweep's at its next run."""
+    """Delete the vault of the upload link ``receiver_id``, and with it the link, when the link has ended, its vault
+    holds nothing and nothing keeps it (_goes), where what links receive is kept after they end (applies). ``actor``:
+    the account whose action emptied it or ended the link (what the audit row and a kept row record), None for the
+    server's own (the sweep). Ends ``db``'s transaction: committed when the vault went, rolled back when it did not.
+    Returns whether it went. Never raises: the work that emptied the vault or ended the link has committed already,
+    and a vault left here is the sweep's at its next run."""
     try:
         return _remove(db, receiver_id, actor, ip_address, now or datetime.utcnow())
     except Exception as e:  # noqa: BLE001
@@ -93,7 +147,8 @@ def _remove(db, receiver_id, actor, ip_address, now: datetime) -> bool:
     from app.services.audit_logger import AuditLogger
     from app.services.vault_service import VaultService
 
-    if not applies(db):
+    goes = _goes(db, now)
+    if goes is None:
         db.rollback()
         return False
     vault_id = db.query(Receiver.vault_id).filter(Receiver.id == receiver_id).scalar()
@@ -108,8 +163,7 @@ def _remove(db, receiver_id, actor, ip_address, now: datetime) -> bool:
         db.rollback()
         return False
     still = (db.query(Receiver.id)
-             .filter(Receiver.id == receiver_id, Receiver.vault_id == vault_id, _ended(now),
-                     *_holds_nothing(Receiver.vault_id, now))
+             .filter(Receiver.id == receiver_id, Receiver.vault_id == vault_id, *goes)
              .first())
     if still is None or kept_tables.vault_keeps(db, vault_id):
         db.rollback()
@@ -153,16 +207,17 @@ def remove_for_vault(db, vault_id, *, actor=None, ip_address: Optional[str] = No
 
 
 def sweep(db, now: Optional[datetime] = None, limit: int = SWEEP_LIMIT) -> int:
-    """Delete the vault of every link that has ended and whose vault holds nothing, at most ``limit`` (the oldest
-    links first), each in a transaction of its own (remove_if_emptied, which asks again under the vault's lock).
-    Returns how many went. Nothing where what links receive is not kept after they end (applies)."""
+    """Delete the vault of every link whose vault goes (_goes: the link has ended and its vault holds nothing), at most
+    ``limit`` (the oldest links first), each in a transaction of its own (remove_if_emptied, which asks again under
+    the vault's lock). Returns how many went. Nothing where what links receive is not kept after they end
+    (applies)."""
     from app.core.models import Receiver
     now = now or datetime.utcnow()
     try:
-        if not applies(db):
+        goes = _goes(db, now)
+        if goes is None:
             return 0
-        ids = [row[0] for row in (db.query(Receiver.id)
-                                  .filter(_ended(now), *_holds_nothing(Receiver.vault_id, now))
+        ids = [row[0] for row in (db.query(Receiver.id).filter(*goes)
                                   .order_by(Receiver.created_at, Receiver.id).limit(max(1, int(limit))).all())]
     finally:
         db.rollback()
