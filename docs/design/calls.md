@@ -50,9 +50,14 @@ connection whose picture is held back by this side's upload or processor (or who
 sends) two readings in a row is lowered a step, at most two: the camera's picture half the size and half the frames,
 then a quarter of the size and a third of the frames (never under 5 a second), with the rate cut alike; a screen shown
 keeps its size and drops to half, then a quarter, of its frames. Four good readings with nothing holding it back raise
-it a step. The hint about this person's own side shows when what they send is held back on most of their connections
-while lowered for it, or, in a call with two connections or more, when all of them are poor; one poor connection
-among good ones is the other person's side, and is only shown on their sign. The statistics stay in the browser:
+it a step; a raise undone within four readings (the connection could not carry more after all) makes the next one wait
+twice as many, at most 32 (80 s), and a raise back to the full picture that holds starts the count over, so a steady
+upload limit is not tried every ten seconds. The hint about this person's own side shows when what they send is held
+back on most of their connections while lowered for it, or, in a call with two connections or more, when all of them
+are poor; one poor connection among good ones is the other person's side, and is only shown on their sign. What held a
+connection back is held as the level shown is: kept while what is sent is lowered, and let go only three readings
+after it is back in full with nothing holding it back, so the hint is not taken back and read out again with each
+reading, or while a raise is tried. The statistics stay in the browser:
 nothing of them is sent to the server or written to the console.
 
 The call runs between the two browsers over WebRTC. The sound, the picture and a shared screen go from one browser to

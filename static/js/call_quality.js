@@ -39,6 +39,11 @@
     const LOWER_AFTER = 2;
     const RAISE_AFTER = 4;
     const MAX_STEP = 2;
+    // A raise undone this many readings after it or sooner (the connection could not carry more after all) makes the
+    // next raise wait twice as many good readings, at most RAISE_MAX; a raise back to the full picture that holds
+    // longer starts the count over.
+    const BOUNCE = 4;
+    const RAISE_MAX = 32;
 
     function entries(report) {
         const out = [];
@@ -140,21 +145,47 @@
     // How far a page lowers what it sends on one connection (``state``: what adapt() returned before, or null): a
     // step lower once its upload or processor held back the picture, or the other side lost much of what it sent,
     // LOWER_AFTER readings in a row; a step back once the connection was good with nothing holding it back,
-    // RAISE_AFTER readings in a row. ``level``: the grade of this reading.
+    // ``wait`` readings in a row (RAISE_AFTER, doubled each time a raise is soon undone: BOUNCE, RAISE_MAX).
+    // ``level``: the grade of this reading.
+    //
+    // ``why`` is what held back what this side sends ('bandwidth' or 'cpu'), held as the level shown is: set as the
+    // page lowers for it, kept while what is sent is lowered, and let go once it is back in full and BETTER_AFTER
+    // readings in a row had nothing holding it back. So the words that go with it (hint) neither come and go with
+    // each reading nor while a raise is tried.
     function adapt(state, m, level) {
-        const s = state || { step: 0, held: 0, clear: 0 };
-        const strained = !!(m && (m.limited || m.outLoss >= POOR.loss));
+        const s = Object.assign({ step: 0, held: 0, clear: 0, why: '', quiet: 0, wait: RAISE_AFTER, since: null },
+            state || {});
+        const limit = (m && (m.limited === 'cpu' || m.limited === 'bandwidth')) ? m.limited : '';
+        const strained = !!(limit || (m && m.outLoss >= POOR.loss));
+        const next = { step: s.step, held: 0, clear: 0, why: s.why, quiet: 0, wait: s.wait,
+            since: s.since === null ? null : s.since + 1 };
         if (strained) {
-            const held = s.held + 1;
-            if (held >= LOWER_AFTER && s.step < MAX_STEP) return { step: s.step + 1, held: 0, clear: 0 };
-            return { step: s.step, held, clear: 0 };
+            next.held = s.held + 1;
+            if (next.held >= LOWER_AFTER) {
+                if (limit) next.why = limit;
+                if (s.step < MAX_STEP) {
+                    next.step = s.step + 1;
+                    next.held = 0;
+                    if (next.since !== null && next.since <= BOUNCE) next.wait = Math.min(RAISE_MAX, s.wait * 2);
+                    next.since = null;
+                }
+            }
+        } else if (level === 'good') {
+            next.clear = s.clear + 1;
+            if (next.clear >= s.wait && s.step > 0) {
+                next.step = s.step - 1;
+                next.clear = 0;
+                next.since = 0;
+            }
         }
-        if (level === 'good') {
-            const clear = s.clear + 1;
-            if (clear >= RAISE_AFTER && s.step > 0) return { step: s.step - 1, held: 0, clear: 0 };
-            return { step: s.step, held: 0, clear };
+        if (next.step === 0 && next.since !== null && next.since > BOUNCE) {
+            next.wait = RAISE_AFTER;
+            next.since = null;
         }
-        return { step: s.step, held: 0, clear: 0 };
+        // Readings with nothing holding it back, counted once what is sent is back in full (from the reading after).
+        if (next.step === 0 && s.step === 0 && !limit) next.quiet = s.quiet + 1;
+        if (next.step === 0 && next.quiet >= BETTER_AFTER) next.why = '';
+        return next;
     }
 
     // What one connection's picture may carry at a step (``base``: the encoding the page sets, with maxBitrate,
@@ -195,7 +226,7 @@
     // One connection followed (``state``: what follow() returned for it before, or null): the reading read against the
     // one before, then graded, held and adapted once the first WARMUP readings are past. Returns the state to keep,
     // with ``shown`` (the level shown), ``step`` (how far what is sent is lowered) and ``strained`` (what holds back
-    // what this side sends, while it is lowered for it: 'bandwidth', 'cpu' or '').
+    // what this side sends, held as adapt holds it: 'bandwidth', 'cpu' or '').
     function follow(state, report) {
         const s = state || { m: null, seen: 0, hold: null, adapt: null, shown: 'good', step: 0, strained: '' };
         const m = read(report, s.m);
@@ -204,7 +235,7 @@
         const level = grade(m);
         const h = hold(s.hold, level);
         const a = adapt(s.adapt, m, level);
-        return { m, seen, hold: h, adapt: a, shown: h.shown, step: a.step, strained: a.step > 0 ? m.limited : '' };
+        return { m, seen, hold: h, adapt: a, shown: h.shown, step: a.step, strained: a.why };
     }
 
     const WORDS = { good: 'Good', fair: 'Fair', poor: 'Poor' };
