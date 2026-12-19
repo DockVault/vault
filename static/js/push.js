@@ -25,6 +25,8 @@
     const OWNER_KEY = 'dockvault.push.owner';
     const SAY_AGAIN_MS = 2000;
     const CHAT_LINK = /^\/#chat=([0-9a-f-]{36})$/i;
+    // The tag of every call's notice to a device whose sign-in had ended (app/core/push_notices.py).
+    const ENDED_CALL_TAG = 'ended-call';
 
     const P = {
         config: null,        // GET /push/config for this sign-in
@@ -134,18 +136,22 @@
     // The ringing notice of one call (an incoming call, a group call's start: tag call-<id>), closed: the page
     // answered, declined or joined that call, or learnt that it no longer rings (static/js/calls.js,
     // static/js/group_calls.js). A device that showed the ring and took the call in the page does not keep saying it
-    // rings. A missed call's notice, under the same tag, stays.
+    // rings. A missed call's notice, under the same tag, stays. A ring shown while this browser's sign-in had ended
+    // names no call (tag ended-call, one for every call): it is closed too, as the call the page took is the one
+    // that rang last.
     async function closeCall(id) {
         if (!id || typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
         try {
             const reg = await navigator.serviceWorker.getRegistration('/');
             if (!reg || typeof reg.getNotifications !== 'function') return;
-            const shown = await reg.getNotifications({ tag: 'call-' + id });
-            (shown || []).forEach((n) => {
-                if (n.tag === 'call-' + id && n.data && n.data.ring === true) {
-                    try { n.close(); } catch (_) { /* gone already */ }
-                }
-            });
+            for (const tag of ['call-' + id, ENDED_CALL_TAG]) {
+                const shown = await reg.getNotifications({ tag });
+                (shown || []).forEach((n) => {
+                    if (n.tag === tag && n.data && n.data.ring === true) {
+                        try { n.close(); } catch (_) { /* gone already */ }
+                    }
+                });
+            }
         } catch (_) { /* nothing shown, or nothing that can be closed */ }
     }
 

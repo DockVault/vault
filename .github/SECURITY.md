@@ -247,8 +247,8 @@ fixes it for every browser, with a classical key exchange: ECDH on the P-256 cur
 AES-128-GCM, the suite `dv-push-message-aes128gcm` (`preferred`). Whoever records a notice on its way
 and can later derive a P-256 private key from its public key can read it: a person's name (or the
 vault's name instead, where the person hides names or the device's sign-in has ended), a few fixed
-words, and, in every notice but a secure room's, the ids of the conversation and of the call it is
-about. Those ids link the notices of one conversation, or one call, across every browser that got
+words, and, in every notice but a secure room's and one to a device whose sign-in has ended, the ids
+of the conversation and of the call it is about. Those ids link the notices of one conversation, or one call, across every browser that got
 them, and the vault's name says which vault sent them; nothing says what was written. Leave notices
 off where that matters; an administrator turns them off for everyone with "Notices through browser
 push services".

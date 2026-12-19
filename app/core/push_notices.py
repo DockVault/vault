@@ -107,6 +107,11 @@ GROUP_MISSED = "group_missed"
 ANSWERED = "answered"
 DECLINED = "declined"
 KINDS = (MESSAGE, RING, MISSED, GROUP_STARTED, GROUP_MISSED, ANSWERED, DECLINED)
+# The notices of a call (a missed call's, an answer's elsewhere, replace its ring under the call's tag).
+CALL_NOTICE_KINDS = frozenset({RING, MISSED, GROUP_STARTED, GROUP_MISSED, ANSWERED, DECLINED})
+# The tags of the notices a device whose sign-in has ended is sent (notice): one for calls, one for messages.
+ENDED_CALL_TAG = "ended-call"
+ENDED_CHAT_TAG = "ended-chat"
 # What a device whose sign-in has ended is told: no name, no group, no room, no kind of call, whatever the person chose.
 ENDED_WORDS = {MESSAGE: "New message", RING: "Incoming call", MISSED: "Missed call", GROUP_MISSED: "Missed group call",
                GROUP_STARTED: "Group call started", ANSWERED: "Answered on another device",
@@ -521,15 +526,19 @@ def notice(kind: str, *, conversation_id: str, call_id: Optional[str], room: boo
     """The notice the service worker shows (static/js/download-sw.js): its title, its words, the tag that replaces
     an earlier notice of the same conversation or call, and the address it opens. A secure room's names nothing and
     opens the front page; so does one to a device whose sign-in has ended (``ended``), where the vault asks to sign
-    in."""
+    in. Such a device is told no conversation and no call either: one tag for every call's notice (a missed call
+    still replaces its ring, an answer elsewhere quietly too) and one for every message's, so its messages collapse
+    into one "New message"."""
     title, body = wording(kind, room=room, group=group, name=name, brand=brand, video=video, ended=ended)
-    if room:
+    if ended:
+        tag = ENDED_CALL_TAG if kind in CALL_NOTICE_KINDS else ENDED_CHAT_TAG
+        url = "/"
+    elif room:
         tag = "room-call" if kind in (MISSED, GROUP_MISSED) else "room-message"
         url = "/"
     else:
-        tag = (f"call-{call_id}" if kind in (RING, MISSED, GROUP_STARTED, GROUP_MISSED, ANSWERED, DECLINED)
-               and call_id else f"chat-{conversation_id}")
-        url = "/" if ended else f"/#chat={conversation_id}"
+        tag = f"call-{call_id}" if kind in CALL_NOTICE_KINDS and call_id else f"chat-{conversation_id}"
+        url = f"/#chat={conversation_id}"
     return {"v": 1, "kind": kind, "title": title, "body": body, "tag": tag, "url": url,
             "ring": kind == RING}
 

@@ -22,6 +22,7 @@ way a sign-in ends in app/api/api_server.py).
 import contextlib
 import inspect
 import json
+import re
 import threading
 import time
 import uuid
@@ -578,7 +579,12 @@ def test_after_its_token_ends_a_device_gets_notices_without_names_until_the_rene
         ("message", BRAND, "New message", "/"), ("message", BRAND, "New message", "/"),
         ("ring", BRAND, "Incoming call", "/"), ("missed", BRAND, "Missed call", "/"),
         ("group_started", BRAND, "Group call started", "/"), ("group_missed", BRAND, "Missed group call", "/")]
-    assert shown[2]["ring"] is True and shown[2]["tag"] == shown[3]["tag"] == f"call-{call}"
+    # No conversation and no call either: one tag for every call (a missed call replaces its ring), one for every
+    # message (they collapse into one), and no id anywhere in what the device is sent.
+    assert [n["tag"] for n in shown] == ["ended-chat"] * 2 + ["ended-call"] * 4
+    assert shown[2]["ring"] is True and shown[3]["ring"] is False
+    for n in shown:
+        assert not re.search(r"[0-9a-f]{8}-[0-9a-f]{4}-", json.dumps(n)), n
     # Past the renewal limit: nothing, and the pruner deletes the row.
     w.sent.clear()
     w.redis.keys.clear()

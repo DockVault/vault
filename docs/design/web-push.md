@@ -110,9 +110,13 @@ padded to the same 1024 bytes every time, so its size says nothing. Headers: `TT
 `Authorization`; no `Topic` (the service could otherwise group a person's notices by conversation). The suites are
 fixed by the standards (P-256, AES-128). What the notice protects, against whoever records it and later breaks
 P-256: a name (or the vault's name, where the person hides names or the device's sign-in has ended), a few fixed
-words, and, in every notice but a secure room's, the ids of the conversation and of the call (its tag and the
-address it opens), which link the notices of one conversation or one call across the browsers that got them; never
-what was written. The push service itself already knows which vault sends to which browser (the VAPID key and the
+words, and, in every notice but a secure room's and one to a device whose sign-in has ended, the ids of the
+conversation and of the call (its tag and the address it opens), which link the notices of one conversation or one
+call across the browsers that got them; never what was written. A notice to a device whose sign-in has ended carries
+only its kind (`kind`, `ring`), the vault's name, the fewest words, the address `/` and one tag for every call's
+notice (`ended-call`: a missed call, or an answer or a decline elsewhere, still replaces the ring) or for every
+message's (`ended-chat`: they collapse into one "New message"); the page that takes a call closes a ringing
+`ended-call` notice as it closes the call's own (static/js/push.js closeCall). The push service itself already knows which vault sends to which browser (the VAPID key and the
 endpoints).
 
 **The sending key.** Derived from `ENCRYPTION_KEY` with HKDF-SHA256 under a label of its own ("dockvault web push vapid

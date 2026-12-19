@@ -56,7 +56,8 @@ function page({ owner = null, sub = null, user = 'u1', permission = 'granted', h
     if (sub) { state.sub = subscription(sub.endpoint, sub.key); state.registered = true; }
     const shown = [1, 2].map((n) => ({ close: () => { log.push(['close', n]); } }));
     const calling = [['call-c1', true, 'ring'], ['call-c1', false, 'missed'], ['call-c2', true, 'other ring'],
-                     ['chat-c1', false, 'message']]
+                     ['chat-c1', false, 'message'], ['ended-call', true, 'nameless ring'],
+                     ['ended-call', false, 'nameless missed'], ['ended-chat', false, 'nameless message']]
         .map(([tag, ring, what]) => ({ tag, data: { url: '/', ring }, close: () => { log.push(['close', what]); } }));
     const reg = {
         getNotifications: async (o) => {
@@ -334,8 +335,9 @@ def test_a_click_on_a_notice_opens_only_a_conversation_of_the_vault(seen):
 
 def test_a_page_that_takes_a_call_closes_only_that_calls_ringing_notice(seen):
     """The page answered, declined or joined a call, or learnt it no longer rings: of the notices the browser shows,
-    only that call's ringing one closes; its missed call's notice, another call's ring and a message stay."""
-    assert seen["close_call"] == ["ring"]
+    only that call's ringing one closes; its missed call's notice, another call's ring and a message stay. A ring
+    shown while the sign-in had ended names no call: it closes too, and a nameless missed call or message stays."""
+    assert seen["close_call"] == ["ring", "nameless ring"]
     for name in ("calls.js", "group_calls.js"):
         source = (ROOT / "static" / "js" / name).read_text(encoding="utf-8")
         assert "window.Push.closeCall(id)" in source, name
