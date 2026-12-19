@@ -162,6 +162,17 @@ out(seen);
     assert got["ended"] == ["revoke r1"], "ending goes through the page's own revoke, which asks first"
 
 
+def test_a_file_moved_whose_original_went_meanwhile_is_listed_with_the_servers_note():
+    got = page_node(r"""
+_rcMainVault = { available: true, vault_id: 'main-1' };
+out(await press(LINK, Object.assign({}, MOVED, { not_moved: [], moved: [
+    { id: 'a', new_id: 'a2', name: 'a.pdf' },
+    { id: 'b', new_id: 'b2', name: 'b.pdf', note: 'The original went meanwhile.' }] })));
+""")
+    assert got["moved"] == ["a.pdf", "b.pdf: The original went meanwhile."]
+    assert got["said"] == "2 files moved to Uploaded files / Signed pages (2) in your main vault."
+
+
 @pytest.mark.parametrize("status", ["revoked", "expired", "exhausted"])
 def test_a_link_that_has_ended_is_not_offered_an_end(status):
     got = page_node(r"""

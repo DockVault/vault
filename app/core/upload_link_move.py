@@ -10,7 +10,8 @@ storage volume keeps, and removed from the drop vault once its copy is stored. A
 what leaves it, as it keeps the source of any move (app/core/kept_tables.py, reason "moved").
 
 A file that cannot be moved stays in the drop vault, whole, and the answer names it and says why; a second press moves
-what is left. The drop vault's folders that end up empty go; the drop vault and the link stay as they are. A press that
+what is left. A file whose original went from the drop vault (deleted or expired) as its copy was being stored is
+moved, and the answer says so of it (``note``). The drop vault's folders that end up empty go; the drop vault and the link stay as they are. A press that
 moves nothing leaves nothing behind in the main vault. At most VaultService._COPY_MAX_ITEMS files move in one press
 (as a folder copy): the answer counts the rest, which the next press moves.
 
@@ -46,6 +47,8 @@ BUSY = "The files of this upload link are being moved already. Try again once th
 
 FILE_PASSWORD = "It has a password of its own. Open the link's vault and move it yourself."
 FILE_GONE = "It is no longer in the link's vault: it was deleted or expired meanwhile."
+# Said of a file moved whose original went from the link's vault, deleted or expired, as its copy was being stored.
+ORIGINAL_GONE = "Its copy is in your main vault; the original in the link's vault was deleted or expired meanwhile."
 FILE_IN_BOTH = ("It was copied into your main vault but could not be removed from the link's vault, so it is in both "
                 "now.")
 FILE_FAILED = "It could not be moved. Try again later."
@@ -202,6 +205,16 @@ def _files_in(db, folder_id) -> int:
     return (q.filter(File.folder_id.is_(None)) if folder_id is None else q.filter(File.folder_id == folder_id)).count()
 
 
+def _arrived_copy(db, folder_id, before: int):
+    """The copy a move stored in ``folder_id`` (a folder this press made) before it stopped, or None: when the folder
+    holds more files than its ``before``, the newest of them (the press moves one file at a time)."""
+    from app.core.models import File
+    if _files_in(db, folder_id) <= before:
+        return None
+    return (db.query(File).filter(File.folder_id == folder_id)
+            .order_by(File.created_at.desc(), File.id.desc()).first())
+
+
 def move_received_files(db, user, receiver, main_vault_id, *, ip_address=None) -> dict:
     """Move what ``receiver``'s drop vault holds into ``main_vault_id`` (see the module), as ``user``, on ``db``, in
     the link's turn. Returns what moved, what did not and why, and how many files are left for the next press."""
@@ -264,8 +277,13 @@ def move_received_files(db, user, receiver, main_vault_id, *, ip_address=None) -
             new = service.move_file(file_id, user, main_vault_id, dest)
         except FileNotFoundError:
             db.rollback()
-            answer["not_moved"].append(dict(entry, reason=FILE_GONE))
-            continue
+            # Gone before its copy was stored: not moved. Gone after, as move_file came to remove it: the copy is in
+            # the main vault and nothing is left in the link's vault, which is what a move leaves.
+            new = _arrived_copy(db, dest, arrived)
+            if new is None:
+                answer["not_moved"].append(dict(entry, reason=FILE_GONE))
+                continue
+            entry = dict(entry, note=ORIGINAL_GONE)
         except Exception as e:  # noqa: BLE001 -- the file stays in the drop vault, whole; the next one is tried
             db.rollback()
             both = _files_in(db, dest) > arrived and db.query(File.id).filter(File.id == file_id).first() is not None

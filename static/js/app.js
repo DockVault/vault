@@ -26980,7 +26980,7 @@ function _rcShowMoveResult(r, out) {
         body.appendChild(ul);
     };
     list('Not moved', notMoved, f => (f.name || 'A file') + ': ' + (f.reason || 'It could not be moved.'), 'rc-move-not-moved');
-    list('Moved', moved, f => f.name || 'A file', 'rc-move-moved');
+    list('Moved', moved, f => (f.name || 'A file') + (f.note ? ': ' + f.note : ''), 'rc-move-moved');
     if (left) body.appendChild(_el('p', 'text-secondary text-sm mt-md rc-move-left', left
         + (left === 1 ? ' more file waits' : ' more files wait') + ' in the link\u2019s vault. Press Move to my vault '
         + 'again to move ' + (left === 1 ? 'it.' : 'them.')));

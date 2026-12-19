@@ -523,7 +523,9 @@ is stored.
   left, into a new "<label> (n)" folder. The link's folders that end up empty go, each only once it is
   locked and found empty (`VaultService.delete_folder_tree_if_empty`); a press that moves nothing leaves
   nothing in the main vault. A file whose copy was stored but whose original could not then be removed
-  is said to be in both vaults.
+  is said to be in both vaults. A file whose original was deleted or expired in the link's vault as its
+  copy was stored is moved: its entry in `moved` carries a `note` saying so, the dialog shows it, and
+  it has its `file_move` audit row.
 - **Legal holds** do not stop it: what leaves a held link's vault is kept, as the source of any move is
   (reason `moved`, `app/core/kept_tables.py`).
 - **Retention.** A file moved takes the main vault's rule; the link's retention no longer applies to it.

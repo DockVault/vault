@@ -218,6 +218,44 @@ def test_a_file_that_does_not_fit_stays_in_the_links_vault_whole_and_a_second_pr
     assert _tree(mia, drop) == {"two.bin": b"2" * (3 * KIB)}
 
 
+def test_a_file_whose_original_goes_as_its_copy_is_stored_is_moved_and_said_so(mia, monkeypatch):
+    """A file deleted in the link's vault (by its owner, or the expiry sweep) between its copy's store and its removal
+    from there: the removal finds nothing. Its copy is in the main vault, so it is moved, with a note saying the
+    original went meanwhile, and its file_move audit row is written. One deleted before its copy is stored is not
+    moved, as before."""
+    link, drop = _link(mia)
+    after = _put(mia, drop, "after.txt", b"a")
+    before = _put(mia, drop, "before.txt", b"b")
+    real_delete, real_copy = vs.VaultService.delete_file, vs.VaultService._stream_copy_file_record
+
+    def meanwhile(file_id):
+        """Its owner deletes it, on a session of their own."""
+        with mia.w.factory() as other:
+            real_delete(vs.VaultService(other, PermissionService(other)), file_id, other.get(m.User, mia.id))
+
+    def deleted_after_the_copy(self, file_id, user, *args, reason="deleted", **kw):
+        if reason == "moved" and file_id == after:
+            meanwhile(file_id)
+        return real_delete(self, file_id, user, *args, reason=reason, **kw)
+
+    def deleted_before_the_copy(self, source_file, user, *args, **kw):
+        if source_file.id == before:
+            meanwhile(source_file.id)
+        return real_copy(self, source_file, user, *args, **kw)
+    monkeypatch.setattr(vs.VaultService, "delete_file", deleted_after_the_copy)
+    monkeypatch.setattr(vs.VaultService, "_stream_copy_file_record", deleted_before_the_copy)
+
+    answer = _move(mia, link)
+
+    (moved,) = answer["moved"]
+    assert (moved["id"], moved["name"], moved["note"]) == (str(after), "after.txt", ulm.ORIGINAL_GONE)
+    assert answer["not_moved"] == [{"id": str(before), "name": "before.txt", "reason": ulm.FILE_GONE}]
+    assert _tree(mia, mia.main)["Uploaded files/"] == {"Signed pages/": {"after.txt": b"a"}}
+    assert _tree(mia, drop) == {}
+    (row,) = _audit(mia, "file_move")
+    assert (row["resource_id"], row["details"]["new_file_id"]) == (str(after), moved["new_id"])
+
+
 def test_a_press_that_moves_nothing_leaves_nothing_in_the_main_vault(mia):
     link, drop = _link(mia)
     folder = _folder(mia, drop, "Scans")
