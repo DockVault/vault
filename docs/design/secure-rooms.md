@@ -64,8 +64,8 @@ Rules that hold whatever the table says:
   code, a recovery code or a passkey, every time, never an email code (an administrator with none of them sets one up
   first); it is written in the audit log (`room_handed_over`, a warning) and said in the room's General channel,
   naming the new admin. A closed room is not handed over: what it holds is read through a compliance case that names
-  it, and it is erased when its keeping time ends. Before the hand-over an administrator made themselves a room's
-  admin (`room_taken_over`); those audit rows and channel lines still read.
+  it, and it is erased when its keeping time ends. Builds before the first release that had rooms let an administrator
+  make themselves a room's admin instead (`room_taken_over`); such audit rows and channel lines still read.
 
 ## 3. Who may come in
 
