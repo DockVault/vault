@@ -9,8 +9,9 @@ The file is loaded into a blank page (no vault needed) and given made-up reading
   * the level shown is held steady: worse after two readings in a row, better after three, never flickering on one;
   * what a page sends is lowered a step once its upload or processor held it back two readings in a row, at most
     two steps, and raised a step after four readings with nothing holding it back (slow there and back does not), twice
-    as many each time a raise is undone on trial, also when the limit comes back a few readings after it, and half as
-    many each time one holds; a camera gets smaller and slower, a screen only slower;
+    as many each time a raise is undone on trial or in the readings it is watched after (the limit back a few readings,
+    or well over a minute, after it), and half as many each time one holds through both; a camera gets smaller and
+    slower, a screen only slower;
   * what holds back what this side sends is held as the level shown is: it does not come and go with each reading,
     nor while a raise is tried, nor change with each reading's reason, so the words a person is told about it stay
     put; and it is let go once nothing has held the picture back for a while, lowered or not, so they never stay for
@@ -192,7 +193,7 @@ FOLLOW = """(readings) => {
 def test_a_connection_is_followed_from_its_first_reading(q):
     poor = _reading(rtt=0.8, out_loss=0.1, why="bandwidth")
     good = _reading()
-    seen = q.evaluate(FOLLOW, [poor] * 6 + [good] * 12)
+    seen = q.evaluate(FOLLOW, [poor] * 6 + [good] * 20)
     assert seen == [
         ["good", 0, ""], ["good", 0, ""],                           # starting: only counted
         ["good", 0, ""], ["poor", 1, "bandwidth"], ["poor", 1, "bandwidth"], ["poor", 2, "bandwidth"],
@@ -200,9 +201,9 @@ def test_a_connection_is_followed_from_its_first_reading(q):
         ["good", 2, "bandwidth"],                                   # shown better after three good readings
         ["good", 1, "bandwidth"],                                   # a step back after four
         ["good", 1, "bandwidth"], ["good", 1, "bandwidth"], ["good", 1, "bandwidth"], ["good", 0, "bandwidth"],
-    ] + [["good", 0, "bandwidth"]] * 3 + [
+    ] + [["good", 0, "bandwidth"]] * 11 + [
         ["good", 0, ""],                                            # let go once nothing held it back for as long as
-    ]                                                               # a raise waits and is tried (4 + 8 readings)
+    ]                                                               # a raise waits and is tried, and 8 more (4 + 8 + 8)
     # Packets are counted from one reading to the next, the first two included.
     assert q.evaluate("""(r) => { let s = null; r.forEach((x) => { s = window.CallQuality.follow(s, x); });
                                   return s.m.totals; }""",
@@ -262,8 +263,9 @@ def test_a_raise_soon_undone_waits_longer_the_next_time_and_the_reason_is_held_t
     seen = q.evaluate(CEILING, 100)
     assert _gaps([step for step, _ in seen]) == [4, 8, 16, 32]
     assert {why for _, why in seen[1:]} == {"bandwidth"}
-    # A raise that holds through its trial halves the wait: after the longest, each time back in full for a while and
-    # then held back again, it is raised after 16 readings, then 8, then 4, and never fewer.
+    # A raise that holds through its trial and the readings it is watched after halves the wait: after the longest,
+    # each time back in full for that long (32 + 32 readings) and then held back again, it is raised after 16
+    # readings, then 8, then 4, and never fewer.
     waited = q.evaluate("""() => {
         const C = window.CallQuality;
         let s = null;
@@ -272,7 +274,7 @@ def test_a_raise_soon_undone_waits_longer_the_next_time_and_the_reason_is_held_t
         const out = [];
         for (let round = 0; round < 4; round++) {
             for (let i = 0; i < 100 && s.step > 0; i++) r('');
-            for (let i = 0; i < 40; i++) r('');
+            for (let i = 0; i < 64; i++) r('');
             r('bandwidth'); r('bandwidth');
             let n = 0;
             for (; n < 100 && s.step > 0; n++) r('');
@@ -300,15 +302,27 @@ RETURNS = """([k, n, held, clear]) => {
 }"""
 
 
-@pytest.mark.parametrize("k", [4, 6])
+@pytest.mark.parametrize("k", [4, 6, 9, 10])
 def test_a_limit_that_comes_back_a_few_readings_after_each_raise_backs_off_too_and_the_words_stay(q, k):
     """The upload carries the full picture for a few readings after each raise (as the rate climbs back), then holds
-    it back again: that raise was undone on trial too, so each one waits twice as long, and the words, told once,
-    stay."""
+    it back again: that raise was undone on trial, or while watched after it, so each one waits twice as long, and
+    the words, told once, stay."""
     told = q.evaluate(RETURNS, [k, 150, _reading(why="bandwidth"), _reading()])
     assert _gaps([step for step, _ in told]) == [4, 8, 16, 32, 32]
     assert told[3][1] == "Your connection is struggling: turning video off will help."
     assert _changes(told) == 1
+
+
+def test_a_limit_that_comes_back_long_after_each_raise_backs_off_too_and_the_words_stay_once_it_waits_longest(q):
+    """The limit back 30 readings (75 s) after each raise, well after its trial: still within the readings a raise
+    is watched after, so each raise waits twice as long. The words may be taken back while the wait is short (the
+    raise held its trial, and 8 readings more), but from the fourth lowering, the wait the longest, they stay."""
+    told = q.evaluate(RETURNS, [30, 300, _reading(why="bandwidth"), _reading()])
+    steps = [step for step, _ in told]
+    assert _gaps(steps) == [4, 8, 16, 32, 32, 32]
+    lowered = [i for i in range(1, len(steps)) if steps[i] > steps[i - 1]]
+    assert told[lowered[3]][1] == "Your connection is struggling: turning video off will help."
+    assert _changes(told[lowered[3]:]) == 0
 
 
 # Raises undone at once until the wait is the longest (32 readings), then nothing holds the picture back but one
@@ -335,8 +349,8 @@ def test_after_the_longest_wait_a_fair_reading_now_and_then_neither_keeps_the_pi
     told = q.evaluate(STUCK, [_reading(why="bandwidth"), _reading(), _reading(jitter=0.05)])
     assert told[0] == [1, "Your connection is struggling: turning video off will help."]
     assert [step for step, _ in told].index(0) == 31                  # raised after the 32 readings it waits
-    assert [said for _, said in told].index("") == 63                 # let go once that raise held its trial
-    assert {step for step, _ in told[31:]} == {0} and {said for _, said in told[63:]} == {""}
+    assert [said for _, said in told].index("") == 71                 # let go once that raise held its trial, and
+    assert {step for step, _ in told[31:]} == {0} and {said for _, said in told[71:]} == {""}    # 8 readings more
 
 
 # A connection followed, and at each reading: the level shown, the step, and what its person is told (a camera).
@@ -357,7 +371,7 @@ def test_a_connection_always_slow_there_and_back_is_raised_after_a_dip_and_the_w
     seen = q.evaluate(SERIES, [_reading(), _reading(), dip, dip] + [_reading(rtt=0.3)] * 30)
     assert seen[3] == ["fair", 1, "Your connection is struggling: turning video off will help."]
     assert [step for _, step, _ in seen].index(0, 4) == 7
-    assert [said for _, _, said in seen].index("", 4) == 15
+    assert [said for _, _, said in seen].index("", 4) == 23
     assert seen[-1] == ["fair", 0, ""]
 
 
