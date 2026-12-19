@@ -243,7 +243,6 @@ ACTIONS: Tuple[AuditAction, ...] = (
     AuditAction("chat_group_call_joined", "chat", "Joined a group call", "info"),
     AuditAction("chat_group_call_left", "chat", "Left a group call", "info"),
     AuditAction("chat_group_call_refused", "chat", "Group call refused", "notice"),
-    AuditAction("chat_group_call_screen_shown", "chat", "Showed a screen in a group call", "info"),
     AuditAction("chat_group_call_closed", "chat", "Group call ended by the server", "info", automatic=True),
     # Secure rooms (app/core/rooms.py): who was let in, by whom, and what the room allows; never what was written.
     AuditAction("room_created", "chat", "Secure room made", "notice"),

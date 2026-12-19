@@ -991,6 +991,14 @@ def _shown(w, call_id, who=None):
         return bool(c.execute(q).fetchall())
 
 
+def _since_shown(w, call_id, who):
+    """Since when ``who``'s place in ``call_id`` (the one not ended) is kept as showing a screen, or None."""
+    with w.engine.begin() as c:
+        t = w.md.tables["chat_group_call_participants"]
+        return c.execute(t.select().where(t.c.call_id == call_id, t.c.user_id == who,
+                                          t.c.left_at.is_(None))).one().sharing_at
+
+
 def _username(w, who):
     with _db(w) as db:
         return db.get(m.User, who).username
@@ -1131,18 +1139,16 @@ def test_a_place_taken_up_again_after_it_went_silent_shows_no_screen_until_asked
 
 
 @pytest.mark.parametrize("away", ["the database away", "a restart"])
-def test_a_screen_shown_through_an_outage_stays_shown_and_is_in_the_audit_log_once(team, monkeypatch, away):
+def test_a_screen_shown_through_an_outage_stays_shown(team, monkeypatch, away):
     """cy shows her screen. Then the server cannot hear the tabs for a minute (its database away, or it starts again):
     every place is a minute silent. cy's tab is heard from first, still showing it. Her place counted all along (the
-    server was away, not her tab), so she still shows it, and her page has nothing to ask again: a press again writes
-    no second row."""
-    from test_host_accounts import _audit
+    server was away, not her tab), so she still shows it, since the time she began, and nobody else can begin."""
     w = team
     call_id, _, _ = _start(w, w.ada, w.gid)
     _join(w, w.bob, call_id)
     _join(w, w.cy, call_id)
     _share(w, w.cy, call_id)
-    assert len(_audit(w, gc.SCREEN_ACTION)) == 1
+    began = _since_shown(w, call_id, w.cy)
     _age_places(w, call_id, seconds=60)
     if away == "a restart":
         monkeypatch.setattr(gc, "_STARTED", datetime.utcnow(), raising=False)
@@ -1154,8 +1160,9 @@ def test_a_screen_shown_through_an_outage_stays_shown_and_is_in_the_audit_log_on
     assert not out.gone and str(w.cy) in _in(w, call_id)
     assert _sharing(w, w.ada, call_id) == str(w.cy)
     assert _shown(w, call_id, w.cy)
-    _share(w, w.cy, call_id)
-    assert len(_audit(w, gc.SCREEN_ACTION)) == 1
+    assert _since_shown(w, call_id, w.cy) == began
+    status, detail = _status(_share, w, w.bob, call_id)
+    assert status == 409 and detail == gc.sharing_taken(_username(w, w.cy))
 
 
 def test_after_an_outage_a_place_that_did_not_count_before_it_shows_no_screen_while_another_shows_one(team,
@@ -1403,18 +1410,20 @@ def _routes(w, monkeypatch):
     return route, rows, sent
 
 
-def test_each_screen_begun_in_a_group_call_is_in_the_audit_log_once(team, monkeypatch):
-    """Through the routes: ada begins to show her screen (a row, by her), presses again while it goes on (no second
-    row), bob is refused while hers is shown (no row), she stops (no row: a share ends with its place or when its
-    person stops), and bob begins his (a row, by him). Each row names the call; never what was shown."""
+def test_showing_a_screen_in_a_group_call_writes_no_audit_row(team, monkeypatch):
+    """Through the routes: ada begins to show her screen, presses again while it goes on, bob is refused while hers is
+    shown, she stops, bob begins his and stops. None of it is recorded: the audit log gains no row, and no row in it
+    names a screen. The start and the join are recorded, as ever."""
     from fastapi import HTTPException
-    from test_host_accounts import _audit
+    from test_host_accounts import _rows
     from app.api import chat_router
     w = team
     route, rows, _ = _routes(w, monkeypatch)
     route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("adaa")), who=w.ada)
     call_id = _in_call(w)
     route(chat_router.join_group_call, call_id, chat_router.CallDevice(device=tab("bobb")), who=w.bob)
+    assert [who for who, _, _ in rows(gc.JOINED_ACTION)] == ["ada", "bob"]
+    before = _rows(w, "audit_logs")
 
     def screen(who, device, on=True):
         body = chat_router.GroupScreen(device=tab(device), on=on)
@@ -1426,8 +1435,11 @@ def test_each_screen_begun_in_a_group_call_is_in_the_audit_log_once(team, monkey
     assert refused.value.status_code == 409
     screen(w.ada, "adaa", on=False)
     screen(w.bob, "bobb")
-    assert rows(gc.SCREEN_ACTION) == [("ada", "success", {"kind": "audio"}), ("bob", "success", {"kind": "audio"})]
-    assert {r["details"]["call_id"] for r in _audit(w, gc.SCREEN_ACTION)} == {str(call_id)}
+    assert _sharing(w, w.ada, call_id) == str(w.bob)
+    screen(w.bob, "bobb", on=False)
+    after = _rows(w, "audit_logs")
+    assert len(after) == len(before), [r["action"] for r in after[len(before):]]
+    assert not [r["action"] for r in after if "screen" in (r["action"] + repr(r["details"])).lower()]
 
 
 def test_a_leave_after_the_tab_could_not_reach_the_server_is_in_the_audit_log(team, monkeypatch):

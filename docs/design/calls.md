@@ -292,8 +292,12 @@ suspended, the call ended), when its person stops it, when the browser's own Sto
 setting is turned off (the tab's next word that it is there learns it); an ended place keeps no time a screen was shown
 from. A place taken up again after it went silent shows no screen until its page asks again, so someone who began
 showing theirs meanwhile keeps their turn; the time the server could not hear the tabs (an outage, a restart) is not
-counted, so a share goes on through it, and a place taken up while another place shows a screen shows none. Beginning is counted as a start or a join is (each writes an audit row). Only the people in the call are told who
-shows a screen. Phones watch: the button is not shown where the browser cannot capture a screen.
+counted, so a share goes on through it, and a place taken up while another place shows a screen shows none.
+Beginning is counted against the limits as a start or a join is. Only the people in the call are told who shows a
+screen. Nothing about a screen shown is recorded or kept, in a group call or between two: no picture (it goes between
+the browsers) and no audit row or log line; the server keeps only, while a share goes on, since when, on the sharer's
+place, so one person at a time shows one. No setting keeps a record of shares. Phones watch: the button is not shown
+where the browser cannot capture a screen.
 
 The screen takes the camera's place on each connection rather than going beside it, so each person still sends one
 picture, and the camera (or nothing) goes back when the share ends. It is sent once to each other person, so it is

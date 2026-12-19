@@ -681,13 +681,13 @@ def _sharer(places):
     return min(shown, key=lambda p: p.sharing_at) if shown else None
 
 
-def share(db, me, call_id, device: str, on: bool, *, ip=None):
+def share(db, me, call_id, device: str, on: bool):
     """This tab begins (``on``) or stops showing its screen in the call. Begun only while showing a screen is on,
     and only while nobody else in the call shows one (409, naming them), read under the call's locks (the
     conversation's, then the call's row) so two people pressing at once cannot both begin. Stopping is always allowed
-    to a member, as leaving is. Each time a person begins, an audit row (``SCREEN_ACTION``, by them, at ``ip``) commits
-    with it; not again while it goes on, and not when it ends (it ends with their place, or when they stop). Answers
-    the call."""
+    to a member, as leaving is. Nothing about a screen shown is recorded: no audit row, and the place keeps only, while
+    it goes on, since when (so one person at a time shows one); it ends with the place, or when they stop. Answers the
+    call."""
     from app.core.models import ChatGroupCall
     if on:
         require(me)
@@ -714,7 +714,6 @@ def share(db, me, call_id, device: str, on: bool, *, ip=None):
         raise chat.ChatError(409, sharing_taken(name))
     if mine.sharing_at is None:
         mine.sharing_at = now
-        audit(db, SCREEN_ACTION, call, user=me, ip=ip, add_only=True)
     return call
 
 
@@ -887,7 +886,6 @@ LEFT_ACTION = "chat_group_call_left"
 ENDED_ACTION = "chat_group_call"
 CLOSED_ACTION = "chat_group_call_closed"      # ended by the server: no one acted
 REFUSED_ACTION = "chat_group_call_refused"
-SCREEN_ACTION = "chat_group_call_screen_shown"
 
 
 def refusal_reason(exc) -> str:
