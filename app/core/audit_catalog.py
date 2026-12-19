@@ -264,8 +264,8 @@ ACTIONS: Tuple[AuditAction, ...] = (
     AuditAction("room_invitation_revoked", "chat", "Invitation into a secure room withdrawn", "info"),
     AuditAction("room_invitation_code_sent", "chat", "Code for a secure room's invitation sent", "info"),
     AuditAction("room_invitation_accepted", "chat", "Invitation into a secure room used", "notice"),
-    AuditAction("room_invitation_refused", "chat", "Invitation into a secure room refused: not from outside",
-                "warning"),
+    # Why it was refused is the row's reason (details), so a later reason is not shown under another's words.
+    AuditAction("room_invitation_refused", "chat", "Invitation into a secure room refused", "warning"),
     AuditAction("room_life_changed", "chat", "Secure room's closing date or retention changed", "notice"),
     AuditAction("room_closed", "chat", "Secure room closed", "notice"),
     AuditAction("room_deleted", "chat", "Secure room erased by its admin", "warning"),

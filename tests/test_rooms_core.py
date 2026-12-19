@@ -1468,6 +1468,9 @@ def test_an_account_of_the_vaults_own_is_refused_and_the_invitation_waits_for_on
         inv = R.resolve(db, token)
         refused = {"invitation_id": str(inv.id), "reason": R.NOT_FROM_OUTSIDE}
         assert recorded == [("room_invitation_refused", w.rid, refused, "failure", kim)]
+        # The Activity page's words are the action's; the row's reason says why.
+        from app.core import audit_catalog
+        assert audit_catalog.row_label("room_invitation_refused", refused) == "Invitation into a secure room refused"
         # Nothing was used: no seat, the address not confirmed, the code neither spent nor counted as a wrong one.
         assert R.membership(db, w.rid, kim) is None and not email_confirmation.confirmed(_me(db, kim))
         assert inv.code_hash is not None and not inv.code_attempts and inv.accepted_at is None

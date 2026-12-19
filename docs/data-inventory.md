@@ -1100,7 +1100,8 @@ Chats and each person's main vault:
   row), unless a legal hold keeps it. The audit log records a room made or renamed, people added, removed or leaving, a
   role changed, an entry put on or taken off a room's list (the domain or address itself), a room's guest maximum and
   second-factor rule changed, channels and room vaults made, changed and deleted, invitations made, withdrawn, sent a
-  code and used, a room's closing date or retention changed, a room closed or erased by its admin, and an
+  code and used, an invitation refused (to an account of the vault's own, with the account, the invitation's id and
+  the reason), a room's closing date or retention changed, a room closed or erased by its admin, and an
   administrator taking a room over (`room_created`, `room_renamed`, `room_member_added`, `room_member_removed`,
   `room_left`, `room_role_changed`, `room_allow_added`, `room_allow_removed`, `room_guest_maximum_changed`,
   `room_second_factor_changed`, `room_channel_*`, `room_vault_*`, `room_invitation_*`, `room_life_changed`,
