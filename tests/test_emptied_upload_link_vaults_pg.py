@@ -26,11 +26,19 @@ deleted the link the extension had just been answered for.
 
 Before either lock the deletion asks the same conditions without one, as the routes do after a delete in a vault: a
 live link's vault takes no lock, so a vault's row held elsewhere keeps neither waiting.
+
+A legal hold on the link's vault, a real one (its case and its hold row, the database's triggers installed): revoking
+the link and the expiry sweep's run both keep the vault, raise nothing and log no failure; asked, the hold keeps the
+deletion from being tried at all, and where the question misses it the database refuses the deletion, which is rolled
+back and not taken for a failure.
 """
+import contextlib
 import secrets
 import threading
 import time
 import uuid
+from datetime import datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import create_engine, text
@@ -40,7 +48,10 @@ from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
 
-from test_deleting_an_account_in_a_case_pg import _person, pg_url  # noqa: E402,F401
+from _async_run import run_coroutine  # noqa: E402
+from test_deleting_an_account_in_a_case_pg import _case_number, _person, pg_url  # noqa: E402,F401
+from app.api import api_server as api  # noqa: E402
+from app.core import database, file_expiry  # noqa: E402
 from app.core import deployment_profile  # noqa: E402
 from app.core import emptied_link_vaults  # noqa: E402
 from app.core import kept_tables  # noqa: E402
@@ -299,3 +310,90 @@ def test_the_routes_question_names_an_ended_links_emptied_vault_and_nothing_else
         assert not engine_db.in_transaction(), "the question left its transaction open"
     finally:
         engine_db.close()
+
+
+
+# --------------------------------------------------------------------------- a legal hold on the link's vault
+
+def _hold(link):
+    """A hold-only case placed on the link's vault, as a placing writes it, the database's triggers installed."""
+    now = datetime.utcnow()
+    db = sessionmaker(bind=link.engine)()
+    try:
+        kept_tables.install(db)
+        case = m.ComplianceCase(id=uuid.uuid4(), number=_case_number(), status="hold_only",
+                                purpose="litigation_hold", legal_basis="legal_obligation", justification_enc="sealed",
+                                owner_note_enc="sealed", auditor_id=link.cy, auditor_username="cy", requested_at=now,
+                                hold_requested=True, access_days=0, created_at=now, updated_at=now)
+        db.add(case)
+        db.flush()
+        db.add(m.ComplianceCaseVault(case_id=case.id, vault_id=link.drop, vault_type_at_approval="standard",
+                                     owner_id_at_approval=link.cy, notice_written_at=now))
+        db.add(m.LegalHoldVault(case_id=case.id, vault_id=link.drop, placed_by=link.cy, placed_by_username="cy",
+                                placed_at=now, confirm_by_deadline=now + timedelta(days=5)))
+        db.commit()
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("question", ["asks the hold", "misses the hold"])
+def test_a_legal_hold_keeps_the_vault_through_revoke_and_the_sweep(ended, monkeypatch, question):
+    """The link live, a hold placed on its vault, the link revoked through its route, then a run of the expiry sweep:
+    the vault and the link stay, nothing raises, nothing is logged as a failure. Asked, the hold keeps the vault's
+    rows from being sent for deletion at all; missed (kept_tables.vault_keeps answering no), the database's trigger
+    refuses the deletion, which is rolled back. Mutations: the hold not asked before the deletion, caught by the
+    first (the rows are sent); a refusal by the trigger taken for a failure, or let through, caught by the second."""
+    with ended.engine.begin() as c:
+        c.execute(text("UPDATE receivers SET revoked = false, expires_at = NULL WHERE id = :r"), {"r": ended.id})
+    _hold(ended)
+    if question == "misses the hold":
+        monkeypatch.setattr(kept_tables, "vault_keeps", lambda db, vault_id: False)
+    tried, events = [], []
+    real_delete = vs.VaultService.delete_vaults_rows_at_once
+
+    def _delete(self, vault_ids, actor):
+        tried.append(list(vault_ids))
+        return real_delete(self, vault_ids, actor)
+    monkeypatch.setattr(vs.VaultService, "delete_vaults_rows_at_once", _delete)
+    for module in (emptied_link_vaults, file_expiry):
+        monkeypatch.setattr(module, "safe_event", lambda name, *a, **k: events.append(name))
+    factory = sessionmaker(bind=ended.engine, autocommit=False, autoflush=False)
+
+    @contextlib.contextmanager
+    def _session():
+        db = factory()
+        try:
+            yield db
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+    monkeypatch.setattr(database, "get_db_context", _session)
+    monkeypatch.setattr(settings, "enforce_file_expiry", True)
+    monkeypatch.setattr(emptied_link_vaults, "_last_asked", None)
+
+    db = factory()
+    try:
+        request = SimpleNamespace(headers={}, client=SimpleNamespace(host="192.0.2.8"), url=SimpleNamespace(path="/"),
+                                  method="POST")
+        answer = run_coroutine(_raw(api.revoke_receiver)(receiver_id=ended.id, request=request,
+                                                         current_user=db.get(m.User, ended.cy), db=db))
+    finally:
+        db.close()
+    assert answer["revoked"] is True and answer["vault_deleted"] is False, answer
+    file_expiry.sweep_once()
+    assert _state(ended) == {"vault": 1, "link": 1, "files": 0}
+    assert not [name for name in events if "failed" in name], events
+    sent = [ids for ids in tried if ended.drop in ids]
+    if question == "asks the hold":
+        assert sent == [], "the vault's rows were sent for deletion under a hold"
+    else:
+        assert len(sent) == 2, ("the database was not asked to delete the vault, at the revoke and at the sweep", tried)
+
+
+def _raw(endpoint):
+    while hasattr(endpoint, "__wrapped__"):
+        endpoint = endpoint.__wrapped__
+    return endpoint
