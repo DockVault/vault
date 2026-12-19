@@ -8,17 +8,26 @@ file or fails at any point: a finish that failed used to give the bytes back and
 them back a second time, taking the room another upload on the link still held. With two uploads open, the second's
 reservation shows it: a second refund leaves less than the second's size, which the floor at 0 does not hide.
 
+The link's count of uploads is added to in the transaction that writes the file's row, with the link's row locked
+after the vault's and read again under the lock (_count_the_upload). Two finishes of one link at once used to read the
+count before either wrote it, and both wrote the same number: two uploads counted as one, and an upload that should
+have been the link's last let one more in. Each of two finishes is held at a point of its own, in either order: at
+the commit that writes its count, or before its file's row; the other runs meanwhile, to its end or until it waits
+for a lock. Both count, and the one past the link's limit is refused and keeps nothing.
+
 Each upload is opened as the session open makes one (its size reserved, its session bound to the link) and its one
 chunk staged, sealed, as the chunk route stages it; the finish runs through the real route, its storage under a
 temporary folder.
 """
 import secrets
+import threading
+import time
 import uuid
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import sessionmaker
 
 from _async_run import run_coroutine
@@ -222,3 +231,104 @@ def test_a_finish_refused_gives_its_reservation_back_once(world):
     assert (after.reserved, after.bound) == (5000, {b})
     _sweep(world, link, b)
     assert _state(world, link).reserved == 0
+
+
+class _Side(threading.Thread):
+    """One finish, with a session and a connection of its own; ``outcome`` is its answer, or what it raised."""
+
+    def __init__(self, world, link, sid, hold=None):
+        super().__init__(daemon=True)
+        self.world, self.link, self.sid, self.hold, self.outcome = world, link, sid, hold, None
+
+    def run(self):
+        engine = create_engine(self.world.url)
+        db = sessionmaker(bind=engine, autocommit=False, autoflush=False)()
+        if self.hold is not None:
+            self.hold.on(db)
+        try:
+            self.outcome = _finish(self.world, self.link, self.sid, db)
+        except Exception as failed:  # noqa: BLE001 -- what the test is about
+            self.outcome = ("failed", f"{type(failed).__name__}: {str(failed)[:300]}")
+        finally:
+            self.hold and self.hold.held.set()      # it ended: there is nothing more to hold it at
+            db.close()
+            engine.dispose()
+
+
+class _AtTheCount:
+    """Holds a finish at the commit that writes the link's count, until let go."""
+
+    def __init__(self, monkeypatch):
+        self.held, self.go = threading.Event(), threading.Event()
+
+    def on(self, db):
+        @event.listens_for(db, "before_commit")
+        def stop(session):
+            counted = any(isinstance(o, m.Receiver) and inspect(o).attrs.upload_count.history.has_changes()
+                          for o in session.dirty)
+            if counted and not self.held.is_set():
+                self.held.set()
+                assert self.go.wait(60), "never let go"
+
+
+class _BeforeTheFile:
+    """Holds the first finish that comes to its file's row (finalize, before any lock of it), until let go."""
+
+    def __init__(self, monkeypatch):
+        self.held, self.go = threading.Event(), threading.Event()
+        finalize = vs.VaultService.finalize_streaming_upload
+
+        def held(service, *args, **kwargs):
+            if not self.held.is_set():
+                self.held.set()
+                assert self.go.wait(60), "never let go"
+            return finalize(service, *args, **kwargs)
+        monkeypatch.setattr(vs.VaultService, "finalize_streaming_upload", held)
+
+    def on(self, db):
+        pass
+
+
+def _ends_or_waits(world, side):
+    """Until ``side`` ends, or waits for a lock another transaction holds."""
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        if not side.is_alive():
+            return
+        with world.engine.connect() as c:
+            if c.execute(text("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                              "AND datname = current_database()")).scalar():
+                return
+        time.sleep(0.05)
+    raise AssertionError("the second finish neither ended nor waited for a lock")
+
+
+@pytest.mark.parametrize("max_uploads", [2, 1])
+@pytest.mark.parametrize("hold", [_AtTheCount, _BeforeTheFile], ids=["held at its count", "held before its file"])
+def test_two_finishes_of_one_link_at_once_both_count_and_never_pass_its_limit(world, monkeypatch, hold, max_uploads):
+    link = _link(world, max_uploads=max_uploads)
+    a, b, c = _open(world, link, 1000), _open(world, link, 2000), _open(world, link, 4000)
+    hold = hold(monkeypatch)
+    first = _Side(world, link, a, hold)
+    first.start()
+    assert hold.held.wait(60) and first.is_alive(), f"the first finish ended before it was held: {first.outcome}"
+    second = _Side(world, link, b)
+    second.start()
+    _ends_or_waits(world, second)
+    hold.go.set()
+    first.join(60)
+    second.join(60)
+    assert not first.is_alive() and not second.is_alive(), "a finish did not end"
+    outcomes = [first.outcome, second.outcome]
+    after = _state(world, link)
+    # Both count; the one that would pass the limit is refused, as a link used up is.
+    assert after.count == len(after.sizes) == max_uploads, (after.count, after.sizes, outcomes)
+    assert sorted(str(o[0]) for o in outcomes) == (["ok", "ok"] if max_uploads == 2 else ["404", "ok"]), outcomes
+    assert [o for o in outcomes if o[0] != "ok"] in ([], [(404, "This upload is not available.")]), outcomes
+    # What was kept is what counts: each stored file with its blob, the vault's totals, no blob of the refused one.
+    assert after.blobs == after.paths, (after.blobs, after.paths)
+    assert (after.total, after.file_count) == (sum(after.sizes), len(after.sizes))
+    # Each finish gave its reservation back once: only the third upload's is left. Neither left a session.
+    assert (after.reserved, after.bound) == (4000, {c}), (after.reserved, after.bound)
+    assert set(after.sessions) == {c}, after.sessions
+    assert not _staging(world, a).exists() and not _staging(world, b).exists()

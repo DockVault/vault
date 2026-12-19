@@ -469,9 +469,11 @@ note-link page, its `HEAD` answer among them). Then:
    check, the **scan hook** (§5.3), then `finalize_streaming_upload` with `replace_same_name=False` and
    the final name decided **server-side**: an anonymous uploader is never told a name is taken (a 409
    would be a filename-existence oracle and a way to pre-claim names against other uploaders), so a
-   clash is resolved by suffixing (`name (2).ext`) at finalize. Then the atomic `upload_count`
-   increment under `WHERE upload_count < max_uploads AND NOT revoked AND NOT paused AND expires_at >
-   now` (the note-link consume pattern — a race past the cap loses), the owner notification
+   clash is resolved by suffixing (`name (2).ext`) at finalize. The `upload_count` increment is made in
+   the transaction that writes the file's row, with the link's row locked after the vault's and read
+   again under the lock: two finishes at once each count, and the one that would pass `max_uploads` is
+   refused (the uniform 404) and keeps nothing; a revoked, paused or expired link is refused when the
+   finish gets its slot. Then the owner notification
    (`_notify_users([owner], "receiver_upload", …)` with **no filename in the body**, for the sealed-name
    reason `create_share` records) and the optional email action `receiver_upload_received`
    (`OPTIONAL`, off by default, in `ACTION_CATALOG`).

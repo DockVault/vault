@@ -175,18 +175,22 @@ def test_the_upload_that_uses_a_link_up_starts_its_ten_days_for_every_file(peopl
     assert all(_close(d, now + 10 * DAY) for d in _deadlines(people.w, link["vault_id"]))
 
 
-def test_a_links_finish_stamps_the_file_with_the_counters_in_one_commit():
-    """The anonymous finish (receiver_complete_upload) gives the file its deadline in the commit that counts the
-    upload, after the file's own: a link used up by it is ended at that commit."""
+def test_a_links_finish_stamps_the_file_after_the_commit_that_counts_the_upload():
+    """The anonymous finish (receiver_complete_upload) counts the upload in the commit that writes the file's row
+    (_count_the_upload, finalize's step under the link's row lock), and gives the file its deadline in a commit after
+    it, which reads the link as that commit left it: a link used up by the upload is ended at that commit."""
     src = API.read_text(encoding="utf-8")
     fn = next(n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.AsyncFunctionDef)
               and n.name == "receiver_complete_upload")
     body = ast.get_source_segment(src, fn)
-    count = body.index("receiver.upload_count = int(receiver.upload_count or 0) + 1")
+    count = body.index("link.upload_count = int(link.upload_count or 0) + 1")
+    finalize = body.index("under_lock=_count_the_upload")
+    stored = body.index("file = await off_loop.run_to_end_on_session(db, _record")
     stamp = body.index("upload_link_deadlines.after_upload(db, receiver, file.id,")
     commit = body.index("db.commit()", stamp)
-    assert count < stamp < commit < body.index("shutil.rmtree(sdir, ignore_errors=True)", commit)
+    assert count < finalize < stored < stamp < commit < body.index("shutil.rmtree(sdir, ignore_errors=True)", commit)
     assert body.count("upload_link_deadlines.after_upload(") == 1
+    assert body.count(".upload_count = ") == 1     # counted once, under the lock
 
 
 def test_on_the_standard_profile_nothing_changes_unless_an_administrator_sets_it(people, monkeypatch):

@@ -2082,6 +2082,7 @@ class VaultService:
                                   zk_name_bi_candidates: Optional[list] = None,
                                   replace_same_name: bool = False,
                                   rename_on_clash: bool = False,
+                                  under_lock=None,
                                   _name_retries: int = 2):
         """
         Finalize a streaming upload by creating the File database record.
@@ -2112,6 +2113,11 @@ class VaultService:
                 lock), the written file is KEPT and the row tried again from the lock, under the next
                 free name, up to _name_retries more times; only then is the file removed and
                 DuplicateNameError raised. A clash never costs the caller the written file.
+            under_lock: a caller's own step that must commit with the row, or not at all: called with no
+                arguments right after _claim_room, under the locks it took (the vault's row last), in this
+                transaction, and again on each retry of the row. It may lock rows that come after the vault's
+                in that order (an upload link's row) and change them. When it raises, the transaction is
+                rolled back, the new file removed, and its error raised.
 
         Raises StorageLimitExceeded, the new file removed, when the vault's size limit or the
         deployment's storage limit has no room for it (_claim_room).
@@ -2129,6 +2135,13 @@ class VaultService:
         # Whether the vault and the deployment have room is decided here, under locks this transaction
         # holds until the row below commits, and not only by the caller before it.
         self._claim_room(file_info, total_size)
+        if under_lock is not None:
+            try:
+                under_lock()
+            except Exception:
+                self.db.rollback()
+                self._remove_blobs([file_info['storage_path']])
+                raise
 
         # Rename-on-clash: the stored name is chosen now, under the vault's row lock, so a same-name
         # file that finished while this one was written (and waited for, or committed before, that
@@ -2260,7 +2273,7 @@ class VaultService:
                     file_info, total_size, checksum, zk_key_version=zk_key_version,
                     zk_enc_name=zk_enc_name, zk_enc_mime=zk_enc_mime, zk_name_bi=zk_name_bi,
                     zk_name_bi_candidates=zk_name_bi_candidates, replace_same_name=replace_same_name,
-                    rename_on_clash=True, _name_retries=_name_retries - 1)
+                    rename_on_clash=True, under_lock=under_lock, _name_retries=_name_retries - 1)
             self._remove_blobs([file_info['storage_path']])
             if gone:
                 raise DestinationGoneError(_GONE[_gone_by(e)]) from None

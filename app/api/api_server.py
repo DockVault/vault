@@ -21080,6 +21080,19 @@ async def receiver_complete_upload(
                 # The storage volume reached the free space it keeps as the file was written.
                 raise _no_room(refused, "This upload would exceed the link's space.", anonymous=True) from None
 
+        def _count_the_upload():
+            # The link's row, locked last: after the turns and the vault's row finalize has taken (_claim_room), in the
+            # order set_receiver_retention takes the vault's row and the link's. Read again under the lock, and counted
+            # in the transaction that writes the file's row: two uploads finishing at once each count, and the one that
+            # would pass the link's limit on uploads is refused here (finalize removes its file; nothing of it is kept).
+            link = (db.query(Receiver).filter(Receiver.id == receiver.id)
+                    .populate_existing().with_for_update().first())
+            if link is None or (link.max_uploads is not None
+                                and int(link.upload_count or 0) >= int(link.max_uploads)):
+                raise HTTPException(status_code=404, detail="This upload is not available.")
+            link.upload_count = int(link.upload_count or 0) + 1
+            link.last_upload_at = datetime.utcnow()
+
         def _record(final_checksum, final_size):
             if final_size != session.total_size:
                 raise HTTPException(status_code=409, detail={
@@ -21094,10 +21107,10 @@ async def receiver_complete_upload(
             # insert still meet a duplicate, finalize keeps the assembled file and tries the row again
             # under the next free name. A clash never costs the uploader a second upload. The vault's
             # size limit and the deployment's storage limit are checked inside finalize too, under the
-            # same lock, as the row is written.
+            # same lock, as the row is written; and the link's count of uploads (_count_the_upload).
             try:
                 return vault_service.finalize_streaming_upload(
-                    file_info=file_info, total_size=final_size, checksum=final_checksum,
+                    file_info=file_info, total_size=final_size, checksum=final_checksum, under_lock=_count_the_upload,
                     replace_same_name=False, rename_on_clash=True)
             except StorageLimitExceeded as refused:
                 raise _no_room(refused, "This upload would exceed the link's space.", anonymous=True) from None
@@ -21129,13 +21142,11 @@ async def receiver_complete_upload(
             fail_chunk_session(db, session, sdir, e)
             raise HTTPException(status_code=500, detail="Failed to finalize the upload.")
 
-        # Success: the bytes are now stored on the vault, so reconcile (refund) the reservation, once, with its
-        # binding (_receiver_refund_upload); the cap invariant stored + reserved <= max_total_bytes is preserved.
-        # Bump the receiver counters, then delete the session and clear the staged chunks.
+        # Success: the bytes are now stored on the vault and counted on the link (with the file's row), so
+        # reconcile (refund) the reservation, once, with its binding (_receiver_refund_upload); the cap invariant
+        # stored + reserved <= max_total_bytes is preserved. Then delete the session and clear the staged chunks.
         _receiver_refund_upload(db, receiver.id, session_id, session.total_size)
         try:
-            receiver.upload_count = int(receiver.upload_count or 0) + 1
-            receiver.last_upload_at = datetime.utcnow()
             # Where what a link received is kept a number of days after it ends: this file's deadline is the link's
             # end and those days (app/core/upload_link_deadlines.py).
             upload_link_deadlines.after_upload(db, receiver, file.id,
