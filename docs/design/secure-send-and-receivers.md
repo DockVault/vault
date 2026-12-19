@@ -737,7 +737,9 @@ a link's folders go with its vault, and only a share or a public link keeps it. 
 under the lock ask the same conditions, in SQL. What the vault
 holds is counted under its row lock (`FOR UPDATE`, read fresh), so a file stored into it meanwhile (an upload, a
 copy or a move into it, each of which takes that lock as its row is written) is either counted, keeping the vault,
-or refused, the vault gone (`tests/test_emptied_upload_link_vaults_pg.py`). Under the personal profile no link's
+or refused, the vault gone (`tests/test_emptied_upload_link_vaults_pg.py`). The link's row is locked next, after
+the vault's (the order an upload's finish takes them in), and its end is checked under that lock, so an extension
+committed meanwhile keeps the link, and one that comes after finds no link. Under the personal profile no link's
 vault counts toward the person's one vault, live or ended (`account_limits.owned_vaults`): every vault the count
 counts is one the Vaults page lists, so a refusal of it never asks the person to delete a vault they cannot see
 there.

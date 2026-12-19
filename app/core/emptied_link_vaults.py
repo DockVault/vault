@@ -46,7 +46,11 @@ What the vault holds is counted under the vault's row lock (FOR UPDATE, read fre
 the vault meanwhile (an upload, a copy or a move into it, which take that row's lock as their row is written:
 VaultService._claim_room) either commits before the count, and is counted, or waits for the deletion and is
 refused, its vault gone (DestinationGoneError). Without the lock a file committed between the count and the deletion
-went with the vault (tests/test_emptied_upload_link_vaults_pg.py)."""
+went with the vault (tests/test_emptied_upload_link_vaults_pg.py). The link's row is locked next, after the vault's
+(the order an upload's finish takes them in), and its end is checked under that lock: an extension of the link
+committed before it is seen, and keeps the link; one made after it waits for the deletion and finds no link. Read
+unlocked, an extension committed between the check and the deletion was answered as made, and the link went with its
+vault all the same."""
 from datetime import datetime
 from typing import Optional
 
@@ -162,7 +166,10 @@ def _remove(db, receiver_id, actor, ip_address, now: datetime) -> bool:
     if vault is None:
         db.rollback()
         return False
-    still = (db.query(Receiver.id)
+    # Then the link's row, under its lock, taken after the vault's (the order a finish takes them in), so the check
+    # and the deletion see the same row: an extension committed meanwhile is seen here and keeps the link, and one
+    # that comes after waits for the deletion and finds no link.
+    still = (db.query(Receiver.id).populate_existing().with_for_update()
              .filter(Receiver.id == receiver_id, Receiver.vault_id == vault_id, *goes)
              .first())
     if still is None or kept_tables.vault_keeps(db, vault_id):

@@ -13,6 +13,16 @@ Without the lock the store went through in the first order and its file went wit
 second the deletion counted nothing, waited only at the vault's own delete, and took the file just committed with the
 vault. Each side runs in a thread with a connection of its own. tests/test_emptied_upload_link_vaults.py covers the
 rest offline.
+
+The link's row is locked next, after the vault's, and the link's end is checked under that lock. An extension of a
+link that has just expired, made at the same moment:
+
+  * the extension first, its row written and not yet committed: the deletion waits for it, sees the link live again,
+    and keeps both;
+  * the deletion first, its checks made: the extension waits for it and changes no row.
+
+Read without the lock, the deletion checked the link as it was before the extension, waited only at the cascade, and
+deleted the link the extension had just been answered for.
 """
 import secrets
 import threading
@@ -180,3 +190,69 @@ def test_the_store_first_is_counted_and_the_vault_and_the_link_stay(ended, monke
     with ended.engine.connect() as c:
         assert c.execute(text("SELECT id FROM files WHERE vault_id = :v"), {"v": ended.drop}).scalar() == uuid.UUID(
             store.outcome[1])
+
+
+# --------------------------------------------------------------------------- an extension of the link meanwhile
+
+_EXTEND = "UPDATE receivers SET expires_at = (now() AT TIME ZONE 'utc') + interval '1 day' WHERE id = :r"
+
+
+def _expired_a_minute_ago(link):
+    """The link ended on its own, a minute ago, rather than revoked: an extension makes it live again."""
+    with link.engine.begin() as c:
+        c.execute(text("UPDATE receivers SET revoked = false, "
+                       "expires_at = (now() AT TIME ZONE 'utc') - interval '1 minute' WHERE id = :r"), {"r": link.id})
+
+
+def _extended(link, db) -> int:
+    """The extension's write of the link's row, as extend_receiver makes it: how many rows it changed."""
+    changed = db.execute(text(_EXTEND), {"r": link.id}).rowcount
+    db.commit()
+    return changed
+
+
+def test_an_extension_first_keeps_the_link_and_its_vault(ended):
+    """The extension holds the link's row, not yet committed, as the deletion starts: the deletion waits for it, sees
+    the link live again, and deletes nothing. Mutation: the link's row read without its lock: the deletion checks the
+    link as it was, waits only at the cascade, and deletes the link just extended, caught."""
+    _expired_a_minute_ago(ended)
+    engine = create_engine(ended.url)
+    extension = engine.connect()
+    try:
+        held = extension.begin()
+        assert extension.execute(text(_EXTEND), {"r": ended.id}).rowcount == 1
+        removal = _Side(ended.url, lambda db: emptied_link_vaults.remove_if_emptied(db, ended.id), "removal")
+        removal.start()
+        assert _waiting_on_a_lock(ended), ("the deletion did not wait for the extension", removal.outcome)
+        held.commit()
+        removal.join(60)
+    finally:
+        extension.close()
+        engine.dispose()
+    assert removal.outcome == ("ok", False), removal.outcome
+    assert _state(ended) == {"vault": 1, "link": 1, "files": 0}
+
+
+def test_the_deletion_first_makes_an_extension_find_no_link(ended, monkeypatch):
+    """The deletion holds the link's row, its checks made: the extension waits for it and changes no row, never one
+    that is then deleted. Mutation: the link's row read without its lock: the extension is not held, commits (one
+    row: answered as made) and the link goes with its vault all the same, caught."""
+    _expired_a_minute_ago(ended)
+    gate = _Gate("removal")
+    real = kept_tables.vault_keeps
+    monkeypatch.setattr(kept_tables, "vault_keeps", lambda db, vault_id: (gate(), real(db, vault_id))[1])
+    removal = _Side(ended.url, lambda db: emptied_link_vaults.remove_if_emptied(db, ended.id), "removal")
+    removal.start()
+    assert gate.reached.wait(30), removal.outcome
+    extension = _Side(ended.url, lambda db: _extended(ended, db), "extension")
+    try:
+        extension.start()
+        waited = _waiting_on_a_lock(ended, seconds=5)
+    finally:
+        gate.open.set()
+        removal.join(60)
+        extension.join(60)
+    assert removal.outcome == ("ok", True), removal.outcome
+    assert waited, ("the extension did not wait for the deletion", extension.outcome)
+    assert extension.outcome == ("ok", 0), extension.outcome
+    assert _state(ended) == {"vault": 0, "link": 0, "files": 0}
