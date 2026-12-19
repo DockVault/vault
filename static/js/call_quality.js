@@ -217,19 +217,21 @@
     // What to tell this person about their own side of the call, or '' when nothing: their upload or processor holds
     // back what they send on most of their connections (``list``: one { shown, limited } a connection, ``limited``
     // the reason held, or ''), or, with two connections or more, every one is poor (what they share is this side).
-    // ``what``: { camera, screen }, what they send, so the words say what will help.
+    // ``what``: { camera, screen }, what they send, so the words say what will help. The reason held is the
+    // picture's (the browser gives it for the picture sent): with no picture sent it says nothing, so turning the
+    // camera off or stopping a screen, as told, takes the words back rather than saying the sound may break up.
     function hint(list, what) {
         const all = list || [];
         if (!all.length) return '';
-        const held = all.filter((c) => c.limited === 'bandwidth' || c.limited === 'cpu');
+        const w = what || {};
+        const held = (w.camera || w.screen) ? all.filter((c) => c.limited === 'bandwidth' || c.limited === 'cpu') : [];
         const poor = all.filter((c) => c.shown === 'poor');
         if (!(held.length * 2 > all.length || (all.length >= 2 && poor.length === all.length))) return '';
         const cpu = held.length > 0 && held.every((c) => c.limited === 'cpu');
         const who = cpu ? 'Your device is struggling' : 'Your connection is struggling';
-        const w = what || {};
         if (w.screen) return `${who}: stopping the screen you show will help.`;
         if (w.camera) return `${who}: turning video off will help.`;
-        return cpu ? `${who}: closing other tabs or programs may help.` : `${who}: the sound may break up.`;
+        return `${who}: the sound may break up.`;
     }
 
     // One connection followed (``state``: what follow() returned for it before, or null): the reading read against the

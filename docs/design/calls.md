@@ -61,13 +61,14 @@ steady upload limit is not tried every ten seconds, whether it comes back a few 
 minute after, and one that has passed is not kept for the rest of the call. The hint about this person's own side
 shows when what they send is held back on most of their connections while lowered for it, or, in a call with two
 connections or more, when all of them are poor; one poor connection among good ones is the other person's side, and
-is only shown on their sign. What held a connection back is held as the level shown is: set as it is lowered for it
-(and at the lowest step kept as first given, so the processor and the upload taking turns do not change the words),
-kept while a raise is on trial, and let go once nothing has held it back for as long as a raise waits and is tried,
-and eight readings more, lowered or not (50 s at best). So the hint is neither taken back and read out again with each
-reading or each raise tried (a limit that comes back well after each raise may take it back a few times while the
-wait grows, and not once it is the longest), nor left up once the connection carries what is sent. The statistics
-stay in the browser:
+is only shown on their sign. What held a picture back counts only while a picture is sent, so turning the camera off or
+stopping a screen, as the hint advises, takes it back rather than saying the sound may break up. What held a connection
+back is held as the level shown is: set as it is lowered for it (and at the lowest step kept as first given, so the
+processor and the upload taking turns do not change the words), kept while a raise is on trial, and let go once nothing
+has held it back for as long as a raise waits and is tried, and eight readings more, lowered or not (50 s at best). So
+the hint is neither taken back and read out again with each reading or each raise tried (a limit that comes back well
+after each raise may take it back a few times while the wait grows, and not once it is the longest), nor left up once
+the connection carries what is sent. The statistics stay in the browser:
 nothing of them is sent to the server or written to the console.
 
 The call runs between the two browsers over WebRTC. The sound, the picture and a shared screen go from one browser to

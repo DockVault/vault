@@ -412,13 +412,41 @@ def test_a_person_is_told_about_their_own_side_only(q):
         "Your connection is struggling: stopping the screen you show will help."
     assert q.evaluate(HINT, [[{"shown": "fair", "limited": "cpu"}], {"camera": True}]) == \
         "Your device is struggling: turning video off will help."
-    assert q.evaluate(HINT, [[held], {}]) == "Your connection is struggling: the sound may break up."
+    # Sending no picture: the reason held is the picture's, and says nothing about the sound.
+    assert q.evaluate(HINT, [[held], {}]) == ""
+    assert q.evaluate(HINT, [[{"shown": "fair", "limited": "cpu"}, held], {}]) == ""
     # Every connection poor: what they share is this side.
     assert q.evaluate(HINT, [[poor, poor, poor], {"camera": True}]).startswith("Your connection is struggling")
+    assert q.evaluate(HINT, [[poor, poor], {}]) == "Your connection is struggling: the sound may break up."
     # One poor connection among good ones is the other person's; one poor connection alone could be either side's.
     assert q.evaluate(HINT, [[poor, fine, fine], {"camera": True}]) == ""
     assert q.evaluate(HINT, [[poor], {"camera": True}]) == ""
     assert q.evaluate(HINT, [[held, fine, fine], {"camera": True}]) == ""
+
+
+# A connection followed, and what its person is told at each reading, given what they send then.
+SENDING = """(readings) => {
+    const C = window.CallQuality;
+    let s = null;
+    return readings.map(([r, what]) => {
+        s = C.follow(s, r);
+        return C.hint([{ shown: s.shown, limited: s.strained }], what);
+    });
+}"""
+
+
+@pytest.mark.parametrize("what, words", [
+    ({"camera": True}, "Your connection is struggling: turning video off will help."),
+    ({"screen": True}, "Your connection is struggling: stopping the screen you show will help."),
+], ids=["camera", "screen"])
+def test_doing_as_told_takes_the_words_back(q, what, words):
+    """Lowered for the upload while sending a camera (or a screen), the person is told what will help. They turn it
+    off: from the next reading nothing is said, rather than that the sound may break up (what held the picture back
+    is held for a while yet, and says nothing about the sound)."""
+    held = _reading(why="bandwidth")
+    told = q.evaluate(SENDING, [[_reading(), what]] * 2 + [[held, what]] * 4 + [[_reading(video=False), {}]] * 30)
+    assert told[3] == words and told[5] == words
+    assert told[6:] == [""] * 30
 
 
 MARK = """([level, name]) => {
