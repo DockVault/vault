@@ -10182,10 +10182,11 @@ async def login(
         pending = sign_in.read_password_stage(
             verify_access_token(credentials.credentials) if credentials is not None else None, db)
         # A temporary administrator's drawn name signs in at the administration on demand only (app/core/run_admins.py):
-        # anywhere else it is refused like a wrong password, before any account is looked up or its password checked,
-        # so nothing is counted against the account and no lock is armed on it from outside.
+        # anywhere else it is refused like a wrong password, in any case of its letters, before any account is looked
+        # up or its password checked, so nothing is counted against the account or its name and no lock is armed on
+        # it from outside.
         from app.core import admin_run as _admin_run, run_admins as _run_admins
-        if _run_admins.looks_like_one(login_request.username) and not _admin_run.signs_in_managers_only():
+        if _run_admins.drawn_in_any_case(login_request.username) and not _admin_run.signs_in_managers_only():
             raise InvalidCredentialsError(_run_admins.NAME_REFUSED_HERE)
         # Check if this is a temporary credential (starts with "temp_")
         if login_request.username.startswith("temp_"):

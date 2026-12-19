@@ -41,6 +41,7 @@ from test_run_admin_doors import _sign_in as _web_sign_in  # noqa: E402
 from test_host_accounts import _person, _rows  # noqa: E402
 
 from app.core import rate_limiter as R  # noqa: E402
+from app.core import run_admins  # noqa: E402
 from app.core import security_records  # noqa: E402
 from app.core import sign_in_lockout as L  # noqa: E402
 from app.core.models import AuditLog, RateLimitRecord, RoleEnum, SignInLockout, SignInPhantom, User  # noqa: E402
@@ -373,9 +374,9 @@ def test_the_web_and_sftp_sign_in_by_a_username_in_any_case(sftp, monkeypatch):
 
 
 def test_a_temporary_administrators_name_in_another_case_reaches_nothing_at_any_door(sftp, capsys):
-    """Its drawn name in capitals is no drawn name, so no gate refuses it before the lookup; the lookup finds nothing,
-    so a wrong password under it, at the web address and over SFTP, counts nothing against the account and arms no
-    lock, and the row records a typed name."""
+    """Its drawn name in capitals is refused at the web address and over SFTP before the lookup, as the drawn name
+    itself is; so a wrong password under it counts nothing against the account and arms no lock, and the row records
+    the door's refusal under a typed name."""
     import paramiko
     w = sftp
     name = _ready(w, capsys)
@@ -384,7 +385,7 @@ def test_a_temporary_administrators_name_in_another_case_reaches_nothing_at_any_
     _serve_the_web_address()
     for _ in range(2):
         assert _web_sign_in(w, name.upper(), "not-its-password") == (401, REFUSED)
-    assert _failures(w)[-1][0] != name
+    assert _failures(w)[-1][0] != name and _failures(w)[-1][1] == run_admins.NAME_REFUSED_HERE
     no = paramiko.AUTH_FAILED
     assert _sftp_sign_ins(name.upper(), "not-its-password") == (no, no)
     assert _traces(w, account["id"]) == NOTHING

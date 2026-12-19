@@ -10,7 +10,11 @@ one, or one for a person's:
     every new name is judged against a look-alike), unless the account is made for a run;
   * the places that meet a name before any account is found (an invitation's fixed name at its acceptance, the erase
     of a person's records by name) refuse exactly the drawn form, as typed (looks_like_one): a name that only starts
-    with the prefix, which an earlier release let an account take, is a person's name as any other.
+    with the prefix, which an earlier release let an account take, is a person's name as any other;
+  * the doors where a temporary administrator may not sign in (the web address, SFTP) refuse the drawn form in any
+    case of its letters A to Z (drawn_in_any_case), before anything is looked up or counted: a sign-in matches a
+    username and counts its failures in that fold (app/core/username_identity.py), so the drawn name in capitals
+    would reach the count kept for the drawn name itself.
 """
 import re
 import unicodedata
@@ -37,6 +41,13 @@ def looks_like_one(name) -> bool:
     """Whether ``name`` is of the drawn form, exactly as typed: the prefix and 20 lowercase hexadecimal
     characters."""
     return isinstance(name, str) and DRAWN.fullmatch(name) is not None
+
+
+def drawn_in_any_case(name) -> bool:
+    """Whether ``name`` is of the drawn form in any case of its letters A to Z, the fold a sign-in matches a username
+    and counts its failures in (app/core/username_identity.py folded)."""
+    from app.core.username_identity import folded
+    return isinstance(name, str) and looks_like_one(folded(name))
 
 
 def is_run_id(value) -> bool:

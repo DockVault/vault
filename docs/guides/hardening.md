@@ -214,13 +214,13 @@ passkey and whose time to make it is over, is refused there too, until that is p
 **A temporary administrator** is for a run when nobody who can sign in there is at hand. `python dockvault.py admin
 account` makes one, named `run-admin-` and 20 random hex characters; its one-time link goes to the terminal only,
 never to the tool's output or to a file. Anyone who has the link first can use it, and the authenticator app the
-account sets up adds nothing beyond the link, so keep it to yourself. It signs in only at the administration and
-only during its run; the web address and SFTP refuse every name of that form, and no new account or invitation may
-take a name that starts with `run-admin-`. It signs in by its name even where people sign in by email address (the
-field then says "Email"). Every other administrator is told when one is made. It is switched off and deleted when
-the administration closes, or kept as a user, switched off and locked, while a legal hold or a compliance case names
-it. `admin account remove` with no name removes only those left over from earlier runs; one of the running
-administration is removed by its name.
+account sets up adds nothing beyond the link, so keep it to yourself. It signs in only at the administration and only
+during its run; the web address and SFTP refuse every name of that form, in any case, and no new account or invitation
+may take a name that starts with `run-admin-`. It signs in by its name even where people sign in by email address (the
+field then says "Email"). Every other administrator is told when one is made. It is switched off and deleted when the
+administration closes, or kept as a user, switched off and locked, while a legal hold or a compliance case names it.
+`admin account remove` with no name removes only those left over from earlier runs; one of the running administration
+is removed by its name.
 
 It may reset a person's password or second factor (the first change in 14 days), unlock them, change their address,
 limits and entitlements, end their sessions or remove their SSH key, suspend or delete a person who holds no

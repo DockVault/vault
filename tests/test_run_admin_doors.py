@@ -98,6 +98,12 @@ def test_the_account_is_refused_at_the_web_address_before_its_password_is_checke
     assert asked == []
     assert _traces(w, account["id"]) == NOTHING
     assert _failures(w)[-2:] == [(name, run_admins.NAME_REFUSED_HERE)] * 2
+    # In another case of its letters too: a sign-in matches a username and counts its failures in any case of A to Z,
+    # so the drawn name in capitals would charge the count kept for the drawn name itself.
+    for typed in (name.upper(), "Run-Admin-" + name[len("run-admin-"):]):
+        assert _sign_in(w, typed) == (401, REFUSED)
+    assert asked == [] and _traces(w, account["id"]) == NOTHING
+    assert [why for _, why in _failures(w)[-2:]] == [run_admins.NAME_REFUSED_HERE] * 2
     # The same account at its run's administration goes on to the code: the refusal is the web address's.
     _serve_the_administration(w)
     _held_for_the_code(_sign_in(w, name))
@@ -228,6 +234,8 @@ def test_the_account_is_refused_over_sftp_by_password_and_key(sftp, capsys, monk
     asked = _asked_the_service(monkeypatch)
     no, yes = paramiko.AUTH_FAILED, paramiko.AUTH_SUCCESSFUL
     assert _sftp_sign_ins(name) == (no, no)
+    assert asked == [] and w.key_offers == [] and _traces(w, account["id"]) == NOTHING
+    assert _sftp_sign_ins(name.upper()) == (no, no)         # in capitals too, before its name's count is charged
     assert asked == [] and w.key_offers == [] and _traces(w, account["id"]) == NOTHING
     assert _sftp_sign_ins("support-desk") == (no, no)
     assert _rows(w, "active_sessions", user_id=other) == []

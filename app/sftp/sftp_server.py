@@ -2514,9 +2514,9 @@ class SFTPServer(paramiko.ServerInterface):
 
                 try:
                     # A temporary administrator's drawn name signs in at the administration on demand only, which
-                    # SFTP never is (app/core/run_admins.py): refused as a wrong password is, before any account is
-                    # looked up or its password checked.
-                    if run_admins.looks_like_one(username):
+                    # SFTP never is (app/core/run_admins.py): refused as a wrong password is, in any case of its
+                    # letters, before any account is looked up or its password checked.
+                    if run_admins.drawn_in_any_case(username):
                         raise InvalidCredentialsError(run_admins.NAME_REFUSED_HERE)
                     # Check if this is a temporary credential (starts with "temp_")
                     if username.startswith("temp_"):
@@ -2615,11 +2615,11 @@ class SFTPServer(paramiko.ServerInterface):
         handle_sftp_client, because paramiko also calls this in a no-signature
         'query' phase, and a session must not exist until the signature is verified
         (a real channel opens). Temp credentials do not use keys. Nobody, on a personal deployment. No temporary
-        administrator (app/core/run_admins.py): its drawn name is refused before anything is looked up, and an account
-        of a run whatever its name, since this sign-in asks no may_sign_in.
+        administrator (app/core/run_admins.py): its drawn name, in any case of its letters, is refused before anything
+        is looked up or counted, and an account of a run whatever its name, since this sign-in asks no may_sign_in.
         """
         from app.core import deployment_profile
-        if deployment_profile.sftp_closed() or username.startswith("temp_") or run_admins.looks_like_one(username):
+        if deployment_profile.sftp_closed() or username.startswith("temp_") or run_admins.drawn_in_any_case(username):
             return paramiko.AUTH_FAILED
         # Per-(IP, username) throttle: bound a flood of key offers / key-and-username
         # enumeration. Each offer counts; a successful auth clears this principal's counter
