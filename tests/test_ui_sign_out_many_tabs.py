@@ -128,9 +128,18 @@ def test_a_session_that_runs_out_in_many_tabs_leaves_the_sign_in_that_follows_it
     expired = expired_copy(token)
     with shipped_auth_limit(admin) as limit:
         seen = _auth_requests(page)
-        for t in tabs:                            # the session's token runs out in every tab
-            t.evaluate("(x) => { authToken = x; }", expired)
+        # The session's token runs out in every tab. What a tab asks for on its own meanwhile (the chats and calls
+        # asked again a moment after its live socket opens) is held until every tab is marked: refused earlier, it
+        # would sign the tabs out, some of them before their mark.
+        for t in tabs:
+            t.evaluate("""(x) => {
+                window.testSend = window.fetch;
+                window.fetch = () => new Promise(() => {});
+                authToken = x;
+            }""", expired)
             mark_old(t)
+        for t in tabs:
+            t.evaluate("() => { window.fetch = window.testSend; }")
         # The first tab's next request is refused: it signs out, and tells the others.
         page.evaluate("() => { apiRequest('/users/me').catch(() => {}); }")
         _all_signed_out(tabs)
