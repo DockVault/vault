@@ -173,18 +173,30 @@ def test_the_table_of_what_the_server_keeps_is_what_this_build_writes_for_every_
     assert len(rows) == len(expected)
 
 
-def test_nothing_this_build_reads_or_writes_uses_a_post_quantum_key_exchange():
+# A suite in use whose key exchange is classical but not P-384, and why: a web push notice is encrypted as the standard
+# fixes it for every browser, with ECDH on P-256. It is traffic the push service passes on, not a wrap the server
+# keeps, and the policy names it with what a recording of it would give away.
+OTHER_CLASSICAL = {"dv-push-message-aes128gcm": {"ECDH P-256"}}
+
+
+def test_nothing_this_build_reads_or_writes_uses_a_post_quantum_key_exchange(policy):
     """The text says every wrap and key pair this release writes is classical, and that the hybrid wraps and their
-    key type only hold their names. That holds while every suite with any other key exchange is reserved."""
+    key type only hold their names. That holds while every suite with any other key exchange is reserved, but for
+    the classical ones listed above, which the text names."""
     hybrid = []
     for suite in REGISTRY.suites:
         kems = _kem_algs(suite)
+        classical = OTHER_CLASSICAL.get(suite.name, {"ECDH P-384"})
         if kems and suite.usable:
-            assert kems == {"ECDH P-384"}, (suite.name, suite.status, kems)
-        if kems - {"ECDH P-384"}:
+            assert kems == classical, (suite.name, suite.status, kems)
+        if kems - classical:
             hybrid.append(suite.name)
     assert {"dv-wrap-direct-mlkem1024-p384-v3", "dv-key-mlkem1024-p384-cg"} <= set(hybrid)
     assert all(not REGISTRY.by_name(name).usable for name in hybrid)
+    said = _flat(policy)
+    assert "with a classical key exchange: ECDH on the P-256 curve" in said
+    for name in OTHER_CLASSICAL:
+        assert "`%s` (`%s`)" % (name, REGISTRY.by_name(name).status) in said, name
 
 
 def test_the_wraps_the_text_calls_classical_are_ecdh_p384_hkdf_sha256_and_aes_256_gcm(policy):

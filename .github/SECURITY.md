@@ -241,6 +241,15 @@ Both key exchanges are at the ML-KEM-768 level.
   packets today, on the network or at the call relay, may be able to open them with a large enough quantum computer.
   What the vault passes between the browsers to set a call up travels over HTTPS, as above.
 
+**Notices through browser push services** are the exception. Where a person turns notices on for a
+device, each notice of a call or a message goes to that browser's push service encrypted as web push
+fixes it for every browser, with a classical key exchange: ECDH on the P-256 curve, HKDF-SHA256 and
+AES-128-GCM, the suite `dv-push-message-aes128gcm` (`preferred`). Whoever records a notice on its way
+and can later derive a P-256 private key from its public key can read it: a person's name (or none,
+where the person hides names) and a few fixed words, never what was written. Leave notices off where
+that matters; an administrator turns them off for everyone with "Notices through browser push
+services".
+
 ### Stored data: zero-knowledge keys are still wrapped classically
 
 A zero-knowledge vault's files and names are encrypted in the browser with AES-256-GCM under the vault's
