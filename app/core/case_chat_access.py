@@ -153,7 +153,7 @@ def _files(db, case, message_ids, now) -> dict:
         entry = out.setdefault(a.message_id, {}).setdefault(
             a.position or 0, {"name": shown["name"], "mime": shown["mime"], "size": shown["size"], "vault_id": None,
                               "file_id": None, "not_opened": None})
-        file_id = a.file_id or getattr(a, "sent_file_id", None)
+        file_id = a.file_id or a.sent_file_id
         if entry["file_id"] is not None or file_id is None:
             continue                              # opened already, or nothing to open (a copy that never arrived)
         if a.vault_id not in covered:

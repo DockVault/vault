@@ -380,6 +380,30 @@ def test_a_file_deleted_under_a_hold_opens_by_the_id_its_reference_kept(channel)
         (str(w.cvault), str(w.deck), None)]
 
 
+def test_a_file_deleted_then_its_message_deleted_for_everyone_opens_by_the_id_the_kept_reference_kept(
+        channel):  # noqa: F811
+    """Under the hold the file goes first (the reference loses it), then the message, deleted for everyone: the kept
+    reference has no file, only the id it was written with, and the case opens the kept file by it."""
+    w = channel
+    case = _case(w, rooms=[w.rid], vaults=[w.cvault], held=[w.cvault])
+    _cover(w, case, w.cid, w.rid, "room")
+    mid = _post(w, w.ada, w.cid, [(w.cvault, w.deck)])
+    with w.engine.begin() as c:
+        c.execute(text("DELETE FROM files WHERE id = :f"), {"f": w.deck})
+    with w.factory() as db:
+        chat.delete(db, _me(db, w.ada), mid, "everyone")
+    assert _rows(w, message_id=mid) == []
+    with w.engine.connect() as c:
+        kept = c.execute(text("SELECT state, file_id, sent_file_id FROM held_chat_attachments WHERE message_id = :m"),
+                         {"m": mid}).all()
+    assert [tuple(k) for k in kept] == [("ref", None, w.deck)]
+    assert _one(w, "SELECT count(*) FROM held_files WHERE id = :f", f=w.deck) == 1
+    (said,), _written = _read(w, case, w.cid)
+    assert said["id"] == str(mid) and said["deleted_at"] is not None
+    assert [(f["name"], f["vault_id"], f["file_id"], f["not_opened"]) for f in said["files"]] == [
+        ("deck.pdf", str(w.cvault), str(w.deck), None)]
+
+
 def test_a_chats_file_deleted_under_a_hold_opens_by_the_id_its_row_kept(place, monkeypatch):  # noqa: F811
     w = place
     cid, vault, fid = _team(w, monkeypatch, w.ada, w.bob)
