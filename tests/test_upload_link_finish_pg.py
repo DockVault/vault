@@ -15,10 +15,15 @@ have been the link's last let one more in. Each of two finishes is held at a poi
 the commit that writes its count, or before its file's row; the other runs meanwhile, to its end or until it waits
 for a lock. Both count, and the one past the link's limit is refused and keeps nothing.
 
+A finish cancelled (the server stopping cancels the request) while its file is written lets the work run to its end
+and is cancelled after it: the file was left on the disk with no row pointing at it, which no sweep looks for. It is
+removed now; a file whose row was written is kept, and the session stays for the finish asked again, or the sweep.
+
 Each upload is opened as the session open makes one (its size reserved, its session bound to the link) and its one
 chunk staged, sealed, as the chunk route stages it; the finish runs through the real route, its storage under a
 temporary folder.
 """
+import asyncio
 import secrets
 import threading
 import time
@@ -231,6 +236,55 @@ def test_a_finish_refused_gives_its_reservation_back_once(world):
     assert (after.reserved, after.bound) == (5000, {b})
     _sweep(world, link, b)
     assert _state(world, link).reserved == 0
+
+
+@pytest.mark.parametrize("where", ["while its file is written", "while its row is written"])
+def test_a_finish_cancelled_keeps_no_file_without_its_row(world, monkeypatch, where):
+    link = _link(world)
+    a = _open(world, link, 1000)
+    method = "upload_file_streaming" if where == "while its file is written" else "finalize_streaming_upload"
+    reached, go = threading.Event(), threading.Event()
+    original = getattr(vs.VaultService, method)
+
+    def held(service, *args, **kwargs):
+        reached.set()
+        assert go.wait(30), "never let go"
+        return original(service, *args, **kwargs)
+    request = SimpleNamespace(headers={}, client=None, state=SimpleNamespace())
+
+    async def cancelled():
+        db = _session(world)
+        try:
+            task = asyncio.create_task(api.receiver_complete_upload(link.token, a, request, db=db))
+            assert await asyncio.to_thread(reached.wait, 30), "the finish never came to where it is cancelled"
+            task.cancel()
+            go.set()
+            try:
+                return await task
+            except asyncio.CancelledError:
+                return "cancelled"
+        finally:
+            db.close()
+    with monkeypatch.context() as hold:
+        hold.setattr(vs.VaultService, method, held)
+        assert run_coroutine(cancelled()) == "cancelled"
+    after = _state(world, link)
+    # No file without its row, and no row without its file.
+    assert after.blobs == after.paths, (after.blobs, after.paths)
+    # The session, its binding and its reservation stay.
+    assert (after.sessions, after.bound, after.reserved) == ({a: "active"}, {a}, 1000)
+    if where == "while its file is written":
+        assert (after.sizes, after.count, after.total) == ([], 0, 0)
+        # Asked again, the finish stores the file, once.
+        assert _finish(world, link, a)[0] == "ok"
+        done = _state(world, link)
+        assert (done.sizes, done.count, done.reserved, done.bound) == ([1000], 1, 0, set())
+    else:
+        assert (after.sizes, after.count, after.total) == ([1000], 1, 1000)
+        _sweep(world, link, a)
+        done = _state(world, link)
+        assert (done.sizes, done.reserved, done.bound) == ([1000], 0, set())
+    assert done.blobs == done.paths, (done.blobs, done.paths)
 
 
 class _Side(threading.Thread):
