@@ -2,7 +2,9 @@
 Real-time Security Monitoring and Alerting System
 
 Monitors security events and detects suspicious patterns:
-- Failed login attempts (brute force)
+- Failed login attempts (brute force), at the web sign-in only (app/api/api_server.py _record_failed_login_bg).
+  A password guessed over SFTP counts against the account's own sign-in locks and is kept in the security records,
+  but raises no alert here (docs/guides/hardening.md).
 - Bulk file deletions
 
 An alert is written to the container log and sent on the live broadcast (the web app's monitor). It is

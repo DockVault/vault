@@ -78,6 +78,14 @@ within a fixed overhead) and when it changed stay visible to whoever holds the d
   says whether it is on and until when the certificates run; back up `tls/` with `.env` or let the next start make
   new ones. [Encrypted connections to the database and the cache](../design/database-and-cache-encryption.md) says
   what it covers and what it does not.
+- **A PostgreSQL of your own** (a `DATABASE_URL` that points away from the bundled one) must not use a Turkish or
+  Azeri character type (`LC_CTYPE` `tr_TR` or `az_AZ`). A sign-in takes a username or an address with its letters A
+  to Z in any case and asks the database to fold them; under those character types the database folds the capital I
+  to a dotless i, so a name typed with a capital I is not found, and its failures are counted apart from the
+  account's. The bundled PostgreSQL folds A to Z the same whatever its locale.
+- **Watch SFTP sign-ins in Activity.** Password guesses over SFTP count against the account's own sign-in locks and
+  are kept in the security records, but the brute-force alerts (many failed sign-ins for one account or from one
+  address) come from the web sign-in only.
 - **Post-quantum SFTP.** `SFTP_KEX_POLICY` takes two values. `default` (also what you get with no value) agrees
   the hybrid ML-KEM exchange with every client that lists it first; the client's order decides (OpenSSH 9.9 and
   later list it first). `pq-required` refuses clients without it. Before you set `pq-required`, look in the log

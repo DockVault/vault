@@ -19,7 +19,9 @@ address, which folds the letters A to Z and more besides: a name a sign-in would
 made. The index on ``lower(username)`` is not unique (a pair made before stays); the check below runs under the
 places' turn every path that makes an account takes (app/core/host_accounts.py check_a_place), so two accounts made at
 once in two cases are told apart there. A sign-in asks the database for the names its fold matches, through that
-index, and keeps those that ``folded`` matches.
+index, and keeps those that ``folded`` matches. That asks the database's ``lower()`` to fold A to Z as ``folded`` does,
+which every character type but the Turkish and Azeri ones does (there the capital I folds to a dotless i): a
+PostgreSQL of one's own must not use those (docs/guides/hardening.md).
 """
 from sqlalchemy import func
 
@@ -59,7 +61,14 @@ def the_one_named(rows, name):
     with its letters A to Z in some case are counted (folded): the one whose username is ``name`` exactly; else the
     only one, unless it is a temporary administrator (found by its drawn name exactly, never in another case); None
     when none is, or when two or more are and none exactly (two accounts that differ only in case, a pair made
-    before: neither is chosen)."""
+    before: neither is chosen).
+
+    Such a pair still shows: its name typed in a third case is no account's, so its failures count under the
+    stand-in locks of the name as counted (``folded``), while each name typed exactly counts against its own
+    account's locks. Once the throttle's window has passed and those locks still hold, the exact name with its
+    capitals made small is answered by its account's password check where a name that is no account is refused, so
+    the answers tell that a pair exists. Accepted: only pairs made before such pairs were refused, which nothing makes
+    now."""
     rows = [u for u in rows if folded(u.username) == folded(name)]
     exact = [u for u in rows if u.username == name]
     if exact:
