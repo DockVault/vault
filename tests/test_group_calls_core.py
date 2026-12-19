@@ -1138,6 +1138,26 @@ def test_a_place_taken_up_again_after_it_went_silent_shows_no_screen_until_asked
     assert _sharing(w, w.ada, call_id) == str(w.cy)
 
 
+def test_a_place_taken_up_again_after_it_went_silent_shows_no_screen_even_with_nobody_else_showing_one(team):
+    """cy shows her screen, then her tab cannot reach the server for a minute; nobody else shows one. Her tab is heard
+    from again (it says it still shows one): her place is taken up but shows no screen, and nobody is told she shows
+    one, until her page asks again, which is let through."""
+    w = team
+    call_id, _, _ = _start(w, w.ada, w.gid)
+    _join(w, w.bob, call_id)
+    _join(w, w.cy, call_id)
+    _share(w, w.cy, call_id)
+    _age_places(w, call_id, who=w.cy, seconds=gc.STALE_SECONDS + 5)
+    with _db(w) as db:
+        out = gc.alive(db, _me(db, w.cy), call_id, tab(str(w.cy)[:4]), sharing=True)
+        db.commit()
+    assert not out.gone and str(w.cy) in _in(w, call_id)
+    assert _sharing(w, w.ada, call_id) is None
+    assert not _shown(w, call_id, w.cy)
+    _share(w, w.cy, call_id)
+    assert _sharing(w, w.ada, call_id) == str(w.cy)
+
+
 @pytest.mark.parametrize("away", ["the database away", "a restart"])
 def test_a_screen_shown_through_an_outage_stays_shown(team, monkeypatch, away):
     """cy shows her screen. Then the server cannot hear the tabs for a minute (its database away, or it starts again):
