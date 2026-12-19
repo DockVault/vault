@@ -25,7 +25,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from playwright.sync_api import expect
 
 from _account_change_helpers import psql
-from _ui_hand_over import sign_in_on_the_tab, sign_out
+from _ui_hand_over import replaced, sign_in_on_the_tab, sign_out
 from conftest import ApiClient, BASE_URL, unique
 
 pytestmark = pytest.mark.ui
@@ -145,6 +145,15 @@ def _turn_on(page):
     expect(dialog.get_by_role("checkbox", name="Hide names in notices")).to_be_enabled()
 
 
+def _sign_out_through_the_menu(page):
+    """The person's own sign-out: the dialog closed, then Sign out in the profile menu."""
+    page.locator("#push-notices-modal .modal-close").click()
+    expect(page.locator("#push-notices-modal")).to_be_hidden()
+    with replaced(page):
+        page.click("#profile-btn")
+        page.click("#dropdown-logout-btn")
+
+
 def test_turning_notices_on_subscribes_through_the_one_worker_and_a_sign_out_turns_them_off(tab, person):
     page = tab
     sign_in_on_the_tab(page, person)
@@ -160,12 +169,35 @@ def test_turning_notices_on_subscribes_through_the_one_worker_and_a_sign_out_tur
     assert workers == [[BASE_URL + "/", BASE_URL + "/download-sw.js"]], workers
     assert page.evaluate("() => localStorage.getItem('dockvault.push.owner')") == str(person["id"])
 
-    sign_out(page)
+    _sign_out_through_the_menu(page)
     after = _until(lambda: (lambda f: f if f.get("unsubscribed") else None)(_fake(page)),
                    "the sign-out did not turn the subscription off in the browser")
     assert after["sub"] is None and after["unsubscribed"] == 1
     assert page.evaluate("() => localStorage.getItem('dockvault.push.owner')") is None
     assert _until(lambda: _endpoints(person["id"]) == [], "the server kept the device after the sign-out")
+    assert page.errors == []
+
+
+def test_a_sign_out_nobody_asked_for_keeps_the_subscription_and_the_next_sign_in_gives_it_again(tab, person):
+    """A session that ended without the person asking (a refused request, a session that ran out) ends the device on the
+    server, but the browser keeps its push address and its owner: the same person's next sign-in on it gives the
+    address again, and notices resume without asking the browser again."""
+    page = tab
+    sign_in_on_the_tab(page, person)
+    _turn_on(page)
+    endpoint = _fake(page)["sub"]["endpoint"]
+    assert _until(lambda: _endpoints(person["id"]) == [endpoint], "the server keeps the address")
+
+    sign_out(page)                                   # logout() with no reason: not a sign-out the person asked for
+    assert _until(lambda: _endpoints(person["id"]) == [], "the server kept the device after its session ended")
+    kept = _fake(page)
+    assert (kept.get("sub") or {}).get("endpoint") == endpoint and "unsubscribed" not in kept, kept
+    assert page.evaluate("() => localStorage.getItem('dockvault.push.owner')") == str(person["id"])
+
+    sign_in_on_the_tab(page, person)
+    assert _until(lambda: _endpoints(person["id"]) == [endpoint], "the next sign-in did not give the address again")
+    again = _fake(page)
+    assert again["subscribed"] == 1 and "unsubscribed" not in again, again          # the browser was not asked again
     assert page.errors == []
 
 
