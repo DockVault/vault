@@ -3651,6 +3651,10 @@ def test_a_file_people_from_outside_may_only_view_is_not_copied_or_moved_where_t
         assert _files_in(w, dest) == 0
     assert _carry(w, "copy", w.eve, viewed, w.one) == R.VIEW_ONLY_FOR_GUESTS          # a manager from outside
     assert "plan" not in R.VIEW_ONLY_FOR_GUESTS
+    # The words tell a manager from outside why they are refused too: the admins and managers who may are the vault's
+    # own people.
+    for words in (R.VIEW_ONLY_FOR_GUESTS, R.KEPT_FROM_GUESTS):
+        assert words.endswith("admins or managers may do it, if they are one of the vault's own people."), words
     for dest in (three, w.staff_v, w.two):
         made = _carry(w, "copy", w.bob, viewed, dest)
         assert isinstance(made, uuid.UUID) and _contents(w, made, w.bob) == b"view only", dest

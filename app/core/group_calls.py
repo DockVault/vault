@@ -21,7 +21,9 @@ browsers' setup messages, each from one participant's tab to another participant
 
 One call at a time for a person, across both kinds: a group call is refused to someone in a two-person call or
 calling someone, and app/core/calls.py refuses a two-person call to someone in a group call. Both take the person's
-turn first (calls._my_turn), then the conversation's lock, then the call's row, so they never wait in a circle.
+turn first (calls._my_turn), then the conversation's lock, then the call's row, so they never wait in a circle. A
+room's turn comes before all of those (app/core/rooms.py _turn: deleting a channel takes it, then the channel's lock,
+then its call's row), and nothing that holds a conversation's lock or a call's row takes a room's turn.
 
 Who may call follows the two-person calls (calls.refusal): an account from outside the vault (a room's guest), a
 temporary credential and an administrator of the host are refused, as in a call between two.

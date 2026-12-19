@@ -364,9 +364,11 @@ def test_a_channels_files_reach_its_people_only(room_of, people):
 
 
 KEPT = ("This channel's files are kept from people from outside, so they are not copied or moved to a vault people "
-        "from outside can open. One of the room's admins or managers may do it.")
+        "from outside can open. One of the room's admins or managers may do it, if they are one of the vault's own "
+        "people.")
 VIEW_ONLY = ("People from outside may only view this vault's files, so they are not copied or moved to a vault where "
-             "people from outside could download them. One of the room's admins or managers may do it.")
+             "people from outside could download them. One of the room's admins or managers may do it, if they are "
+             "one of the vault's own people.")
 
 
 def test_a_copy_inside_a_room_reaches_no_more_people_from_outside_than_its_vault(room_of, people):

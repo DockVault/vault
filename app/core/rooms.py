@@ -187,8 +187,11 @@ def _ceiling(name: str) -> Optional[int]:
 
 def _turn(db, *keys) -> None:
     """The rooms lock for each key, in the order given (PostgreSQL). Deployment-wide keys come before a room's, and
-    nothing that holds a room's key takes a deployment-wide one, so two changes never wait on each other in a
-    circle. What this transaction read of the settings before the wait is dropped, as every turn does."""
+    nothing that holds a room's key takes a deployment-wide one. A room's turn comes before a conversation's lock
+    (app/core/chat.py _lock: deleting a channel takes the room's turn, then the channel's lock, then its group call's
+    row), and nothing that holds a conversation's lock or a call's row takes a room's turn. So two changes never wait
+    on each other in a circle. What this transaction read of the settings before the wait is dropped, as every turn
+    does."""
     if db.get_bind().dialect.name != "postgresql":
         return
     from sqlalchemy import text
@@ -1129,10 +1132,11 @@ def channel_member_ids(db, conv_id) -> list:
 #
 # A room keeps its files in vaults of its own: vaults with the room's id and no owner (vaults.owner_id is NULL only
 # for them; a check constraint keeps every other vault owned). A room-wide vault reaches everyone in the room; a
-# channel's vault (vaults.channel_id) reaches the channel's people only, so an internal-only channel's files never
-# reach anyone from outside, a copy or a move inside the room included (copy_refusal). What each may do comes from the
-# room (vault_powers), asked in the vault access check (app/core/authorization.py): never from vault members, groups
-# or shares, which a room vault does not take.
+# channel's vault (vaults.channel_id) reaches the channel's people only, so nobody from outside opens an internal-only
+# channel's files there. The server copies or moves them to no vault people from outside open, unless one of the room's
+# admins or managers who is one of the vault's own people does it (copy_refusal). What each may do comes from the room
+# (vault_powers), asked in the vault access check (app/core/authorization.py): never from vault members, groups or
+# shares, which a room vault does not take.
 
 ROOM_VAULT_NAME = "Room files"
 CHANNEL_VAULT_NAME = "Channel files"
@@ -1141,10 +1145,11 @@ VAULT_NOT_FOUND = "Vault not found."
 STAYS_IN_ROOM = "Files of a secure room stay in the room."
 PREVIEW_ONLY = "You can view the files of this room's vault in your browser, but not download or copy them."
 KEPT_FROM_GUESTS = ("This channel's files are kept from people from outside, so they are not copied or moved to a "
-                    "vault people from outside can open. One of the room's admins or managers may do it.")
+                    "vault people from outside can open. One of the room's admins or managers may do it, if they are "
+                    "one of the vault's own people.")
 VIEW_ONLY_FOR_GUESTS = ("People from outside may only view this vault's files, so they are not copied or moved to a "
                         "vault where people from outside could download them. One of the room's admins or managers "
-                        "may do it.")
+                        "may do it, if they are one of the vault's own people.")
 
 
 def is_room_vault(vault) -> bool:
@@ -1193,10 +1198,12 @@ def _reaches_guests(db, vault, unknown: bool) -> bool:
 
 def copy_refusal(db, user, source, dest) -> Optional[str]:
     """Why ``user`` may not copy or move a file from the room vault ``source`` into ``dest``, a vault of the same room,
-    or None. A copy may not reach people from outside wider than its source does: not from an internal-only channel's
-    vault into a vault they reach, and not from a vault read-only for them into one they may download from. The room's
-    own admins and managers, who decide both (an internal-only channel's people, a vault's read-only mark), may. Says
-    nothing of either vault's files or people."""
+    or None. Two marks are kept: an internal-only channel's files go to no vault people from outside open, and a vault
+    read-only for them sends its files to none where people from outside may download. Nothing else is asked: a
+    private channel that is not internal-only is no copy boundary for its members, who may copy its files into a
+    room-wide vault. The room's admins and managers who are of the vault's own people, who decide both marks, may.
+    This stops the server's own copy or move, not a person who downloads a file and uploads it again where they may.
+    Says nothing of either vault's files or people."""
     if not _reaches_guests(db, dest, unknown=True):
         return None
     if not _reaches_guests(db, source, unknown=False):

@@ -145,11 +145,13 @@ the vault's own people only. The page asks first, saying so. Someone from outsid
 first; an overseer from outside is in it by their role, whatever seated them there first (added by hand and made an
 overseer later included), so their role in the room changes first. The vault's own overseers who are in it only by
 their role leave it too; its admins stay. The vault's own managers and admins may also make a channel internal-only
-from the start.
+from the start. An internal-only channel's files are not copied or moved to a vault people from outside open, except
+by the room's admins and managers who are of the vault's own people (section 6).
 A channel is the chat's own conversation view, with everything the chat has, except:
 
 - no attachments: a channel's files are its vault (section 6);
-- group calls as a group conversation has them (a preview, off unless an administrator turns them on);
+- group calls as a group conversation has them (a preview, off unless an administrator turns them on). People from
+  outside take no part in them: they cannot start or join one and are not told of one;
 - its name and people are changed in the room, not with a group's controls.
 
 Deleting a channel (the room's admins) deletes what was written in it, its vault and a group call going on in it. What
@@ -171,9 +173,12 @@ through a folder rule missed somewhere. Each opens in the normal Files view.
 What each person may do comes from the room, asked in the vault access check: read for everyone the vault reaches,
 add while the room is open, delete for admins and managers. Nobody manages a room vault's access, members, groups,
 shares, links or password: the room decides. A room vault's files stay in the room: they are not copied, moved or
-shared out of it. Inside the room, a copy or a move reaches no more people from outside than the file's vault does: an
-internal-only channel's files go to no vault people from outside open, and the files of a vault read-only for them to
-none where they may download. The room's admins and managers of the vault's own, who decide both, may.
+shared out of it. Inside the room, the server's own copy or move keeps two marks: an internal-only channel's files go
+to no vault people from outside open, and the files of a vault read-only for them go to none where people from outside
+may download. Nothing else is a boundary for a copy: a private channel that is not internal-only is not one for its
+members, who may copy its files into a room-wide vault. The room's admins and managers who are of the vault's own
+people, who decide both marks, may copy past them. The check stops the server's copy, not a person who downloads a file
+and uploads it again where they may.
 
 A room vault may be marked **read-only for guests**: people from outside view its files in the browser, but cannot
 download, copy or add any. (Unmarked, a guest may download.) A preview sends the file to their browser, so it cannot
@@ -255,7 +260,7 @@ and column.
 
 - The room report (who was in the room when, who opened what), exportable and sealed.
 - Read-only access for guests after closing, until a date.
-- Calls in channels; zero-knowledge room vaults; upload requests; branding per room; watermarked previews.
+- Zero-knowledge room vaults; upload requests; branding per room; watermarked previews.
 - Showing an administrator, before turning `externals_only_through_rooms` on, what accounts from outside hold
   outside rooms.
 - A guest changing their address.
