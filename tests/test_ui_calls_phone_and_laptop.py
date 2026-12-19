@@ -9,6 +9,9 @@ touch, held upright or sideways:
   * a phone held upright asks for its camera by height only, in no shape (asked for a wide picture, it cuts its upright
     one to a wide one, which looks zoomed in); its upright picture is shown whole on the laptop;
   * a phone held sideways sees a screen shown from the laptop whole and large, with nothing of the call over it;
+  * in a group call, a picture fills its tile when the two have the same orientation and is shown whole when they
+    differ; a phone held upright puts the tiles one under another, so a laptop's picture fills each across the phone;
+    a tap shows a picture whole;
   * each side sends its voice in a stream apart from its picture's, so a picture late on a slow upload never holds
     the voice back with it; a camera's picture is sent within limits (smaller from a phone), a screen as it is;
   * nothing of this writes an error to the console.
@@ -455,6 +458,51 @@ def test_a_phone_held_upright_joins_a_group_call_asking_in_no_shape_and_is_shown
                         " && v.videoHeight > v.videoWidth; }", arg=tile, timeout=20000)
     seen = a.evaluate(SEEN, tile)
     assert seen["fit"] == "contain" and seen["over"] == [], seen
+    for page in (a, b):
+        page.locator(".group-call-stage").get_by_role("button", name="Leave the call").click()
+    assert errors == [], errors
+
+
+# A laptop's window narrow enough that two people's tiles, side by side, stand upright.
+NARROW_LAPTOP = {"viewport": {"width": 1000, "height": 900}}
+
+# The width and height of an element on the page.
+BOX = "(s) => { const r = document.querySelector(s).getBoundingClientRect(); return [r.width, r.height]; }"
+
+
+@pytest.mark.parametrize("device, fit",
+                         [(PHONE_UPRIGHT, "cover"), (PHONE_SIDEWAYS, "cover"), (NARROW_LAPTOP, "contain")],
+                         ids=["a phone held upright", "a phone held sideways", "upright tiles on a laptop"])
+def test_a_wide_picture_fills_a_wide_tile_is_whole_in_an_upright_one_and_a_tap_shows_it_whole(
+        browsers, trio, device, fit):  # noqa: F811
+    """A person's picture fills their tile when the two have the same orientation, and is shown whole when they
+    differ. A phone held upright puts the tiles one under another, so each stays wide and a laptop's wide picture fills
+    it, across the phone (side by side the tiles were tall and narrow, and the picture a thin strip in each); held
+    sideways, the tiles are wide too. Tapping a tile shows its picture whole; tapping it again fills the tile again."""
+    ada, bob, _ = trio
+    errors = []
+    a, b, _ = _group(browsers, trio, errors, device)
+    _join(b)
+    _connected_within([a, b], 30)
+    tile = f".group-call-tile[data-user='{ada['id']}']"
+    b.wait_for_function("(s) => { const v = document.querySelector(s); return v && !v.hidden"
+                        " && v.videoWidth > v.videoHeight; }", arg=tile + " video", timeout=20000)
+    fitted = "([s, f]) => getComputedStyle(document.querySelector(s)).objectFit === f"
+    b.wait_for_function(fitted, arg=[tile + " video", fit], timeout=5000)
+    room = b.evaluate(BOX, tile)
+    assert (room[0] > room[1]) == (fit == "cover"), (room, fit)
+    seen = b.evaluate(SEEN, tile + " video")
+    x, y, w, h = seen["box"]
+    # Drawn across the whole tile's width either way: never a strip narrower than its tile.
+    assert w >= room[0] - 3, (room, seen)
+    if fit == "cover":
+        assert h >= room[1] - 3, (room, seen)
+    if device is PHONE_UPRIGHT:
+        assert w >= 0.9 * seen["page"][0], seen
+    b.locator(tile).click()
+    b.wait_for_function(fitted, arg=[tile + " video", "contain"], timeout=5000)
+    b.locator(tile).click()
+    b.wait_for_function(fitted, arg=[tile + " video", fit], timeout=5000)
     for page in (a, b):
         page.locator(".group-call-stage").get_by_role("button", name="Leave the call").click()
     assert errors == [], errors

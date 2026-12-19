@@ -647,6 +647,8 @@
         call.screen = null;
         call.pendingScreen = null;
         call.sharing = false;
+        if (call.tileSizes) call.tileSizes.disconnect();
+        call.tileSizes = null;
         if (call.root) call.root.remove();
         call.root = null;
         renderBars(call.conversationId);
@@ -1277,6 +1279,11 @@
         const shrink = roundButton('is-ghost', 'minimize', 'Make the call small', () => { if (call.view === 'mini') expand(); else shrinkStage(); });
         top.append(who, secure, shrink);
         call.grid = el('div', 'group-call-grid');
+        // A tile's size changes with the window, the number of people, a screen shown and the small window: each
+        // picture is fitted again.
+        if (typeof ResizeObserver === 'function') {
+            call.tileSizes = new ResizeObserver(() => call.tiles.forEach((t, key) => { if (key !== 'self') fitTile(t); }));
+        }
         const main = el('div', 'call-main group-call-main');
         main.appendChild(call.grid);
         const controls = el('div', 'call-controls');
@@ -1316,6 +1323,18 @@
         if (!call || !call.stage) return;
         call.view = 'full';
         call.stage.classList.remove('is-mini');
+    }
+
+    // Whether a person's picture fills its tile (cover) or is shown whole in it (contain): it fills it when the two
+    // have the same orientation, both wide or both upright, and is shown whole when they differ (an upright picture
+    // in a wide tile, or a wide one in an upright tile, filled, would be cut to its middle and look zoomed in). Once
+    // the tile is tapped, the picture is shown whole until it is tapped again. A screen shown is always shown whole.
+    function fitTile(t) {
+        const v = t.video, box = t.tile;
+        const pw = v.videoWidth, ph = v.videoHeight, tw = box.clientWidth, th = box.clientHeight;
+        const fill = !!(pw && ph && tw && th) && !box.classList.contains('is-whole')
+            && !box.classList.contains('is-screen') && (pw >= ph) === (tw >= th);
+        box.classList.toggle('is-fill', fill);
     }
 
     function makeTile(call, userId, self) {
@@ -1371,6 +1390,18 @@
         if (self) {
             video.srcObject = call.local;
             video.classList.add('is-mirror');
+        } else {
+            // A picture fills its tile when the two have about the same shape, and is shown whole when they differ
+            // (fitTile); a tap shows it whole, or fills it again.
+            video.addEventListener('resize', () => fitTile(t));
+            video.addEventListener('loadedmetadata', () => fitTile(t));
+            tile.title = 'Tap to show the whole picture, or to fill the tile again';
+            tile.addEventListener('click', (e) => {
+                if (e.target.closest('button')) return;
+                tile.classList.toggle('is-whole');
+                fitTile(t);
+            });
+            if (call.tileSizes) call.tileSizes.observe(tile);
         }
         call.tiles.set(self ? 'self' : userId, t);
         return t;
@@ -1394,6 +1425,7 @@
             // A screen shown: its tile first, across the call, the whole screen in view.
             const screen = !!v && peer.state.screen;
             t.tile.classList.toggle('is-screen', screen);
+            fitTile(t);
             t.shown.hidden = !screen;
             t.tile.setAttribute('aria-label', screen ? `${nameOf(call.conversationId, uid)} is showing their screen` : nameOf(call.conversationId, uid));
             t.mic.hidden = peer.state.mic;

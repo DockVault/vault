@@ -65,6 +65,11 @@
     .group-call-grid { --gc-cols: 2 !important; }
     .group-call-grid[data-count="1"] { --gc-cols: 1 !important; }
 }
+/* A window held upright (a phone, a tablet upright): the tiles go one under another, so each stays wide, as most
+   pictures are; side by side they would be tall and narrow, and a laptop's picture a thin strip in each. */
+@media (orientation: portrait) {
+    .group-call-grid, .group-call-grid[data-count] { --gc-cols: 1 !important; }
+}
 
 .group-call-tile {
     position: relative; min-height: 0; border-radius: 12px; overflow: hidden;
@@ -72,10 +77,12 @@
     display: grid; place-items: center;
 }
 .group-call-tile:not(.is-connected):not(.is-self) { opacity: .75; }
-/* Each person's picture is shown whole, in the shape it comes (a phone held upright sends an upright one); one's own
-   picture fills its tile, as a mirror does. */
+/* Each person's picture fills its tile when the two have about the same shape, and is shown whole, in the shape it
+   comes, when they differ (a phone held upright sends an upright one) or once the tile is tapped
+   (static/js/group_calls.js fitTile); one's own picture fills its tile, as a mirror does. */
 .group-call-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
-.group-call-tile.is-self .group-call-video { object-fit: cover; }
+.group-call-tile.is-fill .group-call-video, .group-call-tile.is-self .group-call-video { object-fit: cover; }
+.group-call-tile:not(.is-self) { cursor: pointer; }
 .group-call-video.is-mirror { transform: scaleX(-1); }
 .group-call-video[hidden] { display: none; }
 .group-call-avatar { width: 72px; height: 72px; font-size: 1.5rem; }
