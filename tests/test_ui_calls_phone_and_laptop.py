@@ -698,10 +698,12 @@ BOX = "(s) => { const r = document.querySelector(s).getBoundingClientRect(); ret
                          ids=["a phone held upright", "a phone held sideways", "upright tiles on a laptop"])
 def test_a_wide_picture_fills_a_wide_tile_is_whole_in_an_upright_one_and_a_tap_shows_it_whole(
         browsers, trio, device, fit):  # noqa: F811
-    """A person's picture fills their tile when the two have the same orientation, and is shown whole when they
-    differ. A phone held upright puts the tiles one under another, so each stays wide and a laptop's wide picture fills
-    it, across the phone (side by side the tiles were tall and narrow, and the picture a thin strip in each); held
-    sideways, the tiles are wide too. Tapping a tile shows its picture whole; tapping it again fills the tile again."""
+    """A person's picture fills their tile when the two have about the same shape (the same orientation, and filling
+    cuts away no more than two fifths of the picture), and is shown whole when they differ. A phone held upright puts
+    the tiles one under another, so each stays wide and a laptop's wide picture fills it, across the phone (side by
+    side the tiles were tall and narrow, and the picture a thin strip in each); held sideways, the tiles are wide too.
+    Tapping a tile shows its picture whole; tapping it again fills the tile again. (A phone's upright picture in a tile
+    about as wide as it is high is shown whole: the test after this one.)"""
     ada, bob, _ = trio
     errors = []
     a, b, _ = _group(browsers, trio, errors, device)
@@ -710,10 +712,13 @@ def test_a_wide_picture_fills_a_wide_tile_is_whole_in_an_upright_one_and_a_tap_s
     tile = f".group-call-tile[data-user='{ada['id']}']"
     b.wait_for_function("(s) => { const v = document.querySelector(s); return v && !v.hidden"
                         " && v.videoWidth > v.videoHeight; }", arg=tile + " video", timeout=20000)
+    room = b.evaluate(BOX, tile)
+    seen = b.evaluate(SEEN, tile + " video")
+    shapes = sorted([seen["picture"][0] / seen["picture"][1], room[0] / room[1]])
+    # The case each window is here for: by the rule, its tile and the picture are of the same shape or not.
+    assert ((room[0] > room[1]) and shapes[1] / shapes[0] <= 5 / 3) == (fit == "cover"), (room, seen, fit)
     fitted = "([s, f]) => getComputedStyle(document.querySelector(s)).objectFit === f"
     b.wait_for_function(fitted, arg=[tile + " video", fit], timeout=5000)
-    room = b.evaluate(BOX, tile)
-    assert (room[0] > room[1]) == (fit == "cover"), (room, fit)
     seen = b.evaluate(SEEN, tile + " video")
     x, y, w, h = seen["box"]
     # Drawn across the whole tile's width either way: never a strip narrower than its tile.

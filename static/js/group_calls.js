@@ -56,6 +56,9 @@
     const SCREEN_BITRATE = 500000;
     const SCREEN_FPS = 5;
     const SCREEN_WIDTH = 1280;
+    // A picture fills its tile only when its shape (width over height) and the tile's differ by at most this
+    // factor: filling then cuts away no more than two fifths of the picture (fitTile).
+    const FILL_MOST = 5 / 3;
     // How long a replaced connection is given to free its relay allocations before the new one gathers its own.
     const RELEASE_MS = 1200;
     // A connection not up this long after an offer is offered again (with new network addresses), at most this
@@ -1334,14 +1337,17 @@
     }
 
     // Whether a person's picture fills its tile (cover) or is shown whole in it (contain): it fills it when the two
-    // have the same orientation, both wide or both upright, and is shown whole when they differ (an upright picture
-    // in a wide tile, or a wide one in an upright tile, filled, would be cut to its middle and look zoomed in). Once
-    // the tile is tapped, the picture is shown whole until it is tapped again. A screen shown is always shown whole.
+    // have about the same shape, both wide or both upright and filling cuts away no more than two fifths of the
+    // picture, and is shown whole when they differ (an upright picture in a wide tile, or a wide one in an upright
+    // tile, filled, would be cut to its middle and look zoomed in; so would an upright phone's picture in a tile about
+    // as wide as it is high, as two people's tiles side by side on a laptop are). Once the tile is tapped, the picture
+    // is shown whole until it is tapped again. A screen shown is always shown whole.
     function fitTile(t) {
         const v = t.video, box = t.tile;
         const pw = v.videoWidth, ph = v.videoHeight, tw = box.clientWidth, th = box.clientHeight;
         const fill = !!(pw && ph && tw && th) && !box.classList.contains('is-whole')
-            && !box.classList.contains('is-screen') && (pw >= ph) === (tw >= th);
+            && !box.classList.contains('is-screen') && (pw >= ph) === (tw >= th)
+            && Math.max(pw / ph, tw / th) / Math.min(pw / ph, tw / th) <= FILL_MOST;
         box.classList.toggle('is-fill', fill);
     }
 
