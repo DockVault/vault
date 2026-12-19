@@ -378,6 +378,28 @@ def test_a_deadlock_that_ends_the_deletion_lets_the_message_through(channel):  #
     assert _one(w, "SELECT count(*) FROM files WHERE id IN (:a, :b)", a=low, b=high) == 2
 
 
+def test_a_deadlock_at_the_commit_with_a_holds_approval_ends_the_message_as_busy_with_nothing_written(
+        channel):  # noqa: F811
+    """A hold's approval (or undo) holds the channel vault's row FOR UPDATE and then asks for the channel's
+    conversation, which the message holds while its commit waits for the vault (its reference's foreign key): the
+    database ends the message (it looks for the cycle first), which is answered as busy, to try again, and nothing is
+    written."""
+    w = channel
+    fid = _file(w, w.cvault, "one.pdf")
+    with w.engine.connect() as other:
+        other.execute(text("SET LOCAL deadlock_timeout = '20s'"))
+        other.execute(text("SELECT id FROM vaults WHERE id = :v FOR UPDATE"), {"v": w.cvault})
+        sending = _sending(w, [fid])
+        _waiting_for_a_lock(w, sending)
+        other.execute(text("SELECT id FROM chat_conversations WHERE id = :c FOR UPDATE"), {"c": w.cid})
+        other.rollback()
+    with pytest.raises(chat.ChatError) as refused:
+        sending.done()
+    assert (refused.value.status, refused.value.detail) == (503, api.BUSY_TRY_AGAIN)
+    assert _one(w, "SELECT count(*) FROM chat_messages WHERE conversation_id = :c AND kind = 'text'", c=w.cid) == 0
+    assert _rows(w) == []
+
+
 def test_a_file_moved_to_another_vault_leaves_its_reference_gone(channel):  # noqa: F811
     """Moved by the vault's own move to a room-wide vault: the copy there has a new id and the file pointed at is
     deleted, so the reference loses it (its file emptied, the id it was written with kept) and is gone, on the list

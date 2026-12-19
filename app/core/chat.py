@@ -995,9 +995,17 @@ def post(db, me, conversation_id, text, *, client_id=None, reply_to=None, files=
     elif sources:
         pending = _write_attachment_rows(db, me, conv, msg, sources)
     member.last_read_seq = msg.seq
-    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.exc import IntegrityError, OperationalError
     try:
         db.commit()
+    except OperationalError as failed:
+        # The database ended a wait of the commit: a reference's vault (its foreign key) held by a hold's approval
+        # or undo that waits for this conversation in its turn (a deadlock), or held longer than a request waits.
+        # Nothing was written: busy, to try again, as _refs_or_busy answers.
+        if getattr(getattr(failed, "orig", None), "pgcode", None) not in _LOCK_NOT_HAD:
+            raise
+        db.rollback()
+        raise ChatError(503, BUSY)
     except IntegrityError:
         db.rollback()
         done = (db.query(ChatMessage).filter(ChatMessage.conversation_id == conv.id, ChatMessage.sender_id == me.id,
