@@ -161,7 +161,13 @@ sign-out the person asked for, or once another account signs in, a shared comput
 notices. A session that ran out (the warning unanswered) or that the server
 refused keeps the browser's subscription and its owner: the server keeps the device, its notices naming nobody, until
 the renewal limit, and the same person's next sign-in on that browser gives it again (moving it to the new sign-in,
-with names), so notices resume without asking the browser again.
+with names), so notices resume without asking the browser again. A sign-out the person asked for whose call never reaches the server
+(offline, or a server error until the page is replaced) leaves the session standing until its token ends; the
+browser's own unsubscribe still runs, so the next send to that device gets 404 or 410 and deletes it. Only where the
+unsubscribe failed too does the device go on getting notices, with names until the token's end, then without them
+until the renewal limit. The page does not keep the ended session's token in the browser's storage to send the
+sign-out again from the next page: that would leave a credential of a live session in a tab the person signed out
+of.
 
 **One service worker.** The handlers (`push`, `notificationclick`) are in `/download-sw.js`, scope `/`, the worker the
 streamed downloads use: one worker for one scope. The worker shows every push (a browser requires it), reads only the
