@@ -10,6 +10,7 @@ never what was written.
 """
 from __future__ import annotations
 
+import threading
 import uuid
 from contextlib import contextmanager
 from typing import List, Literal, Optional
@@ -77,10 +78,12 @@ def _charge(user, limits, *, frees: bool = False) -> bool:
 
 
 def _audit(db, request, user, action: str, *, resource_id=None, details=None) -> None:
+    """``request`` None: the server's own doing (a ring whose time ran out), with no address to record."""
     try:
         from app.api.api_server import get_client_ip
         from app.services.audit_logger import AuditLogger
-        AuditLogger(db).log_action(action=action, status="success", user=user, ip_address=get_client_ip(request),
+        ip = get_client_ip(request) if request is not None else None
+        AuditLogger(db).log_action(action=action, status="success", user=user, ip_address=ip,
                                    resource_type="chat", resource_id=str(resource_id) if resource_id else None,
                                    details=details or {})
     except Exception:  # noqa: BLE001 -- what was done stands without its row, as a contact's change does
@@ -650,6 +653,35 @@ def _told_of_end(db, request, user, call) -> None:
     push_notices.after_call_end(call)
 
 
+# A ring is looked at again once its time is up, a moment after: nobody may look at it otherwise.
+RING_CHECK_AFTER = calls.RING_SECONDS + 2
+
+
+def _after(seconds: float, fn, *args) -> None:
+    """``fn(*args)`` on a thread of its own once ``seconds`` have passed."""
+    timer = threading.Timer(seconds, fn, args)
+    timer.daemon = True
+    timer.start()
+
+
+def _end_if_unanswered(call_id, caller_id) -> None:
+    """A ring's time is up: a call still ringing is missed, and told and audited as any end, so the person rung gets
+    the missed call (its line in the conversation, its notice) even when no page of either person looks at the call
+    again. Nothing when it was answered, declined or cancelled. Never raises."""
+    from app.core import database
+    try:
+        with database.get_db_context() as db:
+            call = calls.end_unanswered(db, call_id)
+            if call is None:
+                return
+            db.commit()
+            caller = db.get(User, caller_id)
+            if caller is not None:
+                _told_of_end(db, None, caller, call)
+    except Exception as exc:  # noqa: BLE001 -- the call ends the next time a page looks at it
+        print(f"[CALLS] a ring's end could not be checked: {type(exc).__name__}")
+
+
 @router.get("/chat/calls/config")
 def call_config(current_user: User = Depends(get_current_user)):
     """Whether the caller may make and take calls, what the deployment allows in them, and the STUN servers (the
@@ -695,6 +727,7 @@ def start_call(conversation_id: uuid.UUID, body: CallStart, request: Request,
         for uid in rung.others:
             calls.nudge(uid, call, "ring", actor=current_user.id)
         push_notices.after_ring(call, rung.others)
+        _after(RING_CHECK_AFTER, _end_if_unanswered, call.id, current_user.id)
         # The caller's other tabs learn that this one is calling.
         calls.nudge(current_user.id, call, "ring", actor=current_user.id, device=body.device)
     out = {"call": calls.call_dict(call, current_user.id)}

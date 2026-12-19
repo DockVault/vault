@@ -516,6 +516,16 @@ def signal(db, me, call_id, device: str, data) -> Signal:
     return Signal(call, call.caller_id, call.caller_device, cleaned)
 
 
+def end_unanswered(db, call_id, now=None):
+    """End ``call_id`` when it still rings past RING_SECONDS (missed): the server's own look at a ring once its time
+    is up, for a call no page looks at again (the caller's tabs closed, the person rung away). The call when it
+    ended here, else None (answered, declined, cancelled or gone). Locked as every end."""
+    call = _locked_call(db, call_id)
+    if call is None or call.state != RINGING:
+        return None
+    return call if _expire(db, call, now) else None
+
+
 def live_for(db, me):
     """The calls ringing or going on for ``me`` now (a page opened while one rings shows it), and the calls found
     over, ended here (to be told and audited). Each one over is ended under its own lock, read again under it,

@@ -99,9 +99,9 @@ class FakeRedis:
 def push(room, monkeypatch):
     """ada, bob, cy, dee in a direct conversation (ada and bob, ``cid``) and a group (all four, ``gid``); notices on;
     every send recorded in ``sent`` (endpoint, notice, ttl, urgency) and answered from ``answer`` (SENT by default);
-    every job the routes hand over kept in ``jobs``. A call a job names counts as still ringing or going on (the
-    tests of that check put the real one back: ``real_call_going``); no back-off on any host is left from another
-    test."""
+    every job the routes hand over kept in ``jobs``, every look at a ring once its time is up in ``timers``. A call
+    a job names counts as still ringing or going on (the tests of that check put the real one back:
+    ``real_call_going``); no back-off on any host is left from another test."""
     w = room
     w.set(CALLS=True, CALL_VIDEO=True, GROUP_CALLS=True)
     w.redis = FakeRedis()
@@ -131,6 +131,9 @@ def push(room, monkeypatch):
     monkeypatch.setattr(group_calls, "nudge", lambda *a, **k: None)
     from app.api import chat_router
     monkeypatch.setattr(chat_router, "_charge", lambda user, limits: None)
+    # A ring's look once its time is up is kept, not started on a timer (the test of it runs it).
+    w.timers = []
+    monkeypatch.setattr(chat_router, "_after", lambda seconds, fn, *args: w.timers.append((seconds, fn, args)))
     # The server has been up for longer than a place in a group call may stay silent.
     monkeypatch.setattr(group_calls, "_STARTED", datetime(2000, 1, 1), raising=False)
     monkeypatch.setattr(group_calls, "_LAST_HEARD", None, raising=False)
@@ -1062,6 +1065,63 @@ def test_the_marks_of_a_calls_notices_last_only_as_long_as_the_call(push):
     assert lives == {"once:ring": pn.ONCE_RING_SECONDS, "once:missed": pn.ONCE_END_SECONDS,
                      "group:" + str(w.bob): pn.GROUP_START_EVERY, "once:group_missed": pn.ONCE_END_SECONDS}
     assert pn.ONCE_RING_SECONDS >= pn.TTL_RING and max(lives.values()) <= 300
+
+
+def _call_row(w, call_id) -> dict:
+    (row,) = _rows(w, "chat_calls", id=call_id)
+    return row
+
+
+def test_a_ring_nobody_looks_at_again_ends_missed_once_its_time_is_up_and_the_person_rung_is_told(push, monkeypatch):
+    """The caller's tabs closed and the person rung is away: no page looks at the call again. The server looks once
+    the ring's time is up, ends it missed (its line, its audit row, its end to both people's tabs) and the person
+    rung gets the missed call's notice, which replaces the ring's. Looked at again, nothing more happens; a call
+    answered in time is left as it is."""
+    from app.api import chat_router
+    from app.core import calls
+    w = push
+    later = w.timers
+    bob, _, _ = _device(w, w.bob)
+    with _db(w) as db:
+        out = chat_router.start_call(w.cid, chat_router.CallStart(kind="audio", device=TAB_A), None,
+                                     current_user=_me(db, w.ada), db=db)
+        call_id = uuid.UUID(json.loads(out.body)["call"]["id"])
+    ((seconds, check, args),) = later
+    assert calls.RING_SECONDS < seconds <= calls.RING_SECONDS + 5
+    _deliver(w)
+    w.jobs.clear()
+    check(*args)                                       # looked at too early: it still rings
+    assert _call_row(w, call_id)["state"] == "ringing" and w.jobs == []
+    with w.engine.begin() as c:                        # its time has passed
+        t = w.md.tables["chat_calls"]
+        c.execute(t.update().where(t.c.id == call_id)
+                  .values(created_at=_call_row(w, call_id)["created_at"] - timedelta(seconds=calls.RING_SECONDS + 1)))
+    check(*args)
+    row = _call_row(w, call_id)
+    assert (row["state"], row["outcome"]) == ("ended", "missed")
+    details = [a["details"] for a in _rows(w, "audit_logs", action="chat_call")]
+    assert [(json.loads(d) if isinstance(d, str) else d)["outcome"] for d in details] == ["missed"]
+    (job,) = w.jobs
+    assert (job.kind, job.recipients, job.call_id) == (pn.MISSED, (str(w.bob),), str(call_id))
+    _deliver(w)
+    assert [(n["body"], n["tag"]) for n in _to(w, bob)] == [("Incoming call", f"call-{call_id}"),
+                                                           ("Missed call", f"call-{call_id}")]
+    w.jobs.clear()
+    check(*args)
+    assert w.jobs == [] and len(_rows(w, "audit_logs", action="chat_call")) == 1
+    # Answered in time: the look once its time is up changes nothing.
+    later.clear()
+    with _db(w) as db:
+        chat_router.end_call(call_id, chat_router.CallDevice(device=TAB_A), None, current_user=_me(db, w.ada), db=db)
+    with _db(w) as db:
+        out = chat_router.start_call(w.cid, chat_router.CallStart(kind="audio", device=TAB_A), None,
+                                     current_user=_me(db, w.ada), db=db)
+        second = uuid.UUID(json.loads(out.body)["call"]["id"])
+    with _db(w) as db:
+        chat_router.answer_call(second, chat_router.CallDevice(device=TAB_B), current_user=_me(db, w.bob), db=db)
+    ((_s, check, args),) = later
+    check(*args)
+    assert _call_row(w, second)["state"] == "active"
 
 
 def test_the_readme_and_the_data_inventory_name_the_push_services_the_vault_sends_to():

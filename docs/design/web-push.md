@@ -28,7 +28,9 @@ Microsoft's for Edge on Windows).
     cannot ring the group's phones again and again.
   - A missed call: a two-person call the person did not answer (nobody answered, or the caller hung up first), and a
     group call that ended, to the members who never joined it and have not muted the group: "<name> · Missed call" /
-    "Missed group call". It replaces the incoming call's notice (same tag).
+    "Missed group call". It replaces the incoming call's notice (same tag). The server looks at each ring again once
+    its 45 seconds are up and ends it missed if it still rings, so the missed call is told even when no page of
+    either person looks at the call again (the caller's tabs closed, the person rung away).
   - Mute: a muted conversation gets no notice of its messages, of its group calls starting, or of a group call
     missed. A two-person call rings the person called whatever the mute, as their page does, and its missed call is
     told the same way.
