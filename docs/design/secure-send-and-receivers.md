@@ -724,7 +724,9 @@ vault (§3.3a), deleting a file or a folder of the vault, moving a file out of i
 (`vault_deleted`, `source_vault_deleted` for a move), and the web app leaves the vault, saying why. And by the
 expiry sweep after each run, for every ended link whose vault holds nothing: the run that deletes the last of a
 link's files deletes its vault; a vault emptied another way (SFTP, a link that expired with nothing in it, an upload
-refused as its link ended) goes at the next run. With file expiry switched off the sweep deletes none. A vault a
+refused as its link ended) goes at the next run. A run asks about at most 500 links, in the order of their ids
+from where the last run stopped, round again from the first, so vaults that stay each time they are asked (a hold)
+never keep the run from the others. With file expiry switched off the sweep deletes none. A vault a
 legal hold keeps anything of is never deleted (the database refuses it too), nor one a share (active, not expired)
 or a public link (neither revoked nor expired) still reaches, and nothing is deleted without the setting (the
 standard profile's default: an ended link's vault stays until its owner deletes it). On the standard profile, where

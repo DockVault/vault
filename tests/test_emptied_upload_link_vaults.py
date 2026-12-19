@@ -274,6 +274,30 @@ def test_a_vault_a_legal_hold_keeps_stays(mia, monkeypatch):
     _kept(mia, link, vault)
 
 
+def test_a_vault_kept_at_every_run_does_not_stop_the_sweep_reaching_the_vaults_after_it(mia, monkeypatch):
+    """A run asks about a limited number of links (here one): a vault a hold keeps each time it is asked, taken first
+    (the oldest link, and the first by id), does not stop the next run from reaching the one after it; the run after
+    that comes round to the held one again. Taken from the start at every run, the held vault was asked about every
+    time and the other never went."""
+    monkeypatch.setattr(emptied_link_vaults, "_last_asked", None)
+    held, other = sorted([_link(mia), _link(mia)])
+    for link_id, _vault in (held, other):
+        _end_link(mia.w, mia.id, {"id": str(link_id)}, "expired")
+    _change(mia.w, "receivers", held[0], created_at=datetime.utcnow() - timedelta(days=1))
+    monkeypatch.setattr(kept_tables, "vault_keeps", lambda db, vault_id: str(vault_id) == str(held[1]))
+    asked, real = [], emptied_link_vaults.remove_if_emptied
+
+    def _remove(db, receiver_id, **kw):
+        asked.append(str(receiver_id))
+        return real(db, receiver_id, **kw)
+    monkeypatch.setattr(emptied_link_vaults, "remove_if_emptied", _remove)
+    with mia.w.factory() as db:
+        assert [emptied_link_vaults.sweep(db, limit=1) for _ in range(3)] == [0, 1, 0]
+    assert asked == [str(held[0]), str(other[0]), str(held[0])], asked
+    _kept(mia, *held)
+    _went(mia, *other, by=None)
+
+
 @pytest.mark.parametrize("kept_days", [None, 7])
 def test_on_the_standard_profile_only_an_administrators_days_kept_delete_an_emptied_vault(
         people, monkeypatch, kept_days):  # noqa: F811 -- the fixture imported above

@@ -51,6 +51,7 @@ went with the vault (tests/test_emptied_upload_link_vaults_pg.py). The link's ro
 committed before it is seen, and keeps the link; one made after it waits for the deletion and finds no link. Read
 unlocked, an extension committed between the check and the deletion was answered as made, and the link went with its
 vault all the same."""
+import threading
 from datetime import datetime
 from typing import Optional
 
@@ -58,8 +59,12 @@ from app.core.safe_log import safe_event
 
 # The ``reason`` of the vault_deleted audit row.
 REASON = "upload_link_emptied"
-# The most vaults one run of the sweep deletes; the rest wait for the next run.
+# The most links one run of the sweep asks about; the rest wait for the next run.
 SWEEP_LIMIT = 500
+
+# The id of the last link the sweep asked about in this process: its next run goes on after it (sweep).
+_last_asked = None
+_last_asked_lock = threading.Lock()
 
 
 def applies(db) -> bool:
@@ -214,18 +219,31 @@ def remove_for_vault(db, vault_id, *, actor=None, ip_address: Optional[str] = No
 
 
 def sweep(db, now: Optional[datetime] = None, limit: int = SWEEP_LIMIT) -> int:
-    """Delete the vault of every link whose vault goes (_goes: the link has ended and its vault holds nothing), at most
-    ``limit`` (the oldest links first), each in a transaction of its own (remove_if_emptied, which asks again under
+    """Delete the vault of every link whose vault goes (_goes: the link has ended and its vault holds nothing), asking
+    about at most ``limit`` links a run, each in a transaction of its own (remove_if_emptied, which asks again under
     the vault's lock). Returns how many went. Nothing where what links receive is not kept after they end
-    (applies)."""
+    (applies).
+
+    The links are taken in the order of their ids, from after the last one the previous run of this process asked
+    about, and round again from the first once the last is passed. A vault that stays when asked (a legal hold keeps
+    it, or its deletion fails) is asked about again only once every other has had its turn: taken from the start each
+    time, as many such vaults as the limit stopped every run there, and the vaults after them never went."""
+    global _last_asked
     from app.core.models import Receiver
     now = now or datetime.utcnow()
+    limit = max(1, int(limit))
     try:
         goes = _goes(db, now)
         if goes is None:
             return 0
-        ids = [row[0] for row in (db.query(Receiver.id).filter(*goes)
-                                  .order_by(Receiver.created_at, Receiver.id).limit(max(1, int(limit))).all())]
+        with _last_asked_lock:
+            after = _last_asked
+        due = db.query(Receiver.id).filter(*goes).order_by(Receiver.id)
+        ids = [row[0] for row in (due if after is None else due.filter(Receiver.id > after)).limit(limit).all()]
+        if after is not None and len(ids) < limit:
+            ids += [row[0] for row in due.filter(Receiver.id <= after).limit(limit - len(ids)).all()]
     finally:
         db.rollback()
+    with _last_asked_lock:
+        _last_asked = ids[-1] if ids else None
     return sum(1 for receiver_id in ids if remove_if_emptied(db, receiver_id, now=now))
