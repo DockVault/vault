@@ -611,7 +611,8 @@ def test_a_file_sent_in_a_chat_keeps_the_id_it_pointed_at_on_every_row(place, mo
         def write_chunk(self, chunk):
             pass
 
-    def finalize(self, info, total, digest):
+    def finalize(self, info, total, digest, *, rename_on_clash):
+        assert rename_on_clash, "a copy takes a free name, so files of one name sent at once all arrive"
         made = m.File(id=copy, vault_id=target.vault_id, folder_id=target.shared_folder_id, name="terms.pdf",
                       original_name="terms.pdf", size_bytes=total, storage_path="z")
         self.db.add(made)
