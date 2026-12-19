@@ -233,8 +233,11 @@ def test_the_chats_text_says_what_a_main_vault_takes():
     assert "api._write_vault_grant(db, vault, user.id, size)" in main_vault
     # Under the personal profile it sets nothing aside: its size is the storage limit (main_vault_size), and the
     # owner's grant on it is left out of what they allocated (account_limits.unreserved_clause).
-    assert ("DEPLOYMENT_PROFILE=personal there are no rooms and no calls, and the main vault sets nothing aside: its "
-            "size is the person's storage limit, and what it stores counts toward it") in text
+    assert ("DEPLOYMENT_PROFILE=personal there are no rooms and no calls, and the main vault is the person's one "
+            "vault (a vault they already own alone becomes it) and sets nothing aside: its size is the person's "
+            "storage limit, and what it stores counts toward it") in text
+    assert "def adopt(" in main_vault and "def main_vault_counted(" in (
+        ROOT / "app" / "core" / "account_limits.py").read_text(encoding="utf-8")
     limits = (ROOT / "app" / "core" / "account_limits.py").read_text(encoding="utf-8")
     assert "def unreserved_clause(" in limits and "def unreserved_clause(" not in _at_source_floor(
         "app/core/account_limits.py")

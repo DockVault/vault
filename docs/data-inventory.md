@@ -1061,7 +1061,9 @@ Chats and each person's main vault:
   chat, who sent it, when and from which chat, shown beside the file in the recipient's Shared folder. The file
   itself is a copy in the recipient's main vault, a file like any other.
 - `default_vaults`, `system_folders`: which vault is a person's main vault (made the first time it is needed, named
-  after the person) and which of its folders is the fixed Shared folder. Ids only.
+  after the person; under `DEPLOYMENT_PROFILE=personal`, the one vault the person already had, when it is theirs
+  alone, taken as it is) and which of its folders is the fixed Shared folder (in a vault taken, a folder the person
+  had named Shared stays theirs, and the fixed one is "Shared (2)"). Ids only.
 - The audit log records a conversation started, people added to or removed from a group, someone leaving one, a
   message deleted for everyone, files sent in a chat (the number, the conversation and the message: no names) and a
   main vault made (`chat_conversation_started`, `chat_people_added`, `chat_person_removed`, `chat_left`,

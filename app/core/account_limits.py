@@ -22,7 +22,9 @@ again):
   up: live_link) does not count toward it, and counts again once its link ends (drop_vaults_counted): what the link
   receives counts toward the storage limit there, as everything stored in the person's vaults does. A link's create
   there is refused only to a person already past the count (more vaults counted than it), early and again under the
-  turn, so links ended one after another cannot add vaults past it.
+  turn, so links ended one after another cannot add vaults past it. The person's main vault (app/core/default_vault.py)
+  does not count, being the one vault the system gives everybody; under the personal profile it is the person's
+  one vault and counts (main_vault_counted).
 - Under the personal profile neither the main vault nor an upload link's vault sets anything aside from the person's
   storage (unreserved): what they store counts toward it, as everything stored in the person's vaults does, so a
   main vault the size of the whole storage leaves room for links, and a link leaves room for the person's files.
@@ -699,20 +701,29 @@ def live_link(now=None) -> tuple:
             or_(Receiver.max_uploads.is_(None), Receiver.upload_count < Receiver.max_uploads))
 
 
+def main_vault_counted() -> bool:
+    """Whether a person's main vault (app/core/default_vault.py) counts toward their vault count. Under the personal
+    profile it does: there the main vault is the person's one vault (made for them, or the one vault they had, taken
+    as it: default_vault.ensure), so they never hold a main vault beside a vault of their own unless their limit
+    allows two. Elsewhere it does not: it is the one vault the system gives everybody, beside what they may own."""
+    return not drop_vaults_counted()
+
+
 def owned_vaults(db, owner_id) -> int:
     """How many active vaults ``owner_id`` owns that count toward their vault count: every one but their main
-    vault (app/core/default_vault.py), the one the system gives everybody, and under the personal profile not the drop
-    vault of a live upload link (drop_vaults_counted, live_link). The vault of a link
-    revoked, expired or used up counts again; so does a drop vault whose link row is not yet written (its create
-    commits the vault first), until it is. So the vaults left out are about the cap on active links: two creates at
-    once can pass it together (it is asked before the owner's turn, and the link's row is written after its vault's
-    commit)."""
+    vault (app/core/default_vault.py), the one the system gives everybody; under the personal profile, where the main
+    vault is the person's one vault and counts (main_vault_counted), every one but the drop vault of a live upload
+    link (drop_vaults_counted, live_link). The vault of a link revoked, expired or used up counts again. The vaults
+    left out are about the cap on active links: two creates at once can pass it together (it is asked before the
+    owner's turn); a link's vault and its row are written in one transaction, so no drop vault stands without the
+    row that leaves it out."""
     from sqlalchemy import exists, select
     from app.core.models import DefaultVault, Receiver, Vault
-    query = db.query(Vault).filter(Vault.owner_id == owner_id, Vault.is_active == True,  # noqa: E712
-                                   ~Vault.id.in_(select(DefaultVault.vault_id)))
-    if not drop_vaults_counted():
+    query = db.query(Vault).filter(Vault.owner_id == owner_id, Vault.is_active == True)  # noqa: E712
+    if main_vault_counted():
         query = query.filter(~exists().where(Receiver.vault_id == Vault.id, *live_link()))
+    else:
+        query = query.filter(~Vault.id.in_(select(DefaultVault.vault_id)))
     return query.count()
 
 

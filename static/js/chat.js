@@ -157,9 +157,12 @@
         recipient_gone: 'The account is no longer active.',
         source_gone: 'The file is no longer there, or the sender can no longer read it.',
         no_room: 'There was no room for it in the main vault.',
-        zk_required: 'Accounts here must use zero-knowledge vaults, which cannot receive files from a chat yet.',
+        zero_knowledge_required: 'This account may only have zero-knowledge vaults, which cannot receive files '
+            + 'from a chat yet.',
         no_storage: 'There was no room for a main vault.',
         not_allowed: 'This account may not have a main vault.',
+        one_vault_not_adoptable: 'This account has no main vault to receive files in.',
+        vault_limit: 'This account has no main vault to receive files in.',
         interrupted: 'The delivery was cut short. Ask for it to be sent again.',
         error: 'The file could not be delivered.',
     };

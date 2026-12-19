@@ -79,8 +79,9 @@ SUMMARY = {
         "their vault limit, but its size comes out of their storage limit: 10 GB, or what is left of it when that is "
         "less but at least 1 GB. They can make it smaller. Secure rooms are there too, but only administrators, and whoever "
         "they give the permission to, can make one. Calls are off until an administrator turns them on. Under "
-        "DEPLOYMENT_PROFILE=personal there are no rooms and no calls, and the main vault sets nothing aside: its size "
-        "is the person's storage limit, and what it stores counts toward it."),
+        "DEPLOYMENT_PROFILE=personal there are no rooms and no calls, and the main vault is the person's one vault (a "
+        "vault they already own alone becomes it) and sets nothing aside: its size is the person's storage limit, and "
+        "what it stores counts toward it."),
     "host-tools-need-the-new-checkout": (
         "An update by image changes the vault's image only. Encrypted connections to the database and the cache, the "
         "command python dockvault.py tls, and the call relay (for calls between networks) need this checkout at "

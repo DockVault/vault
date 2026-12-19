@@ -6,6 +6,16 @@ files people send them land (with who sent each, ``shared_items``). The folder c
 from the web or over SFTP (refusal_for_folder), and the default vault cannot be deleted (it can be renamed). The default vault is not counted against the person's vault limit: it is the one
 vault the system gives everybody.
 
+Under the personal profile (account_limits.main_vault_counted) the main vault is the person's one vault, and counts:
+a person who already owns exactly one vault (an upload link's aside) has it taken as their main vault, when it is
+theirs alone to take (adoptable: Standard, without a password of its own, shared with nobody, not an upload link's),
+its Shared folder and its record written in the transaction and under the turns a new one is made in (adopt). A
+folder named Shared already at its root stays the person's own: the fixed one gets the first free name, "Shared
+(2)" and on. One that cannot be taken leaves the person without a main vault (NOT_ADOPTABLE), unless their vault
+count has room for another, which is then made; so does a person past their vault count (VAULT_LIMIT). There the
+main vault sets nothing aside from the person's storage (account_limits.unreserved): its size is their storage
+limit (main_vault_size), and follows a change of it (follow_storage_limit).
+
 No default vault is made where the person may not have a Standard vault (the deployment's types, or a
 zero-knowledge requirement that applies to them), nor when their storage budget has no room for one: the answer
 says why (Unavailable.reason), and nothing is sent to them.
@@ -27,11 +37,16 @@ ZK_REQUIRED = "zero_knowledge_required"
 NO_STORAGE = "no_storage"
 NOT_ALLOWED = "not_allowed"
 GONE = "recipient_gone"      # as a file that could not be delivered names it (app/core/chat.py)
+NOT_ADOPTABLE = "one_vault_not_adoptable"
+VAULT_LIMIT = "vault_limit"
 REASONS = {
     ZK_REQUIRED: "This account may only have zero-knowledge vaults, so it has no main vault to receive files in.",
     NO_STORAGE: "This account's storage has no room for a main vault.",
     NOT_ALLOWED: "This account cannot have a main vault.",
     GONE: "This account no longer exists.",
+    NOT_ADOPTABLE: ("This account's one vault cannot be its main vault (it is shared, has a password of its own or "
+                    "is zero-knowledge), so it has no main vault to receive files in."),
+    VAULT_LIMIT: "This account is at its limit of vaults, so it has no main vault to receive files in.",
 }
 
 FOLDER_REFUSAL = "The {name} folder of a main vault cannot be renamed, moved or deleted."
@@ -232,6 +247,10 @@ def _ensured(db, user, *, ip_address=None, via=None) -> Default:
             raise Unavailable(ZK_REQUIRED)
         if vault_type != "standard":
             raise Unavailable(ZK_REQUIRED)
+        if account_limits.main_vault_counted():
+            # The person's one vault: taken when they have it, else made, as their vault count allows.
+            found = adopt(db, service, user)
+    if found is None:
         # Under the personal profile the main vault sets nothing aside from the person's storage
         # (account_limits.unreserved): its size is their storage limit, and no budget is asked.
         reserves = not account_limits.unreserved()
@@ -249,6 +268,14 @@ def _ensured(db, user, *, ip_address=None, via=None) -> Default:
             _turn(db, user_id)
             if find(db, user.id) is not None:
                 raise _AlreadyMade()
+            if account_limits.main_vault_counted():
+                try:
+                    if _choose(db, user) is not None:
+                        # A vault of the person's own came meanwhile: it is taken, not a second one made.
+                        raise _AlreadyMade()
+                except Unavailable:
+                    db.rollback()
+                    raise
             if not reserves:
                 return
             try:
@@ -271,6 +298,8 @@ def _ensured(db, user, *, ip_address=None, via=None) -> Default:
         except _AlreadyMade:
             db.rollback()
         found = find(db, user.id)
+        if found is None and account_limits.main_vault_counted():
+            found = adopt(db, service, user)
     if found is not None and not found.shared_folder_id:
         # A main vault without its fixed folder, as one made before the two were written together can be.
         _complete(db, service, user)
@@ -322,17 +351,30 @@ def follow_storage_limit(db, user) -> None:
                            .filter(VaultStorageGrant.vault_id == vault.id).scalar() or 0)
 
 
-def _add_fixed_folders(db, service, vault, user) -> None:
+def _add_fixed_folders(db, service, vault, user, reuse: bool = True) -> None:
     """The fixed folders ``vault`` does not have yet, each with the record that marks it, in the caller's transaction
-    and under the turns it holds. A folder at the root with the name already is the one marked."""
+    and under the turns it holds. With ``reuse`` (a vault the system made), a folder at the root with the name already
+    is the one marked. Without (a vault of the person's own, taken as their main vault), a folder of that name is the
+    person's, with what they put in it, and stays theirs to rename and delete: the fixed one gets the first free name,
+    "Shared (2)" and on."""
     from app.core.models import SystemFolder
     marked = {role for (role,) in db.query(SystemFolder.role).filter(SystemFolder.vault_id == vault.id).all()}
     for role in ROLES:
         if role in marked:
             continue
-        folder = _root_folder_named(db, vault.id, FOLDER_NAMES[role]) \
-            or service.add_root_folder(vault, FOLDER_NAMES[role], user)
+        folder = _root_folder_named(db, vault.id, FOLDER_NAMES[role]) if reuse else None
+        if folder is None:
+            folder = service.add_root_folder(vault, free_root_name(db, vault.id, FOLDER_NAMES[role]), user)
         db.add(SystemFolder(folder_id=folder.id, vault_id=vault.id, role=role))
+
+
+def free_root_name(db, vault_id, name: str) -> str:
+    """``name``, else "``name`` (2)", "(3)" and on: the first no folder at the root of ``vault_id`` has."""
+    candidate, n = name, 1
+    while _root_folder_named(db, vault_id, candidate) is not None:
+        n += 1
+        candidate = f"{name} ({n})"
+    return candidate
 
 
 def _complete(db, service, user) -> None:
@@ -349,6 +391,98 @@ def _complete(db, service, user) -> None:
     if vault is not None:
         _add_fixed_folders(db, service, vault, user)
     db.commit()
+
+
+def _own_vaults(db, user_id) -> list:
+    """The active vaults ``user_id`` owns that could be their one vault: every one but an upload link's (a
+    ``receivers`` row wraps it) and a secure room's."""
+    from sqlalchemy import exists
+    from app.core.models import Receiver, Vault
+    return (db.query(Vault).filter(Vault.owner_id == user_id, Vault.is_active == True,  # noqa: E712
+                                   Vault.room_id.is_(None), ~exists().where(Receiver.vault_id == Vault.id))
+            .order_by(Vault.created_at).all())
+
+
+def adoptable(db, vault, user_id) -> bool:
+    """Whether ``vault`` may be taken as ``user_id``'s main vault: theirs, active, Standard, without a password of its
+    own, not an upload link's or a secure room's, and shared with nobody (no member, no group, no share that is
+    active, no public link that is not revoked)."""
+    from datetime import datetime
+    from sqlalchemy import or_, select
+    from app.core.models import PublicLink, Receiver, Share, vault_group_access, vault_members
+    if (vault is None or vault.owner_id != user_id or not vault.is_active or (vault.type or "standard") != "standard"
+            or vault.password_hash or vault.room_id is not None):
+        return False
+    if db.query(Receiver.id).filter(Receiver.vault_id == vault.id).first() is not None:
+        return False
+    if db.execute(select(vault_members.c.user_id).where(vault_members.c.vault_id == vault.id).limit(1)).first():
+        return False
+    if db.execute(select(vault_group_access.c.group_id).where(vault_group_access.c.vault_id == vault.id)
+                  .limit(1)).first():
+        return False
+    now = datetime.utcnow()
+    if (db.query(Share.id).filter(Share.vault_id == vault.id, Share.status == "active", Share.expires_at > now)
+            .first() is not None):
+        return False
+    return (db.query(PublicLink.id).filter(PublicLink.vault_id == vault.id, PublicLink.revoked == False,  # noqa: E712
+                                           or_(PublicLink.expires_at.is_(None), PublicLink.expires_at > now))
+            .first() is None)
+
+
+def _choose(db, user):
+    """Under the personal profile, with no main vault: the person's one vault to take (adoptable), or None to make a
+    new one; raises Unavailable when neither. A person with no vault of their own gets a new one, as everybody did
+    before it counted (the vault of an upload link that has ended may then put them past their count, which stops
+    new links, not the main vault). One whose one vault cannot be taken, or who owns several, gets a new one only
+    when their vault count has room for it (NOT_ADOPTABLE, VAULT_LIMIT). Read under the turns adopt takes."""
+    from app.api import api_server as api
+    from app.core import account_limits
+    own = _own_vaults(db, user.id)
+    if not own:
+        return None
+    if len(own) == 1 and adoptable(db, own[0], user.id):
+        return own[0]
+    if account_limits.recheck_vault_count(db, user, lambda: api._vault_count_limits(db, user)) is None:
+        return None
+    raise Unavailable(NOT_ADOPTABLE if len(own) == 1 else VAULT_LIMIT)
+
+
+def adopt(db, service, user) -> Optional[Default]:
+    """Under the personal profile: the person's one vault taken as their main vault, when they have one to take
+    (_choose). In one transaction, under the turns and in the order a new one is made in: the person's turn at their
+    vaults (account_limits.take_vault_turn), their account read again, their turn at their main vault (_turn), the
+    main vault looked for again, the vault chosen, then its record, its Shared folder and that folder's record, and
+    the owner's grant set to their storage limit (main_vault_size: it sets nothing aside), and one commit. Returns
+    the main vault, None when a new one is to be made (the turns let go), or raises Unavailable."""
+    from app.core import account_limits
+    from app.core.models import DefaultVault, Vault
+    user_id = user.id
+    try:
+        account_limits.take_vault_turn(db, user_id)
+        if _account_gone(db, user_id):
+            raise Unavailable(GONE)
+        _turn(db, user_id)
+        found = find(db, user_id)
+        if found is None:
+            chosen = _choose(db, user)
+            if chosen is None:
+                db.rollback()
+                return None
+            vault = db.query(Vault).filter(Vault.id == chosen.id).populate_existing().with_for_update().first()
+            if vault is None or not adoptable(db, vault, user_id):
+                db.rollback()
+                raise Unavailable(NOT_ADOPTABLE)
+            db.add(DefaultVault(user_id=user_id, vault_id=vault.id))
+            _add_fixed_folders(db, service, vault, user, reuse=False)
+            size = main_vault_size(db, user)
+            if size is not None:
+                from app.api import api_server as api
+                api._write_vault_grant(db, vault, user_id, size)
+        db.commit()
+    except Unavailable:
+        db.rollback()
+        raise
+    return find(db, user_id)
 
 
 class _AlreadyMade(Exception):

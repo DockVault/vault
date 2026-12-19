@@ -603,8 +603,10 @@ def test_the_readme_and_the_env_example_say_a_live_links_vault_is_beside_the_one
         return " ".join(line.lstrip("# ").strip() for line in text.splitlines())
     readme = words((ROOT / "README.md").read_text(encoding="utf-8"))
     example = words((ROOT / ".env.example").read_text(encoding="utf-8"))
-    assert ("under `DEPLOYMENT_PROFILE=personal` the vault of a live upload link is not counted among them, so it "
-            "exists beside the vaults counted") in readme
+    assert ("under `DEPLOYMENT_PROFILE=personal` their main vault, where files sent to them in a chat land, is one "
+            "of them") in readme
+    assert ("there the vault of a live upload link is not counted among them, so it exists beside the vaults "
+            "counted") in readme
     assert ("it counts again once the link is revoked, expires or is used up, and a person whose vaults then count "
             "past their limit makes no new link until they delete enough of them to be back at their limit") in readme
     assert ("there `--vaults 0` stops ordinary vaults at once, and upload links only once one has ended: to stop "
