@@ -1708,6 +1708,52 @@ def test_leaving_a_call_goes_through_while_the_limits_cannot_be_counted(team, mo
     assert e.value.status_code == 503 and _in(w, call_id) == [str(w.ada)]
 
 
+def test_beginning_to_show_a_screen_is_counted_as_a_join_is_and_stopping_as_a_word_that_the_tab_is_there(
+        team, monkeypatch):
+    """Each begin writes an audit row, so it is counted against the same few a minute as a start or a join; a stop
+    writes none, and is counted with the tab's words that it is there."""
+    from app.api import chat_router
+    from app.core import calls
+    w = team
+    route, _rows, _sent = _routes(w, monkeypatch)
+    route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("adaa")), who=w.ada)
+    call_id = _in_call(w)
+    counted = []
+    monkeypatch.setattr(chat_router, "_charge", lambda user, limits, **kw: counted.append((limits, kw)) or True)
+    for on in (True, False):
+        route(chat_router.group_call_screen, call_id, chat_router.GroupScreen(device=tab("adaa"), on=on), who=w.ada)
+    assert counted == [(calls.CALL_LIMIT, {}), (calls.ALIVE_LIMIT, {"frees": True})]
+
+
+def test_while_the_limits_cannot_be_counted_a_screen_shown_can_still_stop_but_none_can_begin(team, monkeypatch):
+    """The store that keeps the request counts is away. ada, showing her screen, stops: it goes through (refusing it
+    would only keep her shown as showing one), and the call shows nobody. bob's begin is refused (503) and he shows
+    nothing."""
+    from fastapi import HTTPException
+    from app.api import chat_router
+    from app.core import rate_limiter as rl
+    w = team
+    charge = chat_router._charge
+    route, _rows, _sent = _routes(w, monkeypatch)
+    route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("adaa")), who=w.ada)
+    call_id = _in_call(w)
+    route(chat_router.join_group_call, call_id, chat_router.CallDevice(device=tab("bobb")), who=w.bob)
+    route(chat_router.group_call_screen, call_id, chat_router.GroupScreen(device=tab("adaa"), on=True), who=w.ada)
+    assert _sharing(w, w.bob, call_id) == str(w.ada)
+    monkeypatch.setattr(chat_router, "_charge", charge)
+
+    def away(*a, **kw):
+        if kw.get("fail_open", True):
+            return True, 0, 0
+        raise rl.RateLimiterUnavailable("away")
+    monkeypatch.setattr(rl.rate_limiter, "check_rate_limit", away)
+    route(chat_router.group_call_screen, call_id, chat_router.GroupScreen(device=tab("adaa"), on=False), who=w.ada)
+    assert _sharing(w, w.bob, call_id) is None and not _shown(w, call_id)
+    with pytest.raises(HTTPException) as e:
+        route(chat_router.group_call_screen, call_id, chat_router.GroupScreen(device=tab("bobb"), on=True), who=w.bob)
+    assert e.value.status_code == 503 and not _shown(w, call_id)
+
+
 def test_a_leave_while_the_limits_cannot_be_counted_ends_only_that_place(team, monkeypatch):
     """The store that keeps the request counts has been away for a minute: every tab's word that it is there was
     refused meanwhile, so all three places look silent. bob closes his tab. His leave still goes through, but it ends

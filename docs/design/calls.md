@@ -280,7 +280,7 @@ share ends with the place (Leave, the tab closed, moved to another tab, silent f
 suspended, the call ended), when its person stops it, when the browser's own Stop ends the capture, and when the
 setting is turned off (the tab's next word that it is there learns it); an ended place keeps no time a screen was shown
 from. A place taken up again after it went silent shows no screen until its page asks again, so someone who began
-showing theirs meanwhile keeps their turn. Only the people in the call are told who
+showing theirs meanwhile keeps their turn. Beginning is counted as a start or a join is (each writes an audit row). Only the people in the call are told who
 shows a screen. Phones watch: the button is not shown where the browser cannot capture a screen.
 
 The screen takes the camera's place on each connection rather than going beside it, so each person still sends one

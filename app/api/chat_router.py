@@ -1045,9 +1045,13 @@ def group_call_screen(call_id: uuid.UUID, body: GroupScreen, request: Request,
     """This tab begins (``on``) or stops showing its screen in the group call: one person at a time, refused while
     someone else shows theirs (naming them) or while showing a screen is turned off. Asked once the person has chosen
     a screen (browsers ask which only within the press); a refused person's choice is let go by the page. The screen
-    goes between the browsers; the others learn it from the sharer's page. Stopping goes through while the counts
+    goes between the browsers; the others learn it from the sharer's page. Beginning is counted as a start or a join
+    is (each writes an audit row); stopping as a tab's word that it is there, and it goes through while the counts
     cannot be kept, as a leave does."""
-    _charge(current_user, calls.ALIVE_LIMIT, frees=not body.on)
+    if body.on:
+        _charge(current_user, calls.CALL_LIMIT)
+    else:
+        _charge(current_user, calls.ALIVE_LIMIT, frees=True)
     try:
         call = group_calls.share(db, current_user, call_id, body.device, body.on, ip=_ip(request))
     except chat.ChatError as exc:
