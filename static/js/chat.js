@@ -1452,8 +1452,9 @@
                 mine && m.kind === 'text' && this.mayEdit(m) && { label: 'Edit', icon: 'edit', run: () => this.startEdit(m) },
                 files.length === 1 && files[0].can_download !== false
                     && { label: 'Download', icon: 'download', run: () => downloadAttachment(files[0].id) },
-                files.length === 1 && { label: files[0].state === 'delivered' ? 'Show in Shared' : 'Show in its vault',
-                    icon: 'folder', run: () => openFile(files[0].id, {}) },
+                // Where the card says it is: a received copy moved out of Shared is in its vault.
+                files.length === 1 && { label: files[0].state === 'delivered' && files[0].in_shared
+                    ? 'Show in Shared' : 'Show in its vault', icon: 'folder', run: () => openFile(files[0].id, {}) },
                 m.kind === 'text' && { label: 'Delete…', icon: 'trash', danger: true, run: () => deleteMessage(this.id, m) },
             ];
         }

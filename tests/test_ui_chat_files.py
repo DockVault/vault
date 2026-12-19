@@ -702,6 +702,15 @@ def _names_in(c, vault_id, folder_id):
     return {i["name"]: i["id"] for i in c.get(f"/vaults/{vault_id}/files", params={"folder_id": folder_id}).json()["items"]}
 
 
+def _menu_goes_to(page: Page, text, where):
+    """The message's More menu (a right click on its text) names where its file is, as the card does."""
+    page.locator(".chat-main .chat-text", has_text=text).click(button="right")
+    menu = page.locator(".chat-menu")
+    expect(menu.locator(".chat-menu-item", has_text="Show in")).to_have_text(where)
+    page.keyboard.press("Escape")
+    expect(menu).to_have_count(0)
+
+
 def test_a_received_copy_moved_to_a_folder_keeps_its_card(page: Page, pair, admin, errors):
     ada, bob = pair
     ada_c, bob_c = _client(ada), _client(bob)
@@ -722,6 +731,7 @@ def test_a_received_copy_moved_to_a_folder_keeps_its_card(page: Page, pair, admi
     _open_conversation(page, cid)
     card = page.locator(".chat-main .chat-file.is-delivered", has_text="plan.txt")
     expect(card).to_contain_text("in your Shared folder")
+    _menu_goes_to(page, "the plan", "Show in Shared")
     card.locator('.chat-file-btn[title="Move to a folder…"]').click()
     picker = page.locator("#chat-picker-modal")
     expect(picker).to_be_visible()
@@ -743,6 +753,7 @@ def test_a_received_copy_moved_to_a_folder_keeps_its_card(page: Page, pair, admi
     expect(preview.locator("#file-preview-go")).to_contain_text("Show in its vault")
     preview.locator(".modal-close").click()
     expect(card.locator('.chat-file-btn[aria-label="Show in its vault"]')).to_have_count(1)
+    _menu_goes_to(page, "the plan", "Show in its vault")                      # the message's menu says so too
 
     # After a reload, and on the Files tab's own move back into Shared, the card says where the copy is.
     page.reload()
@@ -750,6 +761,7 @@ def test_a_received_copy_moved_to_a_folder_keeps_its_card(page: Page, pair, admi
     expect(card).to_be_visible()
     expect(card).not_to_contain_text("in your Shared folder")
     expect(card.locator('.chat-file-btn[aria-label="Show in its vault"]')).to_have_count(1)
+    _menu_goes_to(page, "the plan", "Show in its vault")
     moved = bob_c.post(f"/vaults/{main}/files/{copy['file_id']}/move",
                        json={"dest_vault_id": main, "dest_folder_id": shared, "replace_same_name": False})
     assert moved.status_code == 200, moved.text
@@ -757,6 +769,7 @@ def test_a_received_copy_moved_to_a_folder_keeps_its_card(page: Page, pair, admi
     _open_conversation(page, cid)
     expect(card).to_contain_text("in your Shared folder")
     expect(card.locator('.chat-file-btn[aria-label="Show in Shared"]')).to_have_count(1)
+    _menu_goes_to(page, "the plan", "Show in Shared")
 
     # Someone who may not delete files may not move them either (the vault's move needs it): no Move is offered.
     expect(card.locator('.chat-file-btn[title="Move to a folder…"]')).to_have_count(1)
