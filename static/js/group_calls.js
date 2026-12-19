@@ -530,6 +530,11 @@
             // the tab is there say so): every connection of this call made from then on goes through the relay,
             // whatever the settings read later say (or while they are read again).
             relayOnly: !!cfg.relay_only,
+            // The stream the voice goes out in to everyone, apart from the picture's (local). A browser keeps the
+            // sound and the picture of one stream in step: on a slow upload the picture waits to be sent, and the
+            // voice waited with it, late by as long. In a call the voice comes first; the picture may show a moment
+            // after it.
+            voice: new MediaStream(),
         };
         G.call = call;
         renderBars(call.conversationId);           // Leave, at once: the browser may take a while to ask
@@ -789,7 +794,9 @@
             const track = kind === 'audio' ? mic : (kind === 'video' ? (pictures ? pic : null) : null);
             if (!kind || t.stopped || t.currentDirection === 'stopped') continue;
             if (t.sender.track !== track) { try { await t.sender.replaceTrack(track); } catch (_) { /* gone */ } }
-            if (track && typeof t.sender.setStreams === 'function') { try { t.sender.setStreams(call.local); } catch (_) { /* older browser */ } }
+            if (track && typeof t.sender.setStreams === 'function') {
+                try { t.sender.setStreams(kind === 'audio' ? call.voice : call.local); } catch (_) { /* older browser */ }
+            }
             t.direction = (kind === 'video' ? pictures : !!track) ? 'sendrecv' : 'recvonly';
             if (kind === 'video' && pictures) limitPicture(call, t.sender, peer);
         }
@@ -866,7 +873,7 @@
             peer.offerer = true;
             const mic = call.local.getAudioTracks()[0];
             // No microphone left (unplugged, and the browser has no other one): a sound line that only receives.
-            pc.addTransceiver(mic || 'audio', mic ? { direction: 'sendrecv', streams: [call.local] } : { direction: 'recvonly' });
+            pc.addTransceiver(mic || 'audio', mic ? { direction: 'sendrecv', streams: [call.voice] } : { direction: 'recvonly' });
             // A picture line open both ways while pictures are allowed (video calls or showing a screen on: the
             // server refuses an offer that sends one while both are off), with the camera or the screen shown on it,
             // or nothing yet.

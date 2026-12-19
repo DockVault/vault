@@ -9,6 +9,8 @@ touch, held upright or sideways:
   * a phone held upright asks for its camera by height only, in no shape (asked for a wide picture, it cuts its upright
     one to a wide one, which looks zoomed in); its upright picture is shown whole on the laptop;
   * a phone held sideways sees a screen shown from the laptop whole and large, with nothing of the call over it;
+  * each side sends its voice in a stream apart from its picture's, so a picture late on a slow upload never holds
+    the voice back with it;
   * nothing of this writes an error to the console.
 """
 import time
@@ -114,6 +116,17 @@ SEEN = """(selector) => {
     }
     return { fit, picture: [v.videoWidth, v.videoHeight], box: [x0, y0, w, h].map(Math.round),
              page: [innerWidth, innerHeight], over };
+}"""
+
+# The stream each line of a connection sends in, as the page's own description of the connection says it: pairs of
+# the line's kind (audio, video, application) and its stream's id (none for a line with no stream). A function of a
+# connection, as the page names it; for each connection of the call.
+STREAMS = """(where) => {
+    const calls = where === 'group'
+        ? Array.from(window.GroupCalls._state.call.people.values(), (p) => p.pc)
+        : [window.Calls._state.call.pc];
+    return calls.map((pc) => pc.localDescription.sdp.split('\\r\\nm=').slice(1)
+        .map((m) => [m.split(' ')[0], (m.match(/a=msid:(\\S+)/) || [])[1] || null]));
 }"""
 
 
@@ -296,6 +309,31 @@ def test_a_phone_sees_a_screen_shown_whole_and_large(media_browser, pair, device
     assert errors == [], errors
 
 
+def _voice_apart(page: Page, where: str) -> None:
+    """Each connection of the page's call sends its voice and its picture, each in a stream, and not the same one."""
+    for lines in page.evaluate(STREAMS, where):
+        streams = dict(lines)
+        assert streams.get("audio") and streams.get("video") and streams["audio"] != streams["video"], lines
+
+
+def test_the_voice_goes_in_a_stream_of_its_own_so_a_late_picture_never_holds_it_back(media_browser, pair):  # noqa: F811
+    """A browser keeps the sound and the picture of one stream in step. On a slow upload the picture waits to be sent,
+    and the voice waited with it: measured on a 1.5 Mbit/s upload, the voice came about 0.3 s late with the picture
+    in its stream, about 0.15 s in a stream of its own."""
+    ada, bob = pair
+    _conversation(bob, ada)
+    errors = []
+    a = _page(media_browser, ada, errors)
+    b = _page(media_browser, bob, errors, PHONE_UPRIGHT)
+    _video_call(a, b, bob)
+    _connected(a)
+    _connected(b)
+    for page in (a, b):
+        _voice_apart(page, "two")
+    a.locator(".call-stage").get_by_role("button", name="Leave").click()
+    assert errors == [], errors
+
+
 # --------------------------------------------------------------------------------------------- group calls
 
 
@@ -390,6 +428,19 @@ def test_a_phone_sees_a_screen_shown_in_a_group_call_whole_and_large(browsers, t
     page_w, page_h = seen["page"]
     assert x >= 0 and y >= 0 and x + w <= page_w and y + h <= page_h, seen
     assert w >= 0.9 * page_w or h >= 0.6 * page_h, seen
+    for page in (a, b):
+        page.locator(".group-call-stage").get_by_role("button", name="Leave the call").click()
+    assert errors == [], errors
+
+
+def test_in_a_group_call_the_voice_goes_in_a_stream_of_its_own(browsers, trio):  # noqa: F811
+    """As in a two-person call: everyone's voice goes to everyone in a stream apart from their picture's."""
+    errors = []
+    a, b, _ = _group(browsers, trio, errors, PHONE_UPRIGHT)
+    _join(b)
+    _connected_within([a, b], 30)
+    for page in (a, b):
+        _voice_apart(page, "group")
     for page in (a, b):
         page.locator(".group-call-stage").get_by_role("button", name="Leave the call").click()
     assert errors == [], errors

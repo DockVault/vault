@@ -272,6 +272,10 @@
             pendingRemote: [], startedAt: 0, answeredAt: null, timers: [], muted: false, camOn: false, sharing: false,
             peerState: { mic: true, cam: false, screen: false }, restarted: false, ready: null,
             quality: null, lowered: false, offerSent: false,
+            // The stream the voice goes out in, apart from the picture's (local). A browser keeps the sound and the
+            // picture of one stream in step: on a slow upload the picture waits to be sent, and the voice waited with
+            // it, late by as long. In a call the voice comes first; the picture may show a moment after it.
+            voice: new MediaStream(),
         }, o);
     }
 
@@ -450,7 +454,7 @@
         call.ready = (async () => {
             const pc = makePeer(call);
             const mic = call.local.getAudioTracks()[0];
-            pc.addTransceiver(mic, { direction: 'sendrecv', streams: [call.local] });
+            pc.addTransceiver(mic, { direction: 'sendrecv', streams: [call.voice] });
             if (pictureAllowed()) pc.addTransceiver(call.cam || 'video', { direction: 'sendrecv', streams: [call.local] });
             else pc.addTransceiver('video', { direction: 'recvonly' });
             const offer = await pc.createOffer();
@@ -658,7 +662,7 @@
                     const mic = call.local.getAudioTracks()[0];
                     for (const t of call.pc.getTransceivers()) {
                         const k = t.receiver && t.receiver.track && t.receiver.track.kind;
-                        if (k === 'audio') { await t.sender.replaceTrack(mic); t.sender.setStreams && t.sender.setStreams(call.local); t.direction = 'sendrecv'; }
+                        if (k === 'audio') { await t.sender.replaceTrack(mic); t.sender.setStreams && t.sender.setStreams(call.voice); t.direction = 'sendrecv'; }
                         if (k === 'video' && pictureAllowed()) { await t.sender.replaceTrack(call.cam || null); t.sender.setStreams && t.sender.setStreams(call.local); t.direction = 'sendrecv'; }
                         if (k === 'video' && !pictureAllowed()) t.direction = 'recvonly';
                     }
