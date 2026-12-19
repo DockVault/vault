@@ -90,7 +90,9 @@ the room's frames), which of them still have a sign-in (session standing, `until
 names, and then for each person the "in front" mark and the once-a-minute and once-a-call marks in the cache. That
 session is closed before the first send: no database transaction is held while a push service is called. Before each
 send the administrator's switch is read again, and an incoming call's notice (or a group call's start) goes only
-while it is younger than its time to live and its call still rings (or still goes on). A push service that answers
+while it is younger than its time to live and its call still rings (or still goes on). A long fan-out reads its
+devices again once a second has passed since the last read (or 20 sends): a device signed out or revoked meanwhile
+is not sent to, and one whose sign-in ended meanwhile gets the notice without names. A push service that answers
 429 for a device is left alone for that device for the wait it asks for (Retry-After), or else for a wait that
 doubles from 30 seconds; either way for at most 10 minutes, so a service that asks for more cannot hold a call for
 longer. The service's other devices are still sent to: one device's limit holds back no one else's ring. Only when

@@ -561,6 +561,38 @@ def test_after_its_token_ends_a_device_gets_notices_without_names_until_the_rene
     assert job.run(p).deleted == 1 and _devices(w, w.bob) == []
 
 
+def test_a_long_fan_out_reads_its_devices_again_so_a_sign_out_meanwhile_is_not_sent_to(push, monkeypatch):
+    """A group's notice goes to many devices, and a slow push service makes that take seconds: a device signed out
+    meanwhile (the person asked) gets nothing, and one whose sign-in ended meanwhile gets the notice without names,
+    whatever the plan read at the start."""
+    w = push
+    clock = [1000.0]
+    monkeypatch.setattr(pn, "_monotonic", lambda: clock[0])
+    devices = {who: _device(w, who) for who in (w.bob, w.cy, w.dee)}
+    first, later_ones = [], []
+
+    def slow(sub, body, **kw):
+        if not first:
+            first.append(sub.endpoint)
+            left = sorted(((b, sid) for b, sid, _t in devices.values() if b.endpoint != sub.endpoint),
+                          key=lambda pair: pair[0].endpoint)
+            (signed_out, signed_out_sid), (ended, ended_sid) = ((b, sid) for b, sid in left)
+            later_ones.extend([signed_out, ended])
+            with _db(w) as db:
+                pn.forget_session(db, signed_out_sid)                       # an asked sign-out, as it happens
+                pn.end_unasked(db, ended_sid)                               # the page found its sign-in ended
+                db.commit()
+        clock[0] += 2                                                       # the push service is slow
+        return w.send(sub, body, **kw)
+
+    pn.deliver(pn.Job(pn.MESSAGE, str(w.gid), str(w.ada), (str(w.bob), str(w.cy), str(w.dee))), send=slow)
+    signed_out, ended = later_ones
+    assert [(n["title"], n["body"]) for e, n, *_ in w.sent if e == first[0]] == [("ada", "New message in a group")]
+    assert _to(w, signed_out) == []
+    assert [(n["title"], n["body"], n["url"]) for n in _to(w, ended)] == [(BRAND, "New message", "/")]
+    assert len(w.sent) == 2
+
+
 def test_a_renewal_keeps_the_notices_named_and_the_renewal_limit(push, monkeypatch):
     """Stay signed in: the renewal moves the device's named end to the new token's end, and keeps its renewal limit;
     after the old token's end the notices still name who wrote."""

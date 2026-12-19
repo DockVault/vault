@@ -543,21 +543,40 @@ def _muted(db, conversation_id, user_ids) -> set:
     return {str(r[0]) for r in rows}
 
 
-def _devices(db, user_ids, now: datetime, *, second_factor_only: bool) -> list:
-    """The devices of ``user_ids`` that get a notice now, each with whether its sign-in still lives: (device, alive).
-    Only an active account's, before the renewal limit, and of a session nobody revoked, or one a sign-out nobody
-    asked for ended. A sign-in lives while its session stands and its token has not run out."""
+def _reachable(db, query, now: datetime):
+    """``query`` (of push_subscriptions, joined to nothing yet) narrowed to the devices that get a notice now, with
+    their session's ``revoked``: only an active account's, before the renewal limit, and of a session nobody revoked,
+    or one a sign-out nobody asked for ended."""
     from sqlalchemy import or_
     from app.core.models import ActiveSession, User
     PS = _model()
+    return (query.join(ActiveSession, ActiveSession.id == PS.session_id).join(User, User.id == PS.user_id)
+            .filter(User.is_active.is_(True), PS.kept_until > now,
+                    or_(ActiveSession.revoked.is_(False), PS.ended_unasked.is_(True))))
+
+
+def _devices(db, user_ids, now: datetime, *, second_factor_only: bool) -> list:
+    """The devices of ``user_ids`` that get a notice now (_reachable), each with whether its sign-in still lives:
+    (device, alive). A sign-in lives while its session stands and its token has not run out."""
+    from app.core.models import ActiveSession
+    PS = _model()
     ids = [i for i in (_uuid(u) for u in user_ids) if i is not None]
-    q = (db.query(PS, ActiveSession.revoked).join(ActiveSession, ActiveSession.id == PS.session_id)
-         .join(User, User.id == PS.user_id)
-         .filter(PS.user_id.in_(ids), User.is_active.is_(True), PS.kept_until > now,
-                 or_(ActiveSession.revoked.is_(False), PS.ended_unasked.is_(True))))
+    q = _reachable(db, db.query(PS, ActiveSession.revoked), now).filter(PS.user_id.in_(ids))
     if second_factor_only:
         q = q.filter(PS.second_factor.is_(True))
     return [(d, not revoked and not d.ended_unasked and d.until > now) for d, revoked in q.all()]
+
+
+def _still_reachable(device_ids, now: datetime) -> dict:
+    """Of ``device_ids``, those that still get a notice now, read again in a short session of its own: device id ->
+    whether its sign-in still lives. A device whose session was signed out, revoked or deleted since is not in it."""
+    from app.core import database
+    from app.core.models import ActiveSession
+    PS = _model()
+    with database.get_db_context() as db:
+        rows = (_reachable(db, db.query(PS.id, PS.until, PS.ended_unasked, ActiveSession.revoked), now)
+                .filter(PS.id.in_(list(device_ids))).all())
+    return {i: (not revoked and not ended and until > now) for i, until, ended, revoked in rows}
 
 
 def candidates(db, job: Job) -> list:
@@ -604,6 +623,7 @@ class _Send(NamedTuple):
     host: str
     subscription: web_push.Subscription
     body: bytes
+    ended_body: bytes            # sent instead when the device's sign-in has ended since the plan was read
 
 
 class _Plan(NamedTuple):
@@ -664,7 +684,8 @@ def _plan(db, job: Job, now: datetime) -> Optional[_Plan]:
     bodies = {"named": shown(name=name), "hidden": shown(name=None), "ended": shown(name=None, ended=True)}
     ttl, urgency = _ttl_and_urgency(job.kind)
     sends = [_Send(str(d.user_id), d.id, _host(d.endpoint), web_push.Subscription(d.endpoint, d.p256dh, d.auth),
-                   bodies["ended" if not alive else "hidden" if str(d.user_id) in hidden else "named"])
+                   bodies["ended" if not alive else "hidden" if str(d.user_id) in hidden else "named"],
+                   bodies["ended"])
              for d, alive in devices]
     return _Plan(sends, ttl, urgency, allowances)
 
@@ -848,7 +869,7 @@ def _deliver(job: Job, *, now: Optional[datetime] = None, send=None) -> dict:
     gone = []
     reached = set()
     try:
-        _send_all(job, plan, key, send, counts, gone, reached)
+        _send_all(job, plan, key, send, counts, gone, reached, now)
     finally:
         for uid, allowance in plan.allowances.items():
             if uid not in reached:
@@ -860,15 +881,39 @@ def _deliver(job: Job, *, now: Optional[datetime] = None, send=None) -> dict:
     return counts
 
 
-def _send_all(job: Job, plan: _Plan, key, send, counts: dict, gone: list, reached: set) -> None:
+# A fan-out reads its devices again before a send once RECHECK_SECONDS have passed since the last read, or
+# RECHECK_SENDS sends: a device signed out, revoked or deleted meanwhile is not sent to, and one whose sign-in ended
+# meanwhile gets the notice without names.
+RECHECK_SECONDS = 1.0
+RECHECK_SENDS = 20
+
+
+def _send_all(job: Job, plan: _Plan, key, send, counts: dict, gone: list, reached: set, now: datetime) -> None:
+    started = checked = _monotonic()
+    since_check = 0
+    alive = None                  # device id -> its sign-in still lives, as last read again; None: as planned
     for item in plan.sends:
         if not _still_worth_sending(job):
             break
+        if since_check >= RECHECK_SENDS or _monotonic() - checked >= RECHECK_SECONDS:
+            try:
+                alive = _still_reachable({i.device_id for i in plan.sends},
+                                         now + timedelta(seconds=_monotonic() - started))
+            except Exception:  # noqa: BLE001 -- devices that cannot be read again are not sent to
+                break
+            checked, since_check = _monotonic(), 0
+        body = item.body
+        if alive is not None:
+            if item.device_id not in alive:
+                continue
+            if not alive[item.device_id]:
+                body = item.ended_body
         if _waiting_on(item.host, item.subscription.endpoint):
             counts[web_push.BUSY] += 1
             continue
+        since_check += 1
         answer: dict = {}
-        outcome = send(item.subscription, item.body, ttl=plan.ttl, urgency=plan.urgency, private_key=key,
+        outcome = send(item.subscription, body, ttl=plan.ttl, urgency=plan.urgency, private_key=key,
                        answer=answer)
         counts[outcome] = counts.get(outcome, 0) + 1
         if outcome in (web_push.GONE, web_push.REFUSED):
