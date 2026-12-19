@@ -41,7 +41,7 @@ import re
 import threading
 import time
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Iterable, NamedTuple, Optional
 
 from app.core import push_settings
@@ -181,28 +181,34 @@ def forget_session(db, session_id) -> int:
 def forget_revoked(db, *, user_id=None, session_ids=None, ended=()) -> int:
     """The permissions of every revoked session of ``user_id`` (or among ``session_ids``), and of the sessions in
     ``ended`` (revoked in this transaction, not yet written), deleted: a revocation of an account's sessions (a
-    sign-out everywhere, a lock, a deactivation, a password reset) ends them. Does not commit."""
-    from sqlalchemy import or_
+    sign-out everywhere, a lock, a deactivation, a password reset) ends them. The devices are read first (at most
+    MOST_PER_PERSON a person), then their sessions. Does not commit."""
     from app.core.models import ActiveSession
     if (user_id is None and session_ids is None and not ended) or not _present(db):
         return 0
     PS = _model()
-    gone = []
     ended = [i for i in (ended or ()) if i is not None]
+    found = []
     if ended:
-        gone.append(PS.session_id.in_(ended))
+        found += db.query(PS.id, PS.session_id).filter(PS.session_id.in_(ended)).all()
     if user_id is not None or session_ids is not None:
-        revoked = db.query(ActiveSession.id).filter(ActiveSession.revoked.is_(True))
+        q = db.query(PS.id, PS.session_id)
         if user_id is not None:
-            revoked = revoked.filter(ActiveSession.user_id == user_id)
+            q = q.filter(PS.user_id == user_id)
         if session_ids is not None:
-            ids = [i for i in session_ids if i is not None]
-            revoked = revoked.filter(ActiveSession.id.in_(ids)) if ids else None
-        if revoked is not None:
-            gone.append(PS.session_id.in_(revoked.scalar_subquery()))
+            q = q.filter(PS.session_id.in_([i for i in session_ids if i is not None]))
+        found += q.all()
+    if not found:
+        return 0
+    over = {str(i) for i in ended}
+    ask = list({r.session_id for r in found if r.session_id is not None and str(r.session_id) not in over})
+    if ask:
+        over |= {str(r[0]) for r in db.query(ActiveSession.id).filter(ActiveSession.id.in_(ask),
+                                                                     ActiveSession.revoked.is_(True)).all()}
+    gone = list({r.id for r in found if str(r.session_id) in over})
     if not gone:
         return 0
-    return db.query(PS).filter(or_(*gone)).delete(synchronize_session=False)
+    return db.query(PS).filter(PS.id.in_(gone)).delete(synchronize_session=False)
 
 
 def forget_all(db) -> int:
