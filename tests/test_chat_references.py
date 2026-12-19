@@ -453,6 +453,18 @@ def test_a_channels_files_ask_no_second_factor_and_a_stranger_is_answered_before
     assert w.asked == []
 
 
+def test_the_audit_names_the_files_written_in_their_one_spelling(route):
+    """A file picked twice, spelled two ways (upper case, braces): one row is written, and the audit counts one and
+    names it as the row holds it."""
+    w = route
+    out = w.send(w.bob, w.cid, [(w.cvault, w.deck), (str(w.cvault).upper(), "{%s}" % str(w.deck).upper())])
+    assert [f["state"] for f in out["message"]["files"]] == ["ref"]
+    ((action, kw),) = w.audited
+    assert action == "chat_files_referenced"
+    assert kw["details"] == {"message_id": out["message"]["id"], "count": 1, "vault_ids": [str(w.cvault)],
+                             "file_ids": [str(w.deck)]}
+
+
 def test_files_sent_in_a_person_chat_still_ask_the_second_factor_of_a_member_alone(route):
     w = route
     with w.factory() as db:

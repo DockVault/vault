@@ -1025,6 +1025,15 @@ def _refs_or_busy(db, me, conv, files) -> list:
         raise ChatError(503, BUSY)
 
 
+def references_written(db, msg) -> list:
+    """[(vault id, file id)] of the references a channel message was written with, as its rows hold them, in their
+    order (a vault deleted since the commit: None)."""
+    from app.core.models import ChatAttachment
+    return [(str(v) if v else None, str(f)) for v, f in db.query(ChatAttachment.vault_id, ChatAttachment.sent_file_id)
+            .filter(ChatAttachment.message_id == msg.id, ChatAttachment.state == "ref")
+            .order_by(ChatAttachment.position).all()]
+
+
 def _a_file_went(db, sources) -> bool:
     """Whether a file or a vault of ``sources`` no longer exists (read after a refused commit). Deleting a vault
     deletes its files first, so a vault gone is a file gone: the vault question is defence in depth."""

@@ -439,10 +439,12 @@ def send_message(conversation_id: uuid.UUID, body: NewMessage, request: Request,
     msg, conv = posted.message, posted.conversation
     if posted.made:
         if body.files and conv.room_id is not None:
-            referenced = list(dict.fromkeys((str(f.vault_id), str(f.file_id)) for f in body.files))
+            # The rows written, in the ids' one spelling: a file picked twice, spelled two ways, is one row.
+            referenced = chat.references_written(db, msg)
             _audit(db, request, current_user, "chat_files_referenced", resource_id=conv.id,
                    details={"message_id": str(msg.id), "count": len(referenced),
-                            "vault_ids": sorted({v for v, _ in referenced}), "file_ids": [f for _, f in referenced]})
+                            "vault_ids": sorted({v for v, _ in referenced if v}),
+                            "file_ids": [f for _, f in referenced]})
         elif body.files:
             sent = list(dict.fromkeys((str(f.vault_id), str(f.file_id)) for f in body.files))
             _audit(db, request, current_user, "chat_files_sent", resource_id=conv.id,
