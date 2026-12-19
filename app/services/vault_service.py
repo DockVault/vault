@@ -2941,7 +2941,9 @@ class VaultService:
         Only vaults whose expiry is on are swept. Turning expiry off takes the deadlines off the
         vault's files, but an earlier version did not, and such a leftover must not delete a file.
 
-        One transaction, which never waits on another:
+        One transaction, which waits on another only where the database's rule for a deleted file does: for a
+        conversation whose message points at the file, while a hold's approval or undo, or the purge of kept
+        messages, holds it (a short wait; app/core/kept_tables.py):
 
         * Lock order is the vault row, then the file row, as on every other path that deletes a
           file (delete_file, same-name replacement, upload completion), so the sweep cannot

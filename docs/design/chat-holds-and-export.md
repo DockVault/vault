@@ -87,6 +87,23 @@ hold covers it).
 
 Calls leave one line in the conversation (who called, when, for how long). What was said is never recorded.
 
+**The order of the locks.** A file deleted in a room's vault waits, in the database's rule, for the rows of the vaults
+first and then for the rows of the conversations whose messages point at it (both FOR KEY SHARE, in id order), and only
+then asks whether a hold keeps it. A whole vault deleted at once deletes its files before its own row, which is why the
+rule takes the vault's row itself. An approval, and an undo of a release, take the case's row, the turn of holds and
+deletions, the vaults' rows (FOR UPDATE, in id order), the turn of who is in which conversation, and the rows of the
+conversations the case covers (FOR UPDATE, in id order). An undo also takes the conversations the case recorded that a
+person it follows has left since, and then the case's own records of what it covers (`compliance_case_chats`, FOR
+UPDATE), which stand for a conversation deleted since, which has no row to lock. Only then does an undo read the time it
+judges by. The records come after the conversations and before the kept rows: the rules that write records (someone
+joins or leaves, a channel is made) take the turn first, so none of them waits on a record while holding what the undo
+wants. The purges of kept files and of kept messages take each vault, conversation and record with SKIP LOCKED and leave
+what they cannot have for their next pass. So they never wait on an approval or an undo, and an undo that has its locks
+finds that a purge which took one first has finished with it, and is refused as too late. The forced PostgreSQL tests in
+`tests/test_a_hold_keeps_the_files_its_messages_point_at_pg.py` put each pair in both orders: a deletion against an
+approval, a vault's deletion against an approval, a purge against an undo, and a deletion against an undo, including a
+channel deleted since and one the person the case follows has left.
+
 ## 4. Reading
 
 The case's auditor, inside its window, opens **Chats** beside the case's files: the conversations covered, the people in
@@ -133,6 +150,9 @@ with how many messages).
 ## 7. Limits
 
 - What was deleted before the hold is gone, as with files.
+- A folder is kept only under a hold on its vault. A file that a channel's message keeps is kept without the folders
+  it lay in, so a case limited to some of a vault's folders cannot tell whether such a file, whose folder was deleted
+  since, lay inside them, and does not open it. A case over the whole vault opens it.
 - End-to-end encrypted conversations, if they come, cannot be read or exported by the server (section 7 of
   `messaging-and-default-vault.md`).
 - Where a deployment has no compliance cases, none of this is reachable.
