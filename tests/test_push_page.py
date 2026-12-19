@@ -15,6 +15,7 @@
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -48,7 +49,9 @@ function page({ owner = null, sub = null, user = 'u1', permission = 'granted' } 
         unsubscribe: async () => { log.push(['unsubscribe', endpoint]); if (state.sub && state.sub.endpoint === endpoint) state.sub = null; return true; },
     });
     if (sub) { state.sub = subscription(sub.endpoint, sub.key); state.registered = true; }
+    const shown = [1, 2].map((n) => ({ close: () => { log.push(['close', n]); } }));
     const reg = {
+        getNotifications: async () => { log.push(['getNotifications']); return shown; },
         pushManager: {
             getSubscription: async () => state.sub,
             subscribe: async (o) => {
@@ -122,18 +125,23 @@ const out = {};
     })) {
         const p = page(opts);
         await p.Push.start();
-        out['start_' + name] = { unsubscribed: calls(p.log, 'unsubscribe').length, posts: posts(p.log), owner: p.owned() };
+        out['start_' + name] = { unsubscribed: calls(p.log, 'unsubscribe').length, posts: posts(p.log), owner: p.owned(),
+                                 closed: calls(p.log, 'close').length };
     }
 
-    for (const [name, opts, mode] of [
-        ['end_mine', { owner: 'u1', sub: { endpoint: OLD, key: KEY } }, 'end'],
-        ['end_not_mine', { owner: 'someone-else', sub: { endpoint: OLD, key: KEY } }, 'end'],
-        ['another_tab', { owner: 'u1', sub: { endpoint: OLD, key: KEY } }, 'tab'],
+    for (const [name, opts, mode, asked] of [
+        ['end_mine', { owner: 'u1', sub: { endpoint: OLD, key: KEY } }, 'end', true],
+        ['end_not_mine', { owner: 'someone-else', sub: { endpoint: OLD, key: KEY } }, 'end', true],
+        ['ran_out', { owner: 'u1', sub: { endpoint: OLD, key: KEY } }, 'end', false],
+        ['refused', { owner: 'u1', sub: { endpoint: OLD, key: KEY } }, 'end', undefined],
+        ['another_tab', { owner: 'u1', sub: { endpoint: OLD, key: KEY } }, 'tab', false],
+        ['another_tab_asked', { owner: 'u1', sub: { endpoint: OLD, key: KEY } }, 'tab', true],
     ]) {
         const p = page(opts);
-        p.Push.reset(mode);
-        await tick();
-        out['reset_' + name] = { unsubscribed: calls(p.log, 'unsubscribe').length, owner: p.owned() };
+        p.Push.reset(mode, asked);
+        for (let i = 0; i < 5; i += 1) await tick();
+        out['reset_' + name] = { unsubscribed: calls(p.log, 'unsubscribe').length, owner: p.owned(),
+                                 closed: calls(p.log, 'close').length };
     }
 
     let p = page({ owner: null });
@@ -178,24 +186,41 @@ def seen():
 
 @pytest.mark.parametrize("case", ["other_owner", "no_owner", "nobody_signed_in"])
 def test_a_sign_in_finding_a_subscription_given_for_someone_else_turns_it_off_and_tells_the_server_nothing(seen, case):
-    assert seen[f"start_{case}"] == {"unsubscribed": 1, "posts": [], "owner": None}
+    """... and closes the notices the browser shows, the last person's."""
+    assert seen[f"start_{case}"] == {"unsubscribed": 1, "posts": [], "owner": None, "closed": 2}
 
 
 def test_the_same_persons_subscription_is_given_again_for_this_sign_in(seen):
     assert seen["start_same"] == {
-        "unsubscribed": 0, "owner": "u1",
+        "unsubscribed": 0, "owner": "u1", "closed": 0,
         "posts": [["/push/subscriptions", {"endpoint": "https://fcm.googleapis.com/fcm/send/old",
                                            "keys": {"p256dh": "P256", "auth": "AUTH"}}]]}
 
 
 def test_a_subscription_made_for_another_key_of_the_vault_is_turned_off(seen):
-    assert seen["start_new_key"] == {"unsubscribed": 1, "posts": [], "owner": None}
+    assert seen["start_new_key"] == {"unsubscribed": 1, "posts": [], "owner": None, "closed": 0}
 
 
-def test_a_full_sign_out_turns_off_the_subscription_of_the_person_leaving_and_nothing_else(seen):
-    assert seen["reset_end_mine"] == {"unsubscribed": 1, "owner": None}
-    assert seen["reset_end_not_mine"] == {"unsubscribed": 0, "owner": "someone-else"}
-    assert seen["reset_another_tab"] == {"unsubscribed": 0, "owner": "u1"}
+def test_a_sign_out_the_person_asked_for_turns_off_their_subscription_and_closes_what_it_shows(seen):
+    assert seen["reset_end_mine"] == {"unsubscribed": 1, "owner": None, "closed": 2}
+    assert seen["reset_end_not_mine"] == {"unsubscribed": 0, "owner": "someone-else", "closed": 2}
+
+
+@pytest.mark.parametrize("case", ["ran_out", "refused", "another_tab", "another_tab_asked"])
+def test_a_session_that_ran_out_or_was_refused_keeps_the_subscription_for_the_same_persons_next_sign_in(seen, case):
+    """A session that ran out (the warning unanswered) or that the server refused signs out without being asked:
+    the browser keeps its subscription and its owner, and start() gives it again at that person's next sign-in. A tab
+    told that another tab signed out leaves both to that tab."""
+    assert seen[f"reset_{case}"] == {"unsubscribed": 0, "owner": "u1", "closed": 0}
+
+
+def test_the_page_tells_push_whether_the_person_asked_to_sign_out():
+    """app.js's logout hands Push.reset whether the sign-out was the person's own choice: a refused request and an
+    unanswered session warning call logout() without it."""
+    app = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
+    assert "window.Push.reset(mode, how === SIGN_OUT_ASKED)" in app
+    watch = (ROOT / "static" / "js" / "session-watch.js").read_text(encoding="utf-8")
+    assert re.search(r"logout\(undefined\s*[,)]", watch), "the warning's own end signs out unasked"
 
 
 def test_turning_notices_on_asks_the_browser_registers_the_one_worker_and_subscribes_with_the_vaults_key(seen):

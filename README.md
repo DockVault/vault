@@ -838,8 +838,10 @@ firewalled install is never affected. Leave it off for offline deployments.
 
 From 0.40.0 a person can turn on notices of missed calls and new messages for each of their devices (account menu,
 **Notices on this device**), so a phone shows them while the vault's page is closed or in the background. Nothing is
-sent until a person turns notices on for a device, and only while that sign-in lasts: signing out turns them off for
-that device. On an iPhone or iPad, the vault must first be added to the Home Screen (iOS 16.4 or later). A notice
+sent until a person turns notices on for a device, and only while that sign-in lasts, also with the vault closed:
+until its session ends (the session timeout), and longer each time the person chooses **Stay signed in** when an open
+page warns that the session ends, up to the **Stay signed in for at most** limit. A session that has ended cannot be
+resumed without the password, so its notices stop; signing out turns them off for that device. On an iPhone or iPad, the vault must first be added to the Home Screen (iOS 16.4 or later). A notice
 says who wrote or called (or nobody, where the person hides names), never what was written; a secure room's notice
 names nothing.
 

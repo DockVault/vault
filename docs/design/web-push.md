@@ -91,9 +91,12 @@ by the person or anyone else, a provider's logout); the account's deletion (the 
 release also runs); the person turning notices off on the device; a 404 or 410; the end of the sign-in's token when
 nothing renewed it (the pruner's `push_devices` job, and the send skips such a row); the session pruner (cascade); the administrator's switch
 off. An automatic lock after wrong passwords does not end them: it ends no session (otherwise anyone could silence a
-person's notices by typing wrong passwords). In the browser, a full sign-out unsubscribes when the subscription was
-given for the person signing out (`dockvault.push.owner` in local storage), and a sign-in that finds one given for
-another account unsubscribes it first: a shared computer never shows the last person's notices.
+person's notices by typing wrong passwords). In the browser, a sign-out the person asked for unsubscribes when the
+subscription was given for the person signing out (`dockvault.push.owner` in local storage) and closes the notices it
+shows, and a sign-in that finds one given for another account unsubscribes it and closes them first: a shared
+computer never shows the last person's notices. A session that ran out (the warning unanswered) or that the server
+refused keeps the browser's subscription and its owner: the server has deleted the device with the session, and the
+same person's next sign-in on that browser gives it again, so notices resume without asking the browser again.
 
 **One service worker.** The handlers (`push`, `notificationclick`) are in `/download-sw.js`, scope `/`, the worker the
 streamed downloads use: one worker for one scope. The worker shows every push (a browser requires it), reads only the

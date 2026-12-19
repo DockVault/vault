@@ -7,9 +7,11 @@
  * the keys the vault encrypts each notice with; the server keeps them for this sign-in only. The notices are shown
  * by the vault's one service worker (/download-sw.js, scope "/"), the same one the streamed downloads use.
  *
- * A shared computer never shows the last person's notices: a full sign-out turns them off in the browser too (the
- * server deletes them with the session), and a sign-in finding the browser's push address given for another account
- * turns it off before anything else.
+ * A shared computer never shows the last person's notices: a sign-out the person asks for turns them off in the
+ * browser too and closes the notices it shows (the server deletes the device with the session), and a sign-in finding
+ * the browser's push address given for another account turns it off and closes them before anything else. A session
+ * that runs out, or that the server refuses, keeps the browser's subscription: the server deletes the device with the
+ * session, and the same person's next sign-in here gives it again.
  *
  * While a page of the vault is visible and has the focus, it says so to the server every few seconds, so messages
  * and calls are not pushed to the person's devices while they are looking at it; a missed call always is.
@@ -119,6 +121,15 @@
         } catch (_) { /* storage refused: the server's checks still hold */ }
     }
 
+    // The vault's notices this browser shows, closed: the next person at the computer sees none of the last one's.
+    async function closeShown() {
+        try {
+            const reg = await navigator.serviceWorker.getRegistration('/');
+            const shown = reg && typeof reg.getNotifications === 'function' ? await reg.getNotifications() : [];
+            (shown || []).forEach((n) => { try { n.close(); } catch (_) { /* gone already */ } });
+        } catch (_) { /* nothing shown, or nothing that can be closed */ }
+    }
+
     // ------------------------------------------------------------------ the sign-in
 
     async function loadConfig() {
@@ -153,9 +164,10 @@
         const mine = me();
         if (sub && (!mine || owner() !== mine)) {
             // The browser's push address was given for someone else on this device, or for nobody known here: it
-            // goes, so this person never sees the last one's notices.
+            // goes, with the notices shown, so this person never sees the last one's.
             try { await sub.unsubscribe(); } catch (_) { /* gone already */ }
             setOwner(null);
+            await closeShown();
         } else if (sub && config && config.available) {
             // Given again for this sign-in, so the server ties it to the session in force.
             try {
@@ -325,6 +337,12 @@
         return { modal, body: document.getElementById(id + '-body') };
     }
 
+    // How long a device gets notices: while its sign-in can be resumed without the password (app/core/push_notices.py).
+    const LASTS = 'Notices reach this device while you stay signed in on it, also while the vault is closed. A sign-in '
+        + 'lasts as long as your administrator set; a minute before it ends, an open page of the vault asks whether '
+        + 'to stay signed in. Once it has ended, notices stop until you sign in here again. Signing out turns them off '
+        + 'on this device.';
+
     function switchRow(label, checked, onChange) {
         const row = el('label', 'checkbox-label');
         const box = document.createElement('input');
@@ -396,7 +414,8 @@
         parts.push(names.row);
         parts.push(el('p', 'text-muted', 'Each notice goes from the vault through this browser\'s push service '
             + '(Google, Mozilla, Apple or Microsoft), encrypted: the service cannot read it, and sees only that the '
-            + 'vault sent one to this browser, and when. Signing out turns notices off on this device.'));
+            + 'vault sent one to this browser, and when.'));
+        parts.push(el('p', 'text-muted', LASTS));
         body.replaceChildren(...parts);
     }
 
@@ -420,10 +439,13 @@
 
     // ------------------------------------------------------------------ the sign-out
 
-    // From app.js's logout: ``mode`` 'end' is a full sign-out of this browser's session; the browser's push address
-    // goes too, when it was given for the person signing out (the server deletes it with the session). A tab told
-    // that another tab signed out, or leaving alone, only stops saying it is in front.
-    function reset(mode) {
+    // From app.js's logout: ``mode`` 'end' is a full sign-out of this browser's session, ``asked`` whether the person
+    // chose it. A sign-out the person asked for closes the notices shown, and the browser's push address goes too
+    // when it was given for the person signing out (the server deletes it with the session). A session that ran out
+    // or was refused keeps the address and its owner: the server deleted the device, and start() gives it again at
+    // the same person's next sign-in. A tab told that another tab signed out, or leaving alone, only stops saying it
+    // is in front.
+    function reset(mode, asked) {
         const leaving = me();
         P.turn += 1;
         stopHere(true);
@@ -436,9 +458,10 @@
             if (body) body.replaceChildren();
         }
         P.config = null;
-        if (mode !== 'end' || !leaving || owner() !== leaving) return;
-        setOwner(null);
-        existing().then((sub) => (sub ? sub.unsubscribe() : null)).catch(() => {});
+        if (mode !== 'end' || !asked || !leaving) return;
+        const mine = owner() === leaving;
+        if (mine) setOwner(null);
+        existing().then((sub) => (sub && mine ? sub.unsubscribe() : null)).catch(() => {}).then(closeShown);
     }
 
     function wire() {
