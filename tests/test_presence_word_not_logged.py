@@ -9,11 +9,11 @@ unlogged_request, the one place the route is named. A word refused (4xx, 5xx) is
 every other request; the route's limits still apply (the rate limiter runs before the route, the middleware only
 writes the line after it). tests/test_api_group_calls.py holds the same on a running stack, in each log.
 """
-import asyncio
 import logging
 
 import pytest
 
+from _async_run import run_coroutine
 from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
@@ -102,7 +102,7 @@ def _through_the_middleware(monkeypatch, method, path, status):
         return JSONResponse({"ok": True}, status_code=status)
 
     middleware = api.SecurityHeadersMiddleware(app=None)
-    asyncio.run(middleware.dispatch(Request(scope), call_next))
+    run_coroutine(middleware.dispatch(Request(scope), call_next))
     return written
 
 
