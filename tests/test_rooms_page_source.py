@@ -226,6 +226,21 @@ def test_without_mail_the_invitations_page_names_the_way_in_that_remains():
     assert '<option value="external">External</option>' in page
 
 
+def test_the_inviters_hint_says_an_invitation_is_for_someone_from_outside():
+    """Only an account from outside joins through an invitation: a colleague invited by address is refused at the
+    link. The hint says so before the invitation is made, and where the vault's own people are added instead (for a
+    manager of the vault's own: one from outside adds none of them)."""
+    invitations = _function(_read("static", "js", "rooms.js"), "showInvitations").replace("\\'", "'")
+    hint = invitations[invitations.index("const hint = "):]
+    hint = hint[:hint.index(");\n") + 2]
+    assert "'An invitation is for someone from outside this vault'" in hint
+    assert ("(R.config.external ? '. ' : ': add the vault's own people from People (Add someone from this vault). ')"
+            in hint)
+    assert "'It works once, for the address it names, for seven days. The address must be on the room's list.'" in hint
+    rooms = _read("static", "js", "rooms.js")
+    assert "'Add someone from this vault', addInternal" in rooms and "['people', 'People']" in rooms
+
+
 def test_the_room_cards_meta_line_and_the_invitations_list_are_styled():
     """Two classes the rooms page gives its elements had no rule in its stylesheet."""
     css = _read("static", "css", "rooms.css")

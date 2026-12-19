@@ -926,8 +926,12 @@
             } catch (err) { fail(err, 'The invitation could not be made'); }
             go.disabled = false;
         });
-        const hint = el('p', 'text-secondary text-sm',
-            'An invitation works once, for the address it names, for seven days. The address must be on the room\'s list.');
+        // Only an account from outside joins through an invitation (the server refuses one of the vault's own), so the
+        // hint says so before a colleague's address is invited, and where the vault's own are added (People, for a
+        // manager of the vault's own). The address is never judged here: that would tell whether an account holds it.
+        const hint = el('p', 'text-secondary text-sm', 'An invitation is for someone from outside this vault'
+            + (R.config.external ? '. ' : ': add the vault\'s own people from People (Add someone from this vault). ')
+            + 'It works once, for the address it names, for seven days. The address must be on the room\'s list.');
         // Without mail nobody new can prove an address by a code; an address an administrator writes into an account is
         // the vault's own word, so that account joins from the link while signed in, with no code.
         const noMail = el('div', 'alert alert-warning',
