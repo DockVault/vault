@@ -180,6 +180,18 @@ DEFAULT_TEMPLATES: dict[str, dict] = {
             "<p><small>Sent by {{vault.name}}.</small></p>"
         ),
     },
+    "upload_link_files_deletion": {
+        "name": "Files an upload link received are about to be deleted",
+        "subject": "Files an upload link received are deleted {{action.expires}}",
+        "body_html": (
+            "<h2>Files an upload link received are about to be deleted</h2>"
+            "<p>Hi {{user.username}},</p>"
+            "<p>{{action.change}} To keep them, open your upload links and move them to your vault.</p>"
+            "<p><a href=\"{{action.link}}\">Open {{vault.name}}</a></p>"
+            "<hr>"
+            "<p><small>Sent by {{vault.name}}.</small></p>"
+        ),
+    },
     "vault_member_added": {
         "name": "Added to a vault",
         "subject": "You were added to a vault on {{vault.name}}",
@@ -482,6 +494,9 @@ _ACTION_META: tuple[tuple[str, str, str, str], ...] = (
     ("expiry_reminder", "Something you shared is about to expire",
      "Optional — remind the maker of a share or a link two days before it expires (one made for less than two "
      "days is not reminded).", OPTIONAL),
+    ("upload_link_files_deletion", "Files an upload link received are about to be deleted",
+     "Sent to the owner of an upload link 3 days and 1 day before what the link received is deleted, where the "
+     "deployment keeps it a number of days after the link ends — names the link's label and when.", SYSTEM),
     ("vault_member_added", "Added to a vault",
      "Optional — notify a user when they're added to a vault or team.", OPTIONAL),
     ("contact_request_received", "Contact request received",

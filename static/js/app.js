@@ -27091,7 +27091,8 @@ function onRcTagChange() {
     if (group) group.hidden = !!keep;
     if (keep) rd.value = '';
     if (kept) {
-        kept.textContent = keep ? ('What the link receives is kept ' + keep + ' days after the link ends, then deleted.') : '';
+        kept.textContent = keep ? ('What the link receives is kept ' + keep + ' days after the link ends, then deleted. '
+            + 'You are reminded 3 days and 1 day before.') : '';
         kept.hidden = !keep;
     }
 }

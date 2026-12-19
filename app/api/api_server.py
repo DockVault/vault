@@ -17458,6 +17458,8 @@ def _tell_about_expiry(item: dict) -> bool:
     email. Returns whether the notice was new."""
     from app.core import expiry_reminders
     when = expiry_reminders.in_words(item["expires_at"])
+    if item.get("kind") == "receiver_files":
+        return _tell_about_deletion(item, when)
     body = "Extend it if people still need it; otherwise nothing needs doing."
     change = f"{item['title']} expires {when}."
     # Under the personal profile an upload link's vault counts toward its owner's vaults once the link ends
@@ -17477,6 +17479,34 @@ def _tell_about_expiry(item: dict) -> bool:
             if owner is not None and owner.email:
                 base = _public_base_url()          # the configured public address, or no link at all
                 send_action_email(db, "expiry_reminder", recipient={"email": owner.email, "username": owner.username},
+                                  action_context={"link": f"{base}/{item['target']}" if base else "",
+                                                  "change": change, "expires": when})
+    except Exception:  # noqa: BLE001 - the notice is written; mail is best-effort
+        pass
+    return True
+
+
+def _tell_about_deletion(item: dict, when: str) -> bool:
+    """The owner of an upload link told that what it received is deleted soon (expiry_reminders, kind
+    receiver_files): an in-app notice once per link, deadline and step, and, when that notice was new, the email
+    upload_link_files_deletion, which is always sent where the vault sends email. Returns whether the notice was
+    new."""
+    from app.core import expiry_reminders
+    change = f"{item['title']} is deleted {when}."
+    body = "Move it to your vault to keep it: Move to my vault, on the Upload links page."
+    notified = _notify_users([item["owner_id"]], "expiry_reminder", change, body, target=item["target"],
+                             dedup_prefix=expiry_reminders.dedup_key(item), once=True)
+    if not notified:
+        return False
+    try:
+        from app.core.database import get_db_context
+        from app.core.email_actions import send_action_email
+        with get_db_context() as db:
+            owner = db.query(User).filter(User.id == uuid.UUID(str(item["owner_id"]))).first()
+            if owner is not None and owner.email:
+                base = _public_base_url()
+                send_action_email(db, "upload_link_files_deletion",
+                                  recipient={"email": owner.email, "username": owner.username},
                                   action_context={"link": f"{base}/{item['target']}" if base else "",
                                                   "change": change, "expires": when})
     except Exception:  # noqa: BLE001 - the notice is written; mail is best-effort

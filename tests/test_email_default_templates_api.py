@@ -17,7 +17,8 @@ _ACTION_KEYS = {"email_change", "email_confirm", "password_reset", "account_invi
                 "retention_change", "sign_in_policy_change", "admin_access_change", "detection_change",
                 "auditor_right",
                 "recorded_values_removal",
-                "expiry_reminder", "receiver_upload_received", "contact_request_received"}
+                "expiry_reminder", "receiver_upload_received", "contact_request_received",
+                "upload_link_files_deletion"}
 
 
 def _defaults(admin):

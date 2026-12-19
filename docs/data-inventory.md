@@ -407,6 +407,7 @@ link.
 | Welcome, new sign-in alert, something shared with you, added to a vault, temporary credential issued | The person concerned | Off unless an administrator turns each on. The username and the template's text. |
 | Contact request received **New in 0.37.0** | The person someone asked to add as a contact, when the request was delivered | Off until an administrator turns it on in Email Studio. The username of the person who asked, and a link to the vault; nothing else of theirs. |
 | Files received on an upload link **New in 0.35.0** | The owner of the upload link | Off until an administrator turns it on in Email Studio. The link's label, that a file arrived on it (more within the hour are not announced again), and a link to the upload links page when a public address is configured; never the file's name. |
+| Files an upload link received are about to be deleted **New in 0.40.0** | The owner of an upload link that has ended, where the deployment keeps what a link received a number of days after it ends (`receiver_keep_days_after_close`; under `DEPLOYMENT_PROFILE=personal`, 10) | Sent 3 days and 1 day before the first of the files goes, where the vault sends email; it cannot be switched off there. The link's label, when the files are deleted, and a link to the vault when a public address is configured; never a file's name. An in-app notice says the same. |
 | Something you shared is about to expire **New in 0.35.0** | The maker of the share or link | Off until an administrator turns it on in Email Studio. The kind of thing (a share of a vault, a folder or a file; a public link and its tag; a note link; an upload link and its label), when it expires, and a link to the page that manages it when a public address is configured; never a vault's name, a note's title or a file's name. |
 | Email Studio sends | People or addresses an administrator chooses | The template the administrator wrote. |
 
@@ -1141,7 +1142,8 @@ Chats and each person's main vault:
   the folder's ids, and how many files moved and stayed; no file names). Where the deployment keeps what a link
   received a number of days after the link ends (`receiver_keep_days_after_close`; under `DEPLOYMENT_PROFILE=personal`
   10 days, and a link accepts uploads for at most 10 days, `receiver_max_open_days`), a received file's deadline
-  (`files.expires_at`) is the link's end and those days. No new column.
+  (`files.expires_at`) is the link's end and those days, and 3 days and 1 day before it the owner gets an in-app
+  notice and the email "Files an upload link received are about to be deleted". No new column.
 - The call relay (optional, `CALL_TURN_URLS`): it forwards a call's encrypted packets when the two browsers cannot
   reach each other. It sees the two network addresses and how much was sent, never the content, and its credentials
   are made for each person and expire (`CALL_TURN_TTL_SECONDS`). The relay this repository runs

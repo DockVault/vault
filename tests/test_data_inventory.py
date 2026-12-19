@@ -393,15 +393,23 @@ def test_each_email_0_37_0_added_has_its_row_marked_new_in_it():
     _emails_added_in("0.37.0", _EMAILS_ADDED_IN_0_37_0)
 
 
+# The emails 0.38.1 added: a key the catalog has beyond these and the sets before is one 0.40.0 added.
+_EMAILS_ADDED_IN_0_38_1 = frozenset({"detection_change", "tripwire_alert", "tripwire_digest"})
+
+
 def test_each_email_0_38_1_added_has_its_row_marked_new_in_it():
+    _emails_added_in("0.38.1", _EMAILS_ADDED_IN_0_38_1)
+
+
+def test_each_email_0_40_0_added_has_its_row_marked_new_in_it():
     # Read from the catalog itself, so an email a later change adds to the release fails here until the table says
     # whom it goes to and what it holds.
     from app.core.email_actions import ACTION_CATALOG
 
     added = ({a["key"] for a in ACTION_CATALOG} - _EMAILS_IN_0_35_2 - _EMAILS_ADDED_IN_0_36_0
-             - _EMAILS_ADDED_IN_0_37_0)
-    assert added >= {"tripwire_alert", "tripwire_digest"}, added
-    _emails_added_in("0.38.1", added)
+             - _EMAILS_ADDED_IN_0_37_0 - _EMAILS_ADDED_IN_0_38_1)
+    assert added >= {"upload_link_files_deletion"}, added
+    _emails_added_in("0.40.0", added)
 
 
 def test_the_sign_in_method_email_row_names_an_authenticator_app_turned_off_too():

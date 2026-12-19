@@ -12,6 +12,13 @@ without the web app.
 Nothing here reads a name that is sealed at rest (a vault's, a note's or a file's): a thing is named by
 its kind only (a share of a vault, a folder or a file; a public link by its tag; a note link; an upload link
 by its label, which is not sealed), and the notice deep-links to the page that manages it.
+
+Where the deployment keeps what an upload link received a number of days after the link ends
+(receiver_keep_days_after_close: app/core/receiver_policy.py, app/core/upload_link_deadlines.py), the link's owner is
+also told before those files are deleted: once DELETION_STEPS[0] days before the first of them goes, and once more
+DELETION_STEPS[1] day before (kind ``receiver_files``, one reminder per link, deadline and step). Whether the link has
+ended is not asked: an open link's files go only after its expiry and those days, unless an upload finished as the
+link was extended kept the deadline before the extension, and then its owner is told as well.
 """
 from __future__ import annotations
 
@@ -22,6 +29,8 @@ from typing import Callable, Optional
 
 WINDOW_HOURS = 48
 INTERVAL_SECONDS = 600
+# The days before what an ended upload link received is deleted that its owner is told, the first first.
+DELETION_STEPS = (3, 1)
 # How long the notice ledger remembers what was told: a reminder's key carries the expiry date and an upload
 # notice's its hour, so nothing is due again under a key this old.
 LEDGER_DAYS = 30
@@ -115,12 +124,47 @@ def due(db, now: Optional[datetime] = None, within_hours: int = WINDOW_HOURS) ->
         items.append({"kind": "receiver", "id": str(r.id), "owner_id": str(r.owner_id),
                       "title": f"Your upload link {r.label}" if r.label else "Your upload link",
                       "expires_at": r.expires_at, "target": "#uploadlinks/drops"})
+    items.extend(_deletions_due(db, now))
+    return items
+
+
+def _deletions_due(db, now: datetime) -> list:
+    """What upload links received that is deleted within DELETION_STEPS[0] days, where the deployment keeps it a
+    number of days after the link ends: one item a link, at the first of its files to go, with the step it is told at
+    (``step``: the days of DELETION_STEPS it is within, the nearest)."""
+    from sqlalchemy import func
+    from app.core import file_expiry
+    from app.core.account_limits import stored_settings
+    from app.core.models import File, Receiver, User
+    from app.core.receiver_policy import keep_days_after_close
+
+    if not keep_days_after_close(stored_settings(db)) or not file_expiry.enforcement_enabled():
+        # Nothing is deleted when file expiry is switched off (ENFORCE_FILE_EXPIRY=false): nothing to tell.
+        return []
+    until = now + timedelta(days=DELETION_STEPS[0])
+    rows = (db.query(Receiver, func.min(File.expires_at))
+            .join(File, File.vault_id == Receiver.vault_id)
+            .filter(File.expires_at.isnot(None), File.expires_at > now, File.expires_at <= until)
+            .group_by(Receiver.id).all())
+    items = []
+    for r, first in rows:
+        first = file_expiry.as_stored_utc(first)
+        owner = db.query(User.is_active).filter(User.id == r.owner_id).scalar()
+        if not owner:
+            continue
+        step = min(d for d in DELETION_STEPS if first <= now + timedelta(days=d))
+        items.append({"kind": "receiver_files", "id": str(r.id), "owner_id": str(r.owner_id),
+                      "title": (f"What your upload link {r.label} received" if r.label
+                                else "What your upload link received"),
+                      "expires_at": first, "target": "#uploadlinks/drops", "step": step})
     return items
 
 
 def dedup_key(item: dict) -> str:
-    """One reminder per thing and expiry date: a thing extended to another day is reminded again."""
-    return f"expiry_reminder:{item['kind']}:{item['id']}:{item['expires_at'].date().isoformat()}"
+    """One reminder per thing and expiry date: a thing extended to another day is reminded again. A deletion is told
+    once per step too (DELETION_STEPS)."""
+    key = f"expiry_reminder:{item['kind']}:{item['id']}:{item['expires_at'].date().isoformat()}"
+    return f"{key}:{item['step']}d" if item.get("step") else key
 
 
 def in_words(expires_at: datetime, now: Optional[datetime] = None) -> str:

@@ -18,7 +18,7 @@ any endpoint, on either surface:
 - public links (note, file and upload links) and zero-knowledge vaults offered, each only to a person given the extra
   (the per-person defaults off: the host command's ``set-entitlements`` gives them); a person holds at most LINKS
   active upload links, each accepts uploads for at most LINK_DAYS days, and what it received is kept KEEP_DAYS days
-  after it ends, then deleted (app/core/receiver_policy.py);
+  after it ends, then deleted, with reminders 3 days and 1 day before (app/core/receiver_policy.py);
 - each person's default limits: STORAGE_GB of storage, VAULTS vaults, FILE_SIZE_MB per file (0: no limit of its own,
   so the deployment's MAX_FILE_SIZE_MB), with the storage limit counting what a person's vaults store
   (``storage_counts_stored_bytes``), so a lowered limit stops new uploads; the host command's ``set-limits ... default``
@@ -79,7 +79,7 @@ FILE_SIZE_MB = 0
 
 # Upload links under the personal profile (app/core/receiver_policy.py): at most LINKS active links a person, each
 # accepting uploads for at most LINK_DAYS days from its making, and what a link received kept KEEP_DAYS days after the
-# link ends, then deleted.
+# link ends, then deleted (with reminders before: app/core/expiry_reminders.py).
 LINKS = 5
 LINK_DAYS = 10
 KEEP_DAYS = 10

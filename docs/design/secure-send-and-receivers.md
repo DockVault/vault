@@ -690,8 +690,11 @@ deadline above and turns its vault's expiry on at the number of days (the sweep 
 expiry is on). The upload's stamp and an end or extension of the same link are not ordered against each other (no lock
 is taken for it): an upload that finishes as the link is revoked may keep the open link's deadline, later than the
 revocation's (none, for a link that never expires), and one that finishes as the link is extended may keep the
-deadline before the extension, and is then deleted that many days after the old expiry.
-The personal profile also holds a person to 5 active links (`public_receiver_user_cap`).
+deadline before the extension. Neither deletes a file sooner than its owner is told: the owner is told 3 days and
+1 day before the first of a link's files goes, whether or not the link has ended, once each, by an in-app notice and the email "Files an upload link received are about to be
+deleted" (`upload_link_files_deletion`, always sent where the vault sends email), both pointing at Move to my vault
+(§3.3a) (`app/core/expiry_reminders.py`, kind `receiver_files`). The personal profile also holds a person to 5 active
+links (`public_receiver_user_cap`).
 
 ### 5.3 The scan hook — a stream, never a file
 
