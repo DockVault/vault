@@ -1202,10 +1202,13 @@ Chats and each person's main vault:
   that browser's push service (Google, Mozilla, Apple or Microsoft), a new recipient of data outside your network:
   encrypted to the browser's own keys, so the service sees only that your deployment sent a notice to that browser,
   when, how urgent it is (a call is urgent) and its size, which is always the same. A notice names who wrote or
-  called, or nobody where the person hides names, and never what was written; a secure room's notice names nothing
+  called, or nobody (the vault's name instead) where the person hides names or the device's sign-in has ended; it
+  carries the ids of the conversation and of the call it is about (to replace an earlier notice and open the
+  conversation), and never what was written; a secure room's notice names nothing and carries no id
   ("New message in a secure room"). Messages and calls are not pushed while a page of the vault is open in front of
-  the person (`push:here:` in the cache); a missed call always is. A subscription ends with its sign-in, and
-  everything ends while an administrator keeps "Notices through browser push services" (Settings, Chats and rooms)
+  the person (`push:here:` in the cache); a missed call always is. A device's notices end at once with a sign-out
+  the person asked for or any revocation of the sign-in, and otherwise at the sign-in's renewal limit (24 hours by
+  default), without names once the sign-in has ended; and everything ends while an administrator keeps "Notices through browser push services" (Settings, Chats and rooms)
   off: then the deployment contacts no push service. The audit log records a device turned on and off for notices
   (`push_device_added`, `push_device_removed`: no address); a notice sent is not recorded, and the log of a failed
   one holds its kind and a count only.

@@ -107,7 +107,12 @@ ends within 12 hours, `sub` the vault's https address, the first entry of `ALLOW
 out on a deployment without one). The notice is compact JSON (`v`, `kind`, `title`, `body`, `tag`, `url`, `ring`),
 padded to the same 1024 bytes every time, so its size says nothing. Headers: `TTL`, `Urgency`, `Content-Encoding`,
 `Authorization`; no `Topic` (the service could otherwise group a person's notices by conversation). The suites are
-fixed by the standards (P-256, AES-128): the notice protects only a name and a few fixed words.
+fixed by the standards (P-256, AES-128). What the notice protects, against whoever records it and later breaks
+P-256: a name (or the vault's name, where the person hides names or the device's sign-in has ended), a few fixed
+words, and, in every notice but a secure room's, the ids of the conversation and of the call (its tag and the
+address it opens), which link the notices of one conversation or one call across the browsers that got them; never
+what was written. The push service itself already knows which vault sends to which browser (the VAPID key and the
+endpoints).
 
 **The sending key.** Derived from `ENCRYPTION_KEY` with HKDF-SHA256 under a label of its own ("dockvault web push vapid
 v1"): no new setting and nothing new to back up. It is in every backup of `.env` (`dockvault.py backup` keeps `.env`,

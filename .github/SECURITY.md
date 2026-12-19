@@ -245,10 +245,13 @@ Both key exchanges are at the ML-KEM-768 level.
 device, each notice of a call or a message goes to that browser's push service encrypted as web push
 fixes it for every browser, with a classical key exchange: ECDH on the P-256 curve, HKDF-SHA256 and
 AES-128-GCM, the suite `dv-push-message-aes128gcm` (`preferred`). Whoever records a notice on its way
-and can later derive a P-256 private key from its public key can read it: a person's name (or none,
-where the person hides names) and a few fixed words, never what was written. Leave notices off where
-that matters; an administrator turns them off for everyone with "Notices through browser push
-services".
+and can later derive a P-256 private key from its public key can read it: a person's name (or the
+vault's name instead, where the person hides names or the device's sign-in has ended), a few fixed
+words, and, in every notice but a secure room's, the ids of the conversation and of the call it is
+about. Those ids link the notices of one conversation, or one call, across every browser that got
+them, and the vault's name says which vault sent them; nothing says what was written. Leave notices
+off where that matters; an administrator turns them off for everyone with "Notices through browser
+push services".
 
 ### Stored data: zero-knowledge keys are still wrapped classically
 
