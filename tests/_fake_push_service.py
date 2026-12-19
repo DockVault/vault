@@ -113,7 +113,6 @@ def push_service(tmp_path, monkeypatch, *, loopback_allowed=True, lookup="127.0.
     (the service listens on the loopback, so another address reaches nothing). ``loopback_allowed`` False: the vault
     refuses private addresses, as in a deployment."""
     from app.core import web_push
-    from app.services import oidc_client
     service = PushService(tmp_path)
     real = socket.getaddrinfo
 
@@ -125,7 +124,9 @@ def push_service(tmp_path, monkeypatch, *, loopback_allowed=True, lookup="127.0.
     monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
     monkeypatch.setattr(web_push, "extra_hosts", lambda: (HOST,))
     monkeypatch.setattr(web_push, "_private_addresses_refused", lambda: not loopback_allowed)
-    monkeypatch.setattr(web_push, "_opener", oidc_client._build_opener(context=service.client_context()))
+    # The vault's own opener, made again with the service's certificate authority as the one trusted.
+    monkeypatch.setattr(web_push, "_tls_context", service.client_context)
+    monkeypatch.setattr(web_push, "_opener", None)
     try:
         yield service
     finally:

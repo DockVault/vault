@@ -290,11 +290,18 @@ def _private_addresses_refused() -> bool:
 _opener = None
 
 
+def _tls_context():
+    """The certificate authorities the connection trusts: None, the image's own trust store (a test gives its own)."""
+    return None
+
+
 def _get_opener():
+    """The connection's opener: no redirect followed, every connection held to the send's deadline, the address the
+    name answers checked at the connection (app/services/oidc_client.py)."""
     global _opener
     if _opener is None:
         from app.services import oidc_client
-        _opener = oidc_client._build_opener()
+        _opener = oidc_client._build_opener(context=_tls_context())
     return _opener
 
 

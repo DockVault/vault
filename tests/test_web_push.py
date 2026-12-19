@@ -289,4 +289,5 @@ def test_only_the_push_services_of_the_browsers_people_use_and_nothing_loosens_i
                                       "*.notify.windows.com"}
     assert wp.extra_hosts() == ()
     assert wp._private_addresses_refused() is True
+    assert wp._tls_context() is None
     assert json.loads(wp.notice_bytes({"a": "é"}).decode("utf-8")) == {"a": "é"}
