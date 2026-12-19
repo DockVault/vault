@@ -155,21 +155,23 @@ def test_the_page_may_use_the_microphone_camera_and_screen_for_itself_only(peopl
     assert "geolocation=()" in policy
 
 
-def test_a_call_nobody_answered_found_by_a_page_is_missed_told_and_audited_once(admin, people):
-    """No timer runs on the server: the page that next asks finds the call over, and that request ends it, writes its
-    line and its audit row, once (the caller's own look afterwards ends nothing more)."""
+def test_a_call_nobody_answered_is_ended_missed_by_the_server_told_and_audited_once(admin, people):
+    """No page looks at the call again: once its ring's time is up the server ends it missed by itself, writes its line
+    and one audit row (the caller's: it was their call), and the pages' looks afterwards end nothing more."""
     ada, ada_u = people("Ada")
     bob, bob_u = people("Bob")
     cid = _start(ada, bob_u["id"])["id"]
     call_id = _ok(_call(ada, cid))["call"]["id"]
     assert [c["id"] for c in _ok(bob.get("/chat/calls/live"))["calls"]] == [call_id]
-    time.sleep(45 + 2)                                                            # app/core/calls.py RING_SECONDS
-    assert _ok(bob.get("/chat/calls/live"))["calls"] == []
-    assert _ok(ada.get("/chat/calls/live"))["calls"] == []
-    assert [(x["id"], x["outcome"]) for x in _calls_of(bob, cid)] == [(call_id, "missed")]
-    time.sleep(0.5)
+    # app/core/calls.py RING_SECONDS, and app/api/chat_router.py's look a moment after it, with time to spare.
+    time.sleep(45 + 2 + 4)
 
     def audited(user):
         return _ok(admin.get("/activity/events", params={"action": "chat_call", "user": user["_username"],
                                                          "user_match": "exact"}))["events"]
-    assert len(audited(bob_u)) == 1 and audited(ada_u) == []
+    assert len(audited(ada_u)) == 1 and audited(bob_u) == []                  # ended before anyone looked
+    assert _ok(bob.get("/chat/calls/live"))["calls"] == []
+    assert _ok(ada.get("/chat/calls/live"))["calls"] == []
+    assert [(x["id"], x["outcome"]) for x in _calls_of(bob, cid)] == [(call_id, "missed")]
+    time.sleep(0.5)
+    assert len(audited(ada_u)) == 1 and audited(bob_u) == []

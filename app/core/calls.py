@@ -18,8 +18,10 @@ read. The server's part is the call's record and its setup:
   shapes WebRTC writes, each bounded in size.
 - ``alive``: each side says it is still there every few seconds; a call nobody answers in RING_SECONDS is missed,
   and one where either side went silent for STALE_SECONDS has ended. Both are noticed whenever the call is next
-  looked at, so no timer runs on the server; a call is ended only under its conversation's lock, read again under
-  it (``_expire``), so it ends once, with one line, one audit entry and one word to each side.
+  looked at, and the server looks at a ringing call again a moment after RING_SECONDS (``end_unanswered``, from a
+  timer in the process that started the call; after a restart the next look ends it); a call is ended only under its
+  conversation's lock, read again under it (``_expire``), so it ends once, with one line, one audit entry and one
+  word to each side.
 - ``end``: either side hangs up (the caller, before an answer, cancels).
 
 How each call ended is written in the conversation as a line (a missed call, a call of 12 minutes), naming the

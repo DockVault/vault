@@ -114,9 +114,11 @@ the other, encrypted by the browsers (DTLS-SRTP), and never through the vault's 
    fields WebRTC writes and bounded in size;
 4. keeps the call's state: each tab says it is still there every 15 s (`alive`); an unanswered call is missed after
    45 s, and an answered call one side of which has been silent for 60 s has ended (each side's last word is kept
-   apart, so one side alone cannot keep a call going). Both are noticed whenever the call is next looked at, so no
-   timer runs on the server. A call is ended only under its conversation's lock, read again under it, so a call
-   two requests find over at once ends once, with one line, one audit entry and one word to each side. A page that
+   apart, so one side alone cannot keep a call going). Both are noticed whenever the call is next looked at; the
+   server also looks at a ringing call again a moment after its 45 s (a timer in the process that started it), so a
+   missed call is told, and audited as the caller's, even when no page looks at it again (after a restart in
+   between, the next look ends it). A call is ended only under its conversation's lock, read again under it, so a
+   call two requests find over at once ends once, with one line, one audit entry and one word to each side. A page that
    answered but does not connect within 25 s hangs up;
 5. ends it (`end`, `decline`), writes its line in the conversation, records it in the audit log, and tells both sides.
 
