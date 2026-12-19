@@ -76,6 +76,16 @@ def test_the_invitation_token_leaves_the_address_bar_first_and_is_never_stored()
         assert "stored" not in line, path
 
 
+def test_the_invitation_page_asks_only_an_account_from_outside_to_sign_in():
+    """Only an account from outside joins through an invitation (app/core/rooms.py ONLY_FROM_OUTSIDE). The page told
+    anyone with an account that holds the address to sign in and open the link again, which ends in a refusal for an
+    account of the vault's own."""
+    flow = re.sub(r"'\s*\+\s*'", "", _function(_read("static", "js", "rooms.js"), "initInviteFlow"))
+    assert ("Already have an account from outside on this vault with that address? Sign in, then open this link "
+            "again. Otherwise make one:") in flow
+    assert "Already have an account on this vault" not in flow
+
+
 def test_an_invitation_link_is_its_page_before_any_cached_session():
     boot = _read("static", "js", "auth-boot.js")
     assert "(invite|room_invitation)=" in boot

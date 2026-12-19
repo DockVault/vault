@@ -81,18 +81,22 @@ account a room's invitation makes, an account an administrator makes takes one o
 (PLAN_MAX_USERS).
 
 Only someone from outside joins through an invitation. An account of the vault's own that holds the invited address
-(one made with the wrong role, or a colleague whose address was invited) is refused before its code is looked at: "Ask
-a manager of the room to add you directly." The invitation and its code are left as they were, so the same link still
-lets the account in once an administrator gives it the role External, and the refusal is kept in the audit log
-(`room_invitation_refused`). A manager adds an account of the vault's own from the room's People instead. The rule
-holds for both ways in: an account the invitation makes is always one from outside, and the join itself takes no
-other.
+(one made with the wrong role, or a colleague whose address was invited) is refused before its code is looked at. The
+refusal names both ways on, since which one is right depends on who the person is: someone from outside asks an
+administrator of the vault to give the account the role External, and one of the vault's own people asks a manager of
+the room to add them (from the room's People). The invitation and its code are left as they were, so the same link
+lets the account in once it has the role External, and the refusal is kept in the audit log
+(`room_invitation_refused`). The rule holds for both ways in: an account the invitation makes is always one from
+outside, and the join itself takes no other. The invitation page asks only an account from outside to sign in.
 
-Someone may have signed up with the address and never confirmed it. The page then asks whether that sign-up is theirs
-(sign in with it and join) or not: the new account takes the address, and the sign-up keeps everything else and is told
-in the app. The sign-up itself is never handed over, since whoever made it knows its password. Any other account keeps
+Someone may have signed up with the address and never confirmed it. A sign-up is an account of the vault's own, so the
+page does not offer to join with it: if the sign-up is theirs, the same two ways on apply (an administrator gives it
+the role External, after which they sign in with it and open the link again, or a manager adds one of the vault's own
+people). If it is not theirs, the new account takes the address, and the sign-up keeps everything else and is told in
+the app. The sign-up itself is never handed over, since whoever made it knows its password. Any other account keeps
 its address: a confirmed one, one an administrator, an invitation or a provider made, an administrator's, and one that
-is deactivated or locked.
+is deactivated or locked. Where an account holds the address, the page says so in the same words whoever holds it: an
+account from outside signs in and opens the link again, and the two ways on for any other.
 
 Limits: 200 open invitations in a room, 50 made in a room an hour, 5 to one address in a room a day by one inviter,
 5 wrong codes per code, a code every 60 seconds at most. An invitation to an address that has one open already replaces

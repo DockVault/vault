@@ -1315,7 +1315,8 @@
             body.appendChild(el('p', 'text-secondary text-sm', 'Or make a new account for this address:'));
         } else {
             body.appendChild(el('p', 'text-secondary text-sm',
-                'Already have an account on this vault with that address? Sign in, then open this link again. Otherwise make one:'));
+                'Already have an account from outside on this vault with that address? Sign in, then open this ' +
+                'link again. Otherwise make one:'));
         }
         const user = field('Username', 'text', 'username');
         const pass = field('Password', 'password', 'new-password');

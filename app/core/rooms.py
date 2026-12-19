@@ -1395,8 +1395,14 @@ WRONG_CODE = "That code is not right, or it has expired. Ask for a new one."
 NOT_YOUR_INVITATION = "This invitation is for another address. Sign in with the account that has it."
 # An invitation lets someone from outside the vault in. An account of the vault's own is added to the room by a manager
 # instead, so an account made with the wrong role never reaches the room as one of the vault's own through a link.
-ONLY_FROM_OUTSIDE = ("This invitation is for someone from outside the vault. Ask a manager of the room to add you "
-                     "directly.")
+# What to do then depends on who the person is, so the words name both ways in: someone from outside asks an
+# administrator to give the account the role it should have had (the same link then lets it in), and one of the
+# vault's own people asks a manager.
+NOT_ONE_FROM_OUTSIDE = ("If you are from outside the vault, ask an administrator of the vault to give {it} the role "
+                        "External (an account from outside), then {again}. If you are one of the vault's own people, "
+                        "ask a manager of the room to add you.")
+ONLY_FROM_OUTSIDE = ("This invitation is for someone from outside the vault, and this account is one of the vault's "
+                     "own. " + NOT_ONE_FROM_OUTSIDE.format(it="your account", again="open this link again"))
 NOT_FROM_OUTSIDE = "not_from_outside"
 
 
@@ -1676,6 +1682,15 @@ def _join(db, inv, user, *, new_account: bool = False) -> None:
 
 # An account holds the invitation's address and never proved it: whoever has the code may take the address from it.
 UNCONFIRMED_SIGN_UP = "unconfirmed_sign_up"
+# A sign-up is an account of the vault's own (role User), which the invitation does not let in (_join): signing in
+# with it would only be refused. The words are the same whoever holds the address, so they tell nothing of it.
+SIGNED_UP_UNCONFIRMED = ("Someone signed up with this address and never confirmed it. If that was you: a sign-up is an "
+                         "account of the vault's own, which an invitation does not let in. "
+                         + NOT_ONE_FROM_OUTSIDE.format(it="it", again="sign in with it and open the invitation again")
+                         + " If it was not you, take the address: that account stays, without it.")
+ADDRESS_HELD = ("An account already has this address. Sign in with it, then open the invitation again: that works for "
+                "an account from outside the vault. An invitation does not let in an account of the vault's own. "
+                + NOT_ONE_FROM_OUTSIDE.format(it="it", again="open the invitation again"))
 
 
 def _unconfirmed_sign_up(db, address):
@@ -1741,13 +1756,11 @@ def _make_guest(db, inv, username, password_hash, take_address=False):
     holder = _unconfirmed_sign_up(db, inv.email)
     if holder is not None:
         if not take_address:
-            raise RoomError(409, "Someone signed up with this address and never confirmed it. If that was you, sign in "
-                                 "with that account, then open the invitation again. If it was not, take the address: "
-                                 "that account stays, without it.", code=UNCONFIRMED_SIGN_UP)
+            raise RoomError(409, SIGNED_UP_UNCONFIRMED, code=UNCONFIRMED_SIGN_UP)
         holder.email = None
         db.flush()              # before the new account's row: the address is unique
     if email_in_use(db, inv.email):
-        raise RoomError(409, "An account already has this address. Sign in with it, then open the invitation again.")
+        raise RoomError(409, ADDRESS_HELD)
     if username_in_use(db, username) or email_in_use(db, username):
         raise RoomError(409, "That username is taken.")
     room = db.get(Room, inv.room_id)

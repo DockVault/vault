@@ -1309,8 +1309,9 @@ def test_a_taken_username_or_address_makes_no_account(deal):
 def test_the_code_takes_the_address_from_a_sign_up_that_never_proved_it(deal):
     """Anyone can sign up with an address that is not theirs. Who holds the invitation and the code sent to it reads
     that mailbox: the new account gets the address, and the sign-up keeps all else, its account never handed over.
-    Asked first: the sign-up may be the same person's. Mutations: taken without asking, the code spent by the
-    question, or an account of another kind, confirmed, made by an administrator or a provider's: caught."""
+    Asked first: the sign-up may be the same person's (who is then told the ways on that work). Mutations: taken
+    without asking, the code spent by the question, or an account of another kind, confirmed, made by an
+    administrator or a provider's: caught."""
     w = deal
     with w.factory() as db:
         squat = m.User(username="squatter", email="nina@acme.example", password_hash="s" * 60, role=m.RoleEnum.USER)
@@ -1480,6 +1481,58 @@ def test_an_account_of_the_vaults_own_is_refused_and_the_invitation_waits_for_on
     with w.factory() as db:
         R.accept_signed_in(db, _me(db, kim), token, code=code)
         assert R.membership(db, w.rid, kim).side == "acme.example" and R.resolve(db, token) is None
+
+
+def test_an_address_another_account_holds_is_answered_with_the_ways_on_that_work(deal):
+    """Only someone from outside joins through an invitation. The words for an address another account holds sent
+    that account to sign in and join, which is then refused: a sign-up (an account of the vault's own) was told "if
+    that was you, sign in with that account". They name the two ways on that work, the same whoever holds the address:
+    someone from outside has an administrator give the account the role External, after which the same link and code
+    let it in, and one of the vault's own people asks a manager. Mutation: the old words: caught."""
+    w = deal
+    ways = ("give it the role External", "ask a manager of the room to add you")
+    nina = _person(w, "nina", email="nina@acme.example")        # signed up with the address, never confirmed it
+    _, token = _invite(w, w.rid, w.ada, "nina@acme.example")
+    code = _code(w, token)
+    with w.factory() as db:
+        with pytest.raises(R.RoomError) as asked:
+            R.accept_as_new(db, token, code=code, username="newcomer", password_hash="h" * 60)
+        said = asked.value.detail
+        assert (asked.value.status, asked.value.code, said) == (409, R.UNCONFIRMED_SIGN_UP, R.SIGNED_UP_UNCONFIRMED)
+        assert all(way in said for way in ways) and "sign in with that account" not in said.lower()
+        # What the old words advised, the sign-up signed in and joining, is refused; the refusal names the same ways.
+        assert _status(R.accept_signed_in, db, _me(db, nina), token, code=code) == (403, R.ONLY_FROM_OUTSIDE)
+        assert "give your account the role External" in R.ONLY_FROM_OUTSIDE and ways[1] in R.ONLY_FROM_OUTSIDE
+    # The first way, taken: an administrator gives the sign-up the role External, and the same link and code let it in.
+    with w.factory() as db:
+        db.get(m.User, nina).role = m.RoleEnum.EXTERNAL
+        db.commit()
+    with w.factory() as db:
+        R.accept_signed_in(db, _me(db, nina), token, code=code)
+        assert R.membership(db, w.rid, nina).side == "acme.example"
+    # A confirmed account of the vault's own and one from outside hold their addresses: the same words for both. The
+    # one from outside signs in and joins, as they say; the vault's own is refused, as they also say.
+    kim = _person(w, "kim", email="kim@acme.example")
+    with w.factory() as db:
+        email_confirmation.confirm(db.get(m.User, kim))
+        db.commit()
+    assert "Sign in with it, then open the invitation again" in R.ADDRESS_HELD
+    assert all(way in R.ADDRESS_HELD for way in ways)
+    for holder, joins in ((kim, False), (w.erin, True)):
+        with w.factory() as db:
+            address = db.get(m.User, holder).email
+        _, token = _invite(w, w.rid, w.ada, address)
+        code = _code(w, token)
+        with w.factory() as db:
+            assert _status(R.accept_as_new, db, token, code=code, username="newcomer",
+                           password_hash="h" * 60) == (409, R.ADDRESS_HELD)
+        with w.factory() as db:
+            if joins:
+                R.accept_signed_in(db, _me(db, holder), token, code=code)
+                assert R.membership(db, w.rid, holder) is not None
+            else:
+                assert _status(R.accept_signed_in, db, _me(db, holder), token, code=code) == (
+                    403, R.ONLY_FROM_OUTSIDE)
 
 
 def test_an_invitation_is_withdrawn_by_its_maker_or_an_admin(deal):
