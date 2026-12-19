@@ -75,7 +75,9 @@ at a sign-in, or by an administrator approving its request for the administrator
 no user place is left (the sign-in too: it does not go on under the guest's role). A sign-in refused so is recorded
 as that account's failed sign-in, and the vault's administrators are told, at most once a day for a provider and an
 account, that the provider's groups need a user place for that person; the person is not told that their address was
-used, since they signed in themselves.
+used, since they signed in themselves. An approval of a guest's request for the administrator role is judged
+before the approver's confirmation is asked for, so a refusal spends none, and again at its commit; a refused one is
+recorded (`sso_admin_approved`, failure, reason `user_cap`).
 
 ## 4. Invitations
 

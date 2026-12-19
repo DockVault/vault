@@ -563,6 +563,7 @@ def test_the_request_is_decided_by_another_administrator_under_the_approver_rule
     assert status == 200 and denied.state == "denied" and carol.role == RoleEnum.USER and len(h.role_sets) == 1
     # The approval's notice names the role the account really had.
     carol.role = RoleEnum.EXTERNAL
+    carol.room_guest = None             # an account from outside that no room's invitation made
     again = _request_for(h, p, carol)
     status, body, _ = _call(S, "POST", f"/admin/sso/admin-requests/{again.id}/approve")
     assert status == 200 and h.status_notices[-1] == ("carol", "root", ("external", "admin"), ["old-permission"])

@@ -111,12 +111,28 @@ def _decide(db, request_id, current_user, request: Request, *, approve: bool):
         _decision_audit(db, approve, user=current_user, ip=client_ip, status_="failure", row=row,
                         details={"user_id": str(row.user_id), "reason": conflict.code, "target_username": target_name})
         raise HTTPException(status_code=409, detail={"reason": conflict.code, "message": conflict.message})
+    if approve:
+        # A room's guest the role makes one of the vault's own takes a user place: judged before the step-up, so an
+        # approval the plan has no place for spends no confirmation, and judged again under the places' turn before
+        # the approval's commit (sso_groups.approve). Refused either way, the refusal is recorded.
+        target = db.query(User).filter(User.id == row.user_id).first()
+        if target is not None and api._guest_takes_a_place(target, "admin"):
+            try:
+                api._enforce_user_cap(db)
+            except HTTPException:
+                _no_place(db, current_user, client_ip, row, target_name)
+                raise
     _step_up(db, current_user, request)       # may commit (a receipt is used once)
     row = _request_or_404(db, request_id, lock=True)
     if refusal(db, row, current_user) is not None:
         raise HTTPException(status_code=409, detail={"reason": "changed", "message": "The request changed meanwhile; look again."})
     if approve:
-        outcome = sso_groups.approve(db, row, current_user, http_request=request)
+        try:
+            outcome = sso_groups.approve(db, row, current_user, http_request=request)
+        except HTTPException as refused:
+            if refused.status_code == 400:      # no user place left (the approval was rolled back)
+                _no_place(db, current_user, client_ip, row, target_name)
+            raise
     else:
         sso_groups.deny(db, row, current_user)
         outcome = {}
@@ -124,6 +140,13 @@ def _decide(db, request_id, current_user, request: Request, *, approve: bool):
                     details={"user_id": str(row.user_id), "provider_id": str(row.provider_id),
                              "target_username": target_name})
     return {"request": _public(db, row, current_user), **outcome}
+
+
+def _no_place(db, approver, ip, row, target_name) -> None:
+    """The approval refused because the plan has no user place left for the account it would make one of the
+    vault's own: recorded as a refused approval."""
+    _decision_audit(db, True, user=approver, ip=ip, status_="failure", row=row,
+                    details={"user_id": str(row.user_id), "reason": "user_cap", "target_username": target_name})
 
 
 def _decision_audit(db, approve: bool, *, user, ip, status_: str, row, details: dict) -> None:

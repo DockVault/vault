@@ -1750,6 +1750,73 @@ def test_a_rooms_guest_an_administrator_approves_through_the_provider_takes_a_pl
         assert host_accounts.places_taken(db)[0] == taken + 1
 
 
+def test_an_approval_the_plan_has_no_place_for_is_recorded_and_spends_no_confirmation(deal, monkeypatch):
+    """Approving a room guest's request for the administrator role makes them one of the vault's own, which takes a
+    user place. With none left the approval is refused before the approver's step-up is asked for, so no confirmation
+    is spent on it; a place taken while the step-up was asked is refused at the approval's commit. Either way the
+    refused approval is recorded, with why. Mutations: the place judged only at the commit, the refusal at the
+    commit not recorded: caught."""
+    import importlib
+    from datetime import timedelta
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from app.api import sso_admin_router as routes
+    from app.core import host_accounts
+    from app.services import sso_groups
+    api = importlib.import_module("app.api.api_server")
+    w = deal
+    _, token = _invite(w, w.rid, w.ada, "nina@acme.example")
+    uid, _ = _new(w, token, _code(w, token))
+    pid = _sso_provider(w, group="admins", role="admin")
+    sam = _person(w, "sam", role=m.RoleEnum.ADMIN, email="sam@vault.example")
+    for name in ("_record_admin_grant", "_announce_admin_granted", "_notify_account_status_changes"):
+        monkeypatch.setattr(api, name, lambda *a, **k: None)
+    monkeypatch.setattr(api, "_take_back_password_at_promotion", lambda db, user, *, by: None)
+    monkeypatch.setattr(api, "_hand_over_promotion_reset", lambda db, taken, *, by, request=None: None)
+    monkeypatch.setattr(api, "get_client_ip", lambda request: "203.0.113.9")
+    monkeypatch.setattr(sso_groups, "decision_refusal", lambda db, row, approver, **kw: None)
+    with w.factory() as db:
+        held = m.SsoAdminRequest(id=uuid.uuid4(), user_id=uid, provider_id=pid, provider_group="admins",
+                                 requested_at=datetime.utcnow(), expires_at=datetime.utcnow() + timedelta(days=7),
+                                 state=sso_groups.HELD)
+        db.add(held)
+        db.commit()
+        rid = held.id
+        taken = host_accounts.places_taken(db)[0]
+    asked, written = [], []
+    monkeypatch.setattr(routes, "_audit", lambda db, action, **kw: written.append(
+        (action, kw["status_"], kw["details"].get("reason"), kw["details"].get("target_username"))))
+
+    def decide(step_up=lambda: None):
+        monkeypatch.setattr(routes, "_step_up", lambda db, user, request: (asked.append(user.id), step_up()))
+        with w.factory() as db:
+            request = SimpleNamespace(headers={}, client=None, state=SimpleNamespace(), cookies={})
+            return routes._decide(db, str(rid), _me(db, sam), request, approve=True)
+
+    def unchanged():
+        with w.factory() as db:
+            return (_me(db, uid).role == m.RoleEnum.EXTERNAL and db.get(m.SsoAdminRequest, rid).state == sso_groups.HELD
+                    and host_accounts.places_taken(db)[0] == taken)
+    monkeypatch.setattr(settings, "plan_max_users", taken)
+    with pytest.raises(HTTPException) as refused:
+        decide()
+    assert refused.value.status_code == 400 and asked == [] and unchanged()
+    assert written == [("sso_admin_approved", "failure", "user_cap", "nina")]
+    # The place there when judged, gone while the step-up was asked.
+    del written[:]
+    monkeypatch.setattr(settings, "plan_max_users", taken + 1)
+    with pytest.raises(HTTPException) as refused:
+        decide(lambda: setattr(settings, "plan_max_users", taken))
+    assert refused.value.status_code == 400 and asked == [sam] and unchanged()
+    assert written == [("sso_admin_approved", "failure", "user_cap", "nina")]
+    del written[:], asked[:]
+    monkeypatch.setattr(settings, "plan_max_users", taken + 1)
+    decide()
+    assert asked == [sam] and written == [("sso_admin_approved", "success", None, "nina")]
+    with w.factory() as db:
+        assert _me(db, uid).role == m.RoleEnum.ADMIN and host_accounts.places_taken(db)[0] == taken + 1
+
+
 # --------------------------------------------------------------------------- the second factor
 
 def _signed(db, uid, mfa=True):

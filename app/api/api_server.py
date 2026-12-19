@@ -8002,6 +8002,15 @@ def _notify_account_status_changes(db, user, *, by_name, locked=None, active=Non
                                change=change, by=by)
 
 
+def _guest_takes_a_place(user, new_role) -> bool:
+    """Whether ``user`` takes a user place when given ``new_role``: an active account a room's invitation made took
+    none (host_accounts.places_taken), and takes one once it is made one of the vault's own."""
+    old_role = getattr(user.role, "value", user.role)
+    new_value = getattr(new_role, "value", new_role)
+    return (old_role == RoleEnum.EXTERNAL.value and new_value != old_role and bool(user.room_guest)
+            and bool(user.is_active))
+
+
 def _set_role(db, user, new_role, *, actor, keep_room_admins: bool = True) -> list:
     """Make ``new_role`` ``user``'s role, in the caller's transaction, and reset the permissions stored
     for the account to the new role's defaults (endpoint_permissions.reset_to_role_defaults), with an
@@ -8027,9 +8036,8 @@ def _set_role(db, user, new_role, *, actor, keep_room_admins: bool = True) -> li
             raise HTTPException(status_code=409, detail=(
                 f"{user.username} is the only admin of {len(alone)} secure room(s), among them "
                 f"\"{alone[0]}\". Make someone else an admin there first."))
-    if old_role == RoleEnum.EXTERNAL.value and new_value != old_role and user.room_guest and user.is_active:
-        # An account a room's invitation made took no user place (host_accounts.places_taken); one of the vault's
-        # own now, it takes one. The caller checks the place last, before its commit (_takes_a_place).
+    if _guest_takes_a_place(user, new_role):
+        # The caller checks the place last, before its commit (_takes_a_place).
         user._takes_a_place = True
     user.role = new_role
     if old_role == new_value:
