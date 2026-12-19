@@ -4,7 +4,7 @@
     its indexes, and the kept tables' check still passes; running them again changes nothing; a fresh database has
     all of it from the model;
   * the lock: a file pointed at cannot be deleted between the check and the message's commit; a file deleted there
-    anyway (a lock let go) answers as no such file, never as a server error;
+    anyway (a lock let go, or a Chats file, which takes none) answers as no such file, never as a server error;
   * what a legal hold keeps: a reference deleted with its message for everyone is kept with the file it pointed at.
 
 tests/test_chat_references.py holds the rest offline. Run: `pytest tests/test_chat_references_pg.py`.
@@ -28,9 +28,9 @@ from _bare_api_env import set_bare_api_env
 set_bare_api_env()
 
 from _throwaway_pg import reclaim_stale  # noqa: E402
-from test_chat_references import _post, _rows, channel  # noqa: E402,F401
+from test_chat_references import _file, _post, _rows, channel  # noqa: E402,F401
 from test_host_accounts import PEPPER  # noqa: E402
-from test_rooms_core import _me, deal, place  # noqa: E402,F401
+from test_rooms_core import _me, _own_vault, deal, place  # noqa: E402,F401
 
 from app.api import api_server as api  # noqa: E402
 from app.core import audit_privacy, data_requirements, database, one_at_a_time  # noqa: E402
@@ -254,6 +254,30 @@ def test_a_file_deleted_between_the_check_and_the_commit_is_no_such_file(channel
             chat.post(db, _me(db, w.ada), w.cid, "the deck", files=[(w.cvault, w.deck)])
     assert (refused.value.status, refused.value.detail) == (404, "No such file.")
     assert _one(w, "SELECT count(*) FROM chat_messages WHERE conversation_id = :c AND kind = 'text'", c=w.cid) == 0
+    assert _rows(w) == []
+
+
+def _team(w, monkeypatch, owner, *others):
+    """A group of the Chats page, a vault of ``owner``'s own with a file, and the check of a file sent taken as
+    passed (each of its parts is tests/test_chat_core.py's)."""
+    vault = _own_vault(w, owner)
+    with w.factory() as db:
+        cid = chat.create_group(db, _me(db, owner), "Team", list(others)).id
+    fid = _file(w, vault, "terms.pdf")
+    monkeypatch.setattr(chat, "_check_files", lambda db, me, conv, files, passwords: [
+        chat.Source(vault, fid, "terms.pdf", "application/pdf", 5)])
+    monkeypatch.setattr(chat, "_refuse_strangers_for_files", lambda db, me, others: None)
+    return cid, vault, fid
+
+
+def test_a_chats_file_deleted_before_its_message_is_written_is_not_there(place, monkeypatch):  # noqa: F811
+    w = place
+    cid, vault, fid = _team(w, monkeypatch, w.ada, w.bob)
+    _deleted_meanwhile(w, monkeypatch, fid)
+    with w.factory() as db:
+        with pytest.raises(chat.ChatError) as refused:
+            chat.post(db, _me(db, w.ada), cid, "terms", files=[(vault, fid)])
+    assert (refused.value.status, refused.value.detail) == (404, "A file you picked is no longer there.")
     assert _rows(w) == []
 
 

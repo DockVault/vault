@@ -73,6 +73,7 @@ MESSAGE_NOT_FOUND = "No such message."
 # A file a message names that is not there for the person: one that does not exist, one in a vault the conversation
 # does not take files from, one they may not read. The same words for each, so a refusal says nothing of which.
 FILE_NOT_FOUND = "No such file."
+FILE_GONE = "A file you picked is no longer there."
 
 
 class ChatError(Exception):
@@ -998,10 +999,10 @@ def post(db, me, conversation_id, text, *, client_id=None, reply_to=None, files=
                                              ChatMessage.client_id == client_id).first()) if client_id else None
         if done is not None:
             return Posted(done, conv, False, [])
-        if in_room and sources and _a_file_went(db, sources):
+        if sources and _a_file_went(db, sources):
             # A file deleted between the check and the commit (its row's foreign key refused): the file the person
-            # picked is not there, which is what they are told.
-            raise ChatError(404, FILE_NOT_FOUND)
+            # picked is not there, which is what they are told, in the words its check would have used.
+            raise ChatError(404, FILE_NOT_FOUND if in_room else FILE_GONE)
         raise
     return Posted(msg, conv, True, pending)
 
@@ -1201,7 +1202,7 @@ def _check_files(db, me, conv, files, passwords) -> list:
             raise ChatError(400, "Files of zero-knowledge vaults cannot be sent in a chat yet.")
         f = db.query(File).filter(File.id == file_id, File.vault_id == vault_id).first()
         if f is None or file_expiry.is_expired(f):
-            raise ChatError(404, "A file you picked is no longer there.")
+            raise ChatError(404, FILE_GONE)
         if f.password_hash:
             raise ChatError(400, "A file with a password of its own cannot be sent in a chat.")
         try:
