@@ -3041,6 +3041,73 @@ def test_a_password_someone_else_set_counts_as_the_persons_only_14_days_after_th
     assert _role(w, w.rid, pam) == (R.ADMIN, False)
 
 
+def test_an_account_a_provider_made_waits_14_days_after_its_first_password_of_its_own(deal, monkeypatch):
+    """pam was made at her first sign-in through a provider: her password is one nobody knows, recorded as one she did
+    not set, and she signs in only through the provider, so she is offered. The provider stops being her only way in,
+    and she sets a password of her own through a reset link she asked for: for the 14 days after that the hand-over,
+    its check and the picker refuse her, saying her password was one someone else set or one nobody knew (nobody set
+    it); 15 days on she is taken. Mutations: no end recorded when the password replaced had no setter: caught."""
+    import importlib
+    from datetime import timedelta
+    from types import SimpleNamespace
+    from _async_run import run_coroutine
+    from app.core import admin_power, password_origin, password_reset, rate_limiter
+    from app.core import credential_changes as cc
+    from app.core.sso_only import a_password_nobody_knows
+    from app.services import sso_sign_in
+    api = importlib.import_module("app.api.api_server")
+    w = deal
+    monkeypatch.setattr(admin_power, "administration_served_here", lambda: True)
+    for name in ("_notify_users", "_notify_credential_change", "_fire_action_email", "_revoke_sessions"):
+        monkeypatch.setattr(api, name, lambda *a, **k: None)
+    monkeypatch.setattr(api, "_reset_pepper", lambda: "r" * 48 + ":password_reset")
+    monkeypatch.setattr(password_reset, "pepper_ok", lambda pepper: True)
+    monkeypatch.setattr(api, "_validate_password_policy", lambda db, pw: None)
+    monkeypatch.setattr(rate_limiter.rate_limiter, "check_rate_limit", lambda **kw: (True, 0, 0))
+    request = SimpleNamespace(headers={}, client=SimpleNamespace(host="192.0.2.47"), base_url="https://vault.example/")
+    sam = _person(w, "sam", role=m.RoleEnum.ADMIN, email="sam@vault.example")
+    pam = _person(w, "pam", email="pam@vault.example")
+    _aged(w, sam, pam)
+    with w.factory() as db:
+        user = db.get(m.User, pam)
+        user.password_hash = a_password_nobody_knows()
+        sso_sign_in._password_is_nobodys(user, datetime.utcnow() - timedelta(days=30))
+        user.sso_only = True
+        db.commit()
+    with w.factory() as db:
+        assert password_origin.is_set_by_other(db.get(m.User, pam)) and db.get(m.User, pam).password_set_by is None
+        R.may_hand_over(db, _me(db, sam), w.rid, pam)
+        assert str(pam) in {p["id"] for p in R.hand_over_people(db, _me(db, sam), w.rid)["people"]}
+    with w.factory() as db:
+        user = db.get(m.User, pam)
+        user.sso_only = False                                           # a password may now be set
+        token = api._add_reset_token(db, user, created_by_id=None, made_by_other=False,
+                                     expires_at=datetime.utcnow() + timedelta(minutes=30))
+        db.commit()
+    with w.factory() as db:
+        assert run_coroutine(api.do_reset(token=token, request=request, db=db,
+                                          body=api.ResetPasswordRequest(new_password="Her-Own-1!"))) == {"ok": True}
+    start = cc.utcnow()
+    with w.factory() as db:
+        user = db.get(m.User, pam)
+        assert not password_origin.is_set_by_other(user) and not password_origin.nobody_knows(user)
+
+    def refused():
+        with w.factory() as db:
+            for call in (R.hand_over, R.may_hand_over):
+                assert _status(call, db, _me(db, sam), w.rid, pam) == (400, R.HAND_OVER_PASSWORD_LATELY_OWN)
+            assert str(pam) not in {p["id"] for p in R.hand_over_people(db, _me(db, sam), w.rid)["people"]}
+            assert R.membership(db, w.rid, pam) is None
+    refused()
+    assert "or one nobody knew" in R.HAND_OVER_PASSWORD_LATELY_OWN
+    monkeypatch.setattr(cc, "utcnow", lambda: start + timedelta(days=13))
+    refused()
+    monkeypatch.setattr(cc, "utcnow", lambda: start + timedelta(days=15))
+    with w.factory() as db:
+        R.hand_over(db, _me(db, sam), w.rid, pam)
+    assert _role(w, w.rid, pam) == (R.ADMIN, False)
+
+
 def test_the_hand_over_picker_reads_on_past_people_it_leaves_out_and_says_why(deal, monkeypatch):
     """The picker reads a page at a time until it has enough people, so the people it may not list (here accounts
     too new) never hide those it may; it says when it left people out. It stops after a set number read: when
@@ -3098,6 +3165,8 @@ def test_the_hand_over_picker_reads_on_past_people_it_leaves_out_and_says_why(de
     assert "only through a provider" in R.HAND_OVER_WHO and "the room's admins" in R.HAND_OVER_WHO
     assert "a password of their own for at least 14 days" in R.HAND_OVER_WHO
     assert "Until less than 14 days ago" in R.HAND_OVER_PASSWORD_LATELY_OWN
+    # A password nobody knew (an account a provider made) ends the same way: the text does not say someone set it.
+    assert "one someone else set or one nobody knew" in R.HAND_OVER_PASSWORD_LATELY_OWN
     assert "is not recorded" in R.HAND_OVER_UNKNOWN_AGE and "wait" not in R.HAND_OVER_UNKNOWN_AGE
 
 

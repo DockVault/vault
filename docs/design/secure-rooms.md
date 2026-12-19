@@ -60,7 +60,8 @@ Rules that hold whatever the table says:
   (an administrator, a sign-up or a provider's first sign-in), not one whose password someone else set (unless the
   account signs in only through its provider; a password nobody can type is not enough, as one taken back at a
   promotion leaves the account none to sign in with) or did until less than 14 days ago (the person set one of their
-  own, or it was taken back when they were made an administrator; kept on the account, not read from the audit log,
+  own, or it was taken back when they were made an administrator; a first password of the person's own in place of one
+  nobody knew, as an account a provider made has, counts the same; kept on the account, not read from the audit log,
   which retention may delete sooner), not one for which a password reset link someone else made is still open, and not
   one whose sign-in someone else changed in the last 14 days (its password, a reset link, its second factor, its
   address, an SSH key or a passkey), and not one to which an identity at a provider was linked in the last 14 days
