@@ -1117,11 +1117,12 @@ Chats and each person's main vault:
   it is filled once for the accounts there already, more widely, as the audit log cannot always tell whose a password
   was: with the time of the person's latest change of their own password, or of a take-back, that the audit log shows
   in the 14 days before the upgrade, whatever the password was before, or with the time of the upgrade when audit rows
-  of those days may have been deleted (a time only, nothing of the password). The audit rows read are written after
-  the change they record is committed, and not at all when that write fails: the time of the upgrade covers rows that
-  may have been deleted, not a row never written. A password someone else set that the person replaced while an
-  earlier release ran (after the host's operator went back to one) is not recorded: that release knows no such column.
-  It goes with the account.
+  of those days may have been deleted (a time only, nothing of the password). The rows of the person's own change are
+  written after it is committed, and not at all when that write fails (a take-back's row is written with the
+  take-back): the time of the upgrade covers rows that may have been deleted, not a row never written; an account
+  whose own change in those days the rows show keeps that time. A password someone else set that the person replaced
+  while an earlier release ran (after the host's operator went back to one) is not recorded: that release knows no
+  such column. It goes with the account.
 - The call relay (optional, `CALL_TURN_URLS`): it forwards a call's encrypted packets when the two browsers cannot
   reach each other. It sees the two network addresses and how much was sent, never the content, and its credentials
   are made for each person and expire (`CALL_TURN_TTL_SECONDS`). The relay this repository runs

@@ -355,8 +355,10 @@ def fill_ended_at_upgrade(db, now: Optional[datetime] = None) -> int:
     every such account gets the upgrade time, and waits 14 days, unless its password is someone else's (refused as
     such until the person sets one, which writes the time) or one nobody can type. An account whose rows of those
     days are all there and show no such change is not held: its password has been its own for at least 14 days.
-    The rows read are written after the change they record is committed, and not at all when that write fails (the
-    routes that set a password go on): the fallback covers rows deleted, not a row never written."""
+    The rows of the person's own change are written after it is committed, and not at all when that write fails (the
+    routes that set a password go on; a take-back's row is written in the promotion's own transaction): the fallback
+    covers rows deleted, not a row never written. Under the fallback, an account whose own change in those days the
+    rows show keeps that time."""
     from types import SimpleNamespace
     from app.core.models import User
     now = now or _now()
