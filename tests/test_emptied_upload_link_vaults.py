@@ -443,8 +443,8 @@ def _mark(p, link_id):
 
 
 def _given_a_file(p, link_id, *, uses_it_up=False):
-    """A file received through the link, as the finish stamps it (upload_link_deadlines.after_upload) with the days
-    in force; ``uses_it_up``: the upload that ends the link (its last allowed one)."""
+    """A file received through the link, given its deadline as the finish gives it (upload_link_deadlines.for_upload)
+    with the days in force; ``uses_it_up``: the upload that ends the link (its last allowed one)."""
     from app.core.account_limits import stored_settings
     from app.core.receiver_policy import keep_days_after_close
     vault_id = _rows(p.w, "receivers", id=link_id)[0]["vault_id"]
@@ -453,7 +453,10 @@ def _given_a_file(p, link_id, *, uses_it_up=False):
         r = db.get(m.Receiver, link_id)
         if uses_it_up:
             r.max_uploads = r.upload_count = 1
-        upload_link_deadlines.after_upload(db, r, arrived, keep_days_after_close(stored_settings(db)))
+        deadline = upload_link_deadlines.for_upload(db, r, None, keep_days_after_close(stored_settings(db)))
+        if deadline is not None:
+            db.query(m.File).filter(m.File.id == arrived).update({m.File.expires_at: deadline},
+                                                                 synchronize_session=False)
         db.commit()
 
 
