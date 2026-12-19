@@ -1461,6 +1461,36 @@ def test_a_refusal_that_met_an_account_is_recorded_under_it(monkeypatch):
     assert h.audit_who == [("sso_sign_in_refused", None)]
 
 
+def test_a_rooms_guest_kept_out_for_want_of_a_place_is_told_so_and_recorded_under_their_account(monkeypatch):
+    """A room's guest whose provider's groups would make them one of the vault's own, with no user place left under
+    the plan: the callback refuses the sign-in in words for someone who has an account (not "cannot take another
+    account"), and records the refusal under the guest's account, as every refusal that met an account is.
+    Mutations: the refusal without the account, the words of a new account's refusal: caught."""
+    from fastapi import HTTPException
+    from app.core import host_accounts
+    from app.services import sso_groups
+    from app.services import sso_sign_in as sso
+    alice, p = _user(), _provider()
+    h = Harness(monkeypatch, [alice], [p], identities=[_identity(alice, p)])
+
+    def applied(db, row, user, answer):
+        user._takes_a_place = True          # the groups made a room's guest one of the vault's own
+        return types.SimpleNamespace(changed=True, role_change=("external", "user"))
+    monkeypatch.setattr(sso_groups, "apply", applied)
+
+    def full(db, **kw):
+        raise HTTPException(status_code=400, detail="full") from host_accounts.NoPlace(1, 1, 0, 1)
+    monkeypatch.setattr(h.S, "_enforce_user_cap", full)
+    status, out = h.start(p)
+    state, _ = h.state_of(out["authorization_url"])
+    status, location, _ = h.callback(p, state)
+    assert location == f"/#sso-error={sso.GUEST_WITHOUT_A_PLACE}", location
+    assert [who for who in h.audit_who if who[0] == "sso_sign_in_refused"] == [("sso_sign_in_refused", "alice")]
+    assert [a[2] for a in h.audits if a[0] == "sso_sign_in_refused"][0].get("reason") == sso.GUEST_WITHOUT_A_PLACE
+    words = sso.reason_text(sso.GUEST_WITHOUT_A_PLACE)
+    assert "no place left" in words and "another account" not in words and words != sso.reason_text(sso.ACCOUNT_LIMIT)
+
+
 REFUSALS = ("login_failure", "sso_sign_in_refused", "sso_flow_refused")
 
 

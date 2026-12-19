@@ -56,6 +56,9 @@ INVITATION_ADDRESS = "invitation_address"      # the invitation names an address
 ADMINISTRATOR_INVITATION = "administrator_invitation"
 EMAIL_REQUIRED = "email_required"
 ACCOUNT_LIMIT = "account_limit"
+# A room's guest whose provider's groups would make them one of the vault's own, with no user place left: they have an
+# account, so "cannot take another account" would mislead them.
+GUEST_WITHOUT_A_PLACE = "guest_without_a_place"
 USERNAME_UNAVAILABLE = "username_unavailable"
 # A username the person chose for an invitation whose username the host drew, refused (the password acceptance's
 # rules: app/api/api_server.py, _chosen_username_answer): taken, the invitation's username is not theirs to choose,
@@ -151,6 +154,8 @@ REASON_TEXTS = {
     EMAIL_REQUIRED: ("Your organisation's sign-in did not provide a verified email address, and this vault requires "
                      "one for a new account. Ask your administrator."),
     ACCOUNT_LIMIT: "This vault cannot take another account right now. Ask your administrator.",
+    GUEST_WITHOUT_A_PLACE: ("Your organisation's groups would make you one of this vault's own people, and the vault "
+                            "has no place left for another. Ask your administrator."),
     USERNAME_UNAVAILABLE: ("No usable username could be made for you from what your organisation's sign-in provided. "
                            "Ask your administrator to invite you."),
     USERNAME_TAKEN: "That username is already taken. Open the invitation again and choose another.",
@@ -1024,7 +1029,8 @@ def take_its_place(db, found: Resolution) -> None:
     than the plan allows (an invitation made when invitations held no place). An account that was not made here
     takes one only when the provider's groups made a room's guest one of the vault's own at this sign-in; nothing
     otherwise. Raises :class:`Refusal`, with the transaction rolled back: ``BUSY`` (:data:`PLACES_BUSY`) when the
-    turn was held for longer than a sign-in waits, ``ACCOUNT_LIMIT`` when no place is left.
+    turn was held for longer than a sign-in waits, ``ACCOUNT_LIMIT`` when no place is left (for a room's
+    guest made one of the vault's own, ``GUEST_WITHOUT_A_PLACE``: they have an account already).
 
     Under the turn the account's username is judged again, in any case (app/core/username_identity.py): an account
     made meanwhile may hold it in another case. Refused then as a name taken byte for byte is at the account's write:
@@ -1045,7 +1051,7 @@ def take_its_place(db, found: Resolution) -> None:
             except HTTPException as refused:
                 if refused.status_code == 503:
                     raise Refusal(BUSY, PLACES_BUSY)
-                raise Refusal(ACCOUNT_LIMIT, "user_cap", about=found.user)
+                raise Refusal(GUEST_WITHOUT_A_PLACE, "user_cap", about=found.user)
         return
     invited_as = found.invitation.username if found.invitation is not None else None
     try:

@@ -1435,7 +1435,7 @@ def _tell_of_a_sign_in_kept_out(db, row, refusal) -> None:
     label = (getattr(row, "label", None) or getattr(row, "name", None) or "a provider").strip()
     spoken = sso_freshness.spoken_label(row) or label     # what the owner's sentences call it
     key = f"sso_kept_out:{row.id}:{datetime.utcnow():%Y-%m-%d}"
-    if getattr(refusal, "code", None) == sso.ACCOUNT_LIMIT:
+    if getattr(refusal, "code", None) == sso.GUEST_WITHOUT_A_PLACE:
         _tell_of_a_guest_without_a_place(db, label, user, key)
         return
     try:

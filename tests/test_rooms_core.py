@@ -1663,7 +1663,7 @@ def test_a_rooms_guest_the_provider_makes_one_of_the_vaults_own_takes_a_place_th
                 with pytest.raises(sso.Refusal) as refused:
                     sso.take_its_place(db, found)
                 # The refusal names the account, whose failed sign-in it is.
-                assert (refused.value.code, refused.value.detail) == (sso.ACCOUNT_LIMIT, "user_cap")
+                assert (refused.value.code, refused.value.detail) == (sso.GUEST_WITHOUT_A_PLACE, "user_cap")
                 assert refused.value.about is user
                 db.rollback()
         with w.factory() as db:
@@ -1692,7 +1692,8 @@ def test_a_rooms_guest_kept_out_for_want_of_a_place_is_not_told_of_their_address
     with w.factory() as db:
         row = db.get(m.SsoProvider, pid)
         eve = _me(db, w.eve)
-        sso_router._tell_of_a_sign_in_kept_out(db, row, sso.Refusal(sso.ACCOUNT_LIMIT, "user_cap", about=eve))
+        sso_router._tell_of_a_sign_in_kept_out(db, row, sso.Refusal(sso.GUEST_WITHOUT_A_PLACE, "user_cap",
+                                                                     about=eve))
         assert [ids for ids, _, _ in told] == [[str(sam)]]
         _, kind, said = told[0]
         assert kind == "sign_in_policy_change" and said["target"] == "#users" and said["once"] is True
@@ -1702,7 +1703,7 @@ def test_a_rooms_guest_kept_out_for_want_of_a_place_is_not_told_of_their_address
         assert "your email address" not in said["body"]
         # A refusal that names nobody tells nobody, as before.
         del told[:]
-        sso_router._tell_of_a_sign_in_kept_out(db, row, sso.Refusal(sso.ACCOUNT_LIMIT, "user_cap"))
+        sso_router._tell_of_a_sign_in_kept_out(db, row, sso.Refusal(sso.GUEST_WITHOUT_A_PLACE, "user_cap"))
         assert told == []
 
 
