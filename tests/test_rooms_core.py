@@ -2576,6 +2576,75 @@ def test_a_vault_administrator_hands_a_room_over_and_reads_nothing_of_it(deal, m
         assert R.overview(db, _me(db, sam))[0]["state"] == R.ERASED
 
 
+def test_a_room_is_handed_only_to_someone_independent_of_the_administrator(deal, monkeypatch):
+    """Whoever a room goes to reads everything in it, so they are independent of the administrator who hands it over,
+    by the rules an auditor's grant follows: not an administrator, nor someone holding or proposed for the auditor
+    right; not an account an administrator locked; not one whose password someone else set, or whose sign-in someone
+    else changed in the last 14 days; not one the administrator made, nor one made by an administrator they made or
+    who made them one. Each is refused before anything changes, and none is among the people the page offers; the
+    same account a step past each rule is taken. Mutations: each rule dropped: caught."""
+    from datetime import timedelta
+    from app.core import admin_power
+    w = deal
+    monkeypatch.setattr(admin_power, "administration_served_here", lambda: True)
+    now = datetime.utcnow()
+    sam = _person(w, "sam", role=m.RoleEnum.ADMIN, email="sam@vault.example")
+    pat = _person(w, "pat", role=m.RoleEnum.ADMIN, email="pat@vault.example")      # sam made pat an administrator
+    rex = _person(w, "rex", role=m.RoleEnum.ADMIN, email="rex@vault.example")      # rex made sam one
+    zed = _person(w, "zed", role=m.RoleEnum.ADMIN, email="zed@vault.example")      # unrelated to sam
+    with w.factory() as db:
+        db.add(m.AdminGrant(user_id=pat, granted_by_id=sam, granted_by_name="sam", granted_at=now, lineage=[str(sam)]))
+        db.add(m.AdminGrant(user_id=sam, granted_by_id=rex, granted_by_name="rex", granted_at=now, lineage=[str(rex)]))
+        db.commit()
+
+    def person(name, **columns):
+        uid = _person(w, name, email=f"{name}@vault.example")
+        with w.factory() as db:
+            user = db.get(m.User, uid)
+            for key, value in columns.items():
+                setattr(user, key, value)
+            db.commit()
+        return uid
+
+    def changed(uid, days_ago):
+        with w.factory() as db:
+            db.add(m.CredentialChange(target_user_id=uid, kind="email", status="made", requested_by_id=zed,
+                                      requested_by_name="zed", requested_at=now - timedelta(days=days_ago),
+                                      applied_at=now - timedelta(days=days_ago)))
+            db.commit()
+        return uid
+    refused = {
+        zed: R.HAND_OVER_PRIVILEGED,
+        person("aud"): R.HAND_OVER_PRIVILEGED,
+        person("lou", is_locked=True, locked_until=None): R.HAND_OVER_LOCKED,
+        person("pam", password_set_by_other_at=now): R.HAND_OVER_PASSWORD_NOT_OWN,
+        changed(person("ric"), 3): R.HAND_OVER_RECENT_CHANGE,
+        person("mo", created_by=sam): R.HAND_OVER_MADE_BY_YOU,
+        person("mia", created_by=pat): R.HAND_OVER_MADE_BY_YOU,
+        person("max", created_by=rex): R.HAND_OVER_MADE_BY_YOU,
+    }
+    with w.factory() as db:
+        aud = db.query(m.User).filter(m.User.username == "aud").one()
+        db.add(m.AuditorGrant(user_id=aud.id, username_at_grant="aud", status="proposed", proposed_by=zed,
+                              proposed_by_username="zed", proposed_at=now))
+        db.commit()
+    taken = [person("auto", is_locked=True, locked_until=now + timedelta(minutes=5)), changed(person("old"), 15),
+             person("kid", created_by=zed)]
+    with w.factory() as db:
+        for uid, why in refused.items():
+            assert _status(R.hand_over, db, _me(db, sam), w.rid, uid) == (400, why), why
+            assert _status(R.may_hand_over, db, _me(db, sam), w.rid, uid) == (400, why), why
+        offered = {uuid.UUID(p["id"]) for p in R.hand_over_people(db, _me(db, sam), w.rid)}
+        assert offered & set(refused) == set() and set(taken) <= offered, offered
+        assert {uuid.UUID(p["id"]) for p in R.hand_over_people(db, _me(db, sam), w.rid, "m")} == set()
+        for uid in taken:
+            R.hand_over(db, _me(db, sam), w.rid, uid)
+    for uid in refused:
+        assert _role(w, w.rid, uid) is None
+    for uid in taken:
+        assert _role(w, w.rid, uid) == (R.ADMIN, False)
+
+
 def test_a_line_written_when_an_administrator_took_a_room_over_still_reads(deal):
     """Before the hand-over an administrator made themselves a room's admin: the line that wrote in its General channel,
     and its audit row, still read as they did."""

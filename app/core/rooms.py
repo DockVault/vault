@@ -2058,12 +2058,50 @@ HAND_OVER_TO_WHOM = ("Hand the room over to one of this vault's own active peopl
                      "temporary administrator or a temporary credential.")
 ALREADY_ITS_ADMIN = "That person is already an admin of the room."
 HAND_OVER_LISTED = 20
+# The person a room goes to reads everything in it, so they must be independent of the administrator who hands it
+# over, as an auditor must be of whoever approves their grant (app/core/auditor_rights.py preconditions,
+# app/core/independence.py): otherwise the administrator could read the room through them.
+HAND_OVER_PRIVILEGED = ("Hand the room over to someone who is not an administrator and holds no auditor right: "
+                        "they reach other people's data already.")
+HAND_OVER_LOCKED = "That person's account is locked by an administrator."
+HAND_OVER_PASSWORD_NOT_OWN = ("Someone else set that person's password, so they could sign in as them. The person "
+                              "sets a password of their own first.")
+HAND_OVER_RECENT_CHANGE = ("Someone else changed how that person signs in within the last 14 days. Hand the room to "
+                           "someone else, or wait until those 14 days have passed.")
+HAND_OVER_MADE_BY_YOU = ("That person's account was made by you, or by an administrator you made one or who made you "
+                         "one: hand the room to someone independent of you.")
+
+
+def _not_independent(db, me, target, now=None):
+    """Why ``target`` may not be handed a room by the administrator ``me``, though one of the vault's own active
+    people, or None: an administrator or an auditor (or one proposed: app/core/privileged_accounts.py); an account an
+    administrator locked; one whose password someone else set, or whose sign-in someone else changed in the last 14
+    days (they could sign in as the person); one ``me`` made, or an administrator ``me`` made or who made ``me`` an
+    administrator did."""
+    from app.core import admin_grants, auditor_rights, password_origin, privileged_accounts
+    from app.core import credential_changes as cc
+    from app.services.auth_service import admin_locked
+    if privileged_accounts.kind(db, target) is not None:
+        return HAND_OVER_PRIVILEGED
+    if admin_locked(target):
+        return HAND_OVER_LOCKED
+    if password_origin.is_set_by_other(target):
+        return HAND_OVER_PASSWORD_NOT_OWN
+    if cc.last_applied(db, target.id, now) is not None:
+        return HAND_OVER_RECENT_CHANGE
+    creator, creator_grant = auditor_rights.creator_of(db, target)
+    if creator is not None:
+        mine = admin_grants.of(db, [me.id]).get(me.id)
+        if (str(creator) == str(me.id) or admin_grants.made_by(mine, creator)
+                or admin_grants.made_by(creator_grant, me.id)):
+            return HAND_OVER_MADE_BY_YOU
+    return None
 
 
 def _hand_over_target(db, me, room_id, user_id):
     """``(account, its membership or None)`` for the person ``me`` would hand ``room_id`` over to: one of the vault's
-    own active people, never ``me``, never a temporary administrator (a temporary credential is no account), not
-    already one of its admins."""
+    own active people, never ``me``, never a temporary administrator (a temporary credential is no account),
+    independent of ``me`` (_not_independent), not already one of its admins."""
     from app.core import run_admins
     from app.core.models import User
     target_id = _uuid_or_400(user_id)
@@ -2072,6 +2110,9 @@ def _hand_over_target(db, me, room_id, user_id):
     target = db.get(User, target_id)
     if target is None or not target.is_active or is_external(target) or run_admins.is_one(target):
         raise RoomError(400, HAND_OVER_TO_WHOM)
+    why = _not_independent(db, me, target)
+    if why:
+        raise RoomError(400, why)
     mine = membership(db, room_id, target.id)
     if mine is not None and mine.room_role == ADMIN:
         raise RoomError(409, ALREADY_ITS_ADMIN)
@@ -2092,7 +2133,8 @@ def may_hand_over(db, me, room_id, user_id) -> None:
 def hand_over_people(db, me, room_id, text: str = "") -> list:
     """The people a vault administrator may hand ``room_id`` over to, by the start of their username or address (the
     first few without one): the vault's own active people, not the administrator, not a temporary administrator, not
-    already its admins. Whether each is in the room already. Nothing of what the room holds."""
+    already its admins, and only those independent of the administrator (_not_independent). Whether each is in the
+    room already. Nothing of what the room holds."""
     from app.core import contacts
     from app.core.models import Room, RoleEnum, RoomMember, User
     _need_deployment_admin(me)
@@ -2101,12 +2143,15 @@ def hand_over_people(db, me, room_id, text: str = "") -> list:
         raise RoomError(404, NOT_FOUND)
     admins = db.query(RoomMember.user_id).filter(RoomMember.room_id == room.id, RoomMember.room_role == ADMIN)
     query = db.query(User).filter(User.is_active.is_(True), User.role != RoleEnum.EXTERNAL,
-                                  User.admin_run_id.is_(None), User.id != me.id, ~User.id.in_(admins))
+                                  User.role != RoleEnum.ADMIN, User.admin_run_id.is_(None), User.id != me.id,
+                                  ~User.id.in_(admins))
     text = (text or "").strip()[:255]
     if text:
         like = contacts.escape_like(text) + "%"
         query = query.filter(User.username.ilike(like, escape="\\") | User.email.ilike(like, escape="\\"))
-    found = query.order_by(User.username).limit(HAND_OVER_LISTED).all()
+    # Read a few more than are listed, since some may not be independent of the administrator; a search narrows it.
+    candidates = query.order_by(User.username).limit(HAND_OVER_LISTED * 5).all()
+    found = [u for u in candidates if _not_independent(db, me, u) is None][:HAND_OVER_LISTED]
     inside = {r[0] for r in db.query(RoomMember.user_id).filter(RoomMember.room_id == room.id,
                                                                RoomMember.user_id.in_([u.id for u in found])).all()}
     return [{"id": str(u.id), "username": u.username, "email": u.email, "in_room": u.id in inside} for u in found]

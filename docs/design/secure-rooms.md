@@ -54,7 +54,11 @@ Rules that hold whatever the table says:
 - The vault's administrators see every room's name, state, dates, admins and how many are in it, never what is
   written or kept in it. An administrator may **hand a room over** to recover one whose admins are gone, or to have a
   closed one read or erased: they choose one of the vault's own active people (not someone from outside, not a
-  temporary administrator; a temporary credential is no account), who becomes its admin and reads all of it. The
+  temporary administrator; a temporary credential is no account), who becomes its admin and reads all of it. That
+  person is independent of the administrator, by the rules an auditor's grant follows: not an administrator or someone
+  holding or proposed for the auditor right, not an account an administrator locked, not one whose password someone
+  else set or whose sign-in someone else changed in the last 14 days, and not one the administrator made, or an
+  administrator they made or who made them one made. The people the page offers are only those. The
   administrator does not join the room and reads nothing of it; one who chooses themselves is refused and told that
   reading a room needs an approved compliance case that names it (section 7). A hand-over asks for the administrator's
   password every time, and their second factor when they have one; it is written in the audit log
