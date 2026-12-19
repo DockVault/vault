@@ -283,20 +283,30 @@ quiet vault, and any tab heard from in the 30 s before stops it.
 
 **Showing a screen.** One person at a time shows a screen, a window or a tab, while the administrator's "Showing a
 screen in calls" is on; the server refuses it while that is off, and refuses any picture only while video and showing
-a screen are both off. The browser asks which screen within the press (browsers ask only then), then the page asks
-the server (`POST /chat/group-calls/{id}/screen`), which notes it on the person's place (`sharing_at`) under the
-call's locks, so two people pressing at once cannot both show one: the second is told who shows theirs, and the
-screen they chose is let go. A page that already knows someone shows one says so without asking which screen. The
+a screen are both off. The browser asks which screen within the press (browsers ask only then), then the page tells
+the server at once, in the tab's word that it is there (`POST /chat/group-calls/{id}/alive`, the request each tab
+sends every 15 s), which notes it on the person's place (`sharing_at`) under the call's locks, so two people pressing
+at once cannot both show one: the second is told who shows theirs, and the screen they chose is let go. The refusal
+is in the answer, whose status is that of any other such word; Stop is the same word, saying the tab shows none. A
+page that already knows someone shows one says so without asking which screen. The
 share ends with the place (Leave, the tab closed, moved to another tab, silent for 45 s, its person removed or
 suspended, the call ended), when its person stops it, when the browser's own Stop ends the capture, and when the
 setting is turned off (the tab's next word that it is there learns it); an ended place keeps no time a screen was shown
 from. A place taken up again after it went silent shows no screen until its page asks again, so someone who began
 showing theirs meanwhile keeps their turn; the time the server could not hear the tabs (an outage, a restart) is not
 counted, so a share goes on through it, and a place taken up while another place shows a screen shows none.
-Beginning is counted against the limits as a start or a join is. Only the people in the call are told who shows a
-screen. Nothing about a screen shown is recorded or kept, in a group call or between two: no picture (it goes between
-the browsers) and no audit row or log line; the server keeps only, while a share goes on, since when, on the sharer's
-place, so one person at a time shows one. No setting keeps a record of shares. Phones watch: the button is not shown
+Beginning is counted against the limits as a start or a join is (a refusal for them is in the answer too). Only the
+people in the call are told who shows a screen.
+
+Nothing records a screen shown, in a group call or between two. The picture goes over the browsers' own connection
+(WebRTC, encrypted by them; through the call relay, still encrypted, where two cannot reach each other), which the
+server never sees. No request tells a press of Share or Stop from a tab's other words that it is there: not its path,
+not its status. So the vault's request log, its log-access copy and a reverse proxy's log hold the same line for it as
+for any such word, and no audit row is written; all they may let someone infer is from timing (a word between the
+usual ones) and size. Between two, showing a screen only swaps the picture the browser sends, and the other side
+learns it over the browsers' own connection: no request reaches the server at all. The server keeps only, while a
+share goes on, since when, on the sharer's place, so one person at a time shows one. No setting keeps a record of
+shares. Phones watch: the button is not shown
 where the browser cannot capture a screen.
 
 The screen takes the camera's place on each connection rather than going beside it, so each person still sends one

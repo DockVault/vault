@@ -50,9 +50,6 @@ NOT_RECORDED = {
     ("app/api/chat_router.py", "POST /chat/group-calls/{call_id}/signal"):
         "a group call's setup messages, passed from one tab in the call to another, nothing stored; each join, leave "
         "and end of the call is recorded",
-    ("app/api/chat_router.py", "POST /chat/group-calls/{call_id}/screen"):
-        "begins or stops showing a screen: nothing about a screen shown is recorded (no picture, no row); the place "
-        "keeps only, while it goes on, since when, so one person at a time shows one",
     ("app/api/activity_search_router.py", "POST /activity/events/search"):
         "a read of the Events list, posted so what was typed stays out of the request line",
     ("app/api/activity_search_router.py", "POST /activity/summary/search"):

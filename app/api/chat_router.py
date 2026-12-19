@@ -11,7 +11,7 @@ never what was written.
 from __future__ import annotations
 
 import uuid
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
@@ -49,6 +49,9 @@ def _ready_in(user) -> None:
         raise HTTPException(status_code=403, detail="This account is not active.")
 
 
+UNAVAILABLE = "The chat is temporarily unavailable."
+
+
 def _charge(user, limits, *, frees: bool = False) -> bool:
     """Count a request against ``limits``, and say whether it was counted. Refused (503) while the counts cannot be
     kept (their store away), but a request that only frees something (``frees``: a leave) then goes through uncounted
@@ -61,7 +64,7 @@ def _charge(user, limits, *, frees: bool = False) -> bool:
     except RateLimiterUnavailable:
         if frees:
             return False
-        raise HTTPException(status_code=503, detail="The chat is temporarily unavailable.")
+        raise HTTPException(status_code=503, detail=UNAVAILABLE)
     if not allowed:
         raise HTTPException(status_code=429, detail="Too many requests; please slow down.",
                             headers={"Retry-After": str(retry_after_seconds(reset, window))})
@@ -760,11 +763,9 @@ class GroupSignal(BaseModel):
 class GroupAlive(CallDevice):
     # False: this tab shows no screen (its stop may have been lost on the way).
     sharing: Optional[bool] = None
-
-
-class GroupScreen(BaseModel):
-    device: str = Field(max_length=32)
-    on: bool
+    # A press of Share or Stop, said with the word that the tab is there (sent at once): nothing on the way, neither
+    # the request's path nor its answer's status, tells it from any other such word.
+    screen: Optional[Literal["begin", "stop"]] = None
 
 
 def _group_ready(user) -> None:
@@ -1011,11 +1012,34 @@ def group_call_alive(call_id: uuid.UUID, body: GroupAlive, request: Request,
     """This tab is still in the call. Answers the call as it stands (who is in it, who shows their screen), so a tab
     that missed a frame catches up; whether every connection goes through the relay now (turned on during the call:
     the page's next connections do); and whether showing a screen is still on (turned off: the page stops showing
-    one)."""
+    one).
+
+    It also carries a press of Share or Stop (``screen``), so that no request reveals a screen shown by its path or
+    its status, to this server's logs or to a proxy's: a screen not begun is said in the answer
+    (``screen_refused``), whose status is that of any other such word. Beginning is counted against the limits as a
+    start or a join is (a refusal for them is said in the answer too); stopping is a word that the tab shows none.
+    The screen goes between the browsers; the others learn it from the sharer's page, and nothing about it is
+    recorded (no audit row).
+
+    While the counts cannot be kept (their store away), such a word is refused (503); a Stop said with it is kept
+    first, as a leave goes through then (refusing it would only keep the tab shown as showing a screen), and the
+    answer is the same refusal."""
     _group_ready(current_user)
-    _charge(current_user, calls.ALIVE_LIMIT)
+    if not _charge(current_user, calls.ALIVE_LIMIT, frees=body.screen == "stop"):
+        try:
+            group_calls.stop_uncounted(db, current_user, call_id, body.device or "")
+            db.commit()
+        except chat.ChatError:
+            db.rollback()
+        raise HTTPException(status_code=503, detail=UNAVAILABLE)
+    screen, limited = body.screen, None
+    if screen == "begin":
+        try:
+            _charge(current_user, calls.CALL_LIMIT)
+        except HTTPException as exc:
+            screen, limited = None, ("limit", exc.detail)
     try:
-        out = group_calls.alive(db, current_user, call_id, body.device or "", sharing=body.sharing)
+        out = group_calls.alive(db, current_user, call_id, body.device or "", sharing=body.sharing, screen=screen)
     except chat.ChatError as exc:
         db.rollback()
         _raise(exc)
@@ -1035,30 +1059,10 @@ def group_call_alive(call_id: uuid.UUID, body: GroupAlive, request: Request,
     if out.outsider:
         # No longer a member: taken out above, and told no more of the call than anyone outside it.
         _raise(chat.ChatError(404, group_calls.NOT_FOUND))
+    refused = out.refused or limited
     return {"call": group_calls.call_dict(db, out.call, current_user.id), "relay_only": calls.relay_only(),
-            "screen_share": bool(cs.value(cs.CALL_SCREEN))}
-
-
-@router.post("/chat/group-calls/{call_id}/screen")
-def group_call_screen(call_id: uuid.UUID, body: GroupScreen, request: Request,
-                      current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """This tab begins (``on``) or stops showing its screen in the group call: one person at a time, refused while
-    someone else shows theirs (naming them) or while showing a screen is turned off. Asked once the person has chosen
-    a screen (browsers ask which only within the press); a refused person's choice is let go by the page. The screen
-    goes between the browsers; the others learn it from the sharer's page, and nothing about it is recorded (no audit
-    row). Beginning is counted against the limits as a start or a join is; stopping as a tab's word that it is there,
-    and it goes through while the counts cannot be kept, as a leave does."""
-    if body.on:
-        _charge(current_user, calls.CALL_LIMIT)
-    else:
-        _charge(current_user, calls.ALIVE_LIMIT, frees=True)
-    try:
-        call = group_calls.share(db, current_user, call_id, body.device, body.on)
-    except chat.ChatError as exc:
-        db.rollback()
-        _raise(exc)
-    db.commit()
-    return {"call": group_calls.call_dict(db, call, current_user.id)}
+            "screen_share": bool(cs.value(cs.CALL_SCREEN)),
+            "screen_refused": {"why": refused[0], "detail": refused[1]} if refused else None}
 
 
 @router.get("/chat/group-calls/{call_id}/ice")

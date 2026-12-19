@@ -969,11 +969,20 @@ def test_the_video_setting_says_a_picture_is_refused_only_with_showing_a_screen_
 
 # --------------------------------------------------------------------------- showing a screen
 
+# A screen not begun, as the status a request refused for it had: its answer carries it now (alive's ``refused``).
+REFUSED_AS = {"taken": 409, "gone": 409, "off": 403}
+
+
 def _share(w, who, call_id, on=True, device=None):
+    """A press of Share (``on``) or Stop: the tab's word that it is there, carrying it. A screen not begun raises
+    the refusal it is answered with, as the status a request refused for it had."""
     with _db(w) as db:
-        call = gc.share(db, _me(db, who), call_id, device or tab(str(who)[:4]), on)
+        out = gc.alive(db, _me(db, who), call_id, device or tab(str(who)[:4]), screen="begin" if on else "stop")
+        got, refused = out.call.id, out.refused
         db.commit()
-        return call.id
+    if refused:
+        raise chat.ChatError(REFUSED_AS[refused[0]], refused[1])
+    return got
 
 
 def _sharing(w, who, call_id):
@@ -1020,10 +1029,13 @@ def test_one_person_at_a_time_shows_a_screen_and_the_next_is_told_who(team):
     assert _sharing(w, w.cy, call_id) is None
     _share(w, w.bob, call_id)
     assert _sharing(w, w.ada, call_id) == str(w.bob)
-    # Only from the tab in the call, and only by someone in it.
+    # Only from the tab in the call, and only by someone in it; refused as the word that the tab is there is.
     assert _status(_share, w, w.cy, call_id, device=tab("other"))[0] == 409
-    assert _status(_share, w, w.dee, call_id)[0] == 409
-    assert _status(_share, w, w.eve, call_id, on=False)[0] == 404   # not a member: as if the call did not exist
+    assert _status(_share, w, w.dee, call_id)[0] == 409             # a member with no place in the call
+    outsider = _person(w, "ivy", email="ivy@example.com")
+    assert _status(_share, w, outsider, call_id, on=False)[0] == 404    # not a member: as if the call did not exist
+    assert _status(_share, w, w.eve, call_id, on=False) == _status(_alive, w, w.eve, call_id)   # a guest: as any word
+    assert _status(_alive, w, w.eve, call_id)[0] == 403
 
 
 def test_showing_a_screen_is_refused_while_turned_off_and_ends_then(team):
@@ -1041,11 +1053,13 @@ def test_showing_a_screen_is_refused_while_turned_off_and_ends_then(team):
     w.set(CALL_SCREEN=True)
     assert _sharing(w, w.bob, call_id) is None
     _share(w, w.bob, call_id)
-    # Stopping goes through while group calls are turned off, as leaving does.
+    # Group calls turned off: a Stop is refused as any word of the tab's that it is there, and its page leaves (as
+    # leaving goes through then); the share ends with the place.
     w.set(GROUP_CALLS=False)
-    _share(w, w.bob, call_id, on=False)
+    assert _status(_share, w, w.bob, call_id, on=False)[0] == 403
+    _leave(w, w.bob, call_id, tab(str(w.bob)[:4]))
     w.set(GROUP_CALLS=True)
-    assert _sharing(w, w.ada, call_id) is None
+    assert _sharing(w, w.ada, call_id) is None and not _shown(w, call_id, w.bob)
 
 
 def _ended_by(w, call_id, how):
@@ -1113,11 +1127,10 @@ def test_a_shown_screen_ends_with_the_call(team):
     assert not _shown(w, call_id)
 
 
-def test_a_place_taken_up_again_after_it_went_silent_shows_no_screen_until_asked_again(team):
-    """cy shows her screen, then her tab cannot reach the server for a minute. Meanwhile her place does not count,
-    and bob begins showing his. Her tab is heard from again (it says it still shows one): her place is taken up, but
-    shows no screen, so the call has one person showing a screen, bob; her page asks again, and is told it is bob's
-    turn. Had bob not begun, she would be let through again."""
+def test_a_place_gone_silent_while_another_begins_showing_a_screen_ends_and_its_screen_with_it(team):
+    """cy shows her screen, then her tab cannot reach the server for a minute, and bob presses Share. His press is
+    his tab's word that it is there, which sweeps the call first: cy's silent place ends, and her screen with it, so
+    bob begins. Her tab, heard from again, has no place in the call: it shows nothing, and asks nothing."""
     w = team
     call_id, _, _ = _start(w, w.ada, w.gid)
     _join(w, w.bob, call_id)
@@ -1125,17 +1138,16 @@ def test_a_place_taken_up_again_after_it_went_silent_shows_no_screen_until_asked
     _share(w, w.cy, call_id)
     _age_places(w, call_id, who=w.cy, seconds=gc.STALE_SECONDS + 5)
     _share(w, w.bob, call_id)
+    assert str(w.cy) not in _in(w, call_id)
+    assert _sharing(w, w.ada, call_id) == str(w.bob)
+    assert not _shown(w, call_id, w.cy)
     with _db(w) as db:
         out = gc.alive(db, _me(db, w.cy), call_id, tab(str(w.cy)[:4]), sharing=True)
         db.commit()
-    assert not out.gone and str(w.cy) in _in(w, call_id)
-    assert _sharing(w, w.ada, call_id) == str(w.bob)
-    assert not _shown(w, call_id, w.cy)
+    assert not out.left_now and str(w.cy) not in _in(w, call_id) and not _shown(w, call_id, w.cy)
     status, detail = _status(_share, w, w.cy, call_id)
-    assert status == 409 and detail == gc.sharing_taken(_username(w, w.bob))
-    _share(w, w.bob, call_id, on=False)
-    _share(w, w.cy, call_id)
-    assert _sharing(w, w.ada, call_id) == str(w.cy)
+    assert status == 409 and detail == gc.NOT_FROM_HERE
+    assert _sharing(w, w.ada, call_id) == str(w.bob)
 
 
 def test_a_place_taken_up_again_after_it_went_silent_shows_no_screen_even_with_nobody_else_showing_one(team):
@@ -1185,18 +1197,27 @@ def test_a_screen_shown_through_an_outage_stays_shown(team, monkeypatch, away):
     assert status == 409 and detail == gc.sharing_taken(_username(w, w.cy))
 
 
+def _shown_since(w, call_id, who, when):
+    """Note ``who``'s place in ``call_id`` as showing a screen since ``when``, as a record can stand that was written
+    before a begin swept the call first (two places noted, the earlier one silent when the later began)."""
+    with w.engine.begin() as c:
+        t = w.md.tables["chat_group_call_participants"]
+        c.execute(t.update().where(t.c.call_id == call_id, t.c.user_id == who, t.c.left_at.is_(None))
+                  .values(sharing_at=when))
+
+
 def test_after_an_outage_a_place_that_did_not_count_before_it_shows_no_screen_while_another_shows_one(team,
                                                                                                     monkeypatch):
-    """cy shows her screen, then her tab cannot reach the server for two minutes: meanwhile her place does not count,
-    and bob begins showing his. Then the server cannot hear the tabs for a minute, and cy's tab is the first heard
-    from after it: her place is taken up (the outage counts against nobody), but bob is the one showing a screen."""
+    """cy's place is noted as showing her screen since two minutes ago, bob's since one: his began while hers did not
+    count. Then the server cannot hear the tabs for a minute, and cy's tab is the first heard from after it: her
+    place is taken up (the outage counts against nobody), but bob is the one showing a screen."""
     w = team
     call_id, _, _ = _start(w, w.ada, w.gid)
     _join(w, w.bob, call_id)
     _join(w, w.cy, call_id)
-    _share(w, w.cy, call_id)
+    _shown_since(w, call_id, w.cy, datetime.utcnow() - timedelta(seconds=120))
     _age_places(w, call_id, who=w.cy, seconds=120)
-    _share(w, w.bob, call_id)
+    _shown_since(w, call_id, w.bob, datetime.utcnow() - timedelta(seconds=60))
     _age_places(w, call_id, who=w.ada, seconds=60)
     _age_places(w, call_id, who=w.bob, seconds=60)
     monkeypatch.setattr(gc, "_LAST_HEARD", datetime.utcnow() - timedelta(seconds=60), raising=False)
@@ -1434,7 +1455,7 @@ def test_showing_a_screen_in_a_group_call_writes_no_audit_row(team, monkeypatch)
     """Through the routes: ada begins to show her screen, presses again while it goes on, bob is refused while hers is
     shown, she stops, bob begins his and stops. None of it is recorded: the audit log gains no row, and no row in it
     names a screen. The start and the join are recorded, as ever."""
-    from fastapi import HTTPException
+    from pydantic import ValidationError
     from test_host_accounts import _rows
     from app.api import chat_router
     w = team
@@ -1446,17 +1467,18 @@ def test_showing_a_screen_in_a_group_call_writes_no_audit_row(team, monkeypatch)
     before = _rows(w, "audit_logs")
 
     def screen(who, device, on=True):
-        body = chat_router.GroupScreen(device=tab(device), on=on)
-        return route(chat_router.group_call_screen, call_id, body, who=who)
+        body = chat_router.GroupAlive(device=tab(device), screen="begin" if on else "stop")
+        return route(chat_router.group_call_alive, call_id, body, who=who)
+    assert screen(w.ada, "adaa")["screen_refused"] is None
     screen(w.ada, "adaa")
-    screen(w.ada, "adaa")
-    with pytest.raises(HTTPException) as refused:
-        screen(w.bob, "bobb")
-    assert refused.value.status_code == 409
+    refused = screen(w.bob, "bobb")                               # said in the answer, as any word's answer is
+    assert refused["screen_refused"] == {"why": "taken", "detail": gc.sharing_taken(_username(w, w.ada))}
     screen(w.ada, "adaa", on=False)
     screen(w.bob, "bobb")
     assert _sharing(w, w.ada, call_id) == str(w.bob)
     screen(w.bob, "bobb", on=False)
+    with pytest.raises(ValidationError):                          # any other word is malformed: a 422 at the route
+        chat_router.GroupAlive(device=tab("bobb"), screen="share")
     after = _rows(w, "audit_logs")
     assert len(after) == len(before), [r["action"] for r in after[len(before):]]
     assert not [r["action"] for r in after if "screen" in (r["action"] + repr(r["details"])).lower()]
@@ -1803,8 +1825,10 @@ def test_leaving_a_call_goes_through_while_the_limits_cannot_be_counted(team, mo
 
 def test_beginning_to_show_a_screen_is_counted_as_a_join_is_and_stopping_as_a_word_that_the_tab_is_there(
         team, monkeypatch):
-    """Each begin writes an audit row, so it is counted against the same few a minute as a start or a join; a stop
-    writes none, and is counted with the tab's words that it is there."""
+    """A begin is counted as the tab's word that it is there (which carries it), and against the same few a minute as
+    a start or a join; a stop only as the word, which goes through while the counts cannot be kept (as a leave
+    does). A begin refused by its limit is said in the answer: the word itself goes through, and nothing is begun."""
+    from fastapi import HTTPException
     from app.api import chat_router
     from app.core import calls
     w = team
@@ -1813,9 +1837,21 @@ def test_beginning_to_show_a_screen_is_counted_as_a_join_is_and_stopping_as_a_wo
     call_id = _in_call(w)
     counted = []
     monkeypatch.setattr(chat_router, "_charge", lambda user, limits, **kw: counted.append((limits, kw)) or True)
-    for on in (True, False):
-        route(chat_router.group_call_screen, call_id, chat_router.GroupScreen(device=tab("adaa"), on=on), who=w.ada)
-    assert counted == [(calls.CALL_LIMIT, {}), (calls.ALIVE_LIMIT, {"frees": True})]
+    for screen in ("begin", "stop", None):
+        route(chat_router.group_call_alive, call_id, chat_router.GroupAlive(device=tab("adaa"), screen=screen),
+              who=w.ada)
+    assert counted == [(calls.ALIVE_LIMIT, {"frees": False}), (calls.CALL_LIMIT, {}),
+                       (calls.ALIVE_LIMIT, {"frees": True}), (calls.ALIVE_LIMIT, {"frees": False})]
+
+    def limited(user, limits, **kw):
+        if limits == calls.CALL_LIMIT:
+            raise HTTPException(status_code=429, detail="Too many requests; please slow down.")
+        return True
+    monkeypatch.setattr(chat_router, "_charge", limited)
+    out = route(chat_router.group_call_alive, call_id, chat_router.GroupAlive(device=tab("adaa"), screen="begin"),
+                who=w.ada)
+    assert out["screen_refused"] == {"why": "limit", "detail": "Too many requests; please slow down."}
+    assert not _shown(w, call_id)
 
 
 def test_while_the_limits_cannot_be_counted_a_screen_shown_can_still_stop_but_none_can_begin(team, monkeypatch):
@@ -1831,7 +1867,7 @@ def test_while_the_limits_cannot_be_counted_a_screen_shown_can_still_stop_but_no
     route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("adaa")), who=w.ada)
     call_id = _in_call(w)
     route(chat_router.join_group_call, call_id, chat_router.CallDevice(device=tab("bobb")), who=w.bob)
-    route(chat_router.group_call_screen, call_id, chat_router.GroupScreen(device=tab("adaa"), on=True), who=w.ada)
+    route(chat_router.group_call_alive, call_id, chat_router.GroupAlive(device=tab("adaa"), screen="begin"), who=w.ada)
     assert _sharing(w, w.bob, call_id) == str(w.ada)
     monkeypatch.setattr(chat_router, "_charge", charge)
 
@@ -1840,10 +1876,17 @@ def test_while_the_limits_cannot_be_counted_a_screen_shown_can_still_stop_but_no
             return True, 0, 0
         raise rl.RateLimiterUnavailable("away")
     monkeypatch.setattr(rl.rate_limiter, "check_rate_limit", away)
-    route(chat_router.group_call_screen, call_id, chat_router.GroupScreen(device=tab("adaa"), on=False), who=w.ada)
+    # Her Stop is kept, and answered as any word is then: refused, the same way.
+    answers = []
+    for body in (chat_router.GroupAlive(device=tab("adaa")), chat_router.GroupAlive(device=tab("adaa"), screen="stop")):
+        with pytest.raises(HTTPException) as e:
+            route(chat_router.group_call_alive, call_id, body, who=w.ada)
+        answers.append((e.value.status_code, e.value.detail))
+    assert answers[0] == answers[1] == (503, chat_router.UNAVAILABLE)
     assert _sharing(w, w.bob, call_id) is None and not _shown(w, call_id)
     with pytest.raises(HTTPException) as e:
-        route(chat_router.group_call_screen, call_id, chat_router.GroupScreen(device=tab("bobb"), on=True), who=w.bob)
+        route(chat_router.group_call_alive, call_id, chat_router.GroupAlive(device=tab("bobb"), screen="begin"),
+              who=w.bob)
     assert e.value.status_code == 503 and not _shown(w, call_id)
 
 

@@ -6,14 +6,19 @@
   * refusals: group calls off (the setting), a direct conversation, someone not in the conversation (answered as if
     the call did not exist), a call joined from a second tab moves the place there.
   * showing a screen: one person at a time (the next is told who), the alive answer says who and whether showing a
-    screen is still on, a stop frees it for the next, and it is refused while turned off.
+    screen is still on, a stop frees it for the next, and it is refused while turned off. Share and Stop ride in the
+    tab's word that it is there: a begin, a begin refused and a stop leave the same lines as any such word in the
+    server's output and its log-access copy, and no audit row.
 """
+import os
+import re
 import subprocess
 import time
 import uuid
 
 import pytest
 
+from _account_change_helpers import psql
 from _chat_settings_live import REDIS, forget_step_ups, put_chat_setting
 from test_api_calls import calls_on  # noqa: F401 -- calls are off until an administrator turns them on
 from test_api_chat import _ok, _start, people  # noqa: F401
@@ -191,22 +196,105 @@ def test_one_person_at_a_time_shows_a_screen(admin, people):
     cid = _start(ca, bob["id"], title="Screens")["id"]
     call = _ok(_start_call(ca, cid))["call"]
     _ok(cb.post(f"/chat/group-calls/{call['id']}/join", json={"device": TAB_B}))
-    screen = f"/chat/group-calls/{call['id']}/screen"
+    alive = f"/chat/group-calls/{call['id']}/alive"
     try:
-        assert _ok(ca.post(screen, json={"device": TAB_A, "on": True}))["call"]["sharing"] == str(ada["id"])
-        r = cb.post(screen, json={"device": TAB_B, "on": True})
-        assert r.status_code == 409 and r.json()["detail"].startswith(ada["_username"] + " is showing their screen")
-        seen = _ok(cb.post(f"/chat/group-calls/{call['id']}/alive", json={"device": TAB_B}))
+        out = _ok(ca.post(alive, json={"device": TAB_A, "screen": "begin"}))
+        assert out["call"]["sharing"] == str(ada["id"]) and out["screen_refused"] is None
+        refused = _ok(cb.post(alive, json={"device": TAB_B, "screen": "begin"}))["screen_refused"]
+        assert refused["why"] == "taken"
+        assert refused["detail"].startswith(ada["_username"] + " is showing their screen")
+        seen = _ok(cb.post(alive, json={"device": TAB_B}))
         assert seen["call"]["sharing"] == str(ada["id"]) and seen["screen_share"] is True
         # Her stop was lost on the way: her tab's next word says it shows none.
-        _ok(ca.post(f"/chat/group-calls/{call['id']}/alive", json={"device": TAB_A, "sharing": False}))
-        assert _ok(cb.post(screen, json={"device": TAB_B, "on": True}))["call"]["sharing"] == str(bob["id"])
-        _ok(cb.post(screen, json={"device": TAB_B, "on": False}))
+        _ok(ca.post(alive, json={"device": TAB_A, "sharing": False}))
+        assert _ok(cb.post(alive, json={"device": TAB_B, "screen": "begin"}))["call"]["sharing"] == str(bob["id"])
+        assert _ok(cb.post(alive, json={"device": TAB_B, "screen": "stop"}))["call"]["sharing"] is None
+        assert cb.post(f"/chat/group-calls/{call['id']}/screen", json={"device": TAB_B, "on": True}).status_code \
+            in (404, 405)                                       # no request of its own any more
         _set_screen(admin, False)
-        r = ca.post(screen, json={"device": TAB_A, "on": True})
-        assert r.status_code == 403, r.text
-        assert _ok(ca.post(f"/chat/group-calls/{call['id']}/alive", json={"device": TAB_A}))["screen_share"] is False
+        out = _ok(ca.post(alive, json={"device": TAB_A, "screen": "begin"}))
+        assert out["screen_refused"]["why"] == "off" and out["call"]["sharing"] is None
+        assert out["screen_share"] is False
     finally:
         _set_screen(admin, True)
+        for c, tab in ((ca, TAB_A), (cb, TAB_B)):
+            c.post(f"/chat/group-calls/{call['id']}/leave", json={"device": tab})
+
+
+def _api_container():
+    return os.environ.get("VAULT_API_CONTAINER", "vault-api")
+
+
+def _output_since(since):
+    r = subprocess.run(["docker", "logs", "--since", since, _api_container()], capture_output=True, text=True,
+                       timeout=60, encoding="utf-8", errors="replace")
+    if "No such container" in (r.stderr or ""):
+        pytest.skip("no web container on this host to read the output of")
+    return r.stdout + r.stderr
+
+
+def _copy():
+    r = subprocess.run(["docker", "exec", _api_container(), "sh", "-c", "cat /app/logs/*.log* 2>/dev/null"],
+                       capture_output=True, text=True, timeout=60, encoding="utf-8", errors="replace")
+    return r.stdout
+
+
+def _lines(text, call_id):
+    """The lines naming ``call_id``, with what differs from one request to the next masked (times, ports,
+    durations: every digit; the call's id is in every one alike)."""
+    return [re.sub(r"\d+", "#", line.replace(call_id, "<call>")) for line in text.splitlines() if call_id in line]
+
+
+def _statuses(text, call_id):
+    """The status of each line naming ``call_id``, as the web access log or the log-access copy writes it."""
+    return [m.group(1) for line in text.splitlines() if call_id in line
+            for m in [re.search(r'/alive(?: HTTP/[\d.]+"| ->) (\d{3})\b', line)] if m]
+
+
+def test_a_screen_begun_refused_or_stopped_leaves_the_lines_of_any_word_that_the_tab_is_there(people):
+    """Nothing records a screen shown. ada's tab says it is there, then begins showing her screen; bob's begin is
+    refused while hers is shown; she stops; bob's tab says it is there. Each is the same request, answered with the
+    same status: the server's output (the web access log, docker logs) and its log-access copy hold one line for
+    each, alike once times, ports and durations are set aside, none naming a screen; and the audit log gains no row
+    for either of them."""
+    ca, ada = people("Ada")
+    cb, bob = people("Bob")
+    cid = _start(ca, bob["id"], title="Unrecorded")["id"]
+    call = _ok(_start_call(ca, cid))["call"]
+    _ok(cb.post(f"/chat/group-calls/{call['id']}/join", json={"device": TAB_B}))
+    alive = f"/chat/group-calls/{call['id']}/alive"
+    time.sleep(1.1)                                    # docker logs --since counts whole seconds
+    since = psql("SELECT to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')")
+    stamp = psql("SELECT to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD HH24:MI:SS.US')")
+    words = [(ca, {"device": TAB_A}), (ca, {"device": TAB_A, "screen": "begin"}),
+             (cb, {"device": TAB_B, "screen": "begin"}), (ca, {"device": TAB_A, "screen": "stop"}),
+             (cb, {"device": TAB_B})]
+    try:
+        answers = []
+        for c, body in words:
+            r = c.post(alive, json=body)
+            assert r.status_code == 200, r.text
+            answers.append(r.json())
+        assert answers[1]["call"]["sharing"] == str(ada["id"]) and answers[1]["screen_refused"] is None
+        assert answers[2]["screen_refused"]["why"] == "taken"
+        assert answers[3]["call"]["sharing"] is None and answers[4]["call"]["sharing"] is None
+        for _ in range(40):                                # the lines are written as the answers go out
+            raw = _output_since(since)
+            output = _lines(raw, call["id"])
+            if len(output) >= len(words):
+                break
+            time.sleep(0.5)
+        assert len(output) == len(words), output
+        assert len(set(output)) == 1, output                 # one line, five times: a begin, a refusal, a stop alike
+        assert _statuses(raw, call["id"]) == ["200"] * len(words), output
+        assert "screen" not in output[0].lower()
+        named = [line for line in _copy().splitlines() if call["id"] in line]     # the log-access copy, if kept
+        assert not [line for line in named if "screen" in line.lower()], named
+        copy = _lines("\n".join(line for line in named if "/alive" in line), call["id"])
+        assert len(set(copy)) <= 1, copy
+        rows = psql("SELECT action FROM audit_logs WHERE timestamp >= '" + stamp + "' AND user_id IN ('"
+                    + ada["id"] + "', '" + bob["id"] + "')")
+        assert rows == "", rows
+    finally:
         for c, tab in ((ca, TAB_A), (cb, TAB_B)):
             c.post(f"/chat/group-calls/{call['id']}/leave", json={"device": tab})

@@ -24,8 +24,10 @@
  * Pictures are small (320x180 at 15 frames a second, at most about 250 kbit/s to each other person), as each browser
  * sends its picture once to each other person.
  *
- * One person at a time shows a screen (the server keeps who: POST /chat/group-calls/{id}/screen, once the browser has
- * asked which screen; someone whose page knows another person shows one is told at once). It takes the camera's place
+ * One person at a time shows a screen (the server keeps who, once the browser has asked which screen; someone whose
+ * page knows another person shows one is told at once). Share and Stop are said at once in the tab's word that it is
+ * there (POST /chat/group-calls/{id}/alive), so no request tells a screen shown from the tab's other words, neither by
+ * its path nor by its status: a refusal comes in the answer. It takes the camera's place
  * on each connection's picture line, so nothing is negotiated again and nobody sends both; at most 1280 wide, 5 frames
  * a second and about 500 kbit/s to each other person, marked as detail so text stays sharp. Every connection carries a
  * picture line from the start, open both ways while pictures are allowed, so someone who joined with sound only sees a
@@ -623,8 +625,10 @@
         if (e && e.persisted) finish(call);
     });
 
-    async function alive(call) {
-        if (G.call !== call || !call.id) return;
+    // The tab's word that it is there, every 15 s. ``screen`` ('begin' or 'stop'): a press of Share or Stop, said
+    // with it at once. Returns the vault's answer (null without one); with ``screen``, a failure on the way is thrown.
+    async function alive(call, screen) {
+        if (G.call !== call || !call.id) return null;
         let out;
         const asked = Date.now();
         try {
@@ -632,7 +636,8 @@
             // pressed (the browser asking which screen, then the begin on its way): said then and noted after the
             // begin, "none" would end the share the vault has just noted (and the page would ask again).
             const body = { device: DEVICE };
-            if (!call.screenBusy && !call.screenPending) body.sharing = !!call.sharing;
+            if (screen) body.screen = screen;
+            else if (!call.screenBusy && !call.screenPending) body.sharing = !!call.sharing;
             out = await post(`/chat/group-calls/${encodeURIComponent(call.id)}/alive`, body);
         } catch (e) {
             if (e && (e.status === 404 || e.status === 403)) {
@@ -642,10 +647,12 @@
                 finish(call);
                 toast('You are no longer in the group call.', 'info');
                 refreshCard(call.conversationId);
+                return null;
             }
-            return;
+            if (screen) throw e;
+            return null;
         }
-        if (G.call !== call || !out || !out.call) return;
+        if (G.call !== call || !out || !out.call) return out || null;
         if (out.relay_only) call.relayOnly = true;      // hidden during the call: the next connections use the relay
         // Showing a screen turned off during the call: the screen shown stops, and the button goes.
         if (G.config && typeof out.screen_share === 'boolean') G.config.screen_share = out.screen_share;
@@ -656,18 +663,19 @@
         // stops. The record shows none (a word of this tab's that it showed none, sent just before it began, came
         // after): this tab asks again.
         if (call.sharing && c.sharing && String(c.sharing) !== me()) stopScreen(call, 'Someone else is showing their screen now.');
-        else if (call.sharing && !c.sharing && out.screen_share !== false) {
-            post(screenPath(call), { device: DEVICE, on: true }).catch((e) => {
-                if (G.call === call && e && e.status === 409) stopScreen(call, e.message);
-            });
+        else if (!screen && call.sharing && !c.sharing && out.screen_share !== false) {
+            alive(call, 'begin').then((again) => {
+                const no = again && again.screen_refused;
+                if (G.call === call && call.sharing && no && no.why === 'taken') stopScreen(call, no.detail);
+            }).catch(() => { /* asked again with the next word */ });
         }
-        if (c.state !== 'active') { finish(call); toast('The group call ended.', 'info'); return; }
+        if (c.state !== 'active') { finish(call); toast('The group call ended.', 'info'); return out; }
         const mine = (c.people || []).find((p) => String(p.user_id) === me());
         if (!mine || mine.device !== DEVICE) {
             finish(call);
             toast(mine ? 'The group call moved to another window.' : 'You are no longer in the group call.', 'info');
             refreshCard(call.conversationId);
-            return;
+            return out;
         }
         // Drop a connection to anyone no longer in the call (a missed frame).
         const inCall = new Map((c.people || []).map((p) => [String(p.user_id), p.device]));
@@ -678,6 +686,7 @@
         G.cards.set(call.conversationId, c);
         render(call);
         renderBars(call.conversationId);
+        return out;
     }
 
     // ------------------------------------------------------------------ the connections
@@ -1376,8 +1385,6 @@
         } finally { call.screenBusy = false; }
     }
 
-    function screenPath(call) { return `/chat/group-calls/${encodeURIComponent(call.id)}/screen`; }
-
     async function startScreen(call) {
         if (!canShowScreen()) { toast('This browser cannot show a screen.', 'info'); return; }
         if (!linesCanSend(call)) { toast(SCREEN_TOO_LATE, 'info'); return; }
@@ -1403,20 +1410,28 @@
         // there and then rather than when the vault answers.
         call.screenPending = true;
         call.pendingScreen = stream;
+        let out = null;
         try {
-            await post(screenPath(call), { device: DEVICE, on: true });
+            out = await alive(call, 'begin');
         } catch (e) {
             stopStream(stream);
-            if (G.call === call) toast((e && e.message) || 'Your screen could not be shown.', e && e.status === 409 ? 'info' : 'error');
+            if (G.call === call) toast((e && e.message) || 'Your screen could not be shown.', 'error');
             return;
         } finally {
             call.screenPending = false;
             if (call.pendingScreen === stream) call.pendingScreen = null;
         }
+        // Refused (someone else shows theirs, turned off, too many of late), or no answer (the call left meanwhile).
+        const no = out ? out.screen_refused : null;
+        if (!out || no) {
+            stopStream(stream);
+            if (G.call === call && no) toast(no.detail || 'Your screen could not be shown.', no.why === 'taken' || no.why === 'gone' ? 'info' : 'error');
+            return;
+        }
         // Left meanwhile (the place, and its share, ended with it), or stopped from the browser's own bar already.
         if (G.call !== call || track.readyState === 'ended') {
             stopStream(stream);
-            if (G.call === call) post(screenPath(call), { device: DEVICE, on: false }).catch(() => {});
+            if (G.call === call) alive(call, 'stop').catch(() => {});
             return;
         }
         // The browser's own Stop (its bar, or the window shown closed) ends the share as the button does.
@@ -1442,7 +1457,7 @@
         sendState(call);
         render(call);
         if (why) toast(why, 'info');
-        try { await post(screenPath(call), { device: DEVICE, on: false }); } catch (_) { /* said again when alive */ }
+        try { await alive(call, 'stop'); } catch (_) { /* said again when alive */ }
     }
 
     function toggleCam(call) {

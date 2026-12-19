@@ -17,9 +17,9 @@
     that lock, the call was not there yet, went with the channel all the same, and nobody was told;
   * a post to a room's channel while the channel is being deleted: the post waits for the channel's lock the deletion
     holds, then finds the channel gone and is answered that it is no such conversation, not with a server error;
-  * two people press to show their screen at once: one shows it, the other is told who does. The first marks its
-    place and holds until the second is seen waiting for a row lock; the second then finds the first's share and is
-    refused. Without the locks both found none and both showed a screen.
+  * two people press to show their screen at once (each press is the tab's word that it is there): one shows it, the
+    other is told who does. The first marks its place and holds until the second is seen waiting for a row lock; the
+    second then finds the first's share and is refused. Without the locks both found none and both showed a screen.
 
 Each race fails the same way if the second request is never seen waiting: it is let through to take its place, and
 the counts show what it did. Run as processes of their own, as two web workers would.
@@ -208,7 +208,8 @@ _RUN = textwrap.dedent('''
             out = {{"call": str(gone.call[0].id) if gone.call else None,
                    "told": sorted(str(u) for u in gone.call[2]) if gone.call else []}}
         elif action == "share":
-            out = {{"call": str(group_calls.share(db, user, uuid.UUID(arg), device, True).id)}}
+            o = group_calls.alive(db, user, uuid.UUID(arg), device, screen="begin")
+            out = {{"call": str(o.call.id), "refused": list(o.refused) if o.refused else None}}
         else:
             j = group_calls.join(db, user, uuid.UUID(arg), device)
             out = {{"call": str(j.call.id), "created": j.created}}
@@ -321,8 +322,8 @@ def test_two_people_showing_a_screen_at_once_one_does(pg_url, tmp_path):
                                "AND sharing_at IS NOT NULL"), {"c": call}).scalars().all()
     engine.dispose()
     assert shown == [ann]                                                # one screen, not two
-    assert a == {"call": str(call)}
-    assert b == {"status": 409, "detail": group_calls.sharing_taken(name)}
+    assert a == {"call": str(call), "refused": None}
+    assert b == {"call": str(call), "refused": ["taken", group_calls.sharing_taken(name)]}
     assert how == "waiting"                                              # the interleaving was forced
 
 

@@ -241,8 +241,15 @@ def test_while_a_screen_is_chosen_or_begun_the_tab_does_not_say_it_shows_none(br
     _join_button(b).click()
     _connected_within([a, b], 30)
     held, words, hold = [], [], [True]
-    a.route("**/chat/group-calls/*/screen", lambda route: held.append(route) if hold[0] else route.continue_())
-    a.on("request", lambda r: words.append(json.loads(r.post_data or "{}")) if r.url.endswith("/alive") else None)
+
+    def begin(request):
+        return json.loads(request.post_data or "{}").get("screen") == "begin"
+
+    # A press of Share rides in the tab's word that it is there: the begin is held, every other word goes on.
+    a.route("**/chat/group-calls/*/alive",
+            lambda route: held.append(route) if hold[0] and begin(route.request) else route.continue_())
+    a.on("request", lambda r: words.append(json.loads(r.post_data or "{}"))
+         if r.url.endswith("/alive") and "screen" not in json.loads(r.post_data or "{}") else None)
 
     # The browser asks which screen, and ada takes her time: the tab's next word that it is there (every 15 s) says
     # nothing of her screen.
