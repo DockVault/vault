@@ -329,9 +329,9 @@ def _personal_links(w, monkeypatch, user_id):
 
 def test_under_the_personal_profile_an_upload_links_drop_vault_does_not_count_toward_the_vault_count(people,
                                                                                                     monkeypatch):
-    """One vault, of half the 1 GB so that the storage has room for a link's size: upload links are made beside it,
-    each with its drop vault, and a second ordinary vault is still refused by the count (409). What the person uses
-    counts the one vault, the storage the links' drop vaults were given, and what they received."""
+    """One vault, of half the 1 GB: upload links are made beside it, each with its drop vault, and a second ordinary
+    vault is still refused by the count (409). What the person uses counts the one vault, and what the links
+    received; their vaults set nothing aside (account_limits.unreserved)."""
     tag = _personal_links(people.w, monkeypatch, people.mia)
     _create_sized(people.w, people.mia, 0.5)
     for _ in range(2):
@@ -347,12 +347,12 @@ def test_under_the_personal_profile_an_upload_links_drop_vault_does_not_count_to
                   .values(total_size_bytes=123 * KIB))
     with people.w.factory() as db:
         use = al.use(db, db.get(m.User, people.mia))
-    assert (use["vaults"], use["storage_bytes"], use["stored_bytes"]) == (1, GIB // 2 + 2 * MIB, 123 * KIB), use
+    assert (use["vaults"], use["storage_bytes"], use["stored_bytes"]) == (1, GIB // 2, 123 * KIB), use
 
 
 def test_under_the_personal_profile_a_link_made_first_leaves_the_one_vault_to_make(people, monkeypatch):
-    """An upload link first: the person's one vault is still theirs to make, within what the link's size left of the
-    1 GB, and a second is refused by the count."""
+    """An upload link first: the person's one vault is still theirs to make, and a second is refused by the
+    count."""
     tag = _personal_links(people.w, monkeypatch, people.mia)
     assert _create_link(people.w, people.mia, tag)["token"]
     made = _create_sized(people.w, people.mia, 0.5)
@@ -364,16 +364,14 @@ def test_under_the_personal_profile_a_link_made_first_leaves_the_one_vault_to_ma
     assert len(_rows(people.w, "vaults", owner_id=people.mia)) == 2
 
 
-def test_under_the_personal_profile_a_vault_that_took_the_whole_1_gib_leaves_no_storage_for_a_link(people,
-                                                                                                   monkeypatch):
-    """The link's size is allocated from the person's storage as any vault's is: after a vault made without a size,
-    which takes the whole 1 GiB, a link is refused by the storage (400), not by the count, and makes nothing."""
+def test_under_the_personal_profile_a_vault_that_took_the_whole_1_gib_still_leaves_room_for_a_link(people,
+                                                                                                  monkeypatch):
+    """A link's vault sets nothing aside from the person's storage (account_limits.unreserved): after a vault made
+    without a size, which takes the whole 1 GiB, a link is still made. What it receives counts as it arrives."""
     tag = _personal_links(people.w, monkeypatch, people.mia)
     _create_sized(people.w, people.mia, None)
-    with pytest.raises(api.HTTPException) as refused:
-        _create_link(people.w, people.mia, tag)
-    assert refused.value.status_code == 400 and "exceeds the maximum size" in refused.value.detail, refused.value
-    assert len(_rows(people.w, "vaults", owner_id=people.mia)) == 1 and not _rows(people.w, "receivers")
+    assert _create_link(people.w, people.mia, tag)["token"]
+    assert len(_rows(people.w, "vaults", owner_id=people.mia)) == 2 and len(_rows(people.w, "receivers")) == 1
 
 
 # The count's sentence under the personal profile (one vault, the deployment's default), for a link as for a vault.
@@ -583,16 +581,16 @@ def test_the_receiver_policy_says_whether_a_live_links_vault_counts(people, monk
     assert got["drop_vaults_counted"] is (not personal), got
 
 
-def test_under_the_personal_profile_live_links_get_no_storage_past_the_1_gib(people, monkeypatch):
-    """The storage stays the bound on what links' vaults take: a vault of the 1 GiB less 1 MiB, then a link of 1 MiB
-    (made: its vault is not counted), and a second link is refused by the storage (400), not the count, and makes
-    nothing."""
+def test_under_the_personal_profile_live_links_take_no_storage_until_they_receive(people, monkeypatch):
+    """The storage bounds what links' vaults store, not their size: beside a vault of the 1 GiB less 1 MiB, two links
+    of 1 MiB are made, and the vault's own size stays what the person allocated."""
     tag = _personal_links(people.w, monkeypatch, people.mia)
     _create_sized(people.w, people.mia, (GIB - MIB) / GIB, "Nearly all of it")
-    assert _create_link(people.w, people.mia, tag)["token"]
-    status, detail = _refused_link(people.w, people.mia, tag)
-    assert status == 400 and "exceeds the maximum size" in detail, detail
-    assert len(_rows(people.w, "vaults", owner_id=people.mia)) == 2 and len(_rows(people.w, "receivers")) == 1
+    for _ in range(2):
+        assert _create_link(people.w, people.mia, tag)["token"]
+    assert len(_rows(people.w, "vaults", owner_id=people.mia)) == 3 and len(_rows(people.w, "receivers")) == 2
+    with people.w.factory() as db:
+        assert al.use(db, db.get(m.User, people.mia))["storage_bytes"] == GIB - MIB
 
 
 def test_the_readme_and_the_env_example_say_a_live_links_vault_is_beside_the_one_and_an_ended_ones_counts():
@@ -612,7 +610,8 @@ def test_the_readme_and_the_env_example_say_a_live_links_vault_is_beside_the_one
     assert ("there `--vaults 0` stops ordinary vaults at once, and upload links only once one has ended: to stop "
             "those, take public links away with `set-entitlements`)") in readme
     assert ("the vault of a live upload link not counted as one of their vaults, so it exists beside their one vault "
-            "(its size is set aside from the 1 GB, and the files it receives count toward it), and counted again once "
+            "(nothing is set aside from the 1 GB for it or for their main vault: the files they receive count toward "
+            "it), and counted again once "
             "the link is revoked, expires or is used up (a person whose vaults then count past their limit makes no "
             "new link until they delete enough of them to be back at their limit)") in example
     assert "an upload link's vault is not counted among them" not in readme
@@ -651,7 +650,10 @@ def test_both_creates_pass_the_recheck_into_the_service():
         # A vault's create passes its type too: a zero-knowledge one is asked the creator's extra again in the turn.
         # An upload link's drop vault says whether it counts (under the personal profile not while its link is live,
         # and the link is refused only to a person past the count, early and in the turn).
-        size = "requested_size, vault_type" if route == "create_vault" else "int(total_bytes), counted=counted"
+        # Under the personal profile a link's vault sets nothing aside (reserves False), and its row is written with
+        # the vault.
+        size = ("requested_size, vault_type" if route == "create_vault" else
+                "int(total_bytes), counted=counted, reserves=reserves, with_vault=_link_row")
         assert f"**_create_in_turn(db, current_user, {size})" in ast.unparse(call), route
         asked = "_enforce_vault_count(db, current_user" + (")" if route == "create_vault" else ", past=not counted)")
         early = _lines(node, asked)
@@ -673,7 +675,8 @@ def test_every_create_takes_the_owners_turn_asks_the_budget_under_it_and_writes_
     under it, and its commit carries the vault's grant: a second create meanwhile waits for the turn and then counts
     the first's grant (tests/test_account_limits_pg.py runs the two at once). So does an upload link's under the
     personal profile, where its drop vault is not counted while its link is live: there the count is asked early and
-    again under the turn, before the budget, and lets mia, at her one vault and not past it, make the link."""
+    again under the turn, and lets mia, at her one vault and not past it, make the link; no budget is asked, as the
+    link's vault sets nothing aside there (account_limits.unreserved), and its grant is not counted as allocated."""
     from sqlalchemy import event
     from sqlalchemy.orm import Session
     if route == "personal link":
@@ -711,8 +714,8 @@ def test_every_create_takes_the_owners_turn_asks_the_budget_under_it_and_writes_
         event.remove(Session, "before_commit", committing)
     size = int(0.001 * GIB) if route == "vault" else MIB
     if route == "personal link":
-        assert events[:6] == [("count", people.mia), ("budget", size), ("turn", people.mia), ("count", people.mia),
-                              ("budget", size), ("commit", 2)], events
+        assert events[:4] == [("count", people.mia), ("turn", people.mia), ("count", people.mia),
+                              ("commit", 2)], events
         assert len(_rows(people.w, "receivers")) == 1
         return
     assert events[:4] == [("budget", size), ("turn", people.mia), ("budget", size), ("commit", 1)], events

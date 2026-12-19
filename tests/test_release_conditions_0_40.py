@@ -165,6 +165,10 @@ def test_the_way_back_says_what_0_39_1_does_not_know():
     assert "DefaultVault" not in _at_source_floor("app/core/account_limits.py")
     assert "DefaultVault" in (ROOT / "app" / "core" / "account_limits.py").read_text(encoding="utf-8")
     assert "it counts toward its owner's vault limit and can be deleted" in text
+    # 0.39.1 counts every grant toward the storage limit; 0.40.0 leaves those out under the personal profile.
+    assert ("Under DEPLOYMENT_PROFILE=personal 0.39.1 also counts the main vault and the vaults of upload links toward "
+            "the person's storage limit at their full size") in text
+    assert "unreserved" not in _at_source_floor("app/core/account_limits.py")
     assert "internal_tls" not in _at_source_floor("app/core/config.py")
     assert dockvault.INTERNAL_TLS_SINCE == rc._version_key(rc.INTO)
     assert "take that line out before you start 0.39.1" in text
@@ -224,8 +228,16 @@ def test_the_chats_text_says_what_a_main_vault_takes():
     assert (f"{api.DEFAULT_VAULT_SIZE_GB} GB, or what is left of it when that is less but at least "
             f"{api.VAULT_SIZE_FLOOR_BYTES // 1024 ** 3} GB") in text
     main_vault = (ROOT / "app" / "core" / "default_vault.py").read_text(encoding="utf-8")
-    assert "size = api._size_for_create(db, user, None)" in main_vault
+    assert ("size = (None if reserves else main_vault_size(db, user)) or api._size_for_create(db, user, None)"
+            in main_vault)
     assert "api._write_vault_grant(db, vault, user.id, size)" in main_vault
+    # Under the personal profile it sets nothing aside: its size is the storage limit (main_vault_size), and the
+    # owner's grant on it is left out of what they allocated (account_limits.unreserved_clause).
+    assert ("DEPLOYMENT_PROFILE=personal there are no rooms and no calls, and the main vault sets nothing aside: its "
+            "size is the person's storage limit, and what it stores counts toward it") in text
+    limits = (ROOT / "app" / "core" / "account_limits.py").read_text(encoding="utf-8")
+    assert "def unreserved_clause(" in limits and "def unreserved_clause(" not in _at_source_floor(
+        "app/core/account_limits.py")
 
 
 def test_the_checkout_condition_names_what_the_hosts_files_bring():

@@ -513,10 +513,11 @@ def limits_of(db, user) -> dict:
     return account_limits.plan_of(db, user)
 
 
-def _write_own(db, user, wanted: dict) -> list:
+def _write_own(db, user, wanted: dict, also=None) -> list:
     """Write the person's own values ``wanted`` ({column: value}) that move, with one ``user_updated`` record, its
     ``changes`` saying what each was and is, as the server's operator's, and commit; none moving writes no record.
-    Returns the answer's names of the values that moved."""
+    ``also``: called with the columns that moved, before the commit, to write what follows them in the same
+    transaction. Returns the answer's names of the values that moved."""
     from datetime import timezone
     from app.services.audit_logger import AuditLogger
     changes = {}
@@ -530,6 +531,8 @@ def _write_own(db, user, wanted: dict) -> list:
         db.add(AuditLogger(db).build_row(
             action="user_updated", status="success", user=HOST, resource_type="user", resource_id=str(user.id),
             details={"updated_username": user.username, "changes": changes, "by": BY}))
+        if also is not None:
+            also(changes)
     db.commit()
     return [_answer_key(column) for column in changes]
 
@@ -558,7 +561,14 @@ def set_limits(db, user, *, storage_gb=None, vaults=None, file_size_mb=None) -> 
                                                                             ceiling_mb=settings.max_file_size_mb)
     except account_limits.Refused as refused:
         raise Refused(str(refused) + NOTHING_CHANGED)
-    changed = _write_own(db, user, wanted)
+
+    def _main_vault(changes):
+        # Under the personal profile the main vault's size is the storage limit (default_vault.main_vault_size).
+        if "storage_quota_bytes" in changes:
+            from app.core import default_vault
+            db.flush()
+            default_vault.follow_storage_limit(db, user)
+    changed = _write_own(db, user, wanted, also=_main_vault)
     return {**limits_of(db, user), "changed": changed}
 
 

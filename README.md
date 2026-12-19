@@ -649,8 +649,8 @@ docker exec vault python -m app.core.host_operator limits --username ada
   with the setting `storage_counts_stored_bytes` on, also how much the vaults they own may store, so a limit
   lowered below what they allocated stops new uploads into them), `--vaults` (how many vaults they may own;
   under `DEPLOYMENT_PROFILE=personal` the vault of a live upload link is not counted among them, so it exists
-  beside the vaults counted, while its size is set aside from their storage and the files it receives count
-  toward it; it counts again once the link is revoked, expires or is used up, and a person whose vaults then
+  beside the vaults counted, while nothing is set aside from their storage for it (nor for their main vault,
+  whose size is their storage limit): the files it receives count toward it; it counts again once the link is revoked, expires or is used up, and a person whose vaults then
   count past their limit makes no new link until they delete enough of them to be back at their limit; there
   `--vaults 0` stops ordinary vaults at once, and upload links only once one has ended: to stop those, take public
   links away with `set-entitlements`) and `--file-size-mb` (the largest file

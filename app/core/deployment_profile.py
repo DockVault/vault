@@ -21,8 +21,9 @@ any endpoint, on either surface:
   so the deployment's MAX_FILE_SIZE_MB), with the storage limit counting what a person's vaults store
   (``storage_counts_stored_bytes``), so a lowered limit stops new uploads; the host command's ``set-limits ... default``
   returns a person to them. The vault of a live upload link does not count toward a person's vaults, and counts again
-  once the link ends (app/core/account_limits.py, drop_vaults_counted): its size is set aside from their storage as
-  any vault's is, and what it receives counts toward the storage limit;
+  once the link ends (app/core/account_limits.py, drop_vaults_counted). Neither it nor the person's main vault sets
+  anything aside from their storage (account_limits.unreserved): what they store counts toward the storage limit as
+  it arrives, the main vault's size is the storage limit and a link's its total, never above it;
 - no secure rooms and no calls (REGISTERED): both need a workspace of one's own, and the people of one of these
   deployments may be strangers to each other. Chats stay as the deployment has them, under the same discovery rules;
 - no SFTP for anyone: the SFTP server does not start and refuses every sign-in, and the app makes neither a temporary

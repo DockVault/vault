@@ -357,8 +357,12 @@ design's catalog carries for that purpose) creates a **Standard vault** through
 on the receiver row — Q5), `type='standard'` (a receiver is never a ZK vault — §4.4), `size_limit` = the
 receiver's total cap, funded by **a single owner grant** written with `_write_vault_grant` (a normal
 vault may carry manager grants too; a receiver never does), so the **owner pays for the space** — the
-first anti-exhaustion control — and `expire_files_after_days` = the receiver's retention. Because it is
-an ordinary vault:
+first anti-exhaustion control — and `expire_files_after_days` = the receiver's retention. The vault,
+its grant and the receiver row are written in one transaction (`create_vault`'s `with_vault` hook), so
+no vault is ever left without its link. Under `DEPLOYMENT_PROFILE=personal` the grant sets nothing aside
+from the owner's storage (`account_limits.unreserved`, as for the person's main vault): that profile
+counts what the owner's vaults store, so what the link receives is what it spends, and the link's total
+is held to the owner's storage limit instead. Because it is an ordinary vault:
 
 - the owner browses, previews, downloads, moves and deletes its files in the ordinary vault view;
 - the owner grants **other users** access through the ordinary Permissions tab (`vault_members`) —

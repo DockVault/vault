@@ -232,8 +232,11 @@ def _ensured(db, user, *, ip_address=None, via=None) -> Default:
             raise Unavailable(ZK_REQUIRED)
         if vault_type != "standard":
             raise Unavailable(ZK_REQUIRED)
+        # Under the personal profile the main vault sets nothing aside from the person's storage
+        # (account_limits.unreserved): its size is their storage limit, and no budget is asked.
+        reserves = not account_limits.unreserved()
         try:
-            size = api._size_for_create(db, user, None)
+            size = (None if reserves else main_vault_size(db, user)) or api._size_for_create(db, user, None)
         except HTTPException:
             raise Unavailable(NO_STORAGE)
 
@@ -246,6 +249,8 @@ def _ensured(db, user, *, ip_address=None, via=None) -> Default:
             _turn(db, user_id)
             if find(db, user.id) is not None:
                 raise _AlreadyMade()
+            if not reserves:
+                return
             try:
                 api._enforce_vault_size(db, user, size)
             except HTTPException:
@@ -274,6 +279,47 @@ def _ensured(db, user, *, ip_address=None, via=None) -> Default:
         raise Unavailable(NOT_ALLOWED)
     service.make_folder_directory(found.vault_id, found.shared_folder_id)
     return found
+
+
+def main_vault_size(db, user) -> Optional[int]:
+    """The size of a main vault that sets nothing aside (account_limits.unreserved, the personal profile): the
+    person's storage limit, which what their vaults store is held to anyway, so a single vault is never above it;
+    one byte for a limit of 0 (a size of 0 is read as no size limit). None with no storage limit (-1, or an
+    administrator's exemption): the vault then gets the size a vault gets when none is named."""
+    from app.api import api_server as api
+    limit = api._account_quota_bytes(db, user)
+    return None if limit is None else max(1, int(limit))
+
+
+def follow_storage_limit(db, user) -> None:
+    """Set the person's main vault, when it sets nothing aside (account_limits.unreserved), to their storage limit as
+    it now stands, in the caller's transaction: their own grant on it is the limit, and its size the sum of its
+    grants, as every vault's. For a change of the limit (host_accounts.set_limits), so the main vault grows and
+    shrinks with it. Nothing to do for a person without a main vault. What the vault stores stays readable when the
+    limit falls below it; what is new is refused."""
+    from sqlalchemy import func
+    from app.core import account_limits
+    from app.core.models import DefaultVault, Vault, VaultStorageGrant
+    if not account_limits.unreserved():
+        return
+    vault_id = db.query(DefaultVault.vault_id).filter(DefaultVault.user_id == user.id).scalar()
+    if vault_id is None:
+        return
+    vault = db.query(Vault).filter(Vault.id == vault_id).with_for_update(key_share=True).first()
+    if vault is None or vault.owner_id != user.id:
+        return
+    size = main_vault_size(db, user)
+    if size is None:
+        return
+    row = (db.query(VaultStorageGrant)
+           .filter(VaultStorageGrant.vault_id == vault.id, VaultStorageGrant.user_id == user.id).first())
+    if row is None:
+        row = VaultStorageGrant(vault_id=vault.id, user_id=user.id, granted_bytes=0)
+        db.add(row)
+    row.granted_bytes = size
+    db.flush()
+    vault.size_limit = int(db.query(func.coalesce(func.sum(VaultStorageGrant.granted_bytes), 0))
+                           .filter(VaultStorageGrant.vault_id == vault.id).scalar() or 0)
 
 
 def _add_fixed_folders(db, service, vault, user) -> None:

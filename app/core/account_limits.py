@@ -20,10 +20,14 @@ again):
   again in the insert's transaction, under the person's turn (take_vault_turn), so that two creates at once cannot
   pass it together. Under the personal profile the drop vault of a live upload link (not revoked, expired or used
   up: live_link) does not count toward it, and counts again once its link ends (drop_vaults_counted): what the link
-  receives counts toward the storage limit there, as everything stored in the person's vaults does, and its size is
-  allocated from the person's storage as any vault's is. A link's create there is refused only to a person already
-  past the count (more vaults counted than it), early and again under the turn, so links ended one after another
-  cannot add vaults past it.
+  receives counts toward the storage limit there, as everything stored in the person's vaults does. A link's create
+  there is refused only to a person already past the count (more vaults counted than it), early and again under the
+  turn, so links ended one after another cannot add vaults past it.
+- Under the personal profile neither the main vault nor an upload link's vault sets anything aside from the person's
+  storage (unreserved): what they store counts toward it, as everything stored in the person's vaults does, so a
+  main vault the size of the whole storage leaves room for links, and a link leaves room for the person's files.
+  The main vault's size limit is the person's storage limit, and a link's vault's the link's total, never above it.
+  What the person gives other people's vaults counts toward what they allocate, as before.
 - ``file_size_limit_bytes``: NULL follows the deployment's file size (MAX_FILE_SIZE_MB, lowered by
   ``max_file_size``, MB), N bytes, never above MAX_FILE_SIZE_MB. The vault owner's applies to every file stored in
   their vaults, whoever sends it.
@@ -675,9 +679,9 @@ def drop_vaults_counted() -> bool:
     """Whether an upload link's drop vault (the vault a ``receivers`` row wraps, one to one, for its life) counts
     toward its owner's vault count while its link is live, and its create asks the count as any vault's does. Under
     the personal profile it does not: what the link receives counts toward the storage limit, which stored bytes count
-    there (deployment_profile, STORED pinned on); its vault counts again once the link ends (owned_vaults), and the
-    link's create is refused only to a person already past the count. Elsewhere it counts, as any vault the person
-    owns."""
+    there (deployment_profile, STORED pinned on), and its size sets nothing aside from it (unreserved); its vault
+    counts again once the link ends (owned_vaults), and the link's create is refused only to a person already past
+    the count. Elsewhere it counts, as any vault the person owns."""
     from app.core import deployment_profile
     return not deployment_profile.is_personal()
 
@@ -727,13 +731,42 @@ def ended_link_vaults(db, owner_id) -> int:
             .count())
 
 
-def allocated(db, user_id) -> int:
-    """What ``user_id`` allocated: their storage grants across active vaults, other people's included."""
+def unreserved() -> bool:
+    """Whether a person's main vault (app/core/default_vault.py) and the vaults of their upload links set nothing
+    aside from the person's storage. Under the personal profile they do not: there the storage limit counts what the
+    vaults a person owns store (STORED_KEY pinned on), so what those vaults hold is what they spend, and setting their
+    size aside as well would spend it twice (a main vault sized to the whole 1 GB left no room for any link). Their
+    size limit is the person's storage limit (a link's vault: the link's own total, never above it). The owner's
+    grant on them stays in the ledger, since a vault's size limit is the sum of its grants everywhere, and allocated
+    leaves it out of what the person allocated. What the person gives other people's vaults counts as before.
+    Elsewhere every grant counts, as it always did: with stored bytes not counted, what a person allocates is the
+    only bound on what they store."""
+    return not drop_vaults_counted()
+
+
+def unreserved_clause(owner_id):
+    """The grants of ``owner_id`` that allocated leaves out when unreserved: theirs on a vault they own that is their
+    main vault or an upload link's vault. A condition on Vault and VaultStorageGrant, joined."""
+    from sqlalchemy import and_, exists, or_, select
+    from app.core.models import DefaultVault, Receiver, Vault, VaultStorageGrant
+    return and_(Vault.owner_id == owner_id, VaultStorageGrant.user_id == owner_id,
+                or_(Vault.id.in_(select(DefaultVault.vault_id)), exists().where(Receiver.vault_id == Vault.id)))
+
+
+def allocated(db, user_id, exclude_vault_id=None) -> int:
+    """What ``user_id`` allocated: their storage grants across active vaults, other people's included, but for
+    their own on a vault that sets nothing aside (unreserved). ``exclude_vault_id``: one vault left out, so resizing
+    it does not count its own allocation against the person changing it."""
     from sqlalchemy import func
     from app.core.models import Vault, VaultStorageGrant
-    return int(db.query(func.coalesce(func.sum(VaultStorageGrant.granted_bytes), 0))
-               .join(Vault, Vault.id == VaultStorageGrant.vault_id)
-               .filter(VaultStorageGrant.user_id == user_id, Vault.is_active == True).scalar() or 0)  # noqa: E712
+    query = (db.query(func.coalesce(func.sum(VaultStorageGrant.granted_bytes), 0))
+             .join(Vault, Vault.id == VaultStorageGrant.vault_id)
+             .filter(VaultStorageGrant.user_id == user_id, Vault.is_active == True))  # noqa: E712
+    if exclude_vault_id is not None:
+        query = query.filter(VaultStorageGrant.vault_id != exclude_vault_id)
+    if unreserved():
+        query = query.filter(~unreserved_clause(user_id))
+    return int(query.scalar() or 0)
 
 
 def owned_room(db, owner_id) -> tuple:

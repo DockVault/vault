@@ -3954,14 +3954,10 @@ def _account_allocated_bytes(db: Session, user_id, exclude_vault_id=None) -> int
     """How much of an account's budget is currently ALLOCATED: the sum of that person's storage
     grants across ACTIVE vaults — including storage they contributed to vaults somebody else owns.
     Optionally excludes one vault, so re-sizing a vault doesn't count its own current allocation
-    against the person changing it."""
-    from sqlalchemy import func as _f
-    q = (db.query(_f.coalesce(_f.sum(VaultStorageGrant.granted_bytes), 0))
-         .join(Vault, Vault.id == VaultStorageGrant.vault_id)
-         .filter(VaultStorageGrant.user_id == user_id, Vault.is_active == True))  # noqa: E712
-    if exclude_vault_id is not None:
-        q = q.filter(VaultStorageGrant.vault_id != exclude_vault_id)
-    return int(q.scalar() or 0)
+    against the person changing it. The one sum is account_limits.allocated: under the personal profile it leaves
+    out the person's own grant on their main vault and on their upload links' vaults, which set nothing aside there
+    (account_limits.unreserved)."""
+    return account_limits.allocated(db, user_id, exclude_vault_id)
 
 
 def _max_allowed_vault_size_bytes(db: Session, owner: User, exclude_vault_id=None):
@@ -4009,7 +4005,7 @@ def _enforce_vault_count(db: Session, owner: User, *, past: bool = False) -> Non
 
 
 def _create_in_turn(db: Session, owner: User, size: int, vault_type: str = "standard", counted: bool = True,
-                    with_vault=None) -> dict:
+                    reserves: bool = True, with_vault=None) -> dict:
     """VaultService.create_vault's hooks for a vault of ``size`` bytes that ``owner`` funds: ``recheck``, in the
     insert's transaction just before the vault is added, takes the owner's turn (app/core/account_limits.py,
     take_vault_turn) and asks the vault count (409, as _enforce_vault_count) and the allocation budget (400, as
@@ -4019,8 +4015,10 @@ def _create_in_turn(db: Session, owner: User, size: int, vault_type: str = "stan
     them. ``counted`` False (an upload link's drop vault under the personal profile, not counted while its link is
     live: account_limits.drop_vaults_counted): the count is asked under the turn as the early answer asks it, refusing
     only an owner already past it (more vaults counted than it), so links ended one after another add no vault past
-    it; the budget is asked as for any vault. ``with_vault``: more to write with the vault, in the same transaction,
-    after the grant (an upload link's row, so its vault never stands without it).
+    it; the budget is asked as for any vault, unless ``reserves`` is False (the same vault under that profile, which
+    sets nothing aside from its owner's storage: account_limits.unreserved; the caller holds its size to the storage
+    limit). ``with_vault``: more to write with the vault, in the same transaction, after the grant (an upload link's
+    row, so its vault never stands without it).
 
     For a zero-knowledge vault (``vault_type``) the recheck also reads again, under the turn, whether the owner's
     account still includes zero-knowledge vaults (400, as _resolve_vault_type_for_create): a change of it takes the
@@ -4040,7 +4038,8 @@ def _create_in_turn(db: Session, owner: User, size: int, vault_type: str = "stan
                 account_limits.ZERO_KNOWLEDGE_NOT_HERE if account_limits.temporary(owner)
                 else account_limits.ZERO_KNOWLEDGE_NOT_INCLUDED))
         try:
-            _enforce_vault_size(db, owner, size)
+            if reserves:
+                _enforce_vault_size(db, owner, size)
             if vault_type == "zero_knowledge":
                 _recheck_zk_vault_cap(db)
         except HTTPException:
@@ -19639,6 +19638,27 @@ class ReceiverCreate(BaseModel):
     message: Optional[str] = None
 
 
+def _refuse_link_above_storage(db: Session, owner: User, total_bytes: int) -> None:
+    """Under the personal profile, an upload link whose total is above its owner's storage limit is refused (400):
+    its vault sets nothing aside (account_limits.unreserved), and no single vault is above the limit. The owner's
+    own number, to the owner alone."""
+    limit = _account_quota_bytes(db, owner)
+    if limit is not None and total_bytes > limit:
+        raise HTTPException(status_code=400, detail=(
+            f"An upload link cannot take more than your storage ({storage_quota.format_gb(limit)}). "
+            "Choose a smaller total size."))
+
+
+def _refuse_main_vault_resize(db: Session, vault, user: User) -> None:
+    """Under the personal profile, the owner's own allocation on their main vault is their storage limit and follows
+    it (default_vault.follow_storage_limit): it is not set by hand (400)."""
+    from app.core import default_vault
+    if (account_limits.unreserved() and user.id == vault.owner_id
+            and default_vault.is_default_vault(db, vault.id)):
+        raise HTTPException(status_code=400, detail=(
+            "Your main vault's size is your storage limit and follows it; it cannot be set here."))
+
+
 @app.post("/receivers")
 @require_step_up("receiver.create")
 async def create_receiver(
@@ -19702,7 +19722,14 @@ async def create_receiver(
     if not total_bytes or total_bytes <= 0:
         raise HTTPException(status_code=400,
                             detail="Choose a total size for this upload link (max_total_bytes).")
-    _enforce_vault_size(db, current_user, int(total_bytes))
+    # Under the personal profile a link's vault sets nothing aside from the owner's storage
+    # (account_limits.unreserved): what it receives counts toward it as it arrives. Its size is held to
+    # the storage limit instead, so no single vault is above it.
+    reserves = not account_limits.unreserved()
+    if reserves:
+        _enforce_vault_size(db, current_user, int(total_bytes))
+    else:
+        _refuse_link_above_storage(db, current_user, int(total_bytes))
     # The owner's message is checked here, with the rest of the request, before the drop vault and the
     # link's row are written together below.
     message = _link_message(payload.message)
@@ -19750,7 +19777,8 @@ async def create_receiver(
             expire_files_after_days=pol["retention_days"],
             # The vault count and the budget asked again in the owner's turn; the grant and the link's
             # row written with the vault.
-            **_create_in_turn(db, current_user, int(total_bytes), counted=counted, with_vault=_link_row),
+            **_create_in_turn(db, current_user, int(total_bytes), counted=counted, reserves=reserves,
+                              with_vault=_link_row),
         )
     except IntegrityError:
         # The token's unique index: another link took it since it was checked above.
@@ -24216,6 +24244,7 @@ async def update_vault_settings(
                 # As PUT /vaults/{id}/storage: an allocation is the owner's, and its refusals tell the owner's numbers.
                 raise HTTPException(status_code=403, detail="A temporary credential cannot change storage "
                                                             "allocation; use an interactive session.")
+            _refuse_main_vault_resize(db, vault, current_user)
             size_limit = settings_update['size_limit']
             # A null would clear the cap to "unlimited", bypassing the per-vault ceiling AND the
             # account budget — reject it (the field is a bounded quota now, not a clearable option).
@@ -24440,6 +24469,7 @@ async def set_vault_storage(
                 status_code=400,
                 detail="This vault backs an upload link; its size is fixed by the link.")
 
+    _refuse_main_vault_resize(db, vault, current_user)
     # Take the caller's turn at what they allocate, then the vault's row lock, so a second contributor writing at the
     # same moment cannot compute a total that omits this one, and the caller funding two vaults at once cannot spend
     # their budget twice. Held until the commit below.

@@ -59,7 +59,10 @@ SUMMARY = {
         "a legal hold kept of chats stay in the database, unread and not deleted by any retention period, until 0.40.0 "
         "or later runs again; a compliance case that covers chats shows none there. Files people received stay in "
         "their main vault, which 0.39.1 takes for an ordinary vault: it counts toward its owner's vault limit and can be "
-        "deleted. 0.39.1 does not speak TLS to the cache: python dockvault.py update takes INTERNAL_TLS out of .env on "
+        "deleted. Under DEPLOYMENT_PROFILE=personal 0.39.1 also counts the main vault and the vaults of upload links "
+        "toward the person's storage limit at their full size, so they make no vault or upload link there until they "
+        "make one smaller. "
+        "0.39.1 does not speak TLS to the cache: python dockvault.py update takes INTERNAL_TLS out of .env on "
         "the way. Going back by hand, take that line out before you start 0.39.1."),
     "database-and-cache-encryption": (
         "Once 0.40.0 runs and reports healthy, python dockvault.py update (of a 0.40.0 checkout) turns on encrypted "
@@ -76,7 +79,8 @@ SUMMARY = {
         "their vault limit, but its size comes out of their storage limit: 10 GB, or what is left of it when that is "
         "less but at least 1 GB. They can make it smaller. Secure rooms are there too, but only administrators, and whoever "
         "they give the permission to, can make one. Calls are off until an administrator turns them on. Under "
-        "DEPLOYMENT_PROFILE=personal there are no rooms and no calls."),
+        "DEPLOYMENT_PROFILE=personal there are no rooms and no calls, and the main vault sets nothing aside: its size "
+        "is the person's storage limit, and what it stores counts toward it."),
     "host-tools-need-the-new-checkout": (
         "An update by image changes the vault's image only. Encrypted connections to the database and the cache, the "
         "command python dockvault.py tls, and the call relay (for calls between networks) need this checkout at "
