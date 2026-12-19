@@ -765,9 +765,14 @@ def current_for(db, me, conversation_id):
             .first())
 
 
+# Who shows a screen, in an answer, when nobody does (or to someone not in the call): the nil id, as long as any
+# person's, so that no answer's size says whether someone shows one.
+NOBODY = "00000000-0000-0000-0000-000000000000"
+
+
 def call_dict(db, call, me_id=None, now=None) -> dict:
     """The call as a member of its conversation sees it. The tabs of the people in it (needed to address setup
-    messages), and who shows their screen, are given only to someone in the call."""
+    messages), and who shows their screen (else NOBODY), are given only to someone in the call."""
     now = now or datetime.utcnow()
     places = _present(db, call, now) if call.state == ACTIVE else []
     inside = me_id is not None and any(str(p.user_id) == str(me_id) for p in places)
@@ -789,7 +794,7 @@ def call_dict(db, call, me_id=None, now=None) -> dict:
         "people": people,
         "max_people": MAX_PEOPLE,
         "you_in": inside,
-        "sharing": str(shown.user_id) if shown is not None else None,
+        "sharing": str(shown.user_id) if shown is not None else NOBODY,
         "alive_seconds": ALIVE_SECONDS,
         # The vault's clock as this is written: each page reads the call's time from when it began, by the vault's
         # clock, so everyone in it sees the same time whatever their own clocks say.

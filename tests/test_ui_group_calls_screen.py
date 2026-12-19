@@ -7,7 +7,11 @@ Real browsers, each with a fake microphone and camera, and the browser's fake sc
     line, nothing negotiated again), marked as detail, at most 1280 wide and 5 frames a second, at a capped rate;
   * a second person pressing Share is told who shows theirs, and is never asked which screen; one whose page had not
     heard yet is asked, then refused by the vault with the same words, and the screen chosen is let go at once;
-  * the browser's own Stop ends the share for everyone, and frees it for the next person;
+  * the browser's own Stop ends the share for everyone at once, and frees it for the next person with the sharer's
+    next word that it is there (no request of its own); meanwhile the next person is told it stopped a moment ago,
+    and not asked which screen;
+  * a tab's words that it is there come every 10 to 15 s from its last word, at a time drawn each time, carry the
+    same fields at the same size whatever they say, and a Stop sends none of its own;
   * the sharer leaving ends their share for everyone, and frees it too, and their browser stops capturing it;
   * a page the browser keeps to go back to, while its person shows a screen, stops capturing it there and then;
   * showing a screen turned off during a share stops it, the capture with it, and the button goes;
@@ -18,6 +22,7 @@ Real browsers, each with a fake microphone and camera, and the browser's fake sc
     turned on later is refused there (leave and join again), before the browser asks which screen.
 """
 import json
+import time
 
 import pytest
 from playwright.sync_api import expect
@@ -91,6 +96,14 @@ TOASTS_FROM_NOW = """() => {
 KEPT = """() => {
     window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
     return window.__tracks.filter((t) => t.readyState !== 'ended').length;
+}"""
+
+# Whether an answer to this tab, asked after it saw ``id`` stop showing their screen, says the vault no longer has them
+# showing one.
+VAULT_LET_GO = """(id) => {
+    const c = window.GroupCalls._state.call;
+    const e = c.screenEnded, k = c.vaultSharer;
+    return !!(e && k && e.userId === id && k.at > e.at && k.userId !== id);
 }"""
 
 # The browser's own Stop (its bar): the track ends.
@@ -174,13 +187,18 @@ def test_a_screen_shown_reaches_everyone_one_at_a_time(browsers, trio):  # noqa:
                         timeout=10000)
     assert b.evaluate("() => window.GroupCalls._state.call.sharing") is False
 
-    # The browser's own Stop: ended for everyone, and bob may show his now, once the vault has ada's Stop (his
-    # begin could otherwise reach it first, and be refused while hers is still kept as shown).
-    with a.expect_response(lambda r: r.url.endswith("/alive") and _word(r.request) == "stop", timeout=15000):
-        a.evaluate(BROWSER_STOP)
+    # The browser's own Stop: ended for everyone at once. The vault lets her turn go with her tab's next word that it
+    # is there (within 15 s): meanwhile bob's page, which saw her stop, tells him so, and does not ask which screen.
+    a.evaluate(BROWSER_STOP)
     for p in (b, d):
         p.wait_for_function(NO_SCREEN, timeout=15000)
     expect(_share_button(a)).to_be_visible()
+    b.locator("#toast-container .toast").evaluate_all("(nodes) => nodes.forEach((n) => n.remove())")
+    _share_button(b).click()
+    _toast(b, f"{ada['_username']} stopped showing their screen a moment ago")
+    assert b.evaluate("() => window.__asked") == 1
+    # Once an answer to his tab says the vault no longer has her showing one, he may show his.
+    b.wait_for_function(VAULT_LET_GO, arg=ada["id"], timeout=40000)
     _share_button(b).click()
     _sees(a, bob["id"])
     _sees(d, bob["id"])
@@ -200,6 +218,58 @@ def test_a_screen_shown_reaches_everyone_one_at_a_time(browsers, trio):  # noqa:
     assert a.evaluate("() => window.__screens.length > 0 && window.__screens.every((t) => t.readyState === 'ended')")
     d.wait_for_function(NO_SCREEN, timeout=15000)
     assert errors == [], errors
+
+
+def test_a_tabs_words_come_at_random_times_at_one_size_and_a_stop_sends_none(browsers, trio):  # noqa: F811
+    """A tab's words that it is there: each 10 to 15 s after the tab's last word, at a time drawn each time (a Share is
+    its own word, at once, and the next comes 10 to 15 s after it), so no fixed beat shows a press apart; each with the
+    same fields at the same size, whether it carries a Share, comes while a screen is shown or after one stopped. A
+    Stop sends no word of its own: the tab's next word, at its time, says it shows none, and its answer has nobody
+    showing one. Every answer says who shows a screen at one length."""
+    ada, bob, _ = trio
+    title, _ = _team(trio)
+    errors = []
+    a = _page(browsers[0], ada, errors)
+    b = _page(browsers[1], bob, errors)
+    for p in (a, b):
+        _open(p, title)
+    _start(a)
+    _join_button(b).click()
+    _connected_within([a, b], 30)
+    words, answers = [], []
+    a.on("request", lambda r: words.append((time.monotonic(), r.post_data or "")) if r.url.endswith("/alive") else None)
+    a.on("response", lambda r: answers.append(r) if r.url.endswith("/alive") else None)
+    _wait_until(a, lambda: len(words) >= 2, "the tab sent no words", timeout=40)
+    _share_button(a).click()
+    _sees(b, ada["id"])
+    _wait_until(a, lambda: any(_said(w)["screen"] == "begin" for w in words), "no begin was sent")
+    begun = next(i for i, w in enumerate(words) if _said(w)["screen"] == "begin")
+    _wait_until(a, lambda: len(words) > begun + 1, "no word while the screen was shown", timeout=20)
+    a.locator(".group-call-stage").get_by_role("button", name="Stop showing your screen").click()
+    said = len(words)
+    b.wait_for_function(NO_SCREEN, timeout=15000)
+    _wait_until(a, lambda: len(words) > said, "no word after the stop", timeout=20)
+    a.wait_for_timeout(1000)
+    got = list(words)
+
+    bodies = [body for _, body in got]
+    assert len({len(body) for body in bodies}) == 1, bodies                    # one size, whatever each says
+    assert all(set(_said(w)) == {"device", "sharing", "screen"} for w in got), bodies
+    assert [_said(w)["screen"] for w in got].count("begin") == 1, bodies
+    assert _said(got[begun - 1])["sharing"] is False and _said(got[begun + 1])["sharing"] is True, bodies
+    assert all(_said(w)["sharing"] is False for w in got[said:]), bodies       # the Stop rides in the next word
+    gaps = [got[i][0] - got[i - 1][0] for i in range(1, len(got)) if i != begun]
+    assert all(9.8 <= g <= 16 for g in gaps), gaps                            # from the last word, the begin too
+    assert max(gaps) - min(gaps) > 0.05, gaps                                 # drawn each time, not a fixed beat
+    shown = [r.json()["call"]["sharing"] for r in answers if r.ok]
+    assert shown and {len(s) for s in shown} == {36}, shown
+    assert shown[-1] == "00000000-0000-0000-0000-000000000000" and str(ada["id"]) in shown, shown
+    assert errors == [], errors
+
+
+def _said(word):
+    """What a word that the tab is there said: its body read."""
+    return json.loads(word[1] or "{}")
 
 
 def test_showing_a_screen_turned_off_during_a_share_stops_it(browsers, trio, admin):  # noqa: F811
@@ -232,7 +302,7 @@ def test_showing_a_screen_turned_off_during_a_share_stops_it(browsers, trio, adm
 # The browser waits to be told which screen until the test says so (window.__choose(), which also lets the next ask
 # through at once).
 def _word(request):
-    """The press a word that the tab is there carries: "begin", "stop", or None."""
+    """The press a word that the tab is there carries: "begin", or None."""
     return json.loads(request.post_data or "{}").get("screen")
 
 
@@ -265,7 +335,7 @@ def test_while_a_screen_is_chosen_or_begun_the_tab_does_not_say_it_shows_none(br
     a.route("**/chat/group-calls/*/alive",
             lambda route: held.append(route) if hold[0] and begin(route.request) else route.continue_())
     a.on("request", lambda r: words.append(json.loads(r.post_data or "{}"))
-         if r.url.endswith("/alive") and "screen" not in json.loads(r.post_data or "{}") else None)
+         if r.url.endswith("/alive") and not _word(r) else None)
 
     # The browser asks which screen, and ada takes her time: the tab's next word that it is there (every 15 s) says
     # nothing of her screen.
@@ -274,25 +344,24 @@ def test_while_a_screen_is_chosen_or_begun_the_tab_does_not_say_it_shows_none(br
     a.wait_for_function("() => typeof window.__choose === 'function'", timeout=5000)
     said = len(words)
     _wait_until(a, lambda: len(words) > said, "the tab said nothing while the screen was chosen", timeout=25)
-    assert "sharing" not in words[said], words[said]
+    assert words[said]["sharing"] is None, words[said]
 
     # She chooses: the begin is held on its way, and the next word says nothing of it either.
     a.evaluate("() => window.__choose()")
     _wait_until(a, lambda: held, "the begin was not sent")
     said = len(words)
     _wait_until(a, lambda: len(words) > said, "the tab said nothing while the begin was on its way", timeout=25)
-    assert "sharing" not in words[said], words[said]
+    assert words[said]["sharing"] is None, words[said]
     held[0].continue_()
     _sees(b, ada["id"])
     assert a.evaluate("() => window.GroupCalls._state.call.sharing") is True
 
     # She stops, and begins again; she leaves while that begin is held on its way: the browser stops capturing the
-    # screen she chose there and then, not once the vault answers.
+    # screen she chose there and then, not once the vault answers. (The turn is still hers by the vault's record
+    # until her next word: her own begin keeps it.)
     hold[0] = False
     a.locator(".group-call-stage").get_by_role("button", name="Stop showing your screen").click()
     b.wait_for_function(NO_SCREEN, timeout=15000)
-    # Pressed again once the Stop is answered: the page takes one press at a time, so a press while the Stop is on
-    # its way is let go.
     a.wait_for_function("() => !window.GroupCalls._state.call.screenBusy", timeout=15000)
     hold[0] = True
     _share_button(a).click()

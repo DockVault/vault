@@ -999,7 +999,9 @@ def _share(w, who, call_id, on=True, device=None):
 
 
 def _sharing(w, who, call_id):
-    return _view(w, who, call_id)["sharing"]
+    """Who shows a screen in ``call_id``, by the answer ``who`` is given: their id, or None (said as gc.NOBODY)."""
+    said = _view(w, who, call_id)["sharing"]
+    return None if said == gc.NOBODY else said
 
 
 def _shown(w, call_id, who=None):
@@ -1024,6 +1026,19 @@ def _since_shown(w, call_id, who):
 def _username(w, who):
     with _db(w) as db:
         return db.get(m.User, who).username
+
+
+def test_who_shows_a_screen_is_said_at_one_length_in_every_answer(team):
+    """Nobody is said as the nil id, as long as a person's, to someone in the call or not: no answer's size tells
+    whether someone shows a screen."""
+    w = team
+    call_id, _, _ = _start(w, w.ada, w.gid)
+    _join(w, w.bob, call_id)
+    said = [_view(w, w.bob, call_id)["sharing"], _view(w, w.dee, call_id)["sharing"]]
+    _share(w, w.ada, call_id)
+    said += [_view(w, w.bob, call_id)["sharing"], _view(w, w.dee, call_id)["sharing"]]
+    assert said == [gc.NOBODY, gc.NOBODY, str(w.ada), gc.NOBODY]
+    assert {len(s) for s in said} == {len(str(w.ada))} == {36}
 
 
 def test_one_person_at_a_time_shows_a_screen_and_the_next_is_told_who(team):
@@ -1136,7 +1151,7 @@ def test_a_shown_screen_ends_with_the_call(team):
     with _db(w) as db:
         call = db.get(m.ChatGroupCall, call_id)
         assert call.state == gc.ENDED
-        assert gc.call_dict(db, call, w.ada)["sharing"] is None
+        assert gc.call_dict(db, call, w.ada)["sharing"] == gc.NOBODY
     assert not _shown(w, call_id)
 
 

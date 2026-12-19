@@ -26,6 +26,8 @@ from test_api_chat import _ok, _start, people  # noqa: F401
 pytestmark = pytest.mark.integration
 
 TAB_A = "groupTabAAAAAAAA"
+# Who shows a screen, when nobody does: the nil id, as long as a person's (app/core/group_calls.py NOBODY).
+NOBODY = "00000000-0000-0000-0000-000000000000"
 TAB_B = "groupTabBBBBBBBB"
 TAB_C = "groupTabCCCCCCCC"
 TAB_B2 = "groupTabB2B2B2B2"
@@ -205,15 +207,15 @@ def test_one_person_at_a_time_shows_a_screen(admin, people):
         assert refused["detail"].startswith(ada["_username"] + " is showing their screen")
         seen = _ok(cb.post(alive, json={"device": TAB_B}))
         assert seen["call"]["sharing"] == str(ada["id"]) and seen["screen_share"] is True
-        # Her stop was lost on the way: her tab's next word says it shows none.
+        # She stops: her tab's next word says it shows none.
         _ok(ca.post(alive, json={"device": TAB_A, "sharing": False}))
         assert _ok(cb.post(alive, json={"device": TAB_B, "screen": "begin"}))["call"]["sharing"] == str(bob["id"])
-        assert _ok(cb.post(alive, json={"device": TAB_B, "screen": "stop"}))["call"]["sharing"] is None
+        assert _ok(cb.post(alive, json={"device": TAB_B, "screen": "stop"}))["call"]["sharing"] == NOBODY
         assert cb.post(f"/chat/group-calls/{call['id']}/screen", json={"device": TAB_B, "on": True}).status_code \
             in (404, 405)                                       # no request of its own any more
         _set_screen(admin, False)
         out = _ok(ca.post(alive, json={"device": TAB_A, "screen": "begin"}))
-        assert out["screen_refused"]["why"] == "off" and out["call"]["sharing"] is None
+        assert out["screen_refused"]["why"] == "off" and out["call"]["sharing"] == NOBODY
         assert out["screen_share"] is False
     finally:
         _set_screen(admin, True)
@@ -280,7 +282,7 @@ def test_a_screen_begun_refused_or_stopped_leaves_no_line_in_the_vaults_logs(peo
             assert int(r.headers["X-RateLimit-Remaining"]) < int(r.headers["X-RateLimit-Limit"]), r.headers
         assert answers[1]["call"]["sharing"] == str(ada["id"]) and answers[1]["screen_refused"] is None
         assert answers[2]["screen_refused"]["why"] == "taken"
-        assert answers[3]["call"]["sharing"] is None and answers[5]["call"]["sharing"] is None
+        assert answers[3]["call"]["sharing"] == answers[5]["call"]["sharing"] == NOBODY
         assert cc.post(alive, json={"device": TAB_B}).status_code == 404       # refused: written
         for _ in range(40):                                # the line is written as the answer goes out
             raw = _output_since(since)

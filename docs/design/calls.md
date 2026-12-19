@@ -290,12 +290,15 @@ quiet vault, and any tab heard from in the 30 s before stops it.
 screen in calls" is on; the server refuses it while that is off, and refuses any picture only while video and showing
 a screen are both off. The browser asks which screen within the press (browsers ask only then), then the page tells
 the server at once, in the tab's word that it is there (`POST /chat/group-calls/{id}/alive`, the request each tab
-sends every 15 s), which notes it on the person's place (`sharing_at`) under the call's locks, so two people pressing
-at once cannot both show one: the second is told who shows theirs, and the screen they chose is let go. The refusal
-is in the answer, whose status is that of any other such word; Stop is the same word, saying the tab shows none. A
-page that already knows someone shows one says so without asking which screen. The share ends with the place (Leave,
-the tab closed, moved to another tab, silent for 45 s, its person removed or suspended, the call ended), when its
-person stops it, when the browser's own Stop ends the capture, and when the setting is turned off (the tab's next word
+sends 10 to 15 s after its last one), which notes it on the person's place (`sharing_at`) under the call's locks, so
+two people pressing at once cannot both show one: the second is told who shows theirs, and the screen they chose is
+let go. The refusal is in the answer, whose status is that of any other such word. A page that already knows someone
+shows one says so without asking which screen. Stop sends nothing of its own: the page stops capturing at once (the
+others' pages learn it over the connections), and the tab's next word, at its time, says it shows none, so the server
+lets the turn go within 15 s. Until then it refuses anyone else's begin; their page, which saw the share stop, says it
+stopped a moment ago rather than asking which screen, until an answer to it says the turn is free. The share ends
+with the place (Leave, the tab closed, moved to another tab, silent for 45 s, its person removed or suspended, the
+call ended), when its person stops it, when the browser's own Stop ends the capture, and when the setting is turned off (the tab's next word
 that it is there learns it); an ended place keeps no time a screen was shown from. A place taken up again after it
 went silent shows no screen until its page asks again, so someone who began showing theirs meanwhile keeps their turn;
 the time the server could not hear the tabs (an outage, a restart) is not counted, so a share goes on through it. Of
@@ -312,8 +315,12 @@ its log-access copy, so its logs cannot show a share, nor when it began or ended
 as any refused request is, its status saying nothing of a screen. The route is named in one place,
 `app/core/log_redaction.py` (`unlogged_request`), which both writers ask; its limits apply to it as to any request.
 No audit row is written. A reverse proxy in front of the vault keeps a log of its own, from which someone may infer a
-press from timing (a word between the usual ones) and size; an operator who cares leaves that one path out of it (the
-README's production checklist says how). The shipped setup has no proxy: the vault ends TLS itself.
+begin from timing; an operator who cares leaves that one path out of it (the README's production checklist says how).
+The shipped setup has no proxy: the vault ends TLS itself. Little else is there to infer from: each word comes 10 to
+15 s after the tab's last one, at a time drawn each time (so no fixed beat shows a word apart, and a Share is followed
+by words like any other's), every word carries the same fields at the same size (padded), whatever it says, and every
+answer says who shows a screen at one length (nobody is the nil id); a Stop sends nothing. A Share is still a word
+sent at once, sooner after the last than the others may be.
 Between two, showing a screen only swaps the picture the browser sends, and the other side
 learns it over the browsers' own connection: no request reaches the server at all. The server keeps only, while a
 share goes on, since when, on the sharer's place, so one person at a time shows one. No setting keeps a record of

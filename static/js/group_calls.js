@@ -25,9 +25,12 @@
  * sends its picture once to each other person.
  *
  * One person at a time shows a screen (the server keeps who, once the browser has asked which screen; someone whose
- * page knows another person shows one is told at once). Share and Stop are said at once in the tab's word that it is
- * there (POST /chat/group-calls/{id}/alive), so no request tells a screen shown from the tab's other words, neither by
- * its path nor by its status: a refusal comes in the answer. It takes the camera's place
+ * page knows another person shows one is told at once). Share is said at once in the tab's word that it is there
+ * (POST /chat/group-calls/{id}/alive), and Stop in the next one: the page stops capturing at once, and the server lets
+ * the turn go within 15 s. So no request tells a screen shown from the tab's other words: not its path, its status
+ * (a refusal comes in the answer) or its length (every word carries the same fields, padded to one length), and the
+ * vault writes no line for them. The words come every 10 to 15 s, at a time drawn at random each time, counted from
+ * the tab's last word, so a Share does not stand apart from a fixed beat either. It takes the camera's place
  * on each connection's picture line, so nothing is negotiated again and nobody sends both; at most 1280 wide, 5 frames
  * a second and about 500 kbit/s to each other person, marked as detail so text stays sharp. Every connection carries a
  * picture line from the start, open both ways while pictures are allowed, so someone who joined with sound only sees a
@@ -523,7 +526,10 @@
             camOn: false, ice: cfg.ice_servers || [], timers: [], startedAt: Date.now(), view: 'full', root: null,
             tiles: new Map(), selfTile: null, gen: Math.random(), released: new Map(), early: new Map(),
             queue: [], queueFull: false, warned: false, moves: [], sharing: false, screen: null, screenBusy: false,
-            pendingScreen: null,
+            pendingScreen: null, wordTimer: null, wordEvery: 15000,
+            // The last screen someone else stopped showing ({ userId, at }, from their page), and who shows one by the
+            // vault's last answer to this tab ({ userId, at }): the vault lets a turn go with the sharer's next word.
+            screenEnded: null, vaultSharer: null,
             // The calls of this conversation told as ended while the answer was on its way.
             ended: new Set(),
             // Network addresses hidden when the call began, or since (the answers to the join and to each word that
@@ -602,7 +608,8 @@
             const peer = addPeer(call, String(p.user_id), p.device, true);
             offer(call, peer);
         });
-        call.timers.push(setInterval(() => alive(call), (out.call.alive_seconds || 15) * 1000));
+        call.wordEvery = (out.call.alive_seconds || 15) * 1000;
+        nextWord(call);
         // Read often, written only when it changes: each person sees a new second within a tenth of one.
         call.timers.push(setInterval(() => tick(call), 100));
         if (window.CallQuality) call.timers.push(setInterval(() => quality(call), window.CallQuality.INTERVAL_MS));
@@ -630,6 +637,7 @@
         if (G.call !== call) return;
         G.call = null;
         call.timers.forEach((t) => { clearInterval(t); clearTimeout(t); });
+        clearTimeout(call.wordTimer);
         // Closing each connection now lets the relay free what it holds for it at once.
         call.people.forEach((peer) => closePeer(peer));
         call.people.clear();
@@ -669,20 +677,48 @@
         if (e && e.persisted) finish(call);
     });
 
-    // The tab's word that it is there, every 15 s. ``screen`` ('begin' or 'stop'): a press of Share or Stop, said
-    // with it at once. Returns the vault's answer (null without one); with ``screen``, a failure on the way is thrown.
+    // The tab's next word that it is there: two thirds of the vault's period (15 s) to all of it after this tab's
+    // last word, at a time drawn at random each time. Set again after every word the tab sends (a Share, the page's
+    // own catch-up), so no word stands apart from a fixed beat that a reverse proxy's log of request times would show.
+    function nextWord(call) {
+        clearTimeout(call.wordTimer);
+        call.wordTimer = null;
+        if (G.call !== call) return;
+        const every = call.wordEvery || 15000;
+        const draw = crypto.getRandomValues(new Uint32Array(1))[0] / 4294967296;
+        call.wordTimer = setTimeout(() => alive(call), every * 2 / 3 + draw * every / 3);
+    }
+
+    // Who shows a screen by the vault's answer: an id, or null. Nobody is said as the nil id, as long as any id, so an
+    // answer's size does not say whether someone shows one.
+    const NOBODY = '00000000-0000-0000-0000-000000000000';
+    function sharerOf(c) {
+        return c && c.sharing && String(c.sharing) !== NOBODY ? String(c.sharing) : null;
+    }
+
+    // Every word carries the same fields, padded with spaces (which JSON lets through) to one length, so its size does
+    // not tell a Share, or a tab showing its screen, from any other word.
+    const WORD_LENGTH = 96;
+    function wordBody(sharing, screen) {
+        const text = JSON.stringify({ device: DEVICE, sharing, screen });
+        return text + ' '.repeat(Math.max(0, WORD_LENGTH - text.length));
+    }
+
+    // The tab's word that it is there, every 10 to 15 s (nextWord). ``screen`` 'begin': a press of Share, said with it
+    // at once (a Stop rides in the next word, which says the tab shows none). Returns the vault's answer (null without
+    // one); with ``screen``, a failure on the way is thrown.
     async function alive(call, screen) {
         if (G.call !== call || !call.id) return null;
         let out;
         const asked = Date.now();
+        nextWord(call);
         try {
-            // Whether this tab shows its screen: a stop lost on the way is said again here. Not while Share or Stop is
-            // pressed (the browser asking which screen, then the begin on its way): said then and noted after the
-            // begin, "none" would end the share the vault has just noted (and the page would ask again).
-            const body = { device: DEVICE };
-            if (screen) body.screen = screen;
-            else if (!call.screenBusy && !call.screenPending) body.sharing = !!call.sharing;
-            out = await post(`/chat/group-calls/${encodeURIComponent(call.id)}/alive`, body);
+            // Whether this tab shows its screen: a Stop is said here, and said again by each word after it. Not while
+            // Share is pressed (the browser asking which screen, then the begin on its way): said then and noted after
+            // the begin, "none" would end the share the vault has just noted (and the page would ask again).
+            const sharing = screen || call.screenBusy || call.screenPending ? null : !!call.sharing;
+            out = await api(`/chat/group-calls/${encodeURIComponent(call.id)}/alive`,
+                { method: 'POST', body: wordBody(sharing, screen || null) });
         } catch (e) {
             if (e && (e.status === 404 || e.status === 403)) {
                 // Turned off (403) or no longer a member (404, taken out already): leave, so the call ends with the
@@ -704,11 +740,13 @@
         if (out.screen_share === false && call.sharing) stopScreen(call, 'Showing a screen was turned off on this vault.');
         else if (out.screen_share === false) render(call);
         const c = out.call;
+        const sharer = sharerOf(c);
+        call.vaultSharer = { userId: sharer, at: asked };
         // Someone else shows a screen, by the vault's record, while this tab shows one: one at a time, so this one
         // stops. The record shows none (a word of this tab's that it showed none, sent just before it began, came
         // after): this tab asks again.
-        if (call.sharing && c.sharing && String(c.sharing) !== me()) stopScreen(call, 'Someone else is showing their screen now.');
-        else if (!screen && call.sharing && !c.sharing && out.screen_share !== false) {
+        if (call.sharing && sharer && sharer !== me()) stopScreen(call, 'Someone else is showing their screen now.');
+        else if (!screen && call.sharing && !sharer && out.screen_share !== false) {
             alive(call, 'begin').then((again) => {
                 const no = again && again.screen_refused;
                 if (G.call === call && call.sharing && no && no.why === 'taken') stopScreen(call, no.detail);
@@ -823,7 +861,12 @@
         peer.dc.onmessage = (e) => {
             let msg = null;
             try { msg = JSON.parse(e.data); } catch (_) { return; }
-            if (msg && msg.t === 'state') { peer.state = { mic: !!msg.mic, cam: !!msg.cam, screen: !!msg.screen }; render(call); }
+            if (msg && msg.t === 'state') {
+                const was = peer.state.screen;
+                peer.state = { mic: !!msg.mic, cam: !!msg.cam, screen: !!msg.screen };
+                if (was && !peer.state.screen) call.screenEnded = { userId: peer.userId, at: Date.now() };
+                render(call);
+            }
         };
         // The candidates found in the same moment go together (one request for many), as a mesh finds many.
         pc.onicecandidate = (e) => {
@@ -1442,6 +1485,16 @@
             toast(`${nameOf(call.conversationId, other.userId)} is showing their screen. One person at a time can show a screen in a group call.`, 'info');
             return;
         }
+        // Someone stopped showing theirs a moment ago (their page said so): the vault lets their turn go with their
+        // next word, within 15 s, and refuses a begin until then. So this one waits, unless an answer since says the
+        // vault no longer has them showing one.
+        const ended = call.screenEnded;
+        const known = call.vaultSharer;
+        if (ended && Date.now() - ended.at < (call.wordEvery || 15000) + 2000
+            && !(known && known.at > ended.at && known.userId !== ended.userId)) {
+            toast(`${nameOf(call.conversationId, ended.userId)} stopped showing their screen a moment ago. You can show yours in a few seconds.`, 'info');
+            return;
+        }
         // The browser asks which screen at once, within the press (browsers ask only then); the vault after, as it
         // keeps who shows one.
         let stream = null;
@@ -1476,10 +1529,10 @@
             if (G.call === call && no) toast(no.detail || 'Your screen could not be shown.', no.why === 'taken' || no.why === 'gone' ? 'info' : 'error');
             return;
         }
-        // Left meanwhile (the place, and its share, ended with it), or stopped from the browser's own bar already.
+        // Left meanwhile (the place, and its share, ended with it), or stopped from the browser's own bar already: the
+        // tab's next word says it shows none.
         if (G.call !== call || track.readyState === 'ended') {
             stopStream(stream);
-            if (G.call === call) alive(call, 'stop').catch(() => {});
             return;
         }
         // The browser's own Stop (its bar, or the window shown closed) ends the share as the button does.
@@ -1491,9 +1544,11 @@
         render(call);
     }
 
-    // Stop showing the screen: the camera (or nothing) goes back on each connection, and the vault is told (a stop
-    // lost on the way is said again by the tab's next word that it is there). ``why``: said to the person, when the
-    // page stopped it itself.
+    // Stop showing the screen: capturing stops at once, the camera (or nothing) goes back on each connection, and the
+    // others' pages are told over the connections. The vault learns it from the tab's next word that it is there,
+    // within 15 s, which says it shows none (each word after says it again); meanwhile its turn is still this tab's.
+    // No request of its own: its time would tell a Stop from the tab's other words. ``why``: said to the person, when
+    // the page stopped it itself.
     async function stopScreen(call, why) {
         if (!call.sharing && !call.screen) return;
         const stream = call.screen;
@@ -1505,7 +1560,6 @@
         sendState(call);
         render(call);
         if (why) toast(why, 'info');
-        try { await alive(call, 'stop'); } catch (_) { /* said again when alive */ }
     }
 
     function toggleCam(call) {
