@@ -8,8 +8,9 @@ Real browsers, each with a fake microphone and camera, and the browser's fake sc
   * a second person pressing Share is told who shows theirs, and is never asked which screen; one whose page had not
     heard yet is asked, then refused by the vault with the same words, and the screen chosen is let go at once;
   * the browser's own Stop ends the share for everyone, and frees it for the next person;
-  * the sharer leaving ends their share for everyone, and frees it too;
-  * showing a screen turned off during a share stops it, and the button goes.
+  * the sharer leaving ends their share for everyone, and frees it too, and their browser stops capturing it;
+  * a page the browser keeps to go back to, while its person shows a screen, stops capturing it there and then;
+  * showing a screen turned off during a share stops it, the capture with it, and the button goes.
 """
 import pytest
 from playwright.sync_api import expect
@@ -64,6 +65,15 @@ PICTURE_LINES = """() => {
                  fps: e.maxFramerate, rate: e.maxBitrate, scale: e.scaleResolutionDownBy, width: st.width,
                  frameRate: st.frameRate, direction: lines[0].currentDirection };
     });
+}"""
+
+# Every screen this page was given, ``n`` of them, has stopped (the browser no longer captures it).
+ENDED = "(n) => window.__screens.length === n && window.__screens.every((t) => t.readyState === 'ended')"
+
+# The page is kept by the browser to go back to: what it still records just after (microphone, camera, screen).
+KEPT = """() => {
+    window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+    return window.__tracks.filter((t) => t.readyState !== 'ended').length;
 }"""
 
 # The browser's own Stop (its bar): the track ends.
@@ -156,13 +166,20 @@ def test_a_screen_shown_reaches_everyone_one_at_a_time(browsers, trio):  # noqa:
     _sees(a, bob["id"])
     _sees(d, bob["id"])
 
-    # bob leaves: his share ends with him, and ada may show hers again.
+    # bob leaves: his share ends with him, his browser stops capturing it, and ada may show hers again.
     b.locator(".group-call-stage").get_by_role("button", name="Leave the call").click()
     for p in (a, d):
         p.wait_for_function(NO_SCREEN, timeout=15000)
+    b.wait_for_function(ENDED, arg=2, timeout=5000)
     assert b.evaluate("() => window.__tracks.filter((t) => t.readyState !== 'ended').length") == 0
     _share_button(a).click()
     _sees(d, ada["id"])
+
+    # The browser keeps ada's page to go back to while she shows her screen: it stops capturing there and then, with
+    # nothing else left recording, and cyd no longer sees it.
+    assert a.evaluate(KEPT) == 0
+    assert a.evaluate("() => window.__screens.length > 0 && window.__screens.every((t) => t.readyState === 'ended')")
+    d.wait_for_function(NO_SCREEN, timeout=15000)
     assert errors == [], errors
 
 
@@ -187,6 +204,7 @@ def test_showing_a_screen_turned_off_during_a_share_stops_it(browsers, trio, adm
         b.wait_for_function(NO_SCREEN, timeout=15000)
         expect(a.locator(".group-call-stage .call-btn[aria-label='Show your screen']")).to_be_hidden()
         assert a.evaluate("() => window.GroupCalls._state.call.screen") is None
+        a.wait_for_function(ENDED, arg=1, timeout=5000)            # the browser no longer captures it
     finally:
         _set_screen_share(admin, True)
     assert errors == [], errors
