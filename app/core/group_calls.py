@@ -85,8 +85,11 @@ ABANDONED_SECONDS = 10 * 60
 def _heard(now, silent_since, *, tab: bool = True) -> None:
     """The server hears from a group call, before the call is swept. It hears again after it was cut off when no tab
     was heard for CUT_OFF_SECONDS and the places this request speaks for were silent that long too (``silent_since``:
-    when the newest of them was last heard from; None when it speaks for none). ``tab``: a tab saying it is there
-    (alive), from which the next silence is counted; a join or a start only tells that the server hears again."""
+    when the newest of them was last heard from; None when it speaks for none). A join, and a leave or a tab's word
+    that it is there from someone with no place left in the call, speak for the call's places; a start, a leave from
+    someone with a place, and a tab's word from its own place, for the person's own. ``tab``: a tab with a place
+    saying it is there, from which the next silence is counted; a join, a start, a leave and a tab with no place pass
+    False, and only tell that the server hears again."""
     global _LAST_HEARD, _RESUMED
     cut = timedelta(seconds=CUT_OFF_SECONDS)
     with _GRACE_LOCK:
