@@ -1055,6 +1055,9 @@ app.include_router(search_router)
 # Each person's main vault, before GET /vaults/{vault_id} (app/api/default_vault_router.py).
 from app.api.default_vault_router import router as default_vault_router  # noqa: E402
 app.include_router(default_vault_router)
+# Notices of calls and messages on phones and computers, through the browsers' push services (app/api/push_router.py).
+from app.api.push_router import router as push_router  # noqa: E402
+app.include_router(push_router)
 
 @app.get("/download-sw.js", include_in_schema=False)
 async def download_service_worker():
@@ -1065,9 +1068,11 @@ async def download_service_worker():
     it here gives it the whole origin without needing a Service-Worker-Allowed header, which is the
     simpler of the two ways to get there.
 
-    Registered by the page only when the resolved download sink is `streaming` -- a worker is an
+    Registered by the page only when the resolved download sink is `streaming`, or when the person
+    turns on notices of calls and messages for the device (static/js/push.js): a worker is an
     origin-wide, persistent thing, and one should not be installed on everybody's browser to
-    support a mode most deployments will not use.
+    support a mode most deployments will not use. Both register this one worker, at this one
+    scope; the notices' handlers are in the same file.
     """
     path = PROJECT_ROOT / "static" / "js" / "download-sw.js"
     if not path.exists():
@@ -11207,6 +11212,11 @@ def _revoke_sessions(db, *, user_id=None, temp_credential_id=None, actor_usernam
         if session_ids is not None:
             revoked_now.append(ActiveSession.id.in_(ids))
         sign_in.forget_provider_logout_hints(db, _select(ActiveSession.id).where(*revoked_now))
+    if durable and (user_id is not None or session_ids is not None):
+        # A revoked session's devices get no more notices of calls and messages: their permissions go with it.
+        from app.core import push_notices
+        push_notices.forget_revoked(db, user_id=user_id, session_ids=ids if session_ids is not None else None,
+                                    ended=handled_ids)
     return count
 
 
@@ -31284,6 +31294,10 @@ def _end_web_session(db, session_token: str, user_id=None):
         from app.core.models import TemporaryCredential as _TC_ended
         db.flush()
         release_ended_session_slots(db, _TC_ended, ActiveSession, {session.temp_credential_id})
+    # The devices this sign-in turned notices on for get no more (app/core/push_notices.py): a shared computer never
+    # shows the next person the last one's.
+    from app.core import push_notices
+    push_notices.forget_session(db, session.id)
     db.commit()
     return session, ended
 

@@ -690,7 +690,7 @@ COVERAGE: Dict[str, str] = {
     "rate_limit_records": "kept an hour: gone long before an erase runs (it waits the reduction delay)",
     "active_sessions": DELETED, "pending_logins": DELETED, "devices": DELETED, "device_grants": DELETED,
     "second_factor_enrollments": DELETED, "second_factor_recovery_codes": DELETED, "otp_codes": DELETED,
-    "webauthn_credentials": DELETED,
+    "webauthn_credentials": DELETED, "push_subscriptions": DELETED,
     "sso_providers": "sso_providers", "sso_admin_requests": "sso_admin_requests",
     "external_identities": DELETED, "sso_sessions": "deleted with the session, which goes with the account",
     "sso_group_mappings": NO_PERSON,

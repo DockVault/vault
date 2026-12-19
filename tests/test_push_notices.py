@@ -1,0 +1,639 @@
+"""Notices of calls and messages through the browsers' push services, offline on a real database
+(app/core/push_notices.py, the routes that call it in app/api/chat_router.py and app/api/push_router.py, and every
+way a sign-in ends in app/api/api_server.py).
+
+  * who gets a notice: the other members of the conversation, never the person whose action it was, never someone
+    who muted it (a message), never a device whose sign-in ended, an account turned off, or a device past its
+    sign-in's renewal limit; a secure room that asks for a second factor only devices whose sign-in had one;
+  * what it says: who wrote or called and what happened, never the text; nobody where the person hides names; a
+    secure room's names nothing and opens the front page, and its calls ring nobody;
+  * how often: one notice a minute for each conversation and person, each replacing the last on the device; one for
+    each call and person; none of a message or a ring while a page of the vault is in front of the person, a missed
+    call whatever the pages;
+  * the device list: an address the rule refuses or keys that are not keys refused, an address another account holds
+    refused, at most ten devices a person (the oldest goes), a renewed sign-in keeps its devices;
+  * what ends a device: a 404 or 410 (or an address the rule now refuses) at a send, a sign-out on the device, a
+    revocation of the account's sessions (a sign-out everywhere, a lock, a password reset, a provider's logout), a
+    deactivation, the account's deletion, turning notices off on the device, the end of the renewal limit (the
+    pruner), and the administrator's switch turned off (the change itself, every send and the pruner);
+  * through the routes, to a push service on this host: a message, a missed call, a group call missed, each one
+    encrypted request per device, which the service reads back with the browser's keys.
+"""
+import inspect
+import json
+import time
+import uuid
+from datetime import datetime, timedelta
+
+import jwt
+import pytest
+
+from _bare_api_env import set_bare_api_env
+
+set_bare_api_env()
+
+from _async_run import run_coroutine  # noqa: E402
+from _fake_push_service import HOST, Browser, push_service  # noqa: E402
+from test_chat_core import _db, _direct, _group, _me, room  # noqa: E402,F401
+from test_host_accounts import _host, _insert, _named, _person, _rows, world  # noqa: E402,F401
+
+from app.core import chat  # noqa: E402
+from app.core import models as m  # noqa: E402
+from app.core import push_notices as pn  # noqa: E402
+from app.core import push_settings  # noqa: E402
+from app.core import web_push as wp  # noqa: E402
+from app.core.session_hash_utils import hash_session_token  # noqa: E402
+
+pytestmark = pytest.mark.unit
+
+BRAND = "Team Vault"
+TAB_A = "tabAAAAAAAAAAAAA"
+TAB_B = "tabBBBBBBBBBBBBB"
+
+
+class FakeRedis:
+    """The calls the notices make of the cache, with a clock the test moves."""
+
+    def __init__(self):
+        self.now = time.time()
+        self.sets = {}
+        self.keys = {}
+
+    def zadd(self, key, mapping):
+        self.sets.setdefault(key, {}).update(mapping)
+
+    def zremrangebyscore(self, key, low, high):
+        s = self.sets.get(key, {})
+        for k in [k for k, v in s.items() if v <= float(high)]:
+            del s[k]
+
+    def zremrangebyrank(self, key, start, stop):
+        pass
+
+    def expire(self, key, seconds):
+        pass
+
+    def zrem(self, key, member):
+        self.sets.get(key, {}).pop(member, None)
+
+    def zcount(self, key, low, high):
+        return sum(1 for v in self.sets.get(key, {}).values() if v >= float(low))
+
+    def set(self, key, value, nx=False, ex=None):
+        until = self.keys.get(key)
+        if nx and until is not None and until > self.now:
+            return None
+        self.keys[key] = self.now + (ex or 10 ** 9)
+        return True
+
+    def delete(self, key):
+        self.sets.pop(key, None)
+        self.keys.pop(key, None)
+
+
+@pytest.fixture
+def push(room, monkeypatch):
+    """ada, bob, cy, dee in a direct conversation (ada and bob, ``cid``) and a group (all four, ``gid``); notices on;
+    every send recorded in ``sent`` (endpoint, notice, ttl, urgency) and answered from ``answer`` (SENT by default);
+    every job the routes hand over kept in ``jobs``."""
+    w = room
+    w.set(CALLS=True, CALL_VIDEO=True, GROUP_CALLS=True)
+    w.redis = FakeRedis()
+    monkeypatch.setattr(pn, "_redis", lambda: w.redis)
+    w.on = True
+    monkeypatch.setattr(push_settings, "enabled", lambda: w.on)
+    monkeypatch.setattr(wp, "extra_hosts", lambda: (HOST,))            # the push service of the tests' browsers
+    monkeypatch.setattr(pn, "_brand_name", lambda db: BRAND)
+    w.sent, w.answer, w.jobs = [], {}, []
+
+    def send(sub, notice, *, ttl, urgency="normal", private_key=None, timeout=8):
+        w.sent.append((sub.endpoint, json.loads(notice.decode("utf-8")), ttl, urgency))
+        return w.answer.get(sub.endpoint, wp.SENT)
+
+    w.send = send
+    monkeypatch.setattr(pn, "later", lambda job: w.jobs.append(job))
+    monkeypatch.setattr(chat, "nudge", lambda *a, **k: None)
+    from app.core import calls, group_calls
+    monkeypatch.setattr(calls, "nudge", lambda *a, **k: None)
+    monkeypatch.setattr(group_calls, "nudge", lambda *a, **k: None)
+    from app.api import chat_router
+    monkeypatch.setattr(chat_router, "_charge", lambda user, limits: None)
+    # The server has been up for longer than a place in a group call may stay silent.
+    monkeypatch.setattr(group_calls, "_STARTED", datetime(2000, 1, 1), raising=False)
+    monkeypatch.setattr(group_calls, "_LAST_HEARD", None, raising=False)
+    monkeypatch.setattr(group_calls, "_RESUMED", None, raising=False)
+    w.cid, _ = _direct(w, w.ada, w.bob)
+    w.gid = _group(w, w.ada, "Team", [w.bob, w.cy, w.dee])
+    return w
+
+
+def _sign_in(w, who, *, revoked=False):
+    """A session of ``who``: (its id, its plain token)."""
+    token = uuid.uuid4().hex
+    sid = _insert(w, "active_sessions", session_token=hash_session_token(token), user_id=who,
+                  ip_address="198.51.100.7", is_active=True, revoked=revoked)
+    return sid, token
+
+
+def _device(w, who, *, session=None, second_factor=False, until=None, path=None, hide=None):
+    """A device of ``who`` with notices on: (its browser, its session id, the session's plain token)."""
+    sid, token = session or _sign_in(w, who)
+    browser = Browser(path or f"ok/{uuid.uuid4().hex}")
+    with _db(w) as db:
+        pn.subscribe(db, _me(db, who), db.get(m.ActiveSession, sid), endpoint=browser.endpoint, p256dh=browser.p256dh,
+                     auth=browser.auth, hide_names=hide, second_factor=second_factor,
+                     until=until or datetime.utcnow() + timedelta(hours=24))
+        db.commit()
+    return browser, sid, token
+
+
+def _devices(w, who=None):
+    rows = _rows(w, "push_subscriptions", **({"user_id": who} if who is not None else {}))
+    return sorted(r["endpoint"] for r in rows)
+
+
+def _deliver(w, job=None):
+    """Every job the routes handed over (or ``job``), delivered now; the sends recorded in ``w.sent``."""
+    jobs = [job] if job is not None else list(w.jobs)
+    w.jobs.clear()
+    for j in jobs:
+        with _db(w) as db:
+            pn.deliver(db, j, send=w.send)
+
+
+def _post(w, who, cid, text="hello"):
+    from app.api import chat_router
+    with _db(w) as db:
+        chat_router.send_message(cid, chat_router.NewMessage(text=text), None, current_user=_me(db, who), db=db)
+
+
+def _to(w, browser):
+    return [n for e, n, _t, _u in w.sent if e == browser.endpoint]
+
+
+# --------------------------------------------------------------------------- who gets a notice, and what it says
+
+def test_a_message_notifies_the_other_members_never_the_writer_nor_who_muted_it_and_never_says_the_text(push):
+    w = push
+    devices = {who: _device(w, who)[0] for who in (w.ada, w.bob, w.cy, w.dee)}
+    with _db(w) as db:
+        chat.set_muted(db, _me(db, w.cy), w.gid, True)
+        db.commit()
+    _post(w, w.ada, w.gid, "the secret plan for monday")
+    _deliver(w)
+    assert _to(w, devices[w.ada]) == [] and _to(w, devices[w.cy]) == []
+    for who in (w.bob, w.dee):
+        assert _to(w, devices[who]) == [{"v": 1, "kind": "message", "title": "ada", "body": "New message in a group",
+                                         "tag": f"chat-{w.gid}", "url": f"/#chat={w.gid}", "ring": False}]
+    assert "secret" not in json.dumps(w.sent) and "Team" not in json.dumps(w.sent)
+    assert {(t, u) for _e, _n, t, u in w.sent} == {(pn.TTL_MESSAGE, "normal")}
+
+
+def test_a_device_whose_sign_in_ended_or_whose_account_is_off_or_past_its_limit_gets_nothing(push):
+    w = push
+    ended, sid, _ = _device(w, w.bob)
+    late, _, _ = _device(w, w.bob, until=datetime.utcnow() - timedelta(seconds=1))
+    live, _, _ = _device(w, w.bob)
+    with w.engine.begin() as c:
+        t = w.md.tables["active_sessions"]
+        c.execute(t.update().where(t.c.id == sid).values(revoked=True))
+    _post(w, w.ada, w.cid)
+    _deliver(w)
+    assert [e for e, *_ in w.sent] == [live.endpoint]
+    with w.engine.begin() as c:
+        t = w.md.tables["users"]
+        c.execute(t.update().where(t.c.id == w.bob).values(is_active=False))
+    w.sent.clear()
+    w.redis.keys.clear()
+    _deliver(w, pn.Job(pn.MESSAGE, str(w.cid), str(w.ada), (str(w.bob),)))
+    assert w.sent == []
+
+
+def test_names_hidden_leave_out_who_on_every_device_of_the_person(push):
+    w = push
+    one, _, _ = _device(w, w.bob)
+    with _db(w) as db:
+        pn.set_hide_names(db, _me(db, w.bob), True)
+        db.commit()
+    two, _, _ = _device(w, w.bob)                       # a device added later keeps the person's choice
+    _post(w, w.ada, w.cid)
+    _deliver(w)
+    for browser in (one, two):
+        (notice,) = _to(w, browser)
+        assert (notice["title"], notice["body"]) == (BRAND, "New message")
+    assert "ada" not in json.dumps(w.sent)
+
+
+def _make_room(w, conv_id, *, second_factor):
+    rid = _insert(w, "rooms", enc_name="sealed", state="active", created_at=datetime.utcnow(),
+                  require_second_factor=second_factor)
+    with w.engine.begin() as c:
+        t = w.md.tables["chat_conversations"]
+        c.execute(t.update().where(t.c.id == conv_id).values(room_id=rid, channel="general"))
+    return rid
+
+
+def test_a_secure_rooms_notice_names_nothing_and_its_calls_ring_nobody(push):
+    w = push
+    _make_room(w, w.gid, second_factor=False)
+    bob, _, _ = _device(w, w.bob)
+    _deliver(w, pn.Job(pn.MESSAGE, str(w.gid), str(w.ada), (str(w.bob),)))
+    _deliver(w, pn.Job(pn.GROUP_STARTED, str(w.gid), str(w.ada), (str(w.bob),), call_id=str(uuid.uuid4())))
+    _deliver(w, pn.Job(pn.RING, str(w.gid), str(w.ada), (str(w.bob),), call_id=str(uuid.uuid4())))
+    _deliver(w, pn.Job(pn.GROUP_MISSED, str(w.gid), str(w.ada), (str(w.bob),), call_id=str(uuid.uuid4())))
+    assert _to(w, bob) == [
+        {"v": 1, "kind": "message", "title": BRAND, "body": "New message in a secure room", "tag": "room-message",
+         "url": "/", "ring": False},
+        {"v": 1, "kind": "group_missed", "title": BRAND, "body": "Missed call in a secure room", "tag": "room-call",
+         "url": "/", "ring": False},
+    ]
+    assert str(w.gid) not in json.dumps(w.sent) and "ada" not in json.dumps(w.sent)
+
+
+def test_a_room_that_asks_for_a_second_factor_notifies_only_devices_signed_in_with_one(push):
+    w = push
+    _make_room(w, w.gid, second_factor=True)
+    without, _, _ = _device(w, w.bob)
+    with_it, _, _ = _device(w, w.bob, second_factor=True)
+    _deliver(w, pn.Job(pn.MESSAGE, str(w.gid), str(w.ada), (str(w.bob),)))
+    assert [e for e, *_ in w.sent] == [with_it.endpoint]
+    assert _to(w, without) == []
+
+
+# --------------------------------------------------------------------------- how often
+
+def test_one_notice_a_minute_for_each_conversation_and_person(push):
+    w = push
+    bob, _, _ = _device(w, w.bob)
+    for _ in range(3):
+        _post(w, w.ada, w.cid)
+    _post(w, w.ada, w.gid)
+    _deliver(w)
+    assert [n["tag"] for n in _to(w, bob)] == [f"chat-{w.cid}", f"chat-{w.gid}"]
+    w.redis.now += pn.RATE_SECONDS + 1
+    _post(w, w.ada, w.cid)
+    _deliver(w)
+    assert [n["tag"] for n in _to(w, bob)] == [f"chat-{w.cid}", f"chat-{w.gid}", f"chat-{w.cid}"]
+
+
+def test_no_message_or_ring_while_a_page_is_in_front_of_the_person_but_a_missed_call_always(push):
+    w = push
+    bob, _, _ = _device(w, w.bob)
+    pn.mark_here(w.bob, "pageAAAAAAAA", True, now=time.time())
+    call = str(uuid.uuid4())
+    _deliver(w, pn.Job(pn.MESSAGE, str(w.cid), str(w.ada), (str(w.bob),)))
+    _deliver(w, pn.Job(pn.RING, str(w.cid), str(w.ada), (str(w.bob),), call_id=call))
+    _deliver(w, pn.Job(pn.GROUP_STARTED, str(w.gid), str(w.ada), (str(w.bob),), call_id=str(uuid.uuid4())))
+    _deliver(w, pn.Job(pn.MISSED, str(w.cid), str(w.ada), (str(w.bob),), call_id=call))
+    assert [n["kind"] for n in _to(w, bob)] == ["missed"]
+    pn.mark_here(w.bob, "pageAAAAAAAA", False)
+    _deliver(w, pn.Job(pn.MESSAGE, str(w.cid), str(w.ada), (str(w.bob),)))
+    assert [n["kind"] for n in _to(w, bob)] == ["missed", "message"]
+    # A mark ends on its own when its page stops saying so.
+    pn.mark_here(w.bob, "pageBBBBBBBB", True, now=time.time() - pn.HERE_TTL - 1)
+    assert pn.someone_here(w.bob) is False
+
+
+def test_each_call_notifies_each_person_once_and_its_missed_notice_replaces_its_ring(push):
+    w = push
+    bob, _, _ = _device(w, w.bob)
+    call = str(uuid.uuid4())
+    for _ in range(2):
+        _deliver(w, pn.Job(pn.RING, str(w.cid), str(w.ada), (str(w.bob),), call_id=call, video=True))
+        _deliver(w, pn.Job(pn.MISSED, str(w.cid), str(w.ada), (str(w.bob),), call_id=call))
+    ring, missed = _to(w, bob)
+    assert (ring["body"], ring["ring"], missed["body"], missed["ring"]) == ("Incoming video call", True,
+                                                                            "Missed call", False)
+    assert ring["tag"] == missed["tag"] == f"call-{call}"
+    assert [(t, u) for _e, _n, t, u in w.sent] == [(pn.TTL_RING, "high"), (pn.TTL_MISSED, "normal")]
+
+
+def test_without_the_cache_nobody_counts_as_in_front_and_a_burst_is_still_held(push, monkeypatch):
+    w = push
+    bob, _, _ = _device(w, w.bob)
+
+    def down():
+        raise ConnectionError("no cache")
+
+    monkeypatch.setattr(pn, "_redis", down)
+    monkeypatch.setattr(pn, "_local_until", {})
+    for _ in range(3):
+        _deliver(w, pn.Job(pn.MESSAGE, str(w.cid), str(w.ada), (str(w.bob),)))
+    assert len(_to(w, bob)) == 1
+
+
+# --------------------------------------------------------------------------- the device list
+
+def test_an_address_or_keys_the_rule_refuses_and_another_accounts_address_are_refused(push):
+    w = push
+    sid, _ = _sign_in(w, w.bob)
+    good = Browser()
+    with _db(w) as db:
+        me, row = _me(db, w.bob), db.get(m.ActiveSession, sid)
+        until = datetime.utcnow() + timedelta(hours=1)
+        for endpoint, p256dh, auth in [("https://evil.example/x", good.p256dh, good.auth),
+                                       ("https://fcm.googleapis.com@evil.example/x", good.p256dh, good.auth),
+                                       (good.endpoint.replace(HOST, "fcm.googleapis.com"), good.p256dh, "AAAA")]:
+            with pytest.raises(pn.PushError) as refused:
+                pn.subscribe(db, me, row, endpoint=endpoint, p256dh=p256dh, auth=auth, until=until)
+            assert refused.value.status == 400
+    _device(w, w.ada, path="ok/shared")
+    with _db(w) as db:
+        with pytest.raises(pn.PushError) as taken:
+            pn.subscribe(db, _me(db, w.bob), db.get(m.ActiveSession, sid), endpoint=f"https://{HOST}/ok/shared",
+                         p256dh=good.p256dh, auth=good.auth, until=datetime.utcnow() + timedelta(hours=1))
+        assert taken.value.status == 409
+    assert len(_devices(w, w.ada)) == 1 and _devices(w, w.bob) == []
+    # A session of someone else, or one that ended, takes nothing.
+    ended, _ = _sign_in(w, w.bob, revoked=True)
+    adas, _ = _sign_in(w, w.ada)
+    with _db(w) as db:
+        for session in (ended, adas):
+            with pytest.raises(pn.PushError) as gone:
+                pn.subscribe(db, _me(db, w.bob), db.get(m.ActiveSession, session), endpoint=good.endpoint,
+                             p256dh=good.p256dh, auth=good.auth, until=datetime.utcnow() + timedelta(hours=1))
+            assert gone.value.status == 401
+
+
+def test_at_most_ten_devices_a_person_and_the_oldest_goes(push):
+    w = push
+    first = _device(w, w.bob)[0]
+    for _ in range(pn.MOST_PER_PERSON):
+        time.sleep(0.002)
+        _device(w, w.bob)
+    assert len(_devices(w, w.bob)) == pn.MOST_PER_PERSON
+    assert first.endpoint not in _devices(w, w.bob)
+
+
+def test_the_same_browser_subscribing_again_moves_to_the_new_sign_in(push):
+    w = push
+    browser, old, _ = _device(w, w.bob, path="ok/again")
+    new, _ = _sign_in(w, w.bob)
+    _device(w, w.bob, session=(new, "x"), path="ok/again")
+    (row,) = _rows(w, "push_subscriptions", user_id=w.bob)
+    assert row["session_id"] == new and row["endpoint"] == browser.endpoint
+
+
+def test_a_renewed_sign_in_keeps_its_devices(push, monkeypatch):
+    from app.services import auth_service, sign_in
+    monkeypatch.setattr(auth_service, "denylist_token", lambda token, ttl: None)
+    monkeypatch.setattr(auth_service, "_best_effort_cache", lambda *a, **k: None, raising=False)
+    w = push
+    sid, token = _sign_in(w, w.bob)
+    browser, _, _ = _device(w, w.bob, session=(sid, token))
+    now = int(time.time())
+    old = {"sub": str(w.bob), "username": "bob", "session_token": token, "is_temporary": False,
+           "iat": now - 600, "exp": now + 60, "auth_time": now - 600, "amr": ["pwd"]}
+    with _db(w) as db:
+        renewed = sign_in.renew(db, _me(db, w.bob), old, client_ip="127.0.0.1")
+    new_plain = jwt.decode(renewed.access_token, options={"verify_signature": False})["session_token"]
+    (new,) = _rows(w, "active_sessions", session_token=hash_session_token(new_plain))
+    (row,) = _rows(w, "push_subscriptions", user_id=w.bob)
+    assert row["session_id"] == new["id"] != sid and row["endpoint"] == browser.endpoint
+
+
+# --------------------------------------------------------------------------- what ends a device
+
+@pytest.mark.parametrize("answer", [wp.GONE, wp.REFUSED])
+def test_a_device_the_push_service_no_longer_knows_is_deleted_and_one_it_could_not_take_is_kept(push, answer):
+    w = push
+    gone, _, _ = _device(w, w.bob)
+    kept, _, _ = _device(w, w.bob)
+    sent, _, _ = _device(w, w.bob)
+    w.answer = {gone.endpoint: answer, kept.endpoint: wp.FAILED}
+    _deliver(w, pn.Job(pn.MESSAGE, str(w.cid), str(w.ada), (str(w.bob),)))
+    assert _devices(w, w.bob) == sorted([kept.endpoint, sent.endpoint])
+    (row,) = _rows(w, "push_subscriptions", endpoint=sent.endpoint)
+    assert row["last_used_at"] is not None
+
+
+def test_a_sign_out_on_the_device_ends_its_devices_and_no_other(push):
+    from app.api import api_server as api
+    w = push
+    _, _, token = _device(w, w.bob)
+    other, _, _ = _device(w, w.bob)
+    with _db(w) as db:
+        api._end_web_session(db, token, user_id=w.bob)
+    assert _devices(w, w.bob) == [other.endpoint]
+
+
+@pytest.mark.parametrize("how", ["account", "sessions", "keep-this-one"])
+def test_a_revocation_of_the_accounts_sessions_ends_their_devices(push, how):
+    """A sign-out everywhere, a lock, a password reset, a second factor changed (keeping the session that changed
+    it), a provider's logout (by session): every one revokes through _revoke_sessions."""
+    from app.api import api_server as api
+    w = push
+    this, sid, token = _device(w, w.bob)
+    that, other_sid, _ = _device(w, w.bob)
+    adas, _, _ = _device(w, w.ada)
+    with _db(w) as db:
+        if how == "account":
+            api._revoke_sessions(db, user_id=w.bob)
+        elif how == "sessions":
+            api._revoke_sessions(db, session_ids=[sid, other_sid])
+        else:
+            api._revoke_sessions(db, user_id=w.bob, except_session_token=token)
+        db.commit()
+    assert _devices(w, w.bob) == ([this.endpoint] if how == "keep-this-one" else [])
+    assert _devices(w, w.ada) == [adas.endpoint]
+
+
+def test_turning_off_only_the_sftp_sign_ins_leaves_the_devices(push):
+    from app.api import api_server as api
+    w = push
+    browser, _, _ = _device(w, w.bob)
+    with _db(w) as db:
+        api._revoke_sessions(db, user_id=w.bob, durable=False)
+        db.commit()
+    assert _devices(w, w.bob) == [browser.endpoint]
+
+
+def test_an_administrators_lock_ends_the_devices(push):
+    from app.api import user_management_api as um
+    w = push
+    admin = _person(w, "root", role=m.RoleEnum.ADMIN)
+    _device(w, w.bob)
+    toggle = inspect.unwrap(um.toggle_user_locked)
+    with _db(w) as db:
+        run_coroutine(toggle(user_id=w.bob, current_user=db.get(m.User, admin), db=db, request=None))
+    assert _rows(w, "users", id=w.bob)[0]["is_locked"] is True
+    assert _devices(w, w.bob) == []
+
+
+def test_a_deactivation_and_a_deletion_end_the_devices(push, capsys):
+    w = push
+    _device(w, w.bob)
+    _device(w, w.cy)
+    answer, code, _err = _host(capsys, "suspend", *_named("bob"))
+    assert code == 0 and answer["changed"] is True
+    assert _devices(w, w.bob) == []
+    answer, code, err = _host(capsys, "delete-person", *_named("cy", "--with-data"))
+    assert code == 0, (answer, err[-2000:])
+    assert _devices(w, w.cy) == [] and _rows(w, "users", id=w.cy) == []
+
+
+def test_deleting_an_account_or_a_session_in_the_database_takes_its_devices(push):
+    """An earlier release knows nothing of the table: the database's own cascade takes the rows with the account or
+    the session it deletes."""
+    w = push
+    _, sid, _ = _device(w, w.bob)
+    _device(w, w.dee)
+    with w.engine.begin() as c:
+        c.execute(w.md.tables["active_sessions"].delete().where(w.md.tables["active_sessions"].c.id == sid))
+        c.execute(w.md.tables["chat_members"].delete().where(w.md.tables["chat_members"].c.user_id == w.dee))
+        c.execute(w.md.tables["users"].delete().where(w.md.tables["users"].c.id == w.dee))
+    assert _devices(w) == []
+
+
+def test_turning_notices_off_on_the_device_ends_it_and_only_it(push):
+    w = push
+    one, _, _ = _device(w, w.bob)
+    two, _, _ = _device(w, w.bob)
+    with _db(w) as db:
+        assert pn.forget_endpoint(db, _me(db, w.ada), one.endpoint) == 0      # another's device: nothing
+        assert pn.forget_endpoint(db, _me(db, w.bob), one.endpoint) == 1
+        db.commit()
+        assert pn.state(db, _me(db, w.bob), two.endpoint) == {"devices": 1, "this_device": True,
+                                                               "hide_names": False}
+    assert _devices(w, w.bob) == [two.endpoint]
+
+
+def test_the_pruner_takes_the_devices_past_their_limit(push, monkeypatch):
+    from app.core import retention
+    w = push
+    late, _, _ = _device(w, w.bob, until=datetime.utcnow() - timedelta(minutes=1))
+    live, _, _ = _device(w, w.bob)
+    job = next(j for j in retention.JOBS if j.name == "push_devices")
+    p = retention.Pass(w.factory, now=datetime.utcnow(), batch_rows=50)
+    p.job_name = job.name
+    assert job.run(p).deleted == 1
+    assert _devices(w, w.bob) == [live.endpoint]
+    assert late.endpoint not in _devices(w)
+
+
+def test_the_administrators_switch_off_takes_every_device_sends_nothing_and_refuses_new_ones(push):
+    from app.api import managed_settings_router as msr
+    w = push
+    bob, _, _ = _device(w, w.bob)
+    _device(w, w.dee)
+    w.on = False
+    # A process that has not read the change yet: its next send deletes them all, and sends nothing.
+    _deliver(w, pn.Job(pn.MESSAGE, str(w.cid), str(w.ada), (str(w.bob),)))
+    assert w.sent == [] and _devices(w) == []
+    _device(w, w.bob)
+    with _db(w) as db:
+        msr._after_applied(db, push_settings.ENABLED)                         # the change itself
+    assert _devices(w) == []
+    with _db(w) as db:
+        assert pn.refusal(_me(db, w.bob)) == "Notices through browser push services are turned off on this vault."
+    w.on = True
+    with _db(w) as db:
+        assert pn.refusal(_me(db, w.bob)) is None
+        temp = _me(db, w.bob, temp=True)
+        assert pn.refusal(temp) == "A temporary credential cannot turn on notices."
+
+
+def test_the_switch_is_registered_on_by_default_and_a_value_not_read_counts_as_off(monkeypatch):
+    from app.core import settings_registry as reg
+    reg.all_specs()
+    spec = reg.spec_for(push_settings.ENABLED)
+    assert (spec.default, spec.label, spec.page, spec.step_up, spec.level) == (
+        True, "Notices through browser push services", "chat", "admin.chat.write", reg.ESSENTIAL)
+    for name in ("Google", "Mozilla", "Apple", "Microsoft"):
+        assert name in spec.help
+    monkeypatch.setattr(reg, "resolve", lambda key: (_ for _ in ()).throw(RuntimeError("no database")))
+    assert push_settings.enabled() is False
+
+
+# --------------------------------------------------------------------------- through the routes, to a push service
+
+def test_a_message_a_missed_call_and_a_missed_group_call_each_reach_the_push_service_encrypted(push, tmp_path,
+                                                                                                monkeypatch):
+    from app.api import chat_router
+    from app.core import calls
+    w = push
+    with push_service(tmp_path, monkeypatch) as service:
+        bob, _, _ = _device(w, w.bob)
+        dee, _, _ = _device(w, w.dee)
+        monkeypatch.setattr(pn, "later", lambda job: w.jobs.append(job))
+
+        def deliver_all():
+            jobs = list(w.jobs)
+            w.jobs.clear()
+            for j in jobs:
+                with _db(w) as db:
+                    pn.deliver(db, j)                             # the real send
+
+        _post(w, w.ada, w.cid, "the words stay in the vault")
+        deliver_all()
+        with _db(w) as db:
+            out = chat_router.start_call(w.cid, chat_router.CallStart(kind="audio", device=TAB_A), None,
+                                         current_user=_me(db, w.ada), db=db)
+            call_id = json.loads(out.body)["call"]["id"]
+        deliver_all()                                              # bob's page is not in front: it rings
+        with _db(w) as db:
+            chat_router.end_call(uuid.UUID(call_id), chat_router.CallDevice(device=TAB_A), None,
+                                 current_user=_me(db, w.ada), db=db)
+        deliver_all()
+        with _db(w) as db:
+            started = chat_router.start_group_call(w.gid, chat_router.CallStart(kind="audio", device=TAB_A), None,
+                                                   current_user=_me(db, w.ada), db=db)
+            group_id = json.loads(started.body)["call"]["id"]
+        deliver_all()
+        with _db(w) as db:
+            chat_router.leave_group_call(uuid.UUID(group_id), chat_router.CallDevice(device=TAB_A), None,
+                                         current_user=_me(db, w.ada), db=db)
+        deliver_all()
+        got = list(service.requests)
+    by_path = {}
+    for r in got:
+        by_path.setdefault(r["path"], []).append(r)
+    bob_path, dee_path = "/" + bob.endpoint.split("/", 3)[3], "/" + dee.endpoint.split("/", 3)[3]
+    bobs = [bob.read(r["body"]) for r in by_path[bob_path]]
+    assert [(n["kind"], n["title"], n["body"]) for n in bobs] == [
+        ("message", "ada", "New message"),
+        ("ring", "ada", "Incoming call"),
+        ("missed", "ada", "Missed call"),
+        ("group_started", "ada", "Group call started"),
+        ("group_missed", "ada", "Missed group call"),
+    ]
+    dees = [dee.read(r["body"]) for r in by_path[dee_path]]
+    assert [n["kind"] for n in dees] == ["group_started", "group_missed"]
+    assert len({len(r["body"]) for r in got}) == 1, "every notice is the same size"
+    assert all(r["headers"]["content-encoding"] == "aes128gcm" and r["headers"]["authorization"].startswith(
+        "vapid t=") for r in got)
+    assert not any(b"the words stay" in r["body"] for r in got)
+    with pytest.raises(Exception):
+        dee.read(by_path[bob_path][0]["body"])                    # one browser cannot read another's
+    assert calls.RING_SECONDS >= pn.TTL_RING
+
+
+def test_a_declined_or_answered_call_is_not_a_missed_one(push):
+    from app.api import chat_router
+    w = push
+    bob, _, _ = _device(w, w.bob)
+    for finish in ("answer", "decline"):           # a call declined holds the caller's next one a moment
+        with _db(w) as db:
+            out = chat_router.start_call(w.cid, chat_router.CallStart(kind="audio", device=TAB_A), None,
+                                         current_user=_me(db, w.ada), db=db)
+            call_id = uuid.UUID(json.loads(out.body)["call"]["id"])
+        with _db(w) as db:
+            if finish == "decline":
+                chat_router.decline_call(call_id, None, current_user=_me(db, w.bob), db=db)
+            else:
+                chat_router.answer_call(call_id, chat_router.CallDevice(device=TAB_B),
+                                        current_user=_me(db, w.bob), db=db)
+                chat_router.end_call(call_id, chat_router.CallDevice(device=TAB_B), None,
+                                     current_user=_me(db, w.bob), db=db)
+    _deliver(w)
+    assert [n["kind"] for n in _to(w, bob)] == ["ring", "ring"]
+
+
+def test_the_readme_and_the_data_inventory_name_the_push_services_the_vault_sends_to():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    inventory = (root / "docs" / "data-inventory.md").read_text(encoding="utf-8")
+    for host in ("fcm.googleapis.com", "updates.push.services.mozilla.com", "push.apple.com", "notify.windows.com"):
+        assert host in readme and host in inventory, host
+    assert "push_subscriptions" in inventory

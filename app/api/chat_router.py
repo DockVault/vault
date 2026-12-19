@@ -23,6 +23,7 @@ from starlette.concurrency import run_in_threadpool
 from app.api.user_management_api import get_current_user
 from app.core import chat
 from app.core import chat_settings as cs
+from app.core import push_notices
 from app.core import rooms as rooms_core
 from app.core import search as search_core
 from app.core.database import get_db
@@ -501,8 +502,10 @@ def send_message(conversation_id: uuid.UUID, body: NewMessage, request: Request,
             _audit(db, request, current_user, "chat_files_sent", resource_id=conv.id,
                    details={"count": len(sent), "recipients": len(_others(db, conv.id, current_user.id)),
                             "vault_ids": sorted({v for v, _ in sent}), "file_ids": [f for _, f in sent]})
-        chat.nudge(_members(db, conv.id), conv.id, "message", seq=msg.seq, actor=current_user.id,
+        members = _members(db, conv.id)
+        chat.nudge(members, conv.id, "message", seq=msg.seq, actor=current_user.id,
                    message_id=msg.id, db=db)
+        push_notices.after_message(conv.id, current_user.id, members)
         if posted.pending:
             chat.deliver_later(posted.pending, _delivered, sender=current_user.id)
     return {"message": chat.messages_out(db, current_user, [msg])[0], "made": posted.made}
@@ -644,6 +647,7 @@ def _told_of_end(db, request, user, call) -> None:
     chat.nudge(people, call.conversation_id, "message", actor=user.id, db=db)
     for uid in people:
         calls.nudge(uid, call, "ended", actor=user.id)
+    push_notices.after_call_end(call)
 
 
 @router.get("/chat/calls/config")
@@ -690,6 +694,7 @@ def start_call(conversation_id: uuid.UUID, body: CallStart, request: Request,
     else:
         for uid in rung.others:
             calls.nudge(uid, call, "ring", actor=current_user.id)
+        push_notices.after_ring(call, rung.others)
         # The caller's other tabs learn that this one is calling.
         calls.nudge(current_user.id, call, "ring", actor=current_user.id, device=body.device)
     out = {"call": calls.call_dict(call, current_user.id)}
@@ -871,6 +876,7 @@ def _group_told(db, request, user, call, *, joined=None, left=(), ended=False, o
             group_calls.audit(db, group_calls.ENDED_ACTION, call, user=user, ip=_ip(request), seconds=seconds)
         group_calls.nudge(members, call, "ended", actor=getattr(user, "id", None), count=0, second_factor=guarded)
         chat.nudge(members, call.conversation_id, "message", db=db, second_factor=guarded)    # its line
+        push_notices.after_group_end(db, call, members)
 
 
 def group_calls_lost_standing(db, user_id, places, *, request=None) -> None:
@@ -978,6 +984,7 @@ def start_group_call(conversation_id: uuid.UUID, body: CallStart, request: Reque
         members = group_calls.told(db, call.conversation_id)
         group_calls.nudge([m for m in members if str(m) != str(current_user.id)], call, "started",
                           actor=current_user.id, count=1, db=db)
+        push_notices.after_group_start(call, members)
     left = list(out.ended)
     if out.replaced:
         left.append((current_user.id, out.replaced))

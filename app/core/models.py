@@ -1697,6 +1697,38 @@ class UserPreference(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
+class PushSubscription(Base):
+    """One browser's permission to be sent notices (web push) for one person, given on that device
+    (app/core/push_notices.py, app/core/web_push.py).
+
+    Tied to the sign-in it was given in: deleted with that session (a sign-out, any revocation of the
+    account's sessions, the session pruner), with the account, when the person turns notices off there, when
+    the push service answers 404 or 410, and while the administrator's switch is off. ``until`` is the end of
+    the sign-in's renewal limit: no notice is sent after it, as the sign-in could not be kept going either.
+
+    A whole new table, so create_all builds it on fresh and upgraded databases alike. Both foreign keys
+    delete in the database (ON DELETE CASCADE), so an earlier release that knows nothing of the table still
+    deletes an account or a session with its rows."""
+    __tablename__ = 'push_subscriptions'
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), nullable=False, index=True)
+    session_id = Column(UUID(as_uuid=True), ForeignKey('active_sessions.id', ondelete='CASCADE'), nullable=False,
+                        index=True)
+    # The push service's address for this browser: a capability, never logged or shown in full.
+    endpoint = Column(String(2048), nullable=False, unique=True)
+    p256dh = Column(String(128), nullable=False)
+    auth = Column(String(64), nullable=False)
+    # The person's choice to leave names out of their notices (the same on all their devices).
+    hide_names = Column(Boolean, nullable=False, default=False)
+    # Whether the session that subscribed signed in with a second factor: a secure room that asks for one sends
+    # its notices only to such a browser, as its live frames.
+    second_factor = Column(Boolean, nullable=False, default=False)
+    until = Column(DateTime, nullable=False)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    last_used_at = Column(DateTime, nullable=True)
+
+
 class ActivitySavedSearch(Base):
     """A named set of Events filters an administrator saved on the Activity page, to load again in one
     click. Kept on the server so it follows the person across browsers and sign-ins; only its owner

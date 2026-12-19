@@ -43,6 +43,10 @@ NOT_RECORDED = {
         "the web app's online heartbeat: a mark in the cache that expires, nothing stored",
     ("app/api/chat_router.py", "DELETE /chat/presence"):
         "removes the caller's own online mark from the cache",
+    ("app/api/push_router.py", "PUT /push/settings"):
+        "the caller's own choice to leave names out of their notices",
+    ("app/api/push_router.py", "POST /push/here"):
+        "a page's heartbeat that it is in front of the person: a mark in the cache that expires, nothing stored",
     ("app/api/chat_router.py", "POST /chat/calls/{call_id}/answer"):
         "part of a call, which is recorded when it ends (how it ended and its length)",
     ("app/api/chat_router.py", "POST /chat/calls/{call_id}/signal"):

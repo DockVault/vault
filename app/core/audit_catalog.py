@@ -244,6 +244,10 @@ ACTIONS: Tuple[AuditAction, ...] = (
     AuditAction("chat_group_call_left", "chat", "Left a group call", "info"),
     AuditAction("chat_group_call_refused", "chat", "Group call refused", "notice"),
     AuditAction("chat_group_call_closed", "chat", "Group call ended by the server", "info", automatic=True),
+    # Notices of calls and messages through the browsers' push services (app/core/push_notices.py): a device turned on
+    # or off for them, never its address; a notice sent is not recorded.
+    AuditAction("push_device_added", "chat", "Notices turned on for a device", "info"),
+    AuditAction("push_device_removed", "chat", "Notices turned off for a device", "info"),
     # Secure rooms (app/core/rooms.py): who was let in, by whom, and what the room allows; never what was written.
     AuditAction("room_created", "chat", "Secure room made", "notice"),
     AuditAction("room_renamed", "chat", "Secure room renamed", "info"),

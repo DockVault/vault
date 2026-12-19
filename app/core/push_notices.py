@@ -1,0 +1,581 @@
+"""Notices of calls and new messages on people's phones and computers, through their browsers' push services.
+
+A page that is closed, or in the background on a phone, gets no frame from the server: the browser has suspended it.
+Only a notice through the browser's own push service reaches it (app/core/web_push.py: what is sent, encrypted and
+signed, and the rules on where it may go). This module decides who gets which notice, keeps the devices that may
+get them, and sends them from threads of its own, so a slow push service never holds a message or a call.
+
+Who gets what. Every notice goes only to people the live frames of the same event go to (the members of the
+conversation the chat nudges, the people a call rings), and never to the person whose action it was:
+
+- an incoming call (two people), to the person rung, while none of their pages is in front of them (urgency high,
+  kept by the push service only while the call rings);
+- a group call started, to its conversation's members, the same way; none for a secure room's channel;
+- a missed call: a two-person call that ended unanswered (the caller hung up, or nobody answered), to the person
+  rung, and a group call that ended, to the members who never joined it;
+- a new message, to the conversation's members who have not muted it, while none of their pages is in front of them,
+  at most one per conversation per person in RATE_SECONDS; the notice replaces the one before it on the device.
+
+What a notice says: who wrote or called (their username) and what happened ("New message", "Missed call"), never what
+was written, and nothing at all of a secure room ("New message in a secure room", "Missed call in a secure room"; no
+name, no room, no channel, and it opens the vault's front page). A person may hide the names on all their devices.
+A secure room that asks for a sign-in with a second factor sends its notices only to a device whose sign-in had one,
+as its live frames.
+
+Which devices. A device the person turned notices on for, in a sign-in that has not ended (app/core/models.py
+PushSubscription: tied to the session, deleted with it) and whose renewal limit has not passed, at most
+MOST_PER_PERSON per person (the oldest goes). A device whose push service answers 404 or 410 is deleted. While the
+administrator's switch (app/core/push_settings.py) is off nothing is sent and every device is deleted.
+
+"In front of them": a page that is visible and has the focus says so every HERE_EVERY seconds (POST /push/here),
+and says when it stops (DELETE /push/here); the mark lives in the cache for HERE_TTL seconds. It is never shown to
+anyone, and is kept whether or not the person shows when they are online in the chat. While the cache cannot be
+read, nobody counts as in front of a page, and the notice is sent. A missed call is sent whatever the pages.
+
+No audit row per notice; nothing about a notice is logged but a count of failures by kind.
+"""
+from __future__ import annotations
+
+import queue
+import re
+import threading
+import time
+import uuid
+from datetime import datetime, timedelta
+from typing import Iterable, NamedTuple, Optional
+
+from app.core import push_settings
+from app.core import web_push
+
+MOST_PER_PERSON = 10
+RATE_SECONDS = 60
+HERE_TTL = 70
+HERE_EVERY = 30
+HERE_KEY = "push:here:"
+HERE_MOST_PAGES = 50
+RATE_KEY = "push:rate:"
+ONCE_KEY = "push:once:"
+TTL_RING = 45
+TTL_MISSED = 24 * 3600
+TTL_MESSAGE = 24 * 3600
+TTL_GROUP_START = 120
+QUEUE_SIZE = 1000
+WORKERS = 2
+# The limit on the routes a page calls (per account): subscribing and its settings, and the "in front" heartbeat.
+CHANGE_LIMIT = (20, 300, "push_change")
+HERE_LIMIT = (60, 60, "push_here")
+NAME_MOST = 60
+
+MESSAGE = "message"
+RING = "ring"
+MISSED = "missed"
+GROUP_STARTED = "group_started"
+GROUP_MISSED = "group_missed"
+KINDS = (MESSAGE, RING, MISSED, GROUP_STARTED, GROUP_MISSED)
+
+ADDED_ACTION = "push_device_added"
+REMOVED_ACTION = "push_device_removed"
+
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2066-\u2069]")
+
+
+class PushError(Exception):
+    def __init__(self, status: int, detail: str):
+        super().__init__(detail)
+        self.status = status
+        self.detail = detail
+
+
+# --------------------------------------------------------------------------- who may turn notices on
+
+def refusal(user) -> Optional[str]:
+    """Why ``user`` may not turn notices on now, or None."""
+    if not push_settings.enabled():
+        return "Notices through browser push services are turned off on this vault."
+    if getattr(user, "_is_temp_session", False):
+        return "A temporary credential cannot turn on notices."
+    if not getattr(user, "is_active", False):
+        return "This account is not active."
+    from app.core import run_admins
+    if run_admins.is_one(user):
+        return "A temporary administrator cannot turn on notices."
+    return None
+
+
+def clean_name(name) -> Optional[str]:
+    """A name as a notice shows it: no control or direction characters, spaces folded, at most NAME_MOST long."""
+    if not isinstance(name, str):
+        return None
+    text = " ".join(_CONTROL.sub("", name).split())[:NAME_MOST]
+    return text or None
+
+
+# --------------------------------------------------------------------------- the devices
+
+def _model():
+    from app.core.models import PushSubscription
+    return PushSubscription
+
+
+def _present(db) -> bool:
+    from app.services.sign_in import table_present
+    return table_present(db, "push_subscriptions")
+
+
+def subscribe(db, user, session_row, *, endpoint: str, p256dh: str, auth: str, hide_names=None,
+              second_factor: bool = False, until: datetime, now: Optional[datetime] = None):
+    """Keep this browser's permission for ``user`` in this sign-in (``session_row``). Refuses an endpoint the rule
+    refuses, keys that are not keys, and an endpoint another account holds (409). The same endpoint again (a page
+    that subscribes once more) is updated in place and moves to this sign-in. The person's oldest devices beyond
+    MOST_PER_PERSON go. Does not commit."""
+    PS = _model()
+    now = now or datetime.utcnow()
+    why = web_push.endpoint_problem(endpoint)
+    if why is not None:
+        raise PushError(400, f"This browser's push address cannot be used: {why}.")
+    try:
+        web_push.check_keys(p256dh, auth)
+    except web_push.PushRuleError as exc:
+        raise PushError(400, f"This browser's push keys cannot be used: {exc}.") from None
+    if session_row is None or session_row.revoked or str(session_row.user_id) != str(user.id):
+        raise PushError(401, "This session has ended.")
+    row = db.query(PS).filter(PS.endpoint == endpoint).with_for_update().first()
+    if row is not None and str(row.user_id) != str(user.id):
+        raise PushError(409, "This browser's push address belongs to another account; reload the page.")
+    if hide_names is None:
+        hide_names = bool(db.query(PS.id).filter(PS.user_id == user.id, PS.hide_names.is_(True)).first())
+    if row is None:
+        row = PS(id=uuid.uuid4(), user_id=user.id, endpoint=endpoint)
+        db.add(row)
+    # Given again now: the newest, the last to go when the person has too many.
+    row.created_at = now
+    row.session_id = session_row.id
+    row.p256dh = p256dh
+    row.auth = auth
+    row.hide_names = bool(hide_names)
+    row.second_factor = bool(second_factor)
+    row.until = until
+    db.flush()
+    keep = (db.query(PS.id).filter(PS.user_id == user.id)
+            .order_by(PS.created_at.desc(), PS.id.desc()).limit(MOST_PER_PERSON).subquery())
+    db.query(PS).filter(PS.user_id == user.id, ~PS.id.in_(db.query(keep.c.id))).delete(synchronize_session=False)
+    return row
+
+
+def forget_endpoint(db, user, endpoint) -> int:
+    """This browser's permission for ``user``, deleted (turning notices off on the device). Does not commit."""
+    if not isinstance(endpoint, str) or not endpoint:
+        return 0
+    PS = _model()
+    return db.query(PS).filter(PS.user_id == user.id, PS.endpoint == endpoint).delete(synchronize_session=False)
+
+
+def forget_session(db, session_id) -> int:
+    """The permissions given in one sign-in, deleted (its sign-out). Does not commit."""
+    if session_id is None or not _present(db):
+        return 0
+    PS = _model()
+    return db.query(PS).filter(PS.session_id == session_id).delete(synchronize_session=False)
+
+
+def forget_revoked(db, *, user_id=None, session_ids=None, ended=()) -> int:
+    """The permissions of every revoked session of ``user_id`` (or among ``session_ids``), and of the sessions in
+    ``ended`` (revoked in this transaction, not yet written), deleted: a revocation of an account's sessions (a
+    sign-out everywhere, a lock, a deactivation, a password reset) ends them. Does not commit."""
+    from sqlalchemy import or_
+    from app.core.models import ActiveSession
+    if (user_id is None and session_ids is None and not ended) or not _present(db):
+        return 0
+    PS = _model()
+    gone = []
+    ended = [i for i in (ended or ()) if i is not None]
+    if ended:
+        gone.append(PS.session_id.in_(ended))
+    if user_id is not None or session_ids is not None:
+        revoked = db.query(ActiveSession.id).filter(ActiveSession.revoked.is_(True))
+        if user_id is not None:
+            revoked = revoked.filter(ActiveSession.user_id == user_id)
+        if session_ids is not None:
+            ids = [i for i in session_ids if i is not None]
+            revoked = revoked.filter(ActiveSession.id.in_(ids)) if ids else None
+        if revoked is not None:
+            gone.append(PS.session_id.in_(revoked.scalar_subquery()))
+    if not gone:
+        return 0
+    return db.query(PS).filter(or_(*gone)).delete(synchronize_session=False)
+
+
+def forget_all(db) -> int:
+    """Every device's permission, deleted (the administrator's switch is off). Does not commit."""
+    if not _present(db):
+        return 0
+    return db.query(_model()).delete(synchronize_session=False)
+
+
+def carry(db, old_session_id, new_session_id) -> int:
+    """A renewed sign-in keeps its devices: their permissions move to the new session. In the renewal's transaction."""
+    if old_session_id is None or new_session_id is None or not _present(db):
+        return 0
+    PS = _model()
+    return db.query(PS).filter(PS.session_id == old_session_id).update({PS.session_id: new_session_id},
+                                                                        synchronize_session=False)
+
+
+def set_hide_names(db, user, hide: bool) -> int:
+    PS = _model()
+    return db.query(PS).filter(PS.user_id == user.id).update({PS.hide_names: bool(hide)}, synchronize_session=False)
+
+
+def state(db, user, endpoint=None) -> dict:
+    """What the page shows: how many devices, whether this one (``endpoint``) is among them, whether names are
+    hidden. Never an address."""
+    PS = _model()
+    rows = db.query(PS.endpoint, PS.hide_names).filter(PS.user_id == user.id).all()
+    return {"devices": len(rows), "this_device": bool(endpoint) and any(r[0] == endpoint for r in rows),
+            "hide_names": any(r[1] for r in rows)}
+
+
+def sweep_while_off(db) -> int:
+    """While the switch is off, every permission goes. Commits what it deletes."""
+    if push_settings.enabled():
+        return 0
+    n = forget_all(db)
+    db.commit()
+    return n
+
+
+# --------------------------------------------------------------------------- "in front of a page"
+
+def _redis():
+    from app.core.database import redis_client
+    return redis_client
+
+
+def mark_here(user_id, page: str, here: bool, now: Optional[float] = None) -> None:
+    """A page of ``user_id`` is in front of them (``here``) or no longer. Best-effort."""
+    now = now or time.time()
+    key = HERE_KEY + str(user_id)
+    try:
+        r = _redis()
+        if here:
+            r.zadd(key, {page: now + HERE_TTL})
+            r.zremrangebyscore(key, "-inf", now)
+            r.zremrangebyrank(key, 0, -HERE_MOST_PAGES - 1)
+            r.expire(key, HERE_TTL + 15)
+        else:
+            r.zrem(key, page)
+    except Exception as exc:  # noqa: BLE001 -- a hint: without it the notice is sent
+        print(f"⚠ push: page mark not kept: {type(exc).__name__}")
+
+
+def forget_here(user_id) -> None:
+    try:
+        _redis().delete(HERE_KEY + str(user_id))
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def someone_here(user_id, now: Optional[float] = None) -> bool:
+    """Whether a page of ``user_id`` is in front of them now. False when the cache cannot say."""
+    now = now or time.time()
+    try:
+        return bool(_redis().zcount(HERE_KEY + str(user_id), now, "+inf"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+# A stand-in for the cache's one-at-a-time keys when it cannot be reached: per process, so a burst is still held.
+_local_lock = threading.Lock()
+_local_until: dict = {}
+
+
+def _first_in(key: str, seconds: int) -> bool:
+    """Whether this is the first use of ``key`` in ``seconds`` (the cache's SET NX; this process's own memory when
+    the cache cannot be reached)."""
+    try:
+        return bool(_redis().set(key, "1", nx=True, ex=seconds))
+    except Exception:  # noqa: BLE001
+        now = time.monotonic()
+        with _local_lock:
+            if len(_local_until) > 10000:
+                for k in [k for k, t in _local_until.items() if t <= now]:
+                    del _local_until[k]
+            if _local_until.get(key, 0) > now:
+                return False
+            _local_until[key] = now + seconds
+            return True
+
+
+# --------------------------------------------------------------------------- what a notice says
+
+class Job(NamedTuple):
+    kind: str
+    conversation_id: str
+    actor_id: Optional[str]
+    recipients: tuple
+    call_id: Optional[str] = None
+    video: bool = False
+
+
+def _brand_name(db) -> str:
+    try:
+        from app.config.effective import get_effective_branding
+        name = (get_effective_branding(db).app_name or "").strip()
+        return name[:60] or "DockVault"
+    except Exception:  # noqa: BLE001
+        return "DockVault"
+
+
+def _username(db, user_id) -> Optional[str]:
+    from app.core.models import User
+    uid = _uuid(user_id)
+    if uid is None:
+        return None
+    return clean_name(db.query(User.username).filter(User.id == uid).scalar())
+
+
+def wording(kind: str, *, room: bool, group: bool, name: Optional[str], brand: str, video: bool = False) -> tuple:
+    """(title, body) of a notice. ``name`` None: names hidden, or none to give. A secure room names nothing."""
+    if room:
+        body = "Missed call in a secure room" if kind in (MISSED, GROUP_MISSED) else "New message in a secure room"
+        return brand, body
+    title = name or brand
+    if kind == MESSAGE:
+        body = "New message in a group" if group else "New message"
+    elif kind == RING:
+        body = "Incoming video call" if video else "Incoming call"
+    elif kind == MISSED:
+        body = "Missed call"
+    elif kind == GROUP_STARTED:
+        body = "Group call started"
+    else:
+        body = "Missed group call"
+    return title, body
+
+
+def notice(kind: str, *, conversation_id: str, call_id: Optional[str], room: bool, group: bool, name: Optional[str],
+           brand: str, video: bool = False) -> dict:
+    """The notice the service worker shows (static/js/download-sw.js): its title, its words, the tag that replaces
+    an earlier notice of the same conversation or call, and the address it opens. A secure room's names nothing and
+    opens the front page."""
+    title, body = wording(kind, room=room, group=group, name=name, brand=brand, video=video)
+    if room:
+        tag = "room-call" if kind in (MISSED, GROUP_MISSED) else "room-message"
+        url = "/"
+    else:
+        tag = (f"call-{call_id}" if kind in (RING, MISSED, GROUP_STARTED, GROUP_MISSED) and call_id
+               else f"chat-{conversation_id}")
+        url = f"/#chat={conversation_id}"
+    return {"v": 1, "kind": kind, "title": title, "body": body, "tag": tag, "url": url,
+            "ring": kind == RING}
+
+
+def _ttl_and_urgency(kind: str) -> tuple:
+    return {RING: (TTL_RING, "high"), GROUP_STARTED: (TTL_GROUP_START, "high"), MISSED: (TTL_MISSED, "normal"),
+            GROUP_MISSED: (TTL_MISSED, "normal")}.get(kind, (TTL_MESSAGE, "normal"))
+
+
+# --------------------------------------------------------------------------- sending
+
+def _uuid(value) -> Optional[uuid.UUID]:
+    """A job's id (a string: jobs cross threads as plain values) as the database's columns take it."""
+    if value is None or isinstance(value, uuid.UUID):
+        return value
+    try:
+        return uuid.UUID(str(value))
+    except ValueError:
+        return None
+
+
+def _conversation(db, conversation_id):
+    from app.core.models import ChatConversation
+    cid = _uuid(conversation_id)
+    if cid is None:
+        return None
+    return db.query(ChatConversation).filter(ChatConversation.id == cid).first()
+
+
+def _muted(db, conversation_id, user_ids) -> set:
+    from app.core.models import ChatMember
+    ids = [i for i in (_uuid(u) for u in user_ids) if i is not None]
+    rows = (db.query(ChatMember.user_id).filter(ChatMember.conversation_id == _uuid(conversation_id),
+                                                ChatMember.user_id.in_(ids),
+                                                ChatMember.muted.is_(True)).all())
+    return {str(r[0]) for r in rows}
+
+
+def _devices(db, user_ids, now: datetime, *, second_factor_only: bool):
+    from app.core.models import ActiveSession, User
+    PS = _model()
+    ids = [i for i in (_uuid(u) for u in user_ids) if i is not None]
+    q = (db.query(PS).join(ActiveSession, ActiveSession.id == PS.session_id).join(User, User.id == PS.user_id)
+         .filter(PS.user_id.in_(ids), ActiveSession.revoked.is_(False), User.is_active.is_(True),
+                 PS.until > now))
+    if second_factor_only:
+        q = q.filter(PS.second_factor.is_(True))
+    return q.all()
+
+
+def candidates(db, job: Job) -> list:
+    """The ids (strings) of ``job``'s recipients who may get its notice at all: never the actor, never someone who
+    muted the conversation (a message)."""
+    people = list(dict.fromkeys(str(r) for r in job.recipients if r is not None and str(r) != str(job.actor_id)))
+    if job.kind == MESSAGE and people:
+        muted = _muted(db, job.conversation_id, people)
+        people = [p for p in people if p not in muted]
+    return people
+
+
+def due(job: Job, uid: str, now_s: Optional[float] = None) -> bool:
+    """Whether ``uid``, who has a device for it, gets ``job``'s notice now: not while a page of theirs is in front of
+    them (all but a missed call), each conversation at most once in RATE_SECONDS for a message, each call once for
+    each person and kind."""
+    if job.kind in (MESSAGE, RING, GROUP_STARTED) and someone_here(uid, now_s):
+        return False
+    if job.kind == MESSAGE:
+        return _first_in(f"{RATE_KEY}{uid}:{job.conversation_id}", RATE_SECONDS)
+    if job.call_id:
+        return _first_in(f"{ONCE_KEY}{job.kind}:{job.call_id}:{uid}", TTL_MISSED)
+    return True
+
+
+def deliver(db, job: Job, *, now: Optional[datetime] = None, send=None) -> dict:
+    """Send ``job``'s notices now, in ``db`` (a session of the caller's): returns counts by outcome. A device whose
+    service answered 404 or 410, or whose address the rule now refuses, is deleted; the others' last use is noted."""
+    send = send or web_push.send
+    now = now or datetime.utcnow()
+    counts = {web_push.SENT: 0, web_push.GONE: 0, web_push.REFUSED: 0, web_push.FAILED: 0}
+    if job.kind not in KINDS:
+        return counts
+    if not push_settings.enabled():
+        sweep_while_off(db)
+        return counts
+    if not _present(db):
+        return counts
+    conv = _conversation(db, job.conversation_id)
+    if conv is None:
+        return counts
+    from app.core import chat
+    room = getattr(conv, "room_id", None) is not None
+    if room and job.kind in (RING, GROUP_STARTED):
+        return counts
+    if job.kind == MESSAGE and not room:
+        from app.core import chat_settings as cs
+        if not cs.value(cs.ENABLED):
+            return counts
+    people = candidates(db, job)
+    if not people:
+        return counts
+    second_factor_only = room and bool(chat.asks_second_factor(db, conv.id))
+    by_person = {}
+    for d in _devices(db, people, now, second_factor_only=second_factor_only):
+        by_person.setdefault(str(d.user_id), []).append(d)
+    devices = [d for uid, mine in by_person.items() if due(job, uid) for d in mine]
+    if not devices:
+        return counts
+    brand = _brand_name(db)
+    name = None if room else _username(db, job.actor_id)
+    group = getattr(conv, "kind", None) == chat.GROUP
+    shown = {}
+    for hide in (False, True):
+        shown[hide] = web_push.notice_bytes(notice(job.kind, conversation_id=str(conv.id), call_id=job.call_id,
+                                                   room=room, group=group, name=None if hide else name, brand=brand,
+                                                   video=job.video))
+    ttl, urgency = _ttl_and_urgency(job.kind)
+    key = web_push.derive_private_key()
+    gone, used = [], []
+    for d in devices:
+        outcome = send(web_push.Subscription(d.endpoint, d.p256dh, d.auth), shown[bool(d.hide_names)], ttl=ttl,
+                       urgency=urgency, private_key=key)
+        counts[outcome] = counts.get(outcome, 0) + 1
+        if outcome in (web_push.GONE, web_push.REFUSED):
+            gone.append(d.id)
+        elif outcome == web_push.SENT:
+            used.append(d.id)
+    PS = _model()
+    if gone:
+        db.query(PS).filter(PS.id.in_(gone)).delete(synchronize_session=False)
+    if used:
+        db.query(PS).filter(PS.id.in_(used)).update({PS.last_used_at: now}, synchronize_session=False)
+    db.commit()
+    return counts
+
+
+_queue: Optional[queue.Queue] = None
+_queue_lock = threading.Lock()
+
+
+def _worker() -> None:
+    from app.core.database import get_db_context
+    while True:
+        job = _queue.get()
+        try:
+            with get_db_context() as db:
+                counts = deliver(db, job)
+            failed = counts.get(web_push.FAILED, 0)
+            if failed:
+                print(f"⚠ push: {failed} notice(s) of kind {job.kind} not taken by the push service now")
+        except Exception as exc:  # noqa: BLE001 -- a worker never dies; nothing about the notice is logged
+            print(f"⚠ push: a notice was not sent ({type(exc).__name__})")
+
+
+def later(job: Job) -> None:
+    """Hand ``job`` to this process's push workers and return at once. Never raises; a full queue drops the job (a
+    notice is a hint: the page shows everything when it is opened)."""
+    global _queue
+    try:
+        if not job.recipients or not push_settings.enabled():
+            return
+        if _queue is None:
+            with _queue_lock:
+                if _queue is None:
+                    _queue = queue.Queue(maxsize=QUEUE_SIZE)
+                    for n in range(WORKERS):
+                        threading.Thread(target=_worker, name=f"push-{n}", daemon=True).start()
+        _queue.put_nowait(job)
+    except queue.Full:
+        print("⚠ push: the notice queue is full; a notice was dropped")
+    except Exception as exc:  # noqa: BLE001
+        print(f"⚠ push: a notice was not queued ({type(exc).__name__})")
+
+
+# --------------------------------------------------------------------------- the events (called by the routes)
+
+def _ids(values: Iterable) -> tuple:
+    return tuple(str(v) for v in values if v is not None)
+
+
+def after_message(conversation_id, actor_id, recipients) -> None:
+    """A message was written in ``conversation_id`` (and committed); ``recipients``: the people its nudge went to."""
+    later(Job(MESSAGE, str(conversation_id), str(actor_id), _ids(recipients)))
+
+
+def after_ring(call, others) -> None:
+    """A two-person call rings ``others``."""
+    later(Job(RING, str(call.conversation_id), str(call.caller_id), _ids(others), call_id=str(call.id),
+              video=getattr(call, "kind", None) == "video"))
+
+
+def after_call_end(call) -> None:
+    """A two-person call ended: missed by the person rung when nobody answered or the caller hung up first."""
+    if getattr(call, "outcome", None) not in ("missed", "cancelled"):
+        return
+    later(Job(MISSED, str(call.conversation_id), str(call.caller_id), _ids([call.callee_id]),
+              call_id=str(call.id)))
+
+
+def after_group_start(call, members) -> None:
+    later(Job(GROUP_STARTED, str(call.conversation_id), str(call.started_by) if call.started_by else None,
+              _ids(members), call_id=str(call.id)))
+
+
+def after_group_end(db, call, members) -> None:
+    """A group call ended: the members who never joined it missed it."""
+    from app.core.models import ChatGroupCallParticipant as P
+    try:
+        joined = {str(r[0]) for r in db.query(P.user_id).filter(P.call_id == call.id).distinct().all()}
+    except Exception:  # noqa: BLE001 -- best-effort, as every notice
+        return
+    missed = [m for m in members if str(m) not in joined]
+    later(Job(GROUP_MISSED, str(call.conversation_id), str(call.started_by) if call.started_by else None,
+              _ids(missed), call_id=str(call.id)))

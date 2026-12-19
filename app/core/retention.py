@@ -560,6 +560,16 @@ def prune_notifications(p: Pass) -> JobResult:
     return working_records.prune_notifications(p)
 
 
+def prune_push_devices(p: Pass) -> JobResult:
+    """Devices' permissions for notices of calls and messages (app/core/push_notices.py) whose sign-in can no longer
+    be renewed; every one while the administrator's switch for them is off."""
+    from app.core import push_settings
+    from app.core.models import PushSubscription
+    model = PushSubscription
+    conditions = [model.until < p.now] if push_settings.enabled() else []
+    return p.delete_in_batches(model, deletable(model, p.now, *conditions), model.created_at)
+
+
 def prune_retired_passkeys(p: Pass) -> JobResult:
     """Passkeys an administrator's reset or removal retired 30 days ago (app/core/working_records.py)."""
     from app.core import working_records
@@ -743,6 +753,7 @@ JOBS: list[Job] = [
     Job("audit_seals", "Sealing of audit rows", seal_audit_rows),
     Job("setting_changes", "Waiting settings changes that are due", apply_waiting_changes),
     Job("sessions", "Finished sessions and sign-ins", prune_sessions),
+    Job("push_devices", "Devices' permissions for notices whose sign-in ended", prune_push_devices),
     Job("key_proof_challenges", "Expired key-proof challenges", prune_key_proof_challenges),
     Job("possession_challenges", "Expired key registration and envelope challenges", prune_possession_challenges),
     Job("credential_changes", "Records of changes to people's sign-in details", prune_credential_changes),

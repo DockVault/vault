@@ -1,0 +1,169 @@
+"""The routes of notices through the browsers' push services (app/core/push_notices.py), for signed-in people.
+
+- ``GET /push/config``: whether this account may turn notices on here, the vault's public key for the browser's
+  subscription, and whether names are hidden. Never an address.
+- ``POST /push/subscriptions``: turn notices on for this browser, in this sign-in (the browser's push address and
+  keys). Recorded in the audit log, without the address.
+- ``POST /push/unsubscribe``: turn them off for this browser. Recorded.
+- ``PUT /push/settings``: hide the names in this person's notices, on all their devices.
+- ``POST /push/here``: a page in front of the person, or no longer (a hint kept in the cache, never shown).
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from app.api.user_management_api import get_current_user
+from app.core import push_notices
+from app.core import web_push
+from app.core.push_notices import ADDED_ACTION, REMOVED_ACTION
+from app.core.database import get_db
+from app.core.models import User
+
+router = APIRouter(tags=["Notices"])
+
+
+class Keys(BaseModel):
+    p256dh: str = Field(..., max_length=128)
+    auth: str = Field(..., max_length=64)
+
+
+class SubscriptionIn(BaseModel):
+    endpoint: str = Field(..., max_length=web_push.MAX_ENDPOINT_LENGTH)
+    keys: Keys
+    hide_names: Optional[bool] = None
+
+
+class EndpointIn(BaseModel):
+    endpoint: str = Field(..., max_length=web_push.MAX_ENDPOINT_LENGTH)
+
+
+class SettingsIn(BaseModel):
+    hide_names: bool
+
+
+class HereIn(BaseModel):
+    page: str = Field(..., min_length=8, max_length=40, pattern=r"^[A-Za-z0-9_-]+$")
+    here: bool
+
+
+def _charge(user, limits) -> None:
+    """Per account, failing closed while the limiter cannot be reached."""
+    from app.core.rate_limiter import RateLimiterUnavailable, rate_limiter, retry_after_seconds
+    limit, window, prefix = limits
+    try:
+        allowed, _, reset = rate_limiter.check_rate_limit(identifier=str(user.id), limit=limit, window=window,
+                                                          prefix=prefix, fail_open=False)
+    except RateLimiterUnavailable:
+        raise HTTPException(status_code=503, detail="Notices are temporarily unavailable.")
+    if not allowed:
+        raise HTTPException(status_code=429, detail="Too many requests; please slow down.",
+                            headers={"Retry-After": str(retry_after_seconds(reset, window))})
+
+
+def _refused(user) -> None:
+    why = push_notices.refusal(user)
+    if why:
+        raise HTTPException(status_code=403, detail=why)
+
+
+def _audit(db, request, user, action: str) -> None:
+    try:
+        from app.api.api_server import get_client_ip
+        from app.services.audit_logger import AuditLogger
+        AuditLogger(db).log_action(action=action, status="success", user=user, ip_address=get_client_ip(request),
+                                   resource_type="push", details={})
+    except Exception:  # noqa: BLE001 -- the change stands without its row
+        pass
+
+
+def _session_and_until(db, request, user):
+    """The session row of this request's token, and the end of its sign-in's renewal limit: no notice is sent after
+    it, as the sign-in could not be kept going either."""
+    from app.api.api_server import _session_renewal_limit
+    from app.core.models import ActiveSession
+    from app.core.security import verify_access_token
+    from app.core.session_hash_utils import hash_session_token
+    token = request.headers.get("Authorization", "").replace("Bearer ", "").strip()
+    payload = verify_access_token(token) or {}
+    session_token = getattr(user, "_session_token", None) or payload.get("session_token")
+    if not session_token:
+        raise HTTPException(status_code=401, detail="This session has ended.")
+    row = (db.query(ActiveSession).filter(ActiveSession.session_token == hash_session_token(session_token))
+           .first())
+    try:
+        signed_in = int(payload.get("auth_time") or payload.get("iat"))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=401, detail="This session has ended.") from None
+    until = datetime.fromtimestamp(signed_in, tz=timezone.utc) + _session_renewal_limit(db)
+    return row, until.replace(tzinfo=None)
+
+
+@router.get("/push/config")
+def push_config(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    why = push_notices.refusal(current_user)
+    out = {"available": why is None, "reason": why, "here_every": push_notices.HERE_EVERY}
+    if why is None:
+        out["key"] = web_push.application_server_key()
+        out.update(push_notices.state(db, current_user))
+    return JSONResponse(out, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/push/subscriptions")
+def push_subscribe(body: SubscriptionIn, request: Request, current_user: User = Depends(get_current_user),
+                   db: Session = Depends(get_db)):
+    _refused(current_user)
+    _charge(current_user, push_notices.CHANGE_LIMIT)
+    row, until = _session_and_until(db, request, current_user)
+    from app.core.models import PushSubscription
+    known = db.query(PushSubscription.id).filter(PushSubscription.user_id == current_user.id,
+                                                 PushSubscription.endpoint == body.endpoint).first()
+    try:
+        push_notices.subscribe(db, current_user, row, endpoint=body.endpoint, p256dh=body.keys.p256dh,
+                               auth=body.keys.auth, hide_names=body.hide_names,
+                               second_factor=bool(getattr(current_user, "_mfa_at", None)), until=until)
+    except push_notices.PushError as exc:
+        db.rollback()
+        raise HTTPException(status_code=exc.status, detail=exc.detail)
+    db.commit()
+    if known is None:
+        _audit(db, request, current_user, ADDED_ACTION)
+    return push_notices.state(db, current_user, body.endpoint)
+
+
+@router.post("/push/unsubscribe")
+def push_unsubscribe(body: EndpointIn, request: Request, current_user: User = Depends(get_current_user),
+                     db: Session = Depends(get_db)):
+    """Turn notices off for this browser. Allowed while the administrator's switch is off too."""
+    _charge(current_user, push_notices.CHANGE_LIMIT)
+    removed = push_notices.forget_endpoint(db, current_user, body.endpoint)
+    db.commit()
+    if removed:
+        _audit(db, request, current_user, REMOVED_ACTION)
+    return push_notices.state(db, current_user)
+
+
+@router.put("/push/settings")
+def push_settings_put(body: SettingsIn, current_user: User = Depends(get_current_user),
+                      db: Session = Depends(get_db)):
+    _refused(current_user)
+    _charge(current_user, push_notices.CHANGE_LIMIT)
+    push_notices.set_hide_names(db, current_user, body.hide_names)
+    db.commit()
+    return push_notices.state(db, current_user)
+
+
+@router.post("/push/here")
+def push_here(body: HereIn, current_user: User = Depends(get_current_user)):
+    """A page of this person is in front of them (``here``) or no longer. Nothing is stored but a mark in the cache
+    that expires."""
+    if getattr(current_user, "_is_temp_session", False):
+        return {"ok": False}
+    _charge(current_user, push_notices.HERE_LIMIT)
+    push_notices.mark_here(current_user.id, body.page, body.here)
+    return {"ok": True}

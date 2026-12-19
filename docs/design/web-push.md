@@ -1,0 +1,118 @@
+# Notices on phones and computers (web push)
+
+Status: built for 0.40.0 (not released). This document records what was built and every decision taken while
+building it, so a reviewer can disagree with a decision rather than discover it.
+
+## 1. Why
+
+A phone that keeps the vault's page in the background suspends it: the page gets no frame from the server, so a call
+rings nobody and a new message shows nowhere until the person opens the page again. The only thing that reaches a
+suspended or closed page is a notice through the browser's own push service (the Push API, a service worker, and the
+browser's push service: Google's for Chrome and most Android browsers, Mozilla's for Firefox, Apple's for Safari,
+Microsoft's for Edge on Windows).
+
+## 2. What people get
+
+- **Account menu, "Notices on this device".** A switch, "Notices on this device": turning it on asks the browser's
+  permission, then subscribes this browser. Off unsubscribes it. A second switch, "Hide names in notices" (off by
+  default), leaves the names out of the person's notices on all their devices. On an iPhone or iPad that has not added
+  the vault to its Home Screen, the dialog says to do that first (iOS 16.4 or later shows notices only for a web app
+  on the Home Screen); the vault has a web app manifest (`/manifest.webmanifest`, the brand's name and logo) for that.
+- **Notices.**
+  - An incoming call, to the person rung (two-person calls) and to a group conversation's members when a group call
+    starts: "<name> · Incoming call" / "Incoming video call" / "Group call started". Urgent, and kept by the push
+    service only while the call rings (45 seconds; 2 minutes for a group call).
+  - A missed call: a two-person call the person did not answer (nobody answered, or the caller hung up first), and a
+    group call that ended, to the members who never joined it: "<name> · Missed call" / "Missed group call". It
+    replaces the incoming call's notice (same tag).
+  - A new message, to the conversation's members who have not muted it: "<name> · New message" (or "New message in a
+    group"; a group's name is sealed at rest and never sent). At most one a minute for each conversation and person;
+    each replaces the one before it (one tag per conversation).
+  - A secure room: "New message in a secure room" / "Missed call in a secure room", titled with the vault's name; no
+    room, channel or person is named, and it opens the vault's front page. A room's incoming calls are not pushed.
+  - "Hide names": the title is the vault's name instead of the person's.
+  - Clicking a notice focuses a tab of the vault (or opens one) on the conversation.
+- **"In front of the person."** Messages and incoming calls are not pushed while a page of the vault is visible and
+  has the focus on any of the person's devices: that page says so every 30 seconds (`POST /push/here`), and when it
+  stops. A missed call is pushed whatever the pages, as the person did not answer.
+- **Administrators** (Settings, Chats and rooms): "Notices through browser push services", on by default, at the
+  essential level, changed under the chat page's step-up. Off: nobody can turn notices on, every device's permission is
+  deleted at once (and by the pruner on every pass while it stays off), and the server contacts no push service. The
+  personal profile leaves it as it is: rooms and calls are off there, so only chat notices are sent.
+
+## 3. How it works
+
+**The subscription** (`push_subscriptions`, app/core/models.py). The browser's push address (`endpoint`) and its two
+public values (`p256dh`, the browser's P-256 key; `auth`, a 16-byte secret) are kept for the person, tied to the
+sign-in they were given in (`session_id`, a foreign key with ON DELETE CASCADE, as is `user_id`), with `until`, the
+end of that sign-in's renewal limit (auth_time plus the session renewal limit), and whether the sign-in had a second
+factor. At most 10 per person (the oldest goes). An address held by another account is refused (409): one person
+cannot take another's notices away, nor receive them. The page subscribes again at each sign-in, which moves the row
+to the session in force; a renewal of a session carries its rows to the new session row.
+
+**The send** (app/core/push_notices.py). Each event (a message posted, a call rung, a call ended, a group call started
+or ended) hands a small job to a bounded queue (1000) served by two threads of the process; the route returns at once
+and a full queue drops the job (a notice is a hint: the page shows everything when opened). A job reads, in its own
+database session: the conversation, the recipients (the people the event's live frames go to, minus the actor, minus
+those who muted the conversation for a message), the devices of each (session not revoked, account active, `until`
+not passed; for a room that asks for a second factor, only devices whose sign-in had one, as the room's frames), and
+then for each person the "in front" mark and the once-a-minute and once-a-call marks in the cache. A device whose
+service answers 404 or 410 is deleted, and so is one whose address the rule refuses at send time.
+
+**The message** (app/core/web_push.py): RFC 8291 (aes128gcm: ECDH on P-256 with a new key for each message, HKDF with
+SHA-256, AES-128-GCM, one record) and RFC 8292 (VAPID: an ES256 JWT whose `aud` is the push service's origin, which
+ends within 12 hours, `sub` the vault's https address, the first entry of `ALLOWED_HOSTS`, as emailed links use; left
+out on a deployment without one). The notice is compact JSON (`v`, `kind`, `title`, `body`, `tag`, `url`, `ring`),
+padded to the same 1024 bytes every time, so its size says nothing. Headers: `TTL`, `Urgency`, `Content-Encoding`,
+`Authorization`; no `Topic` (the service could otherwise group a person's notices by conversation). The suites are
+fixed by the standards (P-256, AES-128): the notice protects only a name and a few fixed words.
+
+**The sending key.** Derived from `ENCRYPTION_KEY` with HKDF-SHA256 under a label of its own ("dockvault web push vapid
+v1"): no new setting and nothing new to back up. It is in every backup of `.env` (`dockvault.py backup` keeps `.env`,
+restore puts it back), so a restore keeps every device's subscription working; a deployment that changed
+`ENCRYPTION_KEY` (never supported on data) would have every device subscribe again at its next sign-in. The private
+key is never written anywhere or logged.
+
+**Where a notice may go** (the rule, before storing and again at every send):
+
+- `https`, port 443, no user name or password in the address, no fragment, no IP address, a lowercase DNS name;
+- the host one of `fcm.googleapis.com`, `updates.push.services.mozilla.com`, `push.services.mozilla.com`,
+  `web.push.apple.com`, a subdomain of `push.apple.com`, a subdomain of `notify.windows.com`;
+- at send time the name must resolve to public addresses only, checked again as the connection is made (so a name
+  that changes its answer between the check and the connection is refused), the connection follows no redirect (a 3xx
+  deletes the device), the whole send ends within 8 seconds, and at most 4 KB of the answer is read. This is the same
+  connection the single sign-on client uses (app/services/oidc_client.py).
+
+**What ends a subscription.** A sign-out on the device (`/auth/sign-out`, `/api/logout`); any revocation of the
+account's sessions (`_revoke_sessions`: sign-out everywhere, an administrator's lock, a deactivation, a password reset
+by the person or anyone else, a provider's logout); the account's deletion (the database cascade, which an earlier
+release also runs); the person turning notices off on the device; a 404 or 410; the end of the renewal limit (the
+pruner's `push_devices` job, and the send skips such a row); the session pruner (cascade); the administrator's switch
+off. An automatic lock after wrong passwords does not end them: it ends no session (otherwise anyone could silence a
+person's notices by typing wrong passwords). In the browser, a full sign-out unsubscribes when the subscription was
+given for the person signing out (`dockvault.push.owner` in local storage), and a sign-in that finds one given for
+another account unsubscribes it first: a shared computer never shows the last person's notices.
+
+**One service worker.** The handlers (`push`, `notificationclick`) are in `/download-sw.js`, scope `/`, the worker the
+streamed downloads use: one worker for one scope. The worker shows every push (a browser requires it), reads only the
+fields above, keeps a title to 80 characters and words to 120 without control or direction characters, accepts a
+tag and an address only of the shapes the server sends (an address of this origin), and otherwise shows "New notice".
+
+## 4. What the push service learns
+
+That this server (its address) sent a notice to that browser, when, its urgency (high for an incoming call) and its
+time to live (short for an incoming call), and its size (always the same). Not who it is for (the address is the
+browser's), nor what it says. The browser's push service is a recipient of data outside the deployment's network: the
+data inventory and the README name it, and an administrator can turn it off for everyone.
+
+## 5. Decisions and limits
+
+- A ring that was answered elsewhere leaves the incoming call's notice standing until it is dismissed or replaced by
+  "Missed call": a silent push to close it is not possible (Safari ends a subscription that receives silent pushes).
+- A notice is a hint: a full queue, a service that does not answer, or a server without the internet loses it, and
+  nothing else changes.
+- The "in front" mark counts a page that is visible and has the focus; a page that goes to the background says so at
+  once (and the mark ends 70 seconds after its last word if that is lost).
+- No audit row for each notice; a device turned on or off is recorded (`push_device_added`, `push_device_removed`)
+  without its address.
+- Extra push hosts (another browser's service) would need a release; there is no setting for them.

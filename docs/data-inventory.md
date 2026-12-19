@@ -9,7 +9,12 @@ the end, under a heading such as "What 0.40.0 added".
 
 DockVault is software you run. Nothing described here leaves your deployment unless you configure it
 to: email goes through the SMTP server you set, the optional update check sends no personal data
-(see [SECURITY.md](../.github/SECURITY.md)), and there is no telemetry.
+(see [SECURITY.md](../.github/SECURITY.md)), and there is no telemetry. **New in 0.40.0:** where a person
+turns on notices for a device, each notice of a call or a message goes to that browser's push service
+(Google's `fcm.googleapis.com`, Mozilla's `updates.push.services.mozilla.com`, Apple's `*.push.apple.com` or
+Microsoft's `*.notify.windows.com`, and no other host), encrypted so the service cannot read it; it learns that
+your deployment sent a notice to that browser, and when (see `push_subscriptions` below). An administrator turns
+this off for everyone with "Notices through browser push services" (Settings, Chats and rooms).
 
 The purposes below say why the software keeps each item. The legal basis for each, and whether a
 retention period suits your organisation, are yours to decide.
@@ -65,6 +70,7 @@ account cannot be deleted while it owns vaults: transfer or delete them first.
 | `sign_in_phantoms` **New in 0.35.1** | A source address (an IPv6 address as its /64, or `*` for the count from every address) and a keyed stand-in for a name typed at sign-in that is no account (the name itself is never kept), with its failure count and lock. | While the cache cannot be reached, failed sign-ins for a name that is no account are counted and paused here exactly like an account's, so a refusal does not reveal whether it exists then either, except at the moment the cache goes or comes back: counts do not carry between the cache and the database, so a name's count or lock in force then starts again, while an account's carries on. | As the cache's keys for such a name (below): a day after the last failure or the lock's end; a lock with no end (`ACCOUNT_LOCKOUT_MINUTES` of 0): 30 days. | The periodic cleanup. Belongs to no account. |
 | `temporary_credentials`, `temp_credential_vault_access` | The generated username, a hash of the credential, the owner's note about it (free text), its scope and passcode hash, times, creator. | Delegated, time-limited access. | Until the owner deletes it: an expired credential stays listed. | The owner deleting it; deleted with the account. |
 | `devices`, `device_grants` | Device label, secret hashes, last seen, created, expiry; which vaults it syncs. | Desktop sync. | Until revoked and deleted. | The person deleting the device; deleted with the account. |
+| `push_subscriptions` **New in 0.40.0** | For each device on which a person turned on notices of calls and messages: the account, the sign-in it was given in (`session_id`), the address of the browser's push service for that browser (`endpoint`, a long random address at Google, Mozilla, Apple or Microsoft) and the two public keys the browser made to decrypt its notices (`p256dh`, `auth`), whether the person hides names in their notices (`hide_names`), whether that sign-in had a second factor (`second_factor`), when the sign-in can no longer be renewed (`until`), and when it was given and last used (`created_at`, `last_used_at`). No device name, address or browser description. | Sending a notice of a missed call or a new message to the device. The notice is encrypted to the browser's keys; it names who wrote or called (or nobody, as the person chooses), never what was written, and a secure room's names nothing. The push service sees that the deployment sent a notice to that browser, when, its size (always the same) and how urgent it is. | Until that sign-in ends: a sign-out on the device or everywhere, any end of the account's sessions (a lock, a deactivation, a password reset), the end of its renewal limit (the pruner's `push_devices`), the person turning notices off there, or the push service saying the address is gone (404 or 410). All of them while the administrator's switch is off. | The person; the end of the session; the pruner; deleted with the account. |
 | `password_reset_tokens` | The account, token hash, times, who created it (an administrator, or a user given the permission to manage users). **New in 0.33.0:** whether another account made it. | Password reset. | An unused token is replaced when a new one is issued; a used one is kept. **New in 0.34.0:** a used or expired token is deleted 30 days after it ends, by the pruner. **New in 0.33.0:** a token another account made is deleted when it is used or looked up after its maker could no longer make it (demoted, deactivated, locked, deleted, the permission taken away), and when its account is made an administrator and its maker is not one. | Deleted with the account. |
 | `otp_codes`, `email_change_codes` | The account, the new email address a code was sent to, code hash, attempts, times. **New in 0.34.0:** also the codes that release the account's encryption key during the hold after an administrator changed its sign-in details, with the address the code was sent to. **New in 0.36.0:** also the codes that confirm the address an account holds, with that address. | Confirming an email change; releasing the encryption key; confirming an account's address. | An unused code is replaced when a new one is issued; a used one is kept. **New in 0.34.0:** a used or expired code is deleted 30 days after it ends, by the pruner. | Deleted with the account. |
 | `account_invitations` | The invitee's username, email address and role, token hash, times, who created it, the account it became; **new in 0.33.0**, for an administrator's invitation, the ids of the inviter and of the administrators the inviter descends from, as they stood when it was made; **new in 0.37.0**, whether the server's operator made it from the host (no creator is recorded then), and the limits and extras such an invitation grants the account it makes (`limits`: storage, vault count, largest file, zero-knowledge vaults, public links), and whether the host drew its username because the operator named none (`username_drawn`: then the person may choose their own when they accept; the row keeps the drawn one). | Inviting someone to create an account; an invitation from the host stands whether or not administrators' invitations are switched on; the ids keep the two-administrator rule's lineage if the inviter is demoted or deleted before it is accepted. | Kept after it is accepted, revoked or expired. **Changed in 0.34.0:** deleted 30 days after it ends (it is accepted, revoked or expires, whichever comes first), by the pruner; a pending invitation is kept. The lineage an administrator's invitation kept is copied into `admin_grants` when it is accepted, so it outlasts the row. | The pruner; until then the database only (see [Erasing a person](#erasing-a-person)). |
@@ -315,6 +321,8 @@ In memory only with the shipped compose files. Every key below expires on its ow
 | `sso:logged-out:<hash>` | When a provider logged out a session or a person: a time, under a hash of the provider and the session id or subject. A sign-in under way that began before that time is refused. | 20 minutes. |
 | `sso:logged-out-since` | From when the notes above are whole: one time, written when the cache is first used for single sign-on after it was emptied. Nothing about a person. | No expiry. It goes when the cache is emptied (a restart of the Redis container). |
 | `tripwire:heartbeat:<role>:<process>` **New in 0.38.1** | That a server process of the vault (role `web` or `sftp`) still runs its detection: the time of its last heartbeat, under a random id of the process or of its container's start, or under the fixed name `split` for an SFTP server in its own container (from 0.39.1). Nothing about a person. | 70 minutes after its last write; each process writes it every hour. |
+| `push:here:<account>` **New in 0.40.0** | That a page of the vault is open in front of the person (visible, with the focus): a random name for each such browser tab, with when the mark ends. Never shown to anyone. While a page is there, messages and calls are not pushed to the person's devices. | 70 seconds after the page last said so; the person's own page says when it stops. |
+| `push:rate:<account>:<conversation>`, `push:once:<kind>:<call>:<account>` **New in 0.40.0** | That a notice of a message in that conversation went to the person (one a minute at most), or that a notice of that call went to them (one each). Ids only. | A minute; a day for a call's. |
 
 Messages published between processes (the Activity page's live signal, which carries only an event's
 id and category, and security alerts) are not stored.
@@ -501,6 +509,13 @@ before, and ends nothing: the session is refused only when the server says so.
 (`welcome_tour_seen_at`), the browser keeps `welcome-tour-closed:` and the account's id, with the time it was
 closed, so the tour does not open by itself again in that browser. The next sign-in sends the time again, and the
 note is removed once the server has it. Signing out leaves it.
+
+**New in 0.40.0:** a browser on which the person turned on notices holds the push subscription its push service
+gave it (the browser keeps it, not the page), and the page keeps `dockvault.push.owner`, the id of the account it
+was given for, in local storage. Signing out of the session turns the subscription off in the browser and removes
+that note; a sign-in that finds a subscription given for another account turns it off before anything else, so a
+shared computer never shows the last person's notices. The notices themselves are shown by the browser and stay in
+its notification list until the person dismisses them.
 
 A sign-out the server did not answer (the browser offline, the sign-out's rate limit, a server error) is
 sent again while the page stays open: when the browser is back online, after the wait the server asks
@@ -1175,3 +1190,16 @@ Chats and each person's main vault:
   allocations (the two addresses, the account's id in the credential's name) in memory only, while they last. Docker
   keeps that log within `DOCKER_LOG_MAX_SIZE` x `DOCKER_LOG_MAX_FILE` (50 MB by default) and deletes it with the
   container. `dockvault.py status` counts the relay's ports in use, nothing more.
+- `push_subscriptions` (see [Accounts and sign-in](#accounts-and-sign-in)): notices of calls and messages on the
+  person's phones and computers, for each device on which they turn them on (from the account menu, "Notices on this
+  device"; on an iPhone or iPad once the vault is added to the Home Screen). Each notice goes from the deployment to
+  that browser's push service (Google, Mozilla, Apple or Microsoft), a new recipient of data outside your network:
+  encrypted to the browser's own keys, so the service sees only that your deployment sent a notice to that browser,
+  when, how urgent it is (a call is urgent) and its size, which is always the same. A notice names who wrote or
+  called, or nobody where the person hides names, and never what was written; a secure room's notice names nothing
+  ("New message in a secure room"). Messages and calls are not pushed while a page of the vault is open in front of
+  the person (`push:here:` in the cache); a missed call always is. A subscription ends with its sign-in, and
+  everything ends while an administrator keeps "Notices through browser push services" (Settings, Chats and rooms)
+  off: then the deployment contacts no push service. The audit log records a device turned on and off for notices
+  (`push_device_added`, `push_device_removed`: no address); a notice sent is not recorded, and the log of a failed
+  one holds its kind and a count only.

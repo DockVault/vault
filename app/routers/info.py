@@ -60,6 +60,22 @@ async def get_branding_endpoint(db: Session = Depends(get_db)):
     return branding_public_payload(get_effective_branding(db))
 
 
+@router.get("/manifest.webmanifest", include_in_schema=False)
+async def get_web_app_manifest(db: Session = Depends(get_db)):
+    """The web app's manifest, with the EFFECTIVE branding's name and logo: what a phone shows when the vault is
+    added to its Home Screen. On an iPhone or iPad, notices (app/core/push_notices.py) reach the vault only once it
+    has been added there. Public, like ``/branding``; no secret in it."""
+    from fastapi.responses import JSONResponse
+    cfg = get_effective_branding(db)
+    urls = brand_asset_urls(cfg)
+    name = (cfg.app_name or "DockVault").strip()[:45] or "DockVault"
+    icons = [{"src": url, "sizes": "any", "type": "image/png"}
+             for url in dict.fromkeys((urls.get("logo_small"), urls.get("logo"))) if url]
+    manifest = {"name": name, "short_name": name[:12], "start_url": "/", "scope": "/", "display": "standalone",
+                "background_color": "#0a0f18", "theme_color": "#0a0f18", "icons": icons}
+    return JSONResponse(manifest, media_type="application/manifest+json", headers={"Cache-Control": "no-cache"})
+
+
 @router.get("/info", response_model=Dict[str, Any])
 async def get_app_info_endpoint(db: Session = Depends(get_db)):
     """

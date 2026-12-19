@@ -834,6 +834,30 @@ just an unauthenticated request to GitHub's public release API (the only thing G
 server's egress IP, as with any outbound request), and it **fails silently**, so an air-gapped or
 firewalled install is never affected. Leave it off for offline deployments.
 
+## Notices on phones and computers (web push)
+
+From 0.40.0 a person can turn on notices of missed calls and new messages for each of their devices (account menu,
+**Notices on this device**), so a phone shows them while the vault's page is closed or in the background. Nothing is
+sent until a person turns notices on for a device, and only while that sign-in lasts: signing out turns them off for
+that device. On an iPhone or iPad, the vault must first be added to the Home Screen (iOS 16.4 or later). A notice
+says who wrote or called (or nobody, where the person hides names), never what was written; a secure room's notice
+names nothing.
+
+**An outbound request to a third party.** Each notice goes from your server to the push service of the person's
+browser: Google (`fcm.googleapis.com`), Mozilla (`updates.push.services.mozilla.com`), Apple (`*.push.apple.com`)
+or Microsoft (`*.notify.windows.com`); the server contacts no other host for them and follows no redirect. The notice
+is encrypted to keys only that browser holds, so the service cannot read it: it sees your server's address, that it
+sent a notice to that browser, when, how urgent it is, and its size, which is always the same. The server must be
+able to reach those services over HTTPS; without the internet, notices do not arrive and everything else works.
+Administrators turn it off for everyone with **Notices through browser push services** (Settings, Chats and rooms,
+on by default): no device can then turn notices on, every device's permission is deleted, and the server contacts no
+push service. What is kept for each device is in the [data inventory](docs/data-inventory.md); the design is in
+[docs/design/web-push.md](docs/design/web-push.md).
+
+The key that signs the notices is derived from `ENCRYPTION_KEY`, so it is in every backup of `.env` and a restore
+keeps the devices' notices working. Set `ALLOWED_HOSTS` (its first entry is the address sent to the push services
+as the vault's contact).
+
 ## Upgrading
 
 Upgrading means replacing the container with a newer image — your data lives in named volumes and is

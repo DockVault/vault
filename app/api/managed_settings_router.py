@@ -307,8 +307,22 @@ def put_managed_setting(key: str, body: ManagedValue, request: Request,
                                                     f"written. Nothing was changed (error {error_id}).")
     if outcome.status == "applied":
         registry.refresh()
+        _after_applied(db, key)
     setting_changes.announce_outcome(outcome, current_user.username)
     return {"status": outcome.status, "setting": in_force(spec), "change": change}
+
+
+def _after_applied(db, key: str) -> None:
+    """What a change does at once beyond its value: notices through the push services turned off delete every
+    device's permission for them (the pruner and every send do it too, on any process that has not read it yet)."""
+    from app.core import push_notices
+    from app.core import push_settings
+    if key in push_settings.KEYS and not push_settings.enabled():
+        try:
+            push_notices.forget_all(db)
+            db.commit()
+        except Exception:  # noqa: BLE001 -- the pruner deletes them on its next pass
+            db.rollback()
 
 
 @router.post("/settings/managed/changes/{change_id}/cancel")
