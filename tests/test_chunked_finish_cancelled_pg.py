@@ -7,6 +7,10 @@ finish has for an error. A finish cancelled while its file was written left the 
 at it, and no sweep looks for such a file. It is removed now; a file whose row was written is kept. The session and
 its staged chunks stay either way: the finish asked again stores the file, once, and otherwise the sweep takes them.
 
+A finish refused for a permission (a 403) is not a corrupt upload either: its session and staged chunks stay, for the
+finish asked again or the sweep. The file it had assembled from them stayed on the disk with no row pointing at it; it
+is removed now, as on every other failure of the finish.
+
 Each upload is opened as the session open makes one (its name sealed, as a Standard vault's is) and its one chunk
 staged, sealed, as the chunk route stages it; the finish runs through the real code, its storage under a temporary
 folder. What is not its subject is stood in for: the transfer slot and its second look at the token, the same-name
@@ -31,7 +35,7 @@ from test_deleting_an_account_in_a_case_pg import _person, pg_url  # noqa: E402,
 from test_upload_link_finish_pg import _session, _staging, world  # noqa: E402,F401
 from app.api import api_server as api  # noqa: E402
 from app.core import models as m  # noqa: E402
-from app.core.authorization import PermissionService  # noqa: E402
+from app.core.authorization import PermissionDeniedError, PermissionService  # noqa: E402
 from app.core.security import encrypt_object_field, name_blind_index  # noqa: E402
 from app.core.upload_chunk_crypto import seal_stream_to_file  # noqa: E402
 from app.services import vault_service as vs  # noqa: E402
@@ -180,4 +184,32 @@ def test_a_finish_cancelled_keeps_no_file_without_its_row(signed_in, monkeypatch
         done = _state(w)
         assert (done.sizes, done.sessions) == ([1000], {}), done
         assert not _staging(w, sid).exists()
+    assert done.blobs == done.paths, (done.blobs, done.paths)
+
+
+def _denied(*args, **kwargs):
+    raise PermissionDeniedError("Scope does not permit this folder")
+
+
+@pytest.mark.parametrize("where", ["as its file is started", "as its row is written"])
+def test_a_finish_refused_for_a_permission_keeps_no_file_without_its_row(signed_in, monkeypatch, where):
+    w = signed_in
+    sid = _open(w, 1000)
+    with monkeypatch.context() as refused:
+        if where == "as its file is started":
+            refused.setattr(vs.VaultService, "upload_file_streaming", _denied)      # before any file is written
+        else:
+            refused.setattr(vs, "_seal_file_checksum", _denied)                     # in finalize, the file written
+        with pytest.raises(api.HTTPException) as answer:
+            _finish(w, sid)
+    assert answer.value.status_code == 403, answer.value.detail
+    after = _state(w)
+    # No file without its row, and none stored.
+    assert (after.sizes, after.blobs) == ([], set()), (after.sizes, after.blobs)
+    # The session and its staged chunks stay.
+    assert after.sessions == {sid: "active"} and _staging(w, sid).exists(), after.sessions
+    # Asked again, the finish stores the file, once.
+    assert _finish(w, sid)["size"] == 1000
+    done = _state(w)
+    assert (done.sizes, done.sessions) == ([1000], {}), done
     assert done.blobs == done.paths, (done.blobs, done.paths)

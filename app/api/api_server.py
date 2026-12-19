@@ -28551,8 +28551,12 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
         _release_web_upload_name(vault_id, _lock_folders, _lock_name, _lock_session)
         raise HTTPException(status_code=500, detail="Failed to finalize upload.") from e
     except PermissionDeniedError as e:
-        # A permission denial is a 403, not a 500 — and it isn't a corrupt upload, so leave
-        # the session/blob for the TTL cleanup rather than force-failing it here.
+        # A permission denial is a 403, not a 500 — and it isn't a corrupt upload, so leave the
+        # session and its staged chunks for the TTL cleanup rather than force-failing it here. The
+        # file assembled from them got no row, and no sweep looks for such a file: it is removed, as
+        # on every other failure here.
+        if not recorded:
+            await _remove_orphan_blob()
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
     except Exception as e:
         await _remove_orphan_blob()
