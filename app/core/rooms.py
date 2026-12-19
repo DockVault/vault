@@ -1115,8 +1115,9 @@ def channel_member_ids(db, conv_id) -> list:
 # A room keeps its files in vaults of its own: vaults with the room's id and no owner (vaults.owner_id is NULL only
 # for them; a check constraint keeps every other vault owned). A room-wide vault reaches everyone in the room; a
 # channel's vault (vaults.channel_id) reaches the channel's people only, so an internal-only channel's files never
-# reach anyone from outside. What each may do comes from the room (vault_powers), asked in the vault access check
-# (app/core/authorization.py): never from vault members, groups or shares, which a room vault does not take.
+# reach anyone from outside, a copy or a move inside the room included (copy_refusal). What each may do comes from the
+# room (vault_powers), asked in the vault access check (app/core/authorization.py): never from vault members, groups
+# or shares, which a room vault does not take.
 
 ROOM_VAULT_NAME = "Room files"
 CHANNEL_VAULT_NAME = "Channel files"
@@ -1124,6 +1125,11 @@ MAX_ROOM_VAULTS = 20
 VAULT_NOT_FOUND = "Vault not found."
 STAYS_IN_ROOM = "Files of a secure room stay in the room."
 PREVIEW_ONLY = "You can view the files of this room's vault in your browser, but not download or copy them."
+KEPT_FROM_GUESTS = ("This channel's files are kept from people from outside, so they are not copied or moved to a "
+                    "vault people from outside can open. One of the room's admins or managers may do it.")
+VIEW_ONLY_FOR_GUESTS = ("People from outside may only view this vault's files, so they are not copied or moved to a "
+                        "vault where people from outside could download them. One of the room's admins or managers "
+                        "may do it.")
 
 
 def is_room_vault(vault) -> bool:
@@ -1156,6 +1162,38 @@ def vault_powers(db, user, vault) -> Optional[dict]:
     writable = room.state == ACTIVE and not preview_only
     return {"read": True, "write": writable, "delete": writable and member.room_role in (ADMIN, MANAGER),
             "manage": False, "download": not preview_only}
+
+
+def _reaches_guests(db, vault, unknown: bool) -> bool:
+    """Whether people from outside the vault may be among those ``vault`` reaches: every room vault but an
+    internal-only channel's. ``unknown``: the answer when its channel cannot be read."""
+    from app.core.models import ChatConversation
+    if vault.channel_id is None:
+        return True
+    conv = db.get(ChatConversation, vault.channel_id)
+    if conv is None:
+        return unknown
+    return not conv.internal_only
+
+
+def copy_refusal(db, user, source, dest) -> Optional[str]:
+    """Why ``user`` may not copy or move a file from the room vault ``source`` into ``dest``, a vault of the same room,
+    or None. A copy may not reach people from outside wider than its source does: not from an internal-only channel's
+    vault into a vault they reach, and not from a vault read-only for them into one they may download from. The room's
+    own admins and managers, who decide both (an internal-only channel's people, a vault's read-only mark), may. Says
+    nothing of either vault's files or people."""
+    if not _reaches_guests(db, dest, unknown=True):
+        return None
+    if not _reaches_guests(db, source, unknown=False):
+        why = KEPT_FROM_GUESTS
+    elif bool(source.room_read_only) and not bool(dest.room_read_only):
+        why = VIEW_ONLY_FOR_GUESTS
+    else:
+        return None
+    mine = membership(db, source.room_id, user.id)
+    if mine is not None and mine.room_role in (ADMIN, MANAGER) and not is_external(user):
+        return None
+    return why
 
 
 def download_refused(db, user, vault_id) -> bool:

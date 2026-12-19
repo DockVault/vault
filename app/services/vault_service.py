@@ -3148,14 +3148,21 @@ class VaultService:
         already resolved vaults and checked ZK and the destination folder.
         """
         import hashlib
-        # A secure room's files stay in the room: copied or moved only between vaults of the same room. Bringing a
-        # file into a room is allowed (the person chose to put it there).
+        # A secure room's files stay in the room: copied or moved only between vaults of the same room, and never to
+        # more people from outside than its vault reaches (rooms.copy_refusal). Bringing a file into a room is allowed
+        # (the person chose to put it there).
         src_room = self.db.query(Vault.room_id).filter(Vault.id == source_file.vault_id).scalar()
         dest_room = self.db.query(Vault.room_id).filter(Vault.id == dest_vault_id).scalar()
-        if src_room is not None and src_room != dest_room:
+        if src_room is not None:
             from app.core import rooms
             from app.core.authorization import PermissionDeniedError
-            raise PermissionDeniedError(rooms.STAYS_IN_ROOM)
+            if src_room != dest_room:
+                raise PermissionDeniedError(rooms.STAYS_IN_ROOM)
+            why = rooms.copy_refusal(self.db, user,
+                                     self.db.query(Vault).filter(Vault.id == source_file.vault_id).first(),
+                                     self.db.query(Vault).filter(Vault.id == dest_vault_id).first())
+            if why:
+                raise PermissionDeniedError(why)
         # Quota: the destination gains a full copy of the bytes, so enforce the SAME two limits every
         # upload path does — the per-vault size_limit AND the deployment-wide stored-bytes cap. Doing
         # it here covers every re-encrypt caller (file copy, cross-vault move, recursive folder copy),

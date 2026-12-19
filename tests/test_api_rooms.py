@@ -363,6 +363,51 @@ def test_a_channels_files_reach_its_people_only(room_of, people):
     assert bob.get(f"/vaults/{v['id']}/files").status_code in (403, 404)
 
 
+KEPT = ("This channel's files are kept from people from outside, so they are not copied or moved to a vault people "
+        "from outside can open. One of the room's admins or managers may do it.")
+VIEW_ONLY = ("People from outside may only view this vault's files, so they are not copied or moved to a vault where "
+             "people from outside could download them. One of the room's admins or managers may do it.")
+
+
+def test_a_copy_inside_a_room_reaches_no_more_people_from_outside_than_its_vault(room_of, people):
+    """An internal-only channel's files go to no vault people from outside open, and a vault's read-only for them to
+    none where they may download; the room's admins may. A 403 with words that name neither vault's files."""
+    ada, _, room = room_of()
+    rid = room["id"]
+    bob, bob_u = people("bob")
+    dom = _domain()
+    eve, eve_u = people("eve", role="external", domain=dom)
+    _ok(ada.post(f"/rooms/{rid}/allow", json={"kind": "domain", "value": dom}))
+    _ok(_add(ada, rid, bob_u["id"]))
+    _ok(_add(ada, rid, eve_u["id"]))
+    staff = [c for c in _ok(ada.post(f"/rooms/{rid}/channels", json={"name": "Staff", "people": [bob_u["id"]],
+                                                                    "internal_only": True}))["channels"]
+             if c["title"] == "Staff"][0]
+    kept = _ok(bob.post(f"/rooms/{rid}/channels/{staff['id']}/vault"))["id"]
+    open_v = [v for v in _ok(ada.post(f"/rooms/{rid}/vaults", json={"name": "Open"}))["vaults"]
+              if v["channel_id"] is None][0]["id"]
+    viewed_v = [v for v in _ok(ada.post(f"/rooms/{rid}/vaults", json={"name": "Viewed"}))["vaults"]
+                if v["channel_id"] is None and v["id"] != open_v][0]["id"]
+    _ok(ada.patch(f"/rooms/{rid}/vaults/{viewed_v}", json={"read_only": True}))
+
+    fid = _upload(bob, kept, "terms.txt", b"internal terms").json()["files"][0]["id"]
+    for dest in (open_v, viewed_v):
+        r = bob.post(f"/vaults/{kept}/files/{fid}/copy", json={"dest_vault_id": dest})
+        assert r.status_code == 403 and r.json()["detail"] == KEPT, r.text
+    assert bob.post(f"/vaults/{kept}/files/{fid}/move", json={"dest_vault_id": open_v}).status_code == 403
+    r = ada.post(f"/vaults/{kept}/files/{fid}/copy", json={"dest_vault_id": open_v})
+    assert r.status_code == 200, r.text
+    assert eve.get(f"/vaults/{open_v}/files/{r.json()['id']}/download").content == b"internal terms"
+
+    vid = _upload(bob, viewed_v, "plan.txt", b"view only").json()["files"][0]["id"]
+    r = bob.post(f"/vaults/{viewed_v}/files/{vid}/copy", json={"dest_vault_id": open_v})
+    assert r.status_code == 403 and r.json()["detail"] == VIEW_ONLY, r.text
+    r = bob.post(f"/vaults/{viewed_v}/files/{vid}/copy", json={"dest_vault_id": kept})
+    assert r.status_code == 200, r.text            # into an internal-only channel's vault: nobody from outside
+    r = ada.post(f"/vaults/{viewed_v}/files/{vid}/move", json={"dest_vault_id": open_v})
+    assert r.status_code == 200, r.text
+
+
 def test_a_room_vault_takes_no_password_and_a_rooms_only_admin_stays_one_of_the_vaults_own(admin, people):
     """No password on a room vault, from the vault's own administrator either: the room decides who reaches it. And
     the room's only admin is not made an account from outside (which is never a room's admin)."""

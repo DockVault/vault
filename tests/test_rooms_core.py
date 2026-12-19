@@ -3385,3 +3385,168 @@ def test_a_room_tells_its_admins_how_much_of_its_storage_is_taken(storage):
         assert (seen["storage_used"], seen["storage_limit"]) == (3 * GB, 10 * GB)
         w.values[rs.STORAGE] = 0
         assert R.view(db, room, mine)["storage_limit"] is None
+
+
+# --------------------------------------------------------------------------- copies and moves inside a room
+
+def _stored_file(w, vid, uid, name="deal.txt", data=b"the deal", folder_id=None):
+    """A file stored into the vault ``vid`` by ``uid`` through the real streaming upload and finish."""
+    from app.services.vault_service import VaultService
+    with w.factory() as db:
+        svc = VaultService(db, PermissionService(db))
+        info, ctx = svc.upload_file_streaming(vid, name, _me(db, uid), folder_id=folder_id, mime_type="text/plain")
+        with ctx:
+            ctx.write_chunk(data)
+        return svc.finalize_streaming_upload(info, ctx.get_total_size(), ctx.get_checksum()).id
+
+
+def _carry(w, kind, uid, item_id, dest, into=None):
+    """Copy or move the file ``item_id`` (or copy the folder ``item_id``, into the folder ``into``) into the vault
+    ``dest`` as ``uid``: the new row's id, or the words of the refusal."""
+    from app.services.vault_service import VaultService
+    with w.factory() as db:
+        svc = VaultService(db, PermissionService(db))
+        user = _me(db, uid)
+        try:
+            if kind == "copy":
+                return svc.copy_file(item_id, user, dest).id
+            if kind == "move":
+                return svc.move_file(item_id, user, dest).id
+            return svc.copy_folder(item_id, user, dest, into).id
+        except PermissionDeniedError as refused:
+            return str(refused)
+
+
+def _files_in(w, vid) -> int:
+    with w.factory() as db:
+        return db.query(m.File).filter(m.File.vault_id == vid).count()
+
+
+def _contents(w, file_id, uid) -> bytes:
+    from app.services.vault_service import VaultService
+    with w.factory() as db:
+        reader = VaultService(db, PermissionService(db)).open_download_stream(file_id, _me(db, uid), allow_share=False)
+        return b"".join(reader.chunks())
+
+
+@pytest.fixture
+def carrying(storage):
+    """The deal's room (``storage``: two room-wide vaults, ``one`` and ``two``) with ``two`` read-only for people from
+    outside; Staff and Board, internal-only channels of ada's with bob, and their vaults; Due diligence, eve's channel
+    with bob, and its vault; erin, from outside, in the room."""
+    import sqlalchemy as sa
+    w = storage
+
+    @sa.event.listens_for(w.engine, "connect")
+    def _greatest(connection, _record):
+        # PostgreSQL's GREATEST, which a move's delete of its source sends (VaultService._adjust_vault_totals).
+        connection.create_function("greatest", -1, lambda *values: max(values))
+    w.engine.dispose()
+    _add(w, w.rid, w.ada, w.erin)
+    staff = _channel(w, w.rid, w.ada, "Staff", people=[w.bob], internal_only=True)
+    board = _channel(w, w.rid, w.ada, "Board", people=[w.bob], internal_only=True)
+    w.staff_v, _ = _channel_vault(w, w.rid, w.bob, staff)
+    w.board_v, _ = _channel_vault(w, w.rid, w.bob, board)
+    w.dd_v, _ = _channel_vault(w, w.rid, w.eve, _channel(w, w.rid, w.eve, "Due diligence", people=[w.bob]))
+    with w.factory() as db:
+        R.change_vault(db, _me(db, w.ada), w.rid, w.two, read_only=True)
+    return w
+
+
+def _anyone_deletes(monkeypatch):
+    """Every person a room vault reaches holds its delete power: a cross-vault move then reaches the copy's own check,
+    which today the room's delete power (its admins and managers) answers first for its members."""
+    real = R.vault_powers
+
+    def powers(db, user, vault):
+        found = real(db, user, vault)
+        return None if found is None else {**found, "delete": True}
+    monkeypatch.setattr(R, "vault_powers", powers)
+
+
+def test_a_file_kept_from_people_from_outside_is_not_copied_or_moved_where_they_can_open_it(carrying, monkeypatch):
+    """From an internal-only channel's vault, a member copies into another internal-only channel's vault, or within
+    its own (a folder too), never into a vault people from outside open: a room-wide vault, read-only or not, or a
+    channel with them in it. The room's admins and managers of the vault's own decide who a channel keeps out, and
+    may. Out of the room nothing goes, as before. The words name neither vault's files nor people. Mutations: the
+    check dropped, the source's or the destination's reach not asked, the managers not let through: caught."""
+    from app.services.vault_service import VaultService
+    w = carrying
+    secret = _stored_file(w, w.staff_v, w.bob, "terms.txt", b"internal terms")
+    for dest in (w.one, w.two, w.dd_v):
+        assert _carry(w, "copy", w.bob, secret, dest) == R.KEPT_FROM_GUESTS
+        assert _files_in(w, dest) == 0
+    assert _carry(w, "copy", w.bob, secret, _own_vault(w, w.bob)) == R.STAYS_IN_ROOM
+    assert "terms" not in R.KEPT_FROM_GUESTS and "Staff" not in R.KEPT_FROM_GUESTS
+    # The same people, or fewer: another internal-only channel's vault, the same vault, a folder within it.
+    into_board = _carry(w, "copy", w.bob, secret, w.board_v)
+    assert isinstance(into_board, uuid.UUID) and _contents(w, into_board, w.bob) == b"internal terms"
+    assert isinstance(_carry(w, "copy", w.bob, secret, w.staff_v), uuid.UUID)
+    with w.factory() as db:
+        service = VaultService(db, PermissionService(db))
+        folder = service.create_folder(w.staff_v, "Drafts", _me(db, w.bob)).id
+        into = service.create_folder(w.staff_v, "Kept", _me(db, w.bob)).id
+    _stored_file(w, w.staff_v, w.bob, "draft.txt", b"a draft", folder_id=folder)
+    before = _files_in(w, w.staff_v)
+    assert isinstance(_carry(w, "folder", w.bob, folder, w.staff_v, into), uuid.UUID)
+    assert _files_in(w, w.staff_v) == before + 1                 # the folder's file, copied with it
+    # A move: the room's delete power refuses a member first; given it, the copy's own check still refuses.
+    assert _carry(w, "move", w.bob, secret, w.one) not in (R.KEPT_FROM_GUESTS, None)
+    with monkeypatch.context() as patched:
+        _anyone_deletes(patched)
+        assert _carry(w, "move", w.bob, secret, w.one) == R.KEPT_FROM_GUESTS
+    assert _files_in(w, w.one) == 0 and _contents(w, secret, w.bob) == b"internal terms"
+    # The room's admins and managers of the vault's own: a copy, and a move, out of the channel.
+    copied = _carry(w, "copy", w.ada, secret, w.one)
+    assert isinstance(copied, uuid.UUID) and _contents(w, copied, w.erin) == b"internal terms"
+    with w.factory() as db:
+        R.set_role(db, _me(db, w.ada), w.rid, w.bob, role=R.MANAGER)
+    assert isinstance(_carry(w, "copy", w.bob, secret, w.dd_v), uuid.UUID)
+    moved = _carry(w, "move", w.bob, secret, w.two)
+    assert isinstance(moved, uuid.UUID) and _files_in(w, w.two) == 1 and _contents(w, moved, w.bob) == b"internal terms"
+
+
+def test_a_file_people_from_outside_may_only_view_is_not_copied_or_moved_where_they_could_download_it(
+        carrying, monkeypatch):
+    """From a vault read-only for people from outside, a member copies into another read-only vault, into an
+    internal-only channel's vault, or within the vault, never into one where people from outside may download: a
+    room-wide vault not marked, or a channel's. A file goes the other way freely. A manager from outside does not
+    decide the mark and is refused; the room's admins and managers of the vault's own may. Mutations: the check
+    dropped, the destination's mark not asked, a manager from outside let through: caught."""
+    w = carrying
+    three = _vault_of(w, w.rid, w.ada, "Three")
+    with w.factory() as db:
+        R.change_vault(db, _me(db, w.ada), w.rid, three, read_only=True)
+    viewed = _stored_file(w, w.two, w.bob, "plan.txt", b"view only")
+    for dest in (w.one, w.dd_v):
+        assert _carry(w, "copy", w.bob, viewed, dest) == R.VIEW_ONLY_FOR_GUESTS
+        assert _files_in(w, dest) == 0
+    assert _carry(w, "copy", w.eve, viewed, w.one) == R.VIEW_ONLY_FOR_GUESTS          # a manager from outside
+    assert "plan" not in R.VIEW_ONLY_FOR_GUESTS
+    for dest in (three, w.staff_v, w.two):
+        made = _carry(w, "copy", w.bob, viewed, dest)
+        assert isinstance(made, uuid.UUID) and _contents(w, made, w.bob) == b"view only", dest
+    with monkeypatch.context() as patched:
+        _anyone_deletes(patched)
+        assert _carry(w, "move", w.bob, viewed, w.one) == R.VIEW_ONLY_FOR_GUESTS
+    open_file = _stored_file(w, w.one, w.bob, "open.txt", b"for everyone")
+    assert isinstance(_carry(w, "copy", w.bob, open_file, w.two), uuid.UUID)          # to fewer: allowed
+    copied = _carry(w, "copy", w.ada, viewed, w.one)
+    assert isinstance(copied, uuid.UUID) and _contents(w, copied, w.erin) == b"view only"
+    moved = _carry(w, "move", w.ada, viewed, w.dd_v)
+    assert isinstance(moved, uuid.UUID) and _contents(w, moved, w.eve) == b"view only"
+
+
+def test_a_vault_whose_channel_cannot_be_read_counts_as_kept_from_people_from_outside_and_as_open_to_them(carrying):
+    """Fail closed both ways: as a copy's source it keeps its files in, as a destination it reaches everyone.
+    Mutations: either answer flipped: caught."""
+    from types import SimpleNamespace
+    w = carrying
+    gone = SimpleNamespace(room_id=w.rid, channel_id=uuid.uuid4(), room_read_only=False)
+    with w.factory() as db:
+        bob = _me(db, w.bob)
+        one, staff = db.get(m.Vault, w.one), db.get(m.Vault, w.staff_v)
+        assert R.copy_refusal(db, bob, gone, one) == R.KEPT_FROM_GUESTS
+        assert R.copy_refusal(db, bob, staff, gone) == R.KEPT_FROM_GUESTS
+        assert R.copy_refusal(db, bob, one, gone) is None
+        assert R.copy_refusal(db, bob, staff, db.get(m.Vault, w.board_v)) is None

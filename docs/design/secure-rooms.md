@@ -158,7 +158,9 @@ through a folder rule missed somewhere. Each opens in the normal Files view.
 What each person may do comes from the room, asked in the vault access check: read for everyone the vault reaches,
 add while the room is open, delete for admins and managers. Nobody manages a room vault's access, members, groups,
 shares, links or password: the room decides. A room vault's files stay in the room: they are not copied, moved or
-shared out of it.
+shared out of it. Inside the room, a copy or a move reaches no more people from outside than the file's vault does: an
+internal-only channel's files go to no vault people from outside open, and the files of a vault read-only for them to
+none where they may download. The room's admins and managers of the vault's own, who decide both, may.
 
 A room vault may be marked **read-only for guests**: people from outside view its files in the browser, but cannot
 download, copy or add any. (Unmarked, a guest may download.) A preview sends the file to their browser, so it cannot
