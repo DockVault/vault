@@ -2020,17 +2020,41 @@ def _held(db, room, vaults) -> Optional[str]:
     return None
 
 
-def _erase_refused(db, actor, vaults) -> None:
-    """An erasure ``actor`` asked for, refused because a hold keeps one of the room's vaults (a hold on it, what one
-    kept of it, or messages under a hold that point at a file of it): recorded under the case, as a vault's deletion
-    is. Not for the pruner's erasure, which asks again every day. Never raises."""
+def _erase_refused(db, actor, room, vaults) -> None:
+    """An erasure ``actor`` asked for, refused because a hold keeps ``room`` (_held): recorded once under every case
+    that keeps it, as a vault's deletion is. A case that keeps one of its vaults (a hold on it, what one kept of it, or
+    messages under a hold that point at a file of it) is recorded with that vault, the first in id order; a case about
+    someone in the room (its custodian), with that person. Not for the pruner's erasure, which asks again every day.
+    Never raises."""
+    from dataclasses import replace
     from app.core import hold_refusals
+    from app.core.models import RoomMember, User
     try:
-        for vault in vaults:
+        found = []
+        for vault in sorted(vaults, key=lambda v: str(v.id)):
             keeping = hold_refusals.vault_keeping(db, vault.id)
             if keeping is not None:
-                hold_refusals.record(db, actor, hold_refusals.VAULT, keeping, vault_id=vault.id)
-                return
+                found.append((keeping, {"vault_id": vault.id}))
+        for (user_id,) in (db.query(RoomMember.user_id).filter(RoomMember.room_id == room.id)
+                           .order_by(RoomMember.user_id).all()):
+            keeping = hold_refusals.custodian_keeping(db, user_id)
+            if keeping is not None:
+                found.append((keeping, {"target": db.get(User, user_id)}))
+        seen = set()
+        for keeping, about in found:
+            def unseen(entries):
+                return [e for e in entries if e[0] not in seen]
+            # A hold that stands keeps the vault past any purge time, so its date is written on no row, as when the
+            # vault alone is deleted (hold_refusals.record), whichever case is recorded first.
+            mine = replace(keeping, standing=unseen(keeping.standing), waiting=unseen(keeping.waiting),
+                           by_messages=unseen(keeping.by_messages),
+                           purge_after=None if keeping.standing else keeping.purge_after)
+            if mine.cases():
+                seen |= {case_id for case_id, _ in mine.cases()}
+                hold_refusals.record(db, actor, hold_refusals.VAULT, mine, **about)
+        if found and not seen:                          # kept rows whose hold is gone: one row naming no case
+            keeping, about = found[0]
+            hold_refusals.record(db, actor, hold_refusals.VAULT, keeping, **about)
     except Exception:  # noqa: BLE001 -- the refusal stands unrecorded
         db.rollback()
 
@@ -2047,7 +2071,7 @@ def _erase(db, room, actor) -> list:
     why = _held(db, room, vaults)
     if why:
         if actor is not None:
-            _erase_refused(db, actor, vaults)
+            _erase_refused(db, actor, room, vaults)
         raise RoomError(409, why)
     ids = [v.id for v in vaults]
     try:

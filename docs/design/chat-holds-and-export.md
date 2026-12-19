@@ -76,8 +76,10 @@ it is deleted, by whatever path (deleted in its vault, its channel deleted, the 
 vault are. A vault that holds such a file, or a kept file such a message points at, cannot be deleted. Deleting it or
 its channel is refused, and the answer says that messages under a legal hold point at files in it. It names no case and
 no date, since whoever deletes the vault was never told of a case, and the vault is kept as long as the messages are.
-Erasing the room is refused as erasing any room a hold keeps. Each refusal an administrator meets is recorded under the
-case; the daily erasure of rooms past their retention, which asks again the next day, is not. Its older key versions are
+Erasing the room is refused as erasing any room a hold keeps. Each refusal an administrator meets is recorded once under
+every case that keeps the room: a case keeping one of its vaults with that vault, a case about someone in the room (its
+custodian) with that person. The daily erasure of rooms past their retention, which asks again the next day, is not
+recorded. Its older key versions are
 not retired meanwhile, so the file can still be opened. A file is known by the id it had when it was sent, which a
 message keeps even after the file goes. This keeps the file; it does not widen what the case reads (section 4). A file
 kept this way is purged as the conversation's kept messages are: not while a case that covers the conversation has a

@@ -660,6 +660,33 @@ def test_erasing_the_room_and_deleting_a_room_wide_vault_answer_409_and_delete_n
     assert erased[0] == case and erased[1] in (str(w.cvault), str(w.rvault))
 
 
+def test_a_refused_erasure_is_recorded_once_under_every_case_that_keeps_the_room(held):
+    """Three cases keep the room: a hold on its channels keeps both its vaults through the files a message points at,
+    a hold on the room-wide vault itself, and a case about bob (its custodian), who is in the room, holding a vault
+    outside it. The room's erasure is refused and recorded once under each case: a vault's cases with the first of
+    their vaults in id order, the custodian's case with bob."""
+    from app.core import rooms as R
+    w = held
+    _deck, _terms, chats_case = _referenced(w)
+    vault_case = _approve(w, [], vaults=[w.rvault])
+    custodian_case = _approve(w, [])
+    with w.factory() as db:
+        db.add(m.ComplianceCaseScope(case_id=custodian_case, kind="custodian", target_id=w.bob))
+        db.commit()
+    with w.factory() as db:
+        R.close(db, _me(db, w.ada), w.rid)
+    with w.factory() as db:
+        assert _refused(R.delete_room, db, _me(db, w.ada), w.rid) == (409, R.ROOM_HELD)
+    assert (_vault_live(w, w.rvault), _vault_live(w, w.cvault)) == (1, 1)
+    with w.engine.begin() as c:
+        rows = {r[0]: (r[1], r[2]) for r in c.execute(text(
+            "SELECT case_id, details ->> 'vault_id', details ->> 'target_user_id' FROM audit_logs "
+            "WHERE action = 'hold_blocked_delete'"))}
+        assert c.execute(text("SELECT count(*) FROM audit_logs WHERE action = 'hold_blocked_delete'")).scalar() == 3
+    first = min(str(w.cvault), str(w.rvault))
+    assert rows == {chats_case: (first, None), vault_case: (str(w.rvault), None), custodian_case: (None, str(w.bob))}
+
+
 def test_a_vault_keeping_a_file_a_held_message_points_at_is_refused_with_the_messages_sentence_under_the_case(held):
     """The file deleted and kept: the vault is kept as long as the message is, the answer names no case and no date,
     and the refusal is recorded under the case whose hold keeps the message."""
