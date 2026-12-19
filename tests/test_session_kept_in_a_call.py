@@ -4,7 +4,10 @@ Node with small stand-ins).
 At the warning point the page asks the call scripts one thing each, their connected() (a two-person call answered
 and connected, a group call the tab has its place in), and nothing else of them. In a call going it renews the session
 as "Stay signed in" does, with no dialog and no word; ringing alone, no call at all or a temporary credential's
-session open the dialog as before, and a refusal is shown as Stay's is.
+session open the dialog as before. A renewal refused for the sign-in does not cut the person out of the call: a notice
+over it says when the sign-in ends and why, and the session runs to its own end, where the sign-in screen gives that
+reason. Any other failure is tried again twice before the dialog opens with the server's words. "Stay signed in"
+pressed outside a call and refused signs out at once, as before.
 """
 import pytest
 
@@ -24,6 +27,8 @@ const calls = (connected, inCall) => ({ connected: () => connected, inCall: () =
                                          _state: { call: inCall ? {} : null } });
 const timers = [];
 globalThis.setTimeout = (fn, ms) => { timers.push({ fn, ms }); return timers.length; };
+// The notice over a call starts hidden, as on the page.
+elementFor('session-call-notice').hidden = true;
 // The session's end a minute and a second away: the warning's timer is the one armed for about a second.
 const atWarning = async () => {
     SessionWatch.armAt(Date.now() + 61000);
@@ -91,22 +96,98 @@ out({ bare, temp: { shown: shown(), extends: extends_(), held: authToken === tem
     assert out == {"bare": {"shown": True, "extends": 0}, "temp": {"shown": True, "extends": 0, "held": True}}
 
 
-@pytest.mark.parametrize("status,detail,want", [
-    # The sign-in's limit reached: signed out with the server's sentence, as Stay would be.
-    (403, "You have been signed in for as long as this vault allows at a stretch; sign in again.", "signed out"),
-    (403, "Signing in now needs your second factor; sign in again.", "signed out"),
-    # Any other refusal: the dialog, with the server's words, as Stay leaves it.
-    (429, "Too many requests; try again in a moment.", "dialog"),
-])
-def test_a_refusal_in_a_call_is_shown_as_stays_is(status, detail, want):
+LIMIT = "You have been signed in for as long as this vault allows at a stretch; sign in again."
+SECOND_FACTOR = "Signing in now needs your second factor; sign in again."
+
+
+@pytest.mark.parametrize("detail", [LIMIT, SECOND_FACTOR])
+def test_a_renewal_refused_in_a_call_lets_the_session_run_to_its_end_and_says_why(detail):
+    """A 403 to the renewal in a call: no sign-out at the warning point, no dialog; a notice over the call says when
+    the sign-in ends and the server's reason; the session's own end is armed, and there the warning's check (the
+    server refusing the token that ran out) signs out with that reason, not as a session nobody chose to keep."""
     out = _run(f"""
 window.Calls = spy('Calls', calls(true, true));
+route = () => Promise.resolve(answer(403, {{ detail: {detail!r} }}));
+await atWarning();
+const end = new Date(Date.now() + 61000).toLocaleTimeString([], {{ hour: '2-digit', minute: '2-digit' }});
+const atWarningPoint = {{ shown: shown(), logouts, held: authToken === mine, extends: extends_(),
+                          notice: !elementFor('session-call-notice').hidden,
+                          text: elementFor('session-call-notice-text').textContent,
+                          want: 'Your sign-in ends at ' + end + ': ' + {detail!r},
+                          ends: timers.filter((t) => t.ms > 55000 && t.ms <= 61000).length }};
+// The session's own end: the server refuses the token that ran out.
+const realNow = Date.now;
+Date.now = () => realNow() + 61500;
+route = () => Promise.resolve(answer(401, {{ detail: 'Invalid authentication credentials' }}));
+const endTimer = timers.filter((t) => t.ms > 55000 && t.ms <= 61000)[0];
+timers.length = 0;
+if (endTimer) endTimer.fn();
+await settle();
+out({{ atWarningPoint, atEnd: {{ logouts, note: note(), notice: !elementFor('session-call-notice').hidden,
+       asked: sent.filter((s) => s.url.endsWith('/users/me')).length }} }});
+""")
+    w = out["atWarningPoint"]
+    assert w["text"] == w["want"], w
+    assert {k: w[k] for k in ("shown", "logouts", "held", "extends", "notice", "ends")} == {
+        "shown": False, "logouts": 0, "held": True, "extends": 1, "notice": True, "ends": 1}, w
+    assert out["atEnd"] == {"logouts": 1, "note": detail, "notice": False, "asked": 1}, out["atEnd"]
+
+
+@pytest.mark.parametrize("answers,want", [
+    # Refused three times (the first try and two more, 15 s apart): then the dialog, with the server's words.
+    ([429, 429, 429], {"shown": True, "extends": 3, "renewed": False, "toasts": [["error", "Too many requests."]]}),
+    ([503, 503, 503], {"shown": True, "extends": 3, "renewed": False, "toasts": [["error", "Too many requests."]]}),
+    # Refused once, then renewed: no dialog, no word.
+    ([429, 200], {"shown": False, "extends": 2, "renewed": True, "toasts": []}),
+    # No answer at all, then renewed.
+    ([0, 200], {"shown": False, "extends": 2, "renewed": True, "toasts": []}),
+])
+def test_another_failure_in_a_call_is_tried_again_before_the_dialog_opens(answers, want):
+    out = _run(f"""
+window.Calls = spy('Calls', calls(true, true));
+const answers = {answers!r};
+route = () => {{
+    const status = answers.shift();
+    if (status === 0) return Promise.reject(new Error('offline'));
+    if (status === 200) return ok();
+    return Promise.resolve(answer(status, {{ detail: 'Too many requests.' }}));
+}};
+await atWarning();
+const firstShown = shown();
+const tries = [];
+for (let i = 0; i < 3; i += 1) {{
+    const again = timers.filter((t) => t.ms === 15000);
+    tries.push(again.length);
+    if (!again.length) break;
+    timers.length = 0;
+    again[0].fn();
+    await settle();
+}}
+out({{ firstShown, tries, shown: shown(), extends: extends_(), renewed: authToken === renewed,
+       toasts: toasts.slice(), logouts }});
+""")
+    assert out["firstShown"] is False and out["logouts"] == 0, out
+    assert {k: out[k] for k in want} == want, out
+
+
+@pytest.mark.parametrize("status,detail,want", [
+    # Refused for the sign-in: signed out at once with the server's sentence.
+    (403, LIMIT, {"shown": False, "logouts": 1, "note": LIMIT, "toasts": [], "again": 0}),
+    # Refused otherwise: the dialog stays, with the server's words, for the person to try again; never sent again
+    # behind their back.
+    (429, "Too many requests.", {"shown": True, "logouts": 0, "note": "", "toasts": [["error", "Too many requests."]],
+                                 "again": 0}),
+])
+def test_stay_pressed_outside_a_call_and_refused_is_answered_as_before(status, detail, want):
+    out = _run(f"""
+delete window.Calls; delete window.GroupCalls;
 route = () => Promise.resolve(answer({status}, {{ detail: {detail!r} }}));
 await atWarning();
-out({{ shown: shown(), logouts, note: note(), toasts: toasts.slice(), extends: extends_() }});
+const shownFirst = shown();
+await listeners['session-stay:click']();
+await settle();
+out({{ shownFirst, shown: shown(), logouts, note: note(), toasts: toasts.slice(), extends: extends_(),
+       again: timers.filter((t) => t.ms === 15000).length, notice: !elementFor('session-call-notice').hidden }});
 """)
-    assert out["extends"] == 1, out
-    if want == "signed out":
-        assert out["logouts"] == 1 and out["note"] == detail and not out["shown"], out
-    else:
-        assert out["logouts"] == 0 and out["shown"] and out["toasts"] == [["error", detail]], out
+    assert out.pop("shownFirst") is True and out.pop("extends") == 1 and out.pop("notice") is False, out
+    assert out == want, out

@@ -33,6 +33,8 @@
     let busy = false;
     let checking = false;
     let temporary = false;           // a temporary credential's session: no renewal offered
+    let refusal = null;              // a renewal in a call refused: { token, sentence } (callRefused)
+    let quietTries = 0;              // renewals in a call tried again after a failure, this warning (callFailed)
     let closingOurselves = false;    // the dialog is being hidden by this module, not by the person
     let armedFor = null;             // the token whose own arming is in force (its tail); null once anything
                                      // else armed: a correction from the server applies only while it is
@@ -121,6 +123,10 @@
     // Arm from a token: its lifetime, counted from its arrival on this device. False when the token says
     // nothing about its end.
     function armFromToken(token) {
+        if (refusal && refusal.token !== token) {   // the refused session is no longer this tab's
+            refusal = null;
+            hideCallNotice();
+        }
         const claims = token ? claimsOf(token) : null;
         if (!claims || !claims.exp) { disarm(); return false; }
         temporary = !!claims.is_temporary;
@@ -162,6 +168,7 @@
     // never renewed) is kept: only a sign-out, or a token of another kind, changes it.
     function armAt(ms) {
         disarm({ keepKind: true });
+        quietTries = 0;
         deadline = Number(ms);
         if (!Number.isFinite(deadline)) { deadline = null; return false; }
         schedule();
@@ -180,9 +187,11 @@
     // During a call the vault keeps you signed in, up to the sign-in's limit: at the warning point, a page in a call
     // that is going (a two-person call answered and connected, or a group call this tab has its place in: each script
     // says so through its connected(), static/js/calls.js and static/js/group_calls.js) renews the session as "Stay
-    // signed in" does, with no dialog. Ringing alone does not count. A refusal is shown as Stay's is (the dialog, or
-    // the sign-out with the server's sentence); a temporary credential's session is never renewed. Out of a call the
-    // dialog opens as before.
+    // signed in" does, with no dialog. Ringing alone does not count. A temporary credential's session is never
+    // renewed. Out of a call the dialog opens as before. A renewal refused for the sign-in (its limit reached, a second
+    // factor now needed) does not cut the person out of the call: a notice over the call says when the sign-in ends
+    // and why, and the session runs to its own end (callRefused). Any other failure is tried again before the end,
+    // then the dialog opens with the server's words (callFailed).
     function inCall() {
         const going = (calls) => {
             try {
@@ -205,8 +214,69 @@
         timer = ticker = null;
         deadline = null;
         armedFor = null;
-        if (!(opts && opts.keepKind)) temporary = false;
+        if (!(opts && opts.keepKind)) {
+            temporary = false;
+            refusal = null;
+            hideCallNotice();
+        }
         hide();
+    }
+
+    // The renewal in a call was refused for the sign-in (a 403: its limit reached, a second factor now needed), and
+    // the token sent is not spent. Being cut out of the call a minute early is worse than the dialog: a notice over
+    // the call says when the sign-in ends and the server's reason, and the session runs to its own end, where the
+    // warning's own check signs out with that reason on the sign-in screen (sentenceFor401), not as one that nobody
+    // chose to keep. A refusal of the account itself refuses the call's own requests too, which sign out at once.
+    function callRefused(token, sentence) {
+        refusal = { token, sentence };
+        if (deadline) {
+            let at = '';
+            try {
+                at = new Date(deadline).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+            } catch (_) {}
+            showCallNotice(at ? `Your sign-in ends at ${at}: ${sentence}` : sentence);
+            if (timer) clearTimeout(timer);
+            timer = setTimeout(expire, Math.max(0, deadline - Date.now()));
+        }
+    }
+
+    // The renewal in a call failed otherwise (the vault busy, a limit on requests, no answer): no token was
+    // produced, so it is asked again, up to QUIET_TRIES times QUIET_RETRY_MS apart while the count runs; after that
+    // the dialog opens with the server's words, as for Stay. Each try is a new warning: out of a call by then, it is
+    // the dialog.
+    const QUIET_TRIES = 2;
+    const QUIET_RETRY_MS = 15000;
+    function callFailed(said) {
+        if (deadline && quietTries < QUIET_TRIES) {
+            quietTries += 1;
+            if (timer) clearTimeout(timer);
+            timer = setTimeout(warn, QUIET_RETRY_MS);
+            return;
+        }
+        if (typeof showError === 'function') {
+            showError(said || 'Could not extend the session right now. Try again, or sign in again when it ends.');
+        }
+        show();
+    }
+
+    // The notice over a call (static/index.html, #session-call-notice): a line, never a dialog; its x hides it.
+    let noticeWired = false;
+    function showCallNotice(text) {
+        const box = el('session-call-notice');
+        const line = el('session-call-notice-text');
+        if (!box || !line) return;
+        line.textContent = text;
+        const close = el('session-call-notice-close');
+        if (close && !noticeWired) {
+            noticeWired = true;
+            close.addEventListener('click', hideCallNotice);
+        }
+        box.hidden = false;
+    }
+
+    function hideCallNotice() {
+        const box = el('session-call-notice');
+        if (box) box.hidden = true;
     }
 
     function remaining() {
@@ -278,9 +348,11 @@
     // Why a 401 of `token` ended its session: that it ran out only when its end has passed or is two seconds away
     // (the count may end a second after the token does, since the server's clock is read in whole seconds) and the
     // server did not say that it ended the session itself; else that it has ended.
+    // A session whose renewal in a call was refused (callRefused) ran out for that reason: the server's sentence.
     function sentenceFor401(token, detail) {
         if (typeof detail === 'string' && ENDED_ON_THE_SERVER.test(detail)) return ENDED;
         if (!endsWithin(token, 2000)) return ENDED;
+        if (refusal && refusal.token === token) return refusal.sentence;
         return temporary ? TEMPORARY_RAN_OUT : RAN_OUT;
     }
 
@@ -393,7 +465,8 @@
     // (refusedSession waits for it).
     let renewing = null;
 
-    // `opts.quiet`: renewed for a call going (warn): no word of it when it succeeds.
+    // `opts.quiet`: renewed for a call going (warn): no word of it when it succeeds, and a refusal answered as
+    // callRefused and callFailed say.
     async function stay(opts) {
         if (busy || temporary) return;
         const quiet = !!(opts && opts.quiet === true);
@@ -420,16 +493,18 @@
                 // session is over, and the sign-in screen says why.
                 if (res.status === 401 && takeRenewedToken(sent)) return;
                 const detail = body && typeof body.detail === 'string' ? body.detail : '';
-                signOutWithNote(res.status === 403
-                    ? (detail || 'This session could not be renewed. Sign in again.')
-                    : ENDED, sent);
+                const refused = detail || 'This session could not be renewed. Sign in again.';
+                // In a call, a 403 lets the session run to its end (callRefused).
+                if (res.status === 403 && quiet && authToken === sent) { callRefused(sent, refused); return; }
+                signOutWithNote(res.status === 403 ? refused : ENDED, sent);
                 return;
             }
             if (!res.ok) {
                 // Any other refusal (the vault busy with this account, a limit) is said in the server's words, and
                 // the warning stays for the person to try again: a renewal mints a new token, so it is never sent
-                // again behind their back.
+                // again behind their back. Refused so, no token was made: in a call it is asked again (callFailed).
                 const said = body && typeof body.detail === 'string' ? body.detail : '';
+                if (quiet) { callFailed(said); return; }
                 if (typeof showError === 'function') {
                     showError(said || 'Could not extend the session right now. Try again, or sign in again when it ends.');
                 }
@@ -447,6 +522,7 @@
             if (typeof _tellOtherTabsRenewed === 'function') _tellOtherTabsRenewed(sent, authToken);
             if (!quiet && typeof showSuccess === 'function') showSuccess('You stay signed in.');
         } catch (e) {
+            if (quiet) { callFailed(''); return; }
             if (typeof showError === 'function') showError('Could not extend the session right now. Try again, or sign in again when it ends.');
             show();
         } finally {

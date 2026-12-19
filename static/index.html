@@ -10,7 +10,7 @@
     <link rel="icon" type="image/png" href="/static/assets/logo-small.png?v=1">
     <link rel="apple-touch-icon" href="/static/assets/logo.png?v=1">
     <link rel="stylesheet" href="/static/css/theme.css?v=20261213a" integrity="sha384-tMTyToQgc3elES0PNSRWlD6M+kIBwQH2qej3dJ85WtYBPcKlGEk6htVcxEekNqV2">
-    <link rel="stylesheet" href="/static/css/components.css?v=20261213a" integrity="sha384-hjnb/musBP2tbIif6UXnyCnrduBCkEejUNkDSez+IPaOjWE/mgSHhVqdtOyepHSO">
+    <link rel="stylesheet" href="/static/css/components.css?v=20261213a" integrity="sha384-ffBKV3cokxOBtgjKlKIddTW4s1hL0SSjXTSsaiyN5m1zBkYf9net85tKn78lnVra">
     <link rel="stylesheet" href="/static/css/utilities.css?v=20261117a" integrity="sha384-2NkF9P/agT2PgPmYfUVMC+NdrAfRnyIgVXPRrqUgtCgX2bzqsTmPd0IXsgB4oQsD">
     <link rel="preload" as="font" type="font/woff2" href="/static/assets/fonts/plex-sans-500.woff2" crossorigin>
     <link rel="preload" as="font" type="font/woff2" href="/static/assets/fonts/plex-mono-500.woff2" crossorigin>
@@ -1311,6 +1311,14 @@
                             <button type="button" class="btn btn-primary" id="session-stay">Stay signed in</button>
                         </div>
                     </div>
+                </div>
+
+                <!-- Over a call: the session's renewal was refused, so the sign-in ends at its own end, and why
+                     (static/js/session-watch.js). A line, not a dialog: the call carries on. -->
+                <div id="session-call-notice" class="session-call-notice" role="status" aria-live="polite" hidden>
+                    <span id="session-call-notice-text"></span>
+                    <button type="button" class="session-call-notice-close" id="session-call-notice-close"
+                            aria-label="Close">&times;</button>
                 </div>
 
                 <!-- Extend an expiry: a share's, a public link's, a note link's or an upload link's, within its type's ceiling. -->
@@ -4647,7 +4655,7 @@
     <script src="/static/js/client_task_admin.js?v=20261217a" integrity="sha384-lOCvSgBRXhMLXysIGmTrhwkuuMqkjtwsXeWBlzMSmZmdwMkxtyEuPzvyKanKN2o9"></script>
     <script src="/static/js/app.js?v=20261217a" integrity="sha384-/3rR922O9Zl/YF5J22bKqOXjQl1IU+FBsxKbgzuXwxpOylpG/4bnz1V7M9QhergK"></script>
     <script src="/static/js/dashboard-actions.js?v=20261213a" integrity="sha384-HtF0pfVKPxGp84lh1uHrRVEXU+cR6YtNMi2GaHdpaJXI/bA1Pz/wqmIL5oTEL/or"></script>
-    <script src="/static/js/session-watch.js?v=20261126c" integrity="sha384-uH/v0lSHQ1hxhQUUea6E/bf8/J0ug5as+ULBzyJoMiVatg3VXW5mkw65WU9VhPXn"></script>
+    <script src="/static/js/session-watch.js?v=20261126c" integrity="sha384-0bVOUNA8XQfBYpS/6D2/X9ti30fmiqiMd6fI4ikt64YRm7PrD7QXNushGdZcyniB"></script>
     <script src="/static/js/settings-help.js?v=20261207a" integrity="sha384-gvthdrdHyiU9iwpq7PrNdT3YcxAp67FQ8o5fu2a/yQsegNOq7IhiT6ubza68rP2c"></script>
     <script src="/static/js/activity.js?v=20261213a" integrity="sha384-8TeJ19BgnBcaIlTvZYL6wVhrP8vIKJVYPVrvWty/P70Xsn4WWA+m9HPVNbAAKXV+"></script>
     <script src="/static/js/audit-integrity.js?v=20261217a" integrity="sha384-8HWOiXMdxcpLe0OCBRvonGhTkhjmV0JrxFgwRcSg7lZiSSU86zQyZVEjClnYE/EK"></script>

@@ -975,6 +975,16 @@ body.settings-mode .sidebar > .sidebar-nav:not(.sidebar-settings-nav) { display:
 .session-ring .ring-number { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
     font-size: 2rem; font-weight: 700; font-variant-numeric: tabular-nums; }
 .session-expiry:focus { outline: none; }
+/* Over a call, when the session's renewal was refused: a line at the top, above the call's own layers (1300, the
+   ringing card at 1400) and below the dialogs' backdrop of the warning (10500) and the toasts. */
+.session-call-notice { position: fixed; top: calc(var(--navbar-height, 3rem) + .75rem); left: 50%;
+    transform: translateX(-50%); z-index: 1450; display: flex; align-items: flex-start; gap: var(--space-sm);
+    max-width: min(36rem, calc(100vw - 2rem)); padding: .6rem .8rem; border: 1px solid var(--border);
+    border-radius: var(--radius-lg, 10px); background: var(--surface-0); color: var(--text-primary, inherit);
+    box-shadow: 0 6px 24px rgba(0, 0, 0, .25); font-size: .9rem; line-height: 1.35; }
+.session-call-notice[hidden] { display: none; }
+.session-call-notice-close { flex: none; border: 0; background: none; color: inherit; font-size: 1.2rem; line-height: 1;
+    cursor: pointer; padding: 0 .2rem; }
 
 /* The dashboard as a place work starts (static/js/dashboard-actions.js). */
 .quick-actions { display: flex; flex-wrap: wrap; gap: var(--space-sm); margin-bottom: var(--space-lg); }

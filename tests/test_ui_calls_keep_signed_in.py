@@ -10,15 +10,18 @@ point comes at once; the renewal itself is the server's own.
   * a call that only rings, on either side: the dialog opens;
   * in a group call the tab has its place in: renewed the same way, and the tab's next word that it is still in the
     call is taken with the new token;
-  * in a call, the renewal refused for the sign-in's limit: the tab is signed out and its sign-in screen says why,
-    as when "Stay signed in" is refused.
+  * in a call, the renewal refused for the sign-in's limit: no sign-out at the warning point and no dialog; a notice
+    over the call says when the sign-in ends and why, the call carries on, and at the session's own end the tab is
+    signed out with that reason on its sign-in screen (the call ending with it, on the other side too).
 """
+import re
+
 import pytest
 import requests
 from playwright.sync_api import Page, expect
 
 from conftest import ApiClient, BASE_URL, unique
-from _ui_hand_over import expect_reason, mark_old, wait_replaced
+from _ui_hand_over import expect_reason, mark_old, still_old, wait_replaced
 from test_api_calls import calls_on  # noqa: F401 -- calls are off until an administrator turns them on
 from test_api_group_calls import group_calls_on  # noqa: F401 -- and group calls, besides
 from test_ui_calls import _connected, _conversation, _open_conversation, _page, media_browser, pair  # noqa: F401
@@ -129,16 +132,39 @@ def test_a_call_that_only_rings_opens_the_warning_on_both_sides(media_browser, p
     assert errors == [], errors
 
 
-def test_a_refusal_in_a_call_is_shown_as_stays_is(media_browser, pair):
+def test_a_refusal_in_a_call_lets_the_call_carry_on_to_the_sessions_end(media_browser, pair):
     a, b, errors = _call(media_browser, pair)
-    # The vault refuses the renewal: the sign-in has gone on as long as it allows.
+    old = _stored(a)
+    # The vault refuses the renewal: the sign-in has gone on as long as it allows (a limit a test cannot reach).
     a.route(f"**{EXTEND}", lambda route: route.fulfill(
         status=403, content_type="application/json", body='{"detail": "' + LIMIT + '"}'))
     mark_old(a)
+    a.evaluate(WATCH)
     a.evaluate(WARN)
-    wait_replaced(a)
+    # A notice over the call, not a dialog, says when the sign-in ends and why.
+    notice = a.locator("#session-call-notice")
+    expect(notice).to_be_visible(timeout=10000)
+    expect(a.locator("#session-call-notice-text")).to_have_text(
+        re.compile(r"^Your sign-in ends at \d{1,2}[:.]\d{2}[^:]*: " + re.escape(LIMIT) + "$"))
+    expect(notice).to_have_attribute("role", "status")
+    # No sign-out at the warning point: the call carries on, on both sides, with the token it had.
+    a.wait_for_timeout(3000)
+    assert a.evaluate("() => [window.__warned, window.__extends]") == [0, 1]
+    expect(a.locator("#session-expiry-modal.active")).to_have_count(0)
+    assert still_old(a) and _stored(a) == old and _me(old) == 200
+    assert a.evaluate("() => window.Calls.connected() && window.Calls._state.call.pc.connectionState") == "connected"
+    assert b.evaluate("() => window.Calls._state.call.pc.connectionState") == "connected"
+    # The session runs to its own end. Just before it the call still goes on; at it, the vault refuses the token that
+    # ran out (said here, as the token itself lasts longer than a test).
+    a.wait_for_function("() => SessionWatch.remaining() <= 5", timeout=70000, polling=500)
+    assert still_old(a) and a.evaluate("() => window.Calls.connected()")
+    expect(notice).to_be_visible()
+    a.route("**/users/me", lambda route: route.fulfill(
+        status=401, content_type="application/json", body='{"detail": "Invalid authentication credentials"}')
+        if route.request.method == "GET" else route.continue_())
+    wait_replaced(a, timeout=20000)
+    # Signed out with the vault's reason, not as a session nobody chose to keep; the call ended with it.
     expect_reason(a, LIMIT)
-    # The call ended with the sign-out, on bob's side too.
     expect(b.locator(".call-stage")).to_have_count(0, timeout=15000)
 
 
