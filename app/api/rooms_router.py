@@ -548,9 +548,10 @@ def delete_channel(room_id: str, channel_id: str, request: Request, current_user
         conv_id = conv.id
         people = rooms.channel_member_ids(db, conv_id)
         from app.core import chat, group_calls
-        guarded = chat.asks_second_factor(db, conv_id)      # read before the channel goes
         in_call = group_calls.going_on(db, conv_id)         # deleted with the channel
-        rooms.delete_channel(db, current_user, room_id, channel_id)
+        # Whether the room asks for a second factor, as it stood under the room's turn, never as read before the
+        # wait for it: a rule turned on meanwhile holds the frames below from sessions without one.
+        guarded = rooms.delete_channel(db, current_user, room_id, channel_id)
     except rooms.RoomError as exc:
         _raise(exc)
     _audit(db, request, current_user, "room_channel_deleted", resource_id=room_id,

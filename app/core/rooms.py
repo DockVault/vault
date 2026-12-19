@@ -1083,13 +1083,16 @@ def remove_from_channel(db, me, room_id, channel_id, user_id) -> bool:
     return leaving
 
 
-def delete_channel(db, me, room_id, channel_id) -> None:
-    """Delete a private channel and what was written in it (the room's admins). General stays while the room does."""
+def delete_channel(db, me, room_id, channel_id) -> bool:
+    """Delete a private channel and what was written in it (the room's admins). General stays while the room does.
+    Returns whether the room asks for a second factor, read under the room's turn (as its change is: a change that
+    waited is seen), so the frames that tell of the deletion reach only the sessions the room reaches."""
     room, mine, conv = _hold_channel(db, me, room_id, channel_id)
     _need_admin(mine, me)
     _writable(room)
     if conv.channel == GENERAL:
         raise RoomError(409, "General stays while the room does.")
+    asks = bool(room.require_second_factor)
     from app.core.models import Vault
     files = db.query(Vault).filter(Vault.channel_id == conv.id).all()
     # The channel's files go with it, in the same transaction, under the room's turn held to the commit: a vault
@@ -1099,6 +1102,7 @@ def delete_channel(db, me, room_id, channel_id) -> None:
     db.delete(conv)
     db.commit()
     _remove_vault_dirs(db, gone)
+    return asks
 
 
 def channel_member_ids(db, conv_id) -> list:

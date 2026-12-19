@@ -2137,9 +2137,9 @@ def test_what_cannot_be_told_counts_as_a_room_that_asks_for_the_second_factor(de
 
 
 def test_a_deleted_channel_of_such_a_room_is_told_only_to_sessions_with_the_second_factor(deal, monkeypatch):
-    """The flag is read before the channel is deleted: in a room that does not ask, its people's sessions are told it
-    is gone; in one that asks, only sessions with a second factor. A group call deleted with a channel is told the
-    same way, and as one that asks when nothing says otherwise."""
+    """The flag is read under the room's turn, before the channel is deleted: in a room that does not ask, its
+    people's sessions are told it is gone; in one that asks, only sessions with a second factor. A group call deleted
+    with a channel is told the same way, and as one that asks when nothing says otherwise."""
     from types import SimpleNamespace
     from app.api import chat_router, rooms_router
     w = deal
@@ -2174,6 +2174,28 @@ def test_a_deleted_channel_of_such_a_room_is_told_only_to_sessions_with_the_seco
         chat_router.group_call_deleted(db, (call, [], [w.bob]))
     plain, strong = _reach(sent, w.bob)
     assert plain == [None] and all(strong)
+
+
+def test_a_second_factor_asked_while_a_channel_waits_to_be_deleted_holds_its_frames(deal, monkeypatch):
+    """The room's rule is read under the room's turn, as the deletion is made: an admin who turns the second factor
+    on while the deletion waits for the turn holds the deletion's frames from sessions without one. Mutation: the rule
+    read before the wait: caught."""
+    from types import SimpleNamespace
+    from app.api import rooms_router
+    w = deal
+    cid = _channel(w, w.rid, w.ada, "Plans", people=[w.bob])
+    sent = _frames(monkeypatch)
+    monkeypatch.setattr(rooms_router, "_charge", lambda *a, **k: None)
+    monkeypatch.setattr(rooms_router, "_audit", lambda *a, **k: None)
+    fired = _meanwhile(monkeypatch, w, lambda s: R.set_second_factor(s, _signed(s, w.ada), w.rid, True))
+    request = SimpleNamespace(headers={}, state=SimpleNamespace(), cookies={}, client=None)
+    with w.factory() as db:
+        rooms_router.delete_channel(str(w.rid), str(cid), request, current_user=_signed(db, w.ada), db=db)
+    assert fired
+    frames = [f for f in sent if f["event"]["owner_user_id"] == str(w.bob)]
+    plain, strong = _reach(frames, w.bob)
+    assert len(frames) == 1 and frames[0]["event"]["chat_event"] == "members" and all(strong)
+    assert plain == [None]
 
 
 def test_a_rooms_group_call_frames_reach_only_sessions_with_the_second_factor(deal, monkeypatch):
