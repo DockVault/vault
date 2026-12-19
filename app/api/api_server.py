@@ -19852,7 +19852,10 @@ async def get_receiver_policy(
     that does not include public links -> no tags; ``entitled`` and ``reason`` as GET /note-link-policy answers
     them. ``drop_vaults_counted``: whether a live link's vault counts toward its owner's vaults (false under the
     personal profile, where it counts once the link ends: account_limits.drop_vaults_counted), so the web app's
-    revoke says what revoking does to the count."""
+    revoke says what revoking does to the count. ``storage``: where what the owner's vaults store is bounded by their
+    storage limit (the personal profile, or ``storage_counts_stored_bytes`` on), how much of it is left and of how
+    much (_link_storage_notice), for the create dialog's notice; absent elsewhere, and never for a temporary
+    credential. The anonymous upload page is told none of it."""
     blob = _global_settings_blob(db)
     enabled = receiver_policy.public_receivers_enabled(blob)
     cap = receiver_policy.public_receiver_user_cap(blob)
@@ -19889,8 +19892,29 @@ async def get_receiver_policy(
             "max_total_bytes_cap": t.max_total_bytes_cap,
             "retention_max_days": t.retention_max_days, "retention_default_days": t.retention_default_days,
         })
-    return _without_owners_extra({"enabled": True, "user_cap": cap, "remaining": remaining, "tags": tags,
-                                  "entitled": True, "reason": None, "drop_vaults_counted": counted}, current_user)
+    answer = {"enabled": True, "user_cap": cap, "remaining": remaining, "tags": tags,
+              "entitled": True, "reason": None, "drop_vaults_counted": counted}
+    notice = _link_storage_notice(db, current_user)
+    if notice is not None:
+        answer["storage"] = notice
+    return _without_owners_extra(answer, current_user)
+
+
+def _link_storage_notice(db: Session, owner: User) -> Optional[dict]:
+    """``{"left_bytes", "limit_bytes"}``: what is left of the room the owner's vaults may store in, and that room
+    (their storage limit, with what others gave their vaults), where it bounds what an upload link receives (the
+    storage limit counts stored bytes: account_limits.Limits.stored_limit). None where it does not (the link's own
+    total is the bound there), for an administrator's exemption, and for a temporary credential, which is told none
+    of its owner's numbers. An upload that would go past it is refused as its row is written
+    (VaultService._claim_room), and nothing of it is kept (_give_up removes what was written)."""
+    if account_limits.temporary(owner):
+        return None
+    limits = account_limits.effective_limits(db, owner)
+    if limits.stored_limit is None:
+        return None
+    stored, given = account_limits.owned_room(db, owner.id)
+    room = int(limits.stored_limit) + int(given)
+    return {"left_bytes": max(0, room - int(stored)), "limit_bytes": room}
 
 
 @app.post("/receivers/{receiver_id}/pause")

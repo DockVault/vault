@@ -26871,7 +26871,8 @@ async function revokeReceiver(id) {
 
 // ---- Owner: create a receiver -------------------------------------------------------------------
 async function openReceiverCreate() {
-    if (!state._receiverPolicy) { await refreshReceiverAvailability(); }
+    // Asked afresh each time: the notice says how much of the owner's storage is left now.
+    await refreshReceiverAvailability();
     const policy = state._receiverPolicy || { enabled: false, tags: [] };
     const heading = document.querySelector('#receiver-create-modal .modal-header h3');
     if (heading) heading.textContent = 'Create an upload link';
@@ -26891,9 +26892,22 @@ async function openReceiverCreate() {
         _rcEl('rc-create').disabled = false;
         tags.forEach(t => { const o = _el('option', '', t.name); o.value = t.id; sel.appendChild(o); });
     }
+    _showRcStorageNotice(policy);
     showFileExpiryNotice('rc-retention-not-enforced');
     openModal('receiver-create-modal');
     onRcTagChange();
+}
+
+// Where the owner's storage limit bounds what their vaults store, GET /receiver-policy says how much is left of it
+// (storage): an upload through the link that would go past it is refused when it finishes, and what it sent is not
+// kept. Said here, to the owner; the upload page tells its senders nothing of the owner's storage.
+function _showRcStorageNotice(policy) {
+    const notice = _rcEl('rc-storage-notice'); if (!notice) return;
+    const room = policy && policy.storage;
+    if (!room || room.limit_bytes == null) { notice.textContent = ''; notice.hidden = true; return; }
+    notice.textContent = 'You have ' + formatBytes(room.left_bytes) + ' left of ' + formatBytes(room.limit_bytes)
+        + '. An upload that would go past it is refused, and nothing partial is kept.';
+    notice.hidden = false;
 }
 
 function _rcSelectedTag() {
