@@ -668,6 +668,21 @@ def test_a_long_fan_out_reads_its_devices_again_so_a_sign_out_meanwhile_is_not_s
     assert len(w.sent) == 2
 
 
+def test_a_device_whose_token_ends_before_the_next_read_gets_no_name(push):
+    """A fan-out reads its devices again about every second: a token that ends within that second may end before the
+    send, so such a device gets the notice without names, at the plan and at every read again; one whose token ends
+    later, with names."""
+    w = push
+    now = datetime.utcnow()
+    soon, _, _ = _device(w, w.bob, until=now + timedelta(seconds=pn.RECHECK_SECONDS / 2))
+    later, _, _ = _device(w, w.bob, until=now + timedelta(seconds=pn.RECHECK_SECONDS * 3))
+    _deliver(w, pn.Job(pn.MESSAGE, str(w.cid), str(w.ada), (str(w.bob),)), now=now)
+    assert [(n["title"], n["body"]) for n in _to(w, soon)] == [(BRAND, "New message")]
+    assert [(n["title"], n["body"]) for n in _to(w, later)] == [("ada", "New message")]
+    ids = {r["endpoint"]: r["id"] for r in _rows(w, "push_subscriptions", user_id=w.bob)}
+    assert pn._still_reachable(set(ids.values()), now) == {ids[soon.endpoint]: False, ids[later.endpoint]: True}
+
+
 def test_a_renewal_keeps_the_notices_named_and_the_renewal_limit(push, monkeypatch):
     """Stay signed in: the renewal moves the device's named end to the new token's end, and keeps its renewal limit;
     after the old token's end the notices still name who wrote."""

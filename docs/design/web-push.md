@@ -86,7 +86,8 @@ is a hint: the page shows everything when opened). A job reads, in one short dat
 conversation, the recipients (the people the event's live frames go to, minus the actor, minus those who muted the
 conversation for a message), the devices of each (account active, `kept_until` not passed, session not revoked or
 ended by a sign-out nobody asked for; for a room that asks for a second factor, only devices whose sign-in had one, as
-the room's frames), which of them still have a sign-in (session standing, `until` not passed), each person's choice of
+the room's frames), which of them still have a sign-in (session standing, `until` more than a second away: a token
+that ends before the next read counts as ended), each person's choice of
 names, and then for each person the "in front" mark and the once-a-minute and once-a-call marks in the cache. That
 session is closed before the first send: no database transaction is held while a push service is called. Before each
 send the administrator's switch is read again, and an incoming call's notice (or a group call's start) goes only

@@ -583,28 +583,37 @@ def _reachable(db, query, now: datetime):
                     or_(ActiveSession.revoked.is_(False), PS.ended_unasked.is_(True))))
 
 
+def _lives(revoked, ended_unasked, until, now: datetime) -> bool:
+    """Whether a device's sign-in lives, for a notice with names: its session stands, no sign-out nobody asked for
+    ended it, and its token ends more than RECHECK_SECONDS after ``now``. A fan-out reads its devices again that
+    often (_send_all), so a token that runs out between two reads never gets a name: a device whose token ends
+    sooner gets the notice without names."""
+    return (not revoked and not ended_unasked and until is not None
+            and until > now + timedelta(seconds=RECHECK_SECONDS))
+
+
 def _devices(db, user_ids, now: datetime, *, second_factor_only: bool) -> list:
-    """The devices of ``user_ids`` that get a notice now (_reachable), each with whether its sign-in still lives:
-    (device, alive). A sign-in lives while its session stands and its token has not run out."""
+    """The devices of ``user_ids`` that get a notice now (_reachable), each with whether its sign-in still lives
+    (_lives): (device, alive)."""
     from app.core.models import ActiveSession
     PS = _model()
     ids = [i for i in (_uuid(u) for u in user_ids) if i is not None]
     q = _reachable(db, db.query(PS, ActiveSession.revoked), now).filter(PS.user_id.in_(ids))
     if second_factor_only:
         q = q.filter(PS.second_factor.is_(True))
-    return [(d, not revoked and not d.ended_unasked and d.until > now) for d, revoked in q.all()]
+    return [(d, _lives(revoked, d.ended_unasked, d.until, now)) for d, revoked in q.all()]
 
 
 def _still_reachable(device_ids, now: datetime) -> dict:
     """Of ``device_ids``, those that still get a notice now, read again in a short session of its own: device id ->
-    whether its sign-in still lives. A device whose session was signed out, revoked or deleted since is not in it."""
+    whether its sign-in still lives (_lives). A device whose session was signed out, revoked or deleted since is not in it."""
     from app.core import database
     from app.core.models import ActiveSession
     PS = _model()
     with database.get_db_context() as db:
         rows = (_reachable(db, db.query(PS.id, PS.until, PS.ended_unasked, ActiveSession.revoked), now)
                 .filter(PS.id.in_(list(device_ids))).all())
-    return {i: (not revoked and not ended and until > now) for i, until, ended, revoked in rows}
+    return {i: _lives(revoked, ended, until, now) for i, until, ended, revoked in rows}
 
 
 def candidates(db, job: Job) -> list:
