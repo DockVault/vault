@@ -2541,9 +2541,11 @@ def test_a_vault_administrator_hands_a_room_over_and_reads_nothing_of_it(deal, m
             assert _status(R.hand_over, db, _me(db, sam), w.rid, nobody) == (400, R.HAND_OVER_TO_WHOM), nobody
         assert _status(R.hand_over, db, _me(db, sam), w.rid, w.ada) == (409, R.ALREADY_ITS_ADMIN)
         # Whom the page offers: the vault's own active people, not the administrator, not its admins, by the start of
-        # a username or address; a wildcard typed finds nobody.
+        # a username or address; a wildcard typed finds nobody. Not whether each is in the room: the administrators
+        # see how many are, never who.
         people = R.hand_over_people(db, _me(db, sam), w.rid)
-        assert [(p["username"], p["in_room"]) for p in people] == [("bob", True), ("cara", False)]
+        assert [p["username"] for p in people] == ["bob", "cara"]
+        assert {key for p in people for key in p} == {"id", "username", "email"}
         assert [p["username"] for p in R.hand_over_people(db, _me(db, sam), w.rid, "CA")] == ["cara"]
         assert [p["username"] for p in R.hand_over_people(db, _me(db, sam), w.rid, "bob@vault")] == ["bob"]
         assert R.hand_over_people(db, _me(db, sam), w.rid, "%") == [] == R.hand_over_people(db, _me(db, sam), w.rid,

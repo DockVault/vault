@@ -2133,8 +2133,8 @@ def may_hand_over(db, me, room_id, user_id) -> None:
 def hand_over_people(db, me, room_id, text: str = "") -> list:
     """The people a vault administrator may hand ``room_id`` over to, by the start of their username or address (the
     first few without one): the vault's own active people, not the administrator, not a temporary administrator, not
-    already its admins, and only those independent of the administrator (_not_independent). Whether each is in the
-    room already. Nothing of what the room holds."""
+    already its admins, and only those independent of the administrator (_not_independent). Nothing of the room: not
+    whether a person is in it (the administrators see how many are, never who), nor what it holds."""
     from app.core import contacts
     from app.core.models import Room, RoleEnum, RoomMember, User
     _need_deployment_admin(me)
@@ -2152,9 +2152,7 @@ def hand_over_people(db, me, room_id, text: str = "") -> list:
     # Read a few more than are listed, since some may not be independent of the administrator; a search narrows it.
     candidates = query.order_by(User.username).limit(HAND_OVER_LISTED * 5).all()
     found = [u for u in candidates if _not_independent(db, me, u) is None][:HAND_OVER_LISTED]
-    inside = {r[0] for r in db.query(RoomMember.user_id).filter(RoomMember.room_id == room.id,
-                                                               RoomMember.user_id.in_([u.id for u in found])).all()}
-    return [{"id": str(u.id), "username": u.username, "email": u.email, "in_room": u.id in inside} for u in found]
+    return [{"id": str(u.id), "username": u.username, "email": u.email} for u in found]
 
 
 def overview(db, me) -> list:

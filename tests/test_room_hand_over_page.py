@@ -60,6 +60,8 @@ def test_the_list_of_every_room_hands_a_room_over_to_a_person_found_on_the_serve
     pick = _function(src, "pickHandOver")
     assert "api(`/admin/rooms/${enc(room.id)}/hand-over?q=${encodeURIComponent(" in pick
     assert "type = 'radio'" in pick
+    # Nothing of the room is shown of a person found, not whether they are in it.
+    assert "in_room" not in pick and "in the room" not in pick
     # An answer to an older search, or one that comes after the dialog closed, is dropped.
     assert "if (mine !== asked) return;" in pick and "asked += 1" in pick
 

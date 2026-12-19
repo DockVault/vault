@@ -1273,7 +1273,6 @@
                     radio.addEventListener('change', () => { choose.disabled = false; });
                     row.append(radio, el('span', null, p.username));
                     if (p.email) row.appendChild(el('span', 'text-secondary text-sm', p.email));
-                    if (p.in_room) row.appendChild(el('span', 'text-secondary text-sm', 'in the room'));
                     list.appendChild(row);
                 });
             };
