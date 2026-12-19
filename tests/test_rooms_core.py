@@ -3060,12 +3060,13 @@ def test_making_a_channel_answers_with_the_channel_made(deal, monkeypatch):
 
 # --------------------------------------------------------------------------- handing a room over is confirmed
 
-def test_handing_a_room_over_asks_the_password_and_any_second_factor_every_time(place, monkeypatch):
+def test_handing_a_room_over_asks_the_password_and_a_strong_second_factor_every_time(place, monkeypatch):
     """The route asks for the fixed step-up of its own before it changes anything, and only of someone who may hand
     the room over to that person: another account, a gone room and a person it may not go to are refused as before,
-    and not asked. A receipt of another action does not count. The step-up asks for the password every time and for
-    the second factor of an account that has one. Mutations: the guard dropped, asked after the change, or asked
-    before who may do it: caught."""
+    and not asked. A receipt of another action does not count. The step-up is a compliance step's: the password and a
+    TOTP code or a passkey every time, never an email code; an account with neither sets one up first. Mutations: the
+    guard dropped, asked after the change, or asked before who may do it, the policy back to the password and any
+    factor: caught."""
     from types import SimpleNamespace
     from fastapi import HTTPException
     from app.api import rooms_router as routes
@@ -3074,7 +3075,7 @@ def test_handing_a_room_over_asks_the_password_and_any_second_factor_every_time(
     from app.core import second_factor as sf
     from app.core import second_factor_actions as acts
     from app.core import second_factor_policy as pol
-    assert acts.fixed_policy("admin.room.hand_over") == pol.POLICY_PASSWORD_ALWAYS
+    assert acts.fixed_policy("admin.room.hand_over") == pol.POLICY_COMPLIANCE
     assert "admin.room.take_over" not in acts.FIXED_STEP_UP_ACTIONS
     w = place
     rid = _room(w)
@@ -3082,11 +3083,11 @@ def test_handing_a_room_over_asks_the_password_and_any_second_factor_every_time(
     sam = _person(w, "sam", role=m.RoleEnum.ADMIN, email="sam@vault.example")
     monkeypatch.setattr(admin_power, "administration_served_here", lambda: True)
     with w.factory() as db:
-        for method, passkeys, otp in ((None, 0, False), ("totp", 0, True), ("email", 0, True), (None, 1, True)):
+        for method, passkeys, otp in ((None, 0, False), ("totp", 0, True), ("email", 0, False), (None, 1, True)):
             monkeypatch.setattr(af, "active_factors",
                                 lambda db, uid, c=method, k=passkeys: af.ActiveFactors(code_method=c, passkeys=k))
             req, _ = fixed_step_up.requirement(db, _me(db, sam), "admin.room.hand_over")
-            assert (req["password"], req["otp"], req["must_enroll"]) == (True, otp, False), method
+            assert (req["password"], req["otp"], req["must_enroll"]) == (True, otp, not otp), method
     asked = []
 
     def consume(db, *, user, action, receipt, session_hash):
@@ -3151,6 +3152,8 @@ def test_the_hand_over_is_written_in_the_audit_log_as_a_warning(place, monkeypat
     sam = _person(w, "sam", role=m.RoleEnum.ADMIN, email="sam@vault.example")
     monkeypatch.setattr(admin_power, "administration_served_here", lambda: True)
     monkeypatch.setattr(sf, "consume_step_up_receipt", lambda db, **kw: kw["action"] == "admin.room.hand_over")
+    from app.core import active_factors as af
+    monkeypatch.setattr(af, "active_factors", lambda db, uid: af.ActiveFactors(code_method="totp", passkeys=0))
     monkeypatch.setattr(routes, "_charge", lambda *a, **k: None)
     monkeypatch.setattr(routes, "_nudge_room", lambda *a, **k: None)
     written = []

@@ -60,8 +60,9 @@ Rules that hold whatever the table says:
   else set or whose sign-in someone else changed in the last 14 days, and not one the administrator made, or an
   administrator they made or who made them one made. The people the page offers are only those. The
   administrator does not join the room and reads nothing of it; one who chooses themselves is refused and told that
-  reading a room needs an approved compliance case that names it (section 7). A hand-over asks for the administrator's
-  password every time, and their second factor when they have one; it is written in the audit log
+  reading a room needs an approved compliance case that names it (section 7). A hand-over is confirmed as a step of
+  compliance access is: the administrator's password and a TOTP code, a recovery code or a passkey, every time, never
+  an email code (an administrator with none of them sets one up first); it is written in the audit log
   (`room_handed_over`, a warning) and said in the room's General channel, naming the new admin. Before the hand-over
   an administrator made themselves a room's admin (`room_taken_over`); those audit rows and channel lines still read.
 

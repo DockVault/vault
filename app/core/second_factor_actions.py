@@ -112,9 +112,10 @@ FIXED_STEP_UP_ACTIONS: dict = {
     # time plus any second factor the account has enrolled, as for how long records are kept.
     "admin.chat.write": ("Change the chat, call and room settings", "password_always"),
     # An administrator handing a secure room over to one of the vault's own people (app/api/rooms_router.py,
-    # hand_over_room): that person reads its messages and files from then on. The password every time plus any second
-    # factor the account has enrolled.
-    "admin.room.hand_over": ("Hand a secure room over", "password_always"),
+    # hand_over_room): that person reads its messages and files from then on, so it is confirmed as a step of
+    # compliance access is (the compliance policy, below): the password and a TOTP code, a recovery code or a
+    # passkey, every time; never an email code, and an account with none of them sets one up first.
+    "admin.room.hand_over": ("Hand a secure room over", "compliance"),
 }
 
 # The steps of compliance access (app/api/compliance_router.py), each under the compliance policy: the password
