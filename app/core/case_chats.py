@@ -49,6 +49,13 @@ def asked(db, case) -> bool:
     return bool(items(db, case))
 
 
+def recorded(db, case) -> bool:
+    """Whether ``case`` has records of what it covers (compliance_case_chats): a narrowing leaves them, and while the
+    case's hold stands or waits they keep what they cover."""
+    from app.core.models import ComplianceCaseChat as C
+    return db.query(C.case_id).filter(C.case_id == case.id).first() is not None
+
+
 def grouped(chat_items) -> Dict[str, List[uuid.UUID]]:
     """{"person": [people], "room": [rooms]} of ``chat_items``."""
     out: Dict[str, List[uuid.UUID]] = {PERSON: [], ROOM: []}

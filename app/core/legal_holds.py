@@ -984,7 +984,7 @@ def undo_release(db, case, *, by, now: Optional[datetime] = None) -> int:
     The vaults' rows are locked FOR UPDATE first, as a placing locks them, then the rows of the conversations the
     case covers now or recorded before (its chats, and one a person it follows has left since), then the case's own
     records of what it covers (compliance_case_chats, which stand for a conversation deleted since: it has no row),
-    and the purge time is read again once they are: the purge leaves a vault, a conversation or a record so locked
+    a case narrowed to its vaults alone included (its records stay, and keep holding), and the purge time is read again once they are: the purge leaves a vault, a conversation or a record so locked
     for its next pass, and a purge that took one first has finished with it by then, so its time has come and the
     undo is refused (UNDO_TOO_LATE). A hold is never restored over kept rows, kept messages or files its
     conversations point at, that a purge has already taken."""
@@ -997,7 +997,9 @@ def undo_release(db, case, *, by, now: Optional[datetime] = None) -> int:
         raise HoldRefused("not_able", code=403)
     holds = last_release(db, case.id)
     _lock_vaults(db, [h.vault_id for h in holds])
-    chats = bool(holds) and case_chats.asked(db, case)
+    # A case narrowed to its vaults alone asks for no chats, but its records stay and the hold it restores keeps what
+    # they cover (kept_chats.purgeable): they are locked all the same.
+    chats = bool(holds) and (case_chats.asked(db, case) or case_chats.recorded(db, case))
     if chats:
         _lock_chats(db, case, records=True)
     at = max(now, utcnow())

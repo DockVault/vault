@@ -856,7 +856,9 @@ def _out_of_reach(w, how):
     it, the message was deleted and kept under a hold on bob's chats, the file was deleted and kept (a kept reference
     points at it); then the channel was deleted (``deleted``: its conversation gone, no row to lock), or bob, who
     never wrote in it, was taken out of it (``left``: the channel is no longer among his chats, only on the case's
-    record). The file, its stored bytes, the case."""
+    record), or the case, made active, was narrowed by its auditor to its vault alone (``narrowed``: it asks for no
+    chats now, and its record of the channel stays, and keeps it). The file, its stored bytes, the case."""
+    from app.core import cases
     from app.core import rooms as R
     terms, blob = _store(w, w.rvault, w.ada, "terms.pdf")
     mid = _post(w, w.ada, w.cid, [(w.rvault, terms)])
@@ -867,12 +869,20 @@ def _out_of_reach(w, how):
     with w.factory() as db:
         if how == "deleted":
             R.delete_channel(db, _me(db, w.ada), w.rid, w.cid)
-        else:
+        elif how == "left":
             R.remove_from_channel(db, _me(db, w.ada), w.rid, w.cid, w.bob)
+    if how == "narrowed":
+        with w.engine.begin() as c:
+            c.execute(text("UPDATE compliance_cases SET status = 'active' WHERE id = :k"), {"k": case})
+        with w.factory() as db:
+            k = db.get(m.ComplianceCase, case)
+            cases.narrow(db, k, by=db.get(m.User, k.auditor_id), chats=[])
+            db.commit()
+            assert not case_chats.asked(db, k)
     with w.factory() as db:
         whose = case_chats.subjects(db, db.get(m.ComplianceCase, case))
         assert w.cid not in {p[0] for p in case_chats._places(db, whose)}
-    assert _one(w, "SELECT count(*) FROM chat_conversations WHERE id = :c", c=w.cid) == (how == "left")
+    assert _one(w, "SELECT count(*) FROM chat_conversations WHERE id = :c", c=w.cid) == (how != "deleted")
     assert _one(w, "SELECT count(*) FROM compliance_case_chats WHERE case_id = :k AND conversation_id = :c",
                 k=case, c=w.cid) == 1
     assert (_kept(w, terms), blob.exists(), _kept_messages(w) >= 1) == ("deleted", True, True)
@@ -885,7 +895,7 @@ def _kept_messages(w):
                for t in ("held_chat_messages", "held_chat_texts", "held_chat_attachments"))
 
 
-@pytest.mark.parametrize("how", ["deleted", "left"])
+@pytest.mark.parametrize("how", ["deleted", "left", "narrowed"])
 def test_an_undo_that_read_its_time_before_the_purge_keeps_what_a_channel_left_or_deleted_kept(held, monkeypatch,
                                                                                                 how):
     """The channel is not among the chats the case follows now. The undo reads its time before the purge time and
@@ -937,7 +947,7 @@ def test_an_undo_that_read_its_time_before_the_purge_keeps_what_a_channel_left_o
     assert (_kept(w, terms), blob.exists(), _kept_messages(w)) == ("deleted", True, messages)
 
 
-@pytest.mark.parametrize("how", ["deleted", "left"])
+@pytest.mark.parametrize("how", ["deleted", "left", "narrowed"])
 @pytest.mark.parametrize("which", ["files", "messages"])
 def test_a_purge_that_took_what_a_channel_left_or_deleted_kept_first_leaves_the_undo_too_late(held, monkeypatch,
                                                                                                how, which):

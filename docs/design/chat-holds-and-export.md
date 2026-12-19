@@ -94,7 +94,8 @@ rule takes the vault's row itself. An approval, and an undo of a release, take t
 deletions, the vaults' rows (FOR UPDATE, in id order), the turn of who is in which conversation, and the rows of the
 conversations the case covers (FOR UPDATE, in id order). An undo also takes the conversations the case recorded that a
 person it follows has left since, and then the case's own records of what it covers (`compliance_case_chats`, FOR
-UPDATE), which stand for a conversation deleted since, which has no row to lock. Only then does an undo read the time it
+UPDATE), which stand for a conversation deleted since, which has no row to lock. It does so for a case narrowed to its
+vaults alone too: the narrowing leaves its records, and the hold it restores keeps what they cover. Only then does an undo read the time it
 judges by. The records come after the conversations and before the kept rows: the rules that write records (someone
 joins or leaves, a channel is made) take the turn first, so none of them waits on a record while holding what the undo
 wants. The purges of kept files and of kept messages take each vault, conversation and record with SKIP LOCKED and leave
