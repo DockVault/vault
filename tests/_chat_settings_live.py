@@ -2,7 +2,8 @@
 password again (admin.chat.write), and the vault takes ten such answers in five minutes from one person and address. A
 suite that changes several reaches that limit, so a refusal for it (429) is waited out, once, for as long as the answer
 says. A test whose change must be made quickly forgets the confirmations its administrator made before it
-(forget_step_ups)."""
+(forget_step_ups), and its reads of the call settings, which it reads until the change has taken effect
+(forget_call_config_reads)."""
 import os
 import subprocess
 import time
@@ -28,6 +29,27 @@ def forget_step_ups(admin) -> bool:
                            timeout=30)
         assert r.returncode == 0, r.stderr[:300]
     assert step_up_entries(user_id) == set(), "the administrator's step-up windows were not emptied"
+    return True
+
+
+def forget_call_config_reads(admin) -> bool:
+    """Forget the reads of the call settings ``admin``'s account has made toward their limit (30 a minute: its window
+    in the stack's cache; no other account's), so a wait for a change to take effect, which reads them until it has,
+    is not held up for up to a minute by the reads of the tests before. False where the stack has no cache container
+    to reach (a remote one)."""
+    user_id = (admin.user or {}).get("id")
+    assert user_id, "the administrator's account id is needed to find its window"
+    scan = ["docker", "exec", REDIS, "redis-cli", "--scan", "--pattern", f"*chat_call_config:{user_id}"]
+    found = subprocess.run(scan, capture_output=True, text=True, timeout=30)
+    if "No such container" in (found.stderr or ""):
+        return False
+    assert found.returncode == 0, found.stderr[:300]
+    for key in sorted({line.strip() for line in found.stdout.splitlines() if line.strip()}):
+        r = subprocess.run(["docker", "exec", REDIS, "redis-cli", "del", key], capture_output=True, text=True,
+                           timeout=30)
+        assert r.returncode == 0, r.stderr[:300]
+    left = subprocess.run(scan, capture_output=True, text=True, timeout=30)
+    assert left.returncode == 0 and not left.stdout.strip(), "the administrator's window was not emptied"
     return True
 
 

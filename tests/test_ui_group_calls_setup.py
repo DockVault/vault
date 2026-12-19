@@ -31,7 +31,7 @@ import time
 import pytest
 from playwright.sync_api import expect
 
-from _chat_settings_live import forget_step_ups, put_chat_setting
+from _chat_settings_live import forget_call_config_reads, forget_step_ups, put_chat_setting
 from conftest import ApiClient, BASE_URL, unique
 from test_api_calls import calls_on  # noqa: F401
 from test_api_group_calls import _set_group_calls, _wait_call_setting, group_calls_on  # noqa: F401
@@ -1084,9 +1084,9 @@ def test_video_calls_turned_off_during_a_video_call_the_next_offer_has_no_pictur
     server would refuse, and ada's answer neither: the pair connects, with sound, and the cameras stop. Offers made
     while the switches are being made go once they are made, and the server refuses those with a picture (the page
     then offers again without one): only offers and answers made after the switches count. So the switches must be
-    made before bob's page tries again, or the retry is not tested: the password confirmations counted before this
-    test are forgotten (at their limit a switch waits minutes), and the test fails if the switches still took
-    longer."""
+    made before bob's page tries again, or the retry is not tested: the password confirmations and the reads of the
+    call settings counted before this test are forgotten (at their limits a switch waits minutes, the wait for it to
+    take effect up to one), and the test fails if the switches still took longer."""
     ada, bob, _ = trio
     title, _ = _team(trio)
     errors = []
@@ -1118,6 +1118,7 @@ def test_video_calls_turned_off_during_a_video_call_the_next_offer_has_no_pictur
             assert time.monotonic() < end, "bob never offered"
             b.wait_for_timeout(100)
         forget_step_ups(admin)
+        forget_call_config_reads(admin)
         _set_call_video(admin, False)
         _set_screen_share(admin, False)
         took = time.monotonic() - lost[0]
