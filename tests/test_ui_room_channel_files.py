@@ -269,6 +269,36 @@ def test_room_files_as_an_overlay_and_as_a_phones_sheet(page: Page, people, erro
     assert errors == []
 
 
+def test_a_channel_opens_its_files_again_beside_it_never_as_a_phones_sheet(page: Page, people, errors):
+    """Left open, the room's files open again with the next channel on a wide screen. On a phone they stay closed
+    (the sheet would cover the conversation and its message box) and are still remembered as open."""
+    ada, ada_u = people("ada")
+    _bob, bob_u = people("bob")
+    room = _room(ada, bob_u, unique("Tern deal"))
+    _ok(ada.post(f"/rooms/{room['id']}/channels", json={"name": "Pricing", "people": []}))
+    remembered = "() => localStorage.getItem('dockvault.rooms.vault')"
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.goto("/")
+    page.evaluate("() => localStorage.setItem('dockvault.rooms.vault', 'open')")
+    _login(page, ada_u)
+    _open_room(page, room["name"])
+    expect(page.locator(PANEL)).to_be_visible()                             # beside the conversation
+
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.locator("#rooms-section .rooms-channel-item", has_text="Pricing").click()
+    expect(page.locator("#rooms-section .rooms-channel-item.active")).to_contain_text("Pricing")
+    expect(page.locator("#rooms-section .chat-vault-toggle")).to_have_attribute("aria-expanded", "false")
+    expect(page.locator(PANEL)).to_be_hidden()                              # no sheet over the conversation
+    expect(page.locator("#rooms-section .chat-input")).to_be_visible()
+    assert page.evaluate(remembered) == "open"
+
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.locator("#rooms-section .rooms-channel-item:not(.active)").click()
+    expect(page.locator(PANEL)).to_be_visible()                             # wide again: open with the channel
+    assert page.evaluate(remembered) == "open"
+    assert errors == []
+
+
 # --------------------------------------------------------------------------- files from the computer
 
 def test_a_file_from_the_computer_goes_up_only_at_send_under_a_free_name(page: Page, people, errors):

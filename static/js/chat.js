@@ -3491,7 +3491,8 @@
         let open = false;
         try { open = localStorage.getItem(CHANNEL_VAULT_KEY) === 'open'; } catch (_) { open = false; }
         forgetChannelPanel();               // the files of the channel shown, never the one before
-        setChannelPanel(view, parts, open && setting('attachments', true), true);
+        // Left open, it opens again beside the conversation, never as a phone's sheet over it (as in Chats).
+        setChannelPanel(view, parts, open && window.innerWidth > 760 && setting('attachments', true), true);
         view.channelLoading = loadChannelInfo(view);
         return view;
     }
