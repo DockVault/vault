@@ -2142,6 +2142,8 @@ HAND_OVER_PRIVILEGED = ("Hand the room over to someone who is not an administrat
 HAND_OVER_LOCKED = "That person's account is locked by an administrator."
 HAND_OVER_NEW_ACCOUNT = ("That person's account is less than 14 days old. Hand the room to someone else, or wait until "
                          "it is 14 days old.")
+HAND_OVER_UNKNOWN_AGE = ("When that person's account was made is not recorded, so it is taken as new. Hand the room to "
+                         "someone else.")
 HAND_OVER_PASSWORD_NOT_OWN = ("Someone else set that person's password, so they could sign in as them. The person "
                               "sets a password of their own first.")
 HAND_OVER_OPEN_LINK = ("Someone else made a password reset link for that person that is still open. Hand the room to "
@@ -2158,8 +2160,10 @@ HAND_OVER_TENURE = timedelta(days=14)
 PASSWORD_TAKEN_BACK = "password_reset_at_promotion"
 # What the picker says when it leaves people out (or finds nobody): never a bare "Nobody found".
 HAND_OVER_WHO = ("Only people you could not sign in as are listed: accounts at least 14 days old, with a password of "
-                 "their own or signing in only through your provider, whose sign-in no administrator changed in the "
-                 "last 14 days, and who are not administrators, auditors or locked.")
+                 "their own or signing in only through a provider, whose sign-in nobody else changed or linked to a "
+                 "provider in the last 14 days, with no reset link someone else made still open and no change to "
+                 "their sign-in waiting for approval; and not administrators, auditors, locked accounts or the room's "
+                 "admins already.")
 
 
 def _not_independent(db, me, target, now=None):
@@ -2182,8 +2186,11 @@ def _not_independent(db, me, target, now=None):
         return HAND_OVER_PRIVILEGED
     if admin_locked(target):
         return HAND_OVER_LOCKED
-    # An account whose making time is not known is treated as new: refused, never let through.
-    if target.created_at is None or target.created_at > now - HAND_OVER_TENURE:
+    # An account whose making time is not known is treated as new: refused, never let through, and told why (it
+    # would never turn 14 days old).
+    if target.created_at is None:
+        return HAND_OVER_UNKNOWN_AGE
+    if target.created_at > now - HAND_OVER_TENURE:
         return HAND_OVER_NEW_ACCOUNT
     if password_origin.is_set_by_other(target) and not _signs_in_only_through_a_provider(target):
         return HAND_OVER_PASSWORD_NOT_OWN

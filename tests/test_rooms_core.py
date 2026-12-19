@@ -2785,7 +2785,7 @@ def test_a_room_is_handed_only_to_someone_the_administrator_could_not_sign_in_as
         person("sue", days=1, created_by=None): R.HAND_OVER_NEW_ACCOUNT,                  # a sign-up
         person("pip", days=1, nobody_knows=True): R.HAND_OVER_NEW_ACCOUNT,               # a provider's first sign-in
         person("ned", days=13, created_by=sam): R.HAND_OVER_NEW_ACCOUNT,
-        person("nul", days=None): R.HAND_OVER_NEW_ACCOUNT,                                # of unknown age
+        person("nul", days=None): R.HAND_OVER_UNKNOWN_AGE,                                # of unknown age
         person("pam", password_set_by_other_at=now): R.HAND_OVER_PASSWORD_NOT_OWN,
         person("tak", nobody_knows=True): R.HAND_OVER_PASSWORD_NOT_OWN,        # nobody can type it, no provider
         link(person("lin"), zed): R.HAND_OVER_OPEN_LINK,
@@ -2931,6 +2931,11 @@ def test_the_hand_over_picker_reads_on_past_people_it_leaves_out_and_says_why(de
     assert answer["why"] == R.HAND_OVER_WHO and answer["left_out"] is False and len(answer["people"]) == 2
     assert charged == [(sam, R.CHANGE_LIMIT)]
     assert "could not sign in as" in R.HAND_OVER_WHO and "14 days" in R.HAND_OVER_WHO
+    # Its reasons are the rule's: changes by anyone else (not only an administrator), a provider only when the
+    # account signs in only through one, and the room's own admins, whom the picker leaves out too.
+    assert "nobody else changed" in R.HAND_OVER_WHO and "no administrator" not in R.HAND_OVER_WHO
+    assert "only through a provider" in R.HAND_OVER_WHO and "the room's admins" in R.HAND_OVER_WHO
+    assert "is not recorded" in R.HAND_OVER_UNKNOWN_AGE and "wait" not in R.HAND_OVER_UNKNOWN_AGE
 
 
 def test_a_line_written_when_an_administrator_took_a_room_over_still_reads(deal):
