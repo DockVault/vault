@@ -14,10 +14,12 @@
 """
 import base64
 import re
+import time
 
 import pytest
 from playwright.sync_api import Page, expect
 
+from _chat_settings_live import put_chat_setting
 from conftest import ApiClient, BASE_URL, unique
 
 pytestmark = pytest.mark.ui
@@ -117,8 +119,11 @@ def test_a_file_dropped_on_the_conversation_becomes_a_chip_before_any_vault_was_
     for outside in (".chat-rail", ".sidebar"):
         took = page.evaluate(DROP, [outside, "elsewhere.txt", None])
         assert took["over"] and took["drop"], (outside, took)
-    page.wait_for_timeout(800)
-    expect(page.locator(".chat-main .chat-chip")).to_have_count(1)
+    page.evaluate(DROP, [".chat-main .chat-scroll", "control.txt", None])     # a drop that counts, after them
+    control = page.locator(".chat-main .chat-chip", has_text="control.txt")
+    expect(control).to_be_visible(timeout=10000)
+    expect(page.locator(".chat-main .chat-chip")).to_have_count(2)
+    expect(control).not_to_have_class(re.compile(r"is-uploading"), timeout=15000)
     assert box.input_value() == "hello world"
     assert page.url == start
 
@@ -128,6 +133,62 @@ def test_a_file_dropped_on_the_conversation_becomes_a_chip_before_any_vault_was_
     expect(page.locator(".chat-main .chat-row.is-mine .chat-file-name", has_text="dropped.txt")).to_be_visible(
         timeout=15000)
     assert errors == []
+
+
+DROP_MANY = """([target, count]) => {
+    const dt = new DataTransfer();
+    for (let i = 1; i <= count; i++) dt.items.add(new File(['bytes ' + i], 'many-' + i + '.txt', {type: 'text/plain'}));
+    const at = document.querySelector(target);
+    at.dispatchEvent(new DragEvent('dragover', {bubbles: true, cancelable: true, dataTransfer: dt}));
+    at.dispatchEvent(new DragEvent('drop', {bubbles: true, cancelable: true, dataTransfer: dt}));
+}"""
+
+
+@pytest.fixture
+def attachments_back(admin):
+    yield
+    put_chat_setting(admin, "chat_attachments_enabled", True)
+
+
+def test_a_drop_is_refused_while_editing_or_with_files_turned_off_and_past_the_limit_says_so(
+        page: Page, pair, admin, errors, attachments_back):
+    ada, bob = pair
+    ada_c = _client(ada)
+    cid = _direct(_client(bob), ada)
+    _login(page, ada["_username"], ada["_password"])
+    _open_conversation(page, cid)
+    box = page.locator(".chat-main .chat-input")
+    box.fill("first")
+    box.press("Enter")
+    expect(page.locator(".chat-main .chat-row.is-mine .chat-receipt")).to_have_count(1, timeout=15000)
+
+    # While a message is edited: not offered, and nothing added.
+    box.press("ArrowUp")
+    expect(page.locator(".chat-composer-banner")).to_contain_text("Editing your message")
+    took = page.evaluate(DROP, [".chat-main .chat-scroll", "while-editing.txt", None])
+    assert took["veil"] is False, took
+    box.press("Escape")
+    expect(page.locator(".chat-composer-banner")).to_be_hidden()
+
+    # More files than a message carries: the first ones, and the page says how many.
+    page.evaluate(DROP_MANY, [".chat-main .chat-scroll", 12])
+    expect(page.locator(".toast", has_text="A message carries at most 10 files: 10 added.")).to_be_visible()
+    expect(page.locator(".chat-main .chat-chip")).to_have_count(10, timeout=15000)
+    expect(page.locator(".chat-main .chat-chip", has_text="while-editing.txt")).to_have_count(0)
+    expect(page.locator(".chat-main .chat-chip", has_text="many-11.txt")).to_have_count(0)
+
+    # Files turned off by an administrator: once the page knows, a drop is not offered.
+    assert put_chat_setting(admin, "chat_attachments_enabled", False).status_code == 200
+    end = time.monotonic() + 20                  # each web process reads a changed setting within its refresh interval
+    while time.monotonic() < end and ada_c.post(f"/chat/conversations/{cid}/files/check",
+                                                json={"files": [], "uploads": 1, "upload_bytes": 1}).status_code != 403:
+        time.sleep(1)
+    page.reload()
+    _open_conversation(page, cid)
+    took = page.evaluate(DROP, [".chat-main .chat-scroll", "files-off.txt", None])
+    assert took["veil"] is False, took
+    expect(page.locator(".chat-main .chat-chip")).to_have_count(0)
+    assert [e for e in errors if "403" not in e] == []
 
 
 def test_a_drag_that_starts_in_the_page_is_never_a_file(page: Page, pair, admin, errors):
@@ -149,12 +210,14 @@ def test_a_drag_that_starts_in_the_page_is_never_a_file(page: Page, pair, admin,
     assert thumb.evaluate("img => img.draggable") is False
 
     uploads = []
-    page.on("request", lambda r: uploads.append(r.url) if r.method == "POST" and "/uploads" in r.url else None)
+    started = re.compile(r"/vaults/[^/]+/uploads$")                      # an upload begun (not its parts or its end)
+    page.on("request", lambda r: uploads.append(r.url) if r.method == "POST" and started.search(r.url) else None)
     took = page.evaluate(DROP, [".chat-main .chat-scroll", "pixel.png", ".chat-main .chat-file-thumb"])
     assert took["veil"] is False, took                       # not offered as a drop
-    page.wait_for_timeout(1000)
-    expect(page.locator(".chat-main .chat-chip")).to_have_count(0)
-    assert uploads == []
+    page.evaluate(DROP, [".chat-main .chat-scroll", "control.txt", None])     # a drop that counts, after it
+    expect(page.locator(".chat-main .chat-chip", has_text="control.txt")).to_be_visible(timeout=10000)
+    expect(page.locator(".chat-main .chat-chip")).to_have_count(1)
+    assert len(uploads) == 1, uploads                        # the file from the computer, and nothing else
 
     # Nor by a vault's Files tab.
     page.click('.sidebar-item[data-section="vaults"]')
@@ -163,25 +226,34 @@ def test_a_drag_that_starts_in_the_page_is_never_a_file(page: Page, pair, admin,
     page.evaluate("""() => { const img = document.createElement('img'); img.id = 'from-the-page';
         document.body.appendChild(img); }""")
     page.evaluate(DROP, ["#vault-files-tab", "copied.png", "#from-the-page"])
-    page.wait_for_timeout(1500)
-    assert [i["name"] for i in ada_c.get(f"/vaults/{vault['id']}/files").json()["items"]] == ["pixel.png"]
-    assert uploads == []
+    page.evaluate(DROP, ["#vault-files-tab", "control.txt", None])           # a drop that counts, after it
+    names, end = [], time.monotonic() + 20
+    while time.monotonic() < end and "control.txt" not in names:
+        names = [i["name"] for i in ada_c.get(f"/vaults/{vault['id']}/files").json()["items"]]
+        time.sleep(0.5)
+    assert sorted(names) == ["control.txt", "pixel.png"], names
+    assert len(uploads) == 2, uploads                        # the two files from the computer only
     assert errors == []
 
 
 # --------------------------------------------------------------------------- the vault beside the conversation
 
-def _vault_with_a_folder(c, name, *, password=None):
+def _vault_with_a_folder(c, name, *, password=None, more=()):
     vault = c.create_vault(name=unique(name), password=password)
     headers = {"X-Vault-Password": password} if password else {}
     folder = c.post(f"/vaults/{vault['id']}/folders", json={"name": "Docs"}, headers=headers)
     assert folder.status_code in (200, 201), folder.text
     fid = folder.json()["folder"]["id"]
-    for name_, body in (("plan.txt", b"the plan"), ("secret.txt", b"not to be sent")):
-        up = c.post(f"/vaults/{vault['id']}/files", files=[("files", (name_, body, "text/plain"))],
+    for name_, body, mime in (("plan.txt", b"the plan", "text/plain"), ("secret.txt", b"not to be sent", "text/plain"),
+                              *more):
+        up = c.post(f"/vaults/{vault['id']}/files", files=[("files", (name_, body, mime))],
                     params={"folder_id": fid}, headers=headers)
         up.raise_for_status()
     return vault
+
+
+# A small PDF: with a picture, a file the page would open or draw if the panel asked.
+PDF = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n"
 
 
 VAULTS = re.compile(r".*/vaults$")
@@ -239,7 +311,8 @@ def _wait_delivered(c, cid, name):
 def test_the_vault_beside_the_conversation_on_a_wide_screen(page: Page, pair, errors):
     ada, bob = pair
     ada_c, bob_c = _client(ada), _client(bob)
-    projects = _vault_with_a_folder(ada_c, "Projects")
+    projects = _vault_with_a_folder(ada_c, "Projects",
+                                    more=(("site.png", PIXEL, "image/png"), ("terms.pdf", PDF, "application/pdf")))
     locked = ada_c.create_vault(name=unique("Locked"), password="Vault-Passw0rd!x")
     up = ada_c.post(f"/vaults/{locked['id']}/files", files=[("files", ("inside.txt", b"inside", "text/plain"))],
                     headers={"X-Vault-Password": "Vault-Passw0rd!x"})
@@ -268,6 +341,10 @@ def test_the_vault_beside_the_conversation_on_a_wide_screen(page: Page, pair, er
     panel.locator(".chat-picker-folder", has_text="Docs").click()
     row = panel.locator(".chat-vault-file", has_text="plan.txt")
     expect(row).to_be_visible()
+    expect(panel.locator(".chat-vault-file", has_text="site.png")).to_be_visible()  # a picture, drawn as a name
+    expect(panel.locator(".chat-vault-file", has_text="terms.pdf")).to_be_visible()
+    page.wait_for_timeout(500)
+    assert previews == []                                                        # the panel opens no file
     expect(panel.locator(".chat-vault-file", has_text="secret.txt").locator(".chat-vault-add")).to_be_disabled()
     expect(panel.locator(".chat-vault-file", has_text="secret.txt")).to_contain_text("password of its own")
     page.unroute(FILES)
@@ -299,6 +376,12 @@ def test_the_vault_beside_the_conversation_on_a_wide_screen(page: Page, pair, er
     _wait_delivered(bob_c, cid, "plan.txt")
     _wait_delivered(bob_c, cid, "inside.txt")
     assert previews == []                                                        # the panel opens no file
+
+    # Left open, it is open again next time, in place of the details.
+    page.reload()
+    _open_conversation(page, cid)
+    expect(page.locator("#chat-vault-panel")).to_be_visible()
+    expect(page.locator("#chats-section .chat-detail")).to_be_hidden()
 
     # Closed again, it leaves the details closed (the person chose the panel over them), and stays closed next time.
     panel.locator(".chat-vault-close").click()
@@ -460,8 +543,9 @@ def test_a_dragged_row_carries_nothing_but_a_token_and_a_forged_one_adds_nothing
             const at = document.querySelector('.chat-main .chat-scroll');
             at.dispatchEvent(new DragEvent('dragover', {bubbles: true, cancelable: true, dataTransfer: dt}));
             at.dispatchEvent(new DragEvent('drop', {bubbles: true, cancelable: true, dataTransfer: dt})); }""", forged)
-    page.wait_for_timeout(500)
-    expect(page.locator(".chat-main .chat-chip")).to_have_count(0)
+    page.evaluate(DROP, [".chat-main .chat-scroll", "control.txt", None])     # a drop that counts, after them
+    expect(page.locator(".chat-main .chat-chip", has_text="control.txt")).to_be_visible(timeout=10000)
+    expect(page.locator(".chat-main .chat-chip")).to_have_count(1)
     assert errors == []
 
 
