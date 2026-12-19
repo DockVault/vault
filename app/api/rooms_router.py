@@ -448,7 +448,9 @@ def create_channel(room_id: str, body: NewChannel, request: Request, current_use
            details={"conversation_id": str(conv.id), "internal_only": bool(conv.internal_only),
                     "people": len(rooms.channel_member_ids(db, conv.id))})
     _nudge_channel(db, conv.id, current_user)
-    return {"channels": rooms.channels(db, current_user, room_id)}
+    # ``made``: the page opens the channel it made by its id. The channel missing from the list it drew could be
+    # another manager's, made meanwhile, and the name typed is cleaned (spaces run together).
+    return {"channels": rooms.channels(db, current_user, room_id), "made": str(conv.id)}
 
 
 class ChannelChange(BaseModel):

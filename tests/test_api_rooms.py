@@ -199,7 +199,7 @@ def test_channels_reach_their_people_and_people_from_outside_reach_nothing_else(
     # A private channel by the manager from outside; an internal-only one they never see.
     made = _ok(eve.post(f"/rooms/{rid}/channels", json={"name": "Due diligence", "people": [bob_u["id"]]}))
     dd = [c for c in made["channels"] if c["title"] == "Due diligence"][0]
-    assert dd["channel"] == "private" and dd["room_id"] == rid
+    assert dd["channel"] == "private" and dd["room_id"] == rid and made["made"] == dd["id"]
     assert eve.post(f"/rooms/{rid}/channels", json={"name": "x", "internal_only": True}).status_code == 403
     staff = [c for c in _ok(ada.post(f"/rooms/{rid}/channels", json={"name": "Staff", "people": [bob_u["id"]],
                                                                     "internal_only": True}))["channels"]

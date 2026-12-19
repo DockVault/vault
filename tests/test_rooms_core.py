@@ -2563,6 +2563,22 @@ def test_a_closed_room_offers_no_channel_vault_to_make(place):
         assert db.query(m.Vault).filter(m.Vault.channel_id == seat).count() == 0
 
 
+def test_making_a_channel_answers_with_the_channel_made(deal, monkeypatch):
+    """The page opens the channel it made. It took the channel missing from the list it had drawn, which may be out
+    of date: another manager's channel, made since, could come first and be opened instead. The answer names the
+    channel made. Mutation: the answer without it: caught."""
+    from types import SimpleNamespace
+    from app.api import rooms_router as RR
+    w = deal
+    for name in ("_charge", "_audit", "_nudge_channel"):
+        monkeypatch.setattr(RR, name, lambda *a, **k: None)
+    with w.factory() as db:
+        out = RR.create_channel(str(w.rid), RR.NewChannel(name="Pricing   desk"), SimpleNamespace(), _me(db, w.ada), db)
+    with w.factory() as db:
+        (made,) = [c for c in R.channels(db, _me(db, w.ada), w.rid) if c["title"] == "Pricing desk"]
+    assert out["made"] == made["id"] and made["id"] in [c["id"] for c in out["channels"]]
+
+
 # --------------------------------------------------------------------------- taking a room over is confirmed
 
 def test_taking_a_room_over_asks_the_password_every_time(place, monkeypatch):

@@ -422,7 +422,20 @@ def test_a_manager_from_outside_is_offered_no_internal_only_channel(page: Page, 
     made = page.get_by_role("dialog", name="New channel")
     expect(made.get_by_label("Name of the channel")).to_be_visible()
     expect(made.get_by_label("Internal-only")).to_have_count(0)
-    # Typed with spaces the server runs together: the channel made is still the one opened.
+    # Typed with spaces the server runs together: the channel made is still the one opened. Another manager made a
+    # channel since the page drew its list, and a message reached it just as this one was made (it comes first in
+    # the answer's list): the one opened is still the one made here.
+    _channel(ada, rid, "Tally", people=[eve_u["id"]])
+
+    def a_message_reached_another_first(route):
+        if route.request.method != "POST":
+            route.continue_()
+            return
+        answer = route.fetch()
+        body = answer.json()
+        body["channels"].sort(key=lambda c: c["title"] != "Tally")
+        route.fulfill(response=answer, json=body)
+    page.route(re.compile(r".*/rooms/[^/?]+/channels$"), a_message_reached_another_first)
     made.get_by_label("Name of the channel").fill("Ours   by the  quay")
     made.get_by_role("button", name="Make the channel").click()
     expect(page.locator(".rooms-channel-item.active")).to_contain_text("Ours by the quay")
