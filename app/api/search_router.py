@@ -7,12 +7,14 @@ reached (503). A name typed for people is charged on the lookup's limits too, pe
 chat's search would look anyone up for it (search.people_would_look); past those, or while the limiter cannot answer
 for them, the answer leaves people out and says so (``people_limited``) and still names the caller's channels, which
 look nobody up. Every answer of the route itself comes no sooner than the lookup's least time, found or not (a
-missing or refused session is answered before the route runs). Nothing is written to the audit log.
+missing or refused session is answered before the route runs). The reading and the opening of titles run off the
+event loop. Nothing is written to the audit log.
 """
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.api.user_management_api import get_current_user
 from app.core import search as search_core
@@ -57,8 +59,8 @@ async def search(request: Request, q: str = Query("", max_length=search_core.MAX
                     raise
                 limited = True
             else:
-                people = chat.search_people(db, current_user, text)
-        channels = search_core.channels(db, current_user, text)
+                people = await run_in_threadpool(chat.search_people, db, current_user, text)
+        channels = await run_in_threadpool(search_core.channels, db, current_user, text)
         return {"people": people, "channels": channels, "people_limited": limited}
     finally:
         # Answered no sooner than the lookup's least time, found or not, refused or not.

@@ -12,10 +12,12 @@
   * the route: refused (403) as the core says; charged on the chat's own search limit (429 past it, 503 while the
     limiter cannot be reached, in the search's own words) and, for a name the chat's search would look up, on the
     lookup's limits per account and per address, past which people are left out (people_limited) and the channels
-    still answered; every answer (a refusal too) no sooner than the lookup's least time; nothing in the audit log.
+    still answered; every answer (a refusal too) no sooner than the lookup's least time; the reading off the event
+    loop; nothing in the audit log.
 
 tests/test_api_search.py exercises the route on the running app; tests/test_ui_search.py the box in a browser.
 """
+import threading
 import uuid
 
 import pytest
@@ -129,6 +131,7 @@ def limits(monkeypatch):
         down = False
         down_for = set()
         waited = 0
+        loop_thread = None
 
     def check(identifier, limit, window, prefix="rate_limit", fail_open=True, entry_id=None):
         assert fail_open is False                                    # every charge here fails closed
@@ -139,6 +142,7 @@ def limits(monkeypatch):
 
     async def wait(started):
         L.waited += 1
+        L.loop_thread = threading.get_ident()
 
     monkeypatch.setattr(rl.rate_limiter, "check_rate_limit", check)
     monkeypatch.setattr(C, "answer_no_sooner", wait)
@@ -373,6 +377,18 @@ def test_while_the_limiter_cannot_be_reached_the_route_answers_503_in_its_own_wo
     assert out.detail == search_router.UNAVAILABLE                   # a guest with no chat is not told of the chat
     out = _route(box, box.eve, "general")
     assert isinstance(out, HTTPException) and out.detail == "Search is temporarily unavailable."
+
+
+def test_the_reading_runs_off_the_event_loop(box, limits, monkeypatch):
+    w = box
+    threads = []
+    real_people, real_channels = chat.search_people, S.channels
+    monkeypatch.setattr(chat, "search_people",
+                        lambda *a, **k: threads.append(threading.get_ident()) or real_people(*a, **k))
+    monkeypatch.setattr(S, "channels", lambda *a, **k: threads.append(threading.get_ident()) or real_channels(*a, **k))
+    assert _route(w, w.ada, "bo")["people"]
+    assert len(threads) == 2 and limits.loop_thread is not None
+    assert limits.loop_thread not in threads
 
 
 def test_a_search_writes_nothing_to_the_audit_log(box, limits):

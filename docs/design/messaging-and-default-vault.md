@@ -180,8 +180,8 @@ nor the rooms serve. Each search is charged on the chat's search limit (the same
 it 429, and while the limiter cannot be reached 503. A name typed for people is charged on the lookup's limits too,
 per account and per address, when the chat's search would look anyone up for it (not for one character where it
 needs two); past those the answer leaves people out (`people_limited`, and the box says so) and still names the
-channels. Every answer of the route itself comes no sooner than the lookup's least time.
-Nothing is written to the audit log, and the access log drops the query's value. A
+channels. Every answer of the route itself comes no sooner than the lookup's least time; the reading and the opening
+of titles run off the event loop. Nothing is written to the audit log, and the access log drops the query's value. A
 person found opens a small card (their name, whether the chat shows them online, Message, and Call where calls are
 on); a channel opens its room on it.
 
