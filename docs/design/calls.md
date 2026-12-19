@@ -130,7 +130,7 @@ white square drawn on the picture as each was heard:
 The square is drawn a few hundredths of a second after its sound is heard, so each of these offsets is that much too
 large (the "kept in step" figure, which would be nothing, shows by how much). The voice keeps its own stream: a voice
 held back is what people heard on a slow upload, and a picture about a twentieth of a second further behind its sound
-there is the price.
+there is the price. Put plainly: on a weak link, the voice can run about 0.1 s ahead of the picture.
 
 ## 3. Decisions taken on the owner's behalf
 
