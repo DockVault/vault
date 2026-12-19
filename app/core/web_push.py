@@ -22,8 +22,9 @@ What this module holds:
   (looked up where the connection is made, so a name that answers a public address to one lookup and a private one
   to the next reaches nothing), no redirect followed, the whole call (the name's lookups included) under one short
   deadline, the answer read to a small cap and thrown away; a service that asks the vault to wait (429) says how
-  long, and the caller waits that long before that host again. The outbound connection is the single sign-on client's (app/services/oidc_client.py),
-  which already holds those rules.
+  long, and the caller waits that long before that host again. The outbound connection is the single sign-on
+  client's (app/services/oidc_client.py), which already holds those rules; behind an HTTPS proxy named in the
+  environment the connection is to the proxy, which looks the service's name up itself.
 
 app/core/push_notices.py decides who gets which notice; this module never reads the database.
 """

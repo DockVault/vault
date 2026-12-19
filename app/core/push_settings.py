@@ -4,7 +4,9 @@ setting on Settings, Chats and rooms, with its audit row, the deployment's lock 
 - ``push_notices_enabled`` (on by default): whether a person may turn on notices on a device, which the vault then
   sends through that browser's push service, outside the deployment's network. Off: no device can turn them on, the
   vault contacts no push service, and every device's permission is deleted (at the change, and by the pruner while
-  it stays off). Turning it on again sends nothing until each person turns notices on again on each device.
+  it stays off). Turned on again, a browser that still holds its subscription gives it again at the same person's
+  next sign-in or page load there (their consent and the browser's permission stand); every other device needs
+  notices turned on again.
 
 The personal profile leaves it as it is: rooms and calls are off there, so only the chat's notices are sent.
 """
@@ -27,8 +29,9 @@ registry.register(registry.SettingSpec(
           "Each notice goes from this server to the push service of the person's browser (Google, Mozilla, Apple "
           "or Microsoft), encrypted so that the service cannot read it: it sees that this vault (its address) sent a "
           "notice to that browser, when, and how urgent it was (an incoming call is urgent and kept only while it "
-          "rings). A notice names who wrote or called, never what was written; a secure room's names nothing. Off: no device can turn notices on, this server contacts no push service, and every "
-          "device's permission is deleted."),
+          "rings). A notice names who wrote or called, never what was written; a secure room's names nothing. "
+          "Off: no device can turn notices on, this server contacts no push service, and every device's "
+          "permission is deleted."),
     step_up=STEP_UP))
 
 

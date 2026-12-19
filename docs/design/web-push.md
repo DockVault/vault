@@ -56,8 +56,9 @@ Microsoft's for Edge on Windows).
 
 ## 3. How it works
 
-**The subscription** (`push_subscriptions`, app/core/models.py). The browser's push address (`endpoint`) and its two
-public values (`p256dh`, the browser's P-256 key; `auth`, a 16-byte secret) are kept for the person, tied to the
+**The subscription** (`push_subscriptions`, app/core/models.py). The browser's push address (`endpoint`), its public
+key (`p256dh`, a P-256 point) and the 16-byte secret it shares only with this server (`auth`) are kept for the
+person, tied to the
 sign-in they were given in (`session_id`, a foreign key with ON DELETE CASCADE, as is `user_id`), with `until`, the
 end of that sign-in's token, and whether the sign-in had a second factor. Past `until` the sign-in cannot be resumed
 without the password (a renewal needs a token still in force), so the device gets nothing more; each renewal ("Stay
@@ -92,9 +93,10 @@ fixed by the standards (P-256, AES-128): the notice protects only a name and a f
 
 **The sending key.** Derived from `ENCRYPTION_KEY` with HKDF-SHA256 under a label of its own ("dockvault web push vapid
 v1"): no new setting and nothing new to back up. It is in every backup of `.env` (`dockvault.py backup` keeps `.env`,
-restore puts it back), so a restore keeps every device's subscription working; a deployment that changed
-`ENCRYPTION_KEY` (never supported on data) would have every device subscribe again at its next sign-in. The private
-key is never written anywhere or logged.
+restore puts it back), so a restore keeps every device's subscription working. A deployment that changed
+`ENCRYPTION_KEY` (never supported on data) stops every device's notices: at the person's next sign-in the page sees a
+subscription made for another key and only turns it off, and each person turns notices on again. The private key is
+never written anywhere or logged.
 
 **Where a notice may go** (the rule, before storing and again at every send):
 
@@ -103,8 +105,12 @@ key is never written anywhere or logged.
   `web.push.apple.com`, a subdomain of `push.apple.com`, a subdomain of `notify.windows.com`;
 - at send time the name must resolve to public addresses only, checked again as the connection is made (so a name
   that changes its answer between the check and the connection is refused), the connection follows no redirect (a 3xx
-  deletes the device), the whole send ends within 8 seconds, and at most 4 KB of the answer is read. This is the same
-  connection the single sign-on client uses (app/services/oidc_client.py).
+  deletes the device), the whole send ends within 8 seconds, the lookups of the name included (they run on a thread
+  of their own, so one that hangs costs no more; nothing is posted once the time is up), and at most 4 KB of the
+  answer is read. This is the same connection the single sign-on client uses (app/services/oidc_client.py).
+- behind an HTTPS proxy named in the environment (`HTTPS_PROXY`), the connection is to the proxy, which looks the
+  service's name up itself; the server still looks it up first and refuses a private answer, so it must be able to
+  resolve those names.
 
 **What ends a subscription.** A sign-out on the device (`/auth/sign-out`, `/api/logout`); any revocation of the
 account's sessions (`_revoke_sessions`: sign-out everywhere, an administrator's lock, a deactivation, a password reset
@@ -133,8 +139,12 @@ data inventory and the README name it, and an administrator can turn it off for 
 
 ## 5. Decisions and limits
 
-- A ring that was answered elsewhere leaves the incoming call's notice standing until it is dismissed or replaced by
-  "Missed call": a silent push to close it is not possible (Safari ends a subscription that receives silent pushes).
+- A ring answered or declined elsewhere is not closed (a push that shows nothing is not possible: Safari ends a
+  subscription that receives one); its notice is replaced, under the same tag and without a sound, by "Answered on
+  another device" or "Declined on another device" (section 2).
+- Kept as built: a guest of a secure room may turn notices on like anyone; the room's notices name nothing. An
+  automatic lock after wrong passwords ends no session, so it ends no notices (otherwise anyone could silence a
+  person's notices by typing wrong passwords).
 - A notice is a hint: a full queue, a service that does not answer, or a server without the internet loses it, and
   nothing else changes.
 - The "in front" mark counts a page that is visible and has the focus; a page that goes to the background says so at

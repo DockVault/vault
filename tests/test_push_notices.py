@@ -1091,8 +1091,9 @@ def test_the_marks_of_a_calls_notices_last_only_as_long_as_the_call(push):
     for k, t in w.redis.keys.items():
         part = k.split(":")
         lives[part[1] + (":" + part[2] if part[1] == "once" else "")] = round(t - w.redis.now)
-    assert lives == {"once:ring": pn.ONCE_RING_SECONDS, "once:missed": pn.ONCE_END_SECONDS, "rang": pn.ONCE_RING_SECONDS,
-                     "group": pn.GROUP_START_EVERY, "once:group_missed": pn.ONCE_END_SECONDS}
+    assert lives == {"once:ring": pn.ONCE_RING_SECONDS, "once:missed": pn.ONCE_END_SECONDS,
+                     "rang": pn.ONCE_RING_SECONDS, "group": pn.GROUP_START_EVERY,
+                     "once:group_missed": pn.ONCE_END_SECONDS}
     assert pn.ONCE_RING_SECONDS >= pn.TTL_RING and max(lives.values()) <= 300
 
 
@@ -1241,6 +1242,13 @@ def test_the_readme_and_the_data_inventory_name_the_push_services_the_vault_send
     root = Path(__file__).resolve().parents[1]
     readme = (root / "README.md").read_text(encoding="utf-8")
     inventory = (root / "docs" / "data-inventory.md").read_text(encoding="utf-8")
-    for host in ("fcm.googleapis.com", "updates.push.services.mozilla.com", "push.apple.com", "notify.windows.com"):
-        assert host in readme and host in inventory, host
+    design = (root / "docs" / "design" / "web-push.md").read_text(encoding="utf-8")
+    # Every host the rule lets a notice go to, as the rule writes it (a leading dot: any name under it).
+    for host in wp.BUILT_IN_HOSTS:
+        name = host.lstrip(".*")
+        for text, where in ((readme, "README.md"), (inventory, "the data inventory"), (design, "the design note")):
+            assert f"`{name}`" in text or f"`*.{name}`" in text or f"of `{name}`" in text, (host, where)
     assert "push_subscriptions" in inventory
+    # The browser's auth value is a secret it shares with this server, not a public key.
+    (row,) = [line for line in inventory.splitlines() if line.startswith("| `push_subscriptions`")]
+    assert "16-byte secret it shares only with this deployment (`auth`)" in row and "public keys" not in row

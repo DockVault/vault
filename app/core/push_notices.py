@@ -31,9 +31,9 @@ token ends, moved forward at each renewal ("Stay signed in"), never past the sig
 MOST_PER_PERSON per person (the oldest goes). A device whose push service answers 404 or 410 is deleted. While the
 administrator's switch (app/core/push_settings.py) is off nothing is sent and every device is deleted.
 
-"In front of them": a page that is visible and has the focus says so every HERE_EVERY seconds (POST /push/here),
-and says when it stops (DELETE /push/here); the mark lives in the cache for HERE_TTL seconds. It is never shown to
-anyone, and is kept whether or not the person shows when they are online in the chat. While the cache cannot be
+"In front of them": a page that is visible and has the focus says so every HERE_EVERY seconds (POST /push/here), and
+says when it stops (the same, with here false); the mark lives in the cache for HERE_TTL seconds. It is never shown
+to anyone, and is kept whether or not the person shows when they are online in the chat. While the cache cannot be
 read, nobody counts as in front of a page, and the notice is sent. A missed call is sent whatever the pages.
 
 No audit row per notice; nothing about a notice is logged but a count of failures by kind.

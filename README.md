@@ -841,13 +841,16 @@ From 0.40.0 a person can turn on notices of missed calls and new messages for ea
 sent until a person turns notices on for a device, and only while that sign-in lasts, also with the vault closed:
 until its session ends (the session timeout), and longer each time the person chooses **Stay signed in** when an open
 page warns that the session ends, up to the **Stay signed in for at most** limit. A session that has ended cannot be
-resumed without the password, so its notices stop; signing out turns them off for that device. On an iPhone or iPad, the vault must first be added to the Home Screen (iOS 16.4 or later). A notice
-says who wrote or called (or nobody, where the person hides names), never what was written; a secure room's notice
-names nothing.
+resumed without the password, so its notices stop; signing out turns them off for that device. On an iPhone or
+iPad, the vault must first be added to the Home Screen (iOS 16.4 or later). A notice says who wrote or called (or
+nobody, where the person hides names), never what was written; a secure room's notice names nothing.
 
 **An outbound request to a third party.** Each notice goes from your server to the push service of the person's
-browser: Google (`fcm.googleapis.com`), Mozilla (`updates.push.services.mozilla.com`), Apple (`*.push.apple.com`)
-or Microsoft (`*.notify.windows.com`); the server contacts no other host for them and follows no redirect. The notice
+browser: Google (`fcm.googleapis.com`), Mozilla (`updates.push.services.mozilla.com`,
+`push.services.mozilla.com`), Apple (`web.push.apple.com` and other `*.push.apple.com`) or Microsoft
+(`*.notify.windows.com`); the server contacts no other host for them, follows no redirect, refuses a name that
+answers a private address, and gives each send 8 seconds in all, the name lookups included. Behind an HTTPS proxy
+named in the environment, the proxy looks the service's name up; the server still resolves it first. The notice
 is encrypted to keys only that browser holds, so the service cannot read it: it sees your server's address, that it
 sent a notice to that browser, when, how urgent it is, and its size, which is always the same. The server must be
 able to reach those services over HTTPS; without the internet, notices do not arrive and everything else works.
@@ -857,8 +860,8 @@ push service. What is kept for each device is in the [data inventory](docs/data-
 [docs/design/web-push.md](docs/design/web-push.md).
 
 The key that signs the notices is derived from `ENCRYPTION_KEY`, so it is in every backup of `.env` and a restore
-keeps the devices' notices working. Set `ALLOWED_HOSTS` (its first entry is the address sent to the push services
-as the vault's contact).
+keeps the devices' notices working; a changed `ENCRYPTION_KEY` stops them, and each person turns them on again. Set
+`ALLOWED_HOSTS` (its first entry is the address sent to the push services as the vault's contact).
 
 ## Upgrading
 
