@@ -5,7 +5,11 @@
     all of it from the model;
   * the lock: a file pointed at cannot be deleted between the check and the message's commit; a file deleted there
     anyway (a lock let go, or a Chats file, which takes none) answers as no such file, never as a server error;
-  * what a legal hold keeps: a reference deleted with its message for everyone is kept with the file it pointed at.
+  * what a legal hold keeps: a reference deleted with its message for everyone is kept with the file it pointed at,
+    a case that covers the room's vaults and its channels opens the file (one deleted under the hold too, by the id
+    the row kept), one that covers the channels alone names it and says why it is not opened, and the case's dates
+    are the file's own;
+  * the export's text names a referenced file by its id.
 
 tests/test_chat_references.py holds the rest offline. Run: `pytest tests/test_chat_references_pg.py`.
 """
@@ -16,6 +20,7 @@ import socket
 import subprocess
 import time
 import uuid
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -34,6 +39,9 @@ from test_rooms_core import _me, _own_vault, deal, place  # noqa: E402,F401
 
 from app.api import api_server as api  # noqa: E402
 from app.core import audit_privacy, data_requirements, database, one_at_a_time  # noqa: E402
+from app.core import case_access as ca  # noqa: E402
+from app.core import case_chat_access as cca  # noqa: E402
+from app.core import case_export as ce  # noqa: E402
 from app.core import chat  # noqa: E402
 from app.core import kept_chats as kc  # noqa: E402
 from app.core import kept_tables as kt  # noqa: E402
@@ -42,7 +50,6 @@ from app.core import settings_registry, surfaces  # noqa: E402
 from app.core.config import settings  # noqa: E402
 
 pytestmark = [pytest.mark.unit, pytest.mark.docker]
-
 
 _PG_NAME = "dvhx-pg-chatrefs-" + secrets.token_hex(4)
 _PG_PW = secrets.token_hex(16)
@@ -165,6 +172,7 @@ def _indexes(w):
 
 
 # --------------------------------------------------------------------------- the start
+
 def test_the_start_widens_an_older_installs_attachments_once_and_the_kept_tables_still_check(world):
     w = world
     ours = {"idx_chat_attachment_sent_file", "idx_held_chat_attachments_sent_file_id"}
@@ -206,6 +214,7 @@ def test_the_start_widens_an_older_installs_attachments_once_and_the_kept_tables
 
 
 # --------------------------------------------------------------------------- the lock
+
 def test_a_file_pointed_at_cannot_be_deleted_until_its_message_is_written(channel, monkeypatch):  # noqa: F811
     w = channel
     refused = []
@@ -282,6 +291,7 @@ def test_a_chats_file_deleted_before_its_message_is_written_is_not_there(place, 
 
 
 # --------------------------------------------------------------------------- what a hold keeps, what a case reads
+
 def _case(w, *, rooms=(), people=(), vaults=(), held=(), files_from=None):
     """An active case over the chats of ``rooms`` and ``people``, with the vaults it reads, a hold standing on
     ``held``, written as an approval leaves them."""
@@ -313,6 +323,16 @@ def _cover(w, case_id, conversation_id, through_id, through):
         db.commit()
 
 
+def _read(w, case_id, conversation_id):
+    """The conversation's messages as the case reads them, and as its export writes them in text."""
+    now = ca.utcnow()
+    with w.factory() as db:
+        case = db.get(m.ComplianceCase, case_id)
+        spans = cca.parts(db, case, conversation_id)[conversation_id]
+        rows = cca.shown(db, case, cca.read_rows(db, case, conversation_id, spans, now), now)
+    return [r for r in rows if r["kind"] == "text"], "".join(ce.message_text(r) for r in rows)
+
+
 def test_a_reference_deleted_under_a_hold_is_kept_with_the_file_it_pointed_at(channel):  # noqa: F811
     w = channel
     case = _case(w, rooms=[w.rid], held=[w.cvault])
@@ -325,3 +345,67 @@ def test_a_reference_deleted_under_a_hold_is_kept_with_the_file_it_pointed_at(ch
         kept = c.execute(text("SELECT state, holder_id, vault_id, file_id, sent_file_id FROM held_chat_attachments "
                               "WHERE message_id = :m"), {"m": mid}).all()
     assert [tuple(k) for k in kept] == [("ref", w.ada, w.cvault, w.deck, w.deck)]
+
+
+def test_a_case_opens_a_referenced_file_where_it_covers_the_rooms_vaults(channel):  # noqa: F811
+    """Its vaults and its channels: the file opens, and the export's text names it by its id. Its channels alone:
+    the name and the size, and why it is not opened."""
+    w = channel
+    both = _case(w, rooms=[w.rid], vaults=[w.cvault, w.rvault])
+    chats_only = _case(w, rooms=[w.rid])
+    for case in (both, chats_only):
+        _cover(w, case, w.cid, w.rid, "room")
+    _post(w, w.ada, w.cid, [(w.cvault, w.deck), (w.rvault, w.terms)])
+    (said,), written = _read(w, both, w.cid)
+    assert [(f["name"], f["size"], f["vault_id"], f["file_id"], f["not_opened"]) for f in said["files"]] == [
+        ("deck.pdf", 5, str(w.cvault), str(w.deck), None), ("terms.pdf", 5, str(w.rvault), str(w.terms), None)]
+    assert f"    file: deck.pdf (5 bytes), file id {w.deck}\n" in written
+    (said,), written = _read(w, chats_only, w.cid)
+    assert [(f["name"], f["size"], f["file_id"], f["not_opened"]) for f in said["files"]] == [
+        ("deck.pdf", 5, None, cca.NOT_OPENED_VAULT), ("terms.pdf", 5, None, cca.NOT_OPENED_VAULT)]
+    assert "    file: deck.pdf (5 bytes) (Not opened: not in a vault the case covers)\n" in written
+
+
+def test_a_file_deleted_under_a_hold_opens_by_the_id_its_reference_kept(channel):  # noqa: F811
+    w = channel
+    case = _case(w, rooms=[w.rid], vaults=[w.cvault], held=[w.cvault])
+    _cover(w, case, w.cid, w.rid, "room")
+    mid = _post(w, w.ada, w.cid, [(w.cvault, w.deck)])
+    with w.engine.begin() as c:
+        c.execute(text("DELETE FROM files WHERE id = :f"), {"f": w.deck})
+    assert [(r.file_id, r.sent_file_id) for r in _rows(w, message_id=mid)] == [(None, w.deck)]
+    assert _one(w, "SELECT count(*) FROM held_files WHERE id = :f", f=w.deck) == 1
+    (said,), _written = _read(w, case, w.cid)
+    assert [(f["vault_id"], f["file_id"], f["not_opened"]) for f in said["files"]] == [
+        (str(w.cvault), str(w.deck), None)]
+
+
+def test_a_chats_file_deleted_under_a_hold_opens_by_the_id_its_row_kept(place, monkeypatch):  # noqa: F811
+    w = place
+    cid, vault, fid = _team(w, monkeypatch, w.ada, w.bob)
+    case = _case(w, people=[w.ada], vaults=[vault], held=[vault])
+    _cover(w, case, cid, w.ada, "person")
+    with w.factory() as db:
+        mid = chat.post(db, _me(db, w.ada), cid, "terms", files=[(vault, fid)]).message.id
+    with w.engine.begin() as c:
+        c.execute(text("DELETE FROM files WHERE id = :f"), {"f": fid})
+    (source,) = _rows(w, message_id=mid, state="source")
+    assert (source.file_id, source.sent_file_id) == (None, fid)
+    (said,), _written = _read(w, case, cid)
+    assert [(f["name"], f["vault_id"], f["file_id"], f["not_opened"]) for f in said["files"]] == [
+        ("terms.pdf", str(vault), str(fid), None)]
+
+
+def test_a_file_from_before_the_cases_dates_is_named_and_not_opened(channel):  # noqa: F811
+    """The file is judged by its own upload and change times, not by when the message pointing at it was written."""
+    w = channel
+    old = datetime.utcnow() - timedelta(days=30)
+    with w.engine.begin() as c:
+        c.execute(text("UPDATE files SET created_at = :t, updated_at = :t WHERE id = :f"), {"t": old, "f": w.deck})
+    case = _case(w, rooms=[w.rid], vaults=[w.cvault, w.rvault], files_from=datetime.utcnow() - timedelta(days=1))
+    _cover(w, case, w.cid, w.rid, "room")
+    _post(w, w.ada, w.cid, [(w.cvault, w.deck), (w.rvault, w.terms)])
+    (said,), written = _read(w, case, w.cid)
+    assert [(f["name"], f["file_id"], f["not_opened"]) for f in said["files"]] == [
+        ("deck.pdf", None, "Not opened: outside the case's dates"), ("terms.pdf", str(w.terms), None)]
+    assert "    file: deck.pdf (5 bytes) (Not opened: outside the case's dates)\n" in written

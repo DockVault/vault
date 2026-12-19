@@ -339,8 +339,50 @@ def test_a_file_sent_is_named_and_opened_only_where_the_case_covers_its_vault(db
     page = _read(db, talk.case, people.uma, talk.conv)["messages"]
     assert page[0]["files"] == []
     assert page[1]["files"] == [{"name": "terms.pdf", "mime": "application/pdf", "size": 5,
-                                 "vault_id": str(people.v1.id), "file_id": str(hers.id)}]
-    assert [(f["name"], f["vault_id"], f["file_id"]) for f in page[2]["files"]] == [("only his.pdf", None, None)]
+                                 "vault_id": str(people.v1.id), "file_id": str(hers.id), "not_opened": None}]
+    assert [(f["name"], f["vault_id"], f["file_id"], f["not_opened"]) for f in page[2]["files"]] == [
+        ("only his.pdf", None, None, cca.NOT_OPENED_VAULT)]
+
+
+def test_a_file_the_case_does_not_open_says_why(db, people):  # noqa: F811
+    """Outside the case's dates (judged by the file's own upload and change times, not the message's), outside the
+    folders it covers, not in a vault it covers; when copies of one file fail for different reasons, the most telling
+    is said, and a file the case opens says nothing. A copy that never arrived has nothing to say."""
+    import json
+    folder = m.Folder(id=uuid.uuid4(), vault_id=people.v2.id, name="Board")
+    db.add(folder)
+    db.commit()
+    old = NOW - timedelta(days=30)
+    early = m.File(id=uuid.uuid4(), vault_id=people.v1.id, name="early.pdf", size_bytes=5, storage_path="a",
+                   created_at=old, updated_at=old)
+    loose = m.File(id=uuid.uuid4(), vault_id=people.v2.id, name="loose.pdf", size_bytes=5, storage_path="b")
+    filed = m.File(id=uuid.uuid4(), vault_id=people.v2.id, folder_id=folder.id, name="filed.pdf", size_bytes=5,
+                   storage_path="c")
+    his = m.File(id=uuid.uuid4(), vault_id=people.v3.id, name="his.pdf", size_bytes=5, storage_path="d")
+    db.add_all([early, loose, filed, his])
+    db.commit()
+    conv = _talk(db, people.olga, people.otto)
+    msg = _say(db, conv, people.olga, "files")
+    rows = [(people.olga, early, "source", 0), (people.olga, loose, "source", 1), (people.olga, filed, "source", 2),
+            (people.olga, his, "source", 3), (people.otto, early, "delivered", 3), (people.otto, his, "source", 4),
+            (people.olga, filed, "delivered", 4), (people.otto, None, "pending", 5)]
+    for holder, f, state, position in rows:
+        a = m.ChatAttachment(id=uuid.uuid4(), message_id=msg.id, holder_id=holder.id, size_bytes=5, state=state,
+                             position=position, vault_id=f.vault_id if f else None, file_id=f.id if f else None)
+        a.enc_meta = chat.seal(a.id, json.dumps({"name": f"{position}.pdf", "mime": "application/pdf"}), "meta")
+        db.add(a)
+    db.commit()
+    scope = _chats(people.olga) + _vaults(people.v1) + [{"kind": "folder", "target_id": folder.id}]
+    case = _approve(db, _ask(db, people.uma, scope, files_from=NOW - timedelta(days=1)), people.carl)
+    (said,) = _read(db, case, people.uma, conv)["messages"]
+    assert [(f["name"], f["file_id"], f["not_opened"]) for f in said["files"]] == [
+        ("0.pdf", None, cca.NOT_OPENED_DATES), ("1.pdf", None, cca.NOT_OPENED_FOLDERS),
+        ("2.pdf", str(filed.id), None),
+        ("3.pdf", None, cca.NOT_OPENED_DATES),          # one copy in no vault of the case, the other out of its dates
+        ("4.pdf", str(filed.id), None), ("5.pdf", None, None)]
+    assert cca.NOT_OPENED_DATES == "Not opened: outside the case's dates"
+    assert cca.NOT_OPENED_FOLDERS == "Not opened: outside the folders the case covers"
+    assert cca.NOT_OPENED_VAULT == "Not opened: not in a vault the case covers"
 
 
 # --------------------------------------------------------------------------- narrowing

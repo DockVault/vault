@@ -18,6 +18,13 @@ VIEWED, LISTED = case_chats.VIEWED, "case_chats_listed"
 PAGE, PAGE_MAX = 100, 200
 NO_SUCH_CHAT = "no_such_chat"
 
+# Why a file sent with a message is shown by its name and size only, as the reader and the export say it. Listed
+# from the most telling: when copies of one file fail for different reasons, the first of these that applies is said.
+NOT_OPENED_DATES = "Not opened: outside the case's dates"
+NOT_OPENED_FOLDERS = "Not opened: outside the folders the case covers"
+NOT_OPENED_VAULT = "Not opened: not in a vault the case covers"
+_NOT_OPENED = (NOT_OPENED_DATES, NOT_OPENED_FOLDERS, NOT_OPENED_VAULT)
+
 ca.TEXTS.setdefault(NO_SUCH_CHAT, "No such conversation in this case.")
 ca.STATUS.setdefault(NO_SUCH_CHAT, 404)
 
@@ -128,7 +135,11 @@ def listing(db, case_id, user, *, now=None) -> dict:
 
 
 def _files(db, case, message_ids, now) -> dict:
-    """{message id: [file sent with it]}: each once, whoever holds a copy, with the copy the case can open."""
+    """{message id: [file sent with it]}: each once, whoever holds a copy, with the copy the case can open. A file the
+    case does not open says why (``not_opened``): outside the case's dates (judged by the file's own upload and change
+    times), outside the folders it covers, or not in a vault it covers. One the case could open is opened by the id the
+    row had when it was written when the row has lost it: a file deleted while a legal hold kept it is kept under that
+    id."""
     from app.core import chat
     from app.core.models import ChatAttachment, HeldChatAttachment as K
     if not message_ids:
@@ -141,14 +152,31 @@ def _files(db, case, message_ids, now) -> dict:
         shown = chat.attachment_dict(a)
         entry = out.setdefault(a.message_id, {}).setdefault(
             a.position or 0, {"name": shown["name"], "mime": shown["mime"], "size": shown["size"], "vault_id": None,
-                              "file_id": None})
-        if entry["file_id"] is None and a.file_id is not None and a.vault_id in covered:
-            try:
-                ca.file_for(db, case, a.file_id, now=now)
-            except ca.Refused:
-                continue                          # outside the folders, or the dates, the case covers
-            entry["vault_id"], entry["file_id"] = str(a.vault_id), str(a.file_id)
+                              "file_id": None, "not_opened": None})
+        file_id = a.file_id or getattr(a, "sent_file_id", None)
+        if entry["file_id"] is not None or file_id is None:
+            continue                              # opened already, or nothing to open (a copy that never arrived)
+        if a.vault_id not in covered:
+            _not_opened(entry, NOT_OPENED_VAULT)
+            continue
+        try:
+            ca.file_for(db, case, file_id, now=now)
+        except ca.Refused as refused:
+            _not_opened(entry, {ca.OUT_OF_RANGE: NOT_OPENED_DATES, ca.OUT_OF_SCOPE: NOT_OPENED_FOLDERS}
+                        .get(refused.reason))
+            continue
+        entry["vault_id"], entry["file_id"], entry["not_opened"] = str(a.vault_id), str(file_id), None
     return {mid: [files[p] for p in sorted(files)] for mid, files in out.items()}
+
+
+def _not_opened(entry: dict, reason: Optional[str]) -> None:
+    """Say ``reason`` for a file not opened, unless a more telling one is said already (None: nothing to say, as for a
+    file that is not there at all)."""
+    if reason is None:
+        return
+    have = entry["not_opened"]
+    if have is None or _NOT_OPENED.index(reason) < _NOT_OPENED.index(have):
+        entry["not_opened"] = reason
 
 
 def _earlier(db, message_ids, now) -> dict:

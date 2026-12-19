@@ -211,12 +211,14 @@ def test_an_export_is_fetched_only_while_the_case_reads_its_chats(db, people, ta
 def test_the_text_of_a_message_says_what_became_of_it():
     base = dict(kind="text", at="2026-12-01T10:00:00Z", sender={"id": "1", "username": "otto"}, text="now", system=None,
                 text_gone=False, edited_at="2026-12-01T11:00:00Z", deleted_at=None, removed_at=None, files=[
-                    {"name": "a\nb.pdf", "size": 5, "file_id": "f1"}, {"name": "c.pdf", "size": 1, "file_id": None}],
+                    {"name": "a\nb.pdf", "size": 5, "file_id": "f1", "not_opened": None},
+                    {"name": "c.pdf", "size": 1, "file_id": None, "not_opened": None},
+                    {"name": "d.pdf", "size": 2, "file_id": None, "not_opened": "Not opened: outside the case's dates"}],
                 earlier=[{"text": "before", "until": "2026-12-01T11:00:00Z"}])
     assert ce.message_text(base) == (
         "[2026-12-01 10:00:00 UTC] otto (edited 2026-12-01 11:00:00 UTC):\n    now\n"
         "    before 2026-12-01 11:00:00 UTC: before\n    file: a b.pdf (5 bytes), file id f1\n"
-        "    file: c.pdf (1 bytes)\n")
+        "    file: c.pdf (1 bytes)\n    file: d.pdf (2 bytes) (Not opened: outside the case's dates)\n")
     gone = {**base, "text": None, "text_gone": True, "sender": None, "earlier": [], "files": [], "edited_at": None,
             "deleted_at": "2026-12-01T12:00:00Z"}
     assert ce.message_text(gone) == (

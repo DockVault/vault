@@ -524,6 +524,7 @@ def message_text(row: dict) -> str:
     out += ["    before %s: %s" % (_line(e["until"]), "\n    ".join((e["text"] or "").split("\n")))
             for e in row["earlier"]]
     out += [f"    file: {_one_line(f['name'])} ({f['size']} bytes)" + (f", file id {f['file_id']}" if f["file_id"] else "")
+            + (f" ({f['not_opened']})" if not f["file_id"] and f.get("not_opened") else "")
             for f in row["files"]]
     return "\n".join(out) + "\n"
 
