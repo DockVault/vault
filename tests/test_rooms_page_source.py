@@ -217,3 +217,12 @@ def test_the_room_cards_meta_line_and_the_invitations_list_are_styled():
     css = _read("static", "css", "rooms.css")
     assert re.search(r"(^|\n|,\s*)\.rooms-card-meta\s*\{", css)
     assert re.search(r"(^|\n|,\s*)\.rooms-invitations\s*\{", css)
+
+
+def test_add_files_is_offered_before_the_vault_exists_only_where_it_can_be_made():
+    """Before a channel's vault exists, Add files makes it; someone required to make zero-knowledge vaults may not,
+    so the button was shown and then refused. The room's list of vaults says whether the caller may make it."""
+    src = _read("static", "js", "rooms.js")
+    body = _function(src, "mayAddFiles")
+    assert "return vault ? !!vault.can_add : answer.may_make_channel_vault === true;" in body
+    assert ": true;" not in body

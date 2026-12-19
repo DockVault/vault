@@ -548,12 +548,15 @@ def delete_channel(room_id: str, channel_id: str, request: Request, current_user
 @router.get("/rooms/{room_id}/vaults")
 def list_room_vaults(room_id: str, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """The room's vaults the caller reaches: its room-wide vaults and the vaults of their channels. Their files are
-    read and added through the vault routes (/vaults/{id}/files/...), which ask the room."""
+    read and added through the vault routes (/vaults/{id}/files/...), which ask the room. ``may_make_channel_vault``:
+    whether the caller may make a channel's vault the first time they ask for it (rooms.channel_vault), so the page
+    offers Add files only where it can work."""
     _ready(current_user)
     try:
-        return {"vaults": rooms.vaults(db, current_user, room_id)}
+        listed = rooms.vaults(db, current_user, room_id)
     except rooms.RoomError as exc:
         _raise(exc)
+    return {"vaults": listed, "may_make_channel_vault": rooms.vault_type_refusal(db, current_user) is None}
 
 
 class NewRoomVault(BaseModel):

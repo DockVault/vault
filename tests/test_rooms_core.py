@@ -2396,8 +2396,14 @@ def test_a_room_is_not_made_where_its_vaults_could_not_be(place, monkeypatch):
         # works in it as the room allows: the requirement is about the vaults a person makes.
         assert _status(R.channel_vault, db, ada, rid, seat) == (403, R.CHANNEL_REQUIRES_ZERO_KNOWLEDGE)
         assert db.query(m.Vault).filter(m.Vault.channel_id == seat).count() == 0
+        # The room's list of vaults says so, and the page offers Add files where the vault can be made only.
+        from app.api import rooms_router
+        assert rooms_router.list_room_vaults(str(rid), current_user=ada, db=db)["may_make_channel_vault"] is False
     with w.factory() as db:
         R.add_member(db, _me(db, w.ada), rid, w.bob)
+        from app.api import rooms_router
+        assert rooms_router.list_room_vaults(str(rid), current_user=_me(db, w.bob), db=db)[
+            "may_make_channel_vault"] is True
         made, new = R.channel_vault(db, _me(db, w.bob), rid, seat)
         assert new is True
         again, new = R.channel_vault(db, _me(db, w.ada), rid, seat)

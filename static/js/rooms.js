@@ -399,10 +399,11 @@
         acts.appendChild(btn('btn btn-ghost btn-sm', 'Files', () => channelFiles(channel)));
         // Add files: the channel's vault, its upload picker open. Only for someone who may add files there (not
         // someone from outside in a vault marked read-only, nor anyone in a closed room): shown once that is known.
-        const add = btn('btn btn-ghost btn-sm', 'Add files', () => channelFiles(channel, true));
+        const add = btn('btn btn-ghost btn-sm rooms-add-files', 'Add files', () => channelFiles(channel, true));
         add.hidden = true;
         acts.appendChild(add);
-        mayAddFiles(channel).then((may) => { add.hidden = !may; });
+        // data-decided: the answer came (shown or not), so a check of it is not made before it.
+        mayAddFiles(channel).then((may) => { add.hidden = !may; add.dataset.decided = may ? 'shown' : 'hidden'; });
         if (channel.channel !== 'general') {
             if (manages() && R.room.state !== 'closed') {
                 acts.appendChild(btn('btn btn-ghost btn-sm', 'Add people', () => addToChannel(channel)));
@@ -550,10 +551,11 @@
     // the vault is made (at the first ask), while the room is open.
     async function mayAddFiles(channel) {
         if (!R.room || R.room.state !== 'active') return false;
-        let rows;
-        try { rows = (await api(`/rooms/${enc(R.room.id)}/vaults`)).vaults || []; } catch (_) { return false; }
-        const vault = rows.find((v) => v.channel_id === channel.id);
-        return vault ? !!vault.can_add : true;
+        let answer;
+        try { answer = await api(`/rooms/${enc(R.room.id)}/vaults`); } catch (_) { return false; }
+        const vault = (answer.vaults || []).find((v) => v.channel_id === channel.id);
+        // No vault yet: Add files makes it, which someone required to make zero-knowledge vaults may not do.
+        return vault ? !!vault.can_add : answer.may_make_channel_vault === true;
     }
 
     // The channel's vault in the Files view (made the first time it is asked for). With ``upload``, its upload picker

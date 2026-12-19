@@ -431,14 +431,32 @@ def test_add_files_is_not_offered_to_a_guest_in_a_read_only_vault(page: Page, pe
     _open_rooms(page)
     page.locator(".rooms-card", has_text="Pier room").click()
     expect(page.locator(".rooms-channel-item.active")).to_contain_text("General")
-    expect(_channel_bar_button(page, "Files")).to_be_visible()
-    page.wait_for_load_state("networkidle")
-    expect(_channel_bar_button(page, "Add files")).to_be_hidden()
+    # The button starts hidden; its answer is waited for, so a wrong answer (shown) cannot pass unseen.
+    add = page.locator(".rooms-channel-bar .rooms-add-files")
+    expect(add).to_have_attribute("data-decided", "hidden", timeout=10000)
+    expect(add).to_be_hidden()
     # Where the vault is not read-only, the same guest is offered it.
     _ok(ada.patch(f"/rooms/{rid}/vaults/{vault['id']}", json={"read_only": False}))
     page.reload()
     expect(page.locator(".rooms-channel-item.active")).to_contain_text("General", timeout=15000)
+    expect(add).to_have_attribute("data-decided", "shown", timeout=10000)
     expect(_channel_bar_button(page, "Add files")).to_be_visible()
+    assert errors == []
+
+
+def test_add_files_is_not_offered_in_a_closed_room(page: Page, people, errors):
+    ada, ada_u = people("ada")
+    room = _ok(ada.post("/rooms", json={"name": "Shut room"}))
+    rid = room["id"]
+    _ok(ada.post(f"/rooms/{rid}/channels/{room['general_id']}/vault", json={}))
+    _ok(ada.post(f"/rooms/{rid}/close", json={}))
+    _login(page, ada_u["_username"], ada_u["_password"])
+    _open_rooms(page)
+    page.locator(".rooms-card", has_text="Shut room").click()
+    expect(page.locator(".rooms-channel-item.active")).to_contain_text("General")
+    add = page.locator(".rooms-channel-bar .rooms-add-files")
+    expect(add).to_have_attribute("data-decided", "hidden", timeout=10000)
+    expect(add).to_be_hidden()
     assert errors == []
 
 
