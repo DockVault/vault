@@ -165,8 +165,10 @@ def test_a_screen_shown_reaches_everyone_one_at_a_time(browsers, trio):  # noqa:
                         timeout=10000)
     assert b.evaluate("() => window.GroupCalls._state.call.sharing") is False
 
-    # The browser's own Stop: ended for everyone, and bob may show his now.
-    a.evaluate(BROWSER_STOP)
+    # The browser's own Stop: ended for everyone, and bob may show his now, once the vault has ada's Stop (his
+    # begin could otherwise reach it first, and be refused while hers is still kept as shown).
+    with a.expect_response(lambda r: r.url.endswith("/alive") and _word(r.request) == "stop", timeout=15000):
+        a.evaluate(BROWSER_STOP)
     for p in (b, d):
         p.wait_for_function(NO_SCREEN, timeout=15000)
     expect(_share_button(a)).to_be_visible()
@@ -220,6 +222,11 @@ def test_showing_a_screen_turned_off_during_a_share_stops_it(browsers, trio, adm
 
 # The browser waits to be told which screen until the test says so (window.__choose(), which also lets the next ask
 # through at once).
+def _word(request):
+    """The press a word that the tab is there carries: "begin", "stop", or None."""
+    return json.loads(request.post_data or "{}").get("screen")
+
+
 CHOOSING = """() => {
     const md = navigator.mediaDevices;
     const asked = md.getDisplayMedia;
@@ -243,7 +250,7 @@ def test_while_a_screen_is_chosen_or_begun_the_tab_does_not_say_it_shows_none(br
     held, words, hold = [], [], [True]
 
     def begin(request):
-        return json.loads(request.post_data or "{}").get("screen") == "begin"
+        return _word(request) == "begin"
 
     # A press of Share rides in the tab's word that it is there: the begin is held, every other word goes on.
     a.route("**/chat/group-calls/*/alive",
@@ -275,6 +282,9 @@ def test_while_a_screen_is_chosen_or_begun_the_tab_does_not_say_it_shows_none(br
     hold[0] = False
     a.locator(".group-call-stage").get_by_role("button", name="Stop showing your screen").click()
     b.wait_for_function(NO_SCREEN, timeout=15000)
+    # Pressed again once the Stop is answered: the page takes one press at a time, so a press while the Stop is on
+    # its way is let go.
+    a.wait_for_function("() => !window.GroupCalls._state.call.screenBusy", timeout=15000)
     hold[0] = True
     _share_button(a).click()
     _wait_until(a, lambda: len(held) == 2, "the second begin was not sent")
