@@ -19,6 +19,12 @@ A finish cancelled (the server stopping cancels the request) while its file is w
 and is cancelled after it: the file was left on the disk with no row pointing at it, which no sweep looks for. It is
 removed now; a file whose row was written is kept, and the session stays for the finish asked again, or the sweep.
 
+A session row the sweep read can be gone before the sweep deletes it: an ended link's vault deleted once it holds
+nothing (app/core/emptied_link_vaults.py) deletes the link's sessions with it. Each refund the sweep makes commits,
+which expires every row it read, so the sweep came to such a row with nothing to read, and the delete it then asked
+for failed its run: the whole commit that prunes the run's rows, or, when it came before another link's refund, that
+refund, whose bytes stayed taken. It deletes each row by its id now; a row already gone deletes nothing.
+
 Each upload is opened as the session open makes one (its size reserved, its session bound to the link) and its one
 chunk staged, sealed, as the chunk route stages it; the finish runs through the real route, its storage under a
 temporary folder.
@@ -42,6 +48,7 @@ set_bare_api_env()
 
 from test_deleting_an_account_in_a_case_pg import _person, pg_url  # noqa: E402,F401
 from app.api import api_server as api  # noqa: E402
+from app.core import emptied_link_vaults  # noqa: E402
 from app.core import models as m  # noqa: E402
 from app.core.authorization import PermissionService  # noqa: E402
 from app.core.config import settings  # noqa: E402
@@ -236,6 +243,76 @@ def test_a_finish_refused_gives_its_reservation_back_once(world):
     assert (after.reserved, after.bound) == (5000, {b})
     _sweep(world, link, b)
     assert _state(world, link).reserved == 0
+
+
+def _expire(world, *sids):
+    with world.engine.begin() as c:
+        for sid in sids:
+            c.execute(text("UPDATE chunked_upload_sessions SET expires_at = :t WHERE id = :i"),
+                      {"t": datetime.utcnow() - timedelta(hours=1), "i": sid})
+
+
+def _emptied_during_the_sweep(world, monkeypatch, link, ours):
+    """Once the sweep has given back the first of ``ours``' reservations, ``link`` (revoked, its vault holding nothing)
+    goes with its vault, from another connection, as an emptied link's vault goes. What that answered."""
+    monkeypatch.setattr(api.receiver_policy, "keep_days_after_close", lambda blob: 10)
+    with world.engine.begin() as c:
+        c.execute(text("UPDATE receivers SET revoked = true WHERE id = :i"), {"i": link.id})
+    refund, went = api._receiver_refund_upload, []
+
+    def given_back(db, receiver_id, session_id, size):
+        done = refund(db, receiver_id, session_id, size)
+        if session_id in ours and not went:
+            other = _session(world)
+            try:
+                went.append(emptied_link_vaults.remove_if_emptied(other, link.id))
+            finally:
+                other.close()
+        return done
+    monkeypatch.setattr(api, "_receiver_refund_upload", given_back)
+    return went
+
+
+def _gone(world, link):
+    with world.engine.connect() as c:
+        return (c.execute(text("SELECT count(*) FROM receivers WHERE id = :i"), {"i": link.id}).scalar(),
+                c.execute(text("SELECT count(*) FROM vaults WHERE id = :i"), {"i": link.vault}).scalar()) == (0, 0)
+
+
+def test_the_sweep_skips_the_sessions_of_a_link_whose_vault_went_while_it_ran(world, monkeypatch):
+    """Two expired uploads of one link, swept by the link's vault: the vault goes after the first's refund, with both
+    rows. The sweep ends without an error, and their staged chunks are removed."""
+    link = _link(world)
+    a, b = _open(world, link, 1000), _open(world, link, 2000)
+    _expire(world, a, b)
+    went = _emptied_during_the_sweep(world, monkeypatch, link, {a, b})
+    db = _session(world)
+    try:
+        swept = api._sweep_orphaned_upload_chunks(db, vault_id=link.vault)
+    finally:
+        db.close()
+    assert went == [True] and _gone(world, link), went
+    assert (swept["rows_pruned"], swept["dirs_removed"]) == (0, 2), swept
+    assert not _staging(world, a).exists() and not _staging(world, b).exists()
+
+
+def test_a_sweep_whose_run_meets_a_row_gone_still_prunes_the_rest(world, monkeypatch):
+    """A sweep of the whole deployment: one link's expired upload, and another's, whose link has ended and whose vault
+    goes after the first of the two refunds, whichever it is. The first link's upload is given back once and pruned with
+    its staged chunks, and the gone one's chunks are removed too."""
+    kept, emptied = _link(world), _link(world)
+    k, e = _open(world, kept, 2000), _open(world, emptied, 1000)
+    _expire(world, k, e)
+    went = _emptied_during_the_sweep(world, monkeypatch, emptied, {k, e})
+    db = _session(world)
+    try:
+        api._sweep_orphaned_upload_chunks(db)
+    finally:
+        db.close()
+    assert went == [True] and _gone(world, emptied), went
+    after = _state(world, kept)
+    assert (after.reserved, after.bound, after.sessions) == (0, set(), {}), after
+    assert not _staging(world, k).exists() and not _staging(world, e).exists()
 
 
 @pytest.mark.parametrize("where", ["while its file is written", "while its row is written"])

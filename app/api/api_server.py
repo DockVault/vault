@@ -27256,21 +27256,24 @@ def _sweep_orphaned_upload_chunks(db: Session, idle_minutes: Optional[int] = Non
             remove_rows.append(s); remove_sids.add(sid)
 
     rows_pruned = 0
-    for s in remove_rows:
+    # Each row's id and size, read now: a refund below commits, which expires every row this session loaded.
+    for sid, total_size in [(s.id, s.total_size or 0) for s in remove_rows]:
         # A receiver (anonymous upload) session that never finalized still holds its reserve-at-open
         # allocation. Refund it BEFORE deleting the row (which cascades the binding) — the binding's
         # existence is the "not yet refunded" marker, deleted with the refund (_receiver_refund_upload), so
         # this reclaims each reservation exactly once, also against a completion failing at the same time.
         try:
             _binding = db.query(ReceiverUploadSession).filter(
-                ReceiverUploadSession.session_id == s.id).first()
+                ReceiverUploadSession.session_id == sid).first()
             if _binding is not None:
-                _receiver_refund_upload(db, _binding.receiver_id, s.id, s.total_size or 0)
+                _receiver_refund_upload(db, _binding.receiver_id, sid, total_size)
         except Exception:
             pass
-        db.delete(s)
-        rows_pruned += 1
-    if rows_pruned:
+        # Deleted by its id: a row already gone since it was read (its vault deleted, as an emptied upload link's
+        # is, with its sessions; or its upload finished) deletes nothing, and the rest of this run's pruning commits.
+        rows_pruned += db.query(ChunkedUploadSession).filter(
+            ChunkedUploadSession.id == sid).delete(synchronize_session=False)
+    if remove_rows:
         db.commit()
 
     scanned_dirs = 0
