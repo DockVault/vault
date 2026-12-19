@@ -41,6 +41,9 @@ CONVERSATION = {"held_chat_messages": "conversation_id", "held_chat_attachments"
                 "held_chat_conversations": "id", "held_chat_members": "conversation_id"}
 EXTRA = {"held_chat_attachments": (("conversation_id", "uuid"),)}
 NO_ID = ("held_chat_members",)      # a person may leave a conversation more than once
+# Indexes of a kept table beyond its conversation's: a kept attachment is found by the file it pointed at when it was
+# written, after that file was deleted.
+INDEXES = {"held_chat_attachments": ("sent_file_id",)}
 TEXTS = "held_chat_texts"
 COVERED = "compliance_case_chats"
 PERSON_CHATS, ROOM_CHATS = "person_chats", "room_chats"      # the scope kinds (app/core/case_rules.py)
@@ -200,6 +203,11 @@ def install(db) -> None:
             db.execute(text(f"ALTER TABLE {kept} ADD PRIMARY KEY (id)"))
         if CONVERSATION[kept] != "id":
             db.execute(text(f"CREATE INDEX IF NOT EXISTS idx_{kept}_conversation ON {kept} (conversation_id)"))
+        if INDEXES.get(kept):
+            have = {c[0] for c in kt.columns_of(db, kept)}
+            for column in INDEXES[kept]:
+                if column in have:              # a live table without it yet (its start statement not run) has none
+                    db.execute(text(f"CREATE INDEX IF NOT EXISTS idx_{kept}_{column} ON {kept} ({column})"))
     for name, body in function_bodies(live_columns).items():
         db.execute(text(kt.function_ddl(name, body)))
     for trigger in TRIGGERS:

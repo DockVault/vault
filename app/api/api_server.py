@@ -31875,6 +31875,25 @@ SSH_KEY_MAKER_FROM_AUDIT = (
 )
 
 
+# Files in a room's channel are references (app/core/chat.py): a fifth state of an attachment row, and the file each row
+# pointed at when it was written (never emptied, so a case still opens a file a legal hold kept after it was deleted).
+# A fresh install has both from create_all; these serve a database an earlier build of the chat made. The check is
+# replaced only while it does not yet name the new state, so a second start changes nothing.
+CHAT_ATTACHMENT_REFERENCES_DDL = (
+    "ALTER TABLE chat_attachments ADD COLUMN IF NOT EXISTS sent_file_id UUID",
+    "CREATE INDEX IF NOT EXISTS idx_chat_attachment_sent_file ON chat_attachments (sent_file_id)",
+    """DO $$ BEGIN
+   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_chat_attachment_state'
+                  AND conrelid = 'chat_attachments'::regclass
+                  AND pg_get_constraintdef(oid) LIKE '%''ref''%') THEN
+       ALTER TABLE chat_attachments DROP CONSTRAINT IF EXISTS ck_chat_attachment_state;
+       ALTER TABLE chat_attachments ADD CONSTRAINT ck_chat_attachment_state
+           CHECK (state IN ('source', 'pending', 'delivered', 'failed', 'ref'));
+   END IF;
+END $$;""",
+)
+
+
 # The recording levels' versions only grow: a version is never changed or deleted. Who set one is the exception.
 # Deleting that account sets created_by to NULL (its foreign key), and erasing the person replaces
 # created_by_name; refused as a change of the version, the account could not be deleted at all (an error, and the
@@ -32361,6 +32380,9 @@ END $$;""",
             "ALTER TABLE chat_conversations ADD COLUMN IF NOT EXISTS internal_only BOOLEAN",
             "CREATE INDEX IF NOT EXISTS ix_chat_conversations_room_id ON chat_conversations (room_id)",
             "ALTER TABLE chat_members ADD COLUMN IF NOT EXISTS by_role BOOLEAN",
+            # Files in a room's channel: the state "ref" and each row's sent_file_id (CHAT_ATTACHMENT_REFERENCES_DDL).
+            # Before the kept tables' install below, which gives held_chat_attachments the same column.
+            *CHAT_ATTACHMENT_REFERENCES_DDL,
             # A secure room's vaults (app/core/rooms.py): no owner, the room's id, the channel's for a channel's vault.
             # The owner stays required for every other vault: the check constraint, added once.
             # Each foreign key in a guarded statement of its own, as for the channels' room_id above.

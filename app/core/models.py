@@ -2127,10 +2127,13 @@ class ChatMessageHide(Base):
 class ChatAttachment(Base):
     """A file sent with a message, as one person holds it: the sender's row points at the file they sent (``state``
     ``source``), and each recipient's at their own copy in their default vault's Shared folder (``delivered``), or
-    says why they have none (``failed``, ``reason``), or waits for it (``pending``). Each person sees only the rows they hold. The file's name and
-    type are sealed at rest in ``enc_meta`` (a JSON object, security.encrypt_chat_field, bound to ``id``), so the
-    attachment still reads when the file has gone. ``file_id`` is emptied when the file is deleted or moved to
-    another vault (a move between vaults makes a new file)."""
+    says why they have none (``failed``, ``reason``), or waits for it (``pending``). Each person sees only the rows they
+    hold. In a room's channel a file is not copied: one row per file (``ref``, held by the sender) points at the file in
+    the room's vault, and every reader of the channel sees it. The file's name and type are sealed at rest in
+    ``enc_meta`` (a JSON object, security.encrypt_chat_field, bound to ``id``), so the attachment still reads when the
+    file has gone. ``file_id`` is emptied when the file is deleted or moved to another vault (a move between vaults
+    makes a new file); ``sent_file_id`` keeps the id it had when the row was written, so a case can still open a file
+    a legal hold kept after it was deleted."""
     __tablename__ = 'chat_attachments'
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -2145,12 +2148,17 @@ class ChatAttachment(Base):
     position = Column(Integer, nullable=False, default=0)
     # While a recipient's copy waits (``pending``): the file it is copied from. Emptied once it is made or failed.
     source_file_id = Column(UUID(as_uuid=True), nullable=True)
+    # The file the row pointed at when it was written (the file sent, the copy made, the file referenced). No foreign
+    # key and never emptied: a file deleted under a legal hold is kept under the same id, and a case opens it by this.
+    sent_file_id = Column(UUID(as_uuid=True), nullable=True)
 
     __table_args__ = (
-        CheckConstraint("state IN ('source', 'pending', 'delivered', 'failed')", name='ck_chat_attachment_state'),
+        CheckConstraint("state IN ('source', 'pending', 'delivered', 'failed', 'ref')",
+                        name='ck_chat_attachment_state'),
         Index('idx_chat_attachment_message', 'message_id', 'holder_id'),
         Index('idx_chat_attachment_file', 'file_id'),
         Index('idx_chat_attachment_holder', 'holder_id'),
+        Index('idx_chat_attachment_sent_file', 'sent_file_id'),
     )
 
 
@@ -4376,6 +4384,7 @@ class HeldChatAttachment(KeptBase):
     reason = Column(String(64), nullable=True)
     position = Column(Integer, nullable=True)
     source_file_id = Column(UUID(as_uuid=True), nullable=True)
+    sent_file_id = Column(UUID(as_uuid=True), nullable=True)
     kept_at = Column(DateTime, nullable=True)
     kept_reason = Column(String(16), nullable=True)
     kept_by = Column(String(64), nullable=True)

@@ -1237,7 +1237,8 @@ def _write_attachment_rows(db, me, conv, msg, sources) -> list:
     pending = []
     for pos, src in enumerate(sources):
         row = ChatAttachment(id=uuid.uuid4(), message_id=msg.id, holder_id=me.id, vault_id=src.vault_id,
-                             file_id=src.file_id, size_bytes=src.size, state="source", position=pos)
+                             file_id=src.file_id, sent_file_id=src.file_id, size_bytes=src.size, state="source",
+                             position=pos)
         row.enc_meta = _meta(row.id, src)
         db.add(row)
         for uid in others:
@@ -1416,7 +1417,7 @@ def _deliver_one(db, aid):
         _take_back(service, new_file.id, recipient)
         return _fail(db, aid, "withdrawn") if row is not None else (msg.conversation_id if msg is not None else None)
     row.state, row.reason, row.source_file_id = "delivered", None, None
-    row.vault_id, row.file_id = target.vault_id, new_file.id
+    row.vault_id, row.file_id, row.sent_file_id = target.vault_id, new_file.id, new_file.id
     conversation_id = msg.conversation_id
     db.add(SharedItem(file_id=new_file.id, holder_id=recipient.id, sender_id=sender.id,
                       conversation_id=conversation_id, via="chat"))
