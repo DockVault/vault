@@ -365,7 +365,8 @@ def test_a_file_the_case_does_not_open_says_why(db, people):  # noqa: F811
     msg = _say(db, conv, people.olga, "files")
     rows = [(people.olga, early, "source", 0), (people.olga, loose, "source", 1), (people.olga, filed, "source", 2),
             (people.olga, his, "source", 3), (people.otto, early, "delivered", 3), (people.otto, his, "source", 4),
-            (people.olga, filed, "delivered", 4), (people.otto, None, "pending", 5)]
+            (people.olga, filed, "delivered", 4), (people.otto, None, "pending", 5),
+            (people.olga, early, "source", 6), (people.otto, his, "delivered", 6)]
     for holder, f, state, position in rows:
         a = m.ChatAttachment(id=uuid.uuid4(), message_id=msg.id, holder_id=holder.id, size_bytes=5, state=state,
                              position=position, vault_id=f.vault_id if f else None, file_id=f.id if f else None)
@@ -379,7 +380,8 @@ def test_a_file_the_case_does_not_open_says_why(db, people):  # noqa: F811
         ("0.pdf", None, cca.NOT_OPENED_DATES), ("1.pdf", None, cca.NOT_OPENED_FOLDERS),
         ("2.pdf", str(filed.id), None),
         ("3.pdf", None, cca.NOT_OPENED_DATES),          # one copy in no vault of the case, the other out of its dates
-        ("4.pdf", str(filed.id), None), ("5.pdf", None, None)]
+        ("4.pdf", str(filed.id), None), ("5.pdf", None, None),
+        ("6.pdf", None, cca.NOT_OPENED_DATES)]          # the more telling reason said first, a less telling one after
     assert cca.NOT_OPENED_DATES == "Not opened: outside the case's dates"
     assert cca.NOT_OPENED_FOLDERS == "Not opened: outside the folders the case covers"
     assert cca.NOT_OPENED_VAULT == "Not opened: not in a vault the case covers"
