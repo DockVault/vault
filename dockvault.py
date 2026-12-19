@@ -3430,6 +3430,20 @@ def set_volume_names(prefix):
     return {role: "%s_%s" % (prefix, base) for role, base in VOLUME_BASENAMES.items()}
 
 
+def set_volumes_left(prefix, run=subprocess.run):
+    """The set's volumes that exist, by name, in the order of VOLUME_ROLES; None when Docker did not answer: unlike
+    volume_exists, whose False also means that, this decides whether the data may be called gone."""
+    names = set_volume_names(prefix)
+    try:
+        r = run(["docker", "volume", "ls", "--format", "{{.Name}}"], capture_output=True, text=True, timeout=30)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if getattr(r, "returncode", 1) != 0:
+        return None
+    there = {line.strip() for line in (getattr(r, "stdout", "") or "").splitlines()}
+    return [names[role] for role in VOLUME_ROLES if names[role] in there]
+
+
 def valid_volume_prefix(prefix):
     """True if `prefix` is a safe docker volume-name prefix (docker's own rule: an alnum start then
     alnum/_/./-, no slash or traversal). Used to reject a crafted backup manifest whose prefix could
@@ -10383,6 +10397,25 @@ class DockVault:
             self._emit_secret(pal.paint("  New set's admin password: %s   (auto-generated - store it NOW)"
                                         % cfg["admin_password"], "bold", "yellow"), label="admin-password")
 
+    def _remove_volumes_left(self, prefix):
+        """After a `down -v` that succeeded: the set's volumes it left, removed by their exact names. From Docker
+        Compose 5.7 on, `down -v` keeps every volume Compose did not create, says "Skipped" and answers 0, and a
+        restore's volumes are made by Docker, not by Compose: the data a Reset said it had destroyed was all there.
+        None once Docker says that none is left, else what is wrong, for the caller to report."""
+        left = set_volumes_left(prefix, run=subprocess.run)
+        if left:
+            try:
+                subprocess.run(["docker", "volume", "rm"] + left, capture_output=True, text=True, timeout=180,
+                               stdin=subprocess.DEVNULL)
+            except (OSError, subprocess.SubprocessError):
+                pass                     # what is still there is asked next
+            left = set_volumes_left(prefix, run=subprocess.run)
+        if left is None:
+            return "Docker did not say whether the set's volumes are gone (docker volume ls)"
+        if left:
+            return "Docker still has %s (in use by another container, say)" % ", ".join(left)
+        return None
+
     def _destroy_data(self, vol):
         """Strong-confirm + docker compose down -v. True to proceed (destroyed), False if declined. `down -v` deletes the
         volumes of the set the installed .env names, so it runs only when that is the set of `vol`, the volume the
@@ -10407,6 +10440,11 @@ class DockVault:
             print(pal.paint("  'docker compose down -v' failed (exit %s): the data was NOT destroyed. A volume may "
                             "still be in use; free it and try again, or pick another option."
                             % getattr(r, "returncode", "?"), "red"))
+            return False
+        wrong = self._remove_volumes_left(volume_prefix(self._load_env()))
+        if wrong:
+            print(pal.paint("  %s: the data was NOT all destroyed. Free it and try again, or pick another option."
+                            % wrong, "red"))
             return False
         # Its volumes are gone, and with them what a restore that did not finish left in them (as Reset).
         self._drop_restore_incomplete(volume_prefix(self._load_env()))
@@ -10441,7 +10479,7 @@ class DockVault:
         print("    1) Restore the ORIGINAL .env created WITH this volume - it holds the matching")
         print("       VAULT_DB_PASSWORD and ENCRYPTION_KEY. (Keep a backup of .env off-host.)")
         print("    2) Start FRESH - this DESTROYS the stored data:")
-        print("         docker compose -f docker-compose.secure.yml down -v")
+        print("         python dockvault.py reset")
         print("       then re-run setup.")
         print(pal.paint("  Not starting.\n", "red"))
 
@@ -12053,6 +12091,10 @@ class DockVault:
             # (the exact footgun this toolkit prevents). Leave everything as-is and report honestly.
             self._fail("'docker compose down -v' failed (exit %d) - the set was NOT destroyed and your "
                        ".env is untouched. A volume may still be in use; free it and retry." % r.returncode)
+        wrong = self._remove_volumes_left(prefix)
+        if wrong:
+            self._fail("%s - the set was NOT all destroyed, and your .env, which opens what is left, is untouched. "
+                       "Free it and run Reset again." % wrong)
         archived = self._archive_env("removed-" + prefix)   # keep the (now-orphaned) .env, don't leave it live
         kept = self._archive_kept_key(prefix)
         # Its volumes are gone, and with them what a restore that did not finish left in them.

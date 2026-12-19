@@ -191,8 +191,8 @@ a container started without it does not publish the administration's port.
 
 > Re-running after changing `VAULT_DB_PASSWORD` (or starting fresh by removing `.env`) requires
 > resetting the database volume, or Postgres keeps the old password:
-> `docker compose -f docker-compose.secure.yml down -v` then re-run `dockvault.py setup` (or use its
-> Reset menu). This destroys stored data, so only do it before you have real vaults.
+> `python dockvault.py reset` (or its Reset menu), then `dockvault.py setup` again. This destroys stored
+> data, so only do it before you have real vaults.
 
 ### Local trial only (HTTP, no TLS) — not for real use
 
@@ -1095,7 +1095,10 @@ does. If that `.env` is another set's, the menu's choices are then about that se
 "destroy" option deletes the volumes of the set `.env` names, and says which.
 
 The **Reset** menu tears the current set down with `docker compose down -v` (a strong, typed
-confirmation — this destroys the data) and moves the `.env` aside so a later setup starts fresh.
+confirmation — this destroys the data), removes any of the set's volumes that leaves, and moves the
+`.env` aside so a later setup starts fresh. It says the set is destroyed only once Docker lists none of
+its volumes. Use it rather than `docker compose down -v` by hand: from Docker Compose 5.7 on, that keeps
+the volumes a restore made, with their data.
 
 ### Backup & restore
 

@@ -693,6 +693,9 @@ jobs:
         run: |
           set -euo pipefail
           python3 dockvault.py reset --non-interactive --confirm
+          # A restore made these volumes (Scenario D), and a newer Docker Compose keeps what it did not make.
+          left="$(docker volume ls --format '{{.Name}}' | grep '^dockvault-vault_vault_' || true)"
+          [ -z "$left" ] || { echo "::error::reset said the set is destroyed and left its volumes"; echo "$left"; exit 1; }
           rm -f .env
           python3 dockvault.py setup --non-interactive \
             --server-name localhost \

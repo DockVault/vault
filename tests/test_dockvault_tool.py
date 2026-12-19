@@ -805,7 +805,7 @@ def test_guard_db_secret_mismatch_refuses_without_leaking_secret(capsys):
     out = capsys.readouterr().out
     assert ok is False
     assert "TOPSECRETPW_42" not in out, "the diagnosis must NEVER print the secret value"
-    assert "down -v" in out and "Restore" in out, "both recovery paths must be shown"
+    assert "dockvault.py reset" in out and "Restore" in out, "both recovery paths must be shown"
     assert "password authentication failed" in out
     assert stopped["n"] == 1, "the probe's db must be stopped on refusal"
 

@@ -1079,6 +1079,7 @@ def test_setup_destroying_the_data_of_a_set_whose_restore_did_not_finish_removes
     tool, composed, _ = _marked_tool(tmp_path, monkeypatch)
     monkeypatch.setattr(dv, "flush_stdin", lambda: None)
     monkeypatch.setattr(dv, "confirm", lambda *a, **k: True)
+    monkeypatch.setattr(dv, "set_volumes_left", lambda *a, **k: [])
     assert tool._destroy_data("dvarchcmd_vault_pg_data") is True
     assert ["down", "-v", "--remove-orphans"] in composed and not _marker(tmp_path, "dvarchcmd").exists()
 
@@ -1130,6 +1131,7 @@ def test_reset_of_a_set_removes_the_mark_its_restore_left(tmp_path, monkeypatch)
         returncode = 0
 
     monkeypatch.setattr(tool, "_run_dc", lambda *a, **k: _Ran())
+    monkeypatch.setattr(dv, "set_volumes_left", lambda *a, **k: [])
     tool.reset(argparse.Namespace(non_interactive=True, confirm=True))
     assert not marker.exists() and other.exists(), "another set's mark is that set's"
 

@@ -1006,6 +1006,7 @@ def test_reset_moves_the_destroyed_sets_kept_key_aside_and_a_new_set_of_that_pre
     tool = dv.DockVault(dv.Palette(False), root=str(tmp_path))
     monkeypatch.setattr(dv, "docker_available", lambda *a, **k: (True, ""))
     monkeypatch.setattr(tool, "_run_dc", lambda *a, **k: _Result())
+    monkeypatch.setattr(dv, "set_volumes_left", lambda *a, **k: [])
     capsys.readouterr()
     tool.reset(argparse.Namespace(non_interactive=True, confirm=True))
     moved = tmp_path / (dv.KEPT_CHAIN_KEY_REMOVED + dv.DEFAULT_PROJECT + ".1")
@@ -1025,6 +1026,7 @@ def test_a_reset_with_no_kept_key_moves_nothing(tmp_path, monkeypatch):
     tool = dv.DockVault(dv.Palette(False), root=str(tmp_path))
     monkeypatch.setattr(dv, "docker_available", lambda *a, **k: (True, ""))
     monkeypatch.setattr(tool, "_run_dc", lambda *a, **k: _Result())
+    monkeypatch.setattr(dv, "set_volumes_left", lambda *a, **k: [])
     tool.reset(argparse.Namespace(non_interactive=True, confirm=True))
     assert not [p for p in tmp_path.iterdir() if p.name.startswith(".audit-chain-key")]
 
