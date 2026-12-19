@@ -8,16 +8,13 @@ test_sftp_while_held.py covers the rest offline.
 """
 import pytest
 
-from _throwaway_db import PREAMBLE, run_in, throwaway_database
+from _throwaway_db import PREAMBLE, PREAMBLE_WITHOUT_KEPT_TABLES, run_in, throwaway_database
 
 pytestmark = pytest.mark.integration
 
 SCRIPT = PREAMBLE + r'''
-from app.core import kept_tables, legal_holds
+from app.core import legal_holds
 from app.core.models import HeldNameHistory, Notification, RoleEnum, SftpProcess, User
-with SessionLocal() as k:
-    kept_tables.install(k)
-    k.commit()
 db = SessionLocal()
 people = {}
 for name, role, active in (("cond-admin-1", RoleEnum.ADMIN, True), ("cond-admin-2", RoleEnum.ADMIN, True),
@@ -50,7 +47,7 @@ print(json.dumps(out))
 '''
 
 
-NO_KEPT_TABLES = PREAMBLE + r'''
+NO_KEPT_TABLES = PREAMBLE_WITHOUT_KEPT_TABLES + r'''
 from app.core import kept_chats, legal_holds, retention
 
 def lapse_due(session, when):
@@ -80,6 +77,11 @@ def throwaway():
     yield from throwaway_database()
 
 
+@pytest.fixture
+def throwaway_whose_errors_are_expected():
+    yield from throwaway_database(log_errors=False)
+
+
 def test_the_administrators_hear_of_an_sftp_server_of_another_version_while_a_hold_keeps_anything(throwaway):
     out = run_in(throwaway, SCRIPT)
     assert out["nothing_held"] is True and out["told_with_nothing_held"] == []
@@ -88,7 +90,7 @@ def test_the_administrators_hear_of_an_sftp_server_of_another_version_while_a_ho
     assert out["told"] == [["cond-admin-1", "legal_hold", title], ["cond-admin-2", "legal_hold", title]]
 
 
-def test_a_check_that_fails_on_postgres_leaves_the_rest_of_the_pass(throwaway):
-    out = run_in(throwaway, NO_KEPT_TABLES)
+def test_a_check_that_fails_on_postgres_leaves_the_rest_of_the_pass(throwaway_whose_errors_are_expected):
+    out = run_in(throwaway_whose_errors_are_expected, NO_KEPT_TABLES)
     assert out["kept_tables"] is False, "a start that skipped the kept tables"
     assert out["raised"] is None and out["lapsed"] == 1 and out["purged"] == ["files", "chats"]

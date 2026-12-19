@@ -11,9 +11,10 @@ import uuid
 
 from _account_change_helpers import API, psql
 
-# The start of every scenario: sys.argv[1] names the database. It defines engine, SessionLocal, now (naive UTC)
-# and st, the chain state of this process, set as the process's state.
-PREAMBLE = r'''
+# The start of a scenario on a database whose start skipped the legal holds' kept tables; every other scenario starts
+# with PREAMBLE, below. sys.argv[1] names the database. It defines engine, SessionLocal, now (naive UTC) and st, the
+# chain state of this process, set as the process's state.
+PREAMBLE_WITHOUT_KEPT_TABLES = r'''
 import json, os, sys, uuid
 from datetime import datetime, timedelta, timezone
 name = sys.argv[1]
@@ -34,11 +35,28 @@ st = ai.ChainState()
 ai.set_state(st)
 '''
 
+# The start of every other scenario: the same, and the legal holds' kept tables and triggers as the vault's own start
+# builds them (init_db does not), or the legal_holds job of each retention pass here fails on their absence. Built
+# once: a later script on the same database, or on a copy of it, finds them there.
+PREAMBLE = PREAMBLE_WITHOUT_KEPT_TABLES + r'''
+with SessionLocal() as _kept:
+    if _kept.execute(text("SELECT to_regclass('held_files')")).scalar() is None:
+        from app.core import kept_chats, kept_tables
+        kept_tables.install(_kept)
+        kept_chats.install(_kept)
+        _kept.commit()
+'''
 
-def throwaway_database():
-    """A test module's throwaway fixture: ``yield from throwaway_database()`` yields the database's name."""
+
+def throwaway_database(log_errors=True):
+    """A test module's throwaway fixture: ``yield from throwaway_database()`` yields the database's name.
+
+    ``log_errors=False`` for a scenario that takes tables away on purpose: the server then logs no error of this
+    database, as the check of its log after the tests (.github/scripts/database_log_check.py) takes one for a fault."""
     name = "retain_" + uuid.uuid4().hex[:12]
     psql(f"CREATE DATABASE {name}")
+    if not log_errors:
+        psql(f"ALTER DATABASE {name} SET log_min_messages = 'fatal'")
     try:
         yield name
     finally:

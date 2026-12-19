@@ -123,13 +123,23 @@ def test_the_configuration_scenarios_run_in_their_own_job_on_the_same_stack():
     for name in (
         "Run this shard of the suite",
         "Keep the shard's report (durations + results)",
+        "Check the database's log for what is not there",
     ):
         assert name in suite_names and name not in scenario_names
-    assert suite_names[cut_suite:cut_suite + 2] == [
+    assert suite_names[cut_suite:cut_suite + 3] == [
         "Run this shard of the suite",
         "Keep the shard's report (durations + results)",
+        "Check the database's log for what is not there",
     ]
-    assert len(suite_names) == cut_suite + 5
+    assert len(suite_names) == cut_suite + 6
+    # The whole log of the stack's database goes through the check, after failed tests too, and either side of the
+    # pipe failing fails the step.
+    log_check = suite["steps"][cut_suite + 2]
+    assert log_check["if"] == "${{ success() || failure() }}"
+    assert log_check["run"].splitlines() == [
+        "set -euo pipefail",
+        "docker compose logs --no-color --no-log-prefix vault-db | python .github/scripts/database_log_check.py",
+    ]
 
     # Each job ends by keeping its failure picture and logs, then tearing its own stack down.
     artifacts = []

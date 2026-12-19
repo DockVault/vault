@@ -148,6 +148,9 @@ DECOY_COLUMN = "key_version_schema_state_test"
 
 
 def _break_the_boot_steps():
+    # The boot's errors are expected here, so the server does not log them meanwhile: the check of its log after the
+    # tests (.github/scripts/database_log_check.py) takes one for a fault. _undo puts the setting back.
+    _psql(f"ALTER DATABASE {_psql('SELECT current_database()')} SET log_min_messages = 'fatal'")
     _psql(f"ALTER TABLE vault_member_keys RENAME COLUMN {BROKEN_COLUMN} TO {DECOY_COLUMN}")
 
 
@@ -157,7 +160,9 @@ def _undo():
     subprocess.run(
         ["docker", "exec", container, "sh", "-c",
          f'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c '
-         f'"ALTER TABLE vault_member_keys RENAME COLUMN {DECOY_COLUMN} TO {BROKEN_COLUMN}"'],
+         f'"ALTER TABLE vault_member_keys RENAME COLUMN {DECOY_COLUMN} TO {BROKEN_COLUMN}"; '
+         f'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c '
+         f'"ALTER DATABASE $POSTGRES_DB RESET log_min_messages"'],
         capture_output=True, text=True, timeout=60, check=False)
 
 
@@ -203,6 +208,7 @@ def test_a_deployment_that_booted_with_a_failed_step_reports_it_and_recovers(bas
         f"{recovered.text[:200]}")
     assert recovered.json()["schema"] == "complete"
     assert _psql("SELECT count(*) FROM schema_steps WHERE outcome = 'failed'") == "0"
+    assert _psql("SHOW log_min_messages") == "warning", "the server still logs no error of this database"
 
 
 @pytest.mark.unit

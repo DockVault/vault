@@ -27,12 +27,7 @@ from datetime import date
 from app.core.models import (AccountInvitation, AuditArchiveBlock, AuditLog, AuditPrivacyPolicy, CredentialChange,
                              EmailChangeCode, HeldNameHistory, ManagedSetting, OtpCode, PasswordResetToken, RoleEnum,
                              SecurityAlert, User, UserKeyPair)
-from app.core import kept_tables
 QUERIES = json.loads(__QUERIES__)
-# The kept tables the legal holds' query reads, as the start builds them.
-with SessionLocal() as k:
-    kept_tables.install(k)
-    k.commit()
 
 def run_all():
     out = {}

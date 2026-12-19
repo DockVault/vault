@@ -196,6 +196,9 @@ python .github/scripts/suite_shards.py balance
 # run one shard's stack tests against a local stack, as CI does
 python .github/scripts/suite_shards.py files --shard 3 | Out-File -Encoding ascii shard-files.txt
 python -m pytest "@shard-files.txt" -m "not (unit and not docker)" --maxfail=25
+
+# then the check of its database's log, as CI does
+docker compose logs --no-color --no-log-prefix vault-db | python .github/scripts/database_log_check.py
 ```
 
 The list is written with `Out-File -Encoding ascii`, not with `>`: in Windows PowerShell `>` writes

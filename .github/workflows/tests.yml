@@ -367,6 +367,16 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      # A statement that names a table or column that is not there fails in the database, and code that
+      # catches the error goes on: every test passes and only the database's log has it. Run after failed
+      # tests too: the two often have one cause. The whole log, not its tail: the check refuses one whose
+      # beginning is gone.
+      - name: Check the database's log for what is not there
+        if: ${{ success() || failure() }}
+        run: |
+          set -euo pipefail
+          docker compose logs --no-color --no-log-prefix vault-db | python .github/scripts/database_log_check.py
+
       # A browser failure here used to leave only the accessibility dump Playwright prints, which
       # says what the page contained and not why. One such failure cost an hour of hypotheses --
       # each plausible, each wrong -- that a picture of the page would have settled at once: an
