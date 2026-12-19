@@ -255,6 +255,59 @@ def test_the_page_tells_push_whether_the_person_asked_to_sign_out():
     assert re.search(r"logout\(undefined\s*[,)]", watch), "the warning's own end signs out unasked"
 
 
+# The page's sign-outs nobody asked for: each keeps the device's subscription and lets the server send nameless
+# notices until the renewal limit, so each is named here on purpose. (file, the call as written, why.)
+UNASKED_SIGN_OUTS = [
+    ("app.js", "logout(undefined, (status === 403", "refusal: a request of the session was refused"),
+    ("app.js", "logout(refused ? undefined : SIGN_OUT_THIS_TAB)", "refusal: the page's own check at load"),
+    ("session-watch.js", "logout(undefined, sentence)", "warning: the session ran out or was refused"),
+    ("sso.js", "logout(undefined, 'You unlinked", "unlinking the provider this session came through"),
+]
+# logout's first argument written out: the person's own choice, this tab alone, or another tab's message.
+SIGN_OUT_KINDS = r"(?:SIGN_OUT_ASKED|SIGN_OUT_THIS_TAB|SIGN_OUT_TOLD|'asked'|'this-tab'|'told')"
+# Words "logout" that call nothing: app.js names an address's action after it.
+NOT_CALLS = [("app.js", "if (a.includes('logout')) return 'logout';")]
+
+
+def test_every_sign_out_of_the_page_says_whether_the_person_asked_or_is_named_as_unasked():
+    """A call of logout() without its kind is a sign-out nobody asked for: the browser keeps its subscription and the
+    notices it shows, and the server sends nameless notices until the renewal limit. So every call in static/js
+    either says its kind, or is one of the few unasked ones named above; a new unasked caller has to be added there
+    on purpose. A call by name (a module that calls window.logout through a helper) counts as well."""
+    found_unasked = []
+    wrong = []
+    for path in sorted((ROOT / "static" / "js").glob("*.js")):
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if line.lstrip().startswith("//"):
+                continue
+            for m in re.finditer(r"(?<![\w$.])logout\(", line):
+                if line[:m.start()].rstrip().endswith("function"):
+                    continue
+                rest = line[m.start():]
+                if re.match(r"logout\(\s*" + SIGN_OUT_KINDS + r"\s*[,)]", rest):
+                    continue
+                named = [u for u in UNASKED_SIGN_OUTS if u[0] == path.name and rest.startswith(u[1])]
+                if named:
+                    found_unasked.append(named[0])
+                else:
+                    wrong.append(f"{path.name}:{number}: {line.strip()}")
+            for m in re.finditer(r"""['"]logout['"]""", line):
+                if any(n[0] == path.name and n[1] in line for n in NOT_CALLS):
+                    continue
+                if re.search(r"""['"]logout['"]\s*,\s*\[\s*""" + SIGN_OUT_KINDS + r"\s*[,\]]", line[m.start():]):
+                    continue
+                wrong.append(f"{path.name}:{number}: {line.strip()}")
+    assert wrong == [], "a sign-out that says neither its kind nor why it is unasked"
+    # Each unasked caller named is still there, once: the list says what the page does.
+    assert sorted(found_unasked) == sorted(UNASKED_SIGN_OUTS)
+
+
+def test_the_client_task_views_sign_out_is_the_persons_own():
+    """The Sign out among a running task's ways out is the person's own choice, like the other Sign out buttons."""
+    views = (ROOT / "static" / "js" / "client_task_views.js").read_text(encoding="utf-8")
+    assert "else if (action === 'sign-out') call('logout', ['asked']);" in views
+
+
 def test_turning_notices_on_asks_the_browser_registers_the_one_worker_and_subscribes_with_the_vaults_key(seen):
     on = seen["turn_on"]
     assert on["permission"] == 1

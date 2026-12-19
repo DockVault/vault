@@ -217,7 +217,9 @@ const ClientTaskViews = (() => {
         else if (action === 'unlock') call('zkEnsureUnlocked');
         else if (action === 'panel') openPanel();
         else if (action === 'recovery') call('openEncryptionKeyModal');
-        else if (action === 'sign-out') call('logout');
+        // The person's own Sign out ('asked', app.js's SIGN_OUT_ASKED): it ends the session, its notices and the
+        // browser's subscription at once, as the other Sign out buttons do.
+        else if (action === 'sign-out') call('logout', ['asked']);
     }
 
     function onClick(event) {

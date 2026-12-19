@@ -150,7 +150,8 @@ def sign_in_on_the_tab(page: Page, account):
 
 
 def sign_out(page: Page):
-    """Sign out (logout(), what the Sign out button calls) and come back once the page has been replaced."""
+    """Sign out without being asked (logout() with no kind, as a session that ran out does; the Sign out buttons pass
+    'asked') and come back once the page has been replaced."""
     with replaced(page):
         page.evaluate("() => logout()")
 
