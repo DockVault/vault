@@ -11,11 +11,11 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.user_management_api import get_current_user
@@ -36,7 +36,6 @@ class Keys(BaseModel):
 class SubscriptionIn(BaseModel):
     endpoint: str = Field(..., max_length=web_push.MAX_ENDPOINT_LENGTH)
     keys: Keys
-    hide_names: Optional[bool] = None
 
 
 class EndpointIn(BaseModel):
@@ -136,7 +135,7 @@ def push_subscribe(body: SubscriptionIn, request: Request, current_user: User = 
                                                  PushSubscription.endpoint == body.endpoint).first()
     try:
         push_notices.subscribe(db, current_user, row, endpoint=body.endpoint, p256dh=body.keys.p256dh,
-                               auth=body.keys.auth, hide_names=body.hide_names,
+                               auth=body.keys.auth,
                                second_factor=bool(getattr(current_user, "_mfa_at", None)), until=until)
     except push_notices.PushError as exc:
         db.rollback()
@@ -165,7 +164,13 @@ def push_settings_put(body: SettingsIn, current_user: User = Depends(get_current
     _refused(current_user)
     _charge(current_user, push_notices.CHANGE_LIMIT)
     push_notices.set_hide_names(db, current_user, body.hide_names)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        # Another request made the person's preferences row first: keep the choice on it.
+        db.rollback()
+        push_notices.set_hide_names(db, current_user, body.hide_names)
+        db.commit()
     return push_notices.state(db, current_user)
 
 

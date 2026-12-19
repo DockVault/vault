@@ -15,9 +15,11 @@ Microsoft's for Edge on Windows).
 
 - **Account menu, "Notices on this device".** A switch, "Notices on this device": turning it on asks the browser's
   permission, then subscribes this browser. Off unsubscribes it. A second switch, "Hide names in notices" (off by
-  default), leaves the names out of the person's notices on all their devices. On an iPhone or iPad that has not added
-  the vault to its Home Screen, the dialog says to do that first (iOS 16.4 or later shows notices only for a web app
-  on the Home Screen); the vault has a web app manifest (`/manifest.webmanifest`, the brand's name and logo) for that.
+  default), leaves the names out of the person's notices on all their devices: the person's choice, kept with their
+  preferences (`push_hide_names` in `user_preferences`), open before the first device and kept after the last. On an
+  iPhone or iPad that has not added the vault to its Home Screen, the dialog says to do that first (iOS 16.4 or later
+  shows notices only for a web app on the Home Screen); the vault has a web app manifest (`/manifest.webmanifest`, the
+  brand's name and logo) for that.
 - **Notices.**
   - An incoming call, to the person rung (two-person calls) and to a group conversation's members when a group call
     starts: "<name> · Incoming call" / "Incoming video call" / "Group call started". Urgent, and kept by the push

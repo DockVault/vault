@@ -134,6 +134,9 @@ def _turn_on(page):
     expect(dialog).to_be_visible()
     device = dialog.get_by_role("checkbox", name="Notices on this device")
     expect(device).to_be_enabled(timeout=15000)
+    # Hiding names is the person's choice, open before any device has notices on.
+    expect(dialog.get_by_role("checkbox", name="Hide names in notices")).to_be_enabled()
+    expect(dialog).to_contain_text("Notices reach this device while you stay signed in on it")
     device.check()
     expect(dialog.get_by_role("checkbox", name="Hide names in notices")).to_be_enabled(timeout=15000)
     expect(dialog.get_by_role("checkbox", name="Notices on this device")).to_be_checked()

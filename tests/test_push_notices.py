@@ -139,13 +139,13 @@ def _sign_in(w, who, *, revoked=False):
     return sid, token
 
 
-def _device(w, who, *, session=None, second_factor=False, until=None, path=None, hide=None):
+def _device(w, who, *, session=None, second_factor=False, until=None, path=None):
     """A device of ``who`` with notices on: (its browser, its session id, the session's plain token)."""
     sid, token = session or _sign_in(w, who)
     browser = Browser(path or f"ok/{uuid.uuid4().hex}")
     with _db(w) as db:
         pn.subscribe(db, _me(db, who), db.get(m.ActiveSession, sid), endpoint=browser.endpoint, p256dh=browser.p256dh,
-                     auth=browser.auth, hide_names=hide, second_factor=second_factor,
+                     auth=browser.auth, second_factor=second_factor,
                      until=until or datetime.utcnow() + timedelta(hours=24))
         db.commit()
     return browser, sid, token
@@ -227,6 +227,44 @@ def test_names_hidden_leave_out_who_on_every_device_of_the_person(push):
         (notice,) = _to(w, browser)
         assert (notice["title"], notice["body"]) == (BRAND, "New message")
     assert "ada" not in json.dumps(w.sent)
+
+
+def test_hiding_names_is_the_persons_choice_with_or_without_devices(push):
+    """The choice is the person's, not a device's: it can be made before any device has notices on, it survives
+    every device going (the administrator's switch off deletes them all), and a device turned on afterwards keeps
+    it without being told. Other preferences stay as they were."""
+    from app.api import api_server
+    w = push
+    with _db(w) as db:
+        db.add(m.UserPreference(user_id=w.bob, preferences={"theme": "dark"}))
+        db.commit()
+        assert pn.state(db, _me(db, w.bob))["hide_names"] is False
+        pn.set_hide_names(db, _me(db, w.bob), True)              # no device yet
+        db.commit()
+        assert pn.state(db, _me(db, w.bob)) == {"devices": 0, "this_device": False, "hide_names": True}
+    _device(w, w.bob)
+    with _db(w) as db:
+        pn.forget_all(db)
+        db.commit()
+    assert _devices(w, w.bob) == []
+    browser, _, _ = _device(w, w.bob)                          # turned on again, with nothing said about names
+    _post(w, w.ada, w.cid)
+    _deliver(w)
+    (shown,) = _to(w, browser)
+    assert (shown["title"], shown["body"]) == (BRAND, "New message")
+    with _db(w) as db:
+        prefs = db.get(m.UserPreference, w.bob).preferences
+        assert prefs == {"theme": "dark", pn.HIDE_NAMES_PREF: "on"}
+        # A save of the display preferences (PUT /users/me/preferences) keeps it, and cannot set it.
+        assert api_server._sanitize_preferences(prefs) == prefs
+        assert pn.HIDE_NAMES_PREF not in api_server.PreferencesUpdate.model_fields
+        pn.set_hide_names(db, _me(db, w.bob), False)
+        db.commit()
+        assert db.get(m.UserPreference, w.bob).preferences == {"theme": "dark", pn.HIDE_NAMES_PREF: "off"}
+    w.redis.keys.clear()
+    _post(w, w.ada, w.cid)
+    _deliver(w)
+    assert _to(w, browser)[-1]["title"] == "ada"
 
 
 def _make_room(w, conv_id, *, second_factor):

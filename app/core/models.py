@@ -1720,8 +1720,6 @@ class PushSubscription(Base):
     endpoint = Column(String(2048), nullable=False, unique=True)
     p256dh = Column(String(128), nullable=False)
     auth = Column(String(64), nullable=False)
-    # The person's choice to leave names out of their notices (the same on all their devices).
-    hide_names = Column(Boolean, nullable=False, default=False)
     # Whether the session that subscribed signed in with a second factor: a secure room that asks for one sends
     # its notices only to such a browser, as its live frames.
     second_factor = Column(Boolean, nullable=False, default=False)

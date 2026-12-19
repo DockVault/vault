@@ -410,7 +410,7 @@
             }
             box.disabled = false;
         });
-        names.box.disabled = !(config.devices > 0);
+        // The person's choice, for every device, also before the first.
         parts.push(names.row);
         parts.push(el('p', 'text-muted', 'Each notice goes from the vault through this browser\'s push service '
             + '(Google, Mozilla, Apple or Microsoft), encrypted: the service cannot read it, and sees only that the '

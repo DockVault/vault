@@ -124,11 +124,25 @@ def test_names_hidden_and_notices_turned_off_on_one_device(person):
     _ok(c.post("/push/subscriptions", json=one))
     _ok(c.post("/push/subscriptions", json=two))
     assert _ok(c.put("/push/settings", json={"hide_names": True}))["hide_names"] is True
-    assert psql(f"SELECT bool_and(hide_names) FROM push_subscriptions WHERE user_id = '{person['id']}'") == "t"
+    assert psql(f"SELECT preferences->>'push_hide_names' FROM user_preferences WHERE user_id = '{person['id']}'") == "on"
     assert _ok(c.post("/push/unsubscribe", json={"endpoint": one["endpoint"]}))["devices"] == 1
     assert _endpoints(person["id"]) == [two["endpoint"]]
     assert _ok(c.post("/push/here", json={"page": "pageAAAAAAAA", "here": True})) == {"ok": True}
     assert c.post("/push/here", json={"page": "no spaces here", "here": True}).status_code == 422
+
+
+def test_hiding_names_needs_no_device_and_outlives_them(person):
+    """The person's choice, kept with their preferences: made with no device, kept through a save of the display
+    preferences and through turning a device on and off, and back in the configuration of a new sign-in."""
+    c = _signed_in(person)
+    assert _ok(c.put("/push/settings", json={"hide_names": True})) == {"devices": 0, "this_device": False,
+                                                                         "hide_names": True}
+    assert c.put("/users/me/preferences", json={"theme": "dark"}).status_code == 200
+    b = _browser()
+    assert _ok(c.post("/push/subscriptions", json=b))["hide_names"] is True
+    assert _ok(c.post("/push/unsubscribe", json={"endpoint": b["endpoint"]}))["hide_names"] is True
+    assert _ok(_signed_in(person).get("/push/config"))["hide_names"] is True
+    assert _ok(c.put("/push/settings", json={"hide_names": False}))["hide_names"] is False
 
 
 @pytest.mark.parametrize("route", ["/auth/sign-out", "/api/logout"])

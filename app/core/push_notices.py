@@ -57,6 +57,8 @@ HERE_KEY = "push:here:"
 HERE_MOST_PAGES = 50
 RATE_KEY = "push:rate:"
 ONCE_KEY = "push:once:"
+# The person's choice to leave names out of their notices, in their preferences (app/api/api_server.py keeps it).
+HIDE_NAMES_PREF = "push_hide_names"
 TTL_RING = 45
 TTL_MISSED = 24 * 3600
 TTL_MESSAGE = 24 * 3600
@@ -124,8 +126,8 @@ def _present(db) -> bool:
     return table_present(db, "push_subscriptions")
 
 
-def subscribe(db, user, session_row, *, endpoint: str, p256dh: str, auth: str, hide_names=None,
-              second_factor: bool = False, until: datetime, now: Optional[datetime] = None):
+def subscribe(db, user, session_row, *, endpoint: str, p256dh: str, auth: str, second_factor: bool = False,
+              until: datetime, now: Optional[datetime] = None):
     """Keep this browser's permission for ``user`` in this sign-in (``session_row``). Refuses an endpoint the rule
     refuses, keys that are not keys, and an endpoint another account holds (409). The same endpoint again (a page
     that subscribes once more) is updated in place and moves to this sign-in. The person's oldest devices beyond
@@ -144,8 +146,6 @@ def subscribe(db, user, session_row, *, endpoint: str, p256dh: str, auth: str, h
     row = db.query(PS).filter(PS.endpoint == endpoint).with_for_update().first()
     if row is not None and str(row.user_id) != str(user.id):
         raise PushError(409, "This browser's push address belongs to another account; reload the page.")
-    if hide_names is None:
-        hide_names = bool(db.query(PS.id).filter(PS.user_id == user.id, PS.hide_names.is_(True)).first())
     if row is None:
         row = PS(id=uuid.uuid4(), user_id=user.id, endpoint=endpoint)
         db.add(row)
@@ -154,7 +154,6 @@ def subscribe(db, user, session_row, *, endpoint: str, p256dh: str, auth: str, h
     row.session_id = session_row.id
     row.p256dh = p256dh
     row.auth = auth
-    row.hide_names = bool(hide_names)
     row.second_factor = bool(second_factor)
     row.until = until
     db.flush()
@@ -232,19 +231,40 @@ def carry(db, old_session_id, new_session_id, *, until: Optional[datetime] = Non
     return db.query(PS).filter(PS.session_id == old_session_id).update(values, synchronize_session=False)
 
 
-def set_hide_names(db, user, hide: bool) -> int:
-    PS = _model()
-    return db.query(PS).filter(PS.user_id == user.id).update({PS.hide_names: bool(hide)}, synchronize_session=False)
+def set_hide_names(db, user, hide: bool) -> None:
+    """The person's choice to leave names out of their notices, kept with their preferences (``user_preferences``),
+    so it holds for every device, before the first and after the last. Locks the row it merges into (as
+    PUT /users/me/preferences does) and leaves the other preferences as they are. Does not commit."""
+    from app.core.models import UserPreference
+    row = db.query(UserPreference).filter(UserPreference.user_id == user.id).with_for_update().first()
+    stored = dict(row.preferences) if row is not None and isinstance(row.preferences, dict) else {}
+    stored[HIDE_NAMES_PREF] = "on" if hide else "off"
+    if row is None:
+        db.add(UserPreference(user_id=user.id, preferences=stored))
+    else:
+        row.preferences = stored          # a new dict, so the change is tracked
+    db.flush()
+
+
+def hiding_names(db, user_ids) -> set:
+    """Which of ``user_ids`` (strings) chose to leave names out of their notices."""
+    from app.core.models import UserPreference
+    ids = [uuid.UUID(str(u)) for u in user_ids]
+    if not ids:
+        return set()
+    rows = db.query(UserPreference.user_id, UserPreference.preferences).filter(UserPreference.user_id.in_(ids)).all()
+    return {str(uid) for uid, prefs in rows if isinstance(prefs, dict) and prefs.get(HIDE_NAMES_PREF) == "on"}
 
 
 def state(db, user, endpoint=None, *, session_id=None) -> dict:
     """What the page shows: how many devices, whether this one (the browser at ``endpoint``, or the browser of the
-    sign-in ``session_id``) is among them, whether names are hidden. Never an address."""
+    sign-in ``session_id``) is among them, whether the person hides names. Never an address."""
     PS = _model()
-    rows = db.query(PS.endpoint, PS.hide_names, PS.session_id).filter(PS.user_id == user.id).all()
-    here = any((endpoint and r[0] == endpoint) or (session_id is not None and str(r[2]) == str(session_id))
+    rows = db.query(PS.endpoint, PS.session_id).filter(PS.user_id == user.id).all()
+    here = any((endpoint and r[0] == endpoint) or (session_id is not None and str(r[1]) == str(session_id))
                for r in rows)
-    return {"devices": len(rows), "this_device": bool(here), "hide_names": any(r[1] for r in rows)}
+    return {"devices": len(rows), "this_device": bool(here),
+            "hide_names": str(user.id) in hiding_names(db, [user.id])}
 
 
 def sweep_while_off(db) -> int:
@@ -488,6 +508,7 @@ def deliver(db, job: Job, *, now: Optional[datetime] = None, send=None) -> dict:
     devices = [d for uid, mine in by_person.items() if due(job, uid) for d in mine]
     if not devices:
         return counts
+    hidden = hiding_names(db, {str(d.user_id) for d in devices})
     brand = _brand_name(db)
     name = None if room else _username(db, job.actor_id)
     group = getattr(conv, "kind", None) == chat.GROUP
@@ -500,7 +521,7 @@ def deliver(db, job: Job, *, now: Optional[datetime] = None, send=None) -> dict:
     key = web_push.derive_private_key()
     gone, used = [], []
     for d in devices:
-        outcome = send(web_push.Subscription(d.endpoint, d.p256dh, d.auth), shown[bool(d.hide_names)], ttl=ttl,
+        outcome = send(web_push.Subscription(d.endpoint, d.p256dh, d.auth), shown[str(d.user_id) in hidden], ttl=ttl,
                        urgency=urgency, private_key=key)
         counts[outcome] = counts.get(outcome, 0) + 1
         if outcome in (web_push.GONE, web_push.REFUSED):

@@ -13124,12 +13124,14 @@ _PREF_NOT_FOR_TEMP_SESSIONS = frozenset({"hide_note_text", "activity_page_size",
 
 # Preferences the app writes itself rather than picks from a list, each kept only when its value has the shape
 # given: the release at which an administrator last opened the Settings pages (written only by
-# POST /settings/catalogue/seen, app/api/settings_catalogue_router.py), and when the account first closed the web
-# app's welcome tour (written only by POST /users/me/welcome-tour/seen, below). PUT /users/me/preferences sets
-# neither.
+# POST /settings/catalogue/seen, app/api/settings_catalogue_router.py), when the account first closed the web
+# app's welcome tour (written only by POST /users/me/welcome-tour/seen, below), and whether the person's notices
+# on phones and computers leave names out (written only by PUT /push/settings, app/api/push_router.py, which
+# refuses what notices refuse). PUT /users/me/preferences sets none of them.
 WELCOME_TOUR_SEEN = "welcome_tour_seen_at"
 _PREF_PATTERNS = {"settings_seen": re.compile(r"\d{1,4}\.\d{1,4}\.\d{1,4}"),
-                  WELCOME_TOUR_SEEN: re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")}
+                  WELCOME_TOUR_SEEN: re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"),
+                  "push_hide_names": re.compile(r"on|off")}
 
 
 def _tables_preference_ok(value) -> bool:
