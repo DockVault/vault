@@ -3871,7 +3871,9 @@ function _buildStepUpBody(action, methods, said) {
 //
 // A preference saved at the sign-out (the Activity page's page size, saved as the page is left) is sent before
 // the session ends, or the server would refuse it: the call waits for saves still on their way, at most
-// SIGN_OUT_WAIT_MS. Once sent, the request is kept alive, so it completes even when the page goes away.
+// SIGN_OUT_WAIT_MS. So does the end of a call, or the leave of a group call, sent as the page signs out: refused,
+// the other side would wait for it to go silent. Once sent, the request is kept alive, so it completes even when
+// the page goes away.
 //
 // A call that does not reach the server, or that the server cannot answer yet (offline, refused by the sign-out's
 // rate limit, a server error such as a proxy's 502 or 503), is sent again while the page lives: as soon as the
@@ -3909,7 +3911,9 @@ function _signOutOver(token, providerLogout) {
     if (over) over(typeof providerLogout === 'string' ? providerLogout : '');
 }
 
-function _endServerSession(token) {
+// `alsoAfter`: requests of the session the call is sent after, as after a preference save (a call's end or leave,
+// sent as the page signs out), with the same limit.
+function _endServerSession(token, alsoAfter) {
     if (!token) return Promise.resolve();
     let resolveOver;
     const over = new Promise((resolve) => { resolveOver = resolve; _signOutsOver.set(token, resolve); });
@@ -3924,7 +3928,8 @@ function _endServerSession(token) {
         setTimeout(() => resolveOver(), SIGN_OUT_REPLACE_CAP_MS);
         if (_signOutsOwed.has(token)) _sendSignOut(token);   // not when already sent and answered meanwhile
     };
-    const saving = Array.from(_preferenceSaves);
+    const saving = Array.from(_preferenceSaves)
+        .concat((alsoAfter || []).filter((p) => p && typeof p.then === 'function'));
     if (!saving.length) { send(); return over; }
     Promise.allSettled(saving).then(send);
     setTimeout(send, SIGN_OUT_WAIT_MS);
@@ -4333,9 +4338,15 @@ function logout(how, reason) {
     // It also forgets everything it held, so none of it carries over to the next person on this tab.
     if (typeof window.resetActivity === 'function') { try { window.resetActivity(); } catch (_) {} }
     // The chat: its conversations, its floating window and its picker go with the session (static/js/chat.js).
-    // A call goes too (static/js/calls.js): it hangs up while the session can still say so.
-    if (window.Calls && typeof window.Calls.reset === 'function') { try { window.Calls.reset(); } catch (_) {} }
-    if (window.GroupCalls && typeof window.GroupCalls.reset === 'function') { try { window.GroupCalls.reset(); } catch (_) {} }
+    // A call goes too (static/js/calls.js, static/js/group_calls.js): it hangs up while the session can still say so,
+    // and the session is ended on the server only once the vault has answered that (or at most SIGN_OUT_WAIT_MS on).
+    const callsEnding = [];
+    if (window.Calls && typeof window.Calls.reset === 'function') {
+        try { callsEnding.push(window.Calls.reset()); } catch (_) {}
+    }
+    if (window.GroupCalls && typeof window.GroupCalls.reset === 'function') {
+        try { callsEnding.push(window.GroupCalls.reset()); } catch (_) {}
+    }
     if (window.Chat && typeof window.Chat.reset === 'function') { try { window.Chat.reset(); } catch (_) {} }
     if (window.Rooms && typeof window.Rooms.reset === 'function') { try { window.Rooms.reset(); } catch (_) {} }
     // The search box: what was typed, the results and a person's card go too (static/js/search.js).
@@ -4359,7 +4370,7 @@ function logout(how, reason) {
         try { window.SignInSettings.reset(); } catch (_) {}
     }
     // Then the session is ended on the server (see above), after that save.
-    if (mode === 'end') signOutOver = _endServerSession(endingToken);
+    if (mode === 'end') signOutOver = _endServerSession(endingToken, callsEnding);
     if (window.SessionWatch) SessionWatch.disarm();
     authToken = null;
     currentUser = null;

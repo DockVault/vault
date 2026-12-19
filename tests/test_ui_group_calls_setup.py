@@ -970,10 +970,11 @@ def test_network_addresses_hidden_during_a_call_reach_its_pages_with_the_vaults_
 def test_a_session_refused_while_in_a_call_ends_the_call_on_that_page(browsers, trio):
     """bob's session is refused (it ended, or his account was suspended) during a call: his page's next word that it
     is there is answered 401. The page signs out, which ends the call there: no connection, microphone, timer or word
-    that it is there is left running. (The others drop him when the leave sent as it signs out gets through, else when
-    his place goes silent: a session the vault refused cannot say it leaves.) The page would then be replaced by the
-    sign-in page once the vault answers; that answer is held, so all of this is seen on the page that was in the
-    call."""
+    that it is there is left running. The page leaves the call before it ends the session on the vault, which waits for
+    the leave's answer (held here a moment: a sign-out sent first would end the session first, the leave would be
+    refused with it, and the others would keep bob until his place goes silent); so the leave goes through and ada's
+    page drops him at once. The page would then be replaced by the sign-in page once the vault answers; that answer is
+    held, so all of this is seen on the page that was in the call."""
     ada, bob, _ = trio
     title, _ = _team(trio)
     errors = []
@@ -986,13 +987,29 @@ def test_a_session_refused_while_in_a_call_ends_the_call_on_that_page(browsers, 
     _start(a)
     _join_button(b).click()
     _connected_within([a, b], 20)
-    held = []
+    held, leaves, sign_outs, left = [], [], [], []
     b.route("**/health", lambda route: held.append(route))      # the page is not replaced meanwhile
     b.evaluate("() => { window.__samePage = true; }")
+    b.on("request", lambda r: sign_outs.append(1) if r.url.endswith("/auth/sign-out") else None)
+    b.on("response", lambda r: left.append(r.status) if r.url.endswith("/leave") else None)
+    b.route("**/chat/group-calls/*/leave", lambda route: leaves.append(route))
     b.route("**/chat/group-calls/*/alive", lambda route: route.fulfill(
         status=401, content_type="application/json", body=json.dumps({"detail": "Your session has ended."})))
     b.clock.fast_forward(16000)
     b.wait_for_function("() => !window.GroupCalls.inCall()", timeout=10000)
+    end = time.monotonic() + 10
+    while not leaves:
+        assert time.monotonic() < end, "the call was not left as the page signed out"
+        b.wait_for_timeout(100)
+    b.wait_for_timeout(1000)                          # a sign-out that does not wait for the leave is sent by now
+    assert sign_outs == [], "the session was ended before the call's leave was answered"
+    leaves.pop().continue_()
+    end = time.monotonic() + 10
+    while not sign_outs:
+        assert time.monotonic() < end, "the session was not ended once the leave was answered"
+        b.wait_for_timeout(100)
+    assert left == [200], left
+    a.wait_for_function("(id) => !window.GroupCalls._state.call.people.has(id)", arg=bob["id"], timeout=10000)
     expect(b.locator(".group-call-stage")).to_have_count(0)
     b.wait_for_function("() => window.__tracks.length > 0 && window.__tracks.every((t) => t.readyState === 'ended')",
                         timeout=5000)

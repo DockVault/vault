@@ -244,3 +244,26 @@ console.log(JSON.stringify({ parked, flushed, end: report() }));
     assert out["parked"]["sent"] == [] and out["parked"]["owed"] == 1
     assert out["flushed"]["sent"] == [0] and out["flushed"]["owed"] == 0
     assert out["end"]["sent"] == [0]
+
+
+def test_a_sign_out_waits_for_the_end_of_a_call_sent_as_the_page_signs_out():
+    """logout hangs up a call (or leaves a group call) and hands its request to _endServerSession: the sign-out is
+    sent once the vault has answered it, so the session still lets it in (sent first, the end would be refused 401 and
+    the other side would wait for the call to go silent); an answer that never comes holds it SIGN_OUT_WAIT_MS at
+    most, and a call's end that failed holds it no longer than one answered. Nothing to wait for (no call): at once."""
+    out = _run(TOKEN + """
+answers = [{ status: 200 }, { status: 200 }, { status: 200 }, { status: 200 }];
+const after = (ms, fail) => new Promise((resolve, reject) => setTimeout(() => (fail ? reject(new Error('x')) : resolve()), ms));
+const sentAt = [];
+const cases = [() => [after(1200)], () => [new Promise(() => {})], () => [after(800, true), null], () => [null]];
+for (const waits of cases) {
+  const before = sent.length;
+  const began = now;
+  const t = tokenFor({ sub: 'u' + before, session_token: 's' + before, exp: Math.floor((now + 3600000) / 1000) });
+  _endServerSession(t, waits());
+  await advance(20000);
+  sentAt.push(sent.length > before ? sent[before].at - (began - START) : null);
+}
+console.log(JSON.stringify(sentAt));
+""")
+    assert out == [1200, 3000, 800, 0]

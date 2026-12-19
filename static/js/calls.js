@@ -1246,13 +1246,17 @@
     });
     window.addEventListener('dockvault:catch-up', () => { catchUp(); });
 
+    // Ends a call at a sign-out. Returns the end's request (null with no call), so the sign-out sends its own once
+    // the vault has answered it: sent after, the end would be refused with the session, and the other side would wait
+    // for the call to go silent.
     function reset() {
         C.gen += 1;
-        if (C.call) hangUp('ended');
+        const ending = C.call ? hangUp('ended') : null;
         Array.from(C.incoming.keys()).forEach(dropIncoming);
         C.config = null;
         C.focusBefore = null;
         C.lastOutside = null;
+        return ending;
     }
 
     window.Calls = {

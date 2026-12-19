@@ -1238,11 +1238,15 @@
     });
     window.addEventListener('dockvault:signed-in', () => { G.config = null; loadConfig().catch(() => {}); });
 
+    // Leaves a call at a sign-out. Returns the leave's request (null with no call), so the sign-out sends its own
+    // once the vault has answered it: sent after, the leave would be refused with the session, and the others would
+    // keep this tab until its place goes silent.
     function reset() {
-        if (G.call) leave();
+        const leaving = G.call ? leave() : null;
         G.cards.clear();
         G.dismissed.clear();
         G.config = null;
+        return leaving;
     }
 
     window.GroupCalls = {

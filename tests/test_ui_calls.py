@@ -620,8 +620,10 @@ def test_no_connection_is_left_open_as_calls_are_placed_answered_and_ended(media
         _none_stray(b)
 
         # ada's session is refused during the call: her page signs out, which ends the call and closes its
-        # connection, and bob's call ends. The page is kept (the sign-in page that would replace it waits).
-        refused = []
+        # connection, and bob's call ends. The page is kept (the sign-in page that would replace it waits). The
+        # session is ended on the vault only once it has answered the call's end, held here a moment: a sign-out
+        # sent first would end the session first, and the end, refused with it, would leave bob's call to go silent.
+        refused, ends, sign_outs, ended = [], [], [], []
 
         def session_ended(route):
             refused.append(1)
@@ -629,9 +631,18 @@ def test_no_connection_is_left_open_as_calls_are_placed_answered_and_ended(media
                           body=json.dumps({"detail": "Your session has ended."}))
         a.route("**/health", lambda route: None)
         a.evaluate("() => { window.__samePage = true; }")
+        a.on("request", lambda r: sign_outs.append(1) if r.url.endswith("/auth/sign-out") else None)
+        a.on("response", lambda r: ended.append(r.status) if r.url.endswith("/end") else None)
+        a.route("**/chat/calls/*/end", lambda route: ends.append(route))
         a.route("**/chat/calls/*/alive", session_ended)
         a.wait_for_function("() => !window.Calls.inCall()", timeout=20000)
         assert refused, "the call ended before its page said it was there"
+        _until(a, lambda: ends, "the call's end was not sent as the page signed out")
+        a.wait_for_timeout(1000)                       # a sign-out that does not wait for the end is sent by now
+        assert sign_outs == [], "the session was ended before the call's end was answered"
+        ends.pop().continue_()
+        _until(a, lambda: sign_outs, "the session was not ended once the call's end was answered")
+        assert ended == [200], ended
         assert a.evaluate("() => window.__samePage === true")
         assert a.evaluate(OPEN) == 0
         b.wait_for_function("() => !window.Calls.inCall()", timeout=10000)
