@@ -157,8 +157,12 @@ def vault_keeping(db, vault_id, now: Optional[datetime] = None) -> Optional[Keep
         # delay is the stricter of its value at approval and now, so an earlier release can wait longer than a
         # later one. When every purge time has come, the next pass of the purge takes the rows: the releases of
         # the latest purge time are named, unless messages point at files of the vault, kept or still in it (a
-        # release whose time has come keeps nothing more, and its case is not named for what messages keep).
+        # release whose time has come keeps nothing more, and its case is not named for what messages keep). A
+        # release keeps only while what it kept of the vault waits for the purge (as custodian_keeping asks): one
+        # that kept nothing is not named for what messages keep either.
         released = [r for r in rows if r[1] is not None]
+        if released and not kept_tables.has_kept_rows(db, vid):
+            released = []
         waiting = [r for r in released if _waits(r[2], now)]
         if not waiting and released and not keeping.messages_point:
             last = max(r[2] for r in released)

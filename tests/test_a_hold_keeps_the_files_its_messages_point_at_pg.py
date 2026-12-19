@@ -28,7 +28,7 @@ import socket
 import subprocess
 import threading
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -702,19 +702,25 @@ def test_a_vault_keeping_a_file_a_held_message_points_at_is_refused_with_the_mes
     assert _recorded(w) == [(case, str(w.rvault))]
 
 
-@pytest.mark.parametrize("terms_now", ["kept", "live", "old_release_waits"])
+@pytest.mark.parametrize("terms_now", ["kept", "live", "old_release_waits", "old_release_kept_a_file"])
 def test_a_vault_only_messages_keep_names_neither_an_old_hold_nor_its_date(held, terms_now):
     """An old hold on the room-wide vault was released and its purge time came long ago (``old_release_waits``: it
     has not come yet). A file of the vault a held message points at is deleted and kept (``kept``), or is still in
     it: deleting the vault answers with the messages' sentence, naming no case and no date. The refusal is recorded
-    under the case whose hold keeps the message, with no date; an old release that still waits is recorded too, with
-    its own purge time, and one whose time came long ago is not."""
+    under the case whose hold keeps the message, with no date. An old release is not recorded, whether its time came
+    or not, as it kept nothing of the vault; one that kept a file deleted while it stood
+    (``old_release_kept_a_file``) waits for its purge, and is recorded too, with the latest purge time of the
+    releases that wait (its own)."""
     from app.core import hold_refusals
     from app.core import rooms as R
     w = held
-    waits = terms_now == "old_release_waits"
+    waits = terms_now in ("old_release_waits", "old_release_kept_a_file")
     old = _approve(w, [], vaults=[w.rvault])
-    _release(w, old, purge_in=timedelta(days=1) if waits else -timedelta(days=1))
+    if terms_now == "old_release_kept_a_file":
+        note, _note_blob = _store(w, w.rvault, w.ada, "note.txt")
+        _delete(w, w.ada, note)
+        assert _kept(w, note) == "deleted"
+    purge = _release(w, old, purge_in=timedelta(days=1) if waits else -timedelta(days=1))
     terms, _blob = _store(w, w.rvault, w.ada, "terms.pdf")
     _post(w, w.ada, w.cid, [(w.rvault, terms)])
     case = _approve(w, _room_chats(w))
@@ -727,8 +733,9 @@ def test_a_vault_only_messages_keep_names_neither_an_old_hold_nor_its_date(held,
     with w.engine.begin() as c:
         dated = {r[0]: r[1] for r in c.execute(text(
             "SELECT case_id, details ->> 'purge_after' FROM audit_logs WHERE action = 'hold_blocked_delete'"))}
-    if waits:
-        assert set(dated) == {old, case} and dated[case] is None and dated[old] is not None
+    if terms_now == "old_release_kept_a_file":
+        assert set(dated) == {old, case} and dated[case] is None
+        assert datetime.fromisoformat(dated[old]) == purge
     else:
         assert dated == {case: None}
 
