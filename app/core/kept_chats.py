@@ -50,8 +50,8 @@ PERSON_CHATS, ROOM_CHATS = "person_chats", "room_chats"      # the scope kinds (
 
 _ROW, _BEFORE, _INSERT, _DELETE, _UPDATE, _TRUNCATE = 1, 2, 4, 8, 16, 32
 
-_HELD = ("SELECT 1 FROM compliance_case_chats cc JOIN legal_hold_vaults h ON h.case_id = cc.case_id "
-         "AND h.released_at IS NULL WHERE cc.conversation_id = {conversation}")
+# A conversation under a hold, as the files trigger asks it too (a file a held message points at is kept).
+_HELD = kt.HELD_CONVERSATION
 _WAIT = "    PERFORM 1 FROM chat_conversations c WHERE c.id = {conversation} FOR KEY SHARE;\n"
 _NOW = "(statement_timestamp() AT TIME ZONE 'utc')"
 # Who is in which conversation, and what a case covers of them, change in turn: whoever joins or leaves one, or makes a

@@ -69,9 +69,10 @@ def pg_url():
         else:
             pytest.skip("throwaway postgres never accepted a connection: %r" % last)
         m.Base.metadata.create_all(engine)
-        from app.core import data_requirements, kept_tables, one_at_a_time
+        from app.core import data_requirements, kept_chats, kept_tables, one_at_a_time
         with sessionmaker(bind=engine)() as db:
             kept_tables.install(db)
+            kept_chats.install(db)          # the files' trigger reads the chats' kept table, as the start installs both
             db.commit()
         one_at_a_time.mark_ready(data_requirements.running_version(), engine=engine)    # the vault's start is done
         engine.dispose()

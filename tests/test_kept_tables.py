@@ -119,6 +119,32 @@ def test_the_keep_function_copies_every_live_column_in_order_for_held_vaults_onl
     assert f"-- columns: {kt.signature([c[0] for c in FILES])}" in body
 
 
+def test_a_file_a_held_conversations_reference_points_at_is_kept_after_its_vaults_then_conversations_are_taken():
+    """A file is kept too when a reference of a held conversation (a live row, or one kept with its message) names it
+    by the id it was written with; the rows of its vault, then of those conversations, are taken first, in the
+    order an approval takes them, once a reference is found to point at a deleted file at all (asked once per
+    statement). A folder is kept by its vault's hold alone. PostgreSQL proves it:
+    tests/test_a_hold_keeps_the_files_its_messages_point_at_pg.py."""
+    body = kt.keep_function_body("files", "held_files", [c[0] for c in FILES])
+    held = ("SELECT 1 FROM compliance_case_chats cc JOIN legal_hold_vaults h ON h.case_id = cc.case_id "
+            "AND h.released_at IS NULL WHERE cc.conversation_id = ")
+    assert ("OR pointed AND (EXISTS (SELECT 1 FROM chat_attachments a JOIN chat_messages m ON m.id = a.message_id "
+            f"WHERE a.state = 'ref' AND a.sent_file_id = d.id AND EXISTS ({held}m.conversation_id))") in body
+    assert ("OR EXISTS (SELECT 1 FROM held_chat_attachments k WHERE k.state = 'ref' AND k.sent_file_id = d.id "
+            f"AND EXISTS ({held}k.conversation_id)));") in body
+    asked = body.index("IF EXISTS (SELECT 1 FROM chat_attachments a WHERE a.state = 'ref' AND a.sent_file_id IN "
+                       "(SELECT d.id FROM deleted d))")
+    vaults = body.index("PERFORM 1 FROM vaults v WHERE v.id IN (")
+    conversations = body.index("PERFORM 1 FROM chat_conversations c WHERE c.id IN (")
+    insert = body.index("END IF;\n    INSERT INTO held_files")
+    assert asked < body.index("pointed := true;") < vaults < conversations < insert
+    assert "    pointed boolean := false;\n" in body
+    assert "ORDER BY v.id FOR KEY SHARE;" in body and "ORDER BY c.id FOR KEY SHARE;" in body
+    assert "file_id" not in body.replace("sent_file_id", "")        # never the key the deletion itself empties
+    folders = kt.keep_function_body("folders", "held_folders", ["id", "vault_id"])
+    assert "chat_" not in folders and "PERFORM" not in folders
+
+
 def test_the_reason_is_one_the_code_gives_else_deleted_and_the_actor_comes_from_its_setting():
     body = kt.keep_function_body("folders", "held_folders", ["id", "vault_id"])
     assert "why text := current_setting('dockvault.delete_reason', true);" in body

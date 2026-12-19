@@ -89,11 +89,12 @@ def engine():
         else:
             pytest.skip("throwaway postgres never accepted a connection: %r" % last)
         m.Base.metadata.create_all(made)
-        from app.core import kept_tables
+        from app.core import kept_chats, kept_tables
         with sessionmaker(bind=made)() as db:
             for statement in _retire_trigger_statements():
                 db.execute(text(statement))
             kept_tables.install(db)
+            kept_chats.install(db)          # the files' trigger reads the chats' kept table, as the start installs both
             db.commit()
         yield made
     finally:

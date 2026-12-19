@@ -12,6 +12,16 @@ any path written later. For the people using the vault the deletion is done: the
 the vault's counters drop, links and shares on it go. The stored bytes stay on disk: every destruction of a
 committed blob asks the kept table first (kept_rows, from VaultService._destroy_blobs).
 
+A file is kept too, whatever its vault, while a message under a legal hold points at it: a reference in a secure
+room's channel (a ``ref`` row of ``chat_attachments``, live or kept with its deleted message in
+``held_chat_attachments``) names it by ``sent_file_id``, in a conversation a case with a standing hold covers
+(app/core/kept_chats.py). The file is the only copy there, so the hold keeps it where it lies. Before it asks, the
+trigger takes the rows of the conversations that point at the deleted files FOR KEY SHARE, as the chats' own
+triggers do: an approval that holds them (case_chats.lock) is waited for and then seen. The lock order is the
+approval's: the rows of those files' vaults first (FOR KEY SHARE; most deleting paths hold them already), then the
+conversations. So the functions read the chats' tables, which kept_chats.install builds in the same transaction; the
+start runs both installs and both checks before it serves.
+
 The kept tables are built from the live ones (``CREATE TABLE held_files (LIKE files)``: every column, no
 foreign key, no unique index), not from the models, because the start adds columns to ``files`` and
 ``folders`` that the models do not declare. At every start install() brings them in line: a column the live
@@ -70,6 +80,54 @@ _ROW, _BEFORE, _DELETE, _UPDATE, _TRUNCATE = 1, 2, 8, 16, 32
 
 # The live hold on a vault, as every trigger reads it.
 _LIVE_HOLD = "SELECT 1 FROM legal_hold_vaults h WHERE h.vault_id = {vault} AND h.released_at IS NULL"
+# A conversation under a legal hold: a case that covers it has a hold that stands. The chats' triggers ask it of the
+# conversation a row is deleted from (app/core/kept_chats.py), the files trigger of the conversations that point at a
+# deleted file.
+HELD_CONVERSATION = ("SELECT 1 FROM compliance_case_chats cc JOIN legal_hold_vaults h ON h.case_id = cc.case_id "
+                     "AND h.released_at IS NULL WHERE cc.conversation_id = {conversation}")
+# A message of a held conversation points at the file {file}: a reference (a ``ref`` row) names it by the id it was
+# written with (``sent_file_id``; the file's own foreign key, ``file_id``, is emptied by the deletion before a
+# statement's trigger reads it), a live row (its conversation is its message's) or one kept with its deleted message.
+_POINTED_AT = (
+    "EXISTS (SELECT 1 FROM chat_attachments a JOIN chat_messages m ON m.id = a.message_id "
+    "WHERE a.state = 'ref' AND a.sent_file_id = {file} AND EXISTS ("
+    + HELD_CONVERSATION.format(conversation="m.conversation_id") + "))\n"
+    "       OR EXISTS (SELECT 1 FROM held_chat_attachments k "
+    "WHERE k.state = 'ref' AND k.sent_file_id = {file} AND EXISTS ("
+    + HELD_CONVERSATION.format(conversation="k.conversation_id") + "))")
+# The rows of the conversations whose references point at a file of {files} (a SELECT of file ids), locked FOR KEY
+# SHARE in id order, as the chats' triggers lock a conversation (kept_chats._WAIT): an approval that holds them FOR
+# UPDATE while it writes what its case covers is waited for, and its hold then read.
+_WAIT_FOR_POINTING = (
+    "    PERFORM 1 FROM chat_conversations c WHERE c.id IN (\n"
+    "        SELECT m.conversation_id FROM chat_attachments a JOIN chat_messages m ON m.id = a.message_id\n"
+    "        WHERE a.state = 'ref' AND a.sent_file_id IN ({files})\n"
+    "        UNION SELECT k.conversation_id FROM held_chat_attachments k\n"
+    "        WHERE k.state = 'ref' AND k.sent_file_id IN ({files}))\n"
+    "    ORDER BY c.id FOR KEY SHARE;\n")
+# Before the conversations, the files trigger takes the rows of the vaults that hold a deleted file a reference points
+# at, FOR KEY SHARE in id order: the order an approval takes them in (its vaults FOR UPDATE, then the conversations).
+# Most deleting paths have taken the vault's row already (a no-op then); deleting a whole vault deletes its files
+# before its row (VaultService.delete_vaults_rows_at_once), and would otherwise hold a conversation while it waits for
+# a vault an approval holds while it waits for that conversation.
+_WAIT_FOR_VAULTS = (
+    "    PERFORM 1 FROM vaults v WHERE v.id IN (\n"
+    "        SELECT d.vault_id FROM deleted d\n"
+    "        WHERE EXISTS (SELECT 1 FROM chat_attachments a WHERE a.state = 'ref' AND a.sent_file_id = d.id)\n"
+    "           OR EXISTS (SELECT 1 FROM held_chat_attachments k WHERE k.state = 'ref' AND k.sent_file_id = d.id))\n"
+    "    ORDER BY v.id FOR KEY SHARE;\n")
+
+# Whether a reference (a ``ref`` row, live or kept) points at any file the statement deleted: asked once, so a deletion
+# that no message points at, most of them, asks and locks nothing more.
+_ANY_POINTED = (
+    "    IF EXISTS (SELECT 1 FROM chat_attachments a WHERE a.state = 'ref' AND a.sent_file_id IN (SELECT d.id FROM "
+    "deleted d))\n"
+    "       OR EXISTS (SELECT 1 FROM held_chat_attachments k WHERE k.state = 'ref' AND k.sent_file_id IN (SELECT d.id "
+    "FROM deleted d)) THEN\n")
+
+
+def _indent(block: str) -> str:
+    return "".join("    " + line if line.strip() else line for line in block.splitlines(keepends=True))
 
 
 class Trigger:
@@ -122,24 +180,38 @@ def keep_function_body(live: str, kept: str, columns: Iterable[str]) -> str:
     ``columns`` (the live table's, in order), the time, the reason and the actor, for the rows of vaults under
     a hold. The time is the deleting statement's (statement_timestamp), not its transaction's start: a deletion
     waits for the vault's row behind a placing that holds it, so its statement starts after that hold's
-    placed_at, and a case's own kept rows are told from another case's by time."""
+    placed_at, and a case's own kept rows are told from another case's by time.
+
+    A file (``live`` ``files``) is kept too while a message of a held conversation points at it (the module's
+    docstring). Whether a reference points at any deleted file is asked once, for the whole statement (most
+    deletions have none: then nothing more is asked or locked); when one does, the rows of the vaults and then of
+    the conversations that point at the deleted files are locked first, and each file is asked."""
     columns = list(columns)
     target = ", ".join(_q(c) for c in columns)
     source = ", ".join("d." + _q(c) for c in columns)
     reasons = ", ".join(f"'{r}'" for r in REASONS if r != DEFAULT_REASON)
+    declared, wait, pointed = "", "", ""
+    if live == "files":
+        declared = "    pointed boolean := false;\n"
+        wait = (_ANY_POINTED + "        pointed := true;\n"
+                + _indent(_WAIT_FOR_VAULTS + _WAIT_FOR_POINTING.format(files="SELECT d.id FROM deleted d"))
+                + "    END IF;\n")
+        pointed = "\n       OR pointed AND (" + _POINTED_AT.format(file="d.id") + ")"
     return (
         "\nDECLARE\n"
         f"    why text := current_setting('{REASON_SETTING}', true);\n"
         f"    who text := NULLIF(current_setting('{ACTOR_SETTING}', true), '');\n"
+        + declared +
         "BEGIN\n"
         f"    -- columns: {signature(columns)}\n"
         f"    IF why IS NULL OR why NOT IN ({reasons}) THEN\n"
         f"        why := '{DEFAULT_REASON}';\n"
         "    END IF;\n"
+        + wait +
         f"    INSERT INTO {kept} ({target}, kept_at, kept_reason, kept_by)\n"
         f"    SELECT {source}, (statement_timestamp() AT TIME ZONE 'utc'), why, left(who, 64)\n"
         "    FROM deleted d\n"
-        f"    WHERE EXISTS ({_LIVE_HOLD.format(vault='d.vault_id')});\n"
+        f"    WHERE EXISTS ({_LIVE_HOLD.format(vault='d.vault_id')}){pointed};\n"
         "    RETURN NULL;\n"
         "END\n")
 

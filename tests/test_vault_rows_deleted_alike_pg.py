@@ -89,11 +89,12 @@ def pg():
             pytest.skip("throwaway postgres never accepted a connection: %r" % last)
         seeded = create_engine(_url(port, SEEDED))
         m.Base.metadata.create_all(seeded)
-        from app.core import kept_tables
+        from app.core import kept_chats, kept_tables
         with sessionmaker(bind=seeded)() as db:
             for statement in _retire_trigger_statements():
                 db.execute(text(statement))
             kept_tables.install(db)
+            kept_chats.install(db)          # the files' trigger reads the chats' kept table, as the start installs both
             db.commit()
         w = SimpleNamespace(engine=seeded, md=m.Base.metadata, factory=sessionmaker(bind=seeded))
         owner, other = _person(w, "olga"), _person(w, "otto")

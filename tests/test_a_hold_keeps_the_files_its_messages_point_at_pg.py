@@ -1,0 +1,475 @@
+"""What a legal hold keeps of the files a secure room's channel points at, on a real PostgreSQL in a throwaway container
+(docker): app/core/kept_tables.py's files trigger, and the order it takes its locks in.
+
+A message in a channel carries no copy: it points at the file where it is (a ``ref`` row). While a case with a hold
+that stands covers the conversation (its channels, or the chats of someone in it), the file a reference of it points at
+is kept when it is deleted, whatever its vault, as a file of a held vault is:
+
+  * deleted, it is kept in held_files with its stored bytes, and a later case that covers the room's vaults opens it;
+    the same under a hold on the chats of someone in the channel, and for a reference kept with its deleted message;
+  * a file no held conversation points at is deleted as before, its bytes with it;
+  * a cross-vault move and a same-name replacement keep the source;
+  * a deletion and an approval at the same moment, each order forced: the file is kept whenever the approval commits
+    first; neither waits for ever, and an approval that cannot have the conversations in time is refused with nothing
+    written;
+  * the start installs the triggers and checks them, and a second start changes nothing.
+
+Run: `pytest tests/test_a_hold_keeps_the_files_its_messages_point_at_pg.py`.
+"""
+import contextlib
+import secrets
+import shutil
+import socket
+import subprocess
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import Session, sessionmaker
+
+from _bare_api_env import set_bare_api_env
+
+set_bare_api_env()
+
+from _throwaway_pg import reclaim_stale  # noqa: E402
+from test_chat_references import _post, channel  # noqa: E402,F401
+from test_chat_references_pg import _case, _cover, _one, _read  # noqa: E402
+from test_host_accounts import PEPPER, _person  # noqa: E402
+from test_rooms_core import _me, _own_vault, deal, place  # noqa: E402,F401
+
+from app.api import api_server as api  # noqa: E402
+from app.core import audit_privacy, data_requirements, database, one_at_a_time  # noqa: E402
+from app.core import case_chats  # noqa: E402
+from app.core import case_rules  # noqa: E402
+from app.core import chat  # noqa: E402
+from app.core import kept_chats as kc  # noqa: E402
+from app.core import kept_tables as kt  # noqa: E402
+from app.core import legal_holds  # noqa: E402
+from app.core import models as m  # noqa: E402
+from app.core import settings_registry, surfaces  # noqa: E402
+from app.core.authorization import PermissionService  # noqa: E402
+from app.core.config import settings  # noqa: E402
+from app.services import vault_service as vs  # noqa: E402
+
+pytestmark = [pytest.mark.unit, pytest.mark.docker]
+
+_PG_NAME = "dvhx-pg-heldrefs-" + secrets.token_hex(4)
+_PG_PW = secrets.token_hex(16)
+_TEMPLATE = "heldrefs_template"
+
+WHY = dict(purpose="litigation_hold", legal_basis="legal_obligation",
+           justification="A dispute over the deal is expected and its records must be kept.", owner_note="A hold.")
+# How long a step is watched to show that it waits: far longer than any of them takes when nothing holds it back.
+WAITS = 1.5
+
+
+@pytest.fixture(scope="module")
+def server():
+    if shutil.which("docker") is None:
+        pytest.skip("docker not available")
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    reclaim_stale(_PG_NAME)
+    up = subprocess.run(["docker", "run", "-d", "--name", _PG_NAME, "-e", "POSTGRES_PASSWORD=" + _PG_PW,
+                         "-e", "POSTGRES_DB=heldrefs", "-p", f"{port}:5432", "postgres:15-alpine"],
+                        capture_output=True, text=True)
+    if up.returncode != 0:
+        pytest.skip("could not start throwaway postgres: %s" % up.stderr[:200])
+    url = "postgresql+psycopg2://postgres:" + _PG_PW + f"@127.0.0.1:{port}/" + "{}"
+    admin = None
+    try:
+        last = None
+        for _ in range(45):
+            try:
+                admin = create_engine(url.format("heldrefs"), isolation_level="AUTOCOMMIT")
+                with admin.connect() as c:
+                    c.execute(text("SELECT 1"))
+                break
+            except Exception as exc:  # noqa: BLE001 -- not up yet
+                last = exc
+                if admin is not None:
+                    admin.dispose()
+                admin = None
+                time.sleep(1)
+        if admin is None:
+            pytest.skip("throwaway postgres never accepted a connection: %r" % last)
+        # Every model table, the kept tables and their triggers, as the start makes them, once; each test's database is
+        # a copy.
+        with admin.connect() as c:
+            c.execute(text(f"CREATE DATABASE {_TEMPLATE}"))
+        made = create_engine(url.format(_TEMPLATE))
+        try:
+            m.Base.metadata.create_all(made)
+            with made.begin() as c:
+                kt.install(c)
+                kc.install(c)
+            one_at_a_time.mark_ready(data_requirements.running_version(), engine=made)
+        finally:
+            made.dispose()
+        yield SimpleNamespace(admin=admin, url=url)
+    finally:
+        if admin is not None:
+            admin.dispose()
+        subprocess.run(["docker", "rm", "-f", "-v", _PG_NAME], capture_output=True, text=True)
+
+
+@pytest.fixture
+def world(server, tmp_path, monkeypatch):
+    """tests/test_host_accounts.py's world, on a database of its own copied from the template."""
+    name = "heldrefs_" + secrets.token_hex(6)
+    with server.admin.connect() as c:
+        c.execute(text(f"CREATE DATABASE {name} TEMPLATE {_TEMPLATE}"))
+    engine = create_engine(server.url.format(name), pool_size=6, max_overflow=6)
+    factory = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+
+    @contextlib.contextmanager
+    def context():
+        session = factory()
+        try:
+            yield session
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+    monkeypatch.setattr(database, "get_db_context", context)
+    monkeypatch.setattr(database, "SessionLocal", factory)
+    monkeypatch.setattr(settings_registry, "_cache", settings_registry._Cache())
+    monkeypatch.setattr(audit_privacy, "_required", audit_privacy._required)
+    monkeypatch.setattr(audit_privacy, "_cache", audit_privacy._Cache())
+    monkeypatch.setattr(surfaces, "_declared", surfaces._declared)
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    monkeypatch.setattr(settings, "file_storage_path", str(storage))
+    monkeypatch.setattr(settings, "plan_max_users", -1)
+    monkeypatch.setattr(api, "_invite_pepper", lambda: PEPPER)
+    monkeypatch.setattr(api, "_notify_account_change", lambda db, user, **kw: None)
+    monkeypatch.setattr(api, "_guarded_publish_force", lambda name, message: True)
+    w = SimpleNamespace(engine=engine, factory=factory, md=m.Base.metadata, storage=storage)
+    try:
+        yield w
+    finally:
+        engine.dispose()
+        with server.admin.connect() as c:
+            c.execute(text(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
+
+
+@pytest.fixture
+def held(channel, monkeypatch):  # noqa: F811
+    """The channel of tests/test_chat_references.py, carl (who places holds, in no room), otto's own vault (a hold
+    names a vault), and the steps run as the routes run them: the settings at their defaults, nothing told after a
+    commit, every SFTP server of this version, carl's right to place a hold in force."""
+    from app.core import after_commit, auditor_rights, cases, sftp_versions
+    from app.core import compliance_settings as cs
+    from app.core import owner_notices as on
+    w = channel
+    w.carl = _person(w, "carl")
+    w.otto = _person(w, "otto")
+    w.outside = _own_vault(w, w.otto)
+    values = {key: cs.current(key) for key in cs.KEYS}
+    monkeypatch.setattr(cs, "current", lambda key: values[key])
+    after_commit.handler(cases._NOTICES, lambda notices: None)
+    after_commit.handler(on._NUDGES, lambda items: None)
+    monkeypatch.setattr(legal_holds, "deliver", lambda notices: None)
+    monkeypatch.setattr(auditor_rights, "deliver", lambda notices: None)
+    monkeypatch.setattr(sftp_versions, "sftp_same_version",
+                        lambda db_, **_k: sftp_versions.VersionCheck(True, sftp_versions.SAME, ("0.34.0",)))
+    monkeypatch.setattr(auditor_rights, "auditor_live",
+                        lambda db_, user, now=None: auditor_rights.Standing(True, None, SimpleNamespace(id=None)))
+    yield w
+    after_commit.handler(cases._NOTICES, cases._deliver)
+    after_commit.handler(on._NUDGES, on._nudge)
+
+
+# --------------------------------------------------------------------------- helpers
+
+def _store(w, vault_id, who, name, *, replace=False):
+    """A file stored by ``who`` through the real streaming upload and finish; its id and where its bytes are."""
+    with w.factory() as db:
+        svc = vs.VaultService(db, PermissionService(db))
+        info, ctx = svc.upload_file_streaming(vault_id, name, _me(db, who), folder_id=None,
+                                              mime_type="application/pdf")
+        with ctx:
+            ctx.write_chunk(b"x" * 64)
+        new = svc.finalize_streaming_upload(info, ctx.get_total_size(), ctx.get_checksum(), replace_same_name=replace)
+        return new.id, w.storage / new.storage_path
+
+
+def _delete(w, who, fid):
+    with w.factory() as db:
+        vs.VaultService(db, PermissionService(db)).delete_file(fid, _me(db, who))
+
+
+def _room_chats(w):
+    return [{"kind": "room_chats", "target_id": str(w.rid)}]
+
+
+def _place(db, w, chats):
+    return legal_holds.place_hold_only(db, _me(db, w.carl), [w.outside], chats=chats, **WHY)
+
+
+def _approve(w, chats):
+    with w.factory() as db:
+        case = _place(db, w, chats)
+        db.commit()
+        return case.id
+
+
+def _kept(w, fid):
+    return _one(w, "SELECT kept_reason FROM held_files WHERE id = :f", f=fid)
+
+
+def _live(w, fid):
+    return _one(w, "SELECT count(*) FROM files WHERE id = :f", f=fid)
+
+
+def _written(w):
+    """What an approval writes: cases, holds, what they cover of the chats."""
+    return tuple(_one(w, f"SELECT count(*) FROM {t}")
+                 for t in ("compliance_cases", "legal_hold_vaults", "compliance_case_chats"))
+
+
+def _opens(w, fid):
+    """What a case over the room's channels and its vaults reads of the first message: its files' ids, and why any
+    was not opened."""
+    case = _case(w, rooms=[w.rid], vaults=[w.cvault, w.rvault])
+    _cover(w, case, w.cid, w.rid, "room")
+    (said, *_rest), _written_text = _read(w, case, w.cid)
+    return [(f["file_id"], f["not_opened"]) for f in said["files"]]
+
+
+class _Run(threading.Thread):
+    """``fn`` in a thread of its own, its result or what it raised kept."""
+
+    def __init__(self, fn):
+        super().__init__(daemon=True)
+        self.fn, self.out, self.err = fn, None, None
+        self.start()
+
+    def run(self):
+        try:
+            self.out = self.fn()
+        except BaseException as exc:  # noqa: BLE001 -- handed to the test
+            self.err = exc
+
+    def done(self, timeout=60):
+        self.join(timeout)
+        assert not self.is_alive(), "still waiting: a lock was never let go"
+        if self.err is not None:
+            raise self.err
+        return self.out
+
+
+def _waits(run):
+    """``run`` is still waiting after WAITS seconds: something it needs is held."""
+    run.join(WAITS)
+    assert run.is_alive()
+
+
+def _held_commit(db, reached, go):
+    """``db``'s commit waits, its work done and sent (its triggers run), until ``go``: what it locked stays locked."""
+    real = db.commit
+
+    def commit():
+        db.flush()
+        reached.set()
+        assert go.wait(60)
+        real()
+    db.commit = commit
+
+
+def _deleting(w, who, fid, *, reached=None, go=None):
+    """A deletion of ``fid`` by ``who`` in a thread; with ``reached`` and ``go`` its commit waits for ``go``."""
+    def run():
+        with w.factory() as db:
+            if go is not None:
+                _held_commit(db, reached, go)
+            vs.VaultService(db, PermissionService(db)).delete_file(fid, _me(db, who))
+    return _Run(run)
+
+
+# --------------------------------------------------------------------------- what is kept
+
+def test_a_file_a_held_channel_points_at_is_kept_with_its_bytes_and_a_case_with_the_rooms_vaults_opens_it(held):
+    w = held
+    deck, deck_blob = _store(w, w.cvault, w.ada, "deck.pdf")
+    terms, terms_blob = _store(w, w.rvault, w.ada, "terms.pdf")
+    _post(w, w.bob, w.cid, [(w.cvault, deck), (w.rvault, terms)])
+    _approve(w, _room_chats(w))
+    _delete(w, w.ada, deck)
+    _delete(w, w.ada, terms)
+    for fid, blob in ((deck, deck_blob), (terms, terms_blob)):
+        assert (_live(w, fid), _kept(w, fid)) == (0, "deleted")
+        assert blob.exists()                                       # the stored bytes stay
+    assert _opens(w, deck) == [(str(deck), None), (str(terms), None)]
+
+
+def test_a_hold_on_the_chats_of_someone_in_the_channel_keeps_the_file_too(held):
+    w = held
+    deck, blob = _store(w, w.cvault, w.ada, "deck.pdf")
+    _post(w, w.ada, w.cid, [(w.cvault, deck)])
+    _approve(w, [{"kind": "person_chats", "target_id": str(w.bob)}])
+    _delete(w, w.ada, deck)
+    assert (_live(w, deck), _kept(w, deck), blob.exists()) == (0, "deleted", True)
+
+
+def test_a_reference_kept_with_its_deleted_message_keeps_the_file_it_points_at(held):
+    w = held
+    deck, blob = _store(w, w.cvault, w.ada, "deck.pdf")
+    mid = _post(w, w.ada, w.cid, [(w.cvault, deck)])
+    _approve(w, _room_chats(w))
+    with w.factory() as db:
+        chat.delete(db, _me(db, w.ada), mid, "everyone")
+    assert _one(w, "SELECT count(*) FROM chat_attachments WHERE message_id = :m", m=mid) == 0
+    assert _one(w, "SELECT sent_file_id FROM held_chat_attachments WHERE message_id = :m", m=mid) == deck
+    _delete(w, w.ada, deck)
+    assert (_live(w, deck), _kept(w, deck), blob.exists()) == (0, "deleted", True)
+
+
+def test_a_file_no_held_conversation_points_at_goes_with_its_bytes_as_before(held):
+    """Pointed at before any hold, and not pointed at under one: each deleted, nothing kept, its bytes destroyed."""
+    w = held
+    before, before_blob = _store(w, w.cvault, w.ada, "before.pdf")
+    _post(w, w.ada, w.cid, [(w.cvault, before)])
+    _delete(w, w.ada, before)
+    _approve(w, _room_chats(w))
+    alone, alone_blob = _store(w, w.cvault, w.ada, "alone.pdf")
+    _delete(w, w.ada, alone)
+    for fid, blob in ((before, before_blob), (alone, alone_blob)):
+        assert (_live(w, fid), _kept(w, fid), blob.exists()) == (0, None, False)
+
+
+def test_a_move_to_another_room_vault_and_a_same_name_replacement_keep_the_source(held):
+    w = held
+    deck, deck_blob = _store(w, w.cvault, w.ada, "deck.pdf")
+    terms, terms_blob = _store(w, w.cvault, w.ada, "terms.pdf")
+    _post(w, w.ada, w.cid, [(w.cvault, deck), (w.cvault, terms)])
+    _approve(w, _room_chats(w))
+    with w.factory() as db:
+        moved = vs.VaultService(db, PermissionService(db)).move_file(deck, _me(db, w.ada), w.rvault).id
+    assert _one(w, "SELECT vault_id FROM files WHERE id = :f", f=moved) == w.rvault
+    replaced, _blob = _store(w, w.cvault, w.ada, "terms.pdf", replace=True)
+    assert replaced != terms
+    assert (_live(w, deck), _kept(w, deck), deck_blob.exists()) == (0, "moved", True)
+    assert (_live(w, terms), _kept(w, terms), terms_blob.exists()) == (0, "replaced", True)
+
+
+# --------------------------------------------------------------------------- a deletion and an approval at once
+
+def test_an_approval_that_holds_the_conversations_first_is_waited_for_and_the_file_kept(held):
+    """The approval has locked the room's conversations and not committed: the deletion waits in its trigger, then
+    reads the hold the approval committed, and keeps the file."""
+    w = held
+    deck, _blob = _store(w, w.cvault, w.ada, "deck.pdf")
+    _post(w, w.ada, w.cid, [(w.cvault, deck)])
+    with w.factory() as db:
+        _place(db, w, _room_chats(w))
+        deleting = _deleting(w, w.ada, deck)
+        _waits(deleting)
+        db.commit()
+    deleting.done()
+    assert (_live(w, deck), _kept(w, deck)) == (0, "deleted")
+
+
+def test_a_deletion_that_holds_the_conversation_first_is_waited_for_and_the_hold_then_stands(held):
+    """The deletion has run its trigger (no hold then: the file not kept) and not committed: the approval waits for
+    the conversation, then places its hold; neither waits for ever."""
+    w = held
+    deck, _blob = _store(w, w.cvault, w.ada, "deck.pdf")
+    _post(w, w.ada, w.cid, [(w.cvault, deck)])
+    reached, go = threading.Event(), threading.Event()
+    deleting = _deleting(w, w.ada, deck, reached=reached, go=go)
+    assert reached.wait(30)
+    approving = _Run(lambda: _approve(w, _room_chats(w)))
+    _waits(approving)
+    go.set()
+    deleting.done()
+    approving.done()
+    assert (_live(w, deck), _kept(w, deck)) == (0, None)
+    assert _one(w, "SELECT count(*) FROM compliance_case_chats WHERE conversation_id = :c", c=w.cid) == 1
+    assert _one(w, "SELECT count(*) FROM legal_hold_vaults WHERE released_at IS NULL") == 1
+
+
+def test_an_approval_committed_between_the_deletions_locks_and_its_delete_keeps_the_file(held, monkeypatch):
+    """The deletion holds its vault's row and its file's, not yet the conversation: the approval goes through, and
+    the deletion's trigger reads its hold."""
+    w = held
+    deck, _blob = _store(w, w.cvault, w.ada, "deck.pdf")
+    _post(w, w.ada, w.cid, [(w.cvault, deck)])
+    reached, go = threading.Event(), threading.Event()
+    real = kt.mark_deletes
+
+    def mark_deletes(db, reason, actor=None):
+        reached.set()
+        assert go.wait(60)
+        return real(db, reason, actor)
+    monkeypatch.setattr(kt, "mark_deletes", mark_deletes)
+    deleting = _deleting(w, w.ada, deck)
+    assert reached.wait(30)
+    _approve(w, _room_chats(w))
+    go.set()
+    deleting.done()
+    assert (_live(w, deck), _kept(w, deck)) == (0, "deleted")
+
+
+def test_an_approval_that_cannot_have_the_conversations_in_time_is_refused_with_nothing_written(held, monkeypatch):
+    w = held
+    deck, _blob = _store(w, w.cvault, w.ada, "deck.pdf")
+    _post(w, w.ada, w.cid, [(w.cvault, deck)])
+    monkeypatch.setattr(case_chats, "LOCK_TRIES", 2)
+    reached, go = threading.Event(), threading.Event()
+    deleting = _deleting(w, w.ada, deck, reached=reached, go=go)
+    assert reached.wait(30)
+    with w.factory() as db:
+        with pytest.raises(legal_holds.HoldRefused) as refused:
+            _place(db, w, _room_chats(w))
+        db.rollback()
+    assert refused.value.reason == case_rules.CHATS_BUSY
+    assert _written(w) == (0, 0, 0)
+    go.set()
+    deleting.done()
+    assert (_live(w, deck), _kept(w, deck)) == (0, None)
+
+
+# --------------------------------------------------------------------------- the start
+
+def _catalog(w):
+    with w.engine.connect() as c:
+        functions = dict(c.execute(text(
+            "SELECT p.proname, p.prosrc FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
+            "WHERE n.nspname = current_schema() AND p.prorettype = 'trigger'::regtype")).all())
+        triggers = dict(c.execute(text(
+            "SELECT t.tgname, pg_get_triggerdef(t.oid) FROM pg_trigger t WHERE NOT t.tgisinternal")).all())
+        columns = c.execute(text(
+            "SELECT table_name, column_name, data_type FROM information_schema.columns "
+            "WHERE table_name LIKE 'held_%' ORDER BY table_name, ordinal_position")).all()
+    return functions, triggers, columns
+
+
+def test_the_start_installs_the_files_rule_checks_it_and_a_second_start_changes_nothing(world):
+    w = world
+
+    def start():
+        with Session(bind=w.engine) as db:
+            kt.install(db)
+            kc.install(db)
+            db.commit()
+        with Session(bind=w.engine) as db:
+            assert kt.problems(db) == [] and kc.problems(db) == []
+            kt.verify(db)
+            kc.verify(db)
+    start()
+    first = _catalog(w)
+    functions = first[0]
+    with Session(bind=w.engine) as db:
+        columns = [c[0] for c in kt.columns_of(db, "files")]
+    assert functions["dv_keep_files"] == kt.keep_function_body("files", "held_files", columns)
+    assert "held_chat_attachments" in functions["dv_keep_files"]
+    assert "chat_" not in functions["dv_keep_folders"]
+    start()
+    assert _catalog(w) == first
