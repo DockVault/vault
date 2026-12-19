@@ -278,6 +278,28 @@ def test_a_reference_opens_only_for_someone_who_reads_its_channel_now(channel):
         assert _chat_status(chat.open_attachment, db, _me(db, w.bob), uuid.uuid4()) == NO_SUCH_FILE
 
 
+def test_a_reference_opens_only_from_a_message_its_reader_still_sees(channel):
+    """A message hidden "for me", and one from before someone joined the channel: its reference is no such file for
+    them, as the message is; one written after they joined opens."""
+    w = channel
+    mid = _post(w, w.ada, w.cid, [(w.cvault, w.deck)])
+    (row,) = _rows(w, message_id=mid)
+    with w.factory() as db:
+        chat.delete(db, _me(db, w.bob), mid, "me")
+    with w.factory() as db:
+        assert _chat_status(chat.open_attachment, db, _me(db, w.bob), row.id) == NO_SUCH_FILE
+    assert _open(w, w.eve, row.id)["available"] is True               # hidden for bob only
+    _add(w, w.rid, w.ada, w.erin)
+    with w.factory() as db:
+        R.add_to_channel(db, _me(db, w.ada), w.rid, w.cid, [w.erin])
+    later = _post(w, w.ada, w.cid, [(w.rvault, w.terms)])
+    (later_row,) = _rows(w, message_id=later)
+    with w.factory() as db:
+        assert _chat_status(chat.open_attachment, db, _me(db, w.erin), row.id) == NO_SUCH_FILE
+    opened = _open(w, w.erin, later_row.id)
+    assert (opened["available"], opened["file_id"]) == (True, str(w.terms))
+
+
 def test_a_reference_says_where_its_file_is_now(channel, monkeypatch):
     """Moved to a folder of its vault: still there, in that folder. Moved to another vault of the room (a copy there,
     this one deleted), deleted or expired: gone, saying nothing of where it is."""
