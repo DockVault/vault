@@ -220,8 +220,9 @@ def test_an_ended_links_vault_is_set_to_what_it_holds_and_its_open_uploads_and_a
 
 def test_each_vault_the_fit_makes_smaller_is_recorded_as_a_system_act(people, monkeypatch):
     """The ended link's vault and the main vault, made smaller: one audit row each, by no one (the system), naming
-    the vault, its owner, its size and the owner's grant before and after, and why. The live link's vault, left as it
-    is, has none. Mutation: no row written, caught."""
+    the vault, its owner, its size and the owner's grant before and after, and why (its name is kept or not as the
+    recording level for names says, which its own tests pin). The live link's vault, left as it is, has none.
+    Mutation: no row written, caught."""
     main, (ended, live) = _made_while_counted(people, monkeypatch, links=2)
     ended_vault = uuid.UUID(ended["vault_id"])
     _update(people.w, "receivers", uuid.UUID(ended["id"]), revoked=True)
@@ -233,7 +234,6 @@ def test_each_vault_the_fit_makes_smaller_is_recorded_as_a_system_act(people, mo
     link_row, main_row = rows[str(ended_vault)]["details"], rows[str(main)]["details"]
     assert link_row["owner_id"] == str(people.mia) and link_row["reason"] == default_vault.FITTED_REASON
     assert (link_row["old"], link_row["new"], link_row["previous_bytes"], link_row["granted_bytes"]) == (MIB, 1, MIB, 1)
-    assert link_row.get("vault_name")       # as the recording level for names keeps it
     assert (main_row["old"], main_row["previous_bytes"]) == (2 * GIB, 2 * GIB)
     assert main_row["new"] == main_row["granted_bytes"] == _vault_size(people.w, main) == (2 * GIB - MIB - 1) // 2
 
