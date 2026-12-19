@@ -823,7 +823,6 @@ def test_an_account_made_external_leaves_the_internal_only_channels_at_the_next_
 # --------------------------------------------------------------------------- the room's vaults
 
 from app.core import endpoint_permissions as _ep  # noqa: E402
-_REAL_DENIAL = _ep.endpoint_permission_denial
 from app.core.authorization import PermissionDeniedError, PermissionService  # noqa: E402
 
 _REAL_DENIAL = _ep.endpoint_permission_denial      # the fixture replaces it; the stand-in is asked of the real one
