@@ -140,7 +140,7 @@ def test_a_brand_image_is_on_the_disk_before_the_row_points_at_it():
 
 @pytest.mark.parametrize("method, arg", [("__init__", "self.storage_path"),
                                          ("create_vault", "vault_dir"),
-                                         ("create_folder", "folder_path"),
+                                         ("create_folder", "folder_path"), ("make_folder_directory", "folder_path"),
                                          ("upload_file_streaming", "storage_path.parent")])
 def test_the_service_makes_its_directories_durably(method, arg):
     node = _function(SERVICE, method, cls="VaultService")

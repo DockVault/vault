@@ -1409,6 +1409,22 @@ class VaultService:
 
         return folder
 
+    def add_root_folder(self, vault: Vault, name: str, user: User) -> Folder:
+        """A folder at the root of a Standard vault, added in the caller's transaction: flushed, never committed, so
+        what the caller writes with it stands or falls with it, under whatever turn it holds (a person's main vault
+        and its Shared folder, app/core/default_vault.py). The caller has checked that no folder there has the name,
+        and makes its directory once it has committed (make_folder_directory). create_folder commits by itself."""
+        folder = Folder(id=uuid.uuid4(), name=sanitize_filename(name), vault_id=vault.id, created_by=user.id)
+        _seal_named_object(vault, folder, is_file=False)
+        self.db.add(folder)
+        self.db.flush()
+        return folder
+
+    def make_folder_directory(self, vault_id: uuid.UUID, folder_id: uuid.UUID) -> None:
+        """The folder's directory on disk, synced into its parent (see durable_write)."""
+        folder_path = self._get_folder_path(vault_id, folder_id)
+        durable_write.make_directories(folder_path)
+
     def _check_own_password(self, kind: str, item, user: User, supplied: Optional[str]) -> None:
         """A file's or a folder's own password (``kind`` is "file" or "folder"), under the vault password's
         attempt limit: the same limit and window (rate_limit_vault_attempts, or ..._admin for an administrator,

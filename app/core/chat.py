@@ -1614,8 +1614,7 @@ def _deliver_one(db, aid):
     except default_vault.Unavailable as why:
         return _fail(db, aid, why.reason)
     service = VaultService(db, PermissionService(db))
-    name = default_vault.free_name(db, target.vault_id, target.shared_folder_id,
-                                   source.original_name or source.name or "file")
+    name = source.original_name or source.name or "file"
     try:
         service._refuse_a_copy_without_room(target.vault_id, int(source.size_bytes or 0), user=recipient)
         reader = service.open_download_stream(source.id, sender, allow_share=False)
@@ -1635,7 +1634,9 @@ def _deliver_one(db, aid):
     finally:
         reader.close()
     try:
-        new_file = service.finalize_streaming_upload(file_info, total, hasher.hexdigest())
+        # A name the folder has already: the copy takes the first free "name (2).ext", chosen as its row is written, so
+        # files of one name sent at once all arrive.
+        new_file = service.finalize_streaming_upload(file_info, total, hasher.hexdigest(), rename_on_clash=True)
     except (StorageLimitExceeded, FileTooLargeError):
         return _fail(db, aid, "no_room")
     # The copy is written. Its row, locked, decides whether it stays: the message deleted for everyone meanwhile

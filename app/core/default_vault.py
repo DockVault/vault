@@ -142,7 +142,8 @@ TURN_LOCK = 0x6476
 
 def _turn(db, user_id) -> None:
     """The person's turn at making their default vault, held until the transaction ends (PostgreSQL), so two first
-    needs at once make one vault."""
+    needs at once make one vault. Whoever takes it writes all of it in that transaction: a commit between the vault
+    and its Shared folder, or between the folder and its record, would let the next one in on half of it."""
     from sqlalchemy import text
     if db.get_bind().dialect.name == "postgresql":
         from app.core import settings_store
@@ -195,7 +196,7 @@ def _ensured(db, user) -> Default:
     from fastapi import HTTPException
     from app.api import api_server as api
     from app.core import account_limits
-    from app.core.models import DefaultVault, SystemFolder
+    from app.core.models import DefaultVault
     from app.services.vault_service import VaultService
     from app.core.authorization import PermissionService
 
@@ -203,6 +204,7 @@ def _ensured(db, user) -> Default:
         raise Unavailable(NOT_ALLOWED)
     if found is None and not may_have_one(db, user):
         raise Unavailable(NOT_ALLOWED)
+    service = VaultService(db, PermissionService(db))
     if found is None:
         try:
             vault_type = api._resolve_vault_type_for_create(user, "standard", db)
@@ -233,30 +235,51 @@ def _ensured(db, user) -> Default:
         def with_vault(vault):
             api._write_vault_grant(db, vault, user.id, size)
             db.add(DefaultVault(user_id=user.id, vault_id=vault.id))
+            _add_fixed_folders(db, service, vault, user)
 
-        service = VaultService(db, PermissionService(db))
         try:
             service.create_vault(name=vault_name(db, user), owner=user, vault_type="standard", size_limit=size,
                                  recheck=recheck, with_vault=with_vault)
         except _AlreadyMade:
             db.rollback()
         found = find(db, user.id)
-        if found is None:
-            raise Unavailable(NOT_ALLOWED)
-    if not found.shared_folder_id:
-        _turn(db, user.id)
-        service = VaultService(db, PermissionService(db))
-        roles = {r.role for r in db.query(SystemFolder).filter(SystemFolder.vault_id == found.vault_id).all()}
-        for role in ROLES:
-            if role in roles:
-                continue
-            folder = _root_folder_named(db, found.vault_id, FOLDER_NAMES[role])
-            if folder is None:
-                folder = service.create_folder(found.vault_id, FOLDER_NAMES[role], user)
-            db.add(SystemFolder(folder_id=folder.id, vault_id=found.vault_id, role=role))
-        db.commit()
+    if found is not None and not found.shared_folder_id:
+        # A main vault without its fixed folder, as one made before the two were written together can be.
+        _complete(db, service, user)
         found = find(db, user.id)
+    if found is None:
+        raise Unavailable(NOT_ALLOWED)
+    service.make_folder_directory(found.vault_id, found.shared_folder_id)
     return found
+
+
+def _add_fixed_folders(db, service, vault, user) -> None:
+    """The fixed folders ``vault`` does not have yet, each with the record that marks it, in the caller's transaction
+    and under the turns it holds. A folder at the root with the name already is the one marked."""
+    from app.core.models import SystemFolder
+    marked = {role for (role,) in db.query(SystemFolder.role).filter(SystemFolder.vault_id == vault.id).all()}
+    for role in ROLES:
+        if role in marked:
+            continue
+        folder = _root_folder_named(db, vault.id, FOLDER_NAMES[role]) \
+            or service.add_root_folder(vault, FOLDER_NAMES[role], user)
+        db.add(SystemFolder(folder_id=folder.id, vault_id=vault.id, role=role))
+
+
+def _complete(db, service, user) -> None:
+    """The fixed folders of a main vault that lacks one, in one transaction under the turns a new one is made in."""
+    from app.core import account_limits
+    from app.core.models import DefaultVault, Vault
+    user_id = user.id
+    account_limits.take_vault_turn(db, user_id)
+    if _account_gone(db, user_id):
+        raise Unavailable(GONE)
+    _turn(db, user_id)
+    vault = (db.query(Vault).join(DefaultVault, DefaultVault.vault_id == Vault.id)
+             .filter(DefaultVault.user_id == user_id).first())
+    if vault is not None:
+        _add_fixed_folders(db, service, vault, user)
+    db.commit()
 
 
 class _AlreadyMade(Exception):
@@ -270,24 +293,6 @@ def _root_folder_named(db, vault_id, name):
     bi = name_blind_index(vault_id, name)
     return (db.query(Folder).filter(Folder.vault_id == vault_id, Folder.parent_folder_id.is_(None),
                                     Folder.name_bi == bi).first())
-
-
-def free_name(db, vault_id, folder_id, name: str) -> str:
-    """``name``, or ``name (2)``, ``name (3)``... the first that no file in ``folder_id`` of ``vault_id`` holds."""
-    from app.core.models import File
-    from app.core.security import name_blind_index
-    stem, dot, ext = name.rpartition(".")
-    if not stem:
-        stem, dot, ext = name, "", ""
-    candidate = name
-    for n in range(2, 1000):
-        bi = name_blind_index(vault_id, candidate)
-        q = db.query(File.id).filter(File.vault_id == vault_id, File.name_bi == bi)
-        q = q.filter(File.folder_id == folder_id) if folder_id is not None else q.filter(File.folder_id.is_(None))
-        if q.first() is None:
-            return candidate
-        candidate = f"{stem} ({n}){dot}{ext}"
-    return f"{stem} ({uuid.uuid4().hex[:8]}){dot}{ext}"
 
 
 def answer(db, user) -> dict:

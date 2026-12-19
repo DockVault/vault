@@ -246,6 +246,31 @@ def test_files_sent_arrive_in_the_recipients_shared_folder(people):
     ada.delete_vault(vault["id"])
 
 
+def test_files_of_one_name_sent_at_once_to_someone_new_all_arrive(people):
+    """Three messages at once, each with a file named the same, to a person who has no main vault yet: each copy is made
+    by a worker of its own. Mutation: the Shared folder made in a commit of its own, or the copy's name chosen before
+    its row is written: one of them fails, caught (a race: each in most runs; the forced order is in
+    tests/test_files_to_a_person_without_a_main_vault_pg.py)."""
+    from concurrent.futures import ThreadPoolExecutor
+    ada, _ = people("Ada")
+    bob, bob_user = people("Bob")
+    vault = ada.create_vault(name=unique("sent"))
+    folders = [_ok(ada.post(f"/vaults/{vault['id']}/folders", json={"name": f"part {n}"}))["folder"]["id"]
+               for n in range(3)]
+    files = [_upload(ada, vault["id"], "notes.txt", f"part {n}".encode(), folder_id=folder)
+             for n, folder in enumerate(folders)]
+    cid = _start(ada, bob_user["id"])["id"]
+    with ThreadPoolExecutor(3) as at_once:
+        sent = list(at_once.map(lambda fid: _send(ada, cid, files=[{"vault_id": vault["id"], "file_id": fid}]), files))
+    arrived = [_wait_delivered(bob, cid, msg["id"])["files"][0] for msg in sent]
+    assert [f["state"] for f in arrived] == ["delivered"] * 3, arrived
+    main = _ok(bob.get("/vaults/default"))
+    listed = _ok(bob.get(f"/vaults/{main['vault_id']}/files", params={"folder_id": main["shared_folder_id"]}))["items"]
+    assert sorted(i["name"] for i in listed) == ["notes (2).txt", "notes (3).txt", "notes.txt"]
+    got = {bob.get(f"/vaults/{f['vault_id']}/files/{f['file_id']}/download").content for f in arrived}
+    assert got == {b"part 0", b"part 1", b"part 2"}
+
+
 def test_a_vaults_password_is_asked_and_too_many_files_refused(people):
     ada, _ = people("Ada")
     bob, bob_u = people("Bob")

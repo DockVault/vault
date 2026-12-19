@@ -506,7 +506,7 @@ def test_the_main_vault_is_made_once_named_after_its_owner_with_two_fixed_folder
         db.commit()
     with _db(w) as db:
         again = dv.ensure(db, _me(db, w.ada))
-    assert made.vault_id == again.vault_id
+    assert made == again
     vault = _rows(w, "vaults", id=made.vault_id)[0]
     assert vault["owner_id"] == w.ada and vault["type"] == "standard"
     with _db(w) as db:
@@ -552,7 +552,7 @@ def test_a_main_vault_asked_for_by_an_account_deleted_meanwhile_is_answered_plai
                 db.rollback()
                 delete()
                 raise RuntimeError("the vault is gone")
-            monkeypatch.setattr(VaultService, "create_folder", gone)
+            monkeypatch.setattr(VaultService, "add_root_folder", gone)
         with pytest.raises(HTTPException) as refused:
             dr.get_default_vault(request=None, current_user=me, db=db)
     assert (refused.value.status_code, refused.value.detail) == (404, dv.REASONS[dv.GONE])
