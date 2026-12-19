@@ -2320,10 +2320,17 @@
             const line = el('div', 'cmp-chat-file text-sm');
             line.appendChild(f.file_id ? button(f.name || 'File', 'btn-link cmp-chat-open-file', () => openChatFile(f, m))
                 : el('span', null, f.name || 'File'));
-            line.appendChild(el('span', 'text-tertiary', ' ' + sizeText(f.size) + (f.file_id ? '' : ' · the case does not cover a copy of it')));
+            line.appendChild(el('span', 'text-tertiary', ' ' + sizeText(f.size) + chatFileNote(f)));
             row.appendChild(line);
         });
         return row;
+    }
+
+    // Why a file sent in a chat is not opened here, as the server words it (outside the case's dates, outside its
+    // folders, not in a vault it covers), or plainly "Not opened" for a file that is no longer there.
+    function chatFileNote(f) {
+        if (f.file_id) return '';
+        return ' · ' + (f.not_opened || 'Not opened');
     }
 
     // A file sent in a chat whose vault the case covers, in the same viewer as the case's other files.
