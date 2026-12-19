@@ -20,8 +20,9 @@ What this module holds:
 - the encryption (RFC 8291) and the signature (RFC 8292).
 - one send: TLS checked against the image's trust store, the connection made only to public addresses of the host
   (looked up where the connection is made, so a name that answers a public address to one lookup and a private one
-  to the next reaches nothing), no redirect followed, the whole call under one short deadline, the answer read to a
-  small cap and thrown away. The outbound connection is the single sign-on client's (app/services/oidc_client.py),
+  to the next reaches nothing), no redirect followed, the whole call (the name's lookups included) under one short
+  deadline, the answer read to a small cap and thrown away; a service that asks the vault to wait (429) says how
+  long, and the caller waits that long before that host again. The outbound connection is the single sign-on client's (app/services/oidc_client.py),
   which already holds those rules.
 
 app/core/push_notices.py decides who gets which notice; this module never reads the database.
@@ -35,6 +36,7 @@ import json
 import os
 import re
 import struct
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -76,7 +78,12 @@ URGENCIES = ("very-low", "low", "normal", "high")
 GONE = "gone"            # 404 or 410: the browser dropped the subscription; delete it
 SENT = "sent"
 REFUSED = "refused"      # the endpoint broke a rule at send time; delete it
-FAILED = "failed"        # the service did not take it now (time, network, 429, 5xx): keep the subscription
+FAILED = "failed"        # the service did not take it now (time, network, 5xx): keep the subscription
+BUSY = "busy"            # 429: the service asks the vault to wait (``answer["retry_after"]``); keep the subscription
+RETRY_AFTER_MOST = 3600  # a wait the service asks for, at most an hour
+# Sends still waiting on a name's lookup or the network after their caller stopped waiting; no new one starts while
+# this many are, so a resolver that hangs cannot pile up threads.
+SENDS_LATE_MOST = 8
 
 
 class PushRuleError(ValueError):
@@ -313,12 +320,34 @@ def _resolved_problem(endpoint: str) -> Optional[str]:
     return why
 
 
+def retry_after(value, now: Optional[float] = None) -> Optional[int]:
+    """The wait a service's Retry-After asks for, in whole seconds from 0 to RETRY_AFTER_MOST, or None when the
+    header is missing or not one the standard allows (a number of seconds, or an HTTP date)."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    if re.fullmatch(r"\d{1,10}", text):
+        return min(int(text), RETRY_AFTER_MOST)
+    try:
+        from email.utils import parsedate_to_datetime
+        when = parsedate_to_datetime(text)
+    except (TypeError, ValueError, IndexError):
+        return None
+    if when is None or when.tzinfo is None:
+        return None
+    wait = when.timestamp() - (time.time() if now is None else now)
+    return int(min(max(wait, 0), RETRY_AFTER_MOST))
+
+
+_late = threading.BoundedSemaphore(SENDS_LATE_MOST)
+
+
 def send(sub: Subscription, notice: bytes, *, ttl: int, urgency: str = "normal", private_key=None,
-         timeout: float = SEND_TIMEOUT_SECONDS) -> str:
-    """Encrypt ``notice`` to ``sub`` and post it. Returns SENT, GONE (404/410: delete the subscription), REFUSED (the
-    endpoint breaks the rule now: delete it) or FAILED (try nothing more now; keep it). Never raises, never logs a
-    key or an address."""
-    from app.services import oidc_client
+         timeout: float = SEND_TIMEOUT_SECONDS, answer: Optional[dict] = None) -> str:
+    """Encrypt ``notice`` to ``sub`` and post it, within ``timeout`` seconds in all, the lookups of the service's name
+    included. Returns SENT, GONE (404/410: delete the subscription), REFUSED (the endpoint breaks the rule now: delete
+    it), BUSY (429: the wait the service asks for, if it says, in ``answer["retry_after"]``) or FAILED (try nothing
+    more now; keep it). Never raises, never logs a key or an address."""
     if endpoint_problem(sub.endpoint) is not None:
         return REFUSED
     try:
@@ -327,14 +356,6 @@ def send(sub: Subscription, notice: bytes, *, ttl: int, urgency: str = "normal",
         return REFUSED
     if urgency not in URGENCIES:
         urgency = "normal"
-    try:
-        why = _resolved_problem(sub.endpoint)
-    except Exception:  # noqa: BLE001 -- a lookup that fails is the resolver's state, not the address
-        return FAILED
-    if why == oidc_client.UNRESOLVED:
-        return FAILED
-    if why is not None:
-        return REFUSED
     try:
         body = encrypt(notice, ua_public, auth_secret, pad_to=RECORD_CONTENT)
         auth_header = vapid_header(sub.endpoint, private_key, sub=subject())
@@ -348,13 +369,51 @@ def send(sub: Subscription, notice: bytes, *, ttl: int, urgency: str = "normal",
     request.add_header("Authorization", auth_header)
     request.add_header("User-Agent", USER_AGENT)
     deadline = time.monotonic() + timeout
+    if not _late.acquire(blocking=False):
+        return FAILED                   # too many sends still waiting on a lookup or the network
+    box: dict = {}
+
+    def run():
+        try:
+            box["outcome"] = _post(sub.endpoint, request, deadline, box)
+        except Exception:  # noqa: BLE001 -- never raises
+            box["outcome"] = FAILED
+        finally:
+            _late.release()
+
+    # The post runs on a thread of its own, so a name whose lookup hangs (the system's resolver has no deadline)
+    # costs the caller no more than ``timeout``; the thread ends by itself, and its result is dropped.
+    worker = threading.Thread(target=run, name="push-send", daemon=True)
+    worker.start()
+    worker.join(max(0.0, deadline - time.monotonic()))
+    outcome = box.get("outcome", FAILED)
+    if outcome == BUSY and answer is not None:
+        answer["retry_after"] = box.get("retry_after")
+    return outcome
+
+
+def _post(endpoint: str, request, deadline: float, box: dict) -> str:
+    from app.services import oidc_client
+    try:
+        why = _resolved_problem(endpoint)
+    except Exception:  # noqa: BLE001 -- a lookup that fails is the resolver's state, not the address
+        return FAILED
+    if why == oidc_client.UNRESOLVED:
+        return FAILED
+    if why is not None:
+        return REFUSED
+    left = deadline - time.monotonic()
+    if left <= 0.05:
+        return FAILED                   # the lookup took the time: nothing is posted after the deadline
     token = oidc_client._PUBLIC_ONLY.set(_private_addresses_refused())
     try:
-        with _get_opener().open(request, timeout=timeout) as response:
+        with _get_opener().open(request, timeout=left) as response:
             _read_capped(response, deadline)
             status = getattr(response, "status", 200)
     except urllib.error.HTTPError as exc:
         status = exc.code
+        if status == 429:
+            box["retry_after"] = retry_after(exc.headers.get("Retry-After") if exc.headers else None)
         try:
             exc.close()
         except Exception:  # noqa: BLE001
@@ -372,6 +431,8 @@ def send(sub: Subscription, notice: bytes, *, ttl: int, urgency: str = "normal",
         return SENT
     if 300 <= status < 400:
         return REFUSED          # a push service never redirects; the address is not one
+    if status == 429:
+        return BUSY
     return FAILED
 
 

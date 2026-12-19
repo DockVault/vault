@@ -55,13 +55,20 @@ cannot take another's notices away, nor receive them. The page subscribes again 
 to the session in force; a renewal of a session carries its rows to the new session row.
 
 **The send** (app/core/push_notices.py). Each event (a message posted, a call rung, a call ended, a group call started
-or ended) hands a small job to a bounded queue (1000) served by two threads of the process; the route returns at once
-and a full queue drops the job (a notice is a hint: the page shows everything when opened). A job reads, in its own
-database session: the conversation, the recipients (the people the event's live frames go to, minus the actor, minus
-those who muted the conversation for a message), the devices of each (session not revoked, account active, `until`
-not passed; for a room that asks for a second factor, only devices whose sign-in had one, as the room's frames), and
-then for each person the "in front" mark and the once-a-minute and once-a-call marks in the cache. A device whose
-service answers 404 or 410 is deleted, and so is one whose address the rule refuses at send time.
+or ended) hands a small job to one of two lanes, each a bounded queue served by two threads of the process: one for
+the calls' notices (200 jobs), one for messages (1000). The route returns at once. A call's notice never waits
+behind a message's fan-out, and a full lane drops its own new job only, so a burst of messages never costs a call's
+notice (a notice is a hint: the page shows everything when opened). A job reads, in one short database session: the
+conversation, the recipients (the people the event's live frames go to, minus the actor, minus those who muted the
+conversation for a message), the devices of each (session not revoked, account active, `until` not passed; for a room
+that asks for a second factor, only devices whose sign-in had one, as the room's frames), each person's choice of
+names, and then for each person the "in front" mark and the once-a-minute and once-a-call marks in the cache. That
+session is closed before the first send: no database transaction is held while a push service is called. Before each
+send the administrator's switch is read again, and an incoming call's notice (or a group call's start) goes only
+while it is younger than its time to live and its call still rings (or still goes on). A push service that answers
+429 is left alone for the wait it asks for (Retry-After, at most an hour), or else for a wait that doubles from 30
+seconds up to 10 minutes; its notices meanwhile are not sent. A device whose service answers 404 or 410 is deleted
+afterwards, in a second short session, and so is one whose address the rule refuses at send time.
 
 **The message** (app/core/web_push.py): RFC 8291 (aes128gcm: ECDH on P-256 with a new key for each message, HKDF with
 SHA-256, AES-128-GCM, one record) and RFC 8292 (VAPID: an ES256 JWT whose `aud` is the push service's origin, which

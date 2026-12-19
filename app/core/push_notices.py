@@ -41,8 +41,9 @@ import queue
 import re
 import threading
 import time
+import urllib.parse
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Iterable, NamedTuple, Optional
 
 from app.core import push_settings
@@ -65,6 +66,8 @@ TTL_MESSAGE = 24 * 3600
 TTL_GROUP_START = 120
 QUEUE_SIZE = 1000
 WORKERS = 2
+CALL_QUEUE_SIZE = 200
+CALL_WORKERS = 2
 # The limit on the routes a page calls (per account): subscribing and its settings, and the "in front" heartbeat.
 CHANGE_LIMIT = (20, 300, "push_change")
 HERE_LIMIT = (60, 60, "push_here")
@@ -350,6 +353,7 @@ class Job(NamedTuple):
     recipients: tuple
     call_id: Optional[str] = None
     video: bool = False
+    queued: float = 0.0          # when it was handed over (time.monotonic()); 0: now
 
 
 def _brand_name(db) -> str:
@@ -474,41 +478,50 @@ def due(job: Job, uid: str, now_s: Optional[float] = None) -> bool:
     return True
 
 
-def deliver(db, job: Job, *, now: Optional[datetime] = None, send=None) -> dict:
-    """Send ``job``'s notices now, in ``db`` (a session of the caller's): returns counts by outcome. A device whose
-    service answered 404 or 410, or whose address the rule now refuses, is deleted. Nothing records when a device
-    was sent a notice."""
-    send = send or web_push.send
-    now = now or datetime.utcnow()
-    counts = {web_push.SENT: 0, web_push.GONE: 0, web_push.REFUSED: 0, web_push.FAILED: 0}
+class _Send(NamedTuple):
+    device_id: object
+    host: str
+    subscription: web_push.Subscription
+    body: bytes
+
+
+class _Plan(NamedTuple):
+    sends: list
+    ttl: int
+    urgency: str
+
+
+def _plan(db, job: Job, now: datetime) -> Optional[_Plan]:
+    """Everything ``job``'s sends need, read in ``db``: the devices, their notices (each person's own choice of
+    names), the time to live and the urgency. None when nobody gets a notice."""
     if job.kind not in KINDS:
-        return counts
+        return None
     if not push_settings.enabled():
         sweep_while_off(db)
-        return counts
+        return None
     if not _present(db):
-        return counts
+        return None
     conv = _conversation(db, job.conversation_id)
     if conv is None:
-        return counts
+        return None
     from app.core import chat
     room = getattr(conv, "room_id", None) is not None
     if room and job.kind in (RING, GROUP_STARTED):
-        return counts
+        return None
     if job.kind == MESSAGE and not room:
         from app.core import chat_settings as cs
         if not cs.value(cs.ENABLED):
-            return counts
+            return None
     people = candidates(db, job)
     if not people:
-        return counts
+        return None
     second_factor_only = room and bool(chat.asks_second_factor(db, conv.id))
     by_person = {}
     for d in _devices(db, people, now, second_factor_only=second_factor_only):
         by_person.setdefault(str(d.user_id), []).append(d)
     devices = [d for uid, mine in by_person.items() if due(job, uid) for d in mine]
     if not devices:
-        return counts
+        return None
     hidden = hiding_names(db, {str(d.user_id) for d in devices})
     brand = _brand_name(db)
     name = None if room else _username(db, job.actor_id)
@@ -519,57 +532,184 @@ def deliver(db, job: Job, *, now: Optional[datetime] = None, send=None) -> dict:
                                                    room=room, group=group, name=None if hide else name, brand=brand,
                                                    video=job.video))
     ttl, urgency = _ttl_and_urgency(job.kind)
+    sends = [_Send(d.id, _host(d.endpoint), web_push.Subscription(d.endpoint, d.p256dh, d.auth),
+                   shown[str(d.user_id) in hidden]) for d in devices]
+    return _Plan(sends, ttl, urgency)
+
+
+def _host(endpoint: str) -> str:
+    try:
+        return (urllib.parse.urlsplit(endpoint).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def _call_going(job: Job) -> bool:
+    """Whether the call an incoming call's notice or a group call's start is about still rings, or still goes on: a
+    notice of a call nobody can answer any more is not sent. Read in a short session of its own."""
+    from app.core import database
+    from app.core.models import ChatCall, ChatGroupCall
+    cid = _uuid(job.call_id)
+    if cid is None:
+        return False
+    try:
+        with database.get_db_context() as db:
+            if job.kind == RING:
+                from app.core import calls
+                row = db.query(ChatCall.state, ChatCall.created_at).filter(ChatCall.id == cid).first()
+                return (row is not None and row[0] == calls.RINGING
+                        and (row[1] is None
+                             or datetime.utcnow() - row[1] < timedelta(seconds=calls.RING_SECONDS)))
+            from app.core import group_calls
+            state = db.query(ChatGroupCall.state).filter(ChatGroupCall.id == cid).scalar()
+            return state == group_calls.ACTIVE
+    except Exception:  # noqa: BLE001 -- a call that cannot be read is not rung
+        return False
+
+
+def _still_worth_sending(job: Job) -> bool:
+    """Checked before each send: the administrator's switch is still on, and a notice that matters only while its
+    call rings (an incoming call, a group call's start) is younger than its time to live and its call still goes on."""
+    if not push_settings.enabled():
+        return False
+    if job.kind in (RING, GROUP_STARTED):
+        ttl, _ = _ttl_and_urgency(job.kind)
+        if job.queued and _monotonic() - job.queued >= ttl:
+            return False
+        return _call_going(job)
+    return True
+
+
+# A push service that answered 429 is not sent to again until the wait it asked for (or, without one, a wait that
+# doubles from BACKOFF_FIRST up to BACKOFF_MOST) has passed. Per process; a notice meanwhile is not sent.
+BACKOFF_FIRST = 30
+BACKOFF_MOST = 600
+_backoff_lock = threading.Lock()
+_backoff: dict = {}            # host -> (until, the last wait)
+
+
+def _monotonic() -> float:
+    return time.monotonic()
+
+
+def _waiting_on(host: str) -> bool:
+    with _backoff_lock:
+        entry = _backoff.get(host)
+        return entry is not None and entry[0] > _monotonic()
+
+
+def _told_to_wait(host: str, asked: Optional[int]) -> None:
+    with _backoff_lock:
+        last = _backoff.get(host, (0.0, 0))[1]
+        wait = asked if asked is not None else (min(last * 2, BACKOFF_MOST) if last else BACKOFF_FIRST)
+        wait = max(1, min(int(wait), BACKOFF_MOST))
+        _backoff[host] = (_monotonic() + wait, wait)
+
+
+def _taken(host: str) -> None:
+    with _backoff_lock:
+        _backoff.pop(host, None)
+
+
+def deliver(job: Job, *, now: Optional[datetime] = None, send=None) -> dict:
+    """Send ``job``'s notices now: returns counts by outcome. No database transaction is held while the push services
+    are called: the devices and the notices are read in one short session, closed before the first send; a device
+    whose service answered 404 or 410, or whose address the rule now refuses, is deleted afterwards in another.
+    Nothing records when a device was sent a notice."""
+    from app.core import database
+    send = send or web_push.send
+    now = now or datetime.utcnow()
+    counts = {web_push.SENT: 0, web_push.GONE: 0, web_push.REFUSED: 0, web_push.FAILED: 0, web_push.BUSY: 0}
+    with database.get_db_context() as db:
+        plan = _plan(db, job, now)
+    if plan is None:
+        return counts
     key = web_push.derive_private_key()
     gone = []
-    for d in devices:
-        outcome = send(web_push.Subscription(d.endpoint, d.p256dh, d.auth), shown[str(d.user_id) in hidden], ttl=ttl,
-                       urgency=urgency, private_key=key)
+    for item in plan.sends:
+        if not _still_worth_sending(job):
+            break
+        if _waiting_on(item.host):
+            counts[web_push.BUSY] += 1
+            continue
+        answer: dict = {}
+        outcome = send(item.subscription, item.body, ttl=plan.ttl, urgency=plan.urgency, private_key=key,
+                       answer=answer)
         counts[outcome] = counts.get(outcome, 0) + 1
         if outcome in (web_push.GONE, web_push.REFUSED):
-            gone.append(d.id)
-    PS = _model()
+            gone.append(item.device_id)
+        elif outcome == web_push.BUSY:
+            _told_to_wait(item.host, answer.get("retry_after"))
+        elif outcome == web_push.SENT:
+            _taken(item.host)
     if gone:
-        db.query(PS).filter(PS.id.in_(gone)).delete(synchronize_session=False)
-    db.commit()
+        PS = _model()
+        with database.get_db_context() as db:
+            db.query(PS).filter(PS.id.in_(gone)).delete(synchronize_session=False)
     return counts
 
 
-_queue: Optional[queue.Queue] = None
-_queue_lock = threading.Lock()
+# Two lanes, each a bounded queue with its own threads: the calls' notices never wait behind a message's fan-out,
+# and a lane that is full drops its own new jobs, so a burst of messages never costs a call's notice.
+CALL_KINDS = frozenset({RING, MISSED, GROUP_STARTED, GROUP_MISSED})
+_lanes: dict = {}
+_lanes_lock = threading.Lock()
+_STOP = None
 
 
-def _worker() -> None:
-    from app.core.database import get_db_context
+def _worker(lane: queue.Queue) -> None:
     while True:
-        job = _queue.get()
+        job = lane.get()
+        if job is _STOP:
+            return
         try:
-            with get_db_context() as db:
-                counts = deliver(db, job)
-            failed = counts.get(web_push.FAILED, 0)
+            counts = deliver(job)
+            failed = counts.get(web_push.FAILED, 0) + counts.get(web_push.BUSY, 0)
             if failed:
                 print(f"⚠ push: {failed} notice(s) of kind {job.kind} not taken by the push service now")
         except Exception as exc:  # noqa: BLE001 -- a worker never dies; nothing about the notice is logged
             print(f"⚠ push: a notice was not sent ({type(exc).__name__})")
 
 
+def _lane(name: str) -> queue.Queue:
+    lane = _lanes.get(name)
+    if lane is not None:
+        return lane
+    with _lanes_lock:
+        lane = _lanes.get(name)
+        if lane is None:
+            size, workers = (CALL_QUEUE_SIZE, CALL_WORKERS) if name == "calls" else (QUEUE_SIZE, WORKERS)
+            lane = queue.Queue(maxsize=size)
+            for n in range(workers):
+                threading.Thread(target=_worker, args=(lane,), name=f"push-{name}-{n}", daemon=True).start()
+            _lanes[name] = lane
+    return lane
+
+
 def later(job: Job) -> None:
-    """Hand ``job`` to this process's push workers and return at once. Never raises; a full queue drops the job (a
+    """Hand ``job`` to this process's push workers and return at once. Never raises; a full lane drops the job (a
     notice is a hint: the page shows everything when it is opened)."""
-    global _queue
     try:
         if not job.recipients or not push_settings.enabled():
             return
-        if _queue is None:
-            with _queue_lock:
-                if _queue is None:
-                    _queue = queue.Queue(maxsize=QUEUE_SIZE)
-                    for n in range(WORKERS):
-                        threading.Thread(target=_worker, name=f"push-{n}", daemon=True).start()
-        _queue.put_nowait(job)
+        _lane("calls" if job.kind in CALL_KINDS else "messages").put_nowait(job._replace(queued=_monotonic()))
     except queue.Full:
-        print("⚠ push: the notice queue is full; a notice was dropped")
+        print(f"⚠ push: the notice queue is full; a notice of kind {job.kind} was dropped")
     except Exception as exc:  # noqa: BLE001
         print(f"⚠ push: a notice was not queued ({type(exc).__name__})")
+
+
+def stop() -> None:
+    """Stop this process's push workers (the tests' end): each takes the stop mark and returns."""
+    with _lanes_lock:
+        lanes = dict(_lanes)
+        _lanes.clear()
+    for name, lane in lanes.items():
+        for _ in range(CALL_WORKERS if name == "calls" else WORKERS):
+            try:
+                lane.put(_STOP, timeout=1)
+            except queue.Full:
+                pass
 
 
 # --------------------------------------------------------------------------- the events (called by the routes)

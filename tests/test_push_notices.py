@@ -19,8 +19,10 @@ way a sign-in ends in app/api/api_server.py).
   * through the routes, to a push service on this host: a message, a missed call, a group call missed, each one
     encrypted request per device, which the service reads back with the browser's keys.
 """
+import contextlib
 import inspect
 import json
+import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -45,6 +47,8 @@ from app.core import web_push as wp  # noqa: E402
 from app.core.session_hash_utils import hash_session_token  # noqa: E402
 
 pytestmark = pytest.mark.unit
+
+_REAL_LATER = pn.later          # the fixture below replaces it; the tests of the lanes put it back
 
 BRAND = "Team Vault"
 TAB_A = "tabAAAAAAAAAAAAA"
@@ -95,7 +99,9 @@ class FakeRedis:
 def push(room, monkeypatch):
     """ada, bob, cy, dee in a direct conversation (ada and bob, ``cid``) and a group (all four, ``gid``); notices on;
     every send recorded in ``sent`` (endpoint, notice, ttl, urgency) and answered from ``answer`` (SENT by default);
-    every job the routes hand over kept in ``jobs``."""
+    every job the routes hand over kept in ``jobs``. A call a job names counts as still ringing or going on (the
+    tests of that check put the real one back: ``real_call_going``); no back-off on any host is left from another
+    test."""
     w = room
     w.set(CALLS=True, CALL_VIDEO=True, GROUP_CALLS=True)
     w.redis = FakeRedis()
@@ -110,11 +116,14 @@ def push(room, monkeypatch):
     monkeypatch.setattr(pn, "_brand_name", lambda db: BRAND)
     w.sent, w.answer, w.jobs = [], {}, []
 
-    def send(sub, notice, *, ttl, urgency="normal", private_key=None, timeout=8):
+    def send(sub, notice, *, ttl, urgency="normal", private_key=None, timeout=8, answer=None):
         w.sent.append((sub.endpoint, json.loads(notice.decode("utf-8")), ttl, urgency))
         return w.answer.get(sub.endpoint, wp.SENT)
 
     w.send = send
+    w.real_call_going = pn._call_going
+    monkeypatch.setattr(pn, "_call_going", lambda job: True)
+    monkeypatch.setattr(pn, "_backoff", {})
     monkeypatch.setattr(pn, "later", lambda job: w.jobs.append(job))
     monkeypatch.setattr(chat, "nudge", lambda *a, **k: None)
     from app.core import calls, group_calls
@@ -162,8 +171,7 @@ def _deliver(w, job=None, *, now=None):
     jobs = [job] if job is not None else list(w.jobs)
     w.jobs.clear()
     for j in jobs:
-        with _db(w) as db:
-            pn.deliver(db, j, send=w.send, now=now)
+        pn.deliver(j, send=w.send, now=now)
 
 
 def _post(w, who, cid, text="hello"):
@@ -697,12 +705,13 @@ def test_a_message_a_missed_call_and_a_missed_group_call_each_reach_the_push_ser
         dee, _, _ = _device(w, w.dee)
         monkeypatch.setattr(pn, "later", lambda job: w.jobs.append(job))
 
+        monkeypatch.setattr(pn, "_call_going", w.real_call_going)
+
         def deliver_all():
             jobs = list(w.jobs)
             w.jobs.clear()
             for j in jobs:
-                with _db(w) as db:
-                    pn.deliver(db, j)                             # the real send
+                pn.deliver(j)                                     # the real send
 
         _post(w, w.ada, w.cid, "the words stay in the vault")
         deliver_all()
@@ -748,15 +757,17 @@ def test_a_message_a_missed_call_and_a_missed_group_call_each_reach_the_push_ser
     assert calls.RING_SECONDS >= pn.TTL_RING
 
 
-def test_a_declined_or_answered_call_is_not_a_missed_one(push):
+def test_a_declined_or_answered_call_is_not_a_missed_one(push, monkeypatch):
     from app.api import chat_router
     w = push
+    monkeypatch.setattr(pn, "_call_going", w.real_call_going)
     bob, _, _ = _device(w, w.bob)
     for finish in ("answer", "decline"):           # a call declined holds the caller's next one a moment
         with _db(w) as db:
             out = chat_router.start_call(w.cid, chat_router.CallStart(kind="audio", device=TAB_A), None,
                                          current_user=_me(db, w.ada), db=db)
             call_id = uuid.UUID(json.loads(out.body)["call"]["id"])
+        _deliver(w)                                # it rings
         with _db(w) as db:
             if finish == "decline":
                 chat_router.decline_call(call_id, None, current_user=_me(db, w.bob), db=db)
@@ -769,15 +780,17 @@ def test_a_declined_or_answered_call_is_not_a_missed_one(push):
     assert [n["kind"] for n in _to(w, bob)] == ["ring", "ring"]
 
 
-def test_a_group_call_is_missed_only_by_the_members_who_never_joined_it(push):
+def test_a_group_call_is_missed_only_by_the_members_who_never_joined_it(push, monkeypatch):
     from app.api import chat_router
     w = push
+    monkeypatch.setattr(pn, "_call_going", w.real_call_going)
     bob, _, _ = _device(w, w.bob)
     dee, _, _ = _device(w, w.dee)
     with _db(w) as db:
         started = chat_router.start_group_call(w.gid, chat_router.CallStart(kind="audio", device=TAB_A), None,
                                                current_user=_me(db, w.ada), db=db)
         group_id = uuid.UUID(json.loads(started.body)["call"]["id"])
+    _deliver(w)                                    # the members are told it started
     with _db(w) as db:
         chat_router.join_group_call(group_id, chat_router.CallDevice(device=TAB_B), None,
                                     current_user=_me(db, w.dee), db=db)
@@ -788,6 +801,212 @@ def test_a_group_call_is_missed_only_by_the_members_who_never_joined_it(push):
     _deliver(w)
     assert [n["kind"] for n in _to(w, bob)] == ["group_started", "group_missed"]
     assert [n["kind"] for n in _to(w, dee)] == ["group_started"]
+
+
+# --------------------------------------------------------------------------- how the notices are sent
+
+def test_no_database_session_is_open_while_the_push_services_are_called(push, monkeypatch):
+    """The devices and the notices are read in one short session, closed before the first send; a device the service
+    no longer knows is deleted afterwards in another."""
+    from app.core import database
+    w = push
+    one, _, _ = _device(w, w.bob)
+    two, _, _ = _device(w, w.bob)
+    w.answer = {one.endpoint: wp.GONE}
+    open_now = []
+    real = database.get_db_context
+
+    @contextlib.contextmanager
+    def counted():
+        open_now.append(1)
+        try:
+            with real() as db:
+                yield db
+        finally:
+            open_now.pop()
+
+    monkeypatch.setattr(database, "get_db_context", counted)
+    during = []
+
+    def send(sub, body, **kw):
+        during.append(len(open_now))
+        return w.send(sub, body, **kw)
+
+    pn.deliver(pn.Job(pn.MESSAGE, str(w.cid), str(w.ada), (str(w.bob),)), send=send)
+    assert during == [0, 0]
+    assert _devices(w, w.bob) == [two.endpoint]
+
+
+def test_the_switch_turned_off_during_a_fan_out_stops_the_sends_left(push):
+    w = push
+    for _ in range(3):
+        _device(w, w.bob)
+
+    def send(sub, body, **kw):
+        w.on = False                     # the administrator turns notices off as the first one goes
+        return w.send(sub, body, **kw)
+
+    pn.deliver(pn.Job(pn.MESSAGE, str(w.cid), str(w.ada), (str(w.bob),)), send=send)
+    assert len(w.sent) == 1
+
+
+def test_an_incoming_call_is_not_sent_once_nobody_can_answer_it(push, monkeypatch):
+    """Checked before each send: a ring handed over longer ago than the service would keep it, or whose call no
+    longer rings (answered, declined, cancelled, or ringing for too long), is not sent; nor the rest of a group
+    call's start once the call has ended."""
+    from app.api import chat_router
+    w = push
+    monkeypatch.setattr(pn, "_call_going", w.real_call_going)
+    bob, _, _ = _device(w, w.bob)
+    _device(w, w.bob)
+    with _db(w) as db:
+        out = chat_router.start_call(w.cid, chat_router.CallStart(kind="audio", device=TAB_A), None,
+                                     current_user=_me(db, w.ada), db=db)
+        call_id = json.loads(out.body)["call"]["id"]
+    (ring,) = w.jobs
+    w.jobs.clear()
+    pn.deliver(ring._replace(queued=time.monotonic() - pn.TTL_RING - 1), send=w.send)
+    assert w.sent == []
+    w.redis.keys.clear()
+
+    def send_then_end(sub, body, **kw):
+        with w.engine.begin() as c:               # the caller hangs up as the first device is sent to
+            t = w.md.tables["chat_calls"]
+            c.execute(t.update().where(t.c.id == uuid.UUID(call_id)).values(state="ended", outcome="cancelled"))
+        return w.send(sub, body, **kw)
+
+    pn.deliver(ring._replace(queued=time.monotonic()), send=send_then_end)
+    assert len(w.sent) == 1
+    w.sent.clear()
+    w.redis.keys.clear()
+    pn.deliver(ring._replace(queued=time.monotonic()), send=w.send)
+    assert w.sent == []
+    assert _to(w, bob) == []
+
+
+def test_a_push_service_that_asks_to_wait_is_left_alone_that_long(push, monkeypatch):
+    w = push
+    clock = [1000.0]
+    monkeypatch.setattr(pn, "_monotonic", lambda: clock[0])
+    _device(w, w.bob)
+    _device(w, w.cy)                                  # the same push service
+    job = pn.Job(pn.MESSAGE, str(w.gid), str(w.ada), (str(w.bob), str(w.cy)))
+    asked = []
+
+    def busy_once(sub, body, *, answer=None, **kw):
+        w.sent.append((sub.endpoint,))
+        if not asked:
+            asked.append(1)
+            answer["retry_after"] = 120
+            return wp.BUSY
+        return wp.SENT
+
+    counts = pn.deliver(job, send=busy_once)
+    assert (len(w.sent), counts[wp.BUSY]) == (1, 2)          # the second device of that service is not tried
+    clock[0] += 119
+    w.redis.keys.clear()
+    assert pn.deliver(job, send=busy_once)[wp.BUSY] == 2 and len(w.sent) == 1
+    clock[0] += 2
+    w.redis.keys.clear()
+    assert pn.deliver(job, send=busy_once)[wp.SENT] == 2
+    # Without a wait asked for: it doubles from the first, up to the most; a notice taken ends it.
+    waits = []
+    for _ in range(7):
+        pn._told_to_wait("push.example", None)
+        waits.append(pn._backoff["push.example"][1])
+    assert waits == [30, 60, 120, 240, 480, 600, 600]
+    pn._told_to_wait("push.example", 99999)
+    assert pn._backoff["push.example"][1] == pn.BACKOFF_MOST
+    pn._taken("push.example")
+    assert "push.example" not in pn._backoff
+
+
+@pytest.fixture
+def lanes(push, monkeypatch):
+    """The real hand-over (later) and lanes of their own, stopped at the end."""
+    monkeypatch.setattr(pn, "_lanes", {})
+    monkeypatch.setattr(pn, "later", _REAL_LATER)
+    yield push
+    pn.stop()
+
+
+def test_a_calls_notice_never_waits_behind_messages_and_a_full_lane_drops_only_its_own(lanes, monkeypatch, capsys):
+    w = lanes
+    monkeypatch.setattr(pn, "QUEUE_SIZE", 1)
+    monkeypatch.setattr(pn, "WORKERS", 1)
+    _device(w, w.bob)
+    entered, gate, rang = threading.Event(), threading.Event(), threading.Event()
+
+    def send(sub, body, **kw):
+        if json.loads(body.decode("utf-8"))["kind"] == "message":
+            entered.set()
+            gate.wait(10)
+        else:
+            rang.set()
+        return wp.SENT
+
+    monkeypatch.setattr(wp, "send", send)
+    try:
+        message = pn.Job(pn.MESSAGE, str(w.cid), str(w.ada), (str(w.bob),))
+        pn.later(message)
+        assert entered.wait(5)                      # its send hangs
+        pn.later(message)                           # waits in the lane
+        pn.later(message)                           # the lane is full: dropped
+        pn.later(pn.Job(pn.RING, str(w.cid), str(w.ada), (str(w.bob),), call_id=str(uuid.uuid4())))
+        assert rang.wait(5), "the call's notice waited behind a message"
+    finally:
+        gate.set()
+    assert "queue is full; a notice of kind message was dropped" in capsys.readouterr().out
+
+
+def test_a_worker_lives_on_after_a_job_that_failed(lanes, monkeypatch):
+    seen, done = [], threading.Event()
+
+    def deliver(job, **kw):
+        seen.append(job.kind)
+        if len(seen) == 1:
+            raise RuntimeError("one job failed")
+        done.set()
+        return {}
+
+    monkeypatch.setattr(pn, "deliver", deliver)
+    monkeypatch.setattr(pn, "WORKERS", 1)
+    w = lanes
+    for _ in range(2):
+        pn.later(pn.Job(pn.MESSAGE, str(w.cid), str(w.ada), (str(w.bob),)))
+    assert done.wait(5)
+
+
+def test_a_message_and_a_call_return_while_a_push_service_hangs(lanes, monkeypatch):
+    """The routes hand their notices over and return: a push service that does not answer holds no message and no
+    call, with the real hand-over and its threads."""
+    from app.api import chat_router
+    w = lanes
+    _device(w, w.bob)
+    _device(w, w.ada)
+    entered, gate = threading.Event(), threading.Event()
+
+    def hangs(sub, body, **kw):
+        entered.set()
+        gate.wait(15)
+        return wp.SENT
+
+    monkeypatch.setattr(wp, "send", hangs)
+    try:
+        started = time.monotonic()
+        _post(w, w.ada, w.cid)
+        assert entered.wait(5)                                   # the message's notice hangs at the service
+        with _db(w) as db:
+            out = chat_router.start_call(w.cid, chat_router.CallStart(kind="audio", device=TAB_A), None,
+                                         current_user=_me(db, w.ada), db=db)
+            call_id = uuid.UUID(json.loads(out.body)["call"]["id"])
+        with _db(w) as db:
+            chat_router.answer_call(call_id, chat_router.CallDevice(device=TAB_B), current_user=_me(db, w.bob),
+                                    db=db)
+        _post(w, w.bob, w.cid, "on my way")
+        assert time.monotonic() - started < 3
+    finally:
+        gate.set()
 
 
 def test_the_readme_and_the_data_inventory_name_the_push_services_the_vault_sends_to():

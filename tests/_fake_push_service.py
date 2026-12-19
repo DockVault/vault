@@ -8,7 +8,8 @@ connection trusts this server's own authority. The vault may reach the loopback 
 deployment it never may.
 
 Each request is recorded: its path, headers and body. What the server answers depends on the path's first part:
-``ok`` 201, ``gone`` 410, ``nf`` 404, ``limit`` 429, ``fail`` 500, ``redirect`` 302 to ``/ok/after``, ``big`` 200
+``ok`` 201, ``gone`` 410, ``nf`` 404, ``limit`` 429 asking for a wait of 120 seconds, ``busy`` 429 with no wait,
+``fail`` 500, ``redirect`` 302 to ``/ok/after``, ``big`` 200
 with a large body (``written``: how much of it went before the vault closed the connection), ``slow`` an answer
 after ``slow_seconds``.
 """
@@ -63,9 +64,11 @@ class _Handler(BaseHTTPRequestHandler):
         kind = self.path.strip("/").split("/")[0]
         if kind == "slow":
             time.sleep(service.slow_seconds)
-        status = {"ok": 201, "gone": 410, "nf": 404, "limit": 429, "fail": 500, "redirect": 302, "big": 200,
-                  "slow": 201}.get(kind, 400)
+        status = {"ok": 201, "gone": 410, "nf": 404, "limit": 429, "busy": 429, "fail": 500, "redirect": 302,
+                  "big": 200, "slow": 201}.get(kind, 400)
         self.send_response(status)
+        if kind == "limit":
+            self.send_header("Retry-After", "120")
         if kind == "redirect":
             self.send_header("Location", f"https://{HOST}/ok/after")
         size = service.big_bytes if kind == "big" else 0

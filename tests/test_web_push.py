@@ -10,10 +10,11 @@ send it.
     host, an address written as a number, a user name or password in it, a port, a fragment, or a name a parser
     could read two ways; a browser's keys are a point on P-256 and a 16-byte secret;
   * one send, against a push service on this host: the right headers and nothing that groups notices, 201 sent,
-    404 and 410 gone, 429 and 500 kept for later, a redirect never followed (and the address dropped), an answer read
-    only to a small cap, a service that does not answer given up within the time; a name that answers a private
-    address refused before any connection, and a name that answers a public address to the check and a private one
-    to the connection refused at the connection.
+    404 and 410 gone, 429 kept with the wait the service asks for, 500 kept for later, a redirect never followed (and
+    the address dropped), an answer read only to a small cap, a service that does not answer given up within the
+    time, a names lookup that hangs held to the same time and nothing posted after it, no new send while too many
+    still wait; a name that answers a private address refused before any connection, and a name that answers a
+    public address to the check and a private one to the connection refused at the connection.
 """
 import base64
 import json
@@ -223,12 +224,70 @@ def test_a_send_is_encrypted_signed_and_carries_only_what_the_service_needs(tmp_
     assert claims["exp"] <= time.time() + 12 * 3600 + 5
 
 
-@pytest.mark.parametrize("path, outcome", [
-    ("ok/x", wp.SENT), ("gone/x", wp.GONE), ("nf/x", wp.GONE), ("limit/x", wp.FAILED), ("fail/x", wp.FAILED),
+@pytest.mark.parametrize("path, outcome, told", [
+    ("ok/x", wp.SENT, {}), ("gone/x", wp.GONE, {}), ("nf/x", wp.GONE, {}), ("fail/x", wp.FAILED, {}),
+    ("limit/x", wp.BUSY, {"retry_after": 120}), ("busy/x", wp.BUSY, {"retry_after": None}),
 ])
-def test_what_the_service_answers_decides_whether_the_device_stays(tmp_path, monkeypatch, path, outcome):
+def test_what_the_service_answers_decides_whether_the_device_stays(tmp_path, monkeypatch, path, outcome, told):
+    """... and a service that asks the vault to wait (429) says for how long, when it says."""
     with push_service(tmp_path, monkeypatch):
-        assert wp.send(_sub(Browser(), path), _notice(), ttl=60) == outcome
+        answer = {}
+        assert wp.send(_sub(Browser(), path), _notice(), ttl=60, answer=answer) == outcome
+        assert answer == told
+
+
+def test_the_wait_a_service_asks_for_is_read_from_either_form_and_bounded():
+    now = 1_800_000_000.0
+    from email.utils import formatdate
+    assert wp.retry_after("120") == 120
+    assert wp.retry_after(" 0 ") == 0
+    assert wp.retry_after("999999") == wp.RETRY_AFTER_MOST
+    assert wp.retry_after(formatdate(now + 90, usegmt=True), now=now) == 90
+    assert wp.retry_after(formatdate(now - 90, usegmt=True), now=now) == 0
+    for bad in (None, "", "soon", "-5", "1.5", "12 seconds"):
+        assert wp.retry_after(bad, now=now) is None, bad
+
+
+def test_the_names_lookup_is_held_to_the_deadline_and_nothing_is_posted_after_it(monkeypatch):
+    """The system's resolver has no deadline of its own: a lookup that hangs costs the caller no more than the
+    send's time, and a lookup that ends after it posts nothing."""
+    import threading
+    released, posted = threading.Event(), []
+
+    def slow_lookup(endpoint):
+        released.wait(5)
+        return None
+
+    class Opener:
+        def open(self, request, timeout):
+            posted.append(timeout)
+            raise OSError("nothing here")
+
+    monkeypatch.setattr(wp, "extra_hosts", lambda: (HOST,))
+    monkeypatch.setattr(wp, "_resolved_problem", slow_lookup)
+    monkeypatch.setattr(wp, "_get_opener", lambda: Opener())
+    started = time.monotonic()
+    assert wp.send(_sub(Browser(), "ok/x"), _notice(), ttl=60, timeout=0.3) == wp.FAILED
+    assert time.monotonic() - started < 1.5
+    released.set()
+    for t in threading.enumerate():
+        if t.name == "push-send":
+            t.join(5)
+    assert posted == []
+
+
+def test_no_new_send_starts_while_too_many_still_wait_on_the_network(monkeypatch):
+    import threading
+    monkeypatch.setattr(wp, "extra_hosts", lambda: (HOST,))
+    monkeypatch.setattr(wp, "_late", threading.BoundedSemaphore(1))
+    looked = []
+    monkeypatch.setattr(wp, "_resolved_problem", lambda endpoint: looked.append(endpoint))
+    assert wp._late.acquire(blocking=False)
+    try:
+        assert wp.send(_sub(Browser(), "ok/x"), _notice(), ttl=60) == wp.FAILED
+    finally:
+        wp._late.release()
+    assert looked == []
 
 
 def test_a_redirect_is_never_followed_and_drops_the_address(tmp_path, monkeypatch):
