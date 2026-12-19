@@ -142,8 +142,7 @@ def test_a_group_call_shows_a_struggling_connection_and_sends_less_until_it_is_g
     expect(sign).to_contain_text("Poor")
     assert sign.get_attribute("title").startswith(f"Connection with {bob['_username']}: poor")
     expect(hint).to_have_text(STRUGGLING, timeout=10000)
-    a.wait_for_function("() => window.GroupCalls._state.call.people.values().next().value.quality.step === 2",
-                        timeout=10000)
+    a.wait_for_function(FIRST_STEP_IS, arg=2, timeout=10000)
     a.wait_for_timeout(1500)                            # several readings more: said once, not again
     assert a.evaluate("() => window.__said") == [STRUGGLING]
     assert a.evaluate(GROUP_PICTURE) == [{"scale": 4, "fps": 5, "rate": 62500, "sending": True}]
@@ -152,8 +151,7 @@ def test_a_group_call_shows_a_struggling_connection_and_sends_less_until_it_is_g
     a.evaluate("(s) => { window.__stats = s; }", GOOD)
     expect(sign).to_have_attribute("data-level", "good", timeout=10000)
     expect(hint).to_have_text("", timeout=10000)
-    a.wait_for_function("() => window.GroupCalls._state.call.people.values().next().value.quality.step === 0",
-                        timeout=15000)
+    a.wait_for_function(FIRST_STEP_IS, arg=0, timeout=15000)
     assert a.evaluate(GROUP_PICTURE) == before
     assert a.evaluate("() => window.__said") == [STRUGGLING, ""]
     _nothing_left_the_page(sent, said)
@@ -191,7 +189,7 @@ def test_a_call_between_two_shows_a_struggling_connection_and_sends_less_until_i
     expect(sign).to_contain_text("Poor")
     assert sign.get_attribute("title").startswith(f"Connection with {bob['_username']}: poor")
     expect(hint).to_have_text(STRUGGLING, timeout=10000)
-    a.wait_for_function("() => window.Calls._state.call.quality.step === 2", timeout=10000)
+    a.wait_for_function(PAIR_STEP_IS, arg=2, timeout=10000)
     a.wait_for_timeout(1500)
     assert a.evaluate("() => window.__said") == [STRUGGLING]
     assert a.evaluate(PAIR_PICTURE) == {"scale": 4, "fps": 10, "rate": None, "sending": True}
@@ -210,13 +208,30 @@ def test_a_call_between_two_shows_a_struggling_connection_and_sends_less_until_i
     a.evaluate("(s) => { window.__stats = s; }", GOOD)
     expect(sign).to_have_attribute("data-level", "good", timeout=10000)
     expect(hint).to_have_text("", timeout=10000)
-    a.wait_for_function("() => window.Calls._state.call.quality.step === 0", timeout=15000)
+    a.wait_for_function(PAIR_STEP_IS, arg=0, timeout=15000)
     assert a.evaluate(PAIR_PICTURE) == {"scale": 1, "fps": None, "rate": None, "sending": True}
     assert a.evaluate("() => window.__said") == [STRUGGLING, STRUGGLING_SCREEN, ""]
     a.locator(".call-stage").get_by_role("button", name="Leave").click()
     expect(b.locator(".call-stage")).to_have_count(0, timeout=10000)
     _nothing_left_the_page(sent, said)
     assert errors == [], errors
+
+
+# The step a connection is lowered by, once it has been read at least once (it has none before its first reading, and
+# a wait whose check throws ends at once instead of waiting): a group call's connection with one person, with the first
+# person, and a call between two.
+STEP_IS = """([id, step]) => {
+    const q = window.GroupCalls._state.call.people.get(id).quality;
+    return !!q && q.step === step;
+}"""
+FIRST_STEP_IS = """(step) => {
+    const q = window.GroupCalls._state.call.people.values().next().value.quality;
+    return !!q && q.step === step;
+}"""
+PAIR_STEP_IS = """(step) => {
+    const q = window.Calls._state.call.quality;
+    return !!q && q.step === step;
+}"""
 
 
 def test_in_a_group_call_only_the_struggling_connection_is_lowered_and_a_screen_only_slower(browsers, trio):  # noqa: F811
@@ -244,8 +259,7 @@ def test_in_a_group_call_only_the_struggling_connection_is_lowered_and_a_screen_
     a.evaluate(WATCH_HINT, ".group-call-stage .call-hint")
 
     a.evaluate("([id, s]) => { window.__statsBy = { [id]: s }; }", [bob["id"], POOR])
-    a.wait_for_function("(id) => window.GroupCalls._state.call.people.get(id).quality.step === 2", arg=bob["id"],
-                        timeout=10000)
+    a.wait_for_function(STEP_IS, arg=[bob["id"], 2], timeout=10000)
     a.wait_for_timeout(1500)                            # several readings more
     sent_to = a.evaluate(PICTURE_BY)
     assert sent_to[bob["id"]] == {"scale": 4, "fps": 5, "rate": 62500, "step": 2}, sent_to
@@ -268,8 +282,7 @@ def test_in_a_group_call_only_the_struggling_connection_is_lowered_and_a_screen_
     assert sent_to[bob["id"]] == {"scale": screen, "fps": 1, "rate": 500000, "step": 2}, sent_to
 
     a.evaluate("() => { window.__statsBy = null; }")
-    a.wait_for_function("(id) => window.GroupCalls._state.call.people.get(id).quality.step === 0", arg=bob["id"],
-                        timeout=15000)
+    a.wait_for_function(STEP_IS, arg=[bob["id"], 0], timeout=15000)
     a.wait_for_timeout(600)
     sent_to = a.evaluate(PICTURE_BY)
     assert sent_to[bob["id"]] == sent_to[cyd["id"]] == {"scale": screen, "fps": 5, "rate": 500000, "step": 0}, sent_to
