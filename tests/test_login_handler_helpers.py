@@ -221,7 +221,8 @@ def test_the_failed_login_record_is_wired_awaited_offloaded_not_queued():
     assert "_fire_offloop(_record_failed_login_bg" not in src, (
         "the failed-login record is queued through _fire_offloop — it can be shed under a broadcast "
         "spray; it must be awaited via run_offloaded")
-    assert src.count("run_offloaded(_record_failed_login_bg, login_request.username") == 2, (
+    awaited = "run_offloaded(_record_failed_login_bg, _monitor_name(auth_service, login_request.username)"
+    assert src.count(awaited) == 2, (
         "expected the failed-login record awaited via run_offloaded in BOTH login except branches")
 
 

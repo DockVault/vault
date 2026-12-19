@@ -373,6 +373,26 @@ def test_the_web_and_sftp_sign_in_by_a_username_in_any_case(sftp, monkeypatch):
     assert w.key_offers == ["bob"]
 
 
+def test_the_security_monitor_counts_a_failed_sign_in_under_the_account_found(sftp, monkeypatch):
+    """The security monitor's count of failed sign-ins, which raises the administrators' alerts, is kept per account
+    found: under "either", a username in another case and the account's address in another case both count as the
+    account; a name that is no account counts under the name as the sign-in counts it. Never an answer to the caller.
+    Mutation: the name as typed passed on: caught."""
+    from app.api import api_server as api
+    from test_run_admin_doors import _sign_in_by
+    w = sftp
+    _serve_the_web_address()
+    bob = _person(w, "bob", email="bob@example.test")
+    _password(w, bob)
+    counted = []
+    monkeypatch.setattr(api, "_record_failed_login_bg",
+                        lambda name, ip, reason, record_id=None: counted.append(name))
+    _sign_in_by(w, "either")
+    for typed in ("BOB", "Bob@Example.TEST", "ZED"):
+        assert _web_sign_in(w, typed, "not-its-password") == (401, REFUSED)
+    assert counted == ["bob", "bob", "zed"]
+
+
 def test_a_temporary_administrators_name_in_another_case_reaches_nothing_at_any_door(sftp, capsys):
     """Its drawn name in capitals is refused at the web address and over SFTP before the lookup, as the drawn name
     itself is; so a wrong password under it counts nothing against the account and arms no lock, and the row records

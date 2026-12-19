@@ -662,6 +662,10 @@ class AuthService:
         # it, whether or not they found an account. So the cases of one name are one count, and a refusal
         # does not tell an account from a name that is none.
         counted = counted_name(username, login_identifier)
+        # The security monitor's count of failed sign-ins (alerts for the administrators, never an answer to the
+        # caller) is kept per account found, whatever form or case of its name was typed; else per name as counted
+        # here. Read by the sign-in route when the attempt fails.
+        self.attempt_counted_as = user.username if user is not None else counted
 
         # Check rate limit, per name (as above) and address. The charge is taken before any password is
         # checked, so parallel guesses cannot pass the limit; a sign-in that succeeds gives it back below, so

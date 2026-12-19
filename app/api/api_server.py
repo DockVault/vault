@@ -2566,6 +2566,14 @@ def _fire_offloop(fn, *args, **kwargs) -> None:
     task.add_done_callback(_BG_TASKS.discard)
 
 
+def _monitor_name(auth_service, typed) -> str:
+    """The name a failed sign-in at the form is counted under by the security monitor: the account the sign-in found,
+    whatever form or case of its name was typed, else the name as the sign-in counted it
+    (AuthService.authenticate_user, ``attempt_counted_as``); the name as typed where the sign-in never got that far
+    (a temporary credential, a name refused at the door)."""
+    return getattr(auth_service, "attempt_counted_as", None) or typed
+
+
 def _record_failed_login_bg(username, ip_address, reason, record_id=None) -> None:
     """Record a failed login in the security monitor on its OWN short-lived DB session. Both login
     except branches call it via `await run_offloaded(...)`: the brute-force counter must advance on
@@ -10298,7 +10306,8 @@ async def login(
         # The guard skips the socket while open; the one re-probe per cooldown boundary that does
         # reach the socket runs in the offload pool, so it never stalls the event loop. The request
         # already holds its slot, so this adds no new pool pressure.
-        await run_offloaded(_record_failed_login_bg, login_request.username, client_ip, str(e), record_id)
+        await run_offloaded(_record_failed_login_bg, _monitor_name(auth_service, login_request.username), client_ip,
+                            str(e), record_id)
 
         # An administrator's lock is raised only AFTER the password verified (verify-first ordering
         # in authenticate_user), so the caller has already proven they know the credential. An
@@ -10336,7 +10345,7 @@ async def login(
         
         # Awaited in the offload pool, same as the 401 branch — the counter must not be shed, and its
         # boundary re-probe must not stall the loop.
-        await run_offloaded(_record_failed_login_bg, login_request.username, client_ip,
+        await run_offloaded(_record_failed_login_bg, _monitor_name(auth_service, login_request.username), client_ip,
                             f"Rate limit exceeded: {str(e)}", record_id)
         
         detail, headers = _login_429_detail_and_headers(login_request.username, e)
