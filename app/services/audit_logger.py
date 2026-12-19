@@ -43,20 +43,20 @@ LOGIN_IDENTIFIERS = ("username", "email", "either")
 def account_named(db, typed, login_identifier: str = "username") -> Optional[User]:
     """The account a name typed at a failed sign-in names, or None: the account that sign-in tried, as
     AuthService.authenticate_user resolves the name under ``login_identifier`` (the web's sign-in method; SFTP
-    always signs in by username). By username, the account with that username, in any case as a sign-in takes it
-    (app/core/username_identity.py the_one_named); by email, the one account with that address (two accounts
-    sharing it name neither); either way, the username first, then the address. A name that starts with temp_ is a
-    temporary credential's at both doors (credential_named), never an account's. One query whether or not one
-    matches, so the failure's write takes no longer for a name that is an account than for one that is not. Never
-    raises: a failed lookup leaves the name a typed one (_looked_up)."""
+    always signs in by username). By username, the account with that username, its letters A to Z in any case as a
+    sign-in takes it (app/core/username_identity.py the_one_named); by email, the one account with that address, its
+    letters A to Z in any case as a sign-in takes it (app/core/email_identity.py find_user_by_email_as_typed; two
+    accounts sharing it name neither); either way, the username first, then the address. A name that starts with
+    temp_ is a temporary credential's at both doors (credential_named), never an account's. One query whether or not
+    one matches, so the failure's write takes no longer for a name that is an account than for one that is not.
+    Never raises: a failed lookup leaves the name a typed one (_looked_up)."""
     if not isinstance(typed, str) or not typed or typed.startswith(TEMP_CREDENTIAL_PREFIX):
         return None
     if login_identifier not in LOGIN_IDENTIFIERS:
         login_identifier = "username"      # as authenticate_user takes an unknown method
-    from sqlalchemy import case, func, or_
-    from app.core import run_admins
+    from sqlalchemy import func, or_
     from app.core.email_identity import normalize_email
-    from app.core.username_identity import same_username
+    from app.core.username_identity import same_username, the_one_named
     by_username = login_identifier != "email"
     match = [same_username(User.username, typed)] if by_username else []
     address = normalize_email(typed) if login_identifier != "username" else None
@@ -64,18 +64,14 @@ def account_named(db, typed, login_identifier: str = "username") -> Optional[Use
         match.append(func.lower(User.email) == func.lower(address))
     if not match:
         return None
-    rows = _looked_up(db, lambda: db.query(User).filter(or_(*match))
-                      .order_by(case((User.username == typed, 0), else_=1)).limit(3).all())
+    rows = _looked_up(db, lambda: db.query(User).filter(or_(*match)).all())
     if rows is None:
         return None
-    if by_username:
-        by_name = [u for u in rows if u.username == typed]
-        if by_name:
-            return by_name[0]
-    if len(rows) != 1:
-        return None
-    # A temporary administrator has no address, so the one row is its name in another case, which signs in nowhere.
-    return None if by_username and run_admins.is_one(rows[0]) else rows[0]
+    found = the_one_named(rows, typed) if by_username else None
+    if found is None and address:
+        held = [u for u in rows if normalize_email(u.email) == address]
+        found = held[0] if len(held) == 1 else None
+    return found
 
 
 def credential_named(db, typed):
@@ -344,7 +340,10 @@ class AuditLogger:
 
         A name that is an account's (``account``, or the account the sign-in tried under ``login_identifier``,
         the sign-in method in force: account_named) is recorded as that account's username, as every account's
-        is, whatever the level of typed names. A temporary credential's name (credential_named) is recorded in
+        is, whatever the level of typed names. The security record keeps the name as typed and links the account
+        that name names whatever the method (app/core/security_records.py _account_named): a username typed where
+        sign-ins are by address tried no account, and its audit row names none, but its record links the account
+        whose name it is. A temporary credential's name (credential_named) is recorded in
         full with the credential, as its successful sign-ins are. Only a name that is neither follows that
         level."""
         from app.core import security_records

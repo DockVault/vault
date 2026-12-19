@@ -1,19 +1,23 @@
-"""A username signs in whatever its case, offline, on a real database (app/core/username_identity.py
-find_user_by_username): the account whose username it is exactly, else the one account whose username it is in
-another case. Two accounts an earlier release let differ only in case each sign in under their own name typed
-exactly; typed in a third case, the name is no account's. A temporary administrator is found by its drawn name exactly
-as drawn, never in another case: its name is refused before any lookup wherever it may not sign in, and a case of it
-must not reach the account either, or anyone could count failures against it from outside.
+"""A username signs in whatever the case of its letters A to Z, offline, on a real database
+(app/core/username_identity.py find_user_by_username): the account whose username it is exactly, else the one account
+whose username it is with those letters in another case. Any other letter is matched as stored: Python and the
+database fold such letters differently (the capital I with a dot above, the Greek final sigma, the German sharp s),
+and a name one fold took for an account's and the other for nobody's would tell the two apart. Two accounts an earlier
+release let differ only in case each sign in under their own name typed exactly; typed in a third case, the name is no
+account's. A temporary administrator is found by its drawn name exactly as drawn, never in another case: its name is
+refused before any lookup wherever it may not sign in, and a case of it must not reach the account either, or anyone
+could count failures against it from outside.
 
-Every attempt counts against the account found, whatever case or form its name was typed in (auth_service
-counted_name): the sign-in throttle's count per name and address, and the automatic locks. A name that is no account
-is counted in lower case, so its cases are one name too, and a refusal still does not tell an account from a name that
-is none. SFTP signs in through the same lookup, by password and by key; the failure's audit row names the account the
-same way.
+Every attempt counts under the name as typed, folded as the lookup folds it, whether or not an account was found
+(auth_service counted_name): the sign-in throttle's count per name and address, and, for a name that is no account,
+the locks that mimic an account's. So the cases of one name are one count, found or not, and a refusal does not tell an
+account from a name that is none. The account's own locks count every failure against it, whatever was typed. SFTP
+signs in through the same lookup, by password and by key; the failure's audit row names the account the same way.
 
 The first part runs AuthService.authenticate_user on a throwaway SQLite database with the tables it uses (as
-tests/test_sign_in_lockout.py and tests/test_login_throttle_counts_failures.py do); the second the whole application
-and the SFTP server on tests/test_run_admin_doors.py's world.
+tests/test_sign_in_lockout.py and tests/test_login_throttle_counts_failures.py do), whose lower() folds as
+PostgreSQL's does in the deployment's UTF-8 locale (_pg_lower); the second the whole application and the SFTP server
+on tests/test_run_admin_doors.py's world.
 """
 import tempfile
 from datetime import datetime
@@ -61,10 +65,24 @@ def limits(monkeypatch):
     return values
 
 
+def _pg_lower(value):
+    """lower() as PostgreSQL computes it in a UTF-8 locale: letter by letter, so the capital I with a dot above is a
+    plain i and a capital sigma is always a small sigma, never the final one Python's lower() writes at a word's
+    end."""
+    if value is None:
+        return None
+    return "".join("i" if c == "\u0130" else (c.lower() if len(c.lower()) == 1 else c) for c in str(value))
+
+
 @pytest.fixture
 def Session():
     with tempfile.TemporaryDirectory() as tmp:
         engine = sa.create_engine(f"sqlite:///{Path(tmp) / 'names.db'}", connect_args={"timeout": 60})
+
+        @sa.event.listens_for(engine, "connect")
+        def _the_databases_fold(connection, _record):
+            connection.create_function("lower", 1, _pg_lower, deterministic=True)
+
         for model in (User, AuditLog, SignInLockout, SignInPhantom, RateLimitRecord):
             model.__table__.create(engine)
         yield sessionmaker(bind=engine, autocommit=False, autoflush=False)
@@ -200,7 +218,8 @@ def test_a_temporary_administrator_is_found_by_its_drawn_name_exactly(Session, l
 def test_the_failures_audit_row_names_the_account_as_the_sign_in_found_it(Session):
     """account_named, which names the account in a failed sign-in's row: the same account the sign-in tried, by
     username in any case, and by address under either; none for the third case of a pair. The failure's security
-    record (app/core/security_records.py) links the same account."""
+    record (app/core/security_records.py) links the account the name names whatever the method: the same one, and
+    also the account whose username was typed where sign-ins are by address, which that sign-in did not try."""
     bob = _add(Session, "Bob", email="bob@example.test")
     _add(Session, "Ann")
     _add(Session, "ann")
@@ -215,6 +234,7 @@ def test_the_failures_audit_row_names_the_account_as_the_sign_in_found_it(Sessio
         assert security_records._account_named(s, "BOB") == bob
         assert security_records._account_named(s, "ANN") is None
         assert security_records._account_named(s, "Bob@Example.test") == bob
+        assert account_named(s, "BOB", "email") is None and security_records._account_named(s, "BOB") == bob
     finally:
         s.close()
 
@@ -258,22 +278,76 @@ def test_a_name_that_is_no_account_is_paused_in_any_case_where_an_account_would_
     assert names() == set(L._phantom_keys("nobody-here", ATTACKER)), names()
 
 
-def test_the_throttle_counts_every_case_and_form_of_a_name_against_the_account_found(Session, throttle):
-    """The sign-in throttle's per-name count: one count for the account, whatever case its username was typed in or
-    whether its address was; one for a name that is no account, whatever case. At the limit the next attempt is
-    refused by the throttle, the right password in another case too."""
+def test_the_throttle_counts_every_case_of_a_name_as_one_name_found_or_not(Session, throttle):
+    """The sign-in throttle's per-name count is the name as typed, folded as the lookup folds it: one count for every
+    case of a username, whether or not it is an account's; one for every case of an address where the method takes
+    one. Never the account's own name: an account's address and its username are two counts, as an address and a
+    name of nobody's would be (the account's locks count both against it). At the limit the next attempt under the
+    same name is refused by the throttle, the right password in another case too."""
     _add(Session, "Bob")
     _add(Session, "Carol", email="carol@example.test")
     assert [_sign_in(Session, t, "a-guess", HOME) for t in ("bob", "BOB", "Bob")] == [401] * THRESHOLD
     assert _sign_in(Session, "bOB", PASSWORD, HOME) == 429
     assert [_sign_in(Session, t, "a-guess", CAFE) for t in ("zed", "ZED", "Zed")] == [401] * THRESHOLD
     assert _sign_in(Session, "zEd", "a-guess", CAFE) == 429
-    either = [_sign_in(Session, t, "a-guess", ATTACKER, login_identifier="either")
-              for t in ("Carol@Example.test", "CAROL", "carol")]
-    assert either == [401] * THRESHOLD
-    assert _sign_in(Session, "carol@example.test", PASSWORD, ATTACKER, login_identifier="either") == 429
-    keys = {A.login_user_key(n, a) for n, a in (("Bob", HOME), ("zed", CAFE), ("Carol", ATTACKER))}
+    by_address = [_sign_in(Session, t, "a-guess", ATTACKER, login_identifier=method)
+                  for t, method in (("Carol@Example.test", "either"), ("CAROL@EXAMPLE.TEST", "email"),
+                                    (" carol@example.test", "either"))]
+    assert by_address == [401] * THRESHOLD
+    assert _sign_in(Session, "carol@example.test", PASSWORD, ATTACKER, login_identifier="email") == 429
+    # Her username is another count: past the throttle, refused by the lock her three failures armed from there.
+    assert _sign_in(Session, "CAROL", PASSWORD, ATTACKER, login_identifier="either") == ("locked", "address")
+    keys = {A.login_user_key(n, a) for n, a in (("bob", HOME), ("zed", CAFE), ("carol@example.test", ATTACKER),
+                                                 ("carol", ATTACKER))}
     assert set(throttle()) == keys, (throttle(), keys)
+    assert throttle()[A.login_user_key("carol", ATTACKER)] == 1
+
+
+# The letters outside A to Z: (the name an account holds, the same name with such a letter in another case, the sign-in
+# method, whether the database's fold takes the two for one name, whether Python's lower() does).
+OUTSIDE_A_TO_Z = {
+    "a capital I with a dot above": ("kim", "K\u0130M", "username", True, False),
+    "a Greek final sigma": ("\u03bd\u03af\u03ba\u03bf\u03c2", "\u039d\u038a\u039a\u039f\u03a3", "username",
+                            False, True),
+    "a German sharp s": ("stra\u00dfe", "STRA\u1e9eE", "username", True, True),
+    "a capital I with a dot above in an address": ("kim@example.test", "K\u0130M@EXAMPLE.TEST", "email", True, False),
+}
+
+
+@pytest.mark.parametrize("held", [True, False], ids=["an account's", "nobody's"])
+@pytest.mark.parametrize("letters", list(OUTSIDE_A_TO_Z))
+def test_a_letter_outside_a_to_z_is_matched_as_stored_and_counted_apart_found_or_not(Session, throttle, letters,
+                                                                                     held):
+    """A name whose letter outside A to Z is typed in another case is another name: it reaches no account, its
+    failures count against nobody, and it is counted under itself. So failures under it, then a wrong password under
+    the name as an account holds it, are answered and counted the same whether or not an account holds that name:
+    neither the throttle nor a lock tells. (Where the database's fold or Python's took the two for one name, they did
+    not: the account's count, or the name's, was reached under the other form.)"""
+    stored, other, method, the_database_folds, python_folds = OUTSIDE_A_TO_Z[letters]
+    s = Session()
+    try:   # the two folds as this database computes them: what the lookup must not lean on
+        assert (s.execute(sa.text("SELECT lower(:a) = lower(:b)"), {"a": stored, "b": other}).scalar() == 1) is \
+            the_database_folds
+        assert (other.lower() == stored) is python_folds
+    finally:
+        s.close()
+    uid = None
+    if held:
+        uid = _add(Session, stored, email=None) if method == "username" else _add(Session, "kim", email=stored)
+        s = Session()
+        try:
+            assert (A.find_user_by_username(s, other) if method == "username"
+                    else A.find_user_by_email_as_typed(s, other)) is None
+            assert account_named(s, other, method) is None and security_records._account_named(s, other) is None
+        finally:
+            s.close()
+    answers = [_sign_in(Session, other, "a-guess", ATTACKER, login_identifier=method) for _ in range(THRESHOLD)]
+    answers.append(_sign_in(Session, stored, "a-guess", ATTACKER, login_identifier=method))
+    assert answers == [401] * THRESHOLD + [401], answers
+    keys = {A.login_user_key(A.counted_name(n, method), ATTACKER): c for n, c in ((other, THRESHOLD), (stored, 1))}
+    assert throttle() == keys, throttle()
+    if held:
+        assert _counted(Session, uid) == (1, {ATTACKER: 1, L.ACCOUNT_WIDE: 1})
 
 
 # --------------------------------------------------------------------------- the doors

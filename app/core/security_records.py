@@ -24,7 +24,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from sqlalchemy import func, or_
+from sqlalchemy import or_
 
 from app.core import settings_registry as registry
 
@@ -108,16 +108,20 @@ def record(db, *, kind: str, name: Optional[str], address: Optional[str], channe
 
 
 def _account_named(db, name: str):
-    """The id of the account ``name`` names: its username, in any case as a sign-in takes it
-    (app/core/username_identity.py the_one_named), or for a sign-in by email address its email address; None when
-    there is none."""
+    """The id of the account ``name`` names, whatever the sign-in method in force: its username, its letters A to Z
+    in any case as a sign-in takes it (app/core/username_identity.py the_one_named), or an email address that is the
+    account's, its letters A to Z in any case as a sign-in by address takes it (app/core/email_identity.py
+    find_user_by_email_as_typed); None when there is none. The record keeps who was tried as, for the account's
+    records: so a name the method in force does not take (a username where sign-ins are by address) still links the
+    account it names, where the failure's audit row names the account the sign-in tried (audit_logger
+    account_named)."""
     from app.core.models import User
+    from app.core.email_identity import find_user_by_email_as_typed
     from app.core.username_identity import same_username, the_one_named
     found = the_one_named(db.query(User).filter(same_username(User.username, name)).all(), name)
-    account_id = found.id if found is not None else None
-    if account_id is None and "@" in name:    # a sign-in by email address
-        account_id = db.query(User.id).filter(func.lower(User.email) == name.strip().lower()).scalar()
-    return account_id
+    if found is None and "@" in name:    # an email address
+        found = find_user_by_email_as_typed(db, name)
+    return found.id if found is not None else None
 
 
 def render_message(alert) -> str:

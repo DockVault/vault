@@ -2624,9 +2624,10 @@ class SFTPServer(paramiko.ServerInterface):
         # Per-(IP, username) throttle: bound a flood of key offers / key-and-username
         # enumeration. Each offer counts; a successful auth clears this principal's counter
         # (below) so a healthy client never trips it. Fails CLOSED to a durable DB fallback on a
-        # Redis outage. The name in lower case: a key signs in by a username in any case, as a password
-        # does, and the cases of one name are one budget.
-        offered_as = username.lower()
+        # Redis outage. The name folded as the lookup below folds it (its letters A to Z made small): a key signs
+        # in by a username in any case, as a password does, and the cases of one name are one budget.
+        from app.core.username_identity import folded
+        offered_as = folded(username)
         if _sftp_key_throttled(self.client_address, offered_as):
             return paramiko.AUTH_FAILED
         try:

@@ -23,8 +23,8 @@ from app.core.security import (
     hash_password, verify_password, generate_temporary_credentials,
     verify_temporary_credential, generate_session_token, vault_password_fingerprint
 )
-from app.core.email_identity import email_in_use, normalize_email, find_user_by_email
-from app.core.username_identity import find_user_by_username
+from app.core.email_identity import email_in_use, normalize_email, find_user_by_email_as_typed
+from app.core.username_identity import find_user_by_username, folded
 from app.core.session_hash_utils import hash_session_token
 from app.core.database import redis_client, get_db_context
 from app.core.safe_log import safe_event
@@ -241,15 +241,20 @@ def login_user_key(identifier, ip_address, *, prefixed=True) -> str:
     return f"login_user:{bucket}" if prefixed else bucket[:255]
 
 
-def counted_name(typed, user) -> str:
+def counted_name(typed, login_identifier="username") -> str:
     """The name a password sign-in's attempt is counted under, by the sign-in throttle and, for a name that is no
-    account, by the locks that mimic an account's: the username of ``user``, the account the sign-in found, whatever
-    case or form ``typed`` was in; else ``typed`` in lower case, so that the cases of a name that is no account are one
-    name too, as an account's are, and a refusal does not tell the two apart. Never the account's id: the throttle's
-    count is per name and address, and its key a keyed stand-in for the name (login_user_key)."""
-    if user is not None:
-        return user.username
-    return typed.lower() if isinstance(typed, str) else typed
+    account, by the locks that mimic an account's: what was typed, folded as the sign-in's lookup folds it, whether or
+    not an account was found. A username with its letters A to Z made small (app/core/username_identity.py folded):
+    the names that reach one account are one count, and those that reach none are one count the same way, so a
+    refusal does not tell an account from a name that is none. Where the method takes an address and an address was
+    typed, the address as the address lookup folds it (normalize_email). Never the account's own name: the count of
+    an address would then be the count of the username it belongs to, and reaching the throttle under the one would
+    tell the other. Its key is a keyed stand-in for the name (login_user_key)."""
+    if not isinstance(typed, str):
+        return typed
+    if login_identifier == "email" or (login_identifier == "either" and "@" in typed):
+        return normalize_email(typed) or typed
+    return folded(typed)
 
 
 # The reason an automatic lock's refusal carries into the audit log (the caller sees its own text).
@@ -618,8 +623,9 @@ class AuthService:
             password: Plain text password
             ip_address: Client IP address
             login_identifier: Org policy for how to resolve the identifier — "username" (default:
-                the username in any case, app/core/username_identity.py find_user_by_username), "email"
-                (case-insensitive email), or "either" (username first, then email). Defaulted so the SFTP
+                the username with its letters A to Z in any case, app/core/username_identity.py
+                find_user_by_username), "email" (the address with its letters A to Z in any case,
+                find_user_by_email_as_typed), or "either" (username first, then email). Defaulted so the SFTP
                 caller and existing tests are unaffected.
             channel: Where the sign-in happens, WEB (the default) or SFTP. A web sign-in marks the
                 account's earlier web sessions inactive; an SFTP sign-in ends no other session.
@@ -645,17 +651,17 @@ class AuthService:
         # (the username-enumeration oracle stays closed). Exactly one verify_password() fires per attempt
         # in every mode. A username is found in any case (app/core/username_identity.py).
         if login_identifier == "email":
-            user = find_user_by_email(self.db, username)  # None on blank/miss/collision
+            user = find_user_by_email_as_typed(self.db, username)  # None on blank/miss/collision
         elif login_identifier == "either":
             user = find_user_by_username(self.db, username)
             if user is None:
-                user = find_user_by_email(self.db, username)
+                user = find_user_by_email_as_typed(self.db, username)
         else:  # "username"
             user = find_user_by_username(self.db, username)
-        # What the attempt counts under (counted_name): the account found, whatever case or form its name
-        # was typed in, else the name in lower case. So the cases of one name are one count, and a refusal
+        # What the attempt counts under (counted_name): the name as typed, folded as the lookups above fold
+        # it, whether or not they found an account. So the cases of one name are one count, and a refusal
         # does not tell an account from a name that is none.
-        counted = counted_name(username, user)
+        counted = counted_name(username, login_identifier)
 
         # Check rate limit, per name (as above) and address. The charge is taken before any password is
         # checked, so parallel guesses cannot pass the limit; a sign-in that succeeds gives it back below, so

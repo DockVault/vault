@@ -116,6 +116,22 @@ def find_user_by_email(db, email):
     return rows[0] if len(rows) == 1 else None
 
 
+
+def find_user_by_email_as_typed(db, email):
+    """The account an address typed at a sign-in names, or None: as find_user_by_email, but with only the letters A to
+    Z matched in another case, as a sign-in matches a username (app/core/username_identity.py folded). The database is
+    asked as find_user_by_email asks it, and of the accounts its fold matches only one whose address is the same once
+    trimmed and its letters A to Z made small (normalize_email) is kept; none when two are. So an address the two
+    folds tell apart (a capital I with a dot above, a final sigma) reaches no account, and is counted under the same
+    fold as one that does (app/services/auth_service.py counted_name): a refusal does not tell an address that is an
+    account's from one that is not."""
+    normalized = normalize_email(email)
+    if normalized is None:
+        return None
+    rows = [u for u in db.query(User).filter(func.lower(User.email) == func.lower(normalized)).all()
+            if normalize_email(u.email) == normalized]
+    return rows[0] if len(rows) == 1 else None
+
 def find_email_collisions(db):
     """Groups of existing accounts whose emails differ only in case.
 
