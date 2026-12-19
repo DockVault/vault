@@ -4,6 +4,8 @@ touch, held upright or sideways:
 
   * pressing the microphone or camera button leaves the call's window as it is, the same window, never faded: a
     window made anew fades in from nothing, and the chat behind showed through at each press;
+  * the call's time is the same on both sides, counted from when the vault noted the call answered (a group call:
+    begun), whatever each device's own clock says and however long each took to connect or to join;
   * nothing of this writes an error to the console.
 """
 import time
@@ -23,6 +25,12 @@ pytestmark = pytest.mark.ui
 LAPTOP = {"viewport": {"width": 1280, "height": 800}}
 PHONE_UPRIGHT = {"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touch": True,
                  "device_scale_factor": 2}
+# This device's own clock runs 2.6 s ahead.
+CLOCK_AHEAD = """(() => {
+    const real = Date.now.bind(Date);
+    Date.now = () => real() + 2600;
+})();"""
+
 # Watches the call's window from now on, frame by frame: the least opacity it shows, and whether it stays the same one.
 WATCH = """(selector) => {
     const w = window.__watch = { node: document.querySelector(selector), least: 1, on: true };
@@ -77,6 +85,33 @@ def _video_call(laptop: Page, phone: Page, phone_user):
     return time.time()
 
 
+def _seconds(text: str) -> int:
+    total = 0
+    for part in text.strip().split(":"):
+        total = total * 60 + int(part)
+    return total
+
+
+def _same_time(shown, since, samples=20):
+    """Each page shows the call's time since ``since`` (this computer's clock, the vault's too), and both show the
+    same second nearly always. ``shown``: (page, selector) pairs."""
+    same = 0
+    for _ in range(samples):
+        seen = []
+        for page, selector in shown:
+            at = time.time()
+            text = page.locator(selector).inner_text()
+            seconds = _seconds(text)
+            # The page counts from the vault's moment, read a tenth of a second at most late, less how long a record
+            # took to reach it; ``since`` is when this computer heard of that moment, a little after it.
+            assert at - since - 1.6 <= seconds <= at - since + 0.9, (text, round(at - since, 2))
+            seen.append(seconds)
+        assert max(seen) - min(seen) <= 1, seen
+        same += len(set(seen)) == 1
+        shown[0][0].wait_for_timeout(150)
+    assert same >= samples * 0.6, f"the same second on both pages in {same} of {samples} readings"
+
+
 def _press_and_watch(page: Page, selector: str, button: str) -> dict:
     # The window has finished opening (it fades in as it opens): what is watched is the press alone.
     page.wait_for_function("(s) => { const n = document.querySelector(s); return !!n && !n.getAnimations().length; }",
@@ -112,6 +147,28 @@ def test_pressing_the_microphone_or_camera_leaves_the_call_window_as_it_is(media
     # Opening it again still fades it in once (a new window).
     a.locator(".call-mini").get_by_role("button", name="Open the call").click()
     expect(a.locator(".call-stage")).to_be_visible(timeout=5000)
+    a.locator(".call-stage").get_by_role("button", name="Leave").click()
+    expect(b.locator(".call-stage")).to_have_count(0, timeout=10000)
+    assert errors == [], errors
+
+
+def test_both_sides_show_the_same_call_time_whatever_their_clocks_and_connections(media_browser, pair):  # noqa: F811
+    ada, bob = pair
+    _conversation(bob, ada)
+    errors = []
+    a = _page(media_browser, ada, errors)
+    b = _page(media_browser, bob, errors, PHONE_UPRIGHT, (CLOCK_AHEAD,))
+    # The laptop's setup messages are held 4 s after the answer: the pair connects that much later than answered.
+    held, hold = [], [True]
+    a.route("**/chat/calls/*/signal", lambda route: held.append(route) if hold[0] else route.continue_())
+    since = _video_call(a, b, bob)
+    a.wait_for_timeout(4000)
+    hold[0] = False
+    for route in held:
+        route.continue_()
+    _connected(a)
+    _connected(b)
+    _same_time([(a, "#call-status"), (b, "#call-status")], since)
     a.locator(".call-stage").get_by_role("button", name="Leave").click()
     expect(b.locator(".call-stage")).to_have_count(0, timeout=10000)
     assert errors == [], errors
@@ -154,6 +211,19 @@ def test_pressing_the_microphone_or_camera_leaves_the_group_call_window_as_it_is
         for button in ("Mute", "Unmute", "Turn the camera off", "Turn the camera on"):
             seen = _press_and_watch(page, ".group-call-stage", button)
             assert seen == {"same": True, "least": 1}, (button, seen)
+    for page in (a, b):
+        page.locator(".group-call-stage").get_by_role("button", name="Leave the call").click()
+    assert errors == [], errors
+
+
+def test_everyone_in_a_group_call_sees_the_same_call_time(browsers, trio):  # noqa: F811
+    errors = []
+    a, b, since = _group(browsers, trio, errors, PHONE_UPRIGHT, (CLOCK_AHEAD,))
+    # The phone joins 4 s after the call began.
+    a.wait_for_timeout(4000)
+    _join(b)
+    _connected_within([a, b], 30)
+    _same_time([(a, ".group-call-stage .call-top-status"), (b, ".group-call-stage .call-top-status")], since)
     for page in (a, b):
         page.locator(".group-call-stage").get_by_role("button", name="Leave the call").click()
     assert errors == [], errors

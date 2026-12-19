@@ -387,6 +387,37 @@ def test_a_call_frame_reaches_its_own_account_only_rebuilt_from_its_fields(phone
     assert sent == []                                                     # not worth publishing
 
 
+def test_an_answered_calls_frames_and_record_say_when_it_was_answered_and_what_the_vaults_clock_read(phone,
+                                                                                                    monkeypatch):
+    """Each page counts the call's time from when the vault noted it answered, by the vault's clock, whatever the
+    page's own clock says: an answered call's frames carry both, through the frame rebuilt from its fields, and so
+    does the call as read. A call not yet answered sends neither in its frames."""
+    from app.api import api_server as api
+    w = phone
+    sent = []
+    monkeypatch.setattr(api, "_guarded_publish_many", lambda channel, frames: sent.extend((channel, f) for f in frames))
+    call_id, _, _ = _start(w, w.ada, w.cid)
+    bob = socket_frames.Viewer(str(w.bob), False, False)
+    with _db(w) as db:
+        calls.nudge(w.bob, db.get(m.ChatCall, call_id), "ring", actor=w.ada, device=TAB_A)
+    frame = socket_frames.frame_for(bob, socket_frames.EVENTS_CHANNEL, json.loads(sent[0][1]))["event"]
+    assert "answered_at" not in frame and "now" not in frame
+    answered = datetime.utcnow().replace(microsecond=0) - timedelta(seconds=30)
+    _age(w, call_id, state=calls.ACTIVE, answered_at=answered, callee_device=TAB_B)
+    sent.clear()
+    before = datetime.utcnow()
+    with _db(w) as db:
+        call = db.get(m.ChatCall, call_id)
+        calls.nudge(w.ada, call, "answered", actor=w.bob, device=TAB_B)
+        read = calls.call_dict(call, w.ada)
+    after = datetime.utcnow()
+    ada = socket_frames.Viewer(str(w.ada), False, False)
+    frame = socket_frames.frame_for(ada, socket_frames.EVENTS_CHANNEL, json.loads(sent[0][1]))["event"]
+    assert frame["answered_at"] == read["answered_at"] == answered.isoformat() + "Z"
+    for said in (frame["now"], read["now"]):
+        assert before <= datetime.fromisoformat(said[:-1]) <= after, (said, before, after)
+
+
 # --------------------------------------------------------------------------- the relay's credentials
 
 def test_no_relay_no_servers_and_hiding_addresses_needs_a_relay(phone, monkeypatch):

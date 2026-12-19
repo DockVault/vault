@@ -61,7 +61,7 @@ _KEYS = {
     "login": ("type", "is_temporary", "temp_username", "ip", "owner_user_id", "timestamp"),
     "chat": ("type", "chat_event", "conversation_id", "seq", "actor_id", "message_id", "owner_user_id"),
     "call": ("type", "call_event", "call_id", "conversation_id", "kind", "state", "outcome", "actor_id", "device",
-             "to_device", "signal", "owner_user_id"),
+             "to_device", "signal", "answered_at", "now", "owner_user_id"),
     "group_call": ("type", "call_event", "call_id", "conversation_id", "kind", "state", "actor_id", "device",
                    "to_device", "signal", "count", "owner_user_id"),
 }

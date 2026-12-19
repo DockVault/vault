@@ -78,6 +78,7 @@
         dismissed: new Set(),       // call ids whose card was put away
         cards: new Map(),           // conversation id -> {call} as last read
         config: null,
+        vaultAhead: null,           // how far the vault's clock is ahead of this page's (ms), as best known
     };
 
     // ------------------------------------------------------------------ small helpers
@@ -151,6 +152,31 @@
     function initials(name) {
         const parts = String(name || '?').split(/[\s._@-]+/).filter(Boolean);
         return ((parts[0] || '?')[0] + (parts[1] ? parts[1][0] : '')).toUpperCase();
+    }
+
+    // The vault's clock: each call record it sends says what its clock read as it was written. A record takes a moment
+    // to arrive, so the largest difference seen is the closest to the true one.
+    function vaultMs(iso) {
+        const d = !iso ? null : (typeof parseServerTime === 'function' ? parseServerTime(iso) : new Date(iso));
+        const ms = d ? d.getTime() : NaN;
+        return Number.isFinite(ms) ? ms : null;
+    }
+
+    function noteVault(call, info) {
+        if (!info) return;
+        const now = vaultMs(info.now);
+        if (now !== null) {
+            const ahead = now - Date.now();
+            if (G.vaultAhead === null || ahead > G.vaultAhead) G.vaultAhead = ahead;
+        }
+        const begun = vaultMs(info.created_at);
+        if (call && begun !== null && String(info.id) === String(call.id)) call.begunAt = begun;
+    }
+
+    // When the call began, on this page's clock: when the vault noted it begun, the same moment for everyone in it
+    // whatever their own clocks say; until that is known, when this page joined.
+    function startOf(call) {
+        return call.begunAt != null && G.vaultAhead !== null ? call.begunAt - G.vaultAhead : call.startedAt;
     }
 
     function clock(seconds) {
@@ -532,6 +558,7 @@
             return;
         }
         call.id = out.call.id;
+        noteVault(call, out.call);
         // Ended while the answer was on its way (a room's channel deleted meanwhile ends the call started in it, and
         // its end can be told before the start's answer comes): closed now, not when the first alive request finds
         // the call gone.
@@ -562,7 +589,8 @@
             offer(call, peer);
         });
         call.timers.push(setInterval(() => alive(call), (out.call.alive_seconds || 15) * 1000));
-        call.timers.push(setInterval(() => tick(call), 1000));
+        // Read often, written only when it changes: each person sees a new second within a tenth of one.
+        call.timers.push(setInterval(() => tick(call), 100));
         if (window.CallQuality) call.timers.push(setInterval(() => quality(call), window.CallQuality.INTERVAL_MS));
         G.cards.set(call.conversationId, out.call);
         renderBars(call.conversationId);
@@ -655,6 +683,7 @@
             return null;
         }
         if (G.call !== call || !out || !out.call) return out || null;
+        noteVault(call, out.call);
         if (out.relay_only) call.relayOnly = true;      // hidden during the call: the next connections use the relay
         // Showing a screen turned off during the call: the screen shown stops, and the button goes.
         if (G.config && typeof out.screen_share === 'boolean') G.config.screen_share = out.screen_share;
@@ -1364,7 +1393,8 @@
 
     function tick(call) {
         if (G.call !== call || !call.statusNode) return;
-        call.statusNode.textContent = clock((Date.now() - call.startedAt) / 1000);
+        const text = clock((Date.now() - startOf(call)) / 1000);
+        if (call.statusNode.textContent !== text) call.statusNode.textContent = text;
     }
 
     function toggleMute(call) {

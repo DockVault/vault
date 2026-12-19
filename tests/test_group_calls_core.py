@@ -196,6 +196,19 @@ def test_starting_where_a_call_goes_on_joins_it_and_the_sixth_place_is_the_last(
     assert str(w.hal) in _in(w, call_id) and str(w.gus) not in _in(w, call_id)
 
 
+def test_the_call_as_read_says_when_it_began_and_what_the_vaults_clock_read(team):
+    """Everyone in a group call counts its time from when the vault noted it begun, by the vault's clock, whatever
+    their own clocks say: the call as read carries both, to someone in it and to someone not."""
+    w = team
+    before = datetime.utcnow()
+    call_id, _, _ = _start(w, w.ada, w.gid)
+    for who in (w.ada, w.bob):
+        seen = _view(w, who, call_id)
+        after = datetime.utcnow()
+        began, now = (datetime.fromisoformat(seen[k][:-1]) for k in ("created_at", "now"))
+        assert before - timedelta(seconds=1) <= began <= now <= after, (began, now, before, after)
+
+
 def test_a_seventh_person_is_told_the_call_is_full_and_gets_no_relay_credential(team, monkeypatch):
     """Through the routes: with six in the call, a seventh member's join is refused as full, and so is their ask for
     the relay's servers; no relay credential is made for them on either way (one is made only for someone the

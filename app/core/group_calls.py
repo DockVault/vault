@@ -791,6 +791,9 @@ def call_dict(db, call, me_id=None, now=None) -> dict:
         "you_in": inside,
         "sharing": str(shown.user_id) if shown is not None else None,
         "alive_seconds": ALIVE_SECONDS,
+        # The vault's clock as this is written: each page reads the call's time from when it began, by the vault's
+        # clock, so everyone in it sees the same time whatever their own clocks say.
+        "now": chat._iso(datetime.utcnow()),
     }
 
 

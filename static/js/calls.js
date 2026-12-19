@@ -44,6 +44,7 @@
         gen: 0,                // counts sign-outs: work begun for one person is dropped for the next
         focusBefore: null,     // where the focus was before the call filled the window
         lastOutside: null,     // the last element focused outside the call and its cards
+        vaultAhead: null,      // how far the vault's clock is ahead of this page's (ms), as best known
     };
 
     // The focus a full-window call gives back: the last place focused outside the call (not the Accept button of
@@ -104,6 +105,31 @@
         const a = el('div', 'call-avatar ' + (cls || ''));
         a.appendChild(el('span', null, initials(name)));
         return a;
+    }
+
+    // The vault's clock: each call record it sends says what its clock read as it was written. A record takes a moment
+    // to arrive, so the largest difference seen is the closest to the true one.
+    function vaultMs(iso) {
+        const d = !iso ? null : (typeof parseServerTime === 'function' ? parseServerTime(iso) : new Date(iso));
+        const ms = d ? d.getTime() : NaN;
+        return Number.isFinite(ms) ? ms : null;
+    }
+
+    function noteVault(call, info) {
+        if (!info) return;
+        const now = vaultMs(info.now);
+        if (now !== null) {
+            const ahead = now - Date.now();
+            if (C.vaultAhead === null || ahead > C.vaultAhead) C.vaultAhead = ahead;
+        }
+        const answered = vaultMs(info.answered_at);
+        if (call && answered !== null) call.answeredAt = answered;
+    }
+
+    // When the call began, on this page's clock: when the vault noted it answered, the same moment for both people
+    // whatever their own clocks say; until that is known, when this page connected.
+    function startOf(call) {
+        return call.answeredAt !== null && C.vaultAhead !== null ? call.answeredAt - C.vaultAhead : call.startedAt;
     }
 
     function clock(seconds) {
@@ -234,7 +260,7 @@
             id: null, conversationId: null, kind: 'audio', role: 'caller', peer: { username: 'Someone' },
             state: 'preparing', view: 'full', pc: null, dc: null, local: null, cam: null, screen: null,
             remote: new MediaStream(), remoteDevice: null, sendChain: Promise.resolve(), pendingLocal: [],
-            pendingRemote: [], startedAt: 0, timers: [], muted: false, camOn: false, sharing: false,
+            pendingRemote: [], startedAt: 0, answeredAt: null, timers: [], muted: false, camOn: false, sharing: false,
             peerState: { mic: true, cam: false, screen: false }, restarted: false, ready: null,
             quality: null, lowered: false, offerSent: false,
         }, o);
@@ -401,6 +427,7 @@
             return;
         }
         call.id = out.call.id;
+        noteVault(call, out.call);
         if (Array.isArray(out.ice_servers)) call.ice = out.ice_servers;
         // A frame the other side's answer raised can come before this answer did.
         const early = C.early.splice(0).filter((ev) => ev.call_id === call.id);
@@ -433,6 +460,7 @@
     async function onAnswered(ev) {
         const call = C.call;
         if (!call || call.id !== ev.call_id) return;
+        noteVault(call, ev);
         if (call.role === 'callee') {
             if (ev.device !== DEVICE) finish('elsewhere');
             return;
@@ -588,7 +616,7 @@
             return;
         }
         try {
-            await post(`/chat/calls/${encodeURIComponent(id)}/answer`, { device: DEVICE });
+            noteVault(call, ((await post(`/chat/calls/${encodeURIComponent(id)}/answer`, { device: DEVICE })) || {}).call);
         } catch (e) {
             dropFailed(call);
             toast((e && e.message) || 'The call has ended.', 'info');
@@ -657,6 +685,7 @@
             if (C.call !== call || !call.id) return;
             try {
                 const out = await post(`/chat/calls/${encodeURIComponent(call.id)}/alive`, { device: DEVICE });
+                if (out && out.call && C.call === call) noteVault(call, out.call);
                 if (out && out.call && out.call.state === 'ended') finish('ended');
                 else if (out && out.call) answeredMeanwhile(call, out.call);
             } catch (e) {
@@ -664,7 +693,8 @@
                 if (e && (e.status === 404 || e.status === 403)) finish('ended');
             }
         }, ms);
-        every(call, () => { if (C.call === call) tick(call); }, 1000);
+        // Read often, written only when it changes: each side shows a new second within a tenth of one.
+        every(call, () => { if (C.call === call) tick(call); }, 100);
         every(call, () => { if (C.call === call) quality(call); }, (window.CallQuality && window.CallQuality.INTERVAL_MS) || 4000);
     }
 
@@ -966,7 +996,7 @@
         if (call.state === 'ringing') return 'Calling…';
         if (call.state === 'connecting') return 'Connecting…';
         if (call.reconnecting) return 'Reconnecting…';
-        return clock((Date.now() - call.startedAt) / 1000);
+        return clock((Date.now() - startOf(call)) / 1000);
     }
 
     // The stage and the small window are drawn once per state change; the clock and the speech ring update in place.
@@ -1167,7 +1197,8 @@
 
     function tick(call) {
         const st = document.getElementById('call-status');
-        if (st) st.textContent = statusText(call);
+        const text = statusText(call);
+        if (st && st.textContent !== text) st.textContent = text;
     }
 
     function renderEnded(call, why) {
@@ -1178,7 +1209,7 @@
         card.appendChild(bigAvatar(call.peer.username, 'is-small'));
         const t = el('div', 'call-ended-words');
         t.appendChild(el('div', 'call-ended-title', call.startedAt ? 'Call ended' : 'Call not connected'));
-        if (call.startedAt) t.appendChild(el('div', 'call-ended-sub', `${call.peer.username} · ${clock((Date.now() - call.startedAt) / 1000)}`));
+        if (call.startedAt) t.appendChild(el('div', 'call-ended-sub', `${call.peer.username} · ${clock((Date.now() - startOf(call)) / 1000)}`));
         else t.appendChild(el('div', 'call-ended-sub', call.peer.username));
         card.appendChild(t);
         r.className = 'call-root is-ended';

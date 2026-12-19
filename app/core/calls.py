@@ -243,6 +243,9 @@ def call_dict(call, me_id=None) -> dict:
         # The other side's tab, to the people in the call (the name its answer told): a page that missed the answer
         # learns from this where its setup messages go.
         "peer_device": (call.callee_device if party == "caller" else call.caller_device) if party else None,
+        # The vault's clock as this is written: each page reads the call's time from when it was answered, by the
+        # vault's clock, so both people see the same time whatever their own clocks say.
+        "now": chat._iso(datetime.utcnow()),
     }
 
 
@@ -619,6 +622,10 @@ def nudge(user_id, call, event: str, *, actor=None, device=None, to_device=None,
             event_data["to_device"] = to_device
         if data is not None:
             event_data["signal"] = data
+        if call.answered_at is not None:
+            # When it was answered, and the vault's clock as this is sent: the call's time on both pages.
+            event_data["answered_at"] = chat._iso(call.answered_at)
+            event_data["now"] = chat._iso(datetime.utcnow())
         frame = {"event": event_data}
         if socket_frames.worth_publishing(frame):
             _guarded_publish_many(socket_frames.EVENTS_CHANNEL, [json.dumps(frame)])
