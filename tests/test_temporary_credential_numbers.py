@@ -31,7 +31,8 @@ set_bare_api_env()
 
 from app.api import api_server as api  # noqa: E402
 from app.core import account_limits  # noqa: E402
-from app.core.models import Group, RoleEnum, SystemSetting, User, user_groups  # noqa: E402
+from app.core.models import (DefaultVault, Group, RoleEnum, SystemSetting, User, Vault,  # noqa: E402
+                             VaultStorageGrant, user_groups)
 
 pytestmark = pytest.mark.unit
 
@@ -46,6 +47,9 @@ def db():
         Group.__table__.create(engine)
         user_groups.create(engine)
         SystemSetting.__table__.create(engine)
+        # What a refused create reads to say whether the main vault holds most of the owner's budget.
+        for table in (Vault.__table__, VaultStorageGrant.__table__, DefaultVault.__table__):
+            table.create(engine)
         session = sessionmaker(bind=engine, autocommit=False, autoflush=False)()
         yield session
         session.close()
