@@ -1318,8 +1318,11 @@
     }
 
     // What else of the person found may be chosen: their chats; of each secure room they are in, its vaults (with
-    // ``rooms``) and its channels. ``also`` holds the chosen ones, by 'kind:id'.
+    // ``rooms``) and its channels. ``also`` holds the chosen ones, by 'kind:id'. Where both are offered, a room's
+    // channels chosen without its vaults say that a hold keeps the files the channels point at, which the case opens
+    // only with the vaults.
     function alsoPicker(out, rooms, also, changed) {
+        const notes = [];
         const add = (kind, id, text, label, words, count) => {
             const key = kind + ':' + id;
             const ch = check(text, also.has(key));
@@ -1327,6 +1330,7 @@
             ch.box.addEventListener('change', () => {
                 if (ch.box.checked) also.set(key, { kind, id, label, words, count });
                 else also.delete(key);
+                notes.forEach((show) => show());
                 changed();
             });
             return ch.label;
@@ -1348,6 +1352,15 @@
             if (r.channels) {
                 nodes.push(add('room_chats', r.id, 'Its channels · ' + r.channels, 'Channels of ' + name,
                     'the channels of ' + name, r.channels));
+            }
+            if (rooms && r.vaults && r.channels) {
+                const note = el('p', 'cmp-pick-note text-secondary text-sm',
+                    'A hold keeps the files these channels point at, but the case can open them only with Its vaults.');
+                note.dataset.roomNote = r.id;
+                const show = () => { note.hidden = !(also.has('room_chats:' + r.id) && !also.has('room:' + r.id)); };
+                show();
+                notes.push(show);
+                nodes.push(note);
             }
         });
         return nodes;
