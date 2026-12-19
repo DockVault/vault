@@ -3455,6 +3455,55 @@ def test_handing_a_room_over_asks_the_password_and_a_strong_second_factor_every_
         assert R.membership(db, rid, sam) is None
 
 
+def test_the_other_administrators_are_told_when_a_room_is_handed_over(place, monkeypatch):
+    """The hand-over's record is what the design names as the control for what its rules do not stop, so the vault's
+    other active administrators are told, in the app, once the hand-over is committed: who handed a room over and to
+    whom, never the room's name (sealed at rest; a notice is not). Not the administrator who did it, not an inactive
+    administrator, and nobody when the hand-over is refused. Mutations: nobody told, the one who did it told, an
+    inactive administrator told, told before the commit, the room named: caught."""
+    import importlib
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from app.api import rooms_router as routes
+    from app.core import admin_power
+    api = importlib.import_module("app.api.api_server")
+    w = place
+    rid = _room(w)
+    sam = _person(w, "sam", role=m.RoleEnum.ADMIN, email="sam@vault.example")
+    zed = _person(w, "zed", role=m.RoleEnum.ADMIN, email="zed@vault.example")
+    _person(w, "old", role=m.RoleEnum.ADMIN, email="old@vault.example", active=False)
+    _aged(w, w.bob, w.ada)
+    monkeypatch.setattr(admin_power, "administration_served_here", lambda: True)
+    monkeypatch.setattr(routes, "_hand_over_step_up", lambda *a, **k: None)       # asked as its own test shows
+    monkeypatch.setattr(routes, "_charge", lambda *a, **k: None)
+    monkeypatch.setattr(routes, "_nudge_room", lambda *a, **k: None)
+    told = []
+
+    def notify(user_ids, ntype, title, body=None, **kw):
+        with w.factory() as db:                                     # what a separate session reads: committed
+            mine = R.membership(db, rid, w.bob)
+            committed = mine is not None and mine.room_role == R.ADMIN
+        told.append((sorted(user_ids), ntype, title, body, committed, kw))
+        return list(user_ids)
+    monkeypatch.setattr(api, "_notify_users", notify)
+
+    def call(to):
+        with w.factory() as db:
+            request = SimpleNamespace(headers={"X-Second-Factor": "earned"}, state=SimpleNamespace(), cookies={},
+                                      client=None)
+            return routes.hand_over_room(str(rid), routes.HandOver(user_id=str(to)), request,
+                                         current_user=_me(db, sam), db=db)
+    with pytest.raises(HTTPException):
+        call(w.eve)
+    assert told == []
+    call(w.bob)
+    ((ids, ntype, title, body, committed, kw),) = told
+    assert ids == [str(zed)] and ntype == routes.HANDED_OVER and committed and kw == {}
+    assert title == "A secure room was handed over"
+    assert body.startswith("sam handed a secure room over to bob, who is now one of its admins")
+    assert "Deal room" not in body and "Deal room" not in title
+
+
 def test_the_hand_over_is_written_in_the_audit_log_as_a_warning_in_its_own_commit(place, monkeypatch):
     """The row names who handed the room over and from where, the room by id and who it went to; never the room's
     name, nor whether the person was in the room or with which role (the administrators see how many are in a room,

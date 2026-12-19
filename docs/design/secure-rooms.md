@@ -72,15 +72,16 @@ Rules that hold whatever the table says:
   wider than it sounds: a provider an administrator adds, or runs, and that links accounts by a verified address
   reaches every account with a confirmed address and no second factor of its own: a link made after the hand-over, or
   more than 14 days before it, is not refused, and the person and the administrators are told of each such link. The
-  control for those is the hand-over's own record: the room's General channel names the new admin, and the audit row
-  names the administrator. The administrator does not join the room and reads nothing of it; one who chooses
-  themselves is refused and told that reading a room needs an approved compliance case that names it (section 7). A
-  hand-over is confirmed as a step of compliance access is: the administrator's password and a TOTP code, a recovery
-  code or a passkey, every time, never an email code (an administrator with none of them sets one up first); it is
-  written in the audit log (`room_handed_over`, a warning) and said in the room's General channel, naming the new
-  admin. A closed room is not handed over: what it holds is read through a compliance case that names it, and it is
-  erased when its keeping time ends. Builds before the first release that had rooms let an administrator make
-  themselves a room's admin instead (`room_taken_over`); such audit rows and channel lines still read.
+  control for those is the hand-over's own record: the room's General channel names the new admin, the audit row names
+  the administrator, and the vault's other active administrators are told in the app who handed a room over and to
+  whom (not the room's name, which is sealed at rest). The administrator does not join the room and reads nothing of
+  it; one who chooses themselves is refused and told that reading a room needs an approved compliance case that names
+  it (section 7). A hand-over is confirmed as a step of compliance access is: the administrator's password and a TOTP
+  code, a recovery code or a passkey, every time, never an email code (an administrator with none of them sets one up
+  first); it is written in the audit log (`room_handed_over`, a warning) and said in the room's General channel,
+  naming the new admin. A closed room is not handed over: what it holds is read through a compliance case that names
+  it, and it is erased when its keeping time ends. Builds before the first release that had rooms let an administrator
+  make themselves a room's admin instead (`room_taken_over`); such audit rows and channel lines still read.
 
 ## 3. Who may come in
 

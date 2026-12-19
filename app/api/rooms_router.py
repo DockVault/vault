@@ -17,7 +17,7 @@ from app.core import room_settings as rs
 from app.core import rooms
 from app.core.database import get_db
 from app.core.endpoint_permissions import guarded_in_code
-from app.core.models import User
+from app.core.models import RoleEnum, User
 
 router = APIRouter(tags=["Rooms"])
 # Handing a room over opens what its people wrote and keep in it to the person it goes to: confirmed every time.
@@ -194,7 +194,28 @@ def hand_over_room(room_id: str, body: HandOver, request: Request, current_user:
     except rooms.RoomError as exc:
         _raise(exc)
     _nudge_room(db, room.id)
+    _tell_administrators_of_hand_over(db, current_user, target)
     return {"id": str(room.id), "admin": {"id": str(target.id), "username": target.username}}
+
+
+HANDED_OVER = "room_handed_over"
+
+
+def _tell_administrators_of_hand_over(db, by, target) -> None:
+    """Tell the vault's other active administrators, in the app, that ``by`` handed a room over to ``target``: the
+    hand-over's record is what the design names as the control for what its rules do not stop, and its audit row is
+    read only by whoever looks. The room is not named: its name is sealed at rest, a notice is not; the list of every
+    room shows each room's admins. After the commit; best-effort."""
+    try:
+        from app.api.api_server import _notify_users
+        others = [str(i) for (i,) in db.query(User.id).filter(User.role == RoleEnum.ADMIN, User.is_active.is_(True),
+                                                                User.id != by.id).all()]
+        _notify_users(others, HANDED_OVER, title="A secure room was handed over",
+                      body=(f"{by.username} handed a secure room over to {target.username}, who is now one of its "
+                            "admins and reads everything in it. Rooms, Every room lists each room with its admins. "
+                            "If you did not expect this, check it at once."))
+    except Exception as exc:  # noqa: BLE001 -- the hand-over stands; its audit row and channel line say it
+        print(f"Warning: the administrators were not told of a hand-over ({type(exc).__name__})")
 
 
 @router.get("/rooms/{room_id}")
