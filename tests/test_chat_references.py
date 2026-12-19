@@ -241,7 +241,8 @@ def test_a_channels_list_counts_the_references_every_reader_sees(channel):
 
 
 def test_a_reference_shows_only_in_a_channel_and_a_copy_only_to_its_holder(channel):
-    """A row of the ``ref`` state in a conversation of the Chats page is shown to no one, and opens for no one."""
+    """A row of the ``ref`` state in a conversation of the Chats page is shown to no one, and opens for no one; any
+    other row is shown to its holder alone."""
     w = channel
     with w.factory() as db:
         cid = chat.open_direct(db, _me(db, w.ada), w.bob)[0].id
@@ -257,6 +258,26 @@ def test_a_reference_shows_only_in_a_channel_and_a_copy_only_to_its_holder(chann
             assert _chat_status(chat.open_attachment, db, _me(db, who), aid) == NO_SUCH_FILE
             preview = [c for c in chat.list_for(db, _me(db, who)) if c["id"] == str(cid)][0]["last_message"]
         assert preview["files"] == 0
+    # A group chat: the sender's row and each recipient's copy are seen by their holder alone, on the page and in the
+    # list's count.
+    from test_host_accounts import _person
+    cy = _person(w, "cy", email="cy@vault.example")
+    w.chat[cs.GROUPS] = True
+    with w.factory() as db:
+        gid = chat.create_group(db, _me(db, w.ada), "Team", [w.bob, cy]).id
+    with w.factory() as db:
+        said = chat.post(db, _me(db, w.ada), gid, "the plan").message.id
+        held = {}
+        for who, state in ((w.ada, "source"), (w.bob, "delivered"), (cy, "delivered")):
+            held[who] = uuid.uuid4()
+            db.add(m.ChatAttachment(id=held[who], message_id=said, holder_id=who, size_bytes=5, state=state,
+                                    position=0))
+        db.commit()
+    for who in (w.ada, w.bob, cy):
+        assert [c["id"] for c in _cards(w, who, gid, said)] == [str(held[who])], who
+        with w.factory() as db:
+            preview = [c for c in chat.list_for(db, _me(db, who)) if c["id"] == str(gid)][0]["last_message"]
+        assert preview["files"] == 1, who
 
 
 # --------------------------------------------------------------------------- opening one
