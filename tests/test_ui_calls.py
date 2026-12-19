@@ -431,8 +431,9 @@ def _set_call_setting(admin, key, field, value, what):
 
 def test_showing_a_screen_turned_on_after_a_call_began_with_no_picture_is_refused(media_browser, pair, admin):
     """Video calls and showing a screen are both off as ada calls bob: the call's picture line only receives. Showing
-    a screen is turned on, and ada's page reads the settings again. Her Show your screen tells her to leave and join
-    again (a screen put on the line would reach nobody); she is not asked which screen."""
+    a screen is turned on, and ada's page reads the settings again. Her Show your screen tells her to end the call and
+    call again (a screen put on the line would reach nobody; a call between two cannot be joined again); she is not
+    asked which screen."""
     ada, bob = pair
     _conversation(bob, ada)
     errors = []
@@ -455,8 +456,9 @@ def test_showing_a_screen_turned_on_after_a_call_began_with_no_picture_is_refuse
         share = a.locator(".call-stage").get_by_role("button", name="Show your screen")
         expect(share).to_be_visible(timeout=5000)
         share.click()
-        expect(a.locator("#toast-container .toast", has_text="Showing a screen was turned on after this call began")
-               .first).to_be_visible(timeout=10000)
+        expect(a.locator("#toast-container .toast-message", has_text="Showing a screen was turned on after this call")
+               .first).to_have_text("Showing a screen was turned on after this call began: end the call and call again "
+                                    "to show one.", timeout=10000)
         assert a.evaluate("() => window.__asked") == 0
         assert a.evaluate("() => window.Calls._state.call.sharing") is not True
     finally:

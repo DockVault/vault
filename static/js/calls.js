@@ -792,7 +792,7 @@
         if (C.config && C.config.screen_share === false) { toast('Showing a screen is turned off on this vault.', 'info'); return; }
         if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) { toast('This browser cannot show a screen.', 'info'); return; }
         if (!pictureLineSends(call)) {
-            toast('Showing a screen was turned on after this call began: leave and join again to show one.', 'info');
+            toast('Showing a screen was turned on after this call began: end the call and call again to show one.', 'info');
             return;
         }
         let stream;

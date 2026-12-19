@@ -308,7 +308,8 @@ each time, break the rule that one side of each pair offers (the sharer would of
 let offers cross; an empty line costs a few lines of each session description and nothing on the network. The other
 side of it: a connection made while video and showing a screen were both off has a line that only receives, and
 nothing negotiates it again, so showing a screen turned on during such a call is refused there (leave and join
-again), before the browser asks which screen, rather than captured for nobody; in calls between two alike.
+again), before the browser asks which screen, rather than captured for nobody; in calls between two alike (end the
+call and call again: a call between two cannot be joined again).
 
 Each person's tile shows how the connection with them is doing, and the call lowers what goes on a connection
 while this side's upload or processor cannot keep up, as in calls between two (§1, §2): per connection, since in a
