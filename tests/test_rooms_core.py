@@ -2684,21 +2684,21 @@ def test_a_vault_administrator_hands_a_room_over_and_reads_nothing_of_it(deal, m
 
 
 def test_a_room_is_handed_only_to_someone_the_administrator_could_not_sign_in_as(deal, monkeypatch):
-    """Whoever a room goes to reads everything in it, so the administrator who hands it over must not be able to sign
-    in as them: not an administrator, nor someone holding or proposed for the auditor right; not an account an
-    administrator locked; not an account made in the last 14 days, whoever made it (an administrator who was deleted
-    or demoted since, a sign-up, a provider's first sign-in); not one whose password someone else set, unless the
-    account signs in only through a provider (a password nobody can type alone is not enough); not one for which a
-    reset link someone else made is open (also one from before links recorded that); not one whose sign-in someone
-    else changed in the last 14 days (its address, its password, its password taken back at a promotion); not one to
-    which a provider's identity was linked in the last 14 days other than by the person (by address, by an
-    administrator). Each is refused before anything changes, and none is among the people the page offers. Taken: an
-    account the administrator made, 30 days old, with a password of its own; one that signs in only through a
-    provider; one a step past each rule (a link expired, used, or asked for by the person; a password taken back 15
-    days ago; an identity linked 15 days ago, or by the person). Mutations: each rule dropped, the 14 days shortened,
-    an account of unknown age let through, the provider's exception dropped or widened to any password nobody can
-    type, a used or expired link counted, a link the person asked for counted, a link the person made counted:
-    caught."""
+    """Whoever a room goes to reads everything in it, so the administrator who hands it over must not be able to sign in
+    as them: not an administrator, nor someone holding or proposed for the auditor right; not an account an
+    administrator locked; not an account made in the last 14 days, whoever made it (an administrator who was deleted or
+    demoted since, a sign-up, a provider's first sign-in); not one whose password someone else set, unless the account
+    signs in only through a provider (a password nobody can type alone is not enough); not one for which a reset link
+    someone else made is open (also one from before links recorded that); not one whose sign-in someone else changed in
+    the last 14 days (its address, its password, its password taken back at a promotion); not one to which a provider's
+    identity was linked in the last 14 days other than by the person (by address, by an administrator); not one with a
+    change to its sign-in waiting for approval. Each is refused before anything changes, and none is among the people
+    the page offers. Taken: an account the administrator made, 30 days old, with a password of its own; one that signs
+    in only through a provider; one a step past each rule (a link expired, used, or asked for by the person; a password
+    taken back 15 days ago; an identity linked 15 days ago, or by the person; a held change expired, or denied).
+    Mutations: each rule dropped, the 14 days shortened, an account of unknown age let through, the provider's exception
+    dropped or widened to any password nobody can type, a used or expired link counted, a link the person asked for
+    counted, a link the person made counted, an expired or decided request counted: caught."""
     from datetime import timedelta
     from app.core import admin_power, password_origin
     w = deal
@@ -2753,6 +2753,15 @@ def test_a_room_is_handed_only_to_someone_the_administrator_could_not_sign_in_as
             db.commit()
         return uid
 
+    def held(uid, days_left=6, status="held"):
+        """A change to ``uid``'s password that zed asked for, held for another administrator's approval."""
+        with w.factory() as db:
+            db.add(m.CredentialChange(target_user_id=uid, kind="password", status=status, requested_by_id=zed,
+                                      requested_by_name="zed", requested_at=now - timedelta(days=1),
+                                      expires_at=now + timedelta(days=days_left)))
+            db.commit()
+        return uid
+
     def taken_back(uid, days_ago):
         """The audit row of ``uid``'s password taken back when zed made them an administrator, ``days_ago``."""
         with w.factory() as db:
@@ -2786,6 +2795,7 @@ def test_a_room_is_handed_only_to_someone_the_administrator_could_not_sign_in_as
         taken_back(person("tbk"), 13): R.HAND_OVER_RECENT_CHANGE,
         linked(person("lem"), 3): R.HAND_OVER_RECENT_LINK,                      # by a verified address
         linked(person("lad"), 13, by="admin"): R.HAND_OVER_RECENT_LINK,
+        held(person("hel")): R.HAND_OVER_HELD_CHANGE,
     }
     with w.factory() as db:
         aud = db.query(m.User).filter(m.User.username == "aud").one()
@@ -2797,7 +2807,8 @@ def test_a_room_is_handed_only_to_someone_the_administrator_could_not_sign_in_as
              person("sso", nobody_knows=True, sso_only=True), person("kid", created_by=zed),
              link(person("lix"), zed, minutes=-1), link(person("liu"), zed, used=True),
              link(person("lis"), made_by_other=False), link(person("lit"), made_by_other=None),
-             taken_back(person("tbo"), 15), linked(person("leo"), 15), linked(person("les"), 3, by="self")]
+             taken_back(person("tbo"), 15), linked(person("leo"), 15), linked(person("les"), 3, by="self"),
+             held(person("hex"), days_left=-1), held(person("hed"), status="denied")]
     with w.factory() as db:
         assert password_origin.is_set_by_other(db.query(m.User).filter(m.User.username == "sso").one())
         for uid, why in refused.items():

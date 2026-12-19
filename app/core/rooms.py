@@ -2150,6 +2150,8 @@ HAND_OVER_RECENT_CHANGE = ("Someone else changed how that person signs in within
                            "someone else, or wait until those 14 days have passed.")
 HAND_OVER_RECENT_LINK = ("A sign-in at a provider was linked to that person's account within the last 14 days, and "
                          "not by them. Hand the room to someone else, or wait until those 14 days have passed.")
+HAND_OVER_HELD_CHANGE = ("A change to that person's sign-in is waiting for another administrator's approval. Hand the "
+                         "room to someone else, or wait until it is decided or expires.")
 HAND_OVER_TENURE = timedelta(days=14)
 # The audit row of a password taken back when its holder was made an administrator (app/api/api_server.py,
 # _take_back_password_at_promotion): a change to how they sign in that someone else made.
@@ -2169,7 +2171,7 @@ def _not_independent(db, me, target, now=None):
     one for which a reset link someone else made is still open; one whose sign-in someone else changed in the last
     14 days (its password, a reset link, its second factor, its address, an SSH key or a passkey, or its password
     taken back when it was made an administrator); one to which a provider's identity was linked in the last 14
-    days, other than by the person themselves.
+    days, other than by the person themselves; one with a change to its sign-in waiting for approval.
     ``me`` is not asked: what an administrator can do after the hand-over (reset the person's password, or sign in as
     them at a provider they run) is recorded, and the hand-over tells the room."""
     from app.core import password_origin, privileged_accounts
@@ -2191,6 +2193,10 @@ def _not_independent(db, me, target, now=None):
         return HAND_OVER_RECENT_CHANGE
     if _linked_not_by_them(db, target, now):
         return HAND_OVER_RECENT_LINK
+    # A held change can outlive the window of the change that held it: approved later, it applies what the
+    # administrator who asked chose (a password, an address), to an account that went through meanwhile.
+    if cc.open_requests(db, now, target_ids=[target.id]):
+        return HAND_OVER_HELD_CHANGE
     return None
 
 
