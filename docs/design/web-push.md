@@ -45,8 +45,10 @@ Microsoft's for Edge on Windows).
 **The subscription** (`push_subscriptions`, app/core/models.py). The browser's push address (`endpoint`) and its two
 public values (`p256dh`, the browser's P-256 key; `auth`, a 16-byte secret) are kept for the person, tied to the
 sign-in they were given in (`session_id`, a foreign key with ON DELETE CASCADE, as is `user_id`), with `until`, the
-end of that sign-in's renewal limit (auth_time plus the session renewal limit), and whether the sign-in had a second
-factor. At most 10 per person (the oldest goes). An address held by another account is refused (409): one person
+end of that sign-in's token, and whether the sign-in had a second factor. Past `until` the sign-in cannot be resumed
+without the password (a renewal needs a token still in force), so the device gets nothing more; each renewal ("Stay
+signed in", the session warning's button) moves `until` to the new token's end, never past the sign-in's renewal
+limit. At most 10 per person (the oldest goes). An address held by another account is refused (409): one person
 cannot take another's notices away, nor receive them. The page subscribes again at each sign-in, which moves the row
 to the session in force; a renewal of a session carries its rows to the new session row.
 
@@ -86,8 +88,8 @@ key is never written anywhere or logged.
 **What ends a subscription.** A sign-out on the device (`/auth/sign-out`, `/api/logout`); any revocation of the
 account's sessions (`_revoke_sessions`: sign-out everywhere, an administrator's lock, a deactivation, a password reset
 by the person or anyone else, a provider's logout); the account's deletion (the database cascade, which an earlier
-release also runs); the person turning notices off on the device; a 404 or 410; the end of the renewal limit (the
-pruner's `push_devices` job, and the send skips such a row); the session pruner (cascade); the administrator's switch
+release also runs); the person turning notices off on the device; a 404 or 410; the end of the sign-in's token when
+nothing renewed it (the pruner's `push_devices` job, and the send skips such a row); the session pruner (cascade); the administrator's switch
 off. An automatic lock after wrong passwords does not end them: it ends no session (otherwise anyone could silence a
 person's notices by typing wrong passwords). In the browser, a full sign-out unsubscribes when the subscription was
 given for the person signing out (`dockvault.push.owner` in local storage), and a sign-in that finds one given for

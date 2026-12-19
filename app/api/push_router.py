@@ -99,19 +99,18 @@ def _session_row(db, user, payload):
 
 
 def _session_and_until(db, request, user):
-    """The session row of this request's token, and the end of its sign-in's renewal limit: no notice is sent after
-    it, as the sign-in could not be kept going either."""
-    from app.api.api_server import _session_renewal_limit
+    """The session row of this request's token, and the end of that token: past it the sign-in cannot be resumed
+    without the password (a renewal needs a token still valid), so no notice is sent after it. A renewal moves it
+    to the new token's end (push_notices.carry), up to the end of the sign-in itself."""
     payload = _token_payload(request)
     if not (getattr(user, "_session_token", None) or payload.get("session_token")):
         raise HTTPException(status_code=401, detail="This session has ended.")
     row = _session_row(db, user, payload)
     try:
-        signed_in = int(payload.get("auth_time") or payload.get("iat"))
+        ends = int(payload.get("exp"))
     except (TypeError, ValueError):
         raise HTTPException(status_code=401, detail="This session has ended.") from None
-    until = datetime.fromtimestamp(signed_in, tz=timezone.utc) + _session_renewal_limit(db)
-    return row, until.replace(tzinfo=None)
+    return row, datetime.fromtimestamp(ends, tz=timezone.utc).replace(tzinfo=None)
 
 
 @router.get("/push/config")

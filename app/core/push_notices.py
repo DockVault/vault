@@ -23,7 +23,8 @@ A secure room that asks for a sign-in with a second factor sends its notices onl
 as its live frames.
 
 Which devices. A device the person turned notices on for, in a sign-in that has not ended (app/core/models.py
-PushSubscription: tied to the session, deleted with it) and whose renewal limit has not passed, at most
+PushSubscription: tied to the session, deleted with it) and can still be resumed without the password: until its
+token ends, moved forward at each renewal ("Stay signed in"), never past the sign-in's own end. At most
 MOST_PER_PERSON per person (the oldest goes). A device whose push service answers 404 or 410 is deleted. While the
 administrator's switch (app/core/push_settings.py) is off nothing is sent and every device is deleted.
 
@@ -41,7 +42,7 @@ import re
 import threading
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Iterable, NamedTuple, Optional
 
 from app.core import push_settings
@@ -219,13 +220,16 @@ def forget_all(db) -> int:
     return db.query(_model()).delete(synchronize_session=False)
 
 
-def carry(db, old_session_id, new_session_id) -> int:
-    """A renewed sign-in keeps its devices: their permissions move to the new session. In the renewal's transaction."""
+def carry(db, old_session_id, new_session_id, *, until: Optional[datetime] = None) -> int:
+    """A renewed sign-in keeps its devices: their permissions move to the new session, and last until its new token
+    ends (``until``, naive UTC or aware). In the renewal's transaction."""
     if old_session_id is None or new_session_id is None or not _present(db):
         return 0
     PS = _model()
-    return db.query(PS).filter(PS.session_id == old_session_id).update({PS.session_id: new_session_id},
-                                                                        synchronize_session=False)
+    values = {PS.session_id: new_session_id}
+    if until is not None:
+        values[PS.until] = until.astimezone(timezone.utc).replace(tzinfo=None) if until.tzinfo else until
+    return db.query(PS).filter(PS.session_id == old_session_id).update(values, synchronize_session=False)
 
 
 def set_hide_names(db, user, hide: bool) -> int:

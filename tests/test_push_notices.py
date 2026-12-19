@@ -23,7 +23,7 @@ import inspect
 import json
 import time
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import jwt
 import pytest
@@ -156,13 +156,14 @@ def _devices(w, who=None):
     return sorted(r["endpoint"] for r in rows)
 
 
-def _deliver(w, job=None):
-    """Every job the routes handed over (or ``job``), delivered now; the sends recorded in ``w.sent``."""
+def _deliver(w, job=None, *, now=None):
+    """Every job the routes handed over (or ``job``), delivered now (or at ``now``); the sends recorded in
+    ``w.sent``."""
     jobs = [job] if job is not None else list(w.jobs)
     w.jobs.clear()
     for j in jobs:
         with _db(w) as db:
-            pn.deliver(db, j, send=w.send)
+            pn.deliver(db, j, send=w.send, now=now)
 
 
 def _post(w, who, cid, text="hello"):
@@ -397,6 +398,53 @@ def test_a_renewed_sign_in_keeps_its_devices(push, monkeypatch):
     (new,) = _rows(w, "active_sessions", session_token=hash_session_token(new_plain))
     (row,) = _rows(w, "push_subscriptions", user_id=w.bob)
     assert row["session_id"] == new["id"] != sid and row["endpoint"] == browser.endpoint
+
+
+def test_a_device_gets_notices_while_its_sign_in_can_be_resumed_and_no_longer(push, monkeypatch):
+    """Turned on through the route, a device lasts as long as the token of its sign-in: once that token has run out
+    nothing renews it, so no notice follows. A renewal ("Stay signed in") moves the device to the new token's end."""
+    from types import SimpleNamespace
+    from app.api import push_router
+    from app.core.security import create_access_token
+    from app.services import auth_service, sign_in
+    monkeypatch.setattr(auth_service, "denylist_token", lambda token, ttl: None)
+    monkeypatch.setattr(auth_service, "_best_effort_cache", lambda *a, **k: None, raising=False)
+    monkeypatch.setattr(push_router, "_charge", lambda user, limits: None)
+    w = push
+    sid, token = _sign_in(w, w.bob)
+    now = int(time.time())
+    claims = {"sub": str(w.bob), "username": "bob", "session_token": token, "is_temporary": False,
+              "auth_time": now - 60, "amr": ["pwd"]}
+    jwt_text = create_access_token(dict(claims), expires_delta=timedelta(minutes=30))
+    payload = jwt.decode(jwt_text, options={"verify_signature": False})
+    browser = Browser("ok/resumed")
+    body = push_router.SubscriptionIn(endpoint=browser.endpoint,
+                                      keys=push_router.Keys(p256dh=browser.p256dh, auth=browser.auth))
+    with _db(w) as db:
+        user = _me(db, w.bob)
+        user._session_token = token
+        push_router.push_subscribe(body, SimpleNamespace(headers={"Authorization": f"Bearer {jwt_text}"},
+                                                         client=None),
+                                   current_user=user, db=db)
+    (row,) = _rows(w, "push_subscriptions", user_id=w.bob)
+    ends = datetime.fromtimestamp(payload["exp"], tz=timezone.utc).replace(tzinfo=None)
+    assert row["until"] == ends
+    job = pn.Job(pn.MESSAGE, str(w.cid), str(w.ada), (str(w.bob),))
+    _deliver(w, job, now=ends + timedelta(seconds=1))              # the token ran out: nothing renews it
+    assert w.sent == []
+    w.redis.keys.clear()
+    _deliver(w, job, now=ends - timedelta(seconds=5))              # still in force: the notice goes
+    assert [e for e, *_ in w.sent] == [browser.endpoint]
+    # Stay signed in: the renewal carries the device to the new token's end.
+    with _db(w) as db:
+        renewed = sign_in.renew(db, _me(db, w.bob), dict(payload), client_ip="127.0.0.1",
+                                now=datetime.fromtimestamp(payload["exp"] - 30, tz=timezone.utc))
+    (row,) = _rows(w, "push_subscriptions", user_id=w.bob)
+    assert row["until"] == renewed.expires_at.replace(tzinfo=None) > ends
+    w.sent.clear()
+    w.redis.keys.clear()
+    _deliver(w, job, now=ends + timedelta(seconds=1))
+    assert [e for e, *_ in w.sent] == [browser.endpoint]
 
 
 # --------------------------------------------------------------------------- what ends a device

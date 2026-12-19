@@ -1704,7 +1704,8 @@ class PushSubscription(Base):
     Tied to the sign-in it was given in: deleted with that session (a sign-out, any revocation of the
     account's sessions, the session pruner), with the account, when the person turns notices off there, when
     the push service answers 404 or 410, and while the administrator's switch is off. ``until`` is the end of
-    the sign-in's renewal limit: no notice is sent after it, as the sign-in could not be kept going either.
+    the sign-in's token, moved to the new token's end at each renewal ("Stay signed in"): past it the sign-in
+    cannot be resumed without the password, so no notice is sent after it, and the pruner deletes the row.
 
     A whole new table, so create_all builds it on fresh and upgraded databases alike. Both foreign keys
     delete in the database (ON DELETE CASCADE), so an earlier release that knows nothing of the table still
