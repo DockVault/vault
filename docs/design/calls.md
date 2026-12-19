@@ -28,6 +28,14 @@ connection is good again. Group calls show the same sign on each person's tile. 
 blinks while it rings. The card never takes the focus, so a person typing goes on typing. Every tab of the person rings; answering in one stops the others. A page opened while a call
 rings shows the card at once.
 
+**Signed in through a call.** During a call the vault keeps you signed in, up to the sign-in's limit. When the
+sign-in would end while a two-person call is going (answered and connected, not while it only rings) or while the tab
+has its place in a group call, the page renews it as "Stay signed in" does (`static/js/session-watch.js`, which asks
+each call script's `connected()`), with no question. A renewal the vault refuses (the sign-in's limit, "Stay signed in
+for at most", reached; a second factor now required) is said as when Stay is pressed: the person is signed out, and
+the sign-in screen says why. A temporary credential's sign-in is never renewed, in a call or not. Once the call is
+over, the question comes back as before.
+
 **In the conversation.** Each call leaves one line, read by both: "Call · 12 min", "Video call · 40 s", "Missed call"
 (red, for the person who missed it), "Call declined", "Call cancelled", with "Call again" or "Call back". The list of
 conversations shows "Call" or "Missed call" as the last message.

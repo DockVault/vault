@@ -1,0 +1,188 @@
+"""UI: during a call the vault keeps you signed in, up to the sign-in's limit (static/js/session-watch.js, with
+static/js/calls.js and static/js/group_calls.js saying whether a call is going).
+
+The session's end is brought to a minute and a half second away on the page (SessionWatch.armAt), so its warning
+point comes at once; the renewal itself is the server's own.
+
+  * in a two-person call answered and connected: no dialog and no word, the session renewed (the old token refused,
+    the new one stored), and the call carries on: the vault takes its end, sent with the new token; once the call is
+    over the dialog opens again as before;
+  * a call that only rings, on either side: the dialog opens;
+  * in a group call the tab has its place in: renewed the same way, and the tab's next word that it is still in the
+    call is taken with the new token;
+  * in a call, the renewal refused for the sign-in's limit: the tab is signed out and its sign-in screen says why,
+    as when "Stay signed in" is refused.
+"""
+import pytest
+import requests
+from playwright.sync_api import Page, expect
+
+from conftest import ApiClient, BASE_URL, unique
+from _ui_hand_over import expect_reason, mark_old, wait_replaced
+from test_api_calls import calls_on  # noqa: F401 -- calls are off until an administrator turns them on
+from test_api_group_calls import group_calls_on  # noqa: F401 -- and group calls, besides
+from test_ui_calls import _connected, _conversation, _open_conversation, _page, media_browser, pair  # noqa: F401
+
+pytestmark = pytest.mark.ui
+
+EXTEND = "/auth/session/extend"
+LIMIT = "You have been signed in for as long as this vault allows at a stretch; sign in again."
+
+# Counts each time the session's dialog opens from now on, and each renewal the page asks for.
+WATCH = """() => {
+    window.__warned = 0;
+    window.__extends = 0;
+    const m = document.getElementById('session-expiry-modal');
+    new MutationObserver(() => { if (m.classList.contains('active')) window.__warned += 1; })
+        .observe(m, { attributes: true, attributeFilter: ['class'] });
+    const f = window.fetch;
+    window.fetch = (u, o) => { if (String(u).endsWith('/auth/session/extend')) window.__extends += 1; return f(u, o); };
+}"""
+
+# The session's end a minute and a half second away: its warning point comes at once.
+WARN = "() => SessionWatch.armAt(Date.now() + 60500)"
+
+
+def _stored(page: Page):
+    return page.evaluate("() => localStorage.getItem('authToken') || sessionStorage.getItem('authToken')")
+
+
+def _renewed(page: Page, old: str) -> str:
+    page.wait_for_function(
+        "t => (localStorage.getItem('authToken') || sessionStorage.getItem('authToken')) !== t", arg=old, timeout=10000)
+    return _stored(page)
+
+
+def _me(token: str) -> int:
+    return requests.get(f"{BASE_URL}/users/me", headers={"Authorization": f"Bearer {token}"}, timeout=15).status_code
+
+
+def _errors(errors: list) -> list:
+    # A request of the old session already on its way when the renewal ended that session is refused (a 401 the
+    # browser writes to the console); the page then carries on with the new token (refusedSession).
+    return [e for e in errors if "status of 401" not in e]
+
+
+def _call(media_browser, pair):
+    """ada calls bob, who answers: both connected."""
+    ada, bob = pair
+    _conversation(bob, ada)
+    errors = []
+    a = _page(media_browser, ada, errors)
+    b = _page(media_browser, bob, errors)
+    _open_conversation(a, bob["_username"])
+    a.locator("#chat-main-head .chat-call-btn[data-call=audio]").click()
+    card = b.locator(".call-incoming")
+    expect(card).to_be_visible(timeout=10000)
+    card.get_by_role("button", name="Accept", exact=True).click()
+    _connected(a)
+    _connected(b)
+    a.wait_for_function("() => window.Calls.connected()", timeout=10000)
+    return a, b, errors
+
+
+def test_a_call_going_keeps_its_person_signed_in_with_no_dialog_and_carries_on(media_browser, pair):
+    a, b, errors = _call(media_browser, pair)
+    old = _stored(a)
+    a.evaluate(WATCH)
+    a.evaluate(WARN)
+    new = _renewed(a, old)
+    assert new and new != old
+    # No dialog and no word, past the warning point.
+    a.wait_for_timeout(1500)
+    assert a.evaluate("() => [window.__warned, window.__extends]") == [0, 1]
+    expect(a.locator("#session-expiry-modal.active")).to_have_count(0)
+    expect(a.locator("#toast-container")).not_to_contain_text("You stay signed in")
+    assert _me(old) == 401 and _me(new) == 200
+    # The call carries on, and its end, sent with the new token, reaches bob.
+    a.wait_for_timeout(2000)
+    assert a.evaluate("() => window.Calls.connected() && window.Calls._state.call.pc.connectionState") == "connected"
+    assert b.evaluate("() => window.Calls._state.call.pc.connectionState") == "connected"
+    with a.expect_response(lambda r: r.url.endswith("/end") and "/chat/calls/" in r.url, timeout=10000) as ended:
+        a.locator(".call-stage").get_by_role("button", name="Leave").click()
+    assert ended.value.status == 200 and ended.value.request.headers["authorization"] == f"Bearer {new}"
+    expect(b.locator(".call-stage")).to_have_count(0, timeout=10000)
+    a.wait_for_function("() => !window.Calls.inCall()")
+    # Out of the call the warning opens as before.
+    a.evaluate(WARN)
+    expect(a.locator("#session-expiry-modal.active")).to_be_visible(timeout=10000)
+    assert a.evaluate("() => window.__extends") == 1
+    assert _errors(errors) == [], errors
+
+
+def test_a_call_that_only_rings_opens_the_warning_on_both_sides(media_browser, pair):
+    ada, bob = pair
+    _conversation(bob, ada)
+    errors = []
+    a = _page(media_browser, ada, errors)
+    b = _page(media_browser, bob, errors)
+    _open_conversation(a, bob["_username"])
+    a.locator("#chat-main-head .chat-call-btn[data-call=audio]").click()
+    expect(a.locator("#call-status")).to_have_text("Calling…", timeout=10000)
+    expect(b.locator(".call-incoming")).to_be_visible(timeout=10000)
+    for p in (a, b):
+        p.evaluate(WATCH)
+        p.evaluate(WARN)
+    for p in (a, b):
+        expect(p.locator("#session-expiry-modal.active")).to_be_visible(timeout=10000)
+        assert p.evaluate("() => [window.Calls.connected(), window.__extends]") == [False, 0]
+    assert errors == [], errors
+
+
+def test_a_refusal_in_a_call_is_shown_as_stays_is(media_browser, pair):
+    a, b, errors = _call(media_browser, pair)
+    # The vault refuses the renewal: the sign-in has gone on as long as it allows.
+    a.route(f"**{EXTEND}", lambda route: route.fulfill(
+        status=403, content_type="application/json", body='{"detail": "' + LIMIT + '"}'))
+    mark_old(a)
+    a.evaluate(WARN)
+    wait_replaced(a)
+    expect_reason(a, LIMIT)
+    # The call ended with the sign-out, on bob's side too.
+    expect(b.locator(".call-stage")).to_have_count(0, timeout=15000)
+
+
+@pytest.fixture
+def trio(admin):
+    made = [admin.create_user(username=unique(n)) for n in ("ada", "bob", "cyd")]
+    yield made
+    for u in made:
+        try:
+            admin.delete_user(u["id"])
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def test_a_group_call_the_tab_has_its_place_in_keeps_it_signed_in(media_browser, trio):
+    ada, bob, cyd = trio
+    c = ApiClient(BASE_URL)
+    c.login(ada["_username"], ada["_password"])
+    title = unique("Team")
+    r = c.post("/chat/conversations", json={"people": [bob["id"], cyd["id"]], "title": title})
+    assert r.status_code in (200, 201), r.text
+    errors = []
+    a = _page(media_browser, ada, errors)
+    _open_conversation(a, title)
+    a.locator(".group-call-start-btn", has_text="Start a group call").click()
+    expect(a.locator(".group-call-stage")).to_be_visible(timeout=15000)
+    a.wait_for_function("() => window.GroupCalls.connected()", timeout=15000)
+    call_id = a.evaluate("() => window.GroupCalls._state.call.id")
+    old = _stored(a)
+    a.evaluate(WATCH)
+    a.evaluate(WARN)
+    new = _renewed(a, old)
+    a.wait_for_timeout(1500)
+    assert a.evaluate("() => [window.__warned, window.__extends]") == [0, 1]
+    expect(a.locator("#session-expiry-modal.active")).to_have_count(0)
+    assert _me(old) == 401 and _me(new) == 200
+    # The tab's next word that it is still in the call is taken with the new token, and the call goes on.
+    with a.expect_response(lambda r: r.url.endswith(f"/chat/group-calls/{call_id}/alive")
+                           and r.request.headers.get("authorization") == f"Bearer {new}", timeout=20000) as word:
+        pass
+    assert word.value.status == 200, word.value.status
+    assert a.evaluate("() => window.GroupCalls.connected() && window.GroupCalls._state.call.id") == call_id
+    a.locator(".group-call-stage").get_by_role("button", name="Leave the call").click()
+    a.wait_for_function("() => !window.GroupCalls.inCall()", timeout=10000)
+    a.evaluate(WARN)
+    expect(a.locator("#session-expiry-modal.active")).to_be_visible(timeout=10000)
+    assert _errors(errors) == [], errors

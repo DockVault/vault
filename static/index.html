@@ -2237,7 +2237,7 @@
                                 <div data-setting="session_renewal_max_hours" class="form-group">
                                     <label for="setting-session-renewal-max">Stay signed in for at most (hours)</label>
                                     <input type="number" id="setting-session-renewal-max" class="form-control" placeholder="24" min="1" max="720">
-                                    <small class="text-secondary">How long someone may keep staying signed in, counted from their sign-in: from the session timeout up to 720 hours (30 days), blank for 24 hours. Past it the sign-in ends and the person signs in again.</small>
+                                    <small class="text-secondary">How long someone may keep staying signed in, counted from their sign-in: from the session timeout up to 720 hours (30 days), blank for 24 hours. Past it the sign-in ends and the person signs in again. During a call the vault keeps its person signed in without asking, up to this limit.</small>
                                 </div>
                                 <p class="text-secondary text-sm" style="margin-top:4px;">Login, lockout, vault-unlock, SFTP and API rate limits are configured in <strong>Rate limits</strong> at the bottom of this tab.</p>
                             </div>
@@ -4647,7 +4647,7 @@
     <script src="/static/js/client_task_admin.js?v=20261217a" integrity="sha384-lOCvSgBRXhMLXysIGmTrhwkuuMqkjtwsXeWBlzMSmZmdwMkxtyEuPzvyKanKN2o9"></script>
     <script src="/static/js/app.js?v=20261217a" integrity="sha384-/3rR922O9Zl/YF5J22bKqOXjQl1IU+FBsxKbgzuXwxpOylpG/4bnz1V7M9QhergK"></script>
     <script src="/static/js/dashboard-actions.js?v=20261213a" integrity="sha384-HtF0pfVKPxGp84lh1uHrRVEXU+cR6YtNMi2GaHdpaJXI/bA1Pz/wqmIL5oTEL/or"></script>
-    <script src="/static/js/session-watch.js?v=20261126c" integrity="sha384-BrR3Lxl5DEE/Z5tYog6svLmUlgD8QJHPTLCBf61K6nhb4v1r5K63MxiwPctZ3ooi"></script>
+    <script src="/static/js/session-watch.js?v=20261126c" integrity="sha384-uH/v0lSHQ1hxhQUUea6E/bf8/J0ug5as+ULBzyJoMiVatg3VXW5mkw65WU9VhPXn"></script>
     <script src="/static/js/settings-help.js?v=20261207a" integrity="sha384-gvthdrdHyiU9iwpq7PrNdT3YcxAp67FQ8o5fu2a/yQsegNOq7IhiT6ubza68rP2c"></script>
     <script src="/static/js/activity.js?v=20261213a" integrity="sha384-8TeJ19BgnBcaIlTvZYL6wVhrP8vIKJVYPVrvWty/P70Xsn4WWA+m9HPVNbAAKXV+"></script>
     <script src="/static/js/audit-integrity.js?v=20261217a" integrity="sha384-8HWOiXMdxcpLe0OCBRvonGhTkhjmV0JrxFgwRcSg7lZiSSU86zQyZVEjClnYE/EK"></script>
@@ -4672,8 +4672,8 @@
     <script src="/static/js/chat.js?v=20261211a" integrity="sha384-MWZgTPR8TurnyGIIJd1oZR1jXX8Vuk+5lKku9Hp3yyuGtqpVi3RTH5N/2Qo/E3+5"></script>
     <script src="/static/js/rooms.js?v=20261211b" integrity="sha384-NKyOwifVn5/VueS2KwOtp+CMXYzPym5UsnypjpdtPZa1usylaGby3tecM+ytFCb2"></script>
     <script src="/static/js/call_quality.js?v=20261218a" integrity="sha384-scA6cRnG1lJz5VCEd42FiSOiFG41bUOoK01kMhuo809jubwhak4D7WoI1EhJIPbY"></script>
-    <script src="/static/js/calls.js?v=20261210f" integrity="sha384-t1F7jlEDvw8G2d4iiBJbb//GoEJGcB0fJPzRxiwSQjyw+Prz+ZUMIotzl6CpolrV"></script>
-    <script src="/static/js/group_calls.js?v=20261218g" integrity="sha384-xrpiLzm0yG+BGbqPMLZX9y3iM1IaouUuWww+bz1RozM4cftjq37gsmvtvu0xvXJD"></script>
+    <script src="/static/js/calls.js?v=20261210f" integrity="sha384-3dzkaU3ZAjpqyjyTD1Dn71RqkeiUpLfubZEj4tnUDb8Yn2zXRwD7sfkbOcXRd1NF"></script>
+    <script src="/static/js/group_calls.js?v=20261218g" integrity="sha384-lWDIAGuBVdMdHsz1HZqonv88fVPcZisDZpMSQlJekcUaTbshPC97vwUB5HP+Usc/"></script>
     <script src="/static/js/search.js?v=20261218a" integrity="sha384-sJTVMaKxn7YfK+zyfuTg5G+r7ose8OPS6xyoMcPg8o1MSWNSzvFhSnWNVo5hqdMO"></script>
 </body>
 </html>

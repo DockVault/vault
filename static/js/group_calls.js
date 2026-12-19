@@ -1689,6 +1689,9 @@
         detach,
         reset,
         inCall: () => !!G.call,
+        // In a group call this tab has its place in (the vault answered its start or join); read by
+        // static/js/session-watch.js, which keeps the person signed in meanwhile.
+        connected: () => !!(G.call && G.call.id),
         // For the page tests only: script of this page's own origin can read them, as it can read everything else.
         _state: G,
         _device: DEVICE,

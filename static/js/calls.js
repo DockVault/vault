@@ -1420,6 +1420,9 @@
         config: () => C.config,
         loadConfig,
         inCall: () => !!C.call,
+        // In a call answered and connected (not while it rings, or before it first connects); read by
+        // static/js/session-watch.js, which keeps the person signed in meanwhile.
+        connected: () => !!(C.call && C.call.startedAt),
         _state: C,
         _device: DEVICE,
     };

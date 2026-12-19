@@ -17,6 +17,7 @@
 // its warning is timed to whichever ends first, the token or the credential, and offers only "Sign out".
 // Another request of the session refused for it (a poll's answer may come before the warning's own check)
 // signs out the same way, once, and the sign-in screen says why (refusedSession, called by apiRequest).
+// During a call the vault keeps you signed in, up to the sign-in's limit (warn).
 // All text is written with textContent.
 (function () {
     'use strict';
@@ -173,7 +174,29 @@
     function schedule() {
         const wait = Math.max(0, deadline - Date.now() - WARN_SECONDS * 1000);
         if (wait > LONGEST_TIMER_MS) { timer = setTimeout(schedule, LONGEST_TIMER_MS); return; }
-        timer = setTimeout(show, wait);
+        timer = setTimeout(warn, wait);
+    }
+
+    // During a call the vault keeps you signed in, up to the sign-in's limit: at the warning point, a page in a call
+    // that is going (a two-person call answered and connected, or a group call this tab has its place in: each script
+    // says so through its connected(), static/js/calls.js and static/js/group_calls.js) renews the session as "Stay
+    // signed in" does, with no dialog. Ringing alone does not count. A refusal is shown as Stay's is (the dialog, or
+    // the sign-out with the server's sentence); a temporary credential's session is never renewed. Out of a call the
+    // dialog opens as before.
+    function inCall() {
+        const going = (calls) => {
+            try {
+                return !!(calls && typeof calls.connected === 'function' && calls.connected());
+            } catch (_) {
+                return false;
+            }
+        };
+        return going(window.Calls) || going(window.GroupCalls);
+    }
+
+    function warn() {
+        if (!temporary && inCall()) stay({ quiet: true });
+        else show();
     }
 
     function disarm(opts) {
@@ -370,8 +393,10 @@
     // (refusedSession waits for it).
     let renewing = null;
 
-    async function stay() {
+    // `opts.quiet`: renewed for a call going (warn): no word of it when it succeeds.
+    async function stay(opts) {
         if (busy || temporary) return;
+        const quiet = !!(opts && opts.quiet === true);
         busy = true;
         const btn = el('session-stay');
         if (btn) btn.disabled = true;
@@ -420,7 +445,7 @@
             // The other tabs of this browser hold the old token, which is dead now: told which token replaced it,
             // they take that one from the shared storage and carry on (static/js/app.js, the sign-out channel).
             if (typeof _tellOtherTabsRenewed === 'function') _tellOtherTabsRenewed(sent, authToken);
-            if (typeof showSuccess === 'function') showSuccess('You stay signed in.');
+            if (!quiet && typeof showSuccess === 'function') showSuccess('You stay signed in.');
         } catch (e) {
             if (typeof showError === 'function') showError('Could not extend the session right now. Try again, or sign in again when it ends.');
             show();

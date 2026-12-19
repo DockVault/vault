@@ -111,6 +111,7 @@ within a fixed overhead) and when it changed stay visible to whoever holds the d
   recovery code), whatever the sign-in settings say. See [The administration on demand](#the-administration-on-demand).
 - **Keep sign-ins short.** Session Timeout is how long a sign-in lasts before the page asks whether to stay
   signed in; "Stay signed in for at most" (24 hours by default) is how long staying can keep one sign-in going.
+  During a call the vault keeps its person signed in without asking, up to that limit.
 - **Configure email.** Owners are told of access to their vaults in the app always, and by email only when the
   vault can send email; an owner who seldom signs in learns of it by email.
 - **State a contact** in Settings (the recording notice's contact): it is the address every notice to a vault's
