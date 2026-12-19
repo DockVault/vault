@@ -35,6 +35,7 @@ temporary credential and an administrator of the host are refused, as in a call 
 """
 from __future__ import annotations
 
+import json
 import threading
 import uuid
 from datetime import datetime, timedelta
@@ -753,6 +754,20 @@ def current_for(db, me, conversation_id):
 # Who shows a screen, in an answer, when nobody does (or to someone not in the call): the nil id, as long as any
 # person's, so that no answer's size says whether someone shows one.
 NOBODY = "00000000-0000-0000-0000-000000000000"
+
+# The answer to a tab's word is one size whether or not it refuses a begin (app/api/chat_router.py
+# group_call_alive): the refusal as said (``screen_refused``, whose sentence may name who shows a screen) and a pad
+# of dots take REFUSAL_SIZE bytes together, as the answer is written (compact JSON, UTF-8). A sentence naming a
+# username of 255 characters of four bytes each fits.
+REFUSAL_SIZE = 1280
+
+
+def refusal_said(refused: Optional[tuple]) -> tuple:
+    """(screen_refused, pad) for the answer to a word: the refusal of a begin as said, {"why", "detail"} or None,
+    and the dots that make the two REFUSAL_SIZE bytes together."""
+    said = {"why": refused[0], "detail": refused[1]} if refused else None
+    size = len(json.dumps({"screen_refused": said, "pad": ""}, ensure_ascii=False, separators=(",", ":")).encode())
+    return said, "." * max(0, REFUSAL_SIZE - size)
 
 
 def call_dict(db, call, me_id=None, now=None) -> dict:

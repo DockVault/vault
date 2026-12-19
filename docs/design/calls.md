@@ -357,7 +357,8 @@ begin from timing; an operator who cares leaves that one path out of it (the REA
 The shipped setup has no proxy: the vault ends TLS itself. Little else is there to infer from: each word comes 10 to
 15 s after the tab's last one, at a time drawn each time (so no fixed beat shows a word apart, and a Share is followed
 by words like any other's), every word carries the same fields at the same size (padded), whatever it says, and every
-answer says who shows a screen at one length (nobody is the nil id); a Stop sends nothing. A Share is still a word
+answer says who shows a screen at one length (nobody is the nil id) and is one size whether or not it refuses a
+begin (the refusal and a pad take a fixed size together); a Stop sends nothing. A Share is still a word
 sent at once, sooner after the last than the others may be.
 Between two, showing a screen only swaps the picture the browser sends, and the other side
 learns it over the browsers' own connection: no request reaches the server at all. The server keeps only, while a

@@ -202,11 +202,15 @@ def test_one_person_at_a_time_shows_a_screen(admin, people):
     try:
         out = _ok(ca.post(alive, json={"device": TAB_A, "screen": "begin"}))
         assert out["call"]["sharing"] == str(ada["id"]) and out["screen_refused"] is None
-        refused = _ok(cb.post(alive, json={"device": TAB_B, "screen": "begin"}))["screen_refused"]
+        said = cb.post(alive, json={"device": TAB_B, "screen": "begin"})
+        refused = _ok(said)["screen_refused"]
         assert refused["why"] == "taken"
         assert refused["detail"].startswith(ada["_username"] + " is showing their screen")
-        seen = _ok(cb.post(alive, json={"device": TAB_B}))
+        plain = cb.post(alive, json={"device": TAB_B})
+        seen = _ok(plain)
         assert seen["call"]["sharing"] == str(ada["id"]) and seen["screen_share"] is True
+        # The answer that refuses the begin, naming ada, is as long as the plain word's: no size tells it.
+        assert seen["screen_refused"] is None and len(said.content) == len(plain.content), (said.text, plain.text)
         # She stops: her tab's next word says it shows none.
         _ok(ca.post(alive, json={"device": TAB_A, "sharing": False}))
         assert _ok(cb.post(alive, json={"device": TAB_B, "screen": "begin"}))["call"]["sharing"] == str(bob["id"])
@@ -214,9 +218,12 @@ def test_one_person_at_a_time_shows_a_screen(admin, people):
         assert cb.post(f"/chat/group-calls/{call['id']}/screen", json={"device": TAB_B, "on": True}).status_code \
             in (404, 405)                                       # no request of its own any more
         _set_screen(admin, False)
-        out = _ok(ca.post(alive, json={"device": TAB_A, "screen": "begin"}))
+        said = ca.post(alive, json={"device": TAB_A, "screen": "begin"})
+        out = _ok(said)
         assert out["screen_refused"]["why"] == "off" and out["call"]["sharing"] == NOBODY
         assert out["screen_share"] is False
+        plain = ca.post(alive, json={"device": TAB_A})
+        assert _ok(plain)["screen_refused"] is None and len(said.content) == len(plain.content), (said.text, plain.text)
     finally:
         _set_screen(admin, True)
         for c, tab in ((ca, TAB_A), (cb, TAB_B)):

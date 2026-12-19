@@ -1028,6 +1028,25 @@ def _username(w, who):
         return db.get(m.User, who).username
 
 
+def test_a_refused_begin_is_answered_at_the_size_of_every_other_answer():
+    """The refusal of a begin as an answer says it, and its pad, take one size together, whether a begin was refused or
+    not, and whatever the refusal says: the call over, the tab not in it, showing a screen off, someone else showing
+    one (named, however long the name), the limits. Written as the answer is: compact JSON, UTF-8."""
+    import json
+
+    refusals = [None, ("gone", gc.ENDED_TEXT), ("gone", gc.NOT_FROM_HERE), ("off", gc.SHARING_OFF),
+                ("taken", gc.sharing_taken("ada")), ("taken", gc.sharing_taken("\U0001d7d8" * 255)),
+                ("limit", "Too many requests. Try again in 59 seconds.")]
+    sizes = set()
+    for refused in refusals:
+        said, pad = gc.refusal_said(refused)
+        assert said == ({"why": refused[0], "detail": refused[1]} if refused else None)
+        assert set(pad) <= {"."}
+        sizes.add(len(json.dumps({"screen_refused": said, "pad": pad}, ensure_ascii=False,
+                                 separators=(",", ":")).encode()))
+    assert sizes == {gc.REFUSAL_SIZE}, sizes
+
+
 def test_who_shows_a_screen_is_said_at_one_length_in_every_answer(team):
     """Nobody is said as the nil id, as long as a person's, to someone in the call or not: no answer's size tells
     whether someone shows a screen."""

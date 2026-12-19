@@ -1037,7 +1037,8 @@ def group_call_alive(call_id: uuid.UUID, body: GroupAlive, request: Request,
     It also carries a press of Share (``screen`` "begin"), and a Stop as the word that the tab shows none
     (``sharing`` false; "stop" is read the same), so that no request reveals a screen shown, to this server's logs
     or to a proxy's: not by its path, nor its status (a screen not begun is said in the answer, ``screen_refused``),
-    nor its size (who shows a screen is said at one length, group_calls.NOBODY for nobody), nor a line of its own
+    nor its size (who shows a screen is said at one length, group_calls.NOBODY for nobody, and a refusal is padded
+    to one size with whatever answer says none, group_calls.refusal_said), nor a line of its own
     (none is written for an answered word, app/core/log_redaction.py unlogged_request). Beginning is counted against
     the limits as a start or a join is (a refusal for them is said in the answer too). The screen goes between the
     browsers; the others learn it from the sharer's page, and nothing about it is recorded (no audit row).
@@ -1083,10 +1084,9 @@ def group_call_alive(call_id: uuid.UUID, body: GroupAlive, request: Request,
     if out.outsider:
         # No longer a member: taken out above, and told no more of the call than anyone outside it.
         _raise(chat.ChatError(404, group_calls.NOT_FOUND))
-    refused = out.refused or limited
+    said, pad = group_calls.refusal_said(out.refused or limited)
     return {"call": group_calls.call_dict(db, out.call, current_user.id), "relay_only": calls.relay_only(),
-            "screen_share": bool(cs.value(cs.CALL_SCREEN)),
-            "screen_refused": {"why": refused[0], "detail": refused[1]} if refused else None}
+            "screen_share": bool(cs.value(cs.CALL_SCREEN)), "screen_refused": said, "pad": pad}
 
 
 @router.get("/chat/group-calls/{call_id}/ice")
