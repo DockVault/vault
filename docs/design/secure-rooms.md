@@ -75,7 +75,7 @@ address bar at once and is never stored. The invited person asks for a code, whi
 address, and then either makes an account (a username and a password) or, already signed in on that browser with the
 same address, joins with that account. The address is therefore always proven. Without mail set up, a new guest
 cannot prove an address by a code; the invitations page says so, and names the way in that remains: an administrator
-of the vault makes the guest an account from outside (Users, Add user, role External) with an address the room's list
+of the vault makes the guest an account from outside (Users, Create User, role External) with an address the room's list
 lets in (an address an administrator writes is confirmed), and the guest opens the link signed in to it. Unlike an
 account a room's invitation makes, an account an administrator makes takes one of the vault's user places
 (PLAN_MAX_USERS).

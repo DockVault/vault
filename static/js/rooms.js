@@ -932,7 +932,7 @@
         // the vault's own word, so that account joins from the link while signed in, with no code.
         const noMail = el('div', 'alert alert-warning',
             'This vault does not send email, so someone new cannot confirm their address with a code. To let someone in '
-            + 'anyway, an administrator of this vault makes them an account from outside (Users, Add user, role '
+            + 'anyway, an administrator of this vault makes them an account from outside (Users, Create User, role '
             + 'External) with an address this room\'s list lets in; that account takes one of the vault\'s user places. '
             + 'They then open the invitation link while signed in to it. Set up email to invite anyone else.');
         noMail.hidden = !!R.config.mail;

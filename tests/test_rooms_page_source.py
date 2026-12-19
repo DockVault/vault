@@ -210,16 +210,20 @@ def test_without_mail_the_invitations_page_names_the_way_in_that_remains():
     administrator makes with the address, used to open the link signed in. The rule that the address is proven
     stays: the server takes no unproven address (app/core/rooms.py accept_signed_in).
 
-    The account must be one from outside: made with the Add user dialog's first role, User, the link refuses it
+    The account must be one from outside: made with the Create User dialog's first role, User, the link refuses it
     (app/core/rooms.py ONLY_FROM_OUTSIDE). It must hold an address the room's list lets in, and unlike an account a
     room's invitation makes, it takes a user place."""
     invitations = re.sub(r"'\s*\+\s*'", "", _function(_read("static", "js", "rooms.js"), "showInvitations"))
     invitations = invitations.replace("\\'", "'")
     assert "does not send email" in invitations
-    assert ("an administrator of this vault makes them an account from outside (Users, Add user, role External) with "
-            "an address this room's list lets in; that account takes one of the vault's user places. They then open "
-            "the invitation link while signed in to it.") in invitations
+    assert ("an administrator of this vault makes them an account from outside (Users, Create User, role External) "
+            "with an address this room's list lets in; that account takes one of the vault's user places. They then "
+            "open the invitation link while signed in to it.") in invitations
     assert "makes their account with their address" not in invitations
+    # The places it names, as the Users page labels them.
+    page = _read("static", "index.html")
+    assert '<use href="#i-plus"/></svg> Create User</button>' in page
+    assert '<option value="external">External</option>' in page
 
 
 def test_the_room_cards_meta_line_and_the_invitations_list_are_styled():
