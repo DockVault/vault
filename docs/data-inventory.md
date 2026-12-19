@@ -13,7 +13,8 @@ to: email goes through the SMTP server you set, the optional update check sends 
 turns on notices for a device, each notice of a call or a message goes to that browser's push service
 (Google's `fcm.googleapis.com`, Mozilla's `updates.push.services.mozilla.com`, Apple's `*.push.apple.com` or
 Microsoft's `*.notify.windows.com`, and no other host), encrypted so the service cannot read it; it learns that
-your deployment sent a notice to that browser, and when (see `push_subscriptions` below). An administrator turns
+your deployment (its address) sent a notice to that browser, when, and how urgent it was (an incoming call is urgent
+and kept only while it rings; see `push_subscriptions` below). An administrator turns
 this off for everyone with "Notices through browser push services" (Settings, Chats and rooms).
 
 The purposes below say why the software keeps each item. The legal basis for each, and whether a

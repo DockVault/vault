@@ -689,6 +689,16 @@ def test_the_switch_is_registered_on_by_default_and_a_value_not_read_counts_as_o
         True, "Notices through browser push services", "chat", "admin.chat.write", reg.ESSENTIAL)
     for name in ("Google", "Mozilla", "Apple", "Microsoft"):
         assert name in spec.help
+    # What the push service learns, said whole where an administrator decides and where a person turns notices on:
+    # the vault's address, when, and the urgency that tells a call from a message.
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    told = "this vault (its address) sent a notice to th"
+    page = " ".join((root / "static" / "js" / "push.js").read_text(encoding="utf-8").replace("'\n        + '", "")
+                    .split())
+    for text in (" ".join(spec.help.split()), page):
+        assert told in text and "how urgent it was (an incoming call is urgent" in text
+        assert "sees only" not in text
     monkeypatch.setattr(reg, "resolve", lambda key: (_ for _ in ()).throw(RuntimeError("no database")))
     assert push_settings.enabled() is False
 

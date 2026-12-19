@@ -337,6 +337,11 @@
         return { modal, body: document.getElementById(id + '-body') };
     }
 
+    // What the push service learns (app/core/push_settings.py says the same to the administrator).
+    const PRIVACY = 'Each notice goes from the vault through this browser\'s push service (Google, Mozilla, Apple or '
+        + 'Microsoft), encrypted: the service cannot read it. It sees that this vault (its address) sent a notice to '
+        + 'this browser, when, and how urgent it was (an incoming call is urgent and kept only while it rings).';
+
     // How long a device gets notices: while its sign-in can be resumed without the password (app/core/push_notices.py).
     const LASTS = 'Notices reach this device while you stay signed in on it, also while the vault is closed. A sign-in '
         + 'lasts as long as your administrator set; a minute before it ends, an open page of the vault asks whether '
@@ -412,9 +417,7 @@
         });
         // The person's choice, for every device, also before the first.
         parts.push(names.row);
-        parts.push(el('p', 'text-muted', 'Each notice goes from the vault through this browser\'s push service '
-            + '(Google, Mozilla, Apple or Microsoft), encrypted: the service cannot read it, and sees only that the '
-            + 'vault sent one to this browser, and when.'));
+        parts.push(el('p', 'text-muted', PRIVACY));
         parts.push(el('p', 'text-muted', LASTS));
         body.replaceChildren(...parts);
     }
