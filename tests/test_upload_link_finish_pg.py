@@ -254,10 +254,14 @@ def _expire(world, *sids):
 
 def _emptied_during_the_sweep(world, monkeypatch, link, ours):
     """Once the sweep has given back the first of ``ours``' reservations, ``link`` (revoked, its vault holding nothing)
-    goes with its vault, from another connection, as an emptied link's vault goes. What that answered."""
+    goes with its vault, from another connection, as an emptied link's vault goes. What that answered.
+
+    The link is ended as a revocation ends it where what links receive is kept 10 days after they end: revoked, and
+    given those days as its retention (upload_link_deadlines._expiry_on). Only such a link's vault goes on the
+    standard profile (app/core/emptied_link_vaults.py)."""
     monkeypatch.setattr(api.receiver_policy, "keep_days_after_close", lambda blob: 10)
     with world.engine.begin() as c:
-        c.execute(text("UPDATE receivers SET revoked = true WHERE id = :i"), {"i": link.id})
+        c.execute(text("UPDATE receivers SET revoked = true, retention_days = 10 WHERE id = :i"), {"i": link.id})
     refund, went = api._receiver_refund_upload, []
 
     def given_back(db, receiver_id, session_id, size):
