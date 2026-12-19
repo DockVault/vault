@@ -712,8 +712,20 @@ def _plan(db, job: Job, now: datetime) -> Optional[_Plan]:
             continue                      # this device never showed the incoming call
         by_person.setdefault(str(d.user_id), []).append((d, alive))
     due_people = [uid for uid in by_person if due(job, uid)]
-    devices = [pair for uid in due_people for pair in by_person[uid]]
     allowances = {uid: _allowance(job, uid)[0] for uid in due_people if _allowance(job, uid) is not None}
+    try:
+        return _planned(db, job, conv, room, [pair for uid in due_people for pair in by_person[uid]], allowances)
+    except Exception:
+        # The notice is lost (the database or the cache failed while its words were read): what it took is given
+        # back, so the person's next message, or the group's next call, is not held back for it.
+        for key in allowances.values():
+            _give_back(key)
+        raise
+
+
+def _planned(db, job: Job, conv, room: bool, devices: list, allowances: dict) -> Optional[_Plan]:
+    """The rest of _plan, once each person's notice was found due: the words of each device's notice."""
+    from app.core import chat
     if not devices:
         return None
     hidden = hiding_names(db, {str(d.user_id) for d, alive in devices if alive})
@@ -911,10 +923,10 @@ def _deliver(job: Job, *, now: Optional[datetime] = None, send=None) -> dict:
         plan = _plan(db, job, now)
     if plan is None:
         return counts
-    key = web_push.derive_private_key()
     gone = []
     reached = set()
     try:
+        key = web_push.derive_private_key()
         _send_all(job, plan, key, send, counts, gone, reached, now)
     finally:
         for uid, allowance in plan.allowances.items():
