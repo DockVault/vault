@@ -650,15 +650,16 @@ def _begin(db, me, call, device, now) -> Optional[tuple]:
 def stop_uncounted(db, me, call_id, device: str) -> None:
     """A press of Stop said while the counts of requests cannot be kept (their store away), when a tab's word that it
     is there is refused (alive is not reached): this tab's place shows no screen from now, and nothing else is done,
-    no place taken for silent or heard from. Anything refused here (no such call, not a member) is let go: the word
-    is answered as refused all the same."""
+    no place taken for silent or heard from. The place is looked for among those not ended, silent or not: every
+    word was refused meanwhile, so after 45 s every place looks silent. Anything refused here (no such call, not a
+    member) is let go: the word is answered as refused all the same."""
     from app.core.models import ChatGroupCall
     device = calls._device(device)
     peek = db.get(ChatGroupCall, calls._uuid(call_id))
     _member_or_404(db, me, peek)
     call = _locked_call(db, call_id)
     _member_or_404(db, me, call)                          # again, under the locks
-    for place in _present(db, call, datetime.utcnow()):
+    for place in _live_places(db, call.id):
         if str(place.user_id) == str(me.id) and place.device == device:
             place.sharing_at = None
 

@@ -1890,6 +1890,37 @@ def test_while_the_limits_cannot_be_counted_a_screen_shown_can_still_stop_but_no
     assert e.value.status_code == 503 and not _shown(w, call_id)
 
 
+def test_a_stop_while_the_limits_have_not_been_counted_for_a_minute_is_kept(team, monkeypatch):
+    """The store that keeps the request counts has been away for a minute, so every tab's word was refused and every
+    place looks silent. ada presses Stop: answered as any word then (refused), but kept, though her place looks
+    silent; nothing else is done (no place ends, none is heard from)."""
+    from fastapi import HTTPException
+    from app.api import chat_router
+    from app.core import rate_limiter as rl
+    w = team
+    charge = chat_router._charge
+    route, _rows, _sent = _routes(w, monkeypatch)
+    route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("adaa")), who=w.ada)
+    call_id = _in_call(w)
+    route(chat_router.join_group_call, call_id, chat_router.CallDevice(device=tab("bobb")), who=w.bob)
+    route(chat_router.group_call_alive, call_id, chat_router.GroupAlive(device=tab("adaa"), screen="begin"), who=w.ada)
+    assert _shown(w, call_id, w.ada)
+    _age_places(w, call_id, seconds=60)
+    monkeypatch.setattr(chat_router, "_charge", charge)
+
+    def away(*a, **kw):
+        if kw.get("fail_open", True):
+            return True, 0, 0
+        raise rl.RateLimiterUnavailable("away")
+    monkeypatch.setattr(rl.rate_limiter, "check_rate_limit", away)
+    with pytest.raises(HTTPException) as e:
+        route(chat_router.group_call_alive, call_id, chat_router.GroupAlive(device=tab("adaa"), screen="stop"),
+              who=w.ada)
+    assert (e.value.status_code, e.value.detail) == (503, chat_router.UNAVAILABLE)
+    assert not _shown(w, call_id)
+    assert sorted(_in(w, call_id)) == sorted([str(w.ada), str(w.bob)])
+
+
 def test_a_leave_while_the_limits_cannot_be_counted_ends_only_that_place(team, monkeypatch):
     """The store that keeps the request counts has been away for a minute: every tab's word that it is there was
     refused meanwhile, so all three places look silent. bob closes his tab. His leave still goes through, but it ends
