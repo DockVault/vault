@@ -8,6 +8,15 @@ sharing_policy.user_can_create_with_tag (a ReceiverTag carries the same allowlis
 Settings (in the global settings blob, like public_note_links_enabled):
   * public_receivers_enabled   — bool, default False (anonymous inbound is OFF until an admin enables it)
   * public_receiver_user_cap   — int, a per-USER cap on active receivers (anti-abuse), default 50
+  * receiver_max_open_days     — int or absent: the most days a link accepts uploads, from its making (with its
+    extensions), whatever its type allows; absent, its type alone decides (as before this setting)
+  * receiver_keep_days_after_close — int or absent: what a link received is kept this many days after the link
+    ends (revoked, expired or used up), then deleted, whatever retention its type or its maker chose; absent, a
+    link's retention counts from each upload, as its type and its maker set it (as before this setting)
+
+Under the personal profile (app/core/deployment_profile.py, LINK_PRESET) the three numbers are its preset: 5 active
+links, open 10 days at most, kept 10 days after they end, whatever is saved; PUT /settings takes each only at that
+value, and only the profile (DEPLOYMENT_PROFILE, on the host) changes them.
 
 The "owner pays" model (the receiver vault's size_limit is funded by a single owner grant) is the
 primary anti-exhaustion control; this per-user count cap is a secondary bound.
@@ -45,6 +54,10 @@ def public_receivers_enabled(settings_blob: dict) -> bool:
 
 
 def public_receiver_user_cap(settings_blob: dict) -> int:
+    from app.core import deployment_profile
+    preset = deployment_profile.link_preset("public_receiver_user_cap")
+    if preset is not None:
+        return preset
     raw = (settings_blob or {}).get("public_receiver_user_cap", DEFAULT_USER_CAP)
     try:
         v = int(raw)
@@ -53,9 +66,37 @@ def public_receiver_user_cap(settings_blob: dict) -> int:
     return v if 1 <= v <= MAX_USER_CAP else DEFAULT_USER_CAP
 
 
+def _days_setting(settings_blob: dict, key: str):
+    from app.core import deployment_profile
+    preset = deployment_profile.link_preset(key)
+    if preset is not None:
+        return preset
+    raw = (settings_blob or {}).get(key)
+    if isinstance(raw, bool) or not isinstance(raw, int) or not (1 <= raw <= MAX_RETENTION_DAYS):
+        return None
+    return raw
+
+
+def max_open_days(settings_blob: dict):
+    """receiver_max_open_days in force: the most days a link accepts uploads, or None (its type decides)."""
+    return _days_setting(settings_blob, "receiver_max_open_days")
+
+
+def keep_days_after_close(settings_blob: dict):
+    """receiver_keep_days_after_close in force: the days what a link received is kept after the link ends, or None
+    (its retention counts from each upload)."""
+    return _days_setting(settings_blob, "receiver_keep_days_after_close")
+
+
+DAYS_SETTINGS = ("receiver_max_open_days", "receiver_keep_days_after_close")
+
+
 def validate_settings(payload: dict) -> None:
-    """Raise ValueError if the two receiver settings keys carry bad values. Called from the settings
-    validator; only checks keys actually present in the payload."""
+    """Raise ValueError if the receiver settings keys carry bad values. Called from the settings
+    validator; only checks keys actually present in the payload. The two numbers of days take null too (none)."""
+    for key in DAYS_SETTINGS:
+        if key in payload and payload[key] is not None:
+            _int_in(key, payload[key], 1, MAX_RETENTION_DAYS)
     if "public_receivers_enabled" in payload and not isinstance(
             payload["public_receivers_enabled"], bool):
         raise ValueError("public_receivers_enabled must be true or false")
@@ -195,7 +236,8 @@ def _tighten_cap(o, key, cap, label, in_mb=False):
     return val
 
 
-def resolve_receiver_policy(tag, overrides: dict | None = None) -> dict:
+def resolve_receiver_policy(tag, overrides: dict | None = None, *, max_open_days: int | None = None,
+                            keep_days: int | None = None) -> dict:
     """Merge a ReceiverTag floor with a user's requested overrides into the concrete receiver policy,
     enforcing "tighten only". Returns a dict:
 
@@ -208,6 +250,10 @@ def resolve_receiver_policy(tag, overrides: dict | None = None) -> dict:
     (all optional): token_len:int, secret_kind:str, pin:str, password:str, ttl_hours:int|None,
     kind:str, max_uploads:int|None, max_file_bytes:int|None, max_total_bytes:int|None,
     retention_days:int|None.
+
+    ``max_open_days`` (receiver_max_open_days) caps the lifetime below the tag's: a link expires within it, and one
+    whose tag would give it more, or none, is given it. ``keep_days`` (receiver_keep_days_after_close) is the
+    retention, whatever the tag allows: a maker's own retention_days is refused unless it is that.
     """
     o = overrides or {}
 
@@ -279,10 +325,21 @@ def resolve_receiver_policy(tag, overrides: dict | None = None) -> dict:
     # --- ttl: max_ttl_hours is the ceiling; shorter is tighter; None = no expiry -----------------
     max_ttl = _tag_attr(tag, "max_ttl_hours", None)
     default_ttl = _tag_attr(tag, "default_ttl_hours", None)
+    # The deployment's ceiling (receiver_max_open_days), when it is below the tag's.
+    deployment_ttl = int(max_open_days) * 24 if max_open_days else None
+    by_deployment = deployment_ttl is not None and (max_ttl is None or deployment_ttl < max_ttl)
+    if by_deployment:
+        max_ttl = deployment_ttl
+        if default_ttl is not None and default_ttl > max_ttl:
+            default_ttl = max_ttl
     ttl_hours = default_ttl
     if "ttl_hours" in o:
         v = o["ttl_hours"]
         if v is None:
+            if by_deployment:
+                raise PolicyViolation(
+                    "Upload links here accept uploads for at most %d days, so a link cannot be set to never expire."
+                    % max_open_days)
             if max_ttl is not None:
                 raise PolicyViolation(
                     "This link type expires links within %d hours, so a link cannot be set to never expire." % max_ttl)
@@ -290,6 +347,9 @@ def resolve_receiver_policy(tag, overrides: dict | None = None) -> dict:
         else:
             if isinstance(v, bool) or not isinstance(v, int) or v < 1:
                 raise PolicyViolation("ttl_hours must be a positive integer or null")
+            if by_deployment and v > max_ttl:
+                raise PolicyViolation("Upload links here accept uploads for at most %d days (%d hours)."
+                                      % (max_open_days, max_ttl))
             if max_ttl is not None and v > max_ttl:
                 raise PolicyViolation("The expiry can be at most %d hours for this link type." % max_ttl)
             if v > MAX_TTL_HOURS:
@@ -306,26 +366,35 @@ def resolve_receiver_policy(tag, overrides: dict | None = None) -> dict:
                                    "The total upload budget", in_mb=True)
 
     # --- retention: retention_max_days is the ceiling; shorter is tighter ------------------------
-    max_ret = _tag_attr(tag, "retention_max_days", None)
-    default_ret = _tag_attr(tag, "retention_default_days", None)
-    retention_days = default_ret
-    if "retention_days" in o:
-        v = o["retention_days"]
-        if v is None:
-            if max_ret is not None:
-                raise PolicyViolation(
-                    "This link type deletes uploads within %d days, so they cannot be kept forever." % max_ret)
-            retention_days = None
-        else:
-            if isinstance(v, bool) or not isinstance(v, int) or v < 1:
-                raise PolicyViolation("retention_days must be a positive integer or null")
-            if max_ret is not None and v > max_ret:
-                raise PolicyViolation("The retention period can be at most %d days for this link type." % max_ret)
-            if v > MAX_RETENTION_DAYS:
-                raise PolicyViolation("retention_days cannot exceed %d" % MAX_RETENTION_DAYS)
-            retention_days = v
-    if retention_days is None and max_ret is not None:
-        retention_days = max_ret
+    if keep_days:
+        # What the link receives is kept keep_days after it ends, whatever the tag allows (the drop vault's expiry,
+        # stamped from the link's end: app/core/upload_link_deadlines.py).
+        asked = o.get("retention_days")
+        if asked is not None and asked != keep_days:
+            raise PolicyViolation("What an upload link receives is kept %d days after the link ends here; it cannot be "
+                                  "set per link." % keep_days)
+        retention_days = int(keep_days)
+    else:
+        max_ret = _tag_attr(tag, "retention_max_days", None)
+        default_ret = _tag_attr(tag, "retention_default_days", None)
+        retention_days = default_ret
+        if "retention_days" in o:
+            v = o["retention_days"]
+            if v is None:
+                if max_ret is not None:
+                    raise PolicyViolation(
+                        "This link type deletes uploads within %d days, so they cannot be kept forever." % max_ret)
+                retention_days = None
+            else:
+                if isinstance(v, bool) or not isinstance(v, int) or v < 1:
+                    raise PolicyViolation("retention_days must be a positive integer or null")
+                if max_ret is not None and v > max_ret:
+                    raise PolicyViolation("The retention period can be at most %d days for this link type." % max_ret)
+                if v > MAX_RETENTION_DAYS:
+                    raise PolicyViolation("retention_days cannot exceed %d" % MAX_RETENTION_DAYS)
+                retention_days = v
+        if retention_days is None and max_ret is not None:
+            retention_days = max_ret
 
     return {"token_len": token_len, "secret_kind": secret_kind, "secret_value": secret_value,
             "ttl_hours": ttl_hours, "kind": kind, "max_uploads": max_uploads,

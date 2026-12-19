@@ -1136,6 +1136,12 @@ Chats and each person's main vault:
   whose own change in those days the rows show keeps that time. A password someone else set that the person replaced
   while an earlier release ran (after the host's operator went back to one) is not recorded: that release knows no
   such column. It goes with the account.
+- Upload links: Move to my vault moves what a link received into the person's main vault, under "Uploaded files"
+  and the link's name; the audit log records it (`receiver_moved_to_main_vault`: the link's id, the main vault's and
+  the folder's ids, and how many files moved and stayed; no file names). Where the deployment keeps what a link
+  received a number of days after the link ends (`receiver_keep_days_after_close`; under `DEPLOYMENT_PROFILE=personal`
+  10 days, and a link accepts uploads for at most 10 days, `receiver_max_open_days`), a received file's deadline
+  (`files.expires_at`) is the link's end and those days. No new column.
 - The call relay (optional, `CALL_TURN_URLS`): it forwards a call's encrypted packets when the two browsers cannot
   reach each other. It sees the two network addresses and how much was sent, never the content, and its credentials
   are made for each person and expire (`CALL_TURN_TTL_SECONDS`). The relay this repository runs

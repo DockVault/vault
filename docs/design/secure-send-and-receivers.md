@@ -674,6 +674,25 @@ retention — extending one upload's life or shortening it — has no endpoint t
 *move to another vault* (the existing move/copy engine) as the "keep this one" affordance, and Q8 asks
 whether a per-file expiry edit is wanted in scope.
 
+**Kept a number of days after the link ends (from 0.40.0).** Two settings of the general settings store, unset on
+the standard profile (and so the behaviour above), and the personal profile's preset (`DEPLOYMENT_PROFILE=personal`,
+`app/core/deployment_profile.py`, changed only on the host): `receiver_max_open_days` (10 there), the most days a link
+accepts uploads, counted from its making, extensions included and whatever its tag allows (a link cannot be made to
+never expire), and `receiver_keep_days_after_close` (10 there), the days what a link received is kept after the link
+ends. With the second set, a link's retention is that number and cannot be asked or changed per link (400), and a file's
+deadline counts from the link's end, not from its upload (`app/core/upload_link_deadlines.py`): while the link is
+open, its expiry and the days after it (none for a link that never expires, which only an administrator's setting
+without `receiver_max_open_days` allows); revoked, by its owner or an administrator, or used up by its last upload,
+that moment and the days after it, for every file it holds, in the commit that ends it; extended, the new expiry and
+the days after it. The link's expiry passing needs no write: its files already carry that deadline. A link made
+before the setting keeps its files' deadlines until its next end, revocation or extension, which gives them the
+deadline above and turns its vault's expiry on at the number of days (the sweep deletes only from a vault whose
+expiry is on). The upload's stamp and an end or extension of the same link are not ordered against each other (no lock
+is taken for it): an upload that finishes as the link is revoked may keep the open link's deadline, later than the
+revocation's (none, for a link that never expires), and one that finishes as the link is extended may keep the
+deadline before the extension, and is then deleted that many days after the old expiry.
+The personal profile also holds a person to 5 active links (`public_receiver_user_cap`).
+
 ### 5.3 The scan hook — a stream, never a file
 
 There is no plaintext file to scan and there must not be one: staged chunks are sealed on disk

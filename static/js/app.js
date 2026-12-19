@@ -13170,6 +13170,11 @@ async function loadSettings() {
         if (rcEn) rcEn.checked = settings.public_receivers_enabled === true;
         const rcCap = document.getElementById('setting-public-receiver-user-cap');
         if (rcCap) rcCap.value = settings.public_receiver_user_cap != null ? settings.public_receiver_user_cap : 50;
+        // The deployment's own upload-link limits: empty is none (the link types decide, as before them).
+        const rcOpen = document.getElementById('setting-receiver-max-open-days');
+        if (rcOpen) rcOpen.value = settings.receiver_max_open_days != null ? settings.receiver_max_open_days : '';
+        const rcKeep = document.getElementById('setting-receiver-keep-days-after-close');
+        if (rcKeep) rcKeep.value = settings.receiver_keep_days_after_close != null ? settings.receiver_keep_days_after_close : '';
         const nMax = document.getElementById('setting-note-max-chars');
         if (nMax) nMax.value = settings.note_max_chars != null ? settings.note_max_chars : 100000;
         setupNoteLinkTagsUI();
@@ -13298,6 +13303,10 @@ async function saveAllSettings() {
         if (rcEnEl) settings.public_receivers_enabled = rcEnEl.checked;
         const rcCapEl = document.getElementById('setting-public-receiver-user-cap');
         if (rcCapEl && rcCapEl.value !== '') settings.public_receiver_user_cap = parseInt(rcCapEl.value, 10);
+        const rcOpenEl = document.getElementById('setting-receiver-max-open-days');
+        if (rcOpenEl) settings.receiver_max_open_days = rcOpenEl.value !== '' ? parseInt(rcOpenEl.value, 10) : null;
+        const rcKeepEl = document.getElementById('setting-receiver-keep-days-after-close');
+        if (rcKeepEl) settings.receiver_keep_days_after_close = rcKeepEl.value !== '' ? parseInt(rcKeepEl.value, 10) : null;
         const nMaxEl = document.getElementById('setting-note-max-chars');
         if (nMaxEl && nMaxEl.value !== '') settings.note_max_chars = parseInt(nMaxEl.value, 10);
 
@@ -26713,6 +26722,7 @@ function openReceiverInfoModal(r) {
     const rVal = document.createElement('div'); rVal.className = 'audit-detail-val rc-retention-val';
     const rText = document.createElement('span'); rText.id = 'rc-info-retention-text'; rText.textContent = _rcRetentionText(r);
     const change = _el('button', 'btn btn-ghost btn-sm', 'Change'); change.type = 'button'; change.id = 'rc-info-retention-change';
+    if (Number(r.kept_days_after_close) > 0) change.hidden = true;   // the deployment's, not the link's
     rVal.appendChild(rText); rVal.appendChild(change);
     grid.appendChild(rKey); grid.appendChild(rVal);
     body.appendChild(grid);
@@ -26727,6 +26737,9 @@ function openReceiverInfoModal(r) {
 
 // A link's retention as its details show it: how long an upload is kept, or that it is kept.
 function _rcRetentionText(r) {
+    // Kept a number of days after the link ends, where the deployment says so (kept_days_after_close).
+    const kept = Number(r.kept_days_after_close);
+    if (Number.isFinite(kept) && kept > 0) return 'Deleted ' + kept + (kept === 1 ? ' day' : ' days') + ' after the link ends' + fileExpiryNotEnforcedSuffix();
     const n = Number(r.retention_days);
     if (!Number.isFinite(n) || n <= 0) return 'Kept until you delete them';
     return 'Deleted ' + n + (n === 1 ? ' day' : ' days') + ' after upload' + fileExpiryNotEnforcedSuffix();
@@ -27045,9 +27058,18 @@ function onRcTagChange() {
     const pwHelp = _rcEl('rc-password-help');
     if (pwHelp) pwHelp.textContent = 'At least ' + (t.password_min_len || 8) + ' characters' + (t.password_require_alnum ? ', including letters and numbers.' : '.');
     const ttl = _rcEl('rc-ttl'); const never = _rcEl('rc-never');
-    if (t.max_ttl_hours) {
-        ttl.max = t.max_ttl_hours; ttl.value = t.default_ttl_hours || t.max_ttl_hours; ttl.disabled = false;
-        if (never) { never.checked = false; never.disabled = true; never.title = 'This link type caps the lifetime.'; }
+    // The deployment's most days open (GET /receiver-policy max_open_days), when it is below the type's.
+    const policy = state._receiverPolicy || {};
+    const byDeployment = policy.max_open_days ? policy.max_open_days * 24 : null;
+    const most = (byDeployment && (!t.max_ttl_hours || byDeployment < t.max_ttl_hours)) ? byDeployment : t.max_ttl_hours;
+    if (most) {
+        ttl.max = most; ttl.value = Math.min(t.default_ttl_hours || most, most); ttl.disabled = false;
+        if (never) {
+            never.checked = false; never.disabled = true;
+            never.title = most === byDeployment
+                ? 'Upload links here accept uploads for at most ' + policy.max_open_days + ' days.'
+                : 'This link type caps the lifetime.';
+        }
     } else {
         ttl.removeAttribute('max'); if (never) { never.disabled = false; never.title = ''; }
         if (t.default_ttl_hours) { ttl.value = t.default_ttl_hours; if (never) never.checked = false; ttl.disabled = false; }
@@ -27062,6 +27084,16 @@ function onRcTagChange() {
     if (t.max_total_bytes_cap) { const cap = _mbFromBytes(t.max_total_bytes_cap); mt.max = cap; mt.value = cap; mt.placeholder = 'up to ' + cap; } else { mt.removeAttribute('max'); mt.value = mt.value || String(RC_DEFAULT_TOTAL_MB); mt.placeholder = 'required'; }
     const rd = _rcEl('rc-retention-days');
     if (t.retention_max_days) { rd.max = t.retention_max_days; rd.value = t.retention_default_days || ''; rd.placeholder = 'up to ' + t.retention_max_days; } else { rd.removeAttribute('max'); rd.value = t.retention_default_days || ''; rd.placeholder = 'keep'; }
+    // Where the deployment keeps what a link received a number of days after it ends (keep_days_after_close), that
+    // is the retention: said, not asked.
+    const keep = policy.keep_days_after_close;
+    const group = _rcEl('rc-retention-group'); const kept = _rcEl('rc-keep-notice');
+    if (group) group.hidden = !!keep;
+    if (keep) rd.value = '';
+    if (kept) {
+        kept.textContent = keep ? ('What the link receives is kept ' + keep + ' days after the link ends, then deleted.') : '';
+        kept.hidden = !keep;
+    }
 }
 
 function onRcSecretChange() {

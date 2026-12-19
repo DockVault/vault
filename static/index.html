@@ -1266,7 +1266,8 @@
                                     <small class="form-help">The link stops accepting uploads once this much has been received. Required.</small>
                                     <p id="rc-storage-notice" class="text-sm text-secondary mt-sm" hidden></p>
                                 </div>
-                                <div class="form-group">
+                                <p id="rc-keep-notice" class="text-sm text-secondary" hidden></p>
+                                <div class="form-group" id="rc-retention-group">
                                     <label for="rc-retention-days">Delete uploads after (days)</label>
                                     <input type="number" id="rc-retention-days" class="form-control" min="1" placeholder="keep" style="max-width:160px;">
                                     <p class="text-sm text-warning mt-sm" id="rc-retention-not-enforced" style="display:none;">File expiry is switched off on this server, so no files are being deleted. Deadlines are still recorded, and files past theirs will be deleted if it is switched back on.</p>
@@ -3117,6 +3118,16 @@
                                     <input type="number" id="setting-public-receiver-user-cap" class="form-control" min="1" max="10000" step="1">
                                     <p class="text-secondary text-sm mt-sm">An anti-abuse cap on how many active upload links one user may hold.</p>
                                 </div>
+                                <div data-setting="receiver_max_open_days" class="form-group mt-md" style="max-width:280px;">
+                                    <label for="setting-receiver-max-open-days">Most days a link accepts uploads</label>
+                                    <input type="number" id="setting-receiver-max-open-days" class="form-control" min="1" max="3650" step="1" placeholder="as the link type allows">
+                                    <p class="text-secondary text-sm mt-sm">Counted from the link's making, extensions included, whatever its type allows. Empty: the link types decide.</p>
+                                </div>
+                                <div data-setting="receiver_keep_days_after_close" class="form-group mt-md" style="max-width:280px;">
+                                    <label for="setting-receiver-keep-days-after-close">Keep what a link received, after it ends (days)</label>
+                                    <input type="number" id="setting-receiver-keep-days-after-close" class="form-control" min="1" max="3650" step="1" placeholder="as each link sets it">
+                                    <p class="text-secondary text-sm mt-sm">What a link received is deleted this many days after the link is revoked, expires or is used up, whatever retention its type or its maker chose. It applies to a link's files at its next end, revocation or extension. Empty: each link's retention counts from each upload.</p>
+                                </div>
                             </div>
                         </div>
 
@@ -4654,7 +4665,7 @@
     <script src="/static/js/client_tasks.js?v=20261217a" integrity="sha384-WBZ1lGhtNAQb8MpoKJe0KSOrUhxa5+4jx0gxknWq/IrBHzeZxA5rvaRXphNW3L6a"></script>
     <script src="/static/js/client_task_views.js?v=20261213a" integrity="sha384-McLG/RydKnobXn07mcq8xjw7D33ElirJkTZMS4rE0p2O2G7xDUSiOv1hmBpMqCxy"></script>
     <script src="/static/js/client_task_admin.js?v=20261217a" integrity="sha384-lOCvSgBRXhMLXysIGmTrhwkuuMqkjtwsXeWBlzMSmZmdwMkxtyEuPzvyKanKN2o9"></script>
-    <script src="/static/js/app.js?v=20261217a" integrity="sha384-UeIksGN9s8uWWK9HR/7E/J3tgw6dXb/q0zePy2QSBl5Eie0cNeCAi+z8OX4vHh3w"></script>
+    <script src="/static/js/app.js?v=20261217a" integrity="sha384-S/NQHHBXhNutH+ib6lQQBSNPDXucJ1aId5mMJABTQo+kxBZAvOFUsZnlo2sfuz/K"></script>
     <script src="/static/js/dashboard-actions.js?v=20261213a" integrity="sha384-HtF0pfVKPxGp84lh1uHrRVEXU+cR6YtNMi2GaHdpaJXI/bA1Pz/wqmIL5oTEL/or"></script>
     <script src="/static/js/session-watch.js?v=20261126c" integrity="sha384-T9giP5Y6LmKeSu01OQsBxA4p4u/PLgrpz+hNuYICUmNwXJ1IMKgGY7EAfyZ2jLZF"></script>
     <script src="/static/js/settings-help.js?v=20261207a" integrity="sha384-gvthdrdHyiU9iwpq7PrNdT3YcxAp67FQ8o5fu2a/yQsegNOq7IhiT6ubza68rP2c"></script>

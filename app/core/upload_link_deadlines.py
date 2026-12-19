@@ -1,0 +1,82 @@
+"""When what an upload link received is deleted, where the deployment keeps it a number of days after the link ends
+(receiver_keep_days_after_close: app/core/receiver_policy.py, keep_days_after_close; under the personal profile 10).
+
+The deletion is a file's deadline, as for any vault whose files expire (app/core/file_expiry.py): the sweep deletes a
+file past its ``expires_at`` in a vault whose expiry is on, and every read treats it as gone. A link made with the
+setting has its drop vault's expiry on, at the number of days (resolve_receiver_policy's retention), so each file is
+stamped as it arrives; this module moves the stamps to the link's end:
+
+* while the link is open, a file's deadline is the link's expiry and the days after it (when the link never expires:
+  none), so nothing it received goes while it still receives (after_upload);
+* when the link ends early, revoked or used up, every file it holds is given that moment and the days after it
+  (ended); a file whose upload finished after the end gets the same from its own finish;
+* an extension moves them with the expiry (extended).
+
+The link's expiry passing needs nothing: the files have that deadline already. Links made before the setting keep
+what they had until their next end, revocation or extension, which then gives their files the deadline above and
+turns their vault's expiry on at the number of days. Files of links that ended before keep the deadline they have.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from typing import Optional
+
+
+def _open_deadline(receiver, days: int) -> Optional[datetime]:
+    return receiver.expires_at + timedelta(days=days) if receiver.expires_at else None
+
+
+def _ended(receiver, now: datetime) -> bool:
+    return bool(receiver.revoked) or (receiver.max_uploads is not None
+                                      and int(receiver.upload_count or 0) >= int(receiver.max_uploads))
+
+
+def _expiry_on(db, receiver, days: int) -> None:
+    """The drop vault's expiry on at ``days`` days, as the link's retention says: the sweep deletes only from a vault
+    whose expiry is on, and a start clears the deadlines of a vault whose expiry is off."""
+    from app.core.models import Vault
+    vault = db.get(Vault, receiver.vault_id)
+    if vault is not None and (vault.expire_files_after_days != days or (vault.expire_files_unit or "days") != "days"):
+        vault.expire_files_after_days, vault.expire_files_unit = days, "days"
+    receiver.retention_days = days
+
+
+def _stamp(db, receiver, deadline: Optional[datetime], file_id=None) -> int:
+    from app.core.models import File
+    q = db.query(File).filter(File.vault_id == receiver.vault_id)
+    if file_id is not None:
+        q = q.filter(File.id == file_id)
+    return q.update({File.expires_at: deadline}, synchronize_session=False)
+
+
+def after_upload(db, receiver, file_id, days: Optional[int], now: Optional[datetime] = None) -> None:
+    """The deadline of ``file_id``, just received through ``receiver``: the link's end and ``days`` after it. In the
+    caller's transaction, which commits it."""
+    if not days:
+        return
+    now = now or datetime.utcnow()
+    _expiry_on(db, receiver, days)
+    if _ended(receiver, now):
+        # This upload used the link up (or it ended while the upload finished): its end is now.
+        _stamp(db, receiver, now + timedelta(days=days))
+        return
+    _stamp(db, receiver, _open_deadline(receiver, days), file_id=file_id)
+
+
+def ended(db, receiver, days: Optional[int], now: Optional[datetime] = None) -> int:
+    """``receiver`` has just ended (revoked): every file it holds is deleted ``days`` after now. In the caller's
+    transaction. Returns how many files were given the deadline."""
+    if not days:
+        return 0
+    now = now or datetime.utcnow()
+    _expiry_on(db, receiver, days)
+    return _stamp(db, receiver, now + timedelta(days=days))
+
+
+def extended(db, receiver, days: Optional[int]) -> int:
+    """``receiver``'s expiry has just moved: every file it holds is deleted ``days`` after the new expiry. In the
+    caller's transaction."""
+    if not days:
+        return 0
+    _expiry_on(db, receiver, days)
+    return _stamp(db, receiver, _open_deadline(receiver, days))

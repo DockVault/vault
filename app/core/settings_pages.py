@@ -97,6 +97,8 @@ FIELDS: dict[str, tuple] = {
     ),
     "uploadlinks": (
         ("public_receiver_user_cap", A, "0.23.0"),
+        ("receiver_max_open_days", A, "0.40.0"),
+        ("receiver_keep_days_after_close", A, "0.40.0"),
         ("receiver_tags", A, "0.23.0"),
     ),
     "accounts": (

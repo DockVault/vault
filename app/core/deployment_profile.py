@@ -16,7 +16,9 @@ any endpoint, on either surface:
   themselves (PUT /account/privacy);
 - sharing on, the people search's department scope the whole deployment's;
 - public links (note, file and upload links) and zero-knowledge vaults offered, each only to a person given the extra
-  (the per-person defaults off: the host command's ``set-entitlements`` gives them);
+  (the per-person defaults off: the host command's ``set-entitlements`` gives them); a person holds at most LINKS
+  active upload links, each accepts uploads for at most LINK_DAYS days, and what it received is kept KEEP_DAYS days
+  after it ends, then deleted (app/core/receiver_policy.py);
 - each person's default limits: STORAGE_GB of storage, VAULTS vaults, FILE_SIZE_MB per file (0: no limit of its own,
   so the deployment's MAX_FILE_SIZE_MB), with the storage limit counting what a person's vaults store
   (``storage_counts_stored_bytes``), so a lowered limit stops new uploads; the host command's ``set-limits ... default``
@@ -74,6 +76,20 @@ FINDABLE_DEFAULT = "contacts"
 STORAGE_GB = 1
 VAULTS = 1
 FILE_SIZE_MB = 0
+
+# Upload links under the personal profile (app/core/receiver_policy.py): at most LINKS active links a person, each
+# accepting uploads for at most LINK_DAYS days from its making, and what a link received kept KEEP_DAYS days after the
+# link ends, then deleted.
+LINKS = 5
+LINK_DAYS = 10
+KEEP_DAYS = 10
+# Their settings, read in their place under the profile (link_preset), whatever is saved; a save takes each only at
+# that value and leaves it out (PUT /settings). Not pinned as STORED is: the settings pages hold them as fields.
+LINK_PRESET = {
+    "public_receiver_user_cap": LINKS,
+    "receiver_max_open_days": LINK_DAYS,
+    "receiver_keep_days_after_close": KEEP_DAYS,
+}
 
 # The pinned values the general settings store holds (PUT /settings), by key.
 STORED = {
@@ -167,6 +183,12 @@ def is_personal(settings=None) -> bool:
 def pins(key: str, settings=None) -> bool:
     """Whether the profile in force pins the setting ``key`` (and so locks it)."""
     return key in PINNED and is_personal(settings)
+
+
+def link_preset(key: str, settings=None):
+    """The personal profile's value of the upload-link setting ``key`` (LINK_PRESET), or None on any other profile,
+    where the saved value (or the shipped default) is in force."""
+    return LINK_PRESET[key] if is_personal(settings) else None
 
 
 def overlay(blob, settings=None):

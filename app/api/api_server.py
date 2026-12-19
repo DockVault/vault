@@ -56,6 +56,7 @@ from app.core.models import User, RoleEnum, PermissionEnum, VaultPermissionEnum,
 from app.core import sharing_policy
 from app.core import note_link_policy
 from app.core import receiver_policy
+from app.core import upload_link_deadlines
 from app.core import storage_quota
 from app.core import account_limits
 from app.core import settings_store
@@ -4733,6 +4734,18 @@ def _validate_settings_payload(payload: dict, db: Session) -> None:
         receiver_policy.validate_settings(payload)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    # Under the personal profile its upload-link numbers are in force whatever is saved (deployment_profile.LINK_PRESET):
+    # each is taken only at that value, which a whole-page save sends back, and left out; any other is refused.
+    from app.core import deployment_profile as _link_profile
+    for _key in _link_profile.LINK_PRESET:
+        _preset = _link_profile.link_preset(_key)
+        if _preset is None or _key not in payload:
+            continue
+        if type(payload[_key]) is int and payload[_key] == _preset:
+            payload.pop(_key)
+            continue
+        raise HTTPException(status_code=400, detail=(
+            f"{_key} is set by the deployment's profile (DEPLOYMENT_PROFILE=personal): {_preset}."))
 
     # Max note size (chars).
     if "note_max_chars" in payload:
@@ -5040,6 +5053,9 @@ async def get_settings(
     # Receiver (upload-link) master switch (default OFF) + the per-user active-receiver cap.
     data["public_receivers_enabled"] = receiver_policy.public_receivers_enabled(_blob)
     data["public_receiver_user_cap"] = receiver_policy.public_receiver_user_cap(_blob)
+    # The deployment's own upload-link limits: none (null) unless set, as before them.
+    data["receiver_max_open_days"] = receiver_policy.max_open_days(_blob)
+    data["receiver_keep_days_after_close"] = receiver_policy.keep_days_after_close(_blob)
     data["note_max_chars"] = _note_max_chars(db)
     # Effective account-onboarding policy (email requirement, invitation + signup switches, domain
     # gate, login identifier) with defaults filled in, so the Accounts & Access tab renders the real
@@ -17177,9 +17193,10 @@ def _may_extend(db, current_user, owner_id) -> bool:
 
 
 def _extend_expiry(db, request, current_user, *, item, kind, id_key, owner_id, body, ceiling,
-                   extra: dict = None) -> dict:
+                   extra: dict = None, with_expiry=None) -> dict:
     """Move ``item.expires_at`` later, within ``ceiling`` (None: no ceiling). A long extension (more than
-    _EXTEND_LONG_DAYS from now) is under the fixed step-up. Returns the details the caller records."""
+    _EXTEND_LONG_DAYS from now) is under the fixed step-up. ``with_expiry()``, when given, runs once the expiry has
+    moved, in the same transaction. Returns the details the caller records."""
     if not _may_extend(db, current_user, owner_id):
         raise HTTPException(status_code=404, detail="Not found.")
     # Made by an account from outside that the vault now holds to its secure rooms: what it made before stays until
@@ -17202,6 +17219,8 @@ def _extend_expiry(db, request, current_user, *, item, kind, id_key, owner_id, b
     if new - now > timedelta(days=_EXTEND_LONG_DAYS):
         _extend_long_step_up(db, current_user, request)
     item.expires_at = new
+    if with_expiry is not None:
+        with_expiry()
     db.commit()
     details = {id_key: str(item.id), "previous_expiry": current.isoformat() + "Z",
                "new_expiry": new.isoformat() + "Z", "by_admin": owner_id != current_user.id}
@@ -17404,15 +17423,32 @@ async def extend_receiver(receiver_id: uuid.UUID, body: ExtendExpiryBody, reques
         db, db.query(ReceiverTag).filter(ReceiverTag.id == r.tag_id).first() if r.tag_id else None,
         "upload link", r.owner_id, receiver_policy.public_receivers_enabled(_global_settings_blob(db)),
         caller=current_user)
+    blob = _global_settings_blob(db)
+    most_days = receiver_policy.max_open_days(blob)
     ceiling = _ceiling(r.created_at, hours=tag.max_ttl_hours) if tag.max_ttl_hours else None
+    ceiling = _within_open_days(r, ceiling, most_days)
+    keep = receiver_policy.keep_days_after_close(blob)
     details = _extend_expiry(db, request, current_user, item=r, kind="upload link", id_key="receiver_id",
-                             owner_id=r.owner_id, body=body, ceiling=ceiling)
+                             owner_id=r.owner_id, body=body, ceiling=ceiling,
+                             with_expiry=lambda: upload_link_deadlines.extended(db, r, keep))
     _record_extension(lambda: AuditLogger(db).log_action(
         action="receiver_extended", status="success", user=current_user, resource_type="receiver",
         resource_id=str(r.id), ip_address=get_client_ip(request), details=details))
     by_owner = r.owner_id == current_user.id
-    return _extend_answer(_receiver_public_dict(r, tag) if by_owner else {}, item=r, ceiling=ceiling,
-                          by_owner=by_owner)
+    return _extend_answer(_receiver_public_dict(r, tag, most_days=most_days, keep_days=keep) if by_owner else {},
+                          item=r,
+                          ceiling=ceiling, by_owner=by_owner)
+
+
+def _within_open_days(r, ceiling, most_days=None):
+    """The latest expiry an upload link may be given, from ``ceiling`` (its making plus its tag's maximum; None: no
+    ceiling): that, or its making plus the deployment's most days open (receiver_max_open_days, ``most_days``) when
+    that is sooner."""
+    if most_days:
+        by_deployment = _ceiling(r.created_at, hours=most_days * 24)
+        if by_deployment is not None and (ceiling is None or by_deployment < ceiling):
+            ceiling = by_deployment
+    return ceiling
 
 
 # ---- reminders before an expiry --------------------------------------------------------------------------------
@@ -19499,7 +19535,8 @@ def _audit_change(db, actor, action, resource_type, resource_id, details=None, s
             pass
 
 
-def _receiver_public_dict(r, tag=None, stored_bytes=None, files_in_vault=None) -> dict:
+def _receiver_public_dict(r, tag=None, stored_bytes=None, files_in_vault=None, most_days=None,
+                          keep_days=None) -> dict:
     """Owner-facing view of a receiver. NEVER includes the token (stored hashed; the plaintext URL is
     shown only once, in the create response).
 
@@ -19548,8 +19585,12 @@ def _receiver_public_dict(r, tag=None, stored_bytes=None, files_in_vault=None) -
         # How many files the drop vault holds NOW (upload_count counts every upload ever received, so it
         # never goes down when the owner moves the files out). None when the caller did not supply it.
         "files_in_vault": int(files_in_vault) if files_in_vault is not None else None,
-        # The latest expiry this link's type allows (creation plus the tag's maximum); None: no ceiling.
-        "extend_ceiling": _ceiling_iso(_tag_hours_ceiling(r, tag)),
+        # The latest expiry this link may be given (creation plus the tag's maximum, or the deployment's most days
+        # open, receiver_max_open_days, when sooner); None: no ceiling.
+        "extend_ceiling": _ceiling_iso(_within_open_days(r, _tag_hours_ceiling(r, tag), most_days)),
+        # Where the deployment keeps what a link received a number of days after it ends
+        # (receiver_keep_days_after_close): that number, which no link changes; None otherwise.
+        "kept_days_after_close": keep_days,
     }
 
 
@@ -19706,8 +19747,12 @@ async def create_receiver(
     overrides = payload.model_dump(exclude_unset=True)
     for k in ("tag_id", "label", "message"):
         overrides.pop(k, None)
+    # The deployment's own limits, below the tag's (receiver_max_open_days, receiver_keep_days_after_close).
+    _limits_blob = _global_settings_blob(db)
     try:
-        pol = receiver_policy.resolve_receiver_policy(tag, overrides)
+        pol = receiver_policy.resolve_receiver_policy(
+            tag, overrides, max_open_days=receiver_policy.max_open_days(_limits_blob),
+            keep_days=receiver_policy.keep_days_after_close(_limits_blob))
     except receiver_policy.PolicyViolation as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -19799,7 +19844,8 @@ async def create_receiver(
             ip_address=get_client_ip(request))
     except Exception:
         pass
-    out = _receiver_public_dict(receiver, tag)
+    out = _receiver_public_dict(receiver, tag, most_days=receiver_policy.max_open_days(_limits_blob),
+                                keep_days=receiver_policy.keep_days_after_close(_limits_blob))
     out["token"] = token
     out["url_path"] = f"/u/{token}"
     return out
@@ -19833,9 +19879,13 @@ async def list_receivers(
     # Paused while the account does not include public links: they take no upload until it does again. One the owner
     # paused shows so too, its own pause kept (paused) for when the account does.
     paused = bool(rows) and not _publishes_links(db, current_user)
+    _limits_blob = _global_settings_blob(db)
+    most_days = receiver_policy.max_open_days(_limits_blob)
+    keep_days = receiver_policy.keep_days_after_close(_limits_blob)
     return {"receivers": [
         _shown_paused_by_plan(
-            _receiver_public_dict(r, tags.get(r.tag_id), stored.get(r.vault_id) or 0, held.get(r.vault_id, 0)),
+            _receiver_public_dict(r, tags.get(r.tag_id), stored.get(r.vault_id) or 0, held.get(r.vault_id, 0),
+                                  most_days=most_days, keep_days=keep_days),
             paused, live=("active", "paused"))
         for r in rows
     ]}
@@ -19852,7 +19902,9 @@ async def get_receiver_policy(
     that does not include public links -> no tags; ``entitled`` and ``reason`` as GET /note-link-policy answers
     them. ``drop_vaults_counted``: whether a live link's vault counts toward its owner's vaults (false under the
     personal profile, where it counts once the link ends: account_limits.drop_vaults_counted), so the web app's
-    revoke says what revoking does to the count. ``storage``: where what the owner's vaults store is bounded by their
+    revoke says what revoking does to the count. ``max_open_days`` and ``keep_days_after_close``: the deployment's own
+    limits (receiver_policy), or null, so the create dialog says them. ``storage``: where what the owner's vaults store
+    is bounded by their
     storage limit (the personal profile, or ``storage_counts_stored_bytes`` on), how much of it is left and of how
     much (_link_storage_notice), for the create dialog's notice; absent elsewhere, and never for a temporary
     credential. The anonymous upload page is told none of it."""
@@ -19893,7 +19945,9 @@ async def get_receiver_policy(
             "retention_max_days": t.retention_max_days, "retention_default_days": t.retention_default_days,
         })
     answer = {"enabled": True, "user_cap": cap, "remaining": remaining, "tags": tags,
-              "entitled": True, "reason": None, "drop_vaults_counted": counted}
+              "entitled": True, "reason": None, "drop_vaults_counted": counted,
+              "max_open_days": receiver_policy.max_open_days(blob),
+              "keep_days_after_close": receiver_policy.keep_days_after_close(blob)}
     notice = _link_storage_notice(db, current_user)
     if notice is not None:
         answer["storage"] = notice
@@ -20046,6 +20100,8 @@ async def revoke_receiver(
         raise HTTPException(status_code=404, detail="Upload link not found")
     if not r.revoked:
         r.revoked = True
+        # Where what a link received is kept a number of days after it ends, they count from now.
+        upload_link_deadlines.ended(db, r, receiver_policy.keep_days_after_close(_global_settings_blob(db)))
         db.commit()
         try:
             AuditLogger(db).log_action(
@@ -20180,6 +20236,11 @@ async def set_receiver_retention(
     vault = db.query(Vault).filter(Vault.id == r.vault_id).first()
     if vault is None:
         raise HTTPException(status_code=404, detail="Upload link not found")
+    keep = receiver_policy.keep_days_after_close(_global_settings_blob(db))
+    if keep:
+        raise HTTPException(status_code=400, detail=(
+            f"What an upload link receives is kept {keep} days after the link ends here; it cannot be changed per "
+            "link."))
 
     vault_service = VaultService(db, PermissionService(db))
     try:
@@ -20264,6 +20325,7 @@ async def admin_revoke_receiver(
         raise HTTPException(status_code=404, detail="Upload link not found")
     if not r.revoked:
         r.revoked = True
+        upload_link_deadlines.ended(db, r, receiver_policy.keep_days_after_close(_global_settings_blob(db)))
         db.commit()
         try:
             AuditLogger(db).log_action(
@@ -20965,6 +21027,10 @@ async def receiver_complete_upload(
         try:
             receiver.upload_count = int(receiver.upload_count or 0) + 1
             receiver.last_upload_at = datetime.utcnow()
+            # Where what a link received is kept a number of days after it ends: this file's deadline is the link's
+            # end and those days (app/core/upload_link_deadlines.py).
+            upload_link_deadlines.after_upload(db, receiver, file.id,
+                                               receiver_policy.keep_days_after_close(_global_settings_blob(db)))
             db.delete(session)
             db.commit()
         except Exception:

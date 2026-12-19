@@ -967,7 +967,8 @@ def test_the_audit_catalogue_labels_the_profiles_row():
 SHOWN_SETTINGS = {"zero_knowledge_enabled", "force_zero_knowledge", "directory_search_scope", "default_user_quota",
                   "max_vaults_per_user", "force_no_remember_vault_password", "zk_idle_lock_minutes", "sharing_enabled",
                   "public_note_links_enabled", "public_note_link_user_cap", "public_file_links_enabled",
-                  "public_receivers_enabled", "public_receiver_user_cap", "note_max_chars", "show_name_beside_logo"}
+                  "public_receivers_enabled", "public_receiver_user_cap", "receiver_max_open_days",
+                  "receiver_keep_days_after_close", "note_max_chars", "show_name_beside_logo"}
 # The same, where the source names them by a constant or a loop's variable: the settings each stands for.
 SHOWN_BY_NAME = {"account_limits.STORED_KEY": {account_limits.STORED_KEY},
                  "_key": set(account_limits.ENTITLEMENT_DEFAULTS.values()),
