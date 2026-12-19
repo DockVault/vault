@@ -710,6 +710,7 @@
         destroy() {
             S.views.delete(this);
             if (window.GroupCalls) window.GroupCalls.detach(this.groupBar);
+            if (this.composerSize) this.composerSize.disconnect();
         }
 
         build() {
@@ -745,6 +746,14 @@
             this.typingLine = el('div', 'chat-typing');
             this.typingLine.setAttribute('aria-live', 'polite');
             this.composer = this.buildComposer();
+            // The vault's overlay on a medium screen stops above the message box (chat.css): its height, kept.
+            if ('ResizeObserver' in window) {
+                this.composerSize = new ResizeObserver(() => {
+                    const shell = this.root.closest('.chat-shell, .chat-channel-shell');
+                    if (shell) shell.style.setProperty('--chat-composer-h', this.composer.offsetHeight + 'px');
+                });
+                this.composerSize.observe(this.composer);
+            }
             this.jump = button('chat-jump', null, 'chevron-down', 'Go to the newest message');
             this.jump.hidden = true;
             this.jump.addEventListener('click', () => this.scrollToEnd(true));

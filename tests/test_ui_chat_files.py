@@ -310,6 +310,22 @@ def test_the_vault_beside_the_conversation_on_a_wide_screen(page: Page, pair, er
     assert errors == []
 
 
+def _overlay_leaves_the_message_box(page: Page, panel):
+    """The overlay on a medium screen: a usable width at the right of the conversation, ending above the message
+    box, whose input and Send stay in sight and take a click."""
+    assert panel.evaluate("p => getComputedStyle(p).position") == "absolute"      # over the conversation
+    over = panel.bounding_box()
+    main = page.locator(".chat-main").bounding_box()
+    composer = page.locator(".chat-main .chat-composer").bounding_box()
+    assert over["width"] >= 300, over
+    assert abs((over["x"] + over["width"]) - (main["x"] + main["width"])) <= 2, (over, main)
+    assert over["y"] + over["height"] <= composer["y"] + 1, (over, composer)
+    on_top = """(sel) => { const e = document.querySelector(sel), r = e.getBoundingClientRect();
+        return e.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); }"""
+    assert page.evaluate(on_top, ".chat-main .chat-input")                     # nothing over the input
+    assert page.evaluate(on_top, ".chat-main .chat-send")                      # nor over Send
+
+
 def test_the_vault_as_an_overlay_and_as_a_phones_sheet(page: Page, pair, browser, errors):
     ada, bob = pair
     ada_c, bob_c = _client(ada), _client(bob)
@@ -319,16 +335,18 @@ def test_the_vault_as_an_overlay_and_as_a_phones_sheet(page: Page, pair, browser
     _login(page, ada["_username"], ada["_password"])
     _open_conversation(page, cid)
     panel = _open_panel(page)
-    assert panel.evaluate("p => getComputedStyle(p).position") == "absolute"      # over the conversation
-    composer = page.locator(".chat-main .chat-input").bounding_box()
-    over = panel.bounding_box()
-    assert composer["x"] < over["x"], (composer, over)                          # the message box stays in sight
+    _overlay_leaves_the_message_box(page, panel)
     panel.locator(".chat-picker-vault", has_text=projects["name"]).click()
     panel.locator(".chat-picker-folder", has_text="Docs").click()
     panel.locator(".chat-vault-file", has_text="plan.txt").drag_to(page.locator(".chat-main .chat-input"),
                                                                     target_position={"x": 24, "y": 12})
     expect(page.locator(".chat-main .chat-chip", has_text="plan.txt")).to_be_visible()
     panel.locator(".chat-vault-file", has_text="plan.txt").click()
+    page.keyboard.press("Escape")
+    expect(panel).to_be_hidden()
+    page.set_viewport_size({"width": 800, "height": 700})                      # near the narrow end of the range
+    panel = _open_panel(page)
+    _overlay_leaves_the_message_box(page, panel)
     page.keyboard.press("Escape")
     expect(panel).to_be_hidden()
 
