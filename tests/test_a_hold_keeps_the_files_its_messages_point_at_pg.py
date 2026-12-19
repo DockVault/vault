@@ -37,7 +37,7 @@ from _throwaway_pg import reclaim_stale  # noqa: E402
 from test_chat_references import _post, channel  # noqa: E402,F401
 from test_chat_references_pg import _case, _cover, _one, _read  # noqa: E402
 from test_host_accounts import PEPPER, _person  # noqa: E402
-from test_rooms_core import _me, _own_vault, deal, place  # noqa: E402,F401
+from test_rooms_core import _me, _own_vault, _vault_of, deal, place  # noqa: E402,F401
 
 from app.api import api_server as api  # noqa: E402
 from app.core import audit_privacy, data_requirements, database, one_at_a_time  # noqa: E402
@@ -209,13 +209,13 @@ def _room_chats(w):
     return [{"kind": "room_chats", "target_id": str(w.rid)}]
 
 
-def _place(db, w, chats):
-    return legal_holds.place_hold_only(db, _me(db, w.carl), [w.outside], chats=chats, **WHY)
+def _place(db, w, chats, vaults=None):
+    return legal_holds.place_hold_only(db, _me(db, w.carl), vaults or [w.outside], chats=chats, **WHY)
 
 
-def _approve(w, chats):
+def _approve(w, chats, vaults=None):
     with w.factory() as db:
-        case = _place(db, w, chats)
+        case = _place(db, w, chats, vaults)
         db.commit()
         return case.id
 
@@ -434,6 +434,145 @@ def test_an_approval_that_cannot_have_the_conversations_in_time_is_refused_with_
     go.set()
     deleting.done()
     assert (_live(w, deck), _kept(w, deck)) == (0, None)
+
+
+# --------------------------------------------------------------------------- deleting a vault
+
+def _vault_rows(w, vault_id):
+    """A vault's deletion as a room's and the server operator's run it (VaultService.delete_vaults_rows_at_once):
+    its files, its folders, then its row, committed."""
+    with w.factory() as db:
+        vs.VaultService(db, PermissionService(db)).delete_vaults_rows_at_once([vault_id], "room")
+        db.commit()
+
+
+def _refused_by_the_database(fn):
+    from app.core import hold_refusals
+    with pytest.raises(Exception) as refused:
+        fn()
+    assert hold_refusals.is_trigger_refusal(refused.value), refused.value
+    return refused.value
+
+
+def _vault_live(w, vault_id):
+    return _one(w, "SELECT count(*) FROM vaults WHERE id = :v", v=vault_id)
+
+
+def test_a_vault_holding_a_file_a_held_conversation_points_at_is_not_deleted_and_another_vault_is(held):
+    """The database's cascade (the vault's row deleted alone) and the statements that delete its files first: each
+    refused with the hold's hint, nothing deleted. A vault of the room nobody points into goes."""
+    w = held
+    terms, blob = _store(w, w.rvault, w.ada, "terms.pdf")
+    _post(w, w.ada, w.cid, [(w.rvault, terms)])
+    spare = _vault_of(w, w.rid, w.ada, name="Spare")
+    loose, _loose_blob = _store(w, spare, w.ada, "loose.pdf")
+    _approve(w, _room_chats(w))
+
+    def cascade():
+        with w.engine.begin() as c:
+            c.execute(text("DELETE FROM vaults WHERE id = :v"), {"v": w.rvault})
+    _refused_by_the_database(cascade)
+    _refused_by_the_database(lambda: _vault_rows(w, w.rvault))
+    assert (_vault_live(w, w.rvault), _live(w, terms), _kept(w, terms), blob.exists()) == (1, 1, None, True)
+    _vault_rows(w, spare)
+    assert (_vault_live(w, spare), _live(w, loose), _kept(w, loose)) == (0, 0, None)
+
+
+def test_an_approval_first_keeps_the_file_of_a_vaults_deletion_that_waited_for_it_and_refuses_it(held):
+    """The approval has locked the room's conversations and not committed: the vault's deletion waits in the files
+    trigger, then keeps the file, and the vault is refused with nothing deleted."""
+    from app.core import hold_refusals
+    w = held
+    terms, _blob = _store(w, w.rvault, w.ada, "terms.pdf")
+    _post(w, w.ada, w.cid, [(w.rvault, terms)])
+    with w.factory() as db:
+        _place(db, w, _room_chats(w))
+        deleting = _Run(lambda: _vault_rows(w, w.rvault))
+        _waits(deleting)
+        db.commit()
+    deleting.join(60)
+    assert not deleting.is_alive()
+    assert hold_refusals.is_trigger_refusal(deleting.err), deleting.err
+    assert (_vault_live(w, w.rvault), _live(w, terms), _kept(w, terms)) == (1, 1, None)
+
+
+def test_an_approval_first_refuses_the_databases_cascade_that_waited_for_it_in_the_vaults_rule(held):
+    """The approval has locked the room's conversations and not committed: the vault's row deleted alone (the
+    database's cascade, which deletes its files after the row's rule has run) waits in the vault's rule, then is
+    refused with nothing deleted, rather than deleting the vault and keeping its file."""
+    from app.core import hold_refusals
+    w = held
+    terms, blob = _store(w, w.rvault, w.ada, "terms.pdf")
+    _post(w, w.ada, w.cid, [(w.rvault, terms)])
+
+    def cascade():
+        with w.engine.begin() as c:
+            c.execute(text("DELETE FROM vaults WHERE id = :v"), {"v": w.rvault})
+    with w.factory() as db:
+        _place(db, w, _room_chats(w))
+        deleting = _Run(cascade)
+        _waits(deleting)
+        db.commit()
+    deleting.join(60)
+    assert not deleting.is_alive()
+    assert hold_refusals.is_trigger_refusal(deleting.err), deleting.err
+    assert (_vault_live(w, w.rvault), _live(w, terms), _kept(w, terms), blob.exists()) == (1, 1, None, True)
+
+
+def test_a_vaults_deletion_first_is_waited_for_by_the_approval_and_the_hold_then_stands(held):
+    """The deletion has deleted the vault's files and its row (no hold then) and not committed: the approval waits
+    for the conversation, the vault goes, then the hold stands."""
+    w = held
+    terms, _blob = _store(w, w.rvault, w.ada, "terms.pdf")
+    _post(w, w.ada, w.cid, [(w.rvault, terms)])
+    reached, go = threading.Event(), threading.Event()
+
+    def delete_held():
+        with w.factory() as db:
+            _held_commit(db, reached, go)
+            vs.VaultService(db, PermissionService(db)).delete_vaults_rows_at_once([w.rvault], "room")
+            db.commit()
+    deleting = _Run(delete_held)
+    assert reached.wait(30)
+    approving = _Run(lambda: _approve(w, _room_chats(w)))
+    _waits(approving)
+    go.set()
+    deleting.done()
+    approving.done()
+    assert (_vault_live(w, w.rvault), _live(w, terms), _kept(w, terms)) == (0, 0, None)
+    assert _one(w, "SELECT count(*) FROM compliance_case_chats WHERE conversation_id = :c", c=w.cid) == 1
+
+
+def test_an_approval_holding_the_vault_and_then_the_conversations_is_not_kept_waiting_by_the_vaults_deletion(
+        held, monkeypatch):
+    """The hold is on the vault and the room's channels: the approval has locked the vault's row and not yet the
+    conversations when the vault's deletion starts, which deletes the vault's files before its row. The deletion waits
+    for the vault before it takes a conversation, so the approval has them at once, and the deletion then keeps the
+    file and is refused. Were the conversations taken first, the approval would wait for them behind a deletion that
+    waits for the vault, and be refused as busy."""
+    w = held
+    terms, _blob = _store(w, w.rvault, w.ada, "terms.pdf")
+    _post(w, w.ada, w.cid, [(w.rvault, terms)])
+    monkeypatch.setattr(case_chats, "LOCK_TRIES", 3)
+    locked, go = threading.Event(), threading.Event()
+    real = legal_holds._lock_chats
+
+    def lock_chats(db, case):
+        locked.set()
+        assert go.wait(60)
+        return real(db, case)
+    monkeypatch.setattr(legal_holds, "_lock_chats", lock_chats)
+    approving = _Run(lambda: _approve(w, _room_chats(w), vaults=[w.rvault]))
+    assert locked.wait(30)
+    deleting = _Run(lambda: _vault_rows(w, w.rvault))
+    _waits(deleting)
+    go.set()
+    approving.done()
+    deleting.join(60)
+    assert not deleting.is_alive()
+    from app.core import hold_refusals
+    assert hold_refusals.is_trigger_refusal(deleting.err), deleting.err
+    assert (_vault_live(w, w.rvault), _live(w, terms), _kept(w, terms)) == (1, 1, None)
 
 
 # --------------------------------------------------------------------------- the start

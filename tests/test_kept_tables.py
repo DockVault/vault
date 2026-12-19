@@ -183,9 +183,23 @@ def test_the_vault_trigger_refuses_a_held_vault_or_one_with_kept_rows_and_lets_o
     assert "SELECT 1 FROM held_files k WHERE k.vault_id = OLD.id" in body
     assert "SELECT 1 FROM held_folders k WHERE k.vault_id = OLD.id" in body
     assert "SELECT 1 FROM held_name_history k WHERE k.vault_id = OLD.id" in body
-    assert body.count("OR EXISTS (SELECT 1 FROM held_") == 3
+    assert body.count(" k WHERE k.vault_id = OLD.id)") == 3
     assert "RAISE EXCEPTION" in body and f"HINT = '{kt.HOLD_HINT}'" in body
     assert body.rstrip().endswith("RETURN OLD;\nEND")
+
+
+def test_the_vault_trigger_refuses_a_vault_holding_a_file_a_held_conversation_points_at_its_rows_taken_first():
+    """Asked of the vault's files before the database's cascade deletes them, with the files trigger's own
+    condition; the conversations that point at them are taken after the vault's row (locked before a row trigger
+    runs) and before the question. PostgreSQL proves it:
+    tests/test_a_hold_keeps_the_files_its_messages_point_at_pg.py."""
+    body = kt.VAULT_FUNCTION_BODY
+    asked = ("OR EXISTS (SELECT 1 FROM files f WHERE f.vault_id = OLD.id\n                  AND ("
+             + kt._POINTED_AT.format(file="f.id") + ")) THEN")
+    assert asked in body
+    wait = body.index("PERFORM 1 FROM chat_conversations c WHERE c.id IN (")
+    assert "IN (SELECT f.id FROM files f WHERE f.vault_id = OLD.id)" in body[wait:body.index("IF EXISTS")]
+    assert "ORDER BY c.id FOR KEY SHARE;" in body and wait < body.index("IF EXISTS")
 
 
 def test_the_truncate_trigger_refuses_while_any_hold_stands_or_any_kept_table_has_a_row():

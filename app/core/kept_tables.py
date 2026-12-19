@@ -30,9 +30,10 @@ column but ``id`` refuses a NULL. The trigger functions are generated then with 
 columns, in one transaction with the triggers themselves, so there is never a moment without them.
 
 The other triggers:
-- ``vaults``, BEFORE DELETE, per row: refuses to delete a vault under a hold, or one whose kept rows (kept
-  files, folders or old names) still wait for their purge. Deleting a vault removes its directory, kept blobs
-  and all, and the release can be undone until the purge.
+- ``vaults``, BEFORE DELETE, per row: refuses to delete a vault under a hold, one whose kept rows (kept
+  files, folders or old names) still wait for their purge, or one holding a file a message of a held
+  conversation points at. Deleting a vault removes its directory, kept blobs and all, and the release can be
+  undone until the purge.
 - ``files`` and ``folders``, AFTER UPDATE OF name, enc_name, per row: a rename in a held vault keeps the old
   sealed name in ``held_name_history``. Audit rows carry no names, so it would otherwise be lost.
 - ``files``, ``folders`` and ``vaults``, BEFORE TRUNCATE: refused while any hold stands or kept rows (of the
@@ -237,14 +238,22 @@ def _name_function_body(kind: str) -> str:
         "END\n")
 
 
+# A vault is refused, too, while it holds a file a message of a held conversation points at. Asked up front, before
+# the database's cascade deletes the vault's files: the files trigger would keep their rows, and the vault's
+# directory, their bytes with it, would then be removed. The vault's row is locked by then (a row trigger runs on the
+# locked row), and the conversations that point at its files are taken FOR KEY SHARE after it, the approval's order.
+_VAULT_FILES = "SELECT f.id FROM files f WHERE f.vault_id = OLD.id"
 VAULT_FUNCTION_BODY = (
     "\nBEGIN\n"
+    + _WAIT_FOR_POINTING.format(files=_VAULT_FILES) +
     f"    IF EXISTS ({_LIVE_HOLD.format(vault='OLD.id')})\n"
     "       OR EXISTS (SELECT 1 FROM held_files k WHERE k.vault_id = OLD.id)\n"
     "       OR EXISTS (SELECT 1 FROM held_folders k WHERE k.vault_id = OLD.id)\n"
-    "       OR EXISTS (SELECT 1 FROM held_name_history k WHERE k.vault_id = OLD.id) THEN\n"
-    "        RAISE EXCEPTION 'vault % is under a legal hold, or keeps what one kept until it is purged: it "
-    "cannot be deleted', OLD.id\n"
+    "       OR EXISTS (SELECT 1 FROM held_name_history k WHERE k.vault_id = OLD.id)\n"
+    "       OR EXISTS (SELECT 1 FROM files f WHERE f.vault_id = OLD.id\n"
+    "                  AND (" + _POINTED_AT.format(file="f.id") + ")) THEN\n"
+    "        RAISE EXCEPTION 'vault % is under a legal hold, keeps what one kept until it is purged, or holds a "
+    "file a message under a hold points at: it cannot be deleted', OLD.id\n"
     f"            USING HINT = '{HOLD_HINT}';\n"
     "    END IF;\n"
     "    RETURN OLD;\n"
