@@ -228,6 +228,18 @@ def test_the_list_asks_the_room_once_per_vault_however_many_cards(channel, monke
     assert asked == [w.cvault, quiet_vault]
 
 
+def test_a_channels_list_counts_the_references_every_reader_sees(channel):
+    """The channel's last message carries two references: the room's list of channels counts both for whoever reads
+    it, not only for the sender."""
+    w = channel
+    _post(w, w.ada, w.cid, [(w.cvault, w.deck), (w.rvault, w.terms)])
+    for who in (w.ada, w.bob, w.eve):
+        with w.factory() as db:
+            (preview,) = [c["last_message"] for c in chat.list_for(db, _me(db, who), room_id=w.rid)
+                          if c["id"] == str(w.cid)]
+        assert preview["files"] == 2, who
+
+
 def test_a_reference_shows_only_in_a_channel_and_a_copy_only_to_its_holder(channel):
     """A row of the ``ref`` state in a conversation of the Chats page is shown to no one, and opens for no one."""
     w = channel
