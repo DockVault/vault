@@ -709,6 +709,35 @@ def test_on_a_phone_the_channels_and_a_channel_show_in_turns(page: Page, people,
     assert errors == []
 
 
+def test_a_short_window_keeps_the_message_box_in_view(page: Page, people, errors):
+    """A phone turned sideways, or upright with the room's head on several lines, leaves the channel's frame little
+    height. Its floor was above that, so the message box sat below the window. On a short window the floor is low:
+    the box is in view without scrolling the page."""
+    ada, ada_u = people("ada")
+    room = _ok(ada.post("/rooms", json={"name": "Low room for the northern quay freight and pallet talks"}))
+    rid = room["id"]
+    cid = _channel(ada, rid, "Pricing")
+    for i in range(20):
+        _ok(ada.post(f"/chat/conversations/{cid}/messages", json={"text": f"line {i} about the made-up freight rate"}))
+    in_view = """() => { const c = document.querySelector('#rooms-section .chat-composer');
+        return !!c && c.getClientRects().length > 0 && c.getBoundingClientRect().bottom <= innerHeight; }"""
+    page.set_viewport_size({"width": 844, "height": 390})
+    _login(page, ada_u["_username"], ada_u["_password"])
+    page.evaluate("() => navigateToSection('rooms')")
+    page.locator(".rooms-card", has_text="Low room").click()
+    page.locator(".rooms-channel-item", has_text="Pricing").click()
+    expect(page.locator("#rooms-section .chat-text", has_text="line 19 about")).to_be_attached(timeout=10000)
+    page.evaluate("() => scrollTo(0, 0)")       # the page as it opens: a click may have scrolled it
+    page.wait_for_function(in_view, timeout=5000)
+    # Upright, the room's long name on several lines above the channel.
+    page.set_viewport_size({"width": 390, "height": 640})
+    expect(page.locator("section.rooms-channel")).to_be_visible()
+    assert page.locator(".rooms-room-head").bounding_box()["height"] > 60, "the head should wrap onto more lines"
+    page.evaluate("() => scrollTo(0, 0)")
+    page.wait_for_function(in_view, timeout=5000)
+    assert errors == []
+
+
 def test_on_a_phone_the_rooms_pages_fit_the_width(page: Page, people, errors):
     """An admin has five of a room's pages: on a phone they no longer run off the side in a row that scrolls."""
     ada, ada_u = people("ada")

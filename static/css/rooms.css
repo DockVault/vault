@@ -144,6 +144,12 @@ button.rooms-card:focus-visible { outline: 2px solid var(--brand-secondary); out
     .rooms-tabs { flex-wrap: wrap; overflow-x: visible; gap: 0 2px; }
     .rooms-tabs .tab-btn { padding: .5rem .5rem; }
 }
+/* A short window (a phone turned sideways, or upright with the room's head on several lines): the head and tabs leave
+   the frame little height, and a floor above it put the message box below the window, in a page that scrolled around
+   a frame that scrolls too. A low floor keeps the box in view; only below it does the page scroll. */
+@media (max-height: 700px) {
+    .rooms-body.rooms-split { min-height: 120px; }
+}
 /* The Files tab: the room's own vaults, then the channels' (static/js/rooms.js filesGroup). */
 .rooms-files-group { margin-bottom: var(--space-lg, 24px); }
 .rooms-files-title { margin: 0 0 var(--space-sm, 8px); font-size: 0.95rem; font-weight: 600; color: var(--text-secondary); }
