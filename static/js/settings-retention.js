@@ -167,6 +167,11 @@
             contacts: 'Contacts only',
             everyone: 'Everyone (a company directory)',
         },
+        rooms_creators: {
+            granted: 'Granted: administrators and those given the permission',
+            people: 'People: everyone who may create vaults',
+            admins: 'Administrators only',
+        },
     };
 
     function readInput(row, field) {

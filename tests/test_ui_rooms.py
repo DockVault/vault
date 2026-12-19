@@ -503,8 +503,14 @@ def test_the_rooms_settings_are_drawn_on_the_chats_and_rooms_page(page: Page, ad
     expect(rooms).to_be_visible(timeout=10000)
     expect(rooms.locator("h4")).to_have_text("Secure rooms")
     expect(rooms.locator("[data-setting]")).to_have_count(len(ROOM_SETTING_LABELS))
-    for label in ROOM_SETTING_LABELS:
-        expect(rooms.locator("[data-setting]", has_text=label).first).to_be_visible()
+    # Each row's own label, in this order (its words only: a "New" mark may sit inside it).
+    assert rooms.evaluate("""n => [...n.querySelectorAll('[data-setting] .retention-label')].map((l) =>
+        [...l.childNodes].filter((c) => c.nodeType === 3).map((c) => c.textContent).join('').trim())""") \
+        == ROOM_SETTING_LABELS
+    # "Who may make a room" offers its choices in the words its help uses, not the code's.
+    creators = rooms.locator('[data-setting="rooms_creators"] select option')
+    expect(creators).to_have_text(["Granted: administrators and those given the permission",
+                                   "People: everyone who may create vaults", "Administrators only"])
     # The chat's own come first, without a heading of their own.
     expect(panel.locator(".retention-group").first).to_have_attribute("data-group", "chat")
     assert errors == []
