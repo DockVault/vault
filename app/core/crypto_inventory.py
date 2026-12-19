@@ -352,6 +352,8 @@ CNSA = {
     "HQC": "outside",
     "FN-DSA": "outside",
     "SLH-DSA": "outside",
+    "ECDH P-256": "outside",
+    "AES-128-GCM": "outside",
 }
 STANDING = {"2.0": "a CNSA 2.0 algorithm", "1.0": "a CNSA 1.0 algorithm, not CNSA 2.0",
             "outside": "outside CNSA 2.0", None: "no rule for it here, not judged"}

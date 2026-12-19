@@ -33,6 +33,10 @@ those a single sign-on provider may sign its tokens with, each in a kind of its 
 method that ties the end of a sign-in to its start. A test holds each of those lists in the code to
 the registry, whichever side moves (section 10).
 
+And it lists the two that web push fixes for every browser, each in a kind of its own: how a notice is
+encrypted to a browser's keys (`push-message`), and the vault's signature on each request to a push
+service with the key it derives for it (`push-signature`).
+
 The registry is data. A suite of a kind that already exists is added by changing the file, not a
 reader (section 9). A suite in use still needs its implementation: the registry describes what the
 code does; it does not make the code do it.

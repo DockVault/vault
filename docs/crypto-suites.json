@@ -33,7 +33,9 @@
     {"name": "signature", "single_writer": false, "summary": "A digital signature."},
     {"name": "passkey-signature", "single_writer": false, "summary": "A signature a passkey makes when it is registered or signs someone in, which the vault verifies. The vault makes none."},
     {"name": "oidc-signature", "single_writer": false, "summary": "A signature a single sign-on provider makes on an ID token or a logout token, which the vault verifies. The vault makes none."},
-    {"name": "pkce", "single_writer": true, "summary": "The PKCE method: how whoever finishes a sign-in proves it is whoever began it."}
+    {"name": "pkce", "single_writer": true, "summary": "The PKCE method: how whoever finishes a sign-in proves it is whoever began it."},
+    {"name": "push-message", "single_writer": true, "summary": "A notice the vault sends to a browser through its push service, encrypted to that browser's keys."},
+    {"name": "push-signature", "single_writer": true, "summary": "The signature on each request to a push service that shows it comes from this vault, with the key the vault derives for it."}
   ],
   "suites": [
     {
@@ -227,6 +229,13 @@
       "components": [{"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
       "params": {"magic": "DVUPLD1\u0000", "hkdf_salt": "dockvault-upload-stage-v1", "aad_prefix": "dockvault-upload-stage:"},
       "source": ["app/core/upload_chunk_crypto.py"]
+    },
+    {
+      "id": "0x0331", "name": "dv-push-message-aes128gcm", "kind": "push-message", "status": "preferred",
+      "summary": "A notice to a browser, as web push fixes it for every browser: ECDH on P-256 with the browser's public key and a new key pair for each notice, HKDF-SHA256 with the 16-byte secret the browser shares only with this server, and one AES-128-GCM record padded to one size for every notice.",
+      "components": [{"role": "kem", "alg": "ECDH P-256", "spec": "RFC 8291 section 3.1"}, {"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 8291 section 3.4; RFC 5869"}, {"role": "aead", "alg": "AES-128-GCM", "spec": "RFC 8188; NIST SP 800-38D"}],
+      "params": {"content_encoding": "aes128gcm", "record_content_bytes": 1024},
+      "source": ["app/core/web_push.py"]
     },
     {
       "id": "0x0401", "name": "dv-name-zk-gcm-v1", "kind": "name-zk", "status": "legacy-read-only",
@@ -667,6 +676,13 @@
       "components": [{"role": "signature", "alg": "ECDSA P-256 with SHA-256", "spec": "RFC 7518 section 3.4; FIPS 186-5"}, {"role": "hash", "alg": "SHA-256", "spec": "OpenID Connect Core 1.0: at_hash and c_hash"}],
       "params": {"jose_alg": "ES256"},
       "source": ["app/services/oidc_client.py"]
+    },
+    {
+      "id": "0x0c31", "name": "dv-push-vapid-es256", "kind": "push-signature", "status": "preferred",
+      "summary": "The vault's signature on each request to a push service (VAPID), as web push fixes it: a token signed with ECDSA on P-256 and SHA-256, JOSE algorithm ES256, with a key derived from the deployment key by HKDF-SHA256 under a label of its own. Nothing else is signed with that key.",
+      "components": [{"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "signature", "alg": "ECDSA P-256 with SHA-256", "spec": "RFC 8292; RFC 7518 section 3.4; FIPS 186-5"}],
+      "params": {"hkdf_info": "dockvault web push vapid v1", "jose_alg": "ES256", "token_seconds": 43200},
+      "source": ["app/core/web_push.py"]
     }
   ],
   "wrap_order": [

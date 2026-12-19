@@ -86,6 +86,9 @@ _SIGNATURE = ("the signature interface is fixed, but nothing verifies through a 
 _ROUND_TRIP = ("no frozen wrap of this kind is kept: the kem-dem wrap is held byte for byte to the frozen "
                "direct, team and team-private wraps, and this suite only to a round trip "
                "(tests/test_crypto_providers.py)")
+_PUSH = ("web push is encrypted and signed in app/core/web_push.py with the cryptography library, not through a "
+         "provider; RFC 8291's own example is its vector there (tests/test_web_push.py), and no published P-256 "
+         "or AES-128-GCM answer is kept as a vector file")
 KEM_DEM_BODY = ("body", "kem-dem")
 # A component that names no algorithm: the key derivation of the version-2 private-key envelope, which each
 # envelope names in its passphrase slot. It is no algorithm to run or to keep a vector for; the suite an envelope
@@ -112,6 +115,8 @@ OWED = {
     "dv-oidc-rs256": ((("signature", "RSASSA-PKCS1-v1_5 with SHA-256"),), _SIGNATURE),
     "dv-oidc-ps256": ((("signature", "RSASSA-PSS with SHA-256"),), _SIGNATURE),
     "dv-oidc-es256": ((("signature", "ECDSA P-256 with SHA-256"),), _SIGNATURE),
+    "dv-push-message-aes128gcm": ((("kem", "ECDH P-256"), ("aead", "AES-128-GCM")), _PUSH),
+    "dv-push-vapid-es256": ((("signature", "ECDSA P-256 with SHA-256"),), _PUSH),
 }
 
 

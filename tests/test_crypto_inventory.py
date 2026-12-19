@@ -729,7 +729,7 @@ CNSA_PINNED = {
     "ECDSA P-256 with SHA-256": "outside", "Ed25519": "outside", "RSASSA-PKCS1-v1_5 with SHA-256": "outside",
     "RSASSA-PSS with SHA-256": "outside", "ML-KEM-768": "outside", "ML-KEM-768 with X25519": "outside",
     "ML-DSA-65": "outside", "ML-DSA-65 with ECDSA P-384": "outside", "HQC": "outside", "FN-DSA": "outside",
-    "SLH-DSA": "outside",
+    "SLH-DSA": "outside", "ECDH P-256": "outside", "AES-128-GCM": "outside",
 }
 
 

@@ -73,6 +73,7 @@ PINNED = {
     "0x0313": ("dv-content-server-gcm-0x20", "content-server", None),
     "0x0314": ("dv-content-server-gcm-sha384", "content-server", None),
     "0x0321": ("dv-content-staging-gcm-v1", "content-staging", None),
+    "0x0331": ("dv-push-message-aes128gcm", "push-message", None),
     "0x0401": ("dv-name-zk-gcm-v1", "name-zk", "zk1:"),
     "0x0402": ("dv-name-zk-gcm-v2", "name-zk", "zk2:"),
     "0x0411": ("dv-name-index-zk-dek-v1", "name-index-zk", None),
@@ -139,6 +140,7 @@ PINNED = {
     "0x0c21": ("dv-oidc-rs256", "oidc-signature", None),
     "0x0c22": ("dv-oidc-ps256", "oidc-signature", None),
     "0x0c23": ("dv-oidc-es256", "oidc-signature", None),
+    "0x0c31": ("dv-push-vapid-es256", "push-signature", None),
 }
 
 # Every reserved entry: id -> the algorithms of its components, in order. A reserved entry holds its name for a
@@ -311,6 +313,10 @@ IN_USE = {
     "0x0c22": (None, (("signature", "RSASSA-PSS with SHA-256"), ("hash", "SHA-256")),
                {"jose_alg": "PS256", "rsa_min_bits": 2048}),
     "0x0c23": (None, (("signature", "ECDSA P-256 with SHA-256"), ("hash", "SHA-256")), {"jose_alg": "ES256"}),
+    "0x0331": (None, (("kem", "ECDH P-256"), ("kdf", "HKDF-SHA256"), ("aead", "AES-128-GCM")),
+               {"content_encoding": "aes128gcm", "record_content_bytes": 1024}),
+    "0x0c31": (None, (("kdf", "HKDF-SHA256"), ("signature", "ECDSA P-256 with SHA-256")),
+               {"hkdf_info": "dockvault web push vapid v1", "jose_alg": "ES256", "token_seconds": 43200}),
 }
 
 # Every suite that names a body: id -> how its wraps are sealed to the recipient's key. The body picks the code that
