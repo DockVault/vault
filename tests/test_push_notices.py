@@ -496,8 +496,20 @@ def test_a_device_the_push_service_no_longer_knows_is_deleted_and_one_it_could_n
     w.answer = {gone.endpoint: answer, kept.endpoint: wp.FAILED}
     _deliver(w, pn.Job(pn.MESSAGE, str(w.cid), str(w.ada), (str(w.bob),)))
     assert _devices(w, w.bob) == sorted([kept.endpoint, sent.endpoint])
-    (row,) = _rows(w, "push_subscriptions", endpoint=sent.endpoint)
-    assert row["last_used_at"] is not None
+
+
+def test_nothing_records_when_a_device_was_sent_a_notice(push):
+    """A device's row says when notices were turned on there, never when one was last sent: the vault keeps no trace
+    of each notice."""
+    w = push
+    browser, _, _ = _device(w, w.bob)
+    (before,) = _rows(w, "push_subscriptions", endpoint=browser.endpoint)
+    _deliver(w, pn.Job(pn.MESSAGE, str(w.cid), str(w.ada), (str(w.bob),)))
+    assert [e for e, *_ in w.sent] == [browser.endpoint]
+    (after,) = _rows(w, "push_subscriptions", endpoint=browser.endpoint)
+    assert after == before
+    assert set(after) == {"id", "user_id", "session_id", "endpoint", "p256dh", "auth", "second_factor", "until",
+                          "created_at"}
 
 
 def test_a_sign_out_on_the_device_ends_its_devices_and_no_other(push):

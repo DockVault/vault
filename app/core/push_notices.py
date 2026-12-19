@@ -476,7 +476,8 @@ def due(job: Job, uid: str, now_s: Optional[float] = None) -> bool:
 
 def deliver(db, job: Job, *, now: Optional[datetime] = None, send=None) -> dict:
     """Send ``job``'s notices now, in ``db`` (a session of the caller's): returns counts by outcome. A device whose
-    service answered 404 or 410, or whose address the rule now refuses, is deleted; the others' last use is noted."""
+    service answered 404 or 410, or whose address the rule now refuses, is deleted. Nothing records when a device
+    was sent a notice."""
     send = send or web_push.send
     now = now or datetime.utcnow()
     counts = {web_push.SENT: 0, web_push.GONE: 0, web_push.REFUSED: 0, web_push.FAILED: 0}
@@ -519,20 +520,16 @@ def deliver(db, job: Job, *, now: Optional[datetime] = None, send=None) -> dict:
                                                    video=job.video))
     ttl, urgency = _ttl_and_urgency(job.kind)
     key = web_push.derive_private_key()
-    gone, used = [], []
+    gone = []
     for d in devices:
         outcome = send(web_push.Subscription(d.endpoint, d.p256dh, d.auth), shown[str(d.user_id) in hidden], ttl=ttl,
                        urgency=urgency, private_key=key)
         counts[outcome] = counts.get(outcome, 0) + 1
         if outcome in (web_push.GONE, web_push.REFUSED):
             gone.append(d.id)
-        elif outcome == web_push.SENT:
-            used.append(d.id)
     PS = _model()
     if gone:
         db.query(PS).filter(PS.id.in_(gone)).delete(synchronize_session=False)
-    if used:
-        db.query(PS).filter(PS.id.in_(used)).update({PS.last_used_at: now}, synchronize_session=False)
     db.commit()
     return counts
 

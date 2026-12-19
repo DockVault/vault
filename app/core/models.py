@@ -1724,8 +1724,8 @@ class PushSubscription(Base):
     # its notices only to such a browser, as its live frames.
     second_factor = Column(Boolean, nullable=False, default=False)
     until = Column(DateTime, nullable=False)
+    # When notices were turned on there (or given again at a sign-in). When a notice was last sent is not kept.
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
-    last_used_at = Column(DateTime, nullable=True)
 
 
 class ActivitySavedSearch(Base):
