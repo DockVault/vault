@@ -148,9 +148,10 @@
     // step lower once its upload or processor held back the picture, or the other side lost much of what it sent,
     // LOWER_AFTER readings in a row; a step back after ``wait`` readings with nothing holding it back (RAISE_AFTER,
     // doubled each time a raise is undone on trial or while watched, halved each time one holds through both: TRIAL,
-    // WATCH, RAISE_MAX). Only what holds back what this side sends counts: a reading slow there and back, or poor for
-    // what comes in, counts toward a raise as well; one with some of what is sent lost (FAIR.loss), or little room on
-    // the way out, adds nothing, and one held back starts the count again.
+    // WATCH, RAISE_MAX). Only what holds back what this side sends counts: a reading slow there and back, poor for
+    // what comes in, with some of what is sent lost (under POOR.loss) or with little room on the way out counts toward
+    // a raise as well, as none of these lowers what is sent (a raise goes back to what the connection carried before
+    // it was lowered, and its trial undoes one it cannot carry); one held back starts the count again.
     //
     // ``why`` is what held back what this side sends ('bandwidth' or 'cpu'), held as the level shown is: set as the
     // page lowers for it (or, at the lowest step, once held back again after it was let go), and let go once nothing
@@ -164,8 +165,6 @@
         const limit = (m && (m.limited === 'cpu' || m.limited === 'bandwidth')) ? m.limited : '';
         const outLoss = (m && m.outLoss) || 0;
         const strained = !!(limit || outLoss >= POOR.loss);
-        const tight = outLoss >= FAIR.loss
-            || !!(m && m.sendingVideo && m.outgoing !== null && m.outgoing !== undefined && m.outgoing < LOW_OUTGOING);
         const next = { step: s.step, held: 0, clear: s.clear, why: s.why, quiet: limit ? 0 : s.quiet + 1,
             wait: s.wait, trial: s.trial === null ? null : s.trial + 1 };
         if (strained) {
@@ -182,7 +181,7 @@
                     next.why = limit;
                 }
             }
-        } else if (!tight) {
+        } else {
             next.clear = s.clear + 1;
             if (next.clear >= s.wait && s.step > 0) {
                 next.step = s.step - 1;

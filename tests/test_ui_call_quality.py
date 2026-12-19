@@ -8,10 +8,11 @@ The file is loaded into a blank page (no vault needed) and given made-up reading
   * the numbers grade the connection good, fair or poor;
   * the level shown is held steady: worse after two readings in a row, better after three, never flickering on one;
   * what a page sends is lowered a step once its upload or processor held it back two readings in a row, at most
-    two steps, and raised a step after four readings with nothing holding it back (slow there and back does not), twice
-    as many each time a raise is undone on trial or in the readings it is watched after (the limit back a few readings,
-    or well over a minute, after it), and half as many each time one holds through both; a camera gets smaller and
-    slower, a screen only slower;
+    two steps, and raised a step after four readings with nothing holding it back (slow there and back, some of what
+    is sent lost or little room on the way out do not, as none of them lowers it), twice as many each time a raise is
+    undone on trial or in the readings it is watched after (the limit back a few readings, or well over a minute,
+    after it), and half as many each time one holds through both; a camera gets smaller and slower, a screen only
+    slower;
   * what holds back what this side sends is held as the level shown is: it does not come and go with each reading,
     nor while a raise is tried, nor change with each reading's reason, so the words a person is told about it stay
     put; and it is let go once nothing has held the picture back for a while, lowered or not, so they never stay for
@@ -158,11 +159,11 @@ def test_what_is_sent_is_lowered_on_a_strained_connection_and_raised_when_good(q
     # Much of what it sends lost on the way counts as held back; the processor too.
     assert q.evaluate(ADAPT, [["", 0.1, "poor"], ["", 0.1, "poor"]]) == [0, 1]
     assert q.evaluate(ADAPT, [["cpu", 0, "fair"], ["cpu", 0, "fair"]]) == [0, 1]
-    # Raised a step after four readings with nothing holding it back, fair ones too (slow there and back, say); one
-    # with some of what is sent lost on the way adds nothing to the count, and one held back starts it again.
+    # Raised a step after four readings with nothing holding it back, fair ones too (slow there and back, say), and
+    # ones with some of what is sent lost on the way (under 8 %); one held back starts the count again.
     fair, lossy = ["", 0, "fair"], ["", 0.03, "fair"]
     assert q.evaluate(ADAPT, [held] * 4 + [good, fair, good, lossy, good] + [good, held] + [good] * 4) == \
-        [0, 1, 1, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 0]
+        [0, 1, 1, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 0]
 
 
 def test_a_camera_is_made_smaller_and_slower_a_screen_only_slower(q):
@@ -372,6 +373,20 @@ def test_a_connection_always_slow_there_and_back_is_raised_after_a_dip_and_the_w
     assert seen[3] == ["fair", 1, "Your connection is struggling: turning video off will help."]
     assert [step for _, step, _ in seen].index(0, 4) == 7
     assert [said for _, _, said in seen].index("", 4) == 23
+    assert seen[-1] == ["fair", 0, ""]
+
+
+@pytest.mark.parametrize("tight", [{"out_loss": 0.03}, {"outgoing": 80_000}], ids=["some-lost", "little-room"])
+def test_a_connection_that_always_loses_a_little_or_has_little_room_is_raised_after_a_dip(q, tight):
+    """Some of what is sent lost on the way throughout (3 %), or little room on the way out: neither lowers what is
+    sent, so the picture goes full from the start. One dip of the upload lowers it; it is raised again four readings
+    after, as before the dip, and stays full; the words go, while the level shown stays fair."""
+    steady, dip = _reading(**tight), _reading(why="bandwidth", **tight)
+    seen = q.evaluate(SERIES, [_reading(), _reading(), steady, steady, dip, dip] + [steady] * 40)
+    assert [step for _, step, _ in seen[:5]] == [0] * 5
+    assert seen[5] == ["fair", 1, "Your connection is struggling: turning video off will help."]
+    assert [step for _, step, _ in seen].index(0, 6) == 9
+    assert {step for _, step, _ in seen[9:]} == {0}
     assert seen[-1] == ["fair", 0, ""]
 
 

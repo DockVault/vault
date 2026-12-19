@@ -50,9 +50,10 @@ connection whose picture is held back by this side's upload or processor (or who
 sends) two readings in a row is lowered a step, at most two: the camera's picture half the size and half the frames,
 then a quarter of the size and a third of the frames (never under 5 a second), with the rate cut alike; a screen shown
 keeps its size and drops to half, then a quarter, of its frames. Four readings with nothing holding back what is sent
-raise it a step: a reading slow there and back, or poor only for what comes in, counts toward a raise too (the upload
-carries the picture); one with some of what is sent lost on the way (2 %), or little room on the way out, adds nothing,
-and one held back starts the count again. A raise is on trial for eight readings, or as many as it waited when more,
+raise it a step: a reading slow there and back, poor only for what comes in, with some of what is sent lost on the way
+(under 8 %) or with little room on the way out counts toward a raise too, as none of these lowers what is sent (a raise
+goes back to what the connection carried before it was lowered, and its trial undoes one it cannot carry); one held
+back starts the count again. A raise is on trial for eight readings, or as many as it waited when more,
 and until nothing holds the picture back, then watched for 32 readings more (80 s), as a limit can take that long to
 come back while the rate climbs: undone in either (the connection could not carry more after all), the next raise
 waits twice as many readings, at most 32 (80 s); held through both, the next waits half as many, at least four. So a
