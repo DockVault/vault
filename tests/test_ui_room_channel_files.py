@@ -29,6 +29,7 @@ from playwright.sync_api import Page, expect
 
 from _chat_settings_live import put_chat_setting
 from conftest import ApiClient, BASE_URL, unique
+from test_ui_chat_files import _overlay_leaves_the_message_box
 
 pytestmark = pytest.mark.ui
 
@@ -50,6 +51,7 @@ DROP = """([name]) => {
 }"""
 
 PANEL = "#chat-channel-vault-panel"
+CHANNEL = "#rooms-section .rooms-channel-view"
 MESSAGES = re.compile(r".*/chat/conversations/[0-9a-f-]{36}/messages$")
 
 
@@ -248,9 +250,14 @@ def test_room_files_as_an_overlay_and_as_a_phones_sheet(page: Page, people, erro
     view = page.locator("#rooms-section .rooms-channel-view").bounding_box()
     box = panel.bounding_box()
     assert box["x"] > view["x"] + 50 and abs((box["x"] + box["width"]) - (view["x"] + view["width"])) <= 2, (box, view)
-    expect(page.locator("#rooms-section .chat-input")).to_be_visible()     # the message box stays in sight beside it
+    _overlay_leaves_the_message_box(page, panel, CHANNEL)                  # the message box stays in sight beside it
     expect(_section(panel, "This channel")).to_contain_text("No files in this channel yet")
     assert _channel_vault_of(ada, room) is None                             # opening the panel made no vault
+    page.keyboard.press("Escape")
+    expect(panel).to_be_hidden()
+    page.set_viewport_size({"width": 800, "height": 700})                  # near the narrow end of the range
+    panel = _open_panel(page)
+    _overlay_leaves_the_message_box(page, panel, CHANNEL)
     page.keyboard.press("Escape")
     expect(panel).to_be_hidden()
 

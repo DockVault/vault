@@ -427,20 +427,21 @@ def test_the_vault_beside_the_conversation_on_a_wide_screen(page: Page, pair, er
     assert errors == []
 
 
-def _overlay_leaves_the_message_box(page: Page, panel):
-    """The overlay on a medium screen: a usable width at the right of the conversation, ending above the message
-    box, whose input and Send stay in sight and take a click."""
+def _overlay_leaves_the_message_box(page: Page, panel, within=".chat-main"):
+    """The overlay on a medium screen: a usable width at the right of the conversation (``within``: the Chats page's,
+    or a room's channel), ending above the message box, whose input and Send stay in sight and take a click."""
     assert panel.evaluate("p => getComputedStyle(p).position") == "absolute"      # over the conversation
+    page.locator(f"{within} .chat-composer").scroll_into_view_if_needed()      # in the window, to be hit-tested
     over = panel.bounding_box()
-    main = page.locator(".chat-main").bounding_box()
-    composer = page.locator(".chat-main .chat-composer").bounding_box()
+    main = page.locator(within).bounding_box()
+    composer = page.locator(f"{within} .chat-composer").bounding_box()
     assert over["width"] >= 300, over
     assert abs((over["x"] + over["width"]) - (main["x"] + main["width"])) <= 2, (over, main)
     assert over["y"] + over["height"] <= composer["y"] + 1, (over, composer)
     on_top = """(sel) => { const e = document.querySelector(sel), r = e.getBoundingClientRect();
         return e.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); }"""
-    assert page.evaluate(on_top, ".chat-main .chat-input")                     # nothing over the input
-    assert page.evaluate(on_top, ".chat-main .chat-send")                      # nor over Send
+    assert page.evaluate(on_top, f"{within} .chat-input")                      # nothing over the input
+    assert page.evaluate(on_top, f"{within} .chat-send")                       # nor over Send
 
 
 def test_a_panel_left_open_opens_again_when_chats_is_shown_not_at_sign_in(page: Page, pair, errors):
