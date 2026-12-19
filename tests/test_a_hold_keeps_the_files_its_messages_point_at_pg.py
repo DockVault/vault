@@ -675,23 +675,35 @@ def test_a_vault_keeping_a_file_a_held_message_points_at_is_refused_with_the_mes
     assert _recorded(w) == [(case, str(w.rvault))]
 
 
-def test_a_vault_only_messages_keep_names_neither_an_old_hold_nor_its_date(held):
-    """An old hold on the room-wide vault was released and its purge time came long ago. Later a file of the vault a
-    held message points at is deleted and kept: deleting the vault answers with the messages' sentence, not the old
-    case and its past date, and records the refusal under the case whose hold keeps the message only."""
+@pytest.mark.parametrize("terms_now", ["kept", "live", "old_release_waits"])
+def test_a_vault_only_messages_keep_names_neither_an_old_hold_nor_its_date(held, terms_now):
+    """An old hold on the room-wide vault was released and its purge time came long ago (``old_release_waits``: it
+    has not come yet). A file of the vault a held message points at is deleted and kept (``kept``), or is still in
+    it: deleting the vault answers with the messages' sentence, naming no case and no date. The refusal is recorded
+    under the case whose hold keeps the message, with no date; an old release that still waits is recorded too, with
+    its own purge time, and one whose time came long ago is not."""
     from app.core import hold_refusals
     from app.core import rooms as R
     w = held
+    waits = terms_now == "old_release_waits"
     old = _approve(w, [], vaults=[w.rvault])
-    _release(w, old, purge_in=-timedelta(days=1))
+    _release(w, old, purge_in=timedelta(days=1) if waits else -timedelta(days=1))
     terms, _blob = _store(w, w.rvault, w.ada, "terms.pdf")
     _post(w, w.ada, w.cid, [(w.rvault, terms)])
     case = _approve(w, _room_chats(w))
-    _delete(w, w.ada, terms)
+    if terms_now == "kept":
+        _delete(w, w.ada, terms)
     with w.factory() as db:
         assert _refused(R.delete_vault, db, _me(db, w.ada), w.rid, w.rvault) == (409, hold_refusals.MESSAGES_POINT)
-    assert (_vault_live(w, w.rvault), _kept(w, terms)) == (1, "deleted")
-    assert _recorded(w) == [(case, str(w.rvault))]
+    assert (_vault_live(w, w.rvault), _kept(w, terms), _live(w, terms)) == (
+        1, "deleted" if terms_now == "kept" else None, 0 if terms_now == "kept" else 1)
+    with w.engine.begin() as c:
+        dated = {r[0]: r[1] for r in c.execute(text(
+            "SELECT case_id, details ->> 'purge_after' FROM audit_logs WHERE action = 'hold_blocked_delete'"))}
+    if waits:
+        assert set(dated) == {old, case} and dated[case] is None and dated[old] is not None
+    else:
+        assert dated == {case: None}
 
 
 def test_the_databases_refusal_after_the_question_gives_the_same_answers(held, monkeypatch):

@@ -156,11 +156,11 @@ def vault_keeping(db, vault_id, now: Optional[datetime] = None) -> Optional[Keep
         # every release whose purge time has not come is named, with the latest of their purge times. A case's
         # delay is the stricter of its value at approval and now, so an earlier release can wait longer than a
         # later one. When every purge time has come, the next pass of the purge takes the rows: the releases of
-        # the latest purge time are named, unless messages keep files of the vault (a release whose time has come
-        # keeps nothing more, and its case is not named for what messages keep).
+        # the latest purge time are named, unless messages point at files of the vault, kept or still in it (a
+        # release whose time has come keeps nothing more, and its case is not named for what messages keep).
         released = [r for r in rows if r[1] is not None]
         waiting = [r for r in released if _waits(r[2], now)]
-        if not waiting and released and not kept:
+        if not waiting and released and not keeping.messages_point:
             last = max(r[2] for r in released)
             waiting = [r for r in released if r[2] == last]
         keeping.waiting = [(r[0], numbers.get(r[0])) for r in sorted(waiting, key=by_number)]
@@ -302,8 +302,9 @@ def owned_vault_text(keeping: Keeping, name: str, *, named: bool = True) -> str:
 
 def record(db, actor, kind: str, keeping: Optional[Keeping], *, vault_id=None, target=None) -> None:
     """Record the refusal: ``db``'s work is rolled back first, then one ``hold_blocked_delete`` row per case that
-    keeps it (one with no case when none is named), committed on its own. ``target`` is the account a refused
-    account delete was for. Never raises: the refusal stands whether or not its row is written."""
+    keeps it (one with no case when none is named), committed on its own. The purge time is written on the rows of
+    the cases whose release waits for it, never on a case's whose messages keep the vault. ``target`` is the account
+    a refused account delete was for. Never raises: the refusal stands whether or not its row is written."""
     from app.core.case_context import acting_for
     from app.services.audit_logger import AuditLogger
     if kind not in KINDS:
@@ -314,18 +315,21 @@ def record(db, actor, kind: str, keeping: Optional[Keeping], *, vault_id=None, t
             details["vault_id"] = str(vault_id)
         if target is not None:
             details.update({"target_user_id": str(target.id), "target_username": target.username})
-        if keeping is not None and not keeping.standing and keeping.purge_after is not None:
-            details["purge_after"] = keeping.purge_after.isoformat()
+        date = keeping.purge_after.isoformat() if (
+            keeping is not None and not keeping.standing and keeping.purge_after is not None) else None
+        waiting = {case_id for case_id, _ in keeping.waiting} if keeping is not None else set()
         resource = ("user", details["target_user_id"]) if target is not None else (
             "vault", details.get("vault_id"))
         db.rollback()
         cases = keeping.cases() if keeping is not None else []
         logger = AuditLogger(db)
         for case_id, number in cases or [(None, None)]:
+            own = {**({"case_number": number} if number else {}),
+                   **({"purge_after": date} if date is not None and case_id in waiting else {})}
             with acting_for(case_id):
                 db.add(logger.build_row(
                     action=ACTION, status="failure", user=actor, resource_type=resource[0],
-                    resource_id=resource[1], details={**details, **({"case_number": number} if number else {})}))
+                    resource_id=resource[1], details={**details, **own}))
         db.commit()
     except Exception:  # noqa: BLE001
         try:
