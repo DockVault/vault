@@ -1353,6 +1353,13 @@ them, but a README-only reader can miss them (the off-host key backup is always 
   people open, the proxy's (usually the bare name), not the published port: emailed links are built on it.
   `dockvault.py setup` asks for it ("Do people reach the web UI at a different address or port", or
   `--web-public-address`).
+- **Leave a group call's word that a tab is there out of your proxy's access log.** Every tab in a group call
+  sends `POST /chat/group-calls/{call id}/alive` every 10 to 15 seconds, and a press of "Show your screen" rides in
+  it. The vault writes no log line for it, so its own logs cannot show who showed a screen, or when; a proxy that logs
+  each request's time may still let someone infer one. The shipped setup has no proxy (the vault ends TLS itself), so
+  there is nothing to do there. For your own, turn the log off for that one path, for example in nginx
+  `location ~ ^/chat/group-calls/[^/]+/alive$ { access_log off; proxy_pass ...; }` (with the same proxy settings
+  as your other locations), or in Caddy `@alive path_regexp ^/chat/group-calls/[^/]+/alive$` and `log_skip @alive`.
 - **Use fresh `ENCRYPTION_KEY` / `JWT_SECRET_KEY` per deployment.** You can rotate `JWT_SECRET_KEY` (it just
   forces re-login) and passwords on a schedule, but **NEVER rotate `ENCRYPTION_KEY` on a vault that already
   holds data** — it makes every stored file permanently undecryptable.

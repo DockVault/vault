@@ -180,14 +180,41 @@ def redact_secret_urls_in_text(text: str) -> str:
     return SECRET_QUERY_RE.sub(r"\1<redacted>", text)
 
 
+# The one request no log of the vault holds a line for, answered: a tab's word that it is still in a group call,
+# POST /chat/group-calls/{call_id}/alive. Every tab in a call sends one every 10 to 15 s, and it also carries a press
+# of Share; each line's time would let whoever reads the log (docker logs, or the log-access copy a web log-pull
+# token reads) tell the press from the words around it, and so who began showing a screen, in which call, when and for
+# how long, which the vault never records. A word refused (4xx, 5xx) is written as any request is: its status says
+# nothing of a screen. Every writer of a request line asks unlogged_request, so this is the only place the route is
+# named: uvicorn's access line (AccessLogRedactFilter below) and the in-app line of the log-access copy
+# (app/api/api_server.py). The route's limits (the rate limiter, the call's own) apply to it as before.
+_UNLOGGED_POST_RE = re.compile(r"/chat/group-calls/[^/]+/alive")
+
+
+def unlogged_request(method, target, status) -> bool:
+    """True for a request no log line is written for: POST /chat/group-calls/{call_id}/alive answered 2xx (see
+    above). ``target``: the request's path, as sent (percent-encoded, with its query) or as routed (decoded); the
+    query is not looked at. Never raises."""
+    try:
+        if method != "POST" or not 200 <= int(status) < 300 or not isinstance(target, str):
+            return False
+        return _UNLOGGED_POST_RE.fullmatch(unquote(target.partition("?")[0])) is not None
+    except Exception:  # noqa: BLE001 -- a line that cannot be read is written
+        return False
+
+
 class AccessLogRedactFilter(logging.Filter):
     """Scrub URL-borne secrets and every query value out of uvicorn's access log. The request target is
     rewritten through as_routed and redact_access_path on EVERY line: a hand-kept list of trigger substrings
     here once let the note, file and upload link tokens through, because it named only the invite, share and
-    reset routes. The regexes are cheap next to the request itself. Never raises, never drops a line."""
+    reset routes. The regexes are cheap next to the request itself. Never raises; drops only the line of a
+    request no log holds (unlogged_request)."""
     def filter(self, record):  # noqa: A003
         try:
             args = record.args
+            if (isinstance(args, tuple) and len(args) >= 5
+                    and unlogged_request(args[1], args[2], args[4])):
+                return False
             if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str):
                 redacted = redact_access_path(as_routed(args[2]))
                 if redacted != args[2]:

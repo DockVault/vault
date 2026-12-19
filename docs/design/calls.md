@@ -307,9 +307,14 @@ people in the call are told who shows a screen.
 Nothing records a screen shown, in a group call or between two. The picture goes over the browsers' own connection
 (WebRTC, encrypted by them; through the call relay, still encrypted, where two cannot reach each other), which the
 server never sees. No request tells a press of Share or Stop from a tab's other words that it is there: not its path,
-not its status. So the vault's request log, its log-access copy and a reverse proxy's log hold the same line for it as
-for any such word, and no audit row is written; all they may let someone infer is from timing (a word between the
-usual ones) and size. Between two, showing a screen only swaps the picture the browser sends, and the other side
+not its status. And the vault writes no line for any such word it answers (2xx), on its output (`docker logs`) or in
+its log-access copy, so its logs cannot show a share, nor when it began or ended; a word refused (4xx, 5xx) is written
+as any refused request is, its status saying nothing of a screen. The route is named in one place,
+`app/core/log_redaction.py` (`unlogged_request`), which both writers ask; its limits apply to it as to any request.
+No audit row is written. A reverse proxy in front of the vault keeps a log of its own, from which someone may infer a
+press from timing (a word between the usual ones) and size; an operator who cares leaves that one path out of it (the
+README's production checklist says how). The shipped setup has no proxy: the vault ends TLS itself.
+Between two, showing a screen only swaps the picture the browser sends, and the other side
 learns it over the browsers' own connection: no request reaches the server at all. The server keeps only, while a
 share goes on, since when, on the sharer's place, so one person at a time shows one. No setting keeps a record of
 shares. Phones watch: the button is not shown

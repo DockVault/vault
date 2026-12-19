@@ -514,6 +514,7 @@ from app.core.log_redaction import (  # noqa: E402
     WebSocketLogRedactFilter as _WebSocketLogRedactFilter,
     SECRET_QUERY_RE as _SECRET_QUERY_RE,
     redact_log_path as _redact_log_path,
+    unlogged_request as _unlogged_request,
 )
 
 
@@ -682,10 +683,12 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         # run_combined it stays inactive and the launcher captures stdout instead, so no double-write).
         # Method + path + the query's parameter NAMES + status + client IP + duration ONLY — never
         # bodies, headers, or a query value (the pull path also redacts on read, but we avoid logging
-        # secrets, or what someone typed into a search, at the source).
+        # secrets, or what someone typed into a search, at the source). None for a group call's word that a
+        # tab is there, answered (app/core/log_redaction.py unlogged_request says why).
         try:
             from app.services import log_sink
-            if log_sink.is_active():
+            if log_sink.is_active() and not _unlogged_request(request.method, request.url.path,
+                                                              response.status_code):
                 _dur_ms = int((_t.monotonic() - _req_started) * 1000)
                 log_sink.emit("web", f"{request.method} {_access_target(request.url.path, request.url.query)} -> "
                                      f"{response.status_code} {get_client_ip(request)} {_dur_ms}ms")

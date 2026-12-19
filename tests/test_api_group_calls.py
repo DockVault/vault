@@ -239,26 +239,28 @@ def _copy():
     return r.stdout
 
 
-def _lines(text, call_id):
-    """The lines naming ``call_id``, with what differs from one request to the next masked (times, ports,
-    durations: every digit; the call's id is in every one alike)."""
-    return [re.sub(r"\d+", "#", line.replace(call_id, "<call>")) for line in text.splitlines() if call_id in line]
+def _alive_lines(text, call_id):
+    """The lines of ``text`` for a word that a tab is in the call ``call_id``."""
+    return [line for line in text.splitlines() if call_id in line and "/alive" in line]
 
 
-def _statuses(text, call_id):
-    """The status of each line naming ``call_id``, as the web access log or the log-access copy writes it."""
-    return [m.group(1) for line in text.splitlines() if call_id in line
-            for m in [re.search(r'/alive(?: HTTP/[\d.]+"| ->) (\d{3})\b', line)] if m]
+def _status(line):
+    """The status of a request line, as the web access log or the log-access copy writes it."""
+    m = re.search(r'/alive(?:\?\S*)?(?: HTTP/[\d.]+"| ->) (\d{3})\b', line)
+    return m.group(1) if m else None
 
 
-def test_a_screen_begun_refused_or_stopped_leaves_the_lines_of_any_word_that_the_tab_is_there(people):
-    """Nothing records a screen shown. ada's tab says it is there, then begins showing her screen; bob's begin is
-    refused while hers is shown; she stops; bob's tab says it is there. Each is the same request, answered with the
-    same status: the server's output (the web access log, docker logs) and its log-access copy hold one line for
-    each, alike once times, ports and durations are set aside, none naming a screen; and the audit log gains no row
-    for either of them."""
+def test_a_screen_begun_refused_or_stopped_leaves_no_line_in_the_vaults_logs(people):
+    """Nothing records a screen shown. ada's tab says it is there, begins showing her screen; bob's begin is refused
+    while hers is shown; she stops (her next word says she shows none, and an older page's Stop); bob's tab says it is
+    there. Each is answered 200, as any such word, and none leaves a line in the vault's output (the web access log,
+    docker logs) or in its log-access copy, whose times would tell a press from the words around it; the audit log
+    gains no row for either. A word refused (cy's, from outside the conversation: 404) is written in both, as any
+    refused request: so each log is read for this call's lines, and would show one. Each answer carries the rate
+    limiter's count: the words are counted as before."""
     ca, ada = people("Ada")
     cb, bob = people("Bob")
+    cc, _cy = people("Cy")
     cid = _start(ca, bob["id"], title="Unrecorded")["id"]
     call = _ok(_start_call(ca, cid))["call"]
     _ok(cb.post(f"/chat/group-calls/{call['id']}/join", json={"device": TAB_B}))
@@ -267,31 +269,35 @@ def test_a_screen_begun_refused_or_stopped_leaves_the_lines_of_any_word_that_the
     since = psql("SELECT to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')")
     stamp = psql("SELECT to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD HH24:MI:SS.US')")
     words = [(ca, {"device": TAB_A}), (ca, {"device": TAB_A, "screen": "begin"}),
-             (cb, {"device": TAB_B, "screen": "begin"}), (ca, {"device": TAB_A, "screen": "stop"}),
-             (cb, {"device": TAB_B})]
+             (cb, {"device": TAB_B, "screen": "begin"}), (ca, {"device": TAB_A, "sharing": False}),
+             (ca, {"device": TAB_A, "screen": "stop"}), (cb, {"device": TAB_B})]
     try:
         answers = []
         for c, body in words:
             r = c.post(alive, json=body)
             assert r.status_code == 200, r.text
             answers.append(r.json())
+            assert int(r.headers["X-RateLimit-Remaining"]) < int(r.headers["X-RateLimit-Limit"]), r.headers
         assert answers[1]["call"]["sharing"] == str(ada["id"]) and answers[1]["screen_refused"] is None
         assert answers[2]["screen_refused"]["why"] == "taken"
-        assert answers[3]["call"]["sharing"] is None and answers[4]["call"]["sharing"] is None
-        for _ in range(40):                                # the lines are written as the answers go out
+        assert answers[3]["call"]["sharing"] is None and answers[5]["call"]["sharing"] is None
+        assert cc.post(alive, json={"device": TAB_B}).status_code == 404       # refused: written
+        for _ in range(40):                                # the line is written as the answer goes out
             raw = _output_since(since)
-            output = _lines(raw, call["id"])
-            if len(output) >= len(words):
+            output = _alive_lines(raw, call["id"])
+            if output:
                 break
             time.sleep(0.5)
-        assert len(output) == len(words), output
-        assert len(set(output)) == 1, output                 # one line, five times: a begin, a refusal, a stop alike
-        assert _statuses(raw, call["id"]) == ["200"] * len(words), output
-        assert "screen" not in output[0].lower()
-        named = [line for line in _copy().splitlines() if call["id"] in line]     # the log-access copy, if kept
-        assert not [line for line in named if "screen" in line.lower()], named
-        copy = _lines("\n".join(line for line in named if "/alive" in line), call["id"])
-        assert len(set(copy)) <= 1, copy
+        assert [_status(line) for line in output] == ["404"], output
+        for _ in range(40):                                # the copy is written by a thread of its own, a moment later
+            copy = _alive_lines(_copy(), call["id"])
+            if copy:
+                break
+            time.sleep(0.5)
+        assert copy, "the log-access copy holds no line of this call: it is not kept, or not read"
+        assert [_status(line) for line in copy] == ["404"], copy
+        assert not [line for line in raw.splitlines() + _copy().splitlines() if "screen" in line.lower()
+                    and call["id"] in line]
         rows = psql("SELECT action FROM audit_logs WHERE timestamp >= '" + stamp + "' AND user_id IN ('"
                     + ada["id"] + "', '" + bob["id"] + "')")
         assert rows == "", rows
