@@ -327,3 +327,91 @@ def test_the_command_lists_a_pin_it_did_not_check_here(tmp_path, capsys):
     out = capsys.readouterr().out
     assert f"CVE-0000-0005: {_ARM} is for another architecture's image; not checked against this one" in out
     assert "every package version the VEX names for this image is in it (0 checked)" in out
+
+
+# --------------------------------------------------------------------------- every platform of a release
+
+_ARM64 = "?arch=aarch64&distro=alpine-3.24.4"
+
+
+def _written(tmp_path, vex: dict, **sboms: dict) -> list:
+    """The command's arguments for ``vex`` and each SBOM, written to files named after them."""
+    (tmp_path / "vex.json").write_text(json.dumps(vex), encoding="utf-8")
+    args = ["--vex", str(tmp_path / "vex.json")]
+    for name, sbom in sboms.items():
+        (tmp_path / f"{name}.json").write_text(json.dumps(sbom), encoding="utf-8")
+        args += ["--sbom", str(tmp_path / f"{name}.json")]
+    return args
+
+
+def test_a_pin_is_checked_against_every_image_given(tmp_path, capsys):
+    """The release gives both platforms' SBOMs: the arm64 pin is checked against the arm64 one, and an arm64 image
+    that moved on fails although the amd64 one, given first, cannot be checked. Mutation: only the first or only the
+    last SBOM read: caught, one by each order."""
+    amd64 = _spdx(f"pkg:apk/alpine/busybox@1.37.0-r35{_ALPINE}")
+    for arm_release, code in (("r32", 0), ("r35", 1)):
+        arm64 = _spdx(f"pkg:apk/alpine/busybox@1.37.0-{arm_release}{_ARM64}")
+        for sboms in ({"amd64": amd64, "arm64": arm64}, {"arm64": arm64, "amd64": amd64}):
+            assert _CHECK.main(_written(tmp_path, _arm_vex(), **sboms)) == code, (arm_release, list(sboms))
+            out = capsys.readouterr().out
+            assert ("::error" in out) is bool(code)
+            if code:
+                assert "arm64.json" in out and "pkg:apk/alpine/busybox@1.37.0-r35" in out
+
+
+def test_a_pin_for_an_architecture_no_image_given_has_is_refused(tmp_path, capsys):
+    """Given more than one image, a statement none of them could be checked for is bound to a platform the release
+    does not ship. One image alone says only that it is another's. Mutation: the last check dropped: caught."""
+    vex = {"statements": [_statement("CVE-0000-0005", "pkg:apk/alpine/busybox@1.37.0-r32?arch=s390x")]}
+    amd64 = _spdx(f"pkg:apk/alpine/busybox@1.37.0-r35{_ALPINE}")
+    arm64 = _spdx(f"pkg:apk/alpine/busybox@1.37.0-r32{_ARM64}")
+    assert _CHECK.main(_written(tmp_path, vex, amd64=amd64)) == 0
+    capsys.readouterr()
+    assert _CHECK.main(_written(tmp_path, vex, amd64=amd64, arm64=arm64)) == 1
+    out = capsys.readouterr().out
+    assert "::error" in out and "arch=s390x" in out and "none of the images" in out
+
+
+def test_warning_only_names_the_same_and_goes_on_but_never_past_an_sbom_it_cannot_read(tmp_path, capsys):
+    """--warn-only, for the run of a tag already made: the same words as warnings, exit 0. An SBOM that cannot be
+    read, or lists nothing, still fails: it is a file the release publishes. Mutation: --warn-only answering 0 for
+    those too, or printing nothing: caught."""
+    arm64 = _spdx(f"pkg:apk/alpine/busybox@1.37.0-r35{_ARM64}")
+    args = _written(tmp_path, _arm_vex(), arm64=arm64)
+    assert _CHECK.main(args) == 1
+    refused = capsys.readouterr().out
+    assert _CHECK.main(args + ["--warn-only"]) == 0
+    warned = capsys.readouterr().out
+    assert "::warning" in warned and "::error" not in warned
+    assert refused.strip() and refused.strip().replace("::error", "::warning") in warned
+    assert "every package version" not in warned
+    assert _CHECK.main(_written(tmp_path, _arm_vex(), arm64=_spdx()) + ["--warn-only"]) == 2
+    assert _CHECK.main(args + ["--sbom", str(tmp_path / "missing.json"), "--warn-only"]) == 2
+
+
+def test_the_release_checks_the_vex_against_both_platforms_before_it_scans_them():
+    """In release.yml: after both SBOMs are written, before either scan, with both files. A practice run (dispatched)
+    fails on a statement that fits neither; the run of a tag warns, since failing there spends the version number on
+    a statement that suppresses nothing. Mutation: one SBOM left out, the flag given to both or to neither, the step
+    moved behind a scan: caught."""
+    import yaml
+
+    release = yaml.safe_load((_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8"))
+    steps = release["jobs"]["build"]["steps"]
+    names = [step.get("name") for step in steps]
+    check = steps[names.index("Check the VEX against each platform's packages")]
+    at = names.index(check["name"])
+    for platform in ("amd64", "arm64"):
+        sbom = steps[names.index(f"Generate the SPDX SBOM ({platform})")]
+        assert names.index(sbom["name"]) < at < names.index(f"Scan the exact staged image ({platform})")
+        written = sbom["with"]["output-file"]
+        assert written == "dockvault-${{ steps.publish_gate.outputs.tag }}-" + platform + ".spdx.json"
+        assert f'--sbom "dockvault-${{TAG}}-{platform}.spdx.json"' in check["run"]
+    assert check["env"] == {"TAG": "${{ steps.publish_gate.outputs.tag }}",
+                            "PRACTICE": "${{ github.event_name == 'workflow_dispatch' }}"}
+    assert "python3 .github/scripts/check_vex_sbom.py" in check["run"]
+    assert "--vex security/vex.openvex.json" in check["run"]
+    assert 'if [ "$PRACTICE" != true ]; then mode+=(--warn-only); fi' in check["run"]
+    assert '"${mode[@]}"' in check["run"] and check["run"].count("--warn-only") == 1
+    assert "set -euo pipefail" in check["run"] and "|| true" not in check["run"]
+    assert "continue-on-error" not in check and "if" not in check

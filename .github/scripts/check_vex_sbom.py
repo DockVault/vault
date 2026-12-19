@@ -20,6 +20,11 @@ listed as not checked there. A subcomponent without a version pins nothing and i
 status 0 when every pinned version this image can be checked for is in it, 1 when one is not, 2 when
 the input cannot be read.
 
+`--sbom` may be given once for each platform's image, as the release does: each is checked on its own,
+and a pin none of them could be checked for is then refused too, since it names an architecture the
+release has no image for. `--warn-only` prints what would be refused as warnings and exits 0, for the run
+of a tag that is already made; input that cannot be read still exits 2.
+
 Stdlib only, like the rest of the release scripts.
 """
 
@@ -195,26 +200,46 @@ def _load(path: Path, what: str) -> dict:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
     parser.add_argument("--vex", type=Path, required=True)
-    parser.add_argument("--sbom", type=Path, required=True)
+    parser.add_argument("--sbom", type=Path, required=True, action="append",
+                        help="the image's SBOM; once for each platform's image")
+    parser.add_argument("--warn-only", action="store_true",
+                        help="print what would be refused as warnings, and exit 0")
     args = parser.parse_args(argv)
     try:
         vex = _load(args.vex, "VEX document")
-        sbom = _load(args.sbom, "SBOM")
-        stale = stale_pins(vex, sbom)
+        pins = vex_pins(vex)
+        images = []
+        for path in args.sbom:
+            sbom = _load(path, "SBOM")
+            images.append((path, sbom_architectures(sbom), stale_pins(vex, sbom)))
     except CheckError as exc:
         print(f"::error::{exc}")
         return 2
-    for item in stale:
-        print(f"::error file={VEX_TEMPLATE}::{explain(item)}")
-    if stale:
-        return 1
-    architectures = sbom_architectures(sbom)
-    pins = vex_pins(vex)
-    elsewhere = [(v, purl) for v, purl, package in pins if other_platform(purl, package, architectures)]
-    for vulnerability, purl in elsewhere:
-        print(f"{vulnerability}: {purl} is for another architecture's image; not checked against this one")
-    print(f"every package version the VEX names for this image is in it ({len(pins) - len(elsewhere)} checked)")
-    return 0
+    level = "warning" if args.warn_only else "error"
+    several = len(images) > 1
+    refused = False
+    unchecked = {(vulnerability, purl) for vulnerability, purl, _ in pins}
+    for path, architectures, stale in images:
+        where = f"{path.name}: " if several else ""
+        for item in stale:
+            print(f"::{level} file={VEX_TEMPLATE}::{where}{explain(item)}")
+        elsewhere = [(v, purl) for v, purl, package in pins if other_platform(purl, package, architectures)]
+        unchecked &= set(elsewhere)
+        if stale:
+            refused = True
+            continue
+        for vulnerability, purl in elsewhere:
+            print(f"{where}{vulnerability}: {purl} is for another architecture's image; "
+                  "not checked against this one")
+        print(f"{where}every package version the VEX names for this image is in it "
+              f"({len(pins) - len(elsewhere)} checked)")
+    if several:
+        for vulnerability, purl in sorted(unchecked):
+            refused = True
+            print(f"::{level} file={VEX_TEMPLATE}::{vulnerability} is bound to {purl}, an architecture none of "
+                  f"the images has, so the statement suppresses nothing. Remove it from {VEX_TEMPLATE}, its entry "
+                  f"in {CONTRACT_TEST} and its paragraph in {EVIDENCE}.")
+    return 1 if refused and not args.warn_only else 0
 
 
 if __name__ == "__main__":

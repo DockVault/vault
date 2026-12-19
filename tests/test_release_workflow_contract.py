@@ -355,6 +355,7 @@ def test_publication_is_serial_and_scan_auth_push_release_order_is_fail_closed()
         publish.index("Load each platform for scanning"),
         publish.index("Generate the SPDX SBOM (amd64)"),
         publish.index("Generate the SPDX SBOM (arm64)"),
+        publish.index("Check the VEX against each platform's packages"),
         publish.index("Render the revision-bound scan VEX for each platform"),
         publish.index("Scan the exact staged image (amd64)"),
         publish.index("Scan the exact staged image (arm64)"),

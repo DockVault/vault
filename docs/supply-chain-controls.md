@@ -224,6 +224,12 @@ template, its entry in `tests/test_supply_chain_contract.py`, and its paragraph 
 from all three, or, if the new version is still affected and the reasoning still holds, reviewed
 again and its version changed in all three.
 
+That scan builds the amd64 image alone. The release workflow runs the same check against both
+platforms' SBOMs before it scans either image, and refuses besides a statement bound to an architecture
+neither image has. A practice run of it fails there, before the tag is made. The run of a tag prints the
+same as warnings and goes on: a statement the images have moved past hides nothing from the scans, and a
+tag that is made cannot be moved.
+
 The four statements of December 2026 are bound to one platform. BusyBox 1.37.0-r32 has four High
 findings. Its shell, ash, has a heap overflow in field splitting (`CVE-2026-38754`, fixed in r33)
 and one in command evaluation (`CVE-2026-38755`, fixed in r35). Its awk has a use-after-free in

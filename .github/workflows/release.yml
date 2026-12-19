@@ -283,6 +283,26 @@ jobs:
           upload-artifact: true
           upload-release-assets: false
 
+      # Each reviewed VEX statement names exact package versions, some for one platform only. One the
+      # images have moved past suppresses nothing (the scans below still see every finding) and only
+      # misleads whoever reads the published document. A practice run fails on it, so it is removed, or
+      # reviewed again, before the tag is made. The run of a tag warns: the tag cannot be moved, so
+      # failing there would spend the version number on a statement that does nothing.
+      - name: Check the VEX against each platform's packages
+        shell: bash
+        env:
+          TAG: ${{ steps.publish_gate.outputs.tag }}
+          PRACTICE: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          set -euo pipefail
+          mode=()
+          if [ "$PRACTICE" != true ]; then mode+=(--warn-only); fi
+          python3 .github/scripts/check_vex_sbom.py \
+            --vex security/vex.openvex.json \
+            --sbom "dockvault-${TAG}-amd64.spdx.json" \
+            --sbom "dockvault-${TAG}-arm64.spdx.json" \
+            "${mode[@]}"
+
       - name: Render the revision-bound scan VEX for each platform
         shell: bash
         env:
