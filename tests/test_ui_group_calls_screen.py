@@ -297,7 +297,7 @@ def test_showing_a_screen_turned_on_after_the_call_began_with_no_picture_is_refu
     """Video calls and showing a screen are both off as ada and bob start a call: its picture lines only receive (the
     vault refuses one that sends). Showing a screen is then turned on, and her page learns it. Her Share tells her to
     leave and join again: a screen put on those lines would reach nobody. She is not asked which screen, and the call
-    shows nobody sharing."""
+    shows nobody sharing. Bob, who offered the connection, is refused alike while his offer is not answered yet."""
     ada, bob, _ = trio
     title, _ = _team(trio)
     errors = []
@@ -327,6 +327,20 @@ def test_showing_a_screen_turned_on_after_the_call_began_with_no_picture_is_refu
         _toast(a, "Showing a screen was turned on after this call began: leave and join again to show one.")
         assert a.evaluate("() => window.__asked") == 0
         assert a.evaluate("() => window.GroupCalls._state.call.sharing") is False
+        # Bob joined, so he offered the connection, with a picture line that only receives; pressed as if that offer
+        # were not answered yet, his Share is refused alike: the answer keeps the line as offered.
+        b.wait_for_function("() => window.GroupCalls._state.config.screen_share === true", timeout=25000)
+        assert b.evaluate("() => Array.from(window.GroupCalls._state.call.people.values()).every((p) => p.offerer)")
+        b.evaluate("""() => window.GroupCalls._state.call.people.forEach((p) => {
+            const t = p.pc.getTransceivers().find((x) => x.receiver.track && x.receiver.track.kind === 'video');
+            Object.defineProperty(t, 'currentDirection', { get: () => null, configurable: true });
+            p.connected = false;
+        })""")
+        expect(_share_button(b)).to_be_visible(timeout=10000)
+        _share_button(b).click()
+        _toast(b, "Showing a screen was turned on after this call began: leave and join again to show one.")
+        assert b.evaluate("() => window.__asked") == 0
+        assert b.evaluate("() => window.GroupCalls._state.call.sharing") is False
     finally:
         _set_screen_share(admin, True)
         _set_call_video(admin, True)
