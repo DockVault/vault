@@ -67,6 +67,14 @@ def chain_started():
     assert ok, "the audit chain never started"
 
 
+@pytest.fixture(scope="module")
+def asker(admin, chain_started):
+    """The administrator who asks in these tests: one of their own, so its step-ups are not used up (ten an account
+    in five minutes) by the tests before these that confirm as the session's administrator."""
+    with second_admin(admin) as (account, client):
+        yield client, account["_username"], account["_password"]
+
+
 def test_a_user_and_no_session_are_refused(temp_user_client, anon):
     for client, status in ((temp_user_client, 403), (anon, 401)):
         assert client.get("/settings/value-removals").status_code == status
@@ -75,27 +83,26 @@ def test_a_user_and_no_session_are_refused(temp_user_client, anon):
         assert client.post(f"/settings/value-removals/{uuid.uuid4()}/cancel").status_code == status
 
 
-def test_a_removal_asks_for_the_password_is_listed_and_any_administrator_cancels_it(admin, admin_creds,
-                                                                                 levels_restored):
+def test_a_removal_asks_for_the_password_is_listed_and_any_administrator_cancels_it(admin, asker, levels_restored):
+    asking, me, password = asker
     store(dict(FULL))
-    full = admin.post("/settings/value-removals/preview")
+    full = asking.post("/settings/value-removals/preview")
     assert full.status_code == 200 and full.json()["kinds"] == [], full.text
-    r = admin.post("/settings/value-removals", json={"levels": full.json()["levels"]},
-                   headers={"X-Second-Factor": _receipt(admin, admin_creds["password"])})
+    r = asking.post("/settings/value-removals", json={"levels": full.json()["levels"]},
+                   headers={"X-Second-Factor": _receipt(asking, password)})
     assert r.status_code == 400 and "nothing to remove" in r.json()["detail"], r.text
     store(dict(FULL, ip="shortened", user_agent="none"))
-    p = admin.post("/settings/value-removals/preview")
+    p = asking.post("/settings/value-removals/preview")
     assert p.status_code == 200, p.text
     out = p.json()
     assert {k["key"]: k["level"] for k in out["kinds"]} == {"ip": "shortened", "user_agent": "none"}
     assert out["rows"] > 0 and out["delay_days"] >= 1
     shown = {"levels": out["levels"]}
-    r = admin.post("/settings/value-removals", json=shown)
+    r = asking.post("/settings/value-removals", json=shown)
     assert r.status_code == 403 and r.json()["detail"]["action"] == ACTION, r.text
-    me = admin_creds["username"]
     told = _notices(me, ASKED, me + " asked")
-    r = admin.post("/settings/value-removals", json=shown,
-                   headers={"X-Second-Factor": _receipt(admin, admin_creds["password"])})
+    r = asking.post("/settings/value-removals", json=shown,
+                   headers={"X-Second-Factor": _receipt(asking, password)})
     assert r.status_code == 200, r.text
     asked = r.json()["request"]
     try:
@@ -106,10 +113,10 @@ def test_a_removal_asks_for_the_password_is_listed_and_any_administrator_cancels
         assert seal == f"removal|none|{asked['id']}"
         assert psql("SELECT count(*) FROM audit_logs WHERE action = 'audit_values_removal_requested' "
                     f"AND resource_id = '{asked['id']}'") == "1"
-        listed = admin.get("/settings/value-removals").json()
+        listed = asking.get("/settings/value-removals").json()
         assert listed["requests"][0]["id"] == asked["id"] and listed["requests"][0]["status"] == "pending"
-        again = admin.post("/settings/value-removals", json=shown,
-                           headers={"X-Second-Factor": _receipt(admin, admin_creds["password"])})
+        again = asking.post("/settings/value-removals", json=shown,
+                           headers={"X-Second-Factor": _receipt(asking, password)})
         assert again.status_code == 400 and "already waiting" in again.json()["detail"]
         with second_admin(admin) as (account, client):
             c = client.post(f"/settings/value-removals/{asked['id']}/cancel")
@@ -127,22 +134,23 @@ def test_a_removal_asks_for_the_password_is_listed_and_any_administrator_cancels
         admin.post(f"/settings/value-removals/{asked['id']}/cancel")
 
 
-def test_a_level_changed_since_the_preview_is_refused_and_nothing_is_asked_for(admin, admin_creds, levels_restored):
+def test_a_level_changed_since_the_preview_is_refused_and_nothing_is_asked_for(admin, asker, levels_restored):
+    asking, _, password = asker
     store(dict(FULL, ip="shortened"))
-    shown = admin.post("/settings/value-removals/preview").json()["levels"]
+    shown = asking.post("/settings/value-removals/preview").json()["levels"]
     assert shown["ip"] == "shortened"
     store(dict(FULL, ip="none"))                 # another administrator, meanwhile
     count = psql("SELECT count(*) FROM audit_value_removals")
     seals = psql("SELECT count(*) FROM audit_seals WHERE kind = 'request'")
     try:
-        r = admin.post("/settings/value-removals", json={"levels": shown},
-                       headers={"X-Second-Factor": _receipt(admin, admin_creds["password"])})
+        r = asking.post("/settings/value-removals", json={"levels": shown},
+                       headers={"X-Second-Factor": _receipt(asking, password)})
         assert r.status_code == 409 and r.json()["reason"] == "levels-changed", r.text
         assert "changed since the preview" in r.json()["detail"]
         assert psql("SELECT count(*) FROM audit_value_removals") == count
         assert psql("SELECT count(*) FROM audit_seals WHERE kind = 'request'") == seals
         # A body that does not name each kind is refused before the password is asked for.
-        bad = admin.post("/settings/value-removals", json={"levels": {"ip": "none"}})
+        bad = asking.post("/settings/value-removals", json={"levels": {"ip": "none"}})
         assert bad.status_code == 400 and "each kind" in bad.json()["detail"], bad.text
     finally:
         # Never one left waiting on the stack, whatever went wrong above.
