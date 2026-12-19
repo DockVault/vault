@@ -1291,6 +1291,26 @@ def _wait_for(check, what, seconds=5):
     raise AssertionError(what)
 
 
+def test_each_lanes_sends_count_against_that_lanes_own_cap_of_late_sends(lanes, monkeypatch):
+    w = lanes
+    for who in (w.bob, w.cy):
+        _device(w, who)
+    seen, done = {}, threading.Semaphore(0)
+
+    def send(sub, body, **kw):
+        seen[json.loads(body.decode("utf-8"))["kind"]] = getattr(wp._here, "lane", None)
+        done.release()
+        return wp.SENT
+
+    monkeypatch.setattr(wp, "send", send)
+    pn.later(pn.Job(pn.MESSAGE, str(w.cid), str(w.ada), (str(w.bob),)))
+    pn.later(pn.Job(pn.RING, str(w.cid), str(w.ada), (str(w.bob),), call_id=str(uuid.uuid4())))
+    pn.later(pn.Job(pn.GROUP_MISSED, str(w.gid), str(w.ada), (str(w.cy),), call_id=str(uuid.uuid4())))
+    for _ in range(3):
+        assert done.acquire(timeout=5)
+    assert seen == {"message": "messages", "ring": "rings", "group_missed": "calls"}
+
+
 def test_stopping_the_lanes_sends_what_they_hold_and_waits_for_their_threads(lanes, monkeypatch):
     w = lanes
     browser, _, _ = _device(w, w.bob)

@@ -83,7 +83,8 @@ FAILED = "failed"        # the service did not take it now (time, network, 5xx):
 BUSY = "busy"            # 429: the service asks the vault to wait (``answer["retry_after"]``); keep the subscription
 RETRY_AFTER_MOST = 3600  # a wait the service asks for, at most an hour
 # Sends still waiting on a name's lookup or the network after their caller stopped waiting; no new one starts while
-# this many are, so a resolver that hangs cannot pile up threads.
+# this many are, so a resolver that hangs cannot pile up threads. Counted for each lane of notices on its own
+# (in_lane): a lane whose sends all hang never stops another's.
 SENDS_LATE_MOST = 8
 
 
@@ -340,7 +341,27 @@ def retry_after(value, now: Optional[float] = None) -> Optional[int]:
     return int(min(max(wait, 0), RETRY_AFTER_MOST))
 
 
-_late = threading.BoundedSemaphore(SENDS_LATE_MOST)
+_late = threading.BoundedSemaphore(SENDS_LATE_MOST)      # the sends of a thread outside any lane
+_lane_late: dict = {}                                     # a lane's name -> its own cap
+_lane_late_lock = threading.Lock()
+_here = threading.local()
+
+
+def in_lane(name: str) -> None:
+    """The sends this thread makes from now on count against the cap of late sends of the lane ``name`` (a thread of
+    the notices' lanes says so once, as it starts)."""
+    _here.lane = name
+
+
+def _late_cap() -> threading.BoundedSemaphore:
+    name = getattr(_here, "lane", None)
+    if not name:
+        return _late
+    with _lane_late_lock:
+        cap = _lane_late.get(name)
+        if cap is None:
+            cap = _lane_late[name] = threading.BoundedSemaphore(SENDS_LATE_MOST)
+        return cap
 
 
 def send(sub: Subscription, notice: bytes, *, ttl: int, urgency: str = "normal", private_key=None,
@@ -370,8 +391,9 @@ def send(sub: Subscription, notice: bytes, *, ttl: int, urgency: str = "normal",
     request.add_header("Authorization", auth_header)
     request.add_header("User-Agent", USER_AGENT)
     deadline = time.monotonic() + timeout
-    if not _late.acquire(blocking=False):
-        return FAILED                   # too many sends still waiting on a lookup or the network
+    late = _late_cap()
+    if not late.acquire(blocking=False):
+        return FAILED                   # too many sends of this lane still waiting on a lookup or the network
     box: dict = {}
 
     def run():
@@ -380,7 +402,7 @@ def send(sub: Subscription, notice: bytes, *, ttl: int, urgency: str = "normal",
         except Exception:  # noqa: BLE001 -- never raises
             box["outcome"] = FAILED
         finally:
-            _late.release()
+            late.release()
 
     # The post runs on a thread of its own, so a name whose lookup hangs (the system's resolver has no deadline)
     # costs the caller no more than ``timeout``; the thread ends by itself, and its result is dropped.

@@ -122,8 +122,9 @@ never written anywhere or logged.
 - at send time the name must resolve to public addresses only, checked again as the connection is made (so a name
   that changes its answer between the check and the connection is refused), the connection follows no redirect (a 3xx
   deletes the device), the whole send ends within 8 seconds, the lookups of the name included (they run on a thread
-  of their own, so one that hangs costs no more; nothing is posted once the time is up), and at most 4 KB of the
-  answer is read. This is the same connection the single sign-on client uses (app/services/oidc_client.py).
+  of their own, so one that hangs costs no more; nothing is posted once the time is up; while eight of a lane's sends
+  still wait on a lookup or the network, that lane starts no new one, and each lane counts its own, so a hanging
+  service for a big group never stops an incoming call's send), and at most 4 KB of the answer is read. This is the same connection the single sign-on client uses (app/services/oidc_client.py).
 - behind an HTTPS proxy named in the environment (`HTTPS_PROXY`), the connection is to the proxy, which looks the
   service's name up itself; the server still looks it up first and refuses a private answer, so it must be able to
   resolve those names.

@@ -908,7 +908,8 @@ def _lane_size(name: str) -> tuple:
     return QUEUE_SIZE, WORKERS
 
 
-def _worker(lane: queue.Queue) -> None:
+def _worker(lane: queue.Queue, name: str = "") -> None:
+    web_push.in_lane(name)
     while True:
         job = lane.get()
         if job is _STOP:
@@ -931,7 +932,7 @@ def _lane(name: str) -> queue.Queue:
         if lane is None:
             size, workers = _lane_size(name)
             lane = queue.Queue(maxsize=size)
-            threads = [threading.Thread(target=_worker, args=(lane,), name=f"push-{name}-{n}", daemon=True)
+            threads = [threading.Thread(target=_worker, args=(lane, name), name=f"push-{name}-{n}", daemon=True)
                        for n in range(workers)]
             for t in threads:
                 t.start()

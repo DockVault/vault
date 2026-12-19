@@ -290,6 +290,31 @@ def test_no_new_send_starts_while_too_many_still_wait_on_the_network(monkeypatch
     assert looked == []
 
 
+def test_a_lane_whose_sends_all_wait_on_the_network_never_stops_another_lanes_send(tmp_path, monkeypatch):
+    """Each lane of notices counts its late sends on its own: the messages' lane with every place taken (a slow push
+    service for a big group) refuses its own new send, and an incoming call's send in its own lane still goes."""
+    import threading
+    monkeypatch.setattr(wp, "_lane_late", {"messages": threading.BoundedSemaphore(1)})
+    assert wp._lane_late["messages"].acquire(blocking=False)
+    out = {}
+
+    def in_lane(name):
+        wp.in_lane(name)
+        out[name] = wp.send(_sub(Browser(), f"ok/{name}"), _notice(), ttl=60)
+
+    try:
+        with push_service(tmp_path, monkeypatch) as service:
+            for name in ("messages", "rings"):
+                t = threading.Thread(target=in_lane, args=(name,))
+                t.start()
+                t.join(15)
+    finally:
+        wp._lane_late["messages"].release()
+    assert out == {"messages": wp.FAILED, "rings": wp.SENT}
+    assert [r["path"] for r in service.requests] == ["/ok/rings"]
+    assert getattr(wp._here, "lane", None) is None                 # the test's own thread is in no lane
+
+
 def test_a_redirect_is_never_followed_and_drops_the_address(tmp_path, monkeypatch):
     with push_service(tmp_path, monkeypatch) as service:
         assert wp.send(_sub(Browser(), "redirect/x"), _notice(), ttl=60) == wp.REFUSED
