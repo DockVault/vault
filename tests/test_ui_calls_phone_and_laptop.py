@@ -5,7 +5,8 @@ touch, held upright or sideways:
   * pressing the microphone or camera button leaves the call's window as it is, the same window, never faded: a
     window made anew fades in from nothing, and the chat behind showed through at each press;
   * the call's time is the same on both sides, counted from when the vault noted the call answered (a group call:
-    begun), whatever each device's own clock says and however long each took to connect or to join;
+    begun), whatever each device's own clock says and however long each took to connect or to join, also once a
+    device's clock is set right between two calls;
   * a phone held upright asks for its camera by height only, in no shape (asked for a wide picture, it cuts its upright
     one to a wide one, which looks zoomed in); its upright picture is shown whole on the laptop;
   * a phone held sideways sees a screen shown from the laptop whole and large, with nothing of the call over it;
@@ -79,6 +80,20 @@ CLOCK_AHEAD = """(() => {
     const real = Date.now.bind(Date);
     Date.now = () => real() + 2600;
 })();"""
+
+# This device's own clock, off by window.__shift ms: 3 s behind until a test sets it right.
+CLOCK_SET_LATER = """(() => {
+    window.__shift = -3000;
+    const real = Date.now.bind(Date);
+    Date.now = () => real() + window.__shift;
+})();"""
+
+# The device's clock set right (as a phone does when its network tells it the time), and how long a reading of the
+# vault's clock counts on the page shortened from two minutes to two seconds, so the test need not wait as long.
+SET_RIGHT = """(where) => {
+    window.__shift = 0;
+    (where === 'group' ? window.GroupCalls : window.Calls)._state.clockWindowMs = 2000;
+}"""
 
 # Watches the call's window from now on, frame by frame: the least opacity it shows, and whether it stays the same one.
 WATCH = """(selector) => {
@@ -271,6 +286,31 @@ def test_both_sides_show_the_same_call_time_whatever_their_clocks_and_connection
     assert errors == [], errors
 
 
+def test_a_clock_set_right_after_a_call_shows_the_same_call_time_in_the_next(media_browser, pair):  # noqa: F811
+    """bob's phone's clock runs 3 s behind in a first call, then is set right. In the next call, both sides show the
+    same call time: the page keeps the vault's clock as read over its last two minutes (shortened here), so the
+    readings from before the step count no more."""
+    ada, bob = pair
+    _conversation(bob, ada)
+    errors = []
+    a = _page(media_browser, ada, errors)
+    b = _page(media_browser, bob, errors, PHONE_UPRIGHT, (CLOCK_SET_LATER,))
+    _video_call(a, b, bob)
+    _connected(a)
+    _connected(b)
+    a.locator(".call-stage").get_by_role("button", name="Leave").click()
+    expect(b.locator(".call-stage")).to_have_count(0, timeout=10000)
+    b.evaluate(SET_RIGHT, "two")
+    b.wait_for_timeout(3000)
+    since = _video_call(a, b, bob)
+    _connected(a)
+    _connected(b)
+    _same_time([(a, "#call-status"), (b, "#call-status")], since)
+    a.locator(".call-stage").get_by_role("button", name="Leave").click()
+    expect(b.locator(".call-stage")).to_have_count(0, timeout=10000)
+    assert errors == [], errors
+
+
 def test_a_phone_held_upright_asks_for_its_camera_in_no_shape_and_is_shown_whole(media_browser, pair):  # noqa: F811
     ada, bob = pair
     _conversation(bob, ada)
@@ -435,6 +475,25 @@ def test_everyone_in_a_group_call_sees_the_same_call_time(browsers, trio):  # no
     a, b, since = _group(browsers, trio, errors, PHONE_UPRIGHT, (CLOCK_AHEAD,))
     # The phone joins 4 s after the call began.
     a.wait_for_timeout(4000)
+    _join(b)
+    _connected_within([a, b], 30)
+    _same_time([(a, ".group-call-stage .call-top-status"), (b, ".group-call-stage .call-top-status")], since)
+    for page in (a, b):
+        page.locator(".group-call-stage").get_by_role("button", name="Leave the call").click()
+    assert errors == [], errors
+
+
+def test_a_clock_set_right_between_two_joins_shows_the_same_group_call_time(browsers, trio):  # noqa: F811
+    """As between two: bob's phone joins with its clock 3 s behind, leaves, its clock is set right, and it joins
+    again; everyone shows the same call time."""
+    errors = []
+    a, b, since = _group(browsers, trio, errors, PHONE_UPRIGHT, (CLOCK_SET_LATER,))
+    _join(b)
+    _connected_within([a, b], 30)
+    b.locator(".group-call-stage").get_by_role("button", name="Leave the call").click()
+    expect(b.locator(".group-call-stage")).to_have_count(0, timeout=10000)
+    b.evaluate(SET_RIGHT, "group")
+    b.wait_for_timeout(3000)
     _join(b)
     _connected_within([a, b], 30)
     _same_time([(a, ".group-call-stage .call-top-status"), (b, ".group-call-stage .call-top-status")], since)

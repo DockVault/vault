@@ -82,6 +82,8 @@
         cards: new Map(),           // conversation id -> {call} as last read
         config: null,
         vaultAhead: null,           // how far the vault's clock is ahead of this page's (ms), as best known
+        vaultReadings: [],          // the readings it is known from: { at: this page's steady clock, ahead }
+        clockWindowMs: 120000,      // how long a reading counts
     };
 
     // ------------------------------------------------------------------ small helpers
@@ -158,7 +160,10 @@
     }
 
     // The vault's clock: each call record it sends says what its clock read as it was written. A record takes a moment
-    // to arrive, so the largest difference seen is the closest to the true one.
+    // to arrive, so the largest difference seen is the closest to the true one: the largest of the readings of the
+    // last two minutes (clockWindowMs), by this page's own steady clock, and at least the latest. Older readings are
+    // let go, so a clock stepped since (the vault's set back, or this device's set forward) counts no more once the
+    // page has read it again for that long; a call reads it at each of its records.
     function vaultMs(iso) {
         const d = !iso ? null : (typeof parseServerTime === 'function' ? parseServerTime(iso) : new Date(iso));
         const ms = d ? d.getTime() : NaN;
@@ -169,8 +174,11 @@
         if (!info) return;
         const now = vaultMs(info.now);
         if (now !== null) {
-            const ahead = now - Date.now();
-            if (G.vaultAhead === null || ahead > G.vaultAhead) G.vaultAhead = ahead;
+            const at = performance.now();
+            G.vaultReadings.push({ at, ahead: now - Date.now() });
+            const last = G.vaultReadings.length - 1;
+            G.vaultReadings = G.vaultReadings.filter((r, i) => i === last || at - r.at <= G.clockWindowMs);
+            G.vaultAhead = Math.max(...G.vaultReadings.map((r) => r.ahead));
         }
         const begun = vaultMs(info.created_at);
         if (call && begun !== null && String(info.id) === String(call.id)) call.begunAt = begun;

@@ -45,6 +45,8 @@
         focusBefore: null,     // where the focus was before the call filled the window
         lastOutside: null,     // the last element focused outside the call and its cards
         vaultAhead: null,      // how far the vault's clock is ahead of this page's (ms), as best known
+        vaultReadings: [],     // the readings it is known from: { at: this page's steady clock, ahead }
+        clockWindowMs: 120000, // how long a reading counts
     };
 
     // The focus a full-window call gives back: the last place focused outside the call (not the Accept button of
@@ -108,7 +110,10 @@
     }
 
     // The vault's clock: each call record it sends says what its clock read as it was written. A record takes a moment
-    // to arrive, so the largest difference seen is the closest to the true one.
+    // to arrive, so the largest difference seen is the closest to the true one: the largest of the readings of the
+    // last two minutes (clockWindowMs), by this page's own steady clock, and at least the latest. Older readings are
+    // let go, so a clock stepped since (the vault's set back, or this device's set forward) counts no more once the
+    // page has read it again for that long; a call reads it at each of its records.
     function vaultMs(iso) {
         const d = !iso ? null : (typeof parseServerTime === 'function' ? parseServerTime(iso) : new Date(iso));
         const ms = d ? d.getTime() : NaN;
@@ -119,8 +124,11 @@
         if (!info) return;
         const now = vaultMs(info.now);
         if (now !== null) {
-            const ahead = now - Date.now();
-            if (C.vaultAhead === null || ahead > C.vaultAhead) C.vaultAhead = ahead;
+            const at = performance.now();
+            C.vaultReadings.push({ at, ahead: now - Date.now() });
+            const last = C.vaultReadings.length - 1;
+            C.vaultReadings = C.vaultReadings.filter((r, i) => i === last || at - r.at <= C.clockWindowMs);
+            C.vaultAhead = Math.max(...C.vaultReadings.map((r) => r.ahead));
         }
         const answered = vaultMs(info.answered_at);
         if (call && answered !== null) call.answeredAt = answered;
