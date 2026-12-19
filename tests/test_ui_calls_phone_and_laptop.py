@@ -3,7 +3,8 @@
 touch, held upright or sideways:
 
   * pressing the microphone or camera button leaves the call's window as it is, the same window, never faded: a
-    window made anew fades in from nothing, and the chat behind showed through at each press;
+    window made anew fades in from nothing, and the chat behind showed through at each press; opened again from the
+    small window, it is a new window and fades in once;
   * the call's time is the same on both sides, counted from when the vault noted the call answered (a group call:
     begun), whatever each device's own clock says and however long each took to connect or to join, also once a
     device's clock is set right between two calls;
@@ -257,9 +258,18 @@ def test_pressing_the_microphone_or_camera_leaves_the_call_window_as_it_is(media
     for button in ("Mute", "Unmute"):
         seen = _press_and_watch(a, ".call-mini", button)
         assert seen == {"same": True, "least": 1}, (button, seen)
-    # Opening it again still fades it in once (a new window).
+    # Opening it again fades it in once: a new window, not the small one's, that fades in from nothing.
+    a.evaluate(WATCH, ".call-stage")
+    a.evaluate("() => { window.__fades = 0; document.addEventListener('animationstart', (e) => {"
+               " if (e.animationName === 'call-in' && e.target.matches('.call-stage')) window.__fades += 1;"
+               " }, true); }")
     a.locator(".call-mini").get_by_role("button", name="Open the call").click()
     expect(a.locator(".call-stage")).to_be_visible(timeout=5000)
+    a.wait_for_function("() => { const n = document.querySelector('.call-stage');"
+                        " return !!n && !n.getAnimations().length; }", timeout=5000)
+    a.wait_for_timeout(300)
+    seen = a.evaluate(WATCHED, ".call-stage")
+    assert seen["same"] is False and seen["least"] < 0.9 and a.evaluate("() => window.__fades") == 1, seen
     a.locator(".call-stage").get_by_role("button", name="Leave").click()
     expect(b.locator(".call-stage")).to_have_count(0, timeout=10000)
     assert errors == [], errors
