@@ -32871,6 +32871,22 @@ def _release_finished_cred_slots():
         print(f"⚠ credential-slot release backfill skipped: {e}")
 
 
+def _clear_kept_dates_under_standing_holds():
+    """The kept files and folders of every vault a hold stands on carry no purge time
+    (app/core/legal_holds.clear_kept_dates_under_standing_holds): an earlier release left one when a later hold was
+    placed, and the case could not open them. Only ever removes a date, never deletes anything; in one transaction.
+    Best-effort: never blocks boot (a row left dated is still kept; the next release or undo dates it again)."""
+    try:
+        from app.core import legal_holds
+        from app.core.database import get_db_context
+        with get_db_context() as db:
+            cleared = legal_holds.clear_kept_dates_under_standing_holds(db)
+        if cleared:
+            print(f"[OK] Took the purge date off {cleared} kept row(s) a standing legal hold keeps")
+    except Exception as e:  # noqa: BLE001 -- best-effort, never block boot
+        print(f"⚠ kept-row purge dates under standing holds not cleared: {type(e).__name__}")
+
+
 def _end_sessions_on_a_new_surface_mode():
     """At the first start that serves the administration another way (ADMIN_SURFACE): end every session
     (app/core/surface_mode.py). Never stops the start: a token made for the other way is refused either way."""
@@ -33487,6 +33503,7 @@ async def lifespan(app: FastAPI):
             _backfill_notelink_tokens()         # hash legacy plaintext note-link tokens at rest
             _relabel_name_index_keys()          # name-index-key rows: the label that names their bytes
             _release_finished_cred_slots()      # free cap slots of credentials finished before this upgrade
+            _clear_kept_dates_under_standing_holds()   # what a standing hold keeps carries no purge date
             _confirm_invited_addresses()        # once: addresses an invitation carried are confirmed for their accounts
             _settle_privileged_provider_only_accounts()   # an administrator flagged provider-only by an earlier release
             _add_name_uniqueness()  # after backfill so freshly-sealed name_bi values are indexed

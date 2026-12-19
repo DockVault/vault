@@ -752,9 +752,7 @@ def place_hold_only(db, placer, vault_ids: Iterable, *, purpose: str, legal_basi
                               placed_by_username=placer.username, placed_at=now, confirm_by_deadline=deadline))
         _audit(db, "hold_placed", case, actor=placer, vault_id=v.id,
                details={"confirm_by": _iso(deadline), "hold_only": True})
-    # What an earlier release kept of these vaults is kept again until this hold ends: its purge time goes, as an
-    # undo clears it, and the next release or lapse sets it again.
-    _set_kept_purge(db, [v.id for v in vaults], None)
+    clear_kept_dates(db, [v.id for v in vaults])
     for c in chats:
         db.add(ComplianceCaseScope(case_id=case.id, kind=c.kind, target_id=c.target_id))
     for person, why in people.items():
@@ -913,13 +911,40 @@ def _close_hold_only(db, case, *, by, by_name: str, reason: Optional[str], now: 
 
 
 def _set_kept_purge(db, vault_ids, when: Optional[datetime]) -> None:
-    """Show on the kept rows of vaults no hold stands on when they will be purged (or None: not, after an undo or
-    once a hold is placed on them again)."""
+    """Show on the kept rows of vaults no hold stands on when they will be purged (or None: not, after an undo)."""
     from app.core.models import HeldFile, HeldFolder
     for vid in vault_ids:
         for model in (HeldFile, HeldFolder):
             db.query(model).filter(model.vault_id == vid).update({model.purge_after: when},
                                                                  synchronize_session=False)
+
+
+def clear_kept_dates(db, vault_ids) -> int:
+    """Take the purge time off the kept files and folders of ``vault_ids``, vaults a hold now stands on: what an
+    earlier release dated is kept again until that hold ends, as after an undo, and the next release or lapse dates
+    it again. A kept row's date is what a case reads by (case_access), so a row the purge leaves must not carry a
+    passed one. Placing a hold and approving a case with a hold run this, and so does the start
+    (clear_kept_dates_under_standing_holds). It only ever removes a date and never deletes anything. The kept old
+    names carry no date. Returns how many rows lost one."""
+    from app.core.models import HeldFile, HeldFolder
+    ids = list(vault_ids)
+    if not ids:
+        return 0
+    return sum(db.query(model).filter(model.vault_id.in_(ids), model.purge_after.isnot(None))
+               .update({model.purge_after: None}, synchronize_session=False)
+               for model in (HeldFile, HeldFolder))
+
+
+def clear_kept_dates_under_standing_holds(db) -> int:
+    """At each start, in its turn and one transaction: the rule of clear_kept_dates over every vault a hold stands
+    on. A release before 0.40.0 left its dates on what it had kept when a later hold was placed on the vault; the
+    purge left those rows, but a case of the later hold could not open them once the date passed. This takes the
+    holds' turn, as placing a hold does, so no release dates a row between the read of the holds and the clearing.
+    It only ever removes a date and never deletes anything; a second run changes nothing. Going back is sound: an
+    earlier release also treats a kept row with no date as kept while a hold stands (its purge decides by the
+    vault's holds, its cases read a row with no date). Returns how many rows lost a date."""
+    take_turn(db, shared=False)
+    return clear_kept_dates(db, held_vault_ids(db))
 
 
 def release(db, case, *, by=None, reason: str, now: Optional[datetime] = None, tell_owners: bool = True) -> int:

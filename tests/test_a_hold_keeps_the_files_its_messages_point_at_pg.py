@@ -886,6 +886,45 @@ def test_a_file_an_earlier_release_dated_is_read_while_a_later_hold_keeps_it(hel
     assert (_kept(w, note), read()) == ("deleted", (1, 1))
 
 
+def test_the_start_takes_a_passed_date_off_what_a_standing_hold_keeps_and_leaves_every_other_date(held):
+    """As an earlier release left them: what a released hold kept of the room-wide vault (a file and a folder) still
+    dated though a later hold stands there, and what it kept of otto's vault dated with no hold standing. The start's
+    step takes the date off the first two only, deletes nothing, and a second run changes nothing."""
+    w = held
+    first = _approve(w, [], vaults=[w.rvault, w.outside])
+    with w.factory() as db:                  # confirmed, so its placer may place another hold on the vault later
+        assert legal_holds.confirm(db, db.get(m.ComplianceCase, first)) == 2
+        db.commit()
+    note, _blob = _store(w, w.rvault, w.ada, "note.txt")
+    _delete(w, w.ada, note)
+    with w.factory() as db:
+        svc = vs.VaultService(db, PermissionService(db))
+        drafts = svc.create_folder(w.rvault, "Drafts", _me(db, w.ada)).id
+        assert svc.delete_folder_tree(w.rvault, drafts, _me(db, w.ada)).folder_deleted
+    memo, _memo_blob = _store(w, w.outside, w.otto, "memo.txt")
+    _delete(w, w.otto, memo)
+    _release(w, first, purge_in=-timedelta(minutes=1))
+    _approve(w, [], vaults=[w.rvault])
+    passed = (legal_holds.utcnow() - timedelta(minutes=1)).replace(microsecond=0)
+    with w.engine.begin() as c:              # the dates an earlier release left on the room-wide vault's rows
+        for table, kept in (("held_files", note), ("held_folders", drafts), ("held_files", memo)):
+            c.execute(text(f"UPDATE {table} SET purge_after = :t WHERE id = :k"), {"t": passed, "k": kept})
+
+    def dates():
+        return tuple(_one(w, f"SELECT purge_after FROM {table} WHERE id = :k", k=kept)
+                     for table, kept in (("held_files", note), ("held_folders", drafts), ("held_files", memo)))
+
+    def rows():
+        return tuple(_one(w, f"SELECT count(*) FROM {t}") for t in ("held_files", "held_folders", "held_name_history"))
+    before = rows()
+    assert dates() == (passed, passed, passed)
+    for cleared in (2, 0):
+        with w.factory() as db:
+            assert legal_holds.clear_kept_dates_under_standing_holds(db) == cleared
+            db.commit()
+        assert (dates(), rows()) == ((None, None, passed), before)
+
+
 def test_a_release_undone_before_the_purge_keeps_the_file(held):
     w = held
     deck, blob, case = _kept_deck(w)

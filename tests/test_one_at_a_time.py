@@ -131,7 +131,8 @@ def test_the_start_reads_the_mark_before_its_wait_so_that_an_unreadable_one_is_t
 
 ONCE = {"init_db", "_run_lightweight_migrations", "_rehash_plaintext_session_tokens", "_backfill_note_content",
         "_backfill_encrypted_names", "_backfill_file_checksums", "_purge_audit_log_names", "_backfill_notelink_tokens",
-        "_relabel_name_index_keys", "_release_finished_cred_slots", "_confirm_invited_addresses",
+        "_relabel_name_index_keys", "_release_finished_cred_slots", "_clear_kept_dates_under_standing_holds",
+        "_confirm_invited_addresses",
         "_settle_privileged_provider_only_accounts", "_add_name_uniqueness", "_seed_admin_user",
         "_seed_default_settings", "_seed_default_share_tags", "_seed_default_note_link_tags",
         "_seed_default_receiver_tags", "_seed_second_factor_actions", "_backfill_default_permissions",

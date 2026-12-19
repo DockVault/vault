@@ -634,9 +634,7 @@ def approve(db, case, *, approver=None, now: Optional[datetime] = None):
                                vault_id=row.vault_id, details={"by_approval": True})
             legal_holds._audit(db, "hold_confirmed", case, actor=approver, actor_name=name, vault_id=row.vault_id,
                                details={"by_approval": True})
-        # What an earlier release kept of these vaults is kept again until this hold ends: its purge time goes, as
-        # an undo clears it, and the next release or lapse sets it again.
-        legal_holds._set_kept_purge(db, [row.vault_id for row in rows], None)
+        legal_holds.clear_kept_dates(db, [row.vault_id for row in rows])
         db.flush()
         legal_holds._sync_marker(db)
     for row in rows:
