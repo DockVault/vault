@@ -4047,6 +4047,48 @@ def skip_if_container_absent(completed, container):
         pytest.skip(f"no {container} container on this host to run the setup in")
 
 
+def why_not_the_stack_under_test(container):
+    """None when the container named ``container`` is part of the stack that serves VAULT_BASE_URL on this computer:
+    it, or a container of the same Compose project, publishes the address's port here. Otherwise why not (no such
+    container, a vault under test elsewhere, or a container of another stack). The containers' default names are the
+    ones a real deployment uses, so a test that reads or changes one by name checks it first: a suite pointed at a
+    test stack never reaches a vault of the same names that runs here too."""
+    from urllib.parse import urlsplit
+    url = urlsplit(BASE_URL)
+    if (url.hostname or "") not in ("localhost", "127.0.0.1", "::1"):
+        return f"the vault under test is not on this computer, so no {container} container here serves it"
+    port = str(url.port or (443 if url.scheme == "https" else 80))
+
+    def docker(*args):
+        return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=30)
+
+    try:
+        found = docker("inspect", "-f", '{{ index .Config.Labels "com.docker.compose.project" }}', container)
+        if found.returncode != 0:
+            return f"no {container} container on this host"
+        project = found.stdout.strip()
+        names = [container]
+        if project and project != "<no value>":
+            mates = docker("ps", "--filter", f"label=com.docker.compose.project={project}", "--format", "{{.Names}}")
+            names += [n for n in mates.stdout.split() if n != container]
+        for name in names:
+            ports = docker("port", name)
+            if any(line.rsplit(":", 1)[-1].strip() == port for line in ports.stdout.splitlines()):
+                return None
+    except FileNotFoundError:
+        return "docker is not available here"
+    except subprocess.TimeoutExpired:
+        return "docker did not answer"
+    return f"the {container} container is not part of the stack serving the vault under test (port {port})"
+
+
+def skip_unless_the_stack_under_test(container):
+    """Skip, saying why, unless ``container`` is part of the stack under test (why_not_the_stack_under_test)."""
+    why = why_not_the_stack_under_test(container)
+    if why:
+        pytest.skip(why)
+
+
 def skip_without_a_public_address(admin):
     """Skip when the stack has no public address (ALLOWED_HOSTS). Every emailed link is built on it, never on a
     request's Host header, so a stack without one emails no reset or invitation link, and an administrator's

@@ -20,6 +20,7 @@ import pytest
 
 from _account_change_helpers import psql
 from _chat_settings_live import REDIS, forget_step_ups, put_chat_setting
+from conftest import skip_unless_the_stack_under_test
 from test_api_calls import calls_on  # noqa: F401 -- calls are off until an administrator turns them on
 from test_api_chat import _ok, _start, people  # noqa: F401
 
@@ -148,10 +149,9 @@ def test_forgetting_the_step_ups_forgets_only_the_test_administrators(admin):
     from conftest import step_up_entries
     other = str(uuid.uuid4())
     key = f"sf_step_up:198.51.100.7:{other}"
+    skip_unless_the_stack_under_test(REDIS)
     r = subprocess.run(["docker", "exec", REDIS, "redis-cli", "zadd", key, str(int(time.time())), "kept"],
                        capture_output=True, text=True, timeout=30)
-    if "No such container" in (r.stderr or ""):
-        pytest.skip("no cache container on this host to plant a step-up in")
     assert r.returncode == 0, r.stderr[:300]
     try:
         r = put_chat_setting(admin, KEY, True)
@@ -260,6 +260,7 @@ def test_a_screen_begun_refused_or_stopped_leaves_no_line_in_the_vaults_logs(peo
     gains no row for either. A word refused (cy's, from outside the conversation: 404) is written in both, as any
     refused request: so each log is read for this call's lines, and would show one. Each answer carries the rate
     limiter's count: the words are counted as before."""
+    skip_unless_the_stack_under_test(_api_container())
     ca, ada = people("Ada")
     cb, bob = people("Bob")
     cc, _cy = people("Cy")
