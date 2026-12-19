@@ -16,7 +16,7 @@
 
 /* Two classes, to win over the skin's rule for every search field while keeping its border, radius and focus. */
 .topsearch-panel .topsearch-input {
-    flex: 1 1 auto; min-width: 0; height: 34px; min-height: 34px; padding-left: 32px; padding-right: 34px;
+    flex: 1 1 auto; min-width: 0; height: 34px; min-height: 34px; padding-left: 32px; padding-right: 68px;
     background: var(--surface-1);
 }
 .topsearch-panel .topsearch-input:focus { background: var(--surface-0); }

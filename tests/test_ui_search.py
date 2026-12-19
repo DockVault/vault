@@ -1,8 +1,8 @@
 """UI: the search box at the top of the web app (static/js/search.js).
 
-  * the keyboard: "/" and Ctrl+K put the cursor in the box, but never while a dialog, a person's card or a
-    full-screen call is showing, and "/" typed in a text field is a character; the arrows move through the results,
-    Enter opens one (not an input method's Enter), Escape closes the card, then the list, then leaves the box; a
+  * the keyboard: Ctrl+K puts the cursor in the box, from a text field too, but never while a dialog, a person's
+    card or a full-screen call is showing; "/" alone never does, on any page (WCAG 2.1.4); the arrows move
+    through the results, Enter opens one (not an input method's Enter), Escape closes the card, then the list, then leaves the box; a
     search still waiting when the person leaves the box never opens the list after them; a press on the list keeps
     the cursor in the box;
   * a person found opens a small card with their name and Message (Call only while calls are on); a card closed by
@@ -154,11 +154,12 @@ def test_the_keyboard_the_card_and_message(page: Page, people, errors):
     box = page.locator(BOX)
     expect(box).to_be_visible(timeout=10000)
     expect(box).to_have_attribute("placeholder", "Search people and channels")
-    # "/" puts the cursor in the box.
+    expect(page.locator(".topsearch-key")).to_have_text("Ctrl+K")
+    # Ctrl+K puts the cursor in the box.
     page.evaluate("() => document.activeElement && document.activeElement.blur()")
-    page.keyboard.press("/")
+    page.keyboard.press("Control+k")
     assert _focused_is_box(page)
-    expect(box).to_have_value("")                                      # the "/" was the shortcut, not text
+    expect(box).to_have_value("")
     # Leaving the box while its search still waits: the answer never opens the list after the person left, whether
     # they left with Escape or with Tab.
     box.fill(word)
@@ -166,13 +167,13 @@ def test_the_keyboard_the_card_and_message(page: Page, people, errors):
     assert not _focused_is_box(page)
     page.wait_for_timeout(1500)
     expect(page.locator(RESULTS)).to_be_hidden()
-    page.keyboard.press("/")                                           # back in, the text kept: it searches again
+    page.keyboard.press("Control+k")                                   # back in, the text kept: it searches again
     page.keyboard.press("Tab")
     assert not _focused_is_box(page)
     page.wait_for_timeout(1500)
     expect(page.locator(RESULTS)).to_be_hidden()
-    # While a call fills the window (a group call's stage, which is not marked modal), "/" and Ctrl+K are the call's;
-    # shrunk to its corner, they are the box's again.
+    # While a call fills the window (a group call's stage, which is not marked modal), Ctrl+K is the call's;
+    # shrunk to its corner, it is the box's again.
     page.evaluate("""() => {
         const stage = document.createElement('div');
         stage.className = 'call-stage group-call-stage';
@@ -185,11 +186,10 @@ def test_the_keyboard_the_card_and_message(page: Page, people, errors):
         document.body.appendChild(stage);
         mute.focus();
     }""")
-    page.keyboard.press("/")
     page.keyboard.press("Control+k")
     assert _focused_id(page) == "probe-stage-button"
     page.evaluate("() => document.getElementById('probe-stage').classList.add('is-mini')")
-    page.keyboard.press("/")
+    page.keyboard.press("Control+k")
     assert _focused_is_box(page)
     page.evaluate("() => document.getElementById('probe-stage').remove()")
     box.fill(word)
@@ -219,8 +219,7 @@ def test_the_keyboard_the_card_and_message(page: Page, people, errors):
     expect(card).to_be_visible()
     expect(card.locator(".topsearch-card-name")).to_have_text(two["_username"])
     expect(card.locator('[data-action="message"]')).to_be_focused()
-    # The card is a dialog: "/" and Ctrl+K leave the cursor in it.
-    page.keyboard.press("/")
+    # The card is a dialog: Ctrl+K leaves the cursor in it.
     page.keyboard.press("Control+k")
     expect(card.locator('[data-action="message"]')).to_be_focused()
     calls = page.evaluate("() => !!(window.Chat.config().settings || {}).calls")      # off unless turned on
@@ -271,6 +270,31 @@ def test_the_keyboard_the_card_and_message(page: Page, people, errors):
         expect(target).to_be_focused()
         assert not _focused_is_box(page)
         target.fill("")
+        page.keyboard.press("Control+k")                               # Ctrl+K works from a text field too
+        assert _focused_is_box(page)
+    assert errors == []
+
+
+def test_a_slash_alone_never_takes_the_focus(page: Page, people, errors):
+    """A single key is no shortcut for the box on any page (WCAG 2.1.4): with the focus on no control, and on a
+    button, "/" leaves it where it was. Ctrl+K from the same place does move it, so the box was there to be found."""
+    _, ada_u = people("ada")
+    page.set_viewport_size({"width": 1440, "height": 900})
+    _login(page, ada_u["_username"], ada_u["_password"])
+    expect(page.locator(BOX)).to_be_visible(timeout=10000)
+    for section in ("vaults", "chats"):
+        item = page.locator(f'.sidebar-item[data-section="{section}"]')
+        item.click()
+        expect(page.locator(f"#{section}-section")).to_be_visible(timeout=10000)
+        page.evaluate("() => document.activeElement && document.activeElement.blur()")
+        page.keyboard.press("/")
+        assert page.evaluate("() => document.activeElement === document.body"), section
+        item.focus()
+        page.keyboard.press("/")
+        expect(item).to_be_focused()
+        page.keyboard.press("Control+k")
+        assert _focused_is_box(page), section
+        page.keyboard.press("Escape")
     assert errors == []
 
 
@@ -429,6 +453,7 @@ def test_someone_from_outside_is_offered_their_rooms_channels_only(page: Page, p
     box = page.locator(BOX)
     expect(box).to_be_visible(timeout=10000)
     expect(box).to_have_attribute("placeholder", "Search channels")
+    expect(page.locator(".topsearch-key")).to_have_text("\u2318K")
     page.evaluate("() => document.activeElement && document.activeElement.blur()")
     page.keyboard.press("Control+k")
     assert not _focused_is_box(page)

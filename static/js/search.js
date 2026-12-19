@@ -3,9 +3,10 @@
  * the channels of one's own secure rooms. It is offered to an account the chat or the secure rooms serve, as the
  * chat's answer says (static/js/chat.js config); the server decides what is found, and refuses anyone else.
  *
- * Keyboard: "/" (outside a text field) or Ctrl+K (Cmd+K on a Mac) puts the cursor in the box, unless a dialog or a
- * full-screen call is showing; the arrows move through the results, Enter opens one, Escape closes them and then
- * leaves the box. Closing the list drops a search still waiting. A person opens a small card (their name, whether the
+ * Keyboard: Ctrl+K (Cmd+K on a Mac) puts the cursor in the box, from a text field too, unless a dialog or a
+ * full-screen call is showing. No single key does: a page's own keys, and words spoken to the computer as typed
+ * keys, would set it off (WCAG 2.1.4). The arrows move through the results, Enter opens one, Escape closes them and
+ * then leaves the box. Closing the list drops a search still waiting. A person opens a small card (their name, whether the
  * chat shows them online, Message, and Call where calls are on); a channel opens its room on it. When the lookup's
  * limits leave people out of an answer, the list says so. On a phone the box is a button that opens a field across
  * the top bar.
@@ -80,14 +81,6 @@
             if (typeof sessionAccess !== 'undefined' && sessionAccess && sessionAccess.is_temp_session) return true;
         } catch (_) { /* not signed in yet */ }
         return false;
-    }
-
-    // Where a key typed is text: "/" is then a character, never the shortcut.
-    function typing(target) {
-        if (!target || target === document.body) return false;
-        if (target.isContentEditable) return true;
-        const tag = target.tagName;
-        return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
     }
 
     // A dialog is open (one of the app's, or a person's card), or a call fills the window (a group call's stage is
@@ -458,15 +451,13 @@
         });
         // A press anywhere in the list (a result, a heading, the empty line) never takes the focus from the box.
         list().addEventListener('mousedown', (e) => e.preventDefault());
+        if (MAC) box.querySelector('.topsearch-key').textContent = '\u2318K';
         $('topsearch-open').addEventListener('click', focusBox);
         $('topsearch-close').addEventListener('click', leaveBox);
         document.addEventListener('keydown', (e) => {
             const box2 = root();
             if (!box2 || box2.hidden || e.defaultPrevented || e.altKey) return;
-            const ctrlK = shortcut(e);
-            const slash = e.key === '/' && !e.ctrlKey && !e.metaKey && !typing(e.target);
-            if (!ctrlK && !slash) return;
-            if (dialogOpen()) return;
+            if (!shortcut(e) || dialogOpen()) return;
             e.preventDefault();
             focusBox();
         });
