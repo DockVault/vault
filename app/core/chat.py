@@ -1328,7 +1328,10 @@ def _check_refs(db, me, conv, files, *, lock=True) -> list:
     # Every file in one statement, locked in the order of their ids whatever the order they were picked in: two
     # messages never wait for each other, and a deletion that takes the files in another order is ended by the
     # database rather than left waiting (post answers it as busy).
-    q = (db.query(File).filter(File.id.in_({f for _, f in picked}), file_expiry.live_clause()).order_by(File.id))
+    # Only files of the vaults just found readable are locked: a file named with another vault's id is never waited
+    # for, and is no such file as before.
+    q = (db.query(File).filter(File.id.in_({f for _, f in picked}), File.vault_id.in_({v for v, _ in picked}),
+                               file_expiry.live_clause()).order_by(File.id))
     if lock and db.get_bind().dialect.name == "postgresql":
         q = q.with_for_update(read=True, key_share=True)
     found = {f.id: f for f in q.all()}

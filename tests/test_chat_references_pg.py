@@ -400,6 +400,24 @@ def test_a_deadlock_at_the_commit_with_a_holds_approval_ends_the_message_as_busy
     assert _rows(w) == []
 
 
+def test_a_file_named_with_a_vault_it_is_not_in_is_never_waited_for(channel):  # noqa: F811
+    """A member names a file with the id of a vault it is not in, while the file is being deleted: the message does
+    not wait for it (only files of the vaults found readable are locked), and it is no such file, as before."""
+    w = channel
+    other_room = _file(w, w.rvault, "elsewhere.pdf")
+    with w.engine.connect() as other:
+        other.execute(text("DELETE FROM files WHERE id = :f"), {"f": other_room})
+        started = time.monotonic()
+        with w.factory() as db:
+            db.execute(text("SET LOCAL lock_timeout = '3s'"))
+            with pytest.raises(chat.ChatError) as refused:
+                chat.post(db, _me(db, w.ada), w.cid, "x", files=[(w.cvault, other_room)])
+        took = time.monotonic() - started
+        other.rollback()
+    assert (refused.value.status, refused.value.detail) == (404, "No such file.")
+    assert took < 2
+
+
 def test_a_file_moved_to_another_vault_leaves_its_reference_gone(channel):  # noqa: F811
     """Moved by the vault's own move to a room-wide vault: the copy there has a new id and the file pointed at is
     deleted, so the reference loses it (its file emptied, the id it was written with kept) and is gone, on the list
