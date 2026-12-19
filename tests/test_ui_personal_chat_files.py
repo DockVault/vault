@@ -3,8 +3,9 @@ received in Chats, moved from the Shared folder into a folder of the person's ma
 is the same file in a new place. The person stores no more than before, and their own limits (1 vault, 1 GB, the
 profile's defaults) are the same after the move.
 
-These run against such a stack only (they skip elsewhere). People are invited from the host, as
-tests/test_ui_personal_profile.py does, and become each other's contacts at the web address.
+These run against such a stack only (they skip elsewhere): the CI lanes do not start one, so run them on a stack
+started with that profile. People are invited from the host, as tests/test_ui_personal_profile.py does, and become
+each other's contacts at the web address.
 """
 import pytest
 from playwright.sync_api import Page, expect
@@ -58,7 +59,7 @@ def test_a_received_copy_moved_to_a_folder_leaves_the_persons_limit_untouched(pa
     expect(page.locator(".chat-main .chat-input")).to_be_visible(timeout=15000)
     card = page.locator(".chat-main .chat-file.is-delivered", has_text="plan.txt")
     expect(card).to_contain_text("in your Shared folder")
-    card.locator('.chat-file-btn[title="Move to a folder…"]').dispatch_event("click")
+    card.locator('.chat-file-btn[title="Move to a folder…"]').click()             # in sight and free to press
     picker = page.locator("#chat-picker-modal")
     expect(picker).to_be_visible()
     picker.locator(".chat-picker-folder", has_text="Reports").click()
