@@ -61,12 +61,17 @@ Rules that hold whatever the table says:
   account signs in only through its provider; a password nobody can type is not enough, as one taken back at a
   promotion leaves the account none to sign in with), not one for which a password reset link someone else made is
   still open, and not one whose sign-in someone else changed in the last 14 days (its password, a reset link, its
-  second factor, its address, an SSH key or a passkey, or its password taken back when it was made an administrator).
-  Who made the account is not asked: its maker can be deleted or demoted, and in a vault whose one administrator made
+  second factor, its address, an SSH key or a passkey, or its password taken back when it was made an administrator),
+  and not one to which an identity at a provider was linked in the last 14 days other than by the person themselves
+  (by a verified address at a provider's sign-in, through an invitation, at a first sign-in, by an administrator). Who
+  made the account is not asked: its maker can be deleted or demoted, and in a vault whose one administrator made
   everyone no room could ever be handed over. The people the page offers are only those, and it says why when it
   leaves people out. What these rules do not stop: an account prepared 14 days ahead; an administrator who resets the
   person's password or changes their address after the hand-over (recorded as a change to their sign-in, and the
-  person is told); an administrator who runs the provider the person signs in through, who reaches them there. The
+  person is told); an administrator who runs a provider the person signs in through, who reaches them there. That is
+  wider than it sounds: a provider an administrator adds, or runs, and that links accounts by a verified address
+  reaches every account with a confirmed address and no second factor of its own: a link made after the hand-over, or
+  more than 14 days before it, is not refused, and the person and the administrators are told of each such link. The
   control for those is the hand-over's own record: the room's General channel names the new admin, and the audit row
   names the administrator. The administrator does not join the room and reads nothing of it; one who chooses
   themselves is refused and told that reading a room needs an approved compliance case that names it (section 7). A

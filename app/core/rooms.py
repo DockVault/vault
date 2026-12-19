@@ -2148,6 +2148,8 @@ HAND_OVER_OPEN_LINK = ("Someone else made a password reset link for that person 
                        "someone else, or wait until the link is used or expires.")
 HAND_OVER_RECENT_CHANGE = ("Someone else changed how that person signs in within the last 14 days. Hand the room to "
                            "someone else, or wait until those 14 days have passed.")
+HAND_OVER_RECENT_LINK = ("A sign-in at a provider was linked to that person's account within the last 14 days, and "
+                         "not by them. Hand the room to someone else, or wait until those 14 days have passed.")
 HAND_OVER_TENURE = timedelta(days=14)
 # The audit row of a password taken back when its holder was made an administrator (app/api/api_server.py,
 # _take_back_password_at_promotion): a change to how they sign in that someone else made.
@@ -2166,7 +2168,8 @@ def _not_independent(db, me, target, now=None):
     unless the account signs in only through its provider (``users.sso_only``: not any password nobody can type);
     one for which a reset link someone else made is still open; one whose sign-in someone else changed in the last
     14 days (its password, a reset link, its second factor, its address, an SSH key or a passkey, or its password
-    taken back when it was made an administrator).
+    taken back when it was made an administrator); one to which a provider's identity was linked in the last 14
+    days, other than by the person themselves.
     ``me`` is not asked: what an administrator can do after the hand-over (reset the person's password, or sign in as
     them at a provider they run) is recorded, and the hand-over tells the room."""
     from app.core import password_origin, privileged_accounts
@@ -2186,6 +2189,8 @@ def _not_independent(db, me, target, now=None):
         return HAND_OVER_OPEN_LINK
     if cc.last_applied(db, target.id, now) is not None or _password_taken_back(db, target, now):
         return HAND_OVER_RECENT_CHANGE
+    if _linked_not_by_them(db, target, now):
+        return HAND_OVER_RECENT_LINK
     return None
 
 
@@ -2209,6 +2214,19 @@ def _open_link_by_another(db, target, now) -> bool:
                                Link.created_by != Link.user_id))
     return db.query(Link.id).filter(Link.user_id == target.id, Link.consumed_at.is_(None), Link.expires_at > now,
                                     made_by_another).first() is not None
+
+
+def _linked_not_by_them(db, target, now) -> bool:
+    """Whether an identity at a provider was linked to ``target`` within the last 14 days other than by the person
+    themselves (``external_identities.linked_by`` other than "self"): by a verified address at a provider's sign-in,
+    through an invitation, at a first sign-in, by an administrator. Whoever runs that provider signs in as the
+    person through it. A provider an administrator adds that links by address reaches every account with a
+    confirmed address and no second factor of its own (app/services/sso_sign_in.py); the person and the
+    administrators are told of such a link."""
+    from app.core.models import ExternalIdentity
+    return db.query(ExternalIdentity.id).filter(ExternalIdentity.user_id == target.id,
+                                                ExternalIdentity.linked_by != "self",
+                                                ExternalIdentity.linked_at > now - HAND_OVER_TENURE).first() is not None
 
 
 def _password_taken_back(db, target, now) -> bool:

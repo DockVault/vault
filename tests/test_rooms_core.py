@@ -2690,13 +2690,15 @@ def test_a_room_is_handed_only_to_someone_the_administrator_could_not_sign_in_as
     or demoted since, a sign-up, a provider's first sign-in); not one whose password someone else set, unless the
     account signs in only through a provider (a password nobody can type alone is not enough); not one for which a
     reset link someone else made is open (also one from before links recorded that); not one whose sign-in someone
-    else changed in the last 14 days (its address, its password, its password taken back at a promotion). Each is
-    refused before anything changes, and none is among the people the page offers. Taken: an account the
-    administrator made, 30 days old, with a password of its own; one that signs in only through a provider; one a
-    step past each rule (a link expired, used, or asked for by the person; a password taken back 15 days ago).
-    Mutations: each rule dropped, the 14 days shortened, an account of unknown age let through, the provider's
-    exception dropped or widened to any password nobody can type, a used or expired link counted, a link the person
-    asked for counted: caught."""
+    else changed in the last 14 days (its address, its password, its password taken back at a promotion); not one to
+    which a provider's identity was linked in the last 14 days other than by the person (by address, by an
+    administrator). Each is refused before anything changes, and none is among the people the page offers. Taken: an
+    account the administrator made, 30 days old, with a password of its own; one that signs in only through a
+    provider; one a step past each rule (a link expired, used, or asked for by the person; a password taken back 15
+    days ago; an identity linked 15 days ago, or by the person). Mutations: each rule dropped, the 14 days shortened,
+    an account of unknown age let through, the provider's exception dropped or widened to any password nobody can
+    type, a used or expired link counted, a link the person asked for counted, a link the person made counted:
+    caught."""
     from datetime import timedelta
     from app.core import admin_power, password_origin
     w = deal
@@ -2740,6 +2742,17 @@ def test_a_room_is_handed_only_to_someone_the_administrator_could_not_sign_in_as
             db.commit()
         return uid
 
+    provider = _sso_provider(w)
+
+    def linked(uid, days_ago, by="email"):
+        """An identity at the provider linked to ``uid`` ``days_ago``, ``by`` (the person: "self")."""
+        with w.factory() as db:
+            db.add(m.ExternalIdentity(user_id=uid, provider_id=provider, issuer="https://idp.example",
+                                      subject=f"sub-{uid}", subject_source="oidc:sub", linked_by=by,
+                                      linked_at=now - timedelta(days=days_ago)))
+            db.commit()
+        return uid
+
     def taken_back(uid, days_ago):
         """The audit row of ``uid``'s password taken back when zed made them an administrator, ``days_ago``."""
         with w.factory() as db:
@@ -2771,6 +2784,8 @@ def test_a_room_is_handed_only_to_someone_the_administrator_could_not_sign_in_as
         changed(person("ric"), 3): R.HAND_OVER_RECENT_CHANGE,
         changed(person("rue"), 13, kind="password"): R.HAND_OVER_RECENT_CHANGE,
         taken_back(person("tbk"), 13): R.HAND_OVER_RECENT_CHANGE,
+        linked(person("lem"), 3): R.HAND_OVER_RECENT_LINK,                      # by a verified address
+        linked(person("lad"), 13, by="admin"): R.HAND_OVER_RECENT_LINK,
     }
     with w.factory() as db:
         aud = db.query(m.User).filter(m.User.username == "aud").one()
@@ -2782,7 +2797,7 @@ def test_a_room_is_handed_only_to_someone_the_administrator_could_not_sign_in_as
              person("sso", nobody_knows=True, sso_only=True), person("kid", created_by=zed),
              link(person("lix"), zed, minutes=-1), link(person("liu"), zed, used=True),
              link(person("lis"), made_by_other=False), link(person("lit"), made_by_other=None),
-             taken_back(person("tbo"), 15)]
+             taken_back(person("tbo"), 15), linked(person("leo"), 15), linked(person("les"), 3, by="self")]
     with w.factory() as db:
         assert password_origin.is_set_by_other(db.query(m.User).filter(m.User.username == "sso").one())
         for uid, why in refused.items():
