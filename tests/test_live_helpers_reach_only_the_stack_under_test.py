@@ -30,7 +30,7 @@ class _Docker:
             else:
                 err, code = f"Error: No such object: {rest[-1]}", 1
         elif verb == "ps":
-            project = rest[1].split("=", 1)[1]
+            project = rest[1].rsplit("=", 1)[1]
             out = "\n".join(name for name, (p, _) in self.containers.items() if p == project)
         elif verb == "port":
             out = "\n".join(f"443/tcp -> 0.0.0.0:{port}" for port in self.containers.get(rest[0], (None, ()))[1])
@@ -82,9 +82,13 @@ def test_the_resets_never_touch_a_cache_of_another_stack(docker, monkeypatch, fo
     with pytest.raises(pytest.skip.Exception, match="not part of the stack"):
         forget(admin)
     assert fake.run_in("vault-redis") == []
-    # The stack's own cache is reached as before.
+    # The stack's own cache is reached as before (a skip here would hide that it is not: it fails the test).
     fake = docker(TWO_STACKS)
     monkeypatch.setattr(live, "REDIS", "leadtest-redis")
     monkeypatch.setattr(conftest, "REDIS_CONTAINER", "leadtest-redis")
-    assert forget(admin) is True
+    try:
+        reached = forget(admin)
+    except pytest.skip.Exception as e:
+        pytest.fail(f"the stack's own cache was taken for another stack's: {e}")
+    assert reached is True
     assert fake.run_in("leadtest-redis")
