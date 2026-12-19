@@ -275,8 +275,8 @@ def test_the_check_asks_the_vaults_limit_the_deployments_storage_and_the_free_sp
 
 
 def test_a_file_over_the_largest_is_refused_before_the_rooms_space_is_asked(fresh, monkeypatch):
-    """The answer tells nobody more of the room's total than the upload does: a size over the largest file is
-    refused as too large, whatever the room holds."""
+    """A size over the largest file is refused as too large, whatever the room holds, so the room's space is asked
+    only of files the upload would take."""
     api = importlib.import_module("app.api.api_server")
     w = fresh
     monkeypatch.setattr(api, "_upload_policy", lambda db: (None, 5 * 1024 ** 2))

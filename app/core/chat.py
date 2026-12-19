@@ -1398,8 +1398,10 @@ def _check_channel_uploads(db, me, conv, uploads) -> None:
     vault when it has none; ``me`` may upload files; the vault, when it is there, takes files from ``me``; the vault
     takes files of each type and of each size; and the vault's own size limit, the room's space, the deployment's
     storage limit and the free space the storage keeps leave room for them all. A size over the largest file is
-    refused before the room's space is asked, so the answer tells nobody more of the room's total than the upload
-    does."""
+    refused before the room's space is asked. The room's space is asked of the files together, as the uploads one
+    after another would meet it: so someone who may upload into the channel learns from the answer whether the room
+    has room for up to MAX_FILES files (chat_settings, 10 unless set, at most 50) of the largest size, where one
+    upload tells of one such file."""
     from fastapi import HTTPException
     from app.api import api_server as api
     from app.core import endpoint_permissions, rooms
