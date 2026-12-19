@@ -500,9 +500,13 @@ def _turn_busy(db, action: str, case, actor) -> None:
 
 
 def _case_or_404(db, case_id, *, lock: bool = False):
+    """The case; with ``lock``, its row FOR NO KEY UPDATE until the transaction ends: the steps on a case wait for each
+    other, and a row that names the case does not wait for them. The database's rule that records a conversation
+    someone joins under the cases following them checks the case's row while it holds the turn of who is in which
+    conversation, which an undo or a confirmation takes after the case's row (app/core/kept_chats.py)."""
     from app.core.models import ComplianceCase
     q = db.query(ComplianceCase).filter(ComplianceCase.id == case_id)
-    case = (q.with_for_update() if lock else q).first()
+    case = (q.with_for_update(key_share=True) if lock else q).first()
     if case is None:
         raise HTTPException(status_code=404, detail="No such case.")
     return case

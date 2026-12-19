@@ -1032,6 +1032,47 @@ def test_a_purge_that_took_what_a_channel_left_or_deleted_kept_first_leaves_the_
         assert _kept_messages(w) == 0
 
 
+def test_someone_joining_a_channel_while_an_undo_holds_the_case_ends_neither(held):
+    """An active case follows bob's chats, its hold released. An undo of the release has the turn of holds and the
+    case's row, as its route takes them, when ada adds bob to a channel: the database's rule records the channel
+    under the case, and its check of the case's row does not wait for the undo, which then takes the turn of who is
+    in which conversation. Neither waits for the other in a circle: bob is in the channel, the case records it, the
+    hold stands again."""
+    from app.api import compliance_router
+    from app.core import rooms as R
+    w = held
+    case = _approve(w, [{"kind": "person_chats", "target_id": str(w.bob)}])
+    with w.engine.begin() as c:
+        c.execute(text("UPDATE compliance_cases SET status = 'active' WHERE id = :k"), {"k": case})
+    _release(w, case, purge_in=timedelta(days=1))
+    with w.factory() as db:
+        second = R.create_channel(db, _me(db, w.ada), w.rid, "Second").id
+    has_row, go = threading.Event(), threading.Event()
+
+    def undo():
+        with w.factory() as db:
+            legal_holds.take_turn(db, shared=False)
+            k = compliance_router._case_or_404(db, case, lock=True)
+            has_row.set()
+            assert go.wait(60)
+            legal_holds.undo_release(db, k, by=_me(db, w.uma))
+            db.commit()
+    undoing = _Run(undo)
+    assert has_row.wait(30)
+
+    def join():
+        with w.factory() as db:
+            R.add_to_channel(db, _me(db, w.ada), w.rid, second, [w.bob])
+    joining = _Run(join)
+    joining.join(WAITS)
+    go.set()
+    joining.done()
+    undoing.done()
+    assert _standing(w, case) == 1
+    assert _one(w, "SELECT count(*) FROM compliance_case_chats WHERE case_id = :k AND conversation_id = :c",
+                k=case, c=second) == 1
+
+
 def test_an_undo_holds_a_channel_its_person_left_so_a_file_deleted_meanwhile_is_kept(held):
     """bob, whose chats the case follows, was taken out of the channel. The undo holds the channel's conversation as
     it holds those he is still in: a file a message there points at, deleted while the undo is under way, waits for
