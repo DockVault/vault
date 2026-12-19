@@ -14,7 +14,10 @@ Asked:
 
   * by the routes that end a link or take what is left out of its vault, once their own work has committed: revoking
     a link (its owner's and the administration's), Move to my vault, deleting a file or a folder in the link's vault,
-    moving a file out of it. Their answers say whether the vault went (``vault_deleted``), so the page can say so;
+    moving a file out of it. Their answers say whether the vault went (``vault_deleted``), so the page can say so.
+    The routes that take files out ask first without a lock, on the event loop (link_whose_vault_goes), and hand
+    only a link whose vault goes to the deletion, off the loop (app/core/off_loop.py), so a delete in a live link's
+    vault, or in any other, takes no lock;
   * by the expiry sweep, after each run (app/core/file_expiry.py, sweep_once), for every ended link whose vault holds
     nothing and nothing keeps: the run that deleted the last of its files deletes it, and a vault emptied another way
     (over SFTP, a link that expired with nothing in it, an upload that failed as its link ended) goes at the sweep's
@@ -50,7 +53,8 @@ went with the vault (tests/test_emptied_upload_link_vaults_pg.py). The link's ro
 (the order an upload's finish takes them in), and its end is checked under that lock: an extension of the link
 committed before it is seen, and keeps the link; one made after it waits for the deletion and finds no link. Read
 unlocked, an extension committed between the check and the deletion was answered as made, and the link went with its
-vault all the same."""
+vault all the same. Before either lock the same conditions are asked without one, so a link that is live, or whose
+vault holds something, takes no lock: the routes ask after every delete, in any vault."""
 import threading
 from datetime import datetime
 from typing import Optional
@@ -160,7 +164,9 @@ def _remove(db, receiver_id, actor, ip_address, now: datetime) -> bool:
     if goes is None:
         db.rollback()
         return False
-    vault_id = db.query(Receiver.vault_id).filter(Receiver.id == receiver_id).scalar()
+    # Asked first without a lock: a link that is live, or whose vault holds something, takes none (a delete in a live
+    # link's vault asks this after every file). Asked again below under the locks, which decide.
+    vault_id = db.query(Receiver.vault_id).filter(Receiver.id == receiver_id, *goes).scalar()
     if vault_id is None:
         db.rollback()
         return False
@@ -199,23 +205,28 @@ def _remove(db, receiver_id, actor, ip_address, now: datetime) -> bool:
     return True
 
 
-def remove_for_vault(db, vault_id, *, actor=None, ip_address: Optional[str] = None) -> bool:
-    """remove_if_emptied for the link whose vault is ``vault_id``, when the vault is a link's; False when it is not, or
-    when it stays. Ends ``db``'s transaction. For the routes that take files out of a vault, after their commit."""
+def link_whose_vault_goes(db, vault_id, now: Optional[datetime] = None):
+    """The id of the upload link whose vault is ``vault_id`` when that vault goes now (_goes), asked without a lock;
+    None when the vault is no link's, or when it stays. Ends ``db``'s transaction, so the request holds no
+    connection after it. Never raises. For the routes that take files out of a vault, after their commit: only a
+    link it names is handed to remove_if_emptied, off the event loop, which asks again under the vault's lock and
+    the link's. A delete in a live link's vault, or in any other vault, takes no lock here."""
+    from app.core.models import Receiver
     try:
-        from app.core.models import Receiver
         receiver_id = db.query(Receiver.id).filter(Receiver.vault_id == vault_id).scalar()
+        if receiver_id is not None:
+            goes = _goes(db, now or datetime.utcnow())
+            if goes is None or db.query(Receiver.id).filter(Receiver.id == receiver_id, *goes).scalar() is None:
+                receiver_id = None
+        db.rollback()
+        return receiver_id
     except Exception as e:  # noqa: BLE001
         try:
             db.rollback()
         except Exception:  # noqa: BLE001
             pass
         safe_event("upload-link.emptied-vault.failed", e)
-        return False
-    if receiver_id is None:
-        db.rollback()
-        return False
-    return remove_if_emptied(db, receiver_id, actor=actor, ip_address=ip_address)
+        return None
 
 
 def sweep(db, now: Optional[datetime] = None, limit: int = SWEEP_LIMIT) -> int:

@@ -29,7 +29,12 @@ Three rules for what is run here, which every caller keeps:
   pool's threads wait here still holding theirs; the slots bound how many there are, and the database pool is
   sized beyond them (app/core/database.py), so they never take the connections the event loop's own requests
   need. Unbounded, a burst of copies held every connection, and the next request's first query waited for
-  one on the loop;
+  one on the loop. One call runs here without a slot: the deletion of an upload link's emptied vault, after a
+  file or a folder is deleted in it (app/core/emptied_link_vaults.py, remove_if_emptied; a move out of it hands
+  the deletion here still holding the move's slot). The route asks first on the loop, without a lock, and ends
+  its transaction; only a link whose vault goes now is handed here, which happens at most once a link and is
+  short (a few rows and an empty directory). Such a call holds a connection of the database pool's LOOP_RESERVE
+  while it runs;
 - no database row lock is held across a call, nor after one that failed. A lock taken on the loop and held
   while the request waits here would let another request on the loop wait for that lock synchronously,
   stopping the loop; and a lock released only after the call would then never be released. Work that takes

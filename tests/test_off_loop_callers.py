@@ -12,6 +12,10 @@ this reads the source for all of them.
 The removal of a deleted vault's directory goes through every file of the vault, so it is handed to
 off_loop.run_removal_to_end, the lane for such removals, after the request's read transaction has ended;
 tests/test_vault_deletion_off_the_loop.py drives the endpoint.
+
+The deletion of an upload link's emptied vault, after a file or a folder is deleted in it or a file moved out of it,
+takes the vault's row lock and the link's: _with_emptied_link_vault asks first without a lock, on the loop, and hands
+only a link whose vault goes to it, off the loop; each route awaits it.
 """
 import ast
 from pathlib import Path
@@ -43,6 +47,7 @@ STEPS = [
     (API, "move_file_endpoint", "_move_and_record", ON_SESSION),
     (API, "copy_folder_endpoint", "_copy_folder_and_record", ON_SESSION),
     (API, "move_receiver_files_to_main_vault", "_move_and_record", ON_SESSION),
+    (API, "_with_emptied_link_vault", "emptied_link_vaults.remove_if_emptied", ON_SESSION),
     (CHUNKS, "seal_stream_to_file", "durable_write.sync_file", PLAIN),
     (API, "delete_vault", "removal", REMOVAL),
 ]
@@ -157,3 +162,26 @@ def test_the_reading_finds_a_step_run_on_the_loop_or_handed_to_the_wrong_helper(
     assert handed(node, "_record", ON_SESSION)
     assert handed(node, "vault_service.move_file", PLAIN) and not handed(node, "vault_service.move_file", ON_SESSION)
     assert not handed(node, "vault_service.copy_folder", ON_SESSION), "handed with another session than the request's"
+
+
+def test_each_route_that_takes_files_out_of_a_vault_awaits_the_deletion_of_an_emptied_link_vault():
+    """A delete of a file or a folder, and a move to another vault, await the helper (an async function, which
+    hands the deletion off the loop): called without await, it would answer a coroutine and delete nothing; handed
+    off the loop whole, it would ask its first question there too."""
+    tree = ast.parse((ROOT / API).read_text(encoding="utf-8"))
+    awaited, called = set(), []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Await):
+            awaited.add(id(node.value))
+        if isinstance(node, ast.Call) and ast.unparse(node.func) == "_with_emptied_link_vault":
+            called.append(node)
+    callers = {f.name for f in ast.walk(tree) if isinstance(f, ast.AsyncFunctionDef)
+               for c in ast.walk(f) if isinstance(c, ast.Call) and ast.unparse(c.func) == "_with_emptied_link_vault"}
+    assert callers == {"delete_file", "delete_folder", "move_file_endpoint"}, callers
+    assert len(called) == 3 and all(id(c) in awaited for c in called), [ast.unparse(c) for c in called]
+    assert not [c for c in _off_loop_calls(tree, ON_SESSION) if "_with_emptied_link_vault" in map(
+        ast.unparse, c.args[:2])], "the whole helper is handed off the loop"
+    helper = _async_function((ROOT / API).read_text(encoding="utf-8"), "_with_emptied_link_vault")
+    asked = [c for c in _on_the_loop(helper) if isinstance(c, ast.Call)
+             and ast.unparse(c.func) == "emptied_link_vaults.link_whose_vault_goes"]
+    assert len(asked) == 1, "the helper does not ask first, on the loop, without a lock"

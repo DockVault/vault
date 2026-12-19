@@ -29588,12 +29588,21 @@ async def _serve_file(vault_id, file_id, request, file_password, current_user, d
                     tracker.complete_operation(operation_id, success=False)
                 end_operation(operation_id)
 
-def _with_emptied_link_vault(db: Session, answer: dict, vault_id, user, request, key: str = "vault_deleted") -> dict:
+async def _with_emptied_link_vault(db: Session, answer: dict, vault_id, user, request,
+                                   key: str = "vault_deleted") -> dict:
     """``answer``, with ``key`` true when ``vault_id`` is the vault of an upload link that has ended and nothing is
     left in it now, where what links receive is kept after they end: then the vault, and the link with it, were
     deleted at once (app/core/emptied_link_vaults.py), and the web app leaves the vault. For the routes that take
-    files out of a vault, once their own work has committed. A vault that stays adds nothing to the answer."""
-    if emptied_link_vaults.remove_for_vault(db, vault_id, actor=user, ip_address=get_client_ip(request)):
+    files out of a vault, once their own work has committed. A vault that stays adds nothing to the answer.
+
+    Asked first here, without a lock, ending the request's transaction (link_whose_vault_goes): a delete in a live
+    link's vault, or in any other vault, stops there. Only a link whose vault goes is handed to the deletion, which
+    takes the vault's lock and the link's, deletes the vault's rows and then its directory: off the event loop, to
+    its end (app/core/off_loop.py), as it is rare (once a link) and short."""
+    client_ip = get_client_ip(request)
+    receiver_id = emptied_link_vaults.link_whose_vault_goes(db, vault_id)
+    if receiver_id is not None and await off_loop.run_to_end_on_session(
+            db, emptied_link_vaults.remove_if_emptied, db, receiver_id, actor=user, ip_address=client_ip):
         answer[key] = True
     return answer
 
@@ -29660,8 +29669,8 @@ async def delete_file(
         except Exception:
             pass
 
-        return _with_emptied_link_vault(db, {'message': f'File "{disp_name}" deleted successfully'}, vault_id,
-                                        current_user, request)
+        return await _with_emptied_link_vault(db, {'message': f'File "{disp_name}" deleted successfully'},
+                                              vault_id, current_user, request)
         
     except RateLimitExceededError as e:
         # Too many wrong vault passwords: 429, as the application's own handler answers it (the catch-all
@@ -30355,9 +30364,8 @@ async def move_file_endpoint(
         new_id = await off_loop.run_to_end_on_session(db, _move_and_record, True)
         # The last file out of the vault of an upload link that has ended takes the vault, and the link, with it
         # (``source_vault_deleted``).
-        return await off_loop.run_to_end_on_session(db, _with_emptied_link_vault, db,
-                                                    {'message': 'File moved', 'id': new_id}, vault_id, current_user,
-                                                    request, key='source_vault_deleted')
+        return await _with_emptied_link_vault(db, {'message': 'File moved', 'id': new_id}, vault_id, current_user,
+                                              request, key='source_vault_deleted')
     except DuplicateNameError as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except HTTPException:
@@ -30751,8 +30759,8 @@ async def delete_folder(
             ip_address=get_client_ip(request)
         )
 
-        return _with_emptied_link_vault(db, {'message': f'Folder "{folder_name}" deleted'}, vault_id, current_user,
-                                        request)
+        return await _with_emptied_link_vault(db, {'message': f'Folder "{folder_name}" deleted'}, vault_id,
+                                              current_user, request)
     except RateLimitExceededError as e:
         # Too many wrong vault passwords: 429, as the application's own handler answers it (the catch-all
         # below would answer 500).

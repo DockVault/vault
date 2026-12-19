@@ -741,7 +741,10 @@ holds is counted under its row lock (`FOR UPDATE`, read fresh), so a file stored
 copy or a move into it, each of which takes that lock as its row is written) is either counted, keeping the vault,
 or refused, the vault gone (`tests/test_emptied_upload_link_vaults_pg.py`). The link's row is locked next, after
 the vault's (the order an upload's finish takes them in), and its end is checked under that lock, so an extension
-committed meanwhile keeps the link, and one that comes after finds no link. Under the personal profile no link's
+committed meanwhile keeps the link, and one that comes after finds no link. The same conditions are asked first
+without a lock, so a link that is live, or whose vault holds something, takes none; after a delete or a move out of
+a vault the route asks that on the event loop and hands only a vault that goes to the deletion, off the loop
+(`app/core/off_loop.py`). Under the personal profile no link's
 vault counts toward the person's one vault, live or ended (`account_limits.owned_vaults`): every vault the count
 counts is one the Vaults page lists, so a refusal of it never asks the person to delete a vault they cannot see
 there.

@@ -23,6 +23,9 @@ link that has just expired, made at the same moment:
 
 Read without the lock, the deletion checked the link as it was before the extension, waited only at the cascade, and
 deleted the link the extension had just been answered for.
+
+Before either lock the deletion asks the same conditions without one, as the routes do after a delete in a vault: a
+live link's vault takes no lock, so a vault's row held elsewhere keeps neither waiting.
 """
 import secrets
 import threading
@@ -256,3 +259,43 @@ def test_the_deletion_first_makes_an_extension_find_no_link(ended, monkeypatch):
     assert waited, ("the extension did not wait for the deletion", extension.outcome)
     assert extension.outcome == ("ok", 0), extension.outcome
     assert _state(ended) == {"vault": 0, "link": 0, "files": 0}
+
+
+# --------------------------------------------------------------------------- a live link's vault takes no lock
+
+def test_a_live_links_vault_takes_no_lock(ended):
+    """After a delete in a vault the routes ask whether it goes (link_whose_vault_goes), and Move to my vault asks the
+    deletion itself: for a live link's vault neither takes a lock. With the vault's row held by another transaction,
+    both answer at once. Mutation: the deletion asks only under the vault's lock: it waits for the row held, caught."""
+    with ended.engine.begin() as c:
+        c.execute(text("UPDATE receivers SET revoked = false, expires_at = NULL WHERE id = :r"), {"r": ended.id})
+    asked = _Side(ended.url, lambda db: emptied_link_vaults.link_whose_vault_goes(db, ended.drop), "asked")
+    removal = _Side(ended.url, lambda db: emptied_link_vaults.remove_if_emptied(db, ended.id), "removal")
+    engine = create_engine(ended.url)
+    holder = engine.connect()
+    try:
+        held = holder.begin()
+        assert holder.execute(text("SELECT id FROM vaults WHERE id = :v FOR UPDATE"), {"v": ended.drop}).scalar()
+        for side in (asked, removal):
+            side.start()
+            side.join(10)
+        outcomes = (asked.outcome, removal.outcome)
+        held.rollback()
+    finally:
+        holder.close()
+        asked.join(60)
+        removal.join(60)
+        engine.dispose()
+    assert outcomes == (("ok", None), ("ok", False)), outcomes
+    assert _state(ended) == {"vault": 1, "link": 1, "files": 0}
+
+
+def test_the_routes_question_names_an_ended_links_emptied_vault_and_nothing_else(ended):
+    """Its positive side: the link whose vault goes is named, and a vault that is no link's is not."""
+    engine_db = sessionmaker(bind=ended.engine, autocommit=False, autoflush=False)()
+    try:
+        assert emptied_link_vaults.link_whose_vault_goes(engine_db, ended.drop) == ended.id
+        assert emptied_link_vaults.link_whose_vault_goes(engine_db, uuid.uuid4()) is None
+        assert not engine_db.in_transaction(), "the question left its transaction open"
+    finally:
+        engine_db.close()
