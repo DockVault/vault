@@ -412,6 +412,14 @@ def _first_in(key: str, seconds: int) -> bool:
         return True
 
 
+def _give_back(key: str) -> None:
+    """``key`` taken by ``_first_in`` given back: nothing it allowed reached the person."""
+    r = _redis()
+    redis_guard.best_effort("push_notices.give_back", lambda: r.delete(key), default=None)
+    with _local_lock:
+        _local_until.pop(key, None)
+
+
 def _marked(key: str) -> bool:
     """Whether ``key`` was set by ``_first_in`` and still lives (the cache, or this process's own memory)."""
     r = _redis()
@@ -563,6 +571,17 @@ def candidates(db, job: Job) -> list:
     return people
 
 
+def _allowance(job: Job, uid: str) -> Optional[tuple]:
+    """The key, and its seconds, that a message's notice (one a minute for each conversation) or a group call's start
+    (one in GROUP_START_EVERY) takes for ``uid``: given back when none of the person's devices was sent the notice
+    (_deliver), so a notice that never arrived holds back no other."""
+    if job.kind == MESSAGE:
+        return f"{RATE_KEY}{uid}:{job.conversation_id}", RATE_SECONDS
+    if job.kind == GROUP_STARTED:
+        return f"{GROUP_START_KEY}{uid}:{job.conversation_id}", GROUP_START_EVERY
+    return None
+
+
 def due(job: Job, uid: str, now_s: Optional[float] = None) -> bool:
     """Whether ``uid``, who has a device for it, gets ``job``'s notice now: not while a page of theirs is in front of
     them (all but a missed call), each conversation at most once in RATE_SECONDS for a message and in
@@ -570,10 +589,9 @@ def due(job: Job, uid: str, now_s: Optional[float] = None) -> bool:
     elsewhere only to the devices that got the incoming call's notice (_plan)."""
     if job.kind in (MESSAGE, RING, GROUP_STARTED) and someone_here(uid, now_s):
         return False
-    if job.kind == MESSAGE:
-        return _first_in(f"{RATE_KEY}{uid}:{job.conversation_id}", RATE_SECONDS)
-    if job.kind == GROUP_STARTED:
-        return _first_in(f"{GROUP_START_KEY}{uid}:{job.conversation_id}", GROUP_START_EVERY)
+    allowance = _allowance(job, uid)
+    if allowance is not None:
+        return _first_in(*allowance)
     if job.call_id:
         seconds = ONCE_RING_SECONDS if job.kind == RING else ONCE_END_SECONDS
         return _first_in(f"{ONCE_KEY}{job.kind}:{job.call_id}:{uid}", seconds)
@@ -592,6 +610,7 @@ class _Plan(NamedTuple):
     sends: list
     ttl: int
     urgency: str
+    allowances: dict = {}        # person -> the key their notice took (_allowance), given back if none was sent
 
 
 def _plan(db, job: Job, now: datetime) -> Optional[_Plan]:
@@ -626,7 +645,9 @@ def _plan(db, job: Job, now: datetime) -> Optional[_Plan]:
         if job.kind in (ANSWERED, DECLINED) and not _marked(f"{RANG_KEY}{job.call_id}:{d.id}"):
             continue                      # this device never showed the incoming call
         by_person.setdefault(str(d.user_id), []).append((d, alive))
-    devices = [pair for uid, mine in by_person.items() if due(job, uid) for pair in mine]
+    due_people = [uid for uid in by_person if due(job, uid)]
+    devices = [pair for uid in due_people for pair in by_person[uid]]
+    allowances = {uid: _allowance(job, uid)[0] for uid in due_people if _allowance(job, uid) is not None}
     if not devices:
         return None
     hidden = hiding_names(db, {str(d.user_id) for d, alive in devices if alive})
@@ -645,7 +666,7 @@ def _plan(db, job: Job, now: datetime) -> Optional[_Plan]:
     sends = [_Send(str(d.user_id), d.id, _host(d.endpoint), web_push.Subscription(d.endpoint, d.p256dh, d.auth),
                    bodies["ended" if not alive else "hidden" if str(d.user_id) in hidden else "named"])
              for d, alive in devices]
-    return _Plan(sends, ttl, urgency)
+    return _Plan(sends, ttl, urgency, allowances)
 
 
 def _host(endpoint: str) -> str:
@@ -787,6 +808,21 @@ def _deliver(job: Job, *, now: Optional[datetime] = None, send=None) -> dict:
         return counts
     key = web_push.derive_private_key()
     gone = []
+    reached = set()
+    try:
+        _send_all(job, plan, key, send, counts, gone, reached)
+    finally:
+        for uid, allowance in plan.allowances.items():
+            if uid not in reached:
+                _give_back(allowance)
+    if gone:
+        PS = _model()
+        with database.get_db_context() as db:
+            db.query(PS).filter(PS.id.in_(gone)).delete(synchronize_session=False)
+    return counts
+
+
+def _send_all(job: Job, plan: _Plan, key, send, counts: dict, gone: list, reached: set) -> None:
     for item in plan.sends:
         if not _still_worth_sending(job):
             break
@@ -802,14 +838,10 @@ def _deliver(job: Job, *, now: Optional[datetime] = None, send=None) -> dict:
         elif outcome == web_push.BUSY:
             _told_to_wait(item.host, answer.get("retry_after"))
         elif outcome == web_push.SENT:
+            reached.add(item.user_id)
             _taken(item.host)
             if job.kind == RING:
                 _first_in(f"{RANG_KEY}{job.call_id}:{item.device_id}", ONCE_RING_SECONDS)
-    if gone:
-        PS = _model()
-        with database.get_db_context() as db:
-            db.query(PS).filter(PS.id.in_(gone)).delete(synchronize_session=False)
-    return counts
 
 
 # Three lanes, each a bounded queue with its own threads, and a lane that is full drops its own new jobs: an incoming

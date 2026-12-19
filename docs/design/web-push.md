@@ -41,7 +41,8 @@ Microsoft's for Edge on Windows).
     told the same way.
   - A new message, to the conversation's members who have not muted it: "<name> · New message" (or "New message in a
     group"; a group's name is sealed at rest and never sent). At most one a minute for each conversation and person;
-    each replaces the one before it (one tag per conversation).
+    each replaces the one before it (one tag per conversation). The minute (and a group call's five minutes) counts
+    only once a notice was sent to one of the person's devices: when every push service failed, the next is told.
   - A secure room: "New message in a secure room" / "Missed call in a secure room", titled with the vault's name; no
     room, channel or person is named, and it opens the vault's front page. A room's incoming calls are not pushed.
   - "Hide names": the title is the vault's name instead of the person's.

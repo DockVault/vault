@@ -119,7 +119,8 @@ _REGISTRY = {
         "mark_here": ("D", 5), "forget_here": ("D", 1),  # person and the one-at-a-time keys, read and written off
         "someone_here": ("D", 1),                # the loop (sync routes, the push workers), each behind the
         "_first_in": ("D", 1), "_marked": ("D", 1),  # guard: skipped while open (the notice is sent, or the
-    },                                           # process's own memory holds a burst)
+        "_give_back": ("D", 1),                  # process's own memory holds a burst); a key given back after
+    },                                           # nothing was sent, behind the guard too
     "core/internal_tls.py": {                    # the proof that the vault reaches the cache over TLS: a command
         "probe": ("E", 1),                       # of its own (python -m app.core.internal_tls probe), one ping
     },                                           # in that process, never on the server's loop

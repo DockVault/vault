@@ -338,6 +338,29 @@ def test_one_notice_a_minute_for_each_conversation_and_person(push):
     assert [n["tag"] for n in _to(w, bob)] == [f"chat-{w.cid}", f"chat-{w.gid}", f"chat-{w.cid}"]
 
 
+def test_a_notice_that_reached_none_of_the_persons_devices_holds_back_no_other(push):
+    """The minute's allowance of a conversation, and a group call's start, count only once a notice was sent: when
+    every device's push service failed, or was waiting out a "too many", the next message, or the group's next call,
+    is told; once one was sent, the allowance holds as before."""
+    w = push
+    phone, _, _ = _device(w, w.bob)
+    tablet, _, _ = _device(w, w.bob)
+    def both(text):
+        _post(w, w.ada, w.cid, text)
+        _deliver(w)
+        _deliver(w, pn.Job(pn.GROUP_STARTED, str(w.gid), str(w.ada), (str(w.bob),), call_id=str(uuid.uuid4())))
+
+    w.answer = {phone.endpoint: wp.FAILED, tablet.endpoint: wp.FAILED}
+    both("hello")
+    assert len(w.sent) == 4 and _to(w, phone) and _to(w, tablet)
+    w.answer, w.sent[:] = {tablet.endpoint: wp.FAILED}, []
+    both("again")
+    assert sorted(n["kind"] for n in _to(w, phone)) == ["group_started", "message"]
+    w.answer, w.sent[:] = {}, []
+    both("and again")                                              # one reached the phone: the minute holds
+    assert w.sent == []
+
+
 def test_no_message_or_ring_while_a_page_is_in_front_of_the_person_but_a_missed_call_always(push):
     w = push
     bob, _, _ = _device(w, w.bob)
