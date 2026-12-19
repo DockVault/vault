@@ -238,8 +238,8 @@ ACTIONS: Tuple[AuditAction, ...] = (
     AuditAction("chat_group_call", "chat", "Group call", "info"),
     # A group call's people (app/core/group_calls.py): each join and leave, a place ended for someone (``outcome``:
     # their tab went silent, or they were taken out: removed, suspended, locked), a start, join or relay credential
-    # refused (``reason``), a person beginning to show their screen in it, and a call the server ended (everyone in it
-    # silent, or the last person taken out).
+    # refused (``reason``), and a call the server ended (everyone in it silent, or the last person taken out). Nothing
+    # about a screen shown in it.
     AuditAction("chat_group_call_joined", "chat", "Joined a group call", "info"),
     AuditAction("chat_group_call_left", "chat", "Left a group call", "info"),
     AuditAction("chat_group_call_refused", "chat", "Group call refused", "notice"),
