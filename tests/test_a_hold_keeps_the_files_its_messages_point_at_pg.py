@@ -657,9 +657,9 @@ def test_erasing_the_room_and_deleting_a_room_wide_vault_answer_409_and_delete_n
     assert _recorded(w) == [(case, str(w.rvault))]
 
 
-def test_a_vault_keeping_a_file_a_held_message_points_at_is_refused_until_its_purge_under_the_case(held):
-    """The file deleted and kept: the vault waits for its purge, and the refusal is recorded under the case whose hold
-    keeps the message, named to nobody."""
+def test_a_vault_keeping_a_file_a_held_message_points_at_is_refused_with_the_messages_sentence_under_the_case(held):
+    """The file deleted and kept: the vault is kept as long as the message is, the answer names no case and no date,
+    and the refusal is recorded under the case whose hold keeps the message."""
     from app.core import hold_refusals
     from app.core import rooms as R
     w = held
@@ -667,9 +667,27 @@ def test_a_vault_keeping_a_file_a_held_message_points_at_is_refused_until_its_pu
     _delete(w, w.ada, terms)
     assert _kept(w, terms) == "deleted"
     with w.factory() as db:
-        assert _refused(R.delete_vault, db, _me(db, w.ada), w.rid, w.rvault) == (
-            409, hold_refusals.vault_text(hold_refusals.Keeping()))
+        assert _refused(R.delete_vault, db, _me(db, w.ada), w.rid, w.rvault) == (409, hold_refusals.MESSAGES_POINT)
     assert _vault_live(w, w.rvault) == 1
+    assert _recorded(w) == [(case, str(w.rvault))]
+
+
+def test_a_vault_only_messages_keep_names_neither_an_old_hold_nor_its_date(held):
+    """An old hold on the room-wide vault was released and its purge time came long ago. Later a file of the vault a
+    held message points at is deleted and kept: deleting the vault answers with the messages' sentence, not the old
+    case and its past date, and records the refusal under the case whose hold keeps the message only."""
+    from app.core import hold_refusals
+    from app.core import rooms as R
+    w = held
+    old = _approve(w, [], vaults=[w.rvault])
+    _release(w, old, purge_in=-timedelta(days=1))
+    terms, _blob = _store(w, w.rvault, w.ada, "terms.pdf")
+    _post(w, w.ada, w.cid, [(w.rvault, terms)])
+    case = _approve(w, _room_chats(w))
+    _delete(w, w.ada, terms)
+    with w.factory() as db:
+        assert _refused(R.delete_vault, db, _me(db, w.ada), w.rid, w.rvault) == (409, hold_refusals.MESSAGES_POINT)
+    assert (_vault_live(w, w.rvault), _kept(w, terms)) == (1, "deleted")
     assert _recorded(w) == [(case, str(w.rvault))]
 
 

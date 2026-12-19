@@ -59,7 +59,9 @@ class Keeping:
     # The cases whose holds keep messages pointing at files of the vault (a secure room's channel): a standing one over
     # a file still in it, or one that stands or waits for its purge over a file kept of it. Recorded, never named.
     by_messages: List[Tuple[uuid.UUID, Optional[str]]] = field(default_factory=list)
-    # Whether one of them stands over a file still in the vault: the vaults trigger refuses for it.
+    # Whether the answer is that messages under a hold point at files of the vault: one of them stands over a file
+    # still in it, or keeps a file kept of it (the vaults trigger refuses for either), and no hold stands on the vault
+    # itself. It names no case and no date: the vault is kept as long as those messages are.
     messages_point: bool = False
 
     def cases(self) -> List[Tuple[uuid.UUID, Optional[str]]]:
@@ -145,7 +147,7 @@ def vault_keeping(db, vault_id, now: Optional[datetime] = None) -> Optional[Keep
     keeping = Keeping()
     keeping.by_messages = sorted(((c, numbers.get(c)) for c in live | kept),
                                  key=lambda e: (str(e[1] or ""), str(e[0])))
-    keeping.messages_point = bool(live)
+    keeping.messages_point = bool(live or kept)
     by_number = lambda r: str(numbers.get(r[0]) or "")  # noqa: E731
     standing = sorted((r for r in rows if r[1] is None), key=by_number)
     keeping.standing = [(r[0], numbers.get(r[0])) for r in standing]
@@ -154,10 +156,11 @@ def vault_keeping(db, vault_id, now: Optional[datetime] = None) -> Optional[Keep
         # every release whose purge time has not come is named, with the latest of their purge times. A case's
         # delay is the stricter of its value at approval and now, so an earlier release can wait longer than a
         # later one. When every purge time has come, the next pass of the purge takes the rows: the releases of
-        # the latest purge time are named.
+        # the latest purge time are named, unless messages keep files of the vault (a release whose time has come
+        # keeps nothing more, and its case is not named for what messages keep).
         released = [r for r in rows if r[1] is not None]
         waiting = [r for r in released if _waits(r[2], now)]
-        if not waiting and released:
+        if not waiting and released and not kept:
             last = max(r[2] for r in released)
             waiting = [r for r in released if r[2] == last]
         keeping.waiting = [(r[0], numbers.get(r[0])) for r in sorted(waiting, key=by_number)]
