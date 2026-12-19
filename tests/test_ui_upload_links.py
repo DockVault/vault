@@ -30,6 +30,8 @@ def _open_uploadlinks_settings(page: Page):
 
 @pytest.fixture
 def restore_receivers(admin):
+    """The switch and the cap as they were before the test, put back after it: a test that turns upload links off
+    on its way out must not leave them off for the tests after it (a fresh install seeds them on)."""
     before = admin.get("/settings").json()
     snap = {k: before.get(k) for k in ("public_receivers_enabled", "public_receiver_user_cap")}
     yield
@@ -77,7 +79,7 @@ def test_admin_receivers_oversight_present(page: Page, admin_creds):
     expect(page.locator("#rc-admin-refresh")).to_be_visible()
 
 
-def test_nav_and_create_modal_when_enabled(page: Page, admin, admin_creds):
+def test_nav_and_create_modal_when_enabled(page: Page, admin, admin_creds, restore_receivers):
     # Enable + ensure a receiver tag everyone can use, so the owner surface is live.
     admin.put("/settings", json={"public_receivers_enabled": True})
     tag_name = unique("Intake")
@@ -104,7 +106,7 @@ def test_nav_and_create_modal_when_enabled(page: Page, admin, admin_creds):
         admin.put("/settings", json={"public_receivers_enabled": False})
 
 
-def test_create_payload_converts_mb_to_bytes(page: Page, admin, admin_creds):
+def test_create_payload_converts_mb_to_bytes(page: Page, admin, admin_creds, restore_receivers):
     # The most error-prone new logic: MB inputs -> bytes in the POST body. Intercept the POST so no real
     # receiver is created (there is NO DELETE /receivers to clean one up).
     import json as _json
@@ -147,7 +149,7 @@ def test_create_payload_converts_mb_to_bytes(page: Page, admin, admin_creds):
         admin.put("/settings", json={"public_receivers_enabled": False})
 
 
-def test_create_requires_total_budget(page: Page, admin, admin_creds):
+def test_create_requires_total_budget(page: Page, admin, admin_creds, restore_receivers):
     # Clearing the required total budget is refused client-side (no POST is sent).
     admin.put("/settings", json={"public_receivers_enabled": True})
     tag_name = unique("NoBudget")
