@@ -379,6 +379,35 @@ def test_a_leave_that_is_the_first_request_after_an_outage_takes_nobody_elses_pl
         assert db.get(m.ChatGroupCall, call_id).state == gc.ACTIVE
 
 
+@pytest.mark.parametrize("how", ["says it is there", "leaves"])
+def test_a_tab_with_no_place_that_is_the_first_request_after_an_outage_takes_nobodys_place(team, monkeypatch, how):
+    """ada, bob and cy are in a call; dee and fay in another. bob's phone slept, and his place ended as silent (his page
+    was not told). Then the database is away for a minute while the others talk browser to browser. The first request
+    the server hears after it is from bob's tab, with no place in the call: saying it is there, or leaving. Nobody's
+    place is taken for silent, in his call or the other: dee's tab, heard next, still finds fay in hers."""
+    w = team
+    call_id, _, _ = _start(w, w.ada, w.gid)
+    _join(w, w.bob, call_id)
+    _join(w, w.cy, call_id)
+    other = _group(w, w.dee, "other", [w.fay])
+    other_id, _, _ = _start(w, w.dee, other)
+    _join(w, w.fay, other_id)
+    _age_places(w, call_id, who=w.bob)
+    assert [str(u) for u, _d in _alive(w, w.ada, call_id).gone] == [str(w.bob)]
+    _age_places(w, call_id, seconds=60)
+    _age_places(w, other_id, seconds=60)
+    monkeypatch.setattr(gc, "_LAST_HEARD", datetime.utcnow() - timedelta(seconds=60), raising=False)
+    if how == "leaves":
+        left, ended = _leave(w, w.bob, call_id, tab(str(w.bob)[:4]))
+        assert not left and not ended
+    else:
+        out = _alive(w, w.bob, call_id)
+        assert out.gone == () and not out.ended_now
+    assert _in(w, call_id) == sorted(str(u) for u in (w.ada, w.cy))
+    assert _alive(w, w.dee, other_id).gone == ()
+    assert _in(w, other_id) == sorted(str(u) for u in (w.dee, w.fay))
+
+
 def test_a_server_restart_in_the_middle_of_a_call_ends_no_place(team, monkeypatch):
     """The server is away for a minute (a restart, an upgrade) while ada, bob and cy talk browser to browser. Once
     it is back, nobody is taken for silent for the time it was away: ada's tab is heard first and bob's and cy's

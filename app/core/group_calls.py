@@ -487,9 +487,13 @@ def leave(db, me, call_id, device: Optional[str] = None, *, sweep: bool = True) 
         raise chat.ChatError(404, NOT_FOUND)
     now = datetime.utcnow()
     if sweep:
-        # As in a start, only the person's own place speaks for the server hearing again: a leave that is the first
-        # request after the server could not hear the tabs takes nobody else's place for silent.
+        # The person's own place speaks for the server hearing again: a leave that is the first request after the
+        # server could not hear the tabs takes nobody else's place for silent. With no place of their own (it ended
+        # as silent while their tab could not reach the server, and their page was not told), they speak for the
+        # call's places, as a join does: their page saw the call going on.
         own = [p.seen_at for p in _live_places(db, call.id) if str(p.user_id) == str(me.id)]
+        if not own:
+            own = [p.seen_at for p in _live_places(db, call.id)]
         _heard(now, max(own, default=None), tab=False)
     return _leave_locked(db, me, call, device, now, sweep=sweep)
 
@@ -553,7 +557,14 @@ def alive(db, me, call_id, device: str) -> Left:
     # tab for a while, and this tab was silent as long, it was the one cut off, and nothing is swept until the others
     # could be heard again (_heard).
     mine = [p for p in _live_places(db, call.id) if str(p.user_id) == str(me.id) and p.device == device]
-    _heard(now, max((p.seen_at for p in mine), default=None))
+    if mine:
+        _heard(now, max(p.seen_at for p in mine))
+    else:
+        # A tab with no place in the call (it ended as silent while the tab could not reach the server, and its page
+        # was not told): not a tab heard from, from which the next silence is counted. It speaks for the call's places,
+        # as a join does, so when it is the first request after the server could not hear the tabs, nobody's place is
+        # taken for silent, here or in the other calls.
+        _heard(now, max((p.seen_at for p in _live_places(db, call.id)), default=None), tab=False)
     for place in mine:
         if (now - place.seen_at > timedelta(seconds=STALE_SECONDS)
                 and (not late or _went_into_another_call(db, me, now, but_call=call.id, since=place.seen_at))):
