@@ -3,10 +3,11 @@
  * the channels of one's own secure rooms. It is offered to an account the chat or the secure rooms serve, as the
  * chat's answer says (static/js/chat.js config); the server decides what is found, and refuses anyone else.
  *
- * Keyboard: "/" (outside a text field) or Ctrl+K (Cmd+K) puts the cursor in the box; the arrows move through the
- * results, Enter opens one, Escape closes them and then leaves the box. Closing the list drops a search still
- * waiting. A person opens a small card (their name, whether the chat shows them online, Message, and Call where calls
- * are on); a channel opens its room on it. On a phone the box is a button that opens a field across the top bar.
+ * Keyboard: "/" (outside a text field) or Ctrl+K (Cmd+K on a Mac) puts the cursor in the box, unless a dialog or a
+ * full-screen call is showing; the arrows move through the results, Enter opens one, Escape closes them and then
+ * leaves the box. Closing the list drops a search still waiting. A person opens a small card (their name, whether the
+ * chat shows them online, Message, and Call where calls are on); a channel opens its room on it. On a phone the box
+ * is a button that opens a field across the top bar.
  *
  * Built with createElement and textContent only: nothing the server sends is parsed as markup.
  */
@@ -15,6 +16,9 @@
 
     const WAIT_MS = 200;
     const PHONE = '(max-width: 640px)';
+    // On a Mac the shortcut is Cmd+K: Ctrl+K there deletes to the end of the line in a text field.
+    const MAC = /Mac|iPhone|iPad|iPod/.test(navigator.platform || '')
+        || !!(navigator.userAgentData && navigator.userAgentData.platform === 'macOS');
 
     const T = {
         people: false,       // people are searched (the chat serves this account)
@@ -85,10 +89,16 @@
         return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
     }
 
-    // A dialog is open (one of the app's, or a person's card): its keys are its own.
+    // A dialog is open (one of the app's, or a person's card), or a call fills the window (a group call's stage is
+    // not marked modal): their keys are their own.
     function dialogOpen() {
-        return Array.from(document.querySelectorAll('.modal.active, [aria-modal="true"]'))
+        return Array.from(document.querySelectorAll('.modal.active, [aria-modal="true"], .call-stage:not(.is-mini)'))
             .some((d) => !d.hidden && d.getClientRects().length > 0);
+    }
+
+    function shortcut(e) {
+        if (e.shiftKey || !(e.key === 'k' || e.key === 'K')) return false;
+        return MAC ? (e.metaKey && !e.ctrlKey) : (e.ctrlKey && !e.metaKey);
     }
 
     // ------------------------------------------------------------------ who is offered the box
@@ -231,8 +241,6 @@
             node.setAttribute('role', 'option');
             node.setAttribute('aria-selected', 'false');
             node.dataset.kind = entry.kind;
-            // A press on a result never takes the focus from the box (the list would close first).
-            node.addEventListener('mousedown', (e) => e.preventDefault());
             node.addEventListener('click', () => { move(index); choose(index); });
             node.addEventListener('mousemove', () => { if (T.active !== index) move(index); });
             entry.node = node;
@@ -316,6 +324,7 @@
     }
 
     function onKey(e) {
+        if (e.isComposing || e.keyCode === 229) return;                       // an input method's own keys
         if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
             e.preventDefault();
             // The list closed with Escape opens again with the text still in the box.
@@ -439,12 +448,14 @@
         input().addEventListener('blur', () => {
             setTimeout(() => { if (document.activeElement !== input() && !T.card) closeResults(); }, 0);
         });
+        // A press anywhere in the list (a result, a heading, the empty line) never takes the focus from the box.
+        list().addEventListener('mousedown', (e) => e.preventDefault());
         $('topsearch-open').addEventListener('click', focusBox);
         $('topsearch-close').addEventListener('click', leaveBox);
         document.addEventListener('keydown', (e) => {
             const box2 = root();
             if (!box2 || box2.hidden || e.defaultPrevented || e.altKey) return;
-            const ctrlK = (e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === 'k' || e.key === 'K');
+            const ctrlK = shortcut(e);
             const slash = e.key === '/' && !e.ctrlKey && !e.metaKey && !typing(e.target);
             if (!ctrlK && !slash) return;
             if (dialogOpen()) return;

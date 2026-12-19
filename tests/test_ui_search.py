@@ -1,14 +1,16 @@
 """UI: the search box at the top of the web app (static/js/search.js).
 
-  * the keyboard: "/" and Ctrl+K put the cursor in the box, the arrows move through the results, Enter opens one,
-    Escape closes the card, then the list, then leaves the box; a search still waiting when the person leaves the
-    box never opens the list after them;
+  * the keyboard: "/" and Ctrl+K put the cursor in the box, but never while a full-screen call is showing; the
+    arrows move through the results, Enter opens one (not an input method's Enter), Escape closes the card, then the
+    list, then leaves the box; a search still waiting when the person leaves the box never opens the list after
+    them; a press on the list keeps the cursor in the box;
   * a person found opens a small card with their name and Message (Call only while calls are on); a card closed by
     the page's own dialog handling gives the cursor back to the box; Message opens their conversation on the Chats
     page;
   * a channel found opens its room on that channel;
   * on a phone the box is a button that opens a field across the top bar;
-  * a person from outside the vault is offered the channels of their rooms only;
+  * a person from outside the vault is offered the channels of their rooms only; on a Mac the shortcut is Cmd+K,
+    not Ctrl+K;
   * nothing of this writes an error to the console.
 
 Screenshots of the box and the card, at a desktop and a phone size, are saved where SEARCH_SHOTS names, when set.
@@ -111,6 +113,10 @@ def _focused_is_box(page: Page) -> bool:
     return page.evaluate("() => document.activeElement && document.activeElement.id === 'topsearch-input'")
 
 
+def _focused_id(page: Page) -> str:
+    return page.evaluate("() => (document.activeElement && document.activeElement.id) || ''")
+
+
 def _active_text(page: Page) -> str:
     return page.evaluate("""() => {
         const id = document.getElementById('topsearch-input').getAttribute('aria-activedescendant');
@@ -146,9 +152,39 @@ def test_the_keyboard_the_card_and_message(page: Page, people, errors):
     assert not _focused_is_box(page)
     page.wait_for_timeout(1500)
     expect(page.locator(RESULTS)).to_be_hidden()
+    # While a call fills the window (a group call's stage, which is not marked modal), "/" and Ctrl+K are the call's;
+    # shrunk to its corner, they are the box's again.
+    page.evaluate("""() => {
+        const stage = document.createElement('div');
+        stage.className = 'call-stage group-call-stage';
+        stage.id = 'probe-stage';
+        stage.setAttribute('role', 'dialog');
+        const mute = document.createElement('button');
+        mute.id = 'probe-stage-button';
+        mute.textContent = 'Mute';
+        stage.appendChild(mute);
+        document.body.appendChild(stage);
+        mute.focus();
+    }""")
+    page.keyboard.press("/")
+    page.keyboard.press("Control+k")
+    assert _focused_id(page) == "probe-stage-button"
+    page.evaluate("() => document.getElementById('probe-stage').classList.add('is-mini')")
+    page.keyboard.press("/")
+    assert _focused_is_box(page)
+    page.evaluate("() => document.getElementById('probe-stage').remove()")
     box.fill(word)
     people_found = page.locator(f'{RESULTS} .topsearch-item[data-kind="person"]')
     expect(people_found).to_have_count(2, timeout=10000)
+    # A press on a heading of the list keeps the cursor in the box, and the list open.
+    page.locator(f"{RESULTS} .topsearch-group-title").first.click()
+    assert _focused_is_box(page)
+    expect(people_found).to_have_count(2)
+    # An input method's Enter, which ends a word being composed, opens nothing.
+    page.evaluate("""() => document.getElementById('topsearch-input').dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true }))""")
+    page.wait_for_timeout(300)
+    expect(page.locator(CARD)).to_have_count(0)
     assert one["_username"] in _active_text(page)                     # the first one is ready for Enter
     page.keyboard.press("ArrowDown")
     assert two["_username"] in _active_text(page)
@@ -293,10 +329,17 @@ def test_someone_from_outside_is_offered_their_rooms_channels_only(page: Page, p
     _ok(ada.post(f"/rooms/{rid}/allow", json={"kind": "domain", "value": dom}))
     _ok(ada.post(f"/rooms/{rid}/members", json={"user_id": eve_u["id"], "role": "member"}))
     _ok(ada.post(f"/rooms/{rid}/channels", json={"name": f"Quotes {word}", "people": [eve_u["id"]]}))
+    # On a Mac the shortcut is Cmd+K: Ctrl+K is left to the text field (it deletes to the end of the line there).
+    page.add_init_script("Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel' })")
     _login(page, eve_u["_username"], eve_u["_password"])
     box = page.locator(BOX)
     expect(box).to_be_visible(timeout=10000)
     expect(box).to_have_attribute("placeholder", "Search channels")
+    page.evaluate("() => document.activeElement && document.activeElement.blur()")
+    page.keyboard.press("Control+k")
+    assert not _focused_is_box(page)
+    page.keyboard.press("Meta+k")
+    assert _focused_is_box(page)
     box.fill(word)
     expect(page.locator(f'{RESULTS} .topsearch-item[data-kind="channel"]')).to_have_count(1, timeout=10000)
     expect(page.locator(f'{RESULTS} .topsearch-item[data-kind="person"]')).to_have_count(0)
