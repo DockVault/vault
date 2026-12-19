@@ -865,7 +865,7 @@
         // Files chosen on this computer: put in the person's main vault (its top folder), then attached as files of
         // the vault are. Shown as chips while they go up.
         async uploadFiles(list) {
-            if (inChannel(this)) { addComputerFiles(this, list); return; }
+            if (inChannel(this)) { await addComputerFiles(this, list); return; }
             const most = setting('max_files_per_message', 10);
             const room = most - this.files.length;
             if (room <= 0) { showToast(`A message carries at most ${most} files.`, 'info'); return; }
@@ -2131,11 +2131,15 @@
         return info.own ? !!info.own.can_add : true;
     }
 
+    const channelKnown = (view) => !!view.channelInfo && view.channelInfo.id === view.id;
+
+    // Files from this computer are taken while what the channel allows is still being read, and decided once known.
     function channelDropKind(view, e) {
         if (!inChannel(view)) return null;
         const types = Array.from((e.dataTransfer && e.dataTransfer.types) || []);
         if (window.ChatPicker && types.includes(window.ChatPicker.TYPE)) return 'vault';
-        if (channelTakesUploads(view) && typeof dragHasComputerFiles === 'function' && dragHasComputerFiles(e)) return 'computer';
+        if ((!channelKnown(view) || channelTakesUploads(view)) && typeof dragHasComputerFiles === 'function'
+            && dragHasComputerFiles(e)) return 'computer';
         return null;
     }
 
@@ -2150,7 +2154,10 @@
     }
 
     // Files from this computer, as chips of the message: nothing goes up before Send.
-    function addComputerFiles(view, list) {
+    async function addComputerFiles(view, list) {
+        const id = view.id;
+        if (!channelKnown(view)) await (view.channelLoading || loadChannelInfo(view));
+        if (view.id !== id) return;
         if (!channelTakesUploads(view)) { showToast('You cannot add files to this channel’s files.', 'info'); return; }
         const most = setting('max_files_per_message', 10);
         const room = most - view.files.length;
@@ -3448,7 +3455,7 @@
         try { open = localStorage.getItem(CHANNEL_VAULT_KEY) === 'open'; } catch (_) { open = false; }
         forgetChannelPanel();               // the files of the channel shown, never the one before
         setChannelPanel(view, parts, open && setting('attachments', true), true);
-        loadChannelInfo(view);
+        view.channelLoading = loadChannelInfo(view);
         return view;
     }
 

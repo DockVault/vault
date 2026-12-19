@@ -149,8 +149,10 @@ def _section(panel, title):
 
 
 def _sent(page: Page, text):
+    """The message once the server has it (a receipt), not the copy the page shows while it is sent."""
     row = page.locator("#rooms-section .chat-row.is-mine", has_text=text)
-    expect(row.locator(".chat-file").first).to_be_visible(timeout=20000)
+    expect(row.locator(".chat-receipt")).to_have_count(1, timeout=20000)
+    expect(row.locator(".chat-file").first).to_be_visible()
     return row
 
 
@@ -404,7 +406,7 @@ def test_someone_from_outside_in_a_read_only_channel_vault_gets_no_file_from_the
     expect(page.locator(".chat-menu-item")).to_have_text(["From the room’s files"])
     page.keyboard.press("Escape")
     took = page.evaluate(DROP, ["mine.txt"])
-    assert took == {"over": False, "drop": False, "veil": False}, took
+    assert took["veil"] is False, took                                      # not offered as a drop
     expect(page.locator("#rooms-section .chat-chip")).to_have_count(0)
 
     panel = _open_panel(page)
@@ -469,7 +471,10 @@ def test_room_pictures_are_drawn_when_in_view_two_at_a_time_each_read_recorded(p
     _open_room(page, room["name"])
     expect(page.locator("#rooms-section .chat-text", has_text="later 29")).to_be_visible(timeout=15000)
     page.wait_for_timeout(1500)
-    assert page.evaluate("window.__previews.total") == 0                   # nothing read while out of view
+    where = page.evaluate("""() => { const s = document.querySelector('#rooms-section .chat-scroll');
+        return {top: s.scrollTop, height: s.clientHeight, content: s.scrollHeight, page: window.scrollY,
+                view: document.querySelector('#rooms-section .rooms-channel-view').getBoundingClientRect().height}; }""")
+    assert page.evaluate("window.__previews.total") == 0, where             # nothing read while out of view
 
     page.locator("#rooms-section .chat-row", has_text="the photos").scroll_into_view_if_needed()
     expect(page.locator("#rooms-section .chat-file-thumb")).to_have_count(4, timeout=20000)
