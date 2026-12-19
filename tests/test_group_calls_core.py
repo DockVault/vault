@@ -1230,6 +1230,32 @@ def test_after_an_outage_a_place_that_did_not_count_before_it_shows_no_screen_wh
     assert not _shown(w, call_id, w.cy)
 
 
+def test_after_an_outage_the_later_share_is_kept_whichever_tab_is_heard_from_first(team, monkeypatch):
+    """As above, but bob's tab is the first heard from after the outage, and cy's is never heard from: bob's share,
+    the later one, is still the one kept, and the call names him; cy's place, once heard from, shows none."""
+    w = team
+    call_id, _, _ = _start(w, w.ada, w.gid)
+    _join(w, w.bob, call_id)
+    _join(w, w.cy, call_id)
+    _shown_since(w, call_id, w.cy, datetime.utcnow() - timedelta(seconds=120))
+    _age_places(w, call_id, who=w.cy, seconds=120)
+    _shown_since(w, call_id, w.bob, datetime.utcnow() - timedelta(seconds=60))
+    _age_places(w, call_id, who=w.ada, seconds=60)
+    _age_places(w, call_id, who=w.bob, seconds=60)
+    monkeypatch.setattr(gc, "_LAST_HEARD", datetime.utcnow() - timedelta(seconds=60), raising=False)
+    with _db(w) as db:
+        out = gc.alive(db, _me(db, w.bob), call_id, tab(str(w.bob)[:4]), sharing=True)
+        db.commit()
+    assert gc._RESUMED is not None
+    assert not out.gone and str(w.cy) in _in(w, call_id)
+    assert _shown(w, call_id, w.bob)
+    assert _sharing(w, w.ada, call_id) == str(w.bob)
+    with _db(w) as db:
+        gc.alive(db, _me(db, w.cy), call_id, tab(str(w.cy)[:4]), sharing=True)
+        db.commit()
+    assert not _shown(w, call_id, w.cy) and _sharing(w, w.ada, call_id) == str(w.bob)
+
+
 def test_a_member_who_may_message_none_of_the_others_may_still_start_a_group_call(team, monkeypatch):
     w = team
     monkeypatch.setattr(chat, "may_message", lambda *a, **k: False)

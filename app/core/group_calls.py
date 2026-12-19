@@ -617,10 +617,13 @@ def alive(db, me, call_id, device: str, *, sharing: Optional[bool] = None, scree
         place.seen_at = now
         # A place taken up again after it did not count shows no screen: meanwhile someone else may have begun showing
         # theirs. A page still showing one asks again (its next word), under the one-at-a-time check. The same when
-        # another place shows one already, as it can after an outage that began while this place did not count.
+        # another place began showing one after this place did, as it can only have while this one did not count
+        # (after an outage that began then, both count again): the later one began under the check, so it is the one
+        # kept, whichever of the two tabs is heard from first.
         if (not counted or sharing is False or not cs.value(cs.CALL_SCREEN)
                 or (place.sharing_at is not None
-                    and _sharer([p for p in _present(db, call, now) if p is not place]) is not None)):
+                    and any(p.sharing_at is not None and p.sharing_at > place.sharing_at
+                            for p in _present(db, call, now) if p is not place))):
             place.sharing_at = None
     gone, taken = _sweep_why(db, call, now)
     refused = _begin(db, me, call, device, now) if screen == "begin" else None
@@ -732,7 +735,8 @@ def _sharer(places):
     if not cs.value(cs.CALL_SCREEN):
         return None
     shown = [p for p in places if p.sharing_at is not None]
-    return min(shown, key=lambda p: p.sharing_at) if shown else None
+    # The latest: a place noted later began under the one-at-a-time check, while the earlier one did not count (alive).
+    return max(shown, key=lambda p: p.sharing_at) if shown else None
 
 
 def relay_for(db, me, call_id) -> list:

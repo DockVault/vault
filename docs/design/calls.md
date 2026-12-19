@@ -288,13 +288,14 @@ the server at once, in the tab's word that it is there (`POST /chat/group-calls/
 sends every 15 s), which notes it on the person's place (`sharing_at`) under the call's locks, so two people pressing
 at once cannot both show one: the second is told who shows theirs, and the screen they chose is let go. The refusal
 is in the answer, whose status is that of any other such word; Stop is the same word, saying the tab shows none. A
-page that already knows someone shows one says so without asking which screen. The
-share ends with the place (Leave, the tab closed, moved to another tab, silent for 45 s, its person removed or
-suspended, the call ended), when its person stops it, when the browser's own Stop ends the capture, and when the
-setting is turned off (the tab's next word that it is there learns it); an ended place keeps no time a screen was shown
-from. A place taken up again after it went silent shows no screen until its page asks again, so someone who began
-showing theirs meanwhile keeps their turn; the time the server could not hear the tabs (an outage, a restart) is not
-counted, so a share goes on through it, and a place taken up while another place shows a screen shows none.
+page that already knows someone shows one says so without asking which screen. The share ends with the place (Leave,
+the tab closed, moved to another tab, silent for 45 s, its person removed or suspended, the call ended), when its
+person stops it, when the browser's own Stop ends the capture, and when the setting is turned off (the tab's next word
+that it is there learns it); an ended place keeps no time a screen was shown from. A place taken up again after it
+went silent shows no screen until its page asks again, so someone who began showing theirs meanwhile keeps their turn;
+the time the server could not hear the tabs (an outage, a restart) is not counted, so a share goes on through it. Of
+two places that both count again after an outage, each noted as showing a screen (the later one began while the
+earlier did not count), the later is kept, whichever tab is heard from first.
 Beginning is counted against the limits as a start or a join is (a refusal for them is in the answer too). Only the
 people in the call are told who shows a screen.
 
