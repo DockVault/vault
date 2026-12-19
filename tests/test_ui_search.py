@@ -1,9 +1,11 @@
 """UI: the search box at the top of the web app (static/js/search.js).
 
   * the keyboard: "/" and Ctrl+K put the cursor in the box, the arrows move through the results, Enter opens one,
-    Escape closes the card, then the list, then leaves the box;
-  * a person found opens a small card with their name and Message (Call only while calls are on); Message opens
-    their conversation on the Chats page;
+    Escape closes the card, then the list, then leaves the box; a search still waiting when the person leaves the
+    box never opens the list after them;
+  * a person found opens a small card with their name and Message (Call only while calls are on); a card closed by
+    the page's own dialog handling gives the cursor back to the box; Message opens their conversation on the Chats
+    page;
   * a channel found opens its room on that channel;
   * on a phone the box is a button that opens a field across the top bar;
   * a person from outside the vault is offered the channels of their rooms only;
@@ -127,11 +129,23 @@ def test_the_keyboard_the_card_and_message(page: Page, people, errors):
     box = page.locator(BOX)
     expect(box).to_be_visible(timeout=10000)
     expect(box).to_have_attribute("placeholder", "Search people and channels")
-    # "/" puts the cursor in the box; typed in a field, it is a character.
+    # "/" puts the cursor in the box.
     page.evaluate("() => document.activeElement && document.activeElement.blur()")
     page.keyboard.press("/")
     assert _focused_is_box(page)
     expect(box).to_have_value("")                                      # the "/" was the shortcut, not text
+    # Leaving the box while its search still waits: the answer never opens the list after the person left, whether
+    # they left with Escape or with Tab.
+    box.fill(word)
+    page.keyboard.press("Escape")
+    assert not _focused_is_box(page)
+    page.wait_for_timeout(1500)
+    expect(page.locator(RESULTS)).to_be_hidden()
+    page.keyboard.press("/")                                           # back in, the text kept: it searches again
+    page.keyboard.press("Tab")
+    assert not _focused_is_box(page)
+    page.wait_for_timeout(1500)
+    expect(page.locator(RESULTS)).to_be_hidden()
     box.fill(word)
     people_found = page.locator(f'{RESULTS} .topsearch-item[data-kind="person"]')
     expect(people_found).to_have_count(2, timeout=10000)
@@ -167,6 +181,16 @@ def test_the_keyboard_the_card_and_message(page: Page, people, errors):
     assert _focused_is_box(page)
     expect(people_found).to_have_count(2)                              # the list again, with the text kept
     assert one["_username"] in _active_text(page)
+    page.keyboard.press("Enter")
+    expect(card.locator(".topsearch-card-name")).to_have_text(one["_username"])
+    # A press on the card's text leaves the cursor on the page: Escape there is the page's own dialog handling,
+    # which closes the card all the same, and the cursor is back in the box with its list.
+    card.locator(".topsearch-card-name").click()
+    assert not _focused_is_box(page)
+    page.keyboard.press("Escape")
+    expect(card).to_have_count(0)
+    assert _focused_is_box(page)
+    expect(people_found).to_have_count(2)
     page.keyboard.press("Enter")
     expect(card.locator(".topsearch-card-name")).to_have_text(one["_username"])
     card.locator('[data-action="message"]').click()

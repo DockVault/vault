@@ -4,9 +4,9 @@
  * chat's answer says (static/js/chat.js config); the server decides what is found, and refuses anyone else.
  *
  * Keyboard: "/" (outside a text field) or Ctrl+K (Cmd+K) puts the cursor in the box; the arrows move through the
- * results, Enter opens one, Escape closes them and then leaves the box. A person opens a small card (their name,
- * whether the chat shows them online, Message, and Call where calls are on); a channel opens its room on it. On a
- * phone the box is a button that opens a field across the top bar.
+ * results, Enter opens one, Escape closes them and then leaves the box. Closing the list drops a search still
+ * waiting. A person opens a small card (their name, whether the chat shows them online, Message, and Call where calls
+ * are on); a channel opens its room on it. On a phone the box is a button that opens a field across the top bar.
  *
  * Built with createElement and textContent only: nothing the server sends is parsed as markup.
  */
@@ -24,7 +24,7 @@
         timer: null,
         items: [],           // the results shown, in order: {kind: 'person' | 'channel', data, node}
         active: -1,
-        card: null,          // the person's card open, {modal, back}
+        card: null,          // the person's card open, {modal, back, watch}
     };
 
     // ------------------------------------------------------------------ small helpers
@@ -145,6 +145,13 @@
         if (!on && phone()) closeResults();
     }
 
+    // A search still waiting is dropped: its answer would open the list again after the person left it.
+    function cancel() {
+        clearTimeout(T.timer);
+        T.timer = null;
+        T.seq += 1;
+    }
+
     function leaveBox() {
         closeResults();
         openPhone(false);
@@ -166,13 +173,20 @@
         try {
             out = await apiRequest('/search?q=' + encodeURIComponent(q), { silent: true });
         } catch (e) {
-            if (seq !== T.seq || generation !== T.generation) return;
+            if (!current(seq, generation, q)) return;
             render(null, (e && e.message) || 'The search could not be done.');
             return;
         }
-        if (seq !== T.seq || generation !== T.generation) return;
-        if (input().value.trim() !== q) return;
+        if (!current(seq, generation, q)) return;
         render(out || {}, null);
+    }
+
+    // An answer is shown only while it is still the one asked for, for the text in the box, and the person has not
+    // left the box (a person's card open keeps it).
+    function current(seq, generation, q) {
+        if (seq !== T.seq || generation !== T.generation) return false;
+        if (input().value.trim() !== q) return false;
+        return document.activeElement === input() || !!T.card;
     }
 
     // ------------------------------------------------------------------ the results
@@ -272,6 +286,7 @@
     }
 
     function closeResults() {
+        cancel();
         const box = list();
         if (!box) return;
         box.hidden = true;
@@ -359,7 +374,12 @@
         modal.appendChild(box);
         document.body.appendChild(modal);
         const back = document.activeElement;
-        T.card = { modal, back };
+        // The page's own dialog handling may close it too (Escape pressed outside its buttons, or another dialog
+        // opening): it is closed then as by its own Close.
+        const watch = new MutationObserver(() => {
+            if (T.card && T.card.modal === modal && !modal.classList.contains('active')) closeCard(true);
+        });
+        T.card = { modal, back, watch };
         close.addEventListener('click', () => closeCard(true));
         modal.addEventListener('click', (e) => { if (e.target === modal) closeCard(true); });
         modal.addEventListener('keydown', (e) => {
@@ -373,16 +393,22 @@
             else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
         });
         modal.classList.add('active');
+        watch.observe(modal, { attributes: true, attributeFilter: ['class'] });
         message.focus();
     }
 
+    // The card closes; with ``refocus`` the cursor goes back to where it was (the box, with its list), and the list
+    // closes when it cannot.
     function closeCard(refocus) {
         const card = T.card;
         if (!card) return;
         T.card = null;
+        card.watch.disconnect();
         card.modal.classList.remove('active');
         card.modal.remove();
-        if (refocus && card.back && document.contains(card.back)) card.back.focus();
+        if (!refocus) return;
+        if (card.back && document.contains(card.back)) card.back.focus();
+        if (document.activeElement !== input()) closeResults();
     }
 
     async function act(p, what) {
