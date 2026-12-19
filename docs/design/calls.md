@@ -233,7 +233,12 @@ it is there (within about 15 s), speaks only for its own person; it finds the ca
 begins a new one. The call's card shows nobody in it meanwhile, so a member who opens the conversation then is
 offered Start, not Join. And someone in a call suspended, removed or demoted while that store has been away for more
 than 45 s: taking them out looks at the whole call, whose places all look silent then, so it ends the call for
-everyone (it needs an administrator to act during the outage).
+everyone (it needs an administrator to act during the outage). And on a vault where no tab has been heard for 30 s,
+the server cannot tell an outage from people leaving without a word: a join through a card shown before the call's
+places went silent, or a word from a tab whose place ended as silent (a phone that slept), is taken for the server
+hearing again. The places still silent then count 45 s more (the card shows them, and their people look busy), and
+nothing is ended as abandoned for 10 minutes. A member could do the same on purpose every 10 minutes; it takes a
+quiet vault, and any tab heard from in the 30 s before stops it.
 
 The relay's quota is per person (the credential's name is the person's, for a while). Each connection takes one
 relay allocation for each relay address offered (UDP and TCP) and each network the device uses, for the whole call,
