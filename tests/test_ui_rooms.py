@@ -395,9 +395,11 @@ def test_a_manager_from_outside_is_offered_no_internal_only_channel(page: Page, 
     made = page.get_by_role("dialog", name="New channel")
     expect(made.get_by_label("Name of the channel")).to_be_visible()
     expect(made.get_by_label("Internal-only")).to_have_count(0)
-    made.get_by_label("Name of the channel").fill("Ours")
+    # Typed with spaces the server runs together: the channel made is still the one opened.
+    made.get_by_label("Name of the channel").fill("Ours   by the  quay")
     made.get_by_role("button", name="Make the channel").click()
-    expect(page.locator(".rooms-channel-item.active")).to_contain_text("Ours")
+    expect(page.locator(".rooms-channel-item.active")).to_contain_text("Ours by the quay")
+    expect(page.locator(".rooms-channel-title")).to_have_text("Ours by the quay")
     expect(_channel_bar_button(page, "Make internal")).to_have_count(0)
     assert errors == []
 

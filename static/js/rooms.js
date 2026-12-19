@@ -461,10 +461,13 @@
     async function newChannel() {
         const asked = await channelDialog();
         if (!asked) return;
+        // The new one is the channel that was not in the list before: the server keeps the name as it cleans it
+        // (spaces run together, for one), so it is not found by the name typed.
+        const before = new Set((R.channels || []).map((c) => c.id));
         try {
             const out = await post(`/rooms/${enc(R.room.id)}/channels`,
                 { name: asked.name, people: [], internal_only: asked.internalOnly });
-            const made = (out.channels || []).find((c) => c.title === asked.name);
+            const made = (out.channels || []).find((c) => !before.has(c.id));
             if (made) { R.channelId = made.id; R.picked = true; }
             await openRoom(R.room.id);
         } catch (e) { fail(e, 'The channel could not be made'); }
