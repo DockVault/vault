@@ -10,8 +10,8 @@
  * A shared computer never shows the last person's notices: a sign-out the person asks for turns them off in the
  * browser too and closes the notices it shows (the server deletes the device with the session), and a sign-in finding
  * the browser's push address given for another account turns it off and closes them before anything else. A session
- * that runs out, or that the server refuses, keeps the browser's subscription: the server deletes the device with the
- * session, and the same person's next sign-in here gives it again.
+ * that runs out, or that the server refuses, keeps the browser's subscription: the server keeps the device, its
+ * notices naming nobody, until the sign-in's renewal limit, and the same person's next sign-in here gives it again.
  *
  * While a page of the vault is visible and has the focus, it says so to the server every few seconds, so messages
  * and calls are not pushed to the person's devices while they are looking at it; a missed call always is.
@@ -342,11 +342,13 @@
         + 'Microsoft), encrypted: the service cannot read it. It sees that this vault (its address) sent a notice to '
         + 'this browser, when, and how urgent it was (an incoming call is urgent and kept only while it rings).';
 
-    // How long a device gets notices: while its sign-in can be resumed without the password (app/core/push_notices.py).
-    const LASTS = 'Notices reach this device while you stay signed in on it, also while the vault is closed. A sign-in '
-        + 'lasts as long as your administrator set; a minute before it ends, an open page of the vault asks whether '
-        + 'to stay signed in. Once it has ended, notices stop until you sign in here again. Signing out turns them off '
-        + 'on this device.';
+    // How long a device gets notices: up to its sign-in's renewal limit, which the server words (``kept_for``), and
+    // without names once the sign-in has ended (app/core/push_notices.py).
+    function lasts(keptFor) {
+        return 'Notices reach this device for up to ' + (keptFor || 'the time your administrator set') + ' after you '
+            + 'sign in on it, also while the vault is closed, and without names once your sign-in has ended. Signing '
+            + 'out stops them at once.';
+    }
 
     function switchRow(label, checked, onChange) {
         const row = el('label', 'checkbox-label');
@@ -418,7 +420,7 @@
         // The person's choice, for every device, also before the first.
         parts.push(names.row);
         parts.push(el('p', 'text-muted', PRIVACY));
-        parts.push(el('p', 'text-muted', LASTS));
+        parts.push(el('p', 'text-muted', lasts(config.kept_for)));
         body.replaceChildren(...parts);
     }
 
@@ -445,9 +447,9 @@
     // From app.js's logout: ``mode`` 'end' is a full sign-out of this browser's session, ``asked`` whether the person
     // chose it. A sign-out the person asked for closes the notices shown, and the browser's push address goes too
     // when it was given for the person signing out (the server deletes it with the session). A session that ran out
-    // or was refused keeps the address and its owner: the server deleted the device, and start() gives it again at
-    // the same person's next sign-in. A tab told that another tab signed out, or leaving alone, only stops saying it
-    // is in front.
+    // or was refused keeps the address and its owner: the server keeps the device, its notices naming nobody, until
+    // the sign-in's renewal limit, and start() gives it again at the same person's next sign-in. A tab told that
+    // another tab signed out, or leaving alone, only stops saying it is in front.
     function reset(mode, asked) {
         const leaving = me();
         P.turn += 1;

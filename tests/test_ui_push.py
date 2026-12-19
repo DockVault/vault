@@ -109,6 +109,13 @@ def _endpoints(user_id):
     return [line for line in out.splitlines() if line]
 
 
+def _ended_unasked(user_id):
+    """Each device of ``user_id`` with whether a sign-out nobody asked for ended its sign-in: [(endpoint, bool)]."""
+    out = psql("SELECT endpoint || ' ' || ended_unasked::text FROM push_subscriptions "
+               f"WHERE user_id = '{uuid.UUID(str(user_id))}' ORDER BY 1")
+    return [(line.split(" ")[0], line.split(" ")[1] == "true") for line in out.splitlines() if line]
+
+
 def _worker_registered(page):
     """The vault's one worker, registered as the page registers it (the browser keeps it from an earlier visit)."""
     page.evaluate("""async () => { await navigator.serviceWorker.register('/download-sw.js', { scope: '/' });
@@ -136,7 +143,8 @@ def _turn_on(page):
     expect(device).to_be_enabled(timeout=15000)
     # Hiding names is the person's choice, open before any device has notices on.
     expect(dialog.get_by_role("checkbox", name="Hide names in notices")).to_be_enabled()
-    expect(dialog).to_contain_text("Notices reach this device while you stay signed in on it")
+    expect(dialog).to_contain_text("Notices reach this device for up to 24 hours after you sign in on it")
+    expect(dialog).to_contain_text("without names once your sign-in has ended. Signing out stops them at once.")
     device.check()
     # The switch is held while the browser is asked, the worker made ready and the server told; the dialog is then
     # drawn again, the switch enabled and on. (The names switch is enabled throughout: it says nothing of this.)
@@ -179,23 +187,26 @@ def test_turning_notices_on_subscribes_through_the_one_worker_and_a_sign_out_tur
 
 
 def test_a_sign_out_nobody_asked_for_keeps_the_subscription_and_the_next_sign_in_gives_it_again(tab, person):
-    """A session that ended without the person asking (a refused request, a session that ran out) ends the device on the
-    server, but the browser keeps its push address and its owner: the same person's next sign-in on it gives the
-    address again, and notices resume without asking the browser again."""
+    """A session that ended without the person asking (a refused request, a session that ran out) ends on the server,
+    which keeps the device, its notices naming nobody, until the sign-in's renewal limit; the browser keeps its push
+    address and its owner: the same person's next sign-in on it gives the address again, with names, without asking
+    the browser again."""
     page = tab
     sign_in_on_the_tab(page, person)
     _turn_on(page)
     endpoint = _fake(page)["sub"]["endpoint"]
-    assert _until(lambda: _endpoints(person["id"]) == [endpoint], "the server keeps the address")
+    assert _until(lambda: _ended_unasked(person["id"]) == [(endpoint, False)], "the server keeps the address")
 
     sign_out(page)                                   # logout() with no reason: not a sign-out the person asked for
-    assert _until(lambda: _endpoints(person["id"]) == [], "the server kept the device after its session ended")
+    assert _until(lambda: _ended_unasked(person["id"]) == [(endpoint, True)],
+                  "the server did not keep the device, without names, after its session ended")
     kept = _fake(page)
     assert (kept.get("sub") or {}).get("endpoint") == endpoint and "unsubscribed" not in kept, kept
     assert page.evaluate("() => localStorage.getItem('dockvault.push.owner')") == str(person["id"])
 
     sign_in_on_the_tab(page, person)
-    assert _until(lambda: _endpoints(person["id"]) == [endpoint], "the next sign-in did not give the address again")
+    assert _until(lambda: _ended_unasked(person["id"]) == [(endpoint, False)],
+                  "the next sign-in did not give the address again")
     again = _fake(page)
     assert again["subscribed"] == 1 and "unsubscribed" not in again, again          # the browser was not asked again
     assert page.errors == []

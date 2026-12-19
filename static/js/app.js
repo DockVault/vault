@@ -3913,14 +3913,17 @@ function _signOutOver(token, providerLogout) {
 
 // `alsoAfter`: requests of the session the call is sent after, as after a preference save (a call's end or leave,
 // sent as the page signs out), with the same limit.
-function _endServerSession(token, alsoAfter) {
+// `asked`: the person chose to sign out. Any other sign-out (the session ran out, or was refused) tells the server so
+// ({"notices": "keep"}): the devices that sign-in turned notices on for keep getting them, without names, until the
+// sign-in's renewal limit (app/core/push_notices.py). A sign-out the person asked for stops them at once.
+function _endServerSession(token, alsoAfter, asked) {
     if (!token) return Promise.resolve();
     let resolveOver;
     const over = new Promise((resolve) => { resolveOver = resolve; _signOutsOver.set(token, resolve); });
     _tellOtherTabsSignedOut(token);
     // Owed from now on, not only once sent: a call still waiting for a preference save is then sent too when the
     // page goes early (a sign-in on this page, _replaceAfterSignIn).
-    _signOutsOwed.set(token, { timer: null, wait: 0, sending: false });
+    _signOutsOwed.set(token, { timer: null, wait: 0, sending: false, keepNotices: asked !== true });
     let sent = false;
     const send = () => {
         if (sent) return;
@@ -3944,9 +3947,12 @@ function _sendSignOut(token) {
     _signOutsOwed.set(token, owed);
     let answer;
     try {
+        const keep = owed.keepNotices === true;
         answer = fetch(`${API_BASE}/auth/sign-out`, {
             method: 'POST', keepalive: true, cache: 'no-store',
-            headers: { 'Authorization': `Bearer ${token}` },
+            headers: keep ? { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' }
+                : { 'Authorization': `Bearer ${token}` },
+            body: keep ? JSON.stringify({ notices: 'keep' }) : undefined,
         });
     } catch (e) {
         answer = Promise.reject(e);
@@ -4448,7 +4454,7 @@ function logout(how, reason) {
         try { window.SignInSettings.reset(); } catch (_) {}
     }
     // Then the session is ended on the server (see above), after that save.
-    if (mode === 'end') signOutOver = _endServerSession(endingToken, callsEnding);
+    if (mode === 'end') signOutOver = _endServerSession(endingToken, callsEnding, how === SIGN_OUT_ASKED);
     if (window.SessionWatch) SessionWatch.disarm();
     authToken = null;
     currentUser = null;

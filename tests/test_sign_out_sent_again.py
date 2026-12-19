@@ -61,7 +61,8 @@ const _tellOtherTabsSignedOut = () => {};
 const sent = [];
 let answers = [];
 const fetch = (url, init) => {
-  sent.push({ at: now - START, url, auth: init.headers.Authorization, keepalive: init.keepalive });
+  sent.push({ at: now - START, url, auth: init.headers.Authorization, keepalive: init.keepalive,
+              body: init.body ?? null, type: init.headers['Content-Type'] ?? null });
   const a = answers.length ? answers.shift() : { status: 200 };
   if (a === 'offline') return Promise.reject(new TypeError('Failed to fetch'));
   if (a === 'pending') return new Promise(() => {});
@@ -267,3 +268,22 @@ for (const waits of cases) {
 console.log(JSON.stringify(sentAt));
 """)
     assert out == [1200, 3000, 800, 0]
+
+
+def test_a_sign_out_nobody_asked_for_says_so_every_time_it_is_sent_and_one_the_person_asked_for_does_not():
+    """The devices of a session that ran out or was refused keep getting notices, without names, until the sign-in's
+    renewal limit: the page says so in the sign-out's body, also when it sends it again. The person's own sign-out
+    says nothing more than its token, and the server stops them at once. logout() tells which it is."""
+    out = _run(TOKEN + """
+answers = ['offline', { status: 200 }, { status: 200 }];
+_endServerSession(token);
+await settle();
+await online();
+const asked = tokenFor({ sub: 'u', session_token: 't', exp: Math.floor((now + 3600000) / 1000) });
+_endServerSession(asked, null, true);
+await settle();
+console.log(JSON.stringify(sent.map((s) => [s.url, s.body, s.type])));
+""")
+    keep = ["/auth/sign-out", '{"notices":"keep"}', "application/json"]
+    assert out == [keep, keep, ["/auth/sign-out", None, None]]
+    assert "_endServerSession(endingToken, callsEnding, how === SIGN_OUT_ASKED)" in JS
