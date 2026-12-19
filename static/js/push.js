@@ -7,11 +7,12 @@
  * the keys the vault encrypts each notice with; the server keeps them for this sign-in only. The notices are shown
  * by the vault's one service worker (/download-sw.js, scope "/"), the same one the streamed downloads use.
  *
- * A shared computer never shows the last person's notices: a sign-out the person asks for turns them off in the
- * browser too and closes the notices it shows (the server deletes the device with the session), and a sign-in finding
- * the browser's push address given for another account turns it off and closes them before anything else. A session
- * that runs out, or that the server refuses, keeps the browser's subscription: the server keeps the device, its
- * notices naming nobody, until the sign-in's renewal limit, and the same person's next sign-in here gives it again.
+ * After a sign-out the person asks for, or once another account signs in here, a shared computer shows none of the
+ * last person's notices: the sign-out turns them off in the browser too and closes the notices it shows (the server
+ * deletes the device with the session), and a sign-in finding the browser's push address given for another account
+ * turns it off and closes them before anything else. A session that runs out, or that the server refuses, keeps the
+ * browser's subscription and the notices shown: the server keeps the device, its notices naming nobody, until the
+ * sign-in's renewal limit, and the same person's next sign-in here gives it again.
  *
  * While a page of the vault is visible and has the focus, it says so to the server every few seconds, so messages
  * and calls are not pushed to the person's devices while they are looking at it; a missed call always is.

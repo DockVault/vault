@@ -66,7 +66,7 @@ the session warning's button) moves it to the new token's end. `kept_until` is t
 person signed in plus the **Stay signed in for at most** limit (24 hours by default, up to 30 days), which a renewal
 keeps (counted from the same sign-in, it changes only if the administrator changed the limit). Until `until` the
 device's notices follow the person's choice of names. After it the sign-in has ended (it cannot be resumed without
-the password) and, until `kept_until`, every notice to the device names nobody: the vault's name as its title and the
+signing in again) and, until `kept_until`, every notice to the device names nobody: the vault's name as its title and the
 fewest words, "New message", "Incoming call", "Missed call", "Missed group call", "Group call started" (no group, no
 room, no kind of call), and it opens the vault's front page, which asks to sign in. The words are chosen on the
 server; the worker shows what arrives. After `kept_until` nothing is sent and the pruner deletes the row. A sign-out
@@ -146,8 +146,9 @@ pruner (cascade, never before the limit: it keeps a session's row 30 days, and t
 administrator's switch off. An automatic lock after wrong passwords does not end them: it ends no session (otherwise anyone could silence a
 person's notices by typing wrong passwords). In the browser, a sign-out the person asked for unsubscribes when the
 subscription was given for the person signing out (`dockvault.push.owner` in local storage) and closes the notices it
-shows, and a sign-in that finds one given for another account unsubscribes it and closes them first: a shared
-computer never shows the last person's notices. A session that ran out (the warning unanswered) or that the server
+shows, and a sign-in that finds one given for another account unsubscribes it and closes them first: after a
+sign-out the person asked for, or once another account signs in, a shared computer shows none of the last person's
+notices. A session that ran out (the warning unanswered) or that the server
 refused keeps the browser's subscription and its owner: the server keeps the device, its notices naming nobody, until
 the renewal limit, and the same person's next sign-in on that browser gives it again (moving it to the new sign-in,
 with names), so notices resume without asking the browser again.
