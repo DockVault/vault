@@ -56,9 +56,12 @@ def test_default_off_and_settings_flag(admin):
     before = admin.get("/settings").json()
     assert "public_receivers_enabled" in before and "public_receiver_user_cap" in before
     admin.put("/settings", json={"public_receivers_enabled": False})
-    tag = _mk_tag(admin)   # tag creation unaffected by the master switch
-    r = admin.post("/receivers", json={"tag_id": tag["id"], "max_total_bytes": 10 * _MB})
-    assert r.status_code == 403, r.text
+    try:
+        tag = _mk_tag(admin)   # tag creation unaffected by the master switch
+        r = admin.post("/receivers", json={"tag_id": tag["id"], "max_total_bytes": 10 * _MB})
+        assert r.status_code == 403, r.text
+    finally:
+        admin.put("/settings", json={"public_receivers_enabled": bool(before["public_receivers_enabled"])})
 
 
 # --- admin tag CRUD ---------------------------------------------------------------------------------
