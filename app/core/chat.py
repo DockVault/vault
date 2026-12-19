@@ -1385,8 +1385,11 @@ def check_files(db, me, conversation_id, files, *, uploads=()) -> None:
 
 
 def _extension(ext) -> str:
-    """The part of a file's name after its last dot, lowercased (upload_policy.file_ext), from what the web app sent."""
-    return str(ext or "").rsplit(".", 1)[-1].strip().lower()
+    """The part of a file's name after its last dot, from what the web app sent, as the upload reads it: without the
+    control characters it takes out of a name (init_chunked_upload), lowercased (upload_policy.file_ext), nothing
+    else taken away."""
+    kept = "".join(c for c in str(ext or "") if ord(c) >= 32 and ord(c) != 127)
+    return kept.rsplit(".", 1)[-1].lower()
 
 
 def _check_channel_uploads(db, me, conv, uploads) -> None:

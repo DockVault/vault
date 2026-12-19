@@ -230,7 +230,27 @@ def test_the_check_asks_the_file_types_and_the_largest_file_of_each(fresh, monke
         assert _refused(w, w.bob, cid, uploads=[(10, "txt"), (5 * 1024 ** 2 + 1, "pdf")]) == (
             413, "File exceeds maximum size of 5MB")
         _check(w, w.bob, cid, uploads=[(10, "txt"), (5 * 1024 ** 2, "PDF")])
+        # Read as the upload reads the name: a space is part of the type, a control character is taken out.
+        assert _refused(w, w.bob, cid, uploads=[(10, "pdf ")]) == (
+            400, "File type '.pdf ' is not permitted here. Allowed: .pdf, .txt.")
+        _check(w, w.bob, cid, uploads=[(10, "pd\tf"), (10, "txt\x7f")])
     assert _written(w) == before
+
+
+def test_a_long_extension_is_judged_as_the_upload_judges_it(fresh, monkeypatch):
+    """With no list of file types, the upload takes a file whatever its extension: so does the check, up to the
+    longest name a file system gives a file."""
+    from pydantic import ValidationError
+    from app.api import chat_router
+    api = importlib.import_module("app.api.api_server")
+    w = fresh
+    monkeypatch.setattr(api, "_upload_policy", lambda db: (None, 5 * 1024 ** 2))
+    long = "x" * 254
+    assert chat_router.UploadInfo(size=10, extension=long).extension == long
+    with pytest.raises(ValidationError):
+        chat_router.UploadInfo(size=10, extension=long + "xx")
+    for cid in (w.cid, w.fresh):
+        _check(w, w.bob, cid, uploads=[(10, long)])
 
 
 def test_the_check_asks_the_vaults_limit_the_deployments_storage_and_the_free_space(fresh, monkeypatch):

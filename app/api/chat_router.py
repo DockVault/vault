@@ -459,9 +459,10 @@ def send_message(conversation_id: uuid.UUID, body: NewMessage, request: Request,
 
 class UploadInfo(BaseModel):
     """A file from the computer, by what the upload judges it by: its size, and the part of its name after the last
-    dot (the vault's allowed file types). No name goes to the check."""
+    dot (the vault's allowed file types). No name goes to the check. Room for the longest name a file system gives a
+    file."""
     size: int = Field(ge=0, le=2 ** 53)
-    extension: str = Field(default="", max_length=40)
+    extension: str = Field(default="", max_length=255)
 
 
 class FilesCheck(BaseModel):
