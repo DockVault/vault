@@ -131,7 +131,7 @@ def test_a_channel_stays_on_the_rooms_page():
     put = _function(chat, "putConversation")
     head = put[:put.index("S.conversations.findIndex")]
     assert "S.channels.has(" in head and "return;" in head
-    assert "!!(c && c.room_id)" in chat                          # no attachments in a channel
+    assert "!!(c && c.room_id && !inChannel(this))" in chat      # a channel's files only in the channel's own view
     assert "if (S.roomsOnly) return;" in _function(chat, "refreshListSoon")
     assert "S.roomsOnly" in _function(chat, "heartbeat")
     start = _function(chat, "start")
