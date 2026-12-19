@@ -388,13 +388,15 @@
 
     // Whether a screen shown would reach everyone: each connection's picture line was agreed able to send. With video
     // and showing a screen both off when a connection was made, its line only receives (the server refuses one that
-    // sends), and turned on later, nothing negotiates it again.
+    // sends), and turned on later, nothing negotiates it again; nor does a connection coming back after a moment's
+    // drop, so one not connected just now counts too. Only a connection not agreed yet is left out: it is agreed as
+    // pictures are allowed now.
     const SCREEN_TOO_LATE = 'Showing a screen was turned on after this call began: leave and join again to show one.';
     function linesCanSend(call) {
         return Array.from(call.people.values()).every((peer) => {
-            if (!peer.connected) return true;
             const t = pictureLine(peer);
-            return !!t && (t.currentDirection === 'sendrecv' || t.currentDirection === 'sendonly');
+            if (!t || !t.currentDirection) return !peer.connected;
+            return t.currentDirection === 'sendrecv' || t.currentDirection === 'sendonly';
         });
     }
 

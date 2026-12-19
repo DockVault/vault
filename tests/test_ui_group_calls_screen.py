@@ -304,6 +304,14 @@ def test_showing_a_screen_turned_on_after_the_call_began_with_no_picture_is_refu
         assert a.evaluate("() => window.__asked") == 0
         assert a.evaluate("() => window.GroupCalls._state.call.sharing") is False
         assert b.evaluate("() => window.GroupCalls._state.call.sharing") is False
+        # Pressed again just as her connection with bob drops for a moment: refused alike (coming back, nothing
+        # negotiates its line again either).
+        a.locator("#toast-container .toast").evaluate_all("(nodes) => nodes.forEach((n) => n.remove())")
+        a.evaluate("() => window.GroupCalls._state.call.people.forEach((p) => { p.connected = false; })")
+        _share_button(a).click()
+        _toast(a, "Showing a screen was turned on after this call began: leave and join again to show one.")
+        assert a.evaluate("() => window.__asked") == 0
+        assert a.evaluate("() => window.GroupCalls._state.call.sharing") is False
     finally:
         _set_screen_share(admin, True)
         _set_call_video(admin, True)
