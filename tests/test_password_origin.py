@@ -569,12 +569,12 @@ def test_the_columns_are_filled_only_when_they_are_added(monkeypatch):
 
 
 def test_existing_accounts_get_the_end_of_a_password_someone_else_set_from_the_audit_log(db, monkeypatch):
-    """At the upgrade each account gets the newest end the audit rows show: a password taken back at a promotion, or
-    its own password set where the row before said someone else's, or where no row before said whose (the rows
-    before may be archived or gone). Not an account
-    made with a password only it knew, nor one whose own password replaced its own, nor one someone else set it for
-    (the mark refuses it), nor one the rows say nothing of: with the rows of the 14 days before the upgrade all
-    there, those accounts are held by nothing."""
+    """At the upgrade each account gets the time of its latest own change of its password, or of one taken back at a
+    promotion, in the 14 days before the upgrade, whatever the rows before it say: one someone else set, nothing (they
+    may be archived or gone), or a password the person chose (an account made by sign-up or from an invitation waits
+    too). Not one whose own change is older (it held nothing), nor one someone else set it for (the mark refuses it),
+    nor one the rows say nothing of: with the rows of the 14 days before the upgrade all there, those accounts are
+    held by nothing."""
     from app.core.config import settings
     monkeypatch.setattr(settings, "audit_log_retention_days", 0)
     now = datetime(2026, 12, 19, 12, 0)
@@ -605,13 +605,48 @@ def test_existing_accounts_get_the_end_of_a_password_someone_else_set_from_the_a
     db.commit()
     po.backfill_from_audit(db)
     db.commit()
-    assert po.fill_ended_at_upgrade(db, now) == 4
+    assert po.fill_ended_at_upgrade(db, now) == 5
     db.commit()
     db.expire_all()
     assert {n: db.get(User, u.id).password_set_by_other_ended_at for n, u in p.items()} == {
-        "lately_own": now - timedelta(days=3), "own_unknown_before": now - timedelta(days=5), "signed_up": None,
-        "invited": None, "set_now": None, "untouched": None, "long_own": now - timedelta(days=40),
-        "linked_by_ada": None, "taken_back": now - timedelta(days=2)}
+        "lately_own": now - timedelta(days=3), "own_unknown_before": now - timedelta(days=5),
+        "signed_up": now - timedelta(days=2), "invited": now - timedelta(days=2), "set_now": None, "untouched": None,
+        "long_own": None, "linked_by_ada": None, "taken_back": now - timedelta(days=2)}
+
+
+def test_the_end_at_the_upgrade_is_the_latest_own_change_whatever_came_before(db, monkeypatch):
+    """sam's password was set by ada 30 days before the upgrade; 20 days before it he "changed" it to the same one (the
+    release then wrote his change and kept the mark), and 3 days before it to one of his own: he waits from that last
+    change. kim signed up 100 days before; an administrator whose account has been deleted since set her password 30
+    days before (the row names nobody now); she changed it 3 days before: she waits from her change. lou changed his
+    own 20 days before: that holds nothing. Mutations: an own change counted only after someone else's or nothing, any
+    own change recorded however old: caught."""
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "audit_log_retention_days", 0)
+    now = datetime(2026, 12, 19, 12, 0)
+    ada = User(username="ada", password_hash="x", role=RoleEnum.ADMIN)
+    sam, kim, lou = (User(username=n, password_hash="x") for n in ("sam", "kim", "lou"))
+    db.add_all([ada, sam, kim, lou])
+    db.commit()
+    _row(db, "user_updated", now - timedelta(days=30), by=ada, resource=sam,
+         details={"changes": {"password": "changed"}})
+    _row(db, "self_account_update", now - timedelta(days=20), by=sam, details={"fields": ["password"]})
+    _row(db, "self_account_update", now - timedelta(days=3), by=sam, details={"fields": ["password"]})
+    _row(db, "account_self_signup", now - timedelta(days=100), by=kim, resource=kim)
+    _row(db, "user_updated", now - timedelta(days=30), username="gone", resource=kim,
+         details={"changes": {"password": "changed"}})
+    _row(db, "self_account_update", now - timedelta(days=3), by=kim, details={"fields": ["password"]})
+    _row(db, "self_account_update", now - timedelta(days=20), by=lou, details={"fields": ["password"]})
+    db.commit()
+    assert po.fill_ended_at_upgrade(db, now) == 2
+    db.commit()
+    db.expire_all()
+    got = {u.username: db.get(User, u.id) for u in (ada, sam, kim, lou)}
+    assert {n: u.password_set_by_other_ended_at for n, u in got.items()} == {
+        "ada": None, "sam": now - timedelta(days=3), "kim": now - timedelta(days=3), "lou": None}
+    since = now - timedelta(days=po.ENDED_WINDOW_DAYS)
+    assert {n: po.set_by_other_ended_since(u, since) for n, u in got.items()} == {
+        "ada": False, "sam": True, "kim": True, "lou": False}
 
 
 @pytest.mark.parametrize("gone", ["a pass deleted rows of those days", "a pass that does not say what it deleted",
@@ -622,7 +657,8 @@ def test_when_rows_of_the_14_days_before_the_upgrade_may_be_gone_accounts_wait_f
     keeps rows for less than 14 days), every account whose password is its own and typeable, with no end within the
     14 days, gets the upgrade time. Not an account whose password someone else set (refused as such), nor one whose
     password nobody can type, nor one whose end the rows show within the 14 days. Nothing is deleted within them
-    (or only before them): the accounts are held by nothing."""
+    (or only before them): the accounts are held by nothing, and an own change older than the 14 days records
+    nothing."""
     from app.core.config import settings
     now = datetime(2026, 12, 19, 12, 0)
     monkeypatch.setattr(settings, "audit_log_retention_days", 7 if gone == "the deployment keeps rows 7 days" else 0)
@@ -648,13 +684,13 @@ def test_when_rows_of_the_14_days_before_the_upgrade_may_be_gone_accounts_wait_f
                         details=details, timestamp=now - timedelta(days=1)))
     db.commit()
     held = gone not in ("nothing deleted", "rows deleted before")
-    assert po.fill_ended_at_upgrade(db, now) == (4 if held else 2)
+    assert po.fill_ended_at_upgrade(db, now) == (4 if held else 1)
     db.commit()
     db.expire_all()
     got = {u.username: db.get(User, u.id).password_set_by_other_ended_at
            for u in (ada, own, old_end, lately, theirs, nobody)}
     assert got == {"ada": now if held else None, "own": now if held else None,
-                   "old_end": now if held else now - timedelta(days=20), "lately": now - timedelta(days=6),
+                   "old_end": now if held else None, "lately": now - timedelta(days=6),
                    "theirs": None, "nobody": None}
 
 
