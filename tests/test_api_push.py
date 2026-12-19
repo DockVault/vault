@@ -77,7 +77,7 @@ def test_the_configuration_gives_the_public_key_and_is_never_cached(person):
     c = _signed_in(person)
     r = c.get("/push/config")
     body = _ok(r)
-    assert r.headers.get("Cache-Control") == "no-store"
+    assert "no-store" in [part.strip() for part in r.headers.get("Cache-Control", "").split(",")]
     assert body["available"] is True and body["reason"] is None and body["here_every"] == 30
     key = base64.urlsafe_b64decode(body["key"] + "=" * (-len(body["key"]) % 4))
     assert len(key) == 65 and key[0] == 4
@@ -171,6 +171,18 @@ def test_the_accounts_deletion_takes_its_devices(admin):
     _two_devices(made)
     admin.delete_user(made["id"])
     assert _devices(made["id"]) == 0
+
+
+def test_a_release_that_does_not_know_the_table_still_loses_the_devices_with_their_account_or_sign_in(person):
+    """Going back to a release before notices: its deletion of an account or of a sign-in knows nothing of devices,
+    and the database deletes them with it (the table's two references end with what they refer to)."""
+    rules = psql("SELECT confrelid::regclass::text || ':' || confdeltype FROM pg_constraint "
+                 "WHERE conrelid = 'push_subscriptions'::regclass AND contype = 'f' ORDER BY 1")
+    assert rules.splitlines() == ["active_sessions:c", "users:c"]
+    _two_devices(person)
+    psql("DELETE FROM active_sessions WHERE id = (SELECT session_id FROM push_subscriptions "
+         f"WHERE user_id = '{uuid.UUID(str(person['id']))}' ORDER BY created_at LIMIT 1)")
+    assert _devices(person["id"]) == 1
 
 
 def test_the_administrators_switch_off_ends_every_device_and_nobody_can_turn_them_on(person, admin):
