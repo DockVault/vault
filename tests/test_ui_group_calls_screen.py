@@ -10,8 +10,12 @@ Real browsers, each with a fake microphone and camera, and the browser's fake sc
   * the browser's own Stop ends the share for everyone, and frees it for the next person;
   * the sharer leaving ends their share for everyone, and frees it too, and their browser stops capturing it;
   * a page the browser keeps to go back to, while its person shows a screen, stops capturing it there and then;
-  * showing a screen turned off during a share stops it, the capture with it, and the button goes.
+  * showing a screen turned off during a share stops it, the capture with it, and the button goes;
+  * while a person's begin is on its way to the vault, their tab's word that it is there says nothing of their screen
+    (said "none" and noted after the begin, it would end the share the vault had just noted).
 """
+import json
+
 import pytest
 from playwright.sync_api import expect
 
@@ -19,7 +23,7 @@ from conftest import BASE_URL
 from test_api_calls import calls_on  # noqa: F401
 from test_api_group_calls import group_calls_on  # noqa: F401
 from test_ui_group_calls import TRACKS, _open, _sign_in, browsers, trio  # noqa: F401
-from test_ui_group_calls_setup import _connected_within, _join_button, _set_screen_share, _start, _team
+from test_ui_group_calls_setup import _connected_within, _join_button, _set_screen_share, _start, _team, _wait_until
 
 pytestmark = pytest.mark.ui
 
@@ -207,4 +211,30 @@ def test_showing_a_screen_turned_off_during_a_share_stops_it(browsers, trio, adm
         a.wait_for_function(ENDED, arg=1, timeout=5000)            # the browser no longer captures it
     finally:
         _set_screen_share(admin, True)
+    assert errors == [], errors
+
+
+def test_while_a_begin_is_on_its_way_the_tab_does_not_say_it_shows_no_screen(browsers, trio):  # noqa: F811
+    ada, bob, _ = trio
+    title, _ = _team(trio)
+    errors = []
+    a = _page(browsers[0], ada, errors)
+    b = _page(browsers[1], bob, errors)
+    for p in (a, b):
+        _open(p, title)
+    _start(a)
+    _join_button(b).click()
+    _connected_within([a, b], 30)
+    held, words = [], []
+    a.route("**/chat/group-calls/*/screen", lambda route: held.append(route))
+    a.on("request", lambda r: words.append(json.loads(r.post_data or "{}")) if r.url.endswith("/alive") else None)
+    _share_button(a).click()
+    _wait_until(a, lambda: held, "the begin was not sent")
+    said = len(words)
+    # The tab's next word that it is there (every 15 s), sent while the begin is held on its way.
+    _wait_until(a, lambda: len(words) > said, "the tab said nothing while the begin was on its way", timeout=25)
+    assert "sharing" not in words[said], words[said]
+    held[0].continue_()
+    _sees(b, ada["id"])
+    assert a.evaluate("() => window.GroupCalls._state.call.sharing") is True
     assert errors == [], errors

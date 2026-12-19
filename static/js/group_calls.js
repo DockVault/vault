@@ -611,8 +611,11 @@
         let out;
         const asked = Date.now();
         try {
-            // Whether this tab shows its screen: a stop lost on the way is said again here.
-            out = await post(`/chat/group-calls/${encodeURIComponent(call.id)}/alive`, { device: DEVICE, sharing: !!call.sharing });
+            // Whether this tab shows its screen: a stop lost on the way is said again here. Not while a begin is on its
+            // way: said after it, "none" would end the share the vault has just noted (and the page would ask again).
+            const body = { device: DEVICE };
+            if (!call.screenPending) body.sharing = !!call.sharing;
+            out = await post(`/chat/group-calls/${encodeURIComponent(call.id)}/alive`, body);
         } catch (e) {
             if (e && (e.status === 404 || e.status === 403)) {
                 // Turned off (403) or no longer a member (404, taken out already): leave, so the call ends with the
@@ -1377,12 +1380,15 @@
         const track = stream.getVideoTracks()[0];
         if (G.call !== call || !track) { stopStream(stream); return; }
         try { track.contentHint = 'detail'; } catch (_) { /* not supported: the browser's own choice */ }
+        call.screenPending = true;
         try {
             await post(screenPath(call), { device: DEVICE, on: true });
         } catch (e) {
             stopStream(stream);
             toast((e && e.message) || 'Your screen could not be shown.', e && e.status === 409 ? 'info' : 'error');
             return;
+        } finally {
+            call.screenPending = false;
         }
         // Left meanwhile (the place, and its share, ended with it), or stopped from the browser's own bar already.
         if (G.call !== call || track.readyState === 'ended') {
