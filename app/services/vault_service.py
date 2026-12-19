@@ -2734,6 +2734,27 @@ class VaultService:
             return FolderDeletion(deleted, 0, False)
         return FolderDeletion(deleted, 0, True)
 
+    def delete_folder_tree_if_empty(self, vault_id, folder_id, user: User, *, reason: str = "deleted") -> bool:
+        """Delete a folder and the folders under it when none of them holds a file, as delete_folder_tree deletes
+        its folders: the vault row first, then each level locked before the next is read, then the files counted. A
+        locked folder gains no file and no subfolder until this commits, so a file put in meanwhile keeps the tree.
+        Deletes no file. Returns whether the folder is gone (deleted meanwhile counts); ``reason`` is what a legal
+        hold records for the folders (app/core/kept_tables.py). Commits, or rolls back when the tree is kept."""
+        self.permission_service.require_vault_permission(user, vault_id, VaultPermissionEnum.DELETE)
+        self._refuse_a_fixed_folder(folder_id)
+        self.db.query(Vault.id).filter(Vault.id == vault_id).with_for_update(key_share=True).first()
+        tree = self._folder_tree_ids(vault_id, folder_id, lock=True)
+        if not tree:
+            self.db.rollback()
+            return True
+        if self.db.query(File.id).filter(File.folder_id.in_(tree)).first() is not None:
+            self.db.rollback()
+            return False
+        kept_tables.mark_deletes(self.db, reason, user)
+        self.db.query(Folder).filter(Folder.id.in_(tree)).delete(synchronize_session=False)
+        self.db.commit()
+        return True
+
     def _folder_tree_ids(self, vault_id, folder_id, *, lock: bool) -> list:
         """The ids of a folder and of every folder under it, the folder first; empty when the folder
         is not in the vault.

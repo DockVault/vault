@@ -313,6 +313,8 @@ ACTIONS: Tuple[AuditAction, ...] = (
     AuditAction("receiver_admin_revoke", "upload_links", "Upload link revoked by an admin", "notice"),
     AuditAction("receiver_create", "upload_links", "Upload link created", "notice"),
     AuditAction("receiver_link_replaced", "upload_links", "Upload link address replaced", "notice"),
+    AuditAction("receiver_moved_to_main_vault", "upload_links", "Upload link's files moved to the main vault",
+                "info"),
     AuditAction("receiver_extended", "upload_links", "Upload link expiry extended", "notice"),
     AuditAction("receiver_pause", "upload_links", "Upload link paused", "info"),
     AuditAction("receiver_resume", "upload_links", "Upload link resumed", "info"),

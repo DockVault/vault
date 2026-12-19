@@ -20056,6 +20056,99 @@ async def revoke_receiver(
     return {"ok": True, "id": str(r.id), "revoked": True}
 
 
+@app.post("/receivers/{receiver_id}/move-to-main-vault")
+@require_endpoint_permission("FILE_DELETE")
+async def move_receiver_files_to_main_vault(
+    receiver_id: uuid.UUID,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Move everything one of MY upload links received into my main vault, under "Uploaded files/<the link's label>"
+    (app/core/upload_link_move.py). Each file moves as the file move route moves a file to another vault
+    (VaultService.move_file), held to the same limits, and the whole move runs under one transfer slot, as a folder
+    copy does. A file that cannot be moved stays in the link's vault; the answer lists what moved and what did not,
+    with the reason. The link itself is left as it is, and the answer gives its status, so the page can offer to end
+    it.
+
+    Asked as a cross-vault move asks: the delete permission on the link's vault (FILE_DELETE, as the file move route)
+    and the right to make folders (FOLDER_MANAGE) at the door and again once the move has its slot, with the session
+    and both vaults' access asked again then (_admitted_again). No step-up: the file move route asks none, and the
+    files stay with their owner. A main vault that is zero-knowledge or has a password of its own is refused, as is
+    a link whose vault has one, moving nothing."""
+    from app.core import upload_link_move
+    from app.core.endpoint_permissions import check_endpoint_permission
+    if getattr(current_user, "_is_temp_session", False):
+        raise HTTPException(status_code=403, detail="A temporary session cannot manage upload links.")
+    transfer_slot = None
+    try:
+        def _admitted(session, user, again=False):
+            """The move's checks, at the door and (`again`) once more in the thread it runs in, after its wait for a
+            slot; returns the principal and the link, read on ``session``."""
+            if again:
+                user, _ = _admitted_again(session, token, drop_id, drop_password, "FILE_DELETE", "file.delete")
+            check_endpoint_permission(session, user, "FOLDER_MANAGE", {"vault_id": main_id, "db": session})
+            link = session.query(Receiver).filter(Receiver.id == receiver_id, Receiver.owner_id == user.id).first()
+            if link is None:
+                raise HTTPException(status_code=404, detail="Upload link not found")
+            into, why = upload_link_move.main_vault_for(session, user.id, link)
+            if why:
+                raise HTTPException(status_code=409, detail=why)
+            if into != main_id:
+                raise HTTPException(status_code=409, detail=upload_link_move.MAIN_CHANGED)
+            if again:
+                _vault_again(session, user, main_id, main_password)
+            else:
+                service = VaultService(session, PermissionService(session))
+                service.get_vault(drop_id, user, None)
+                service.get_vault(main_id, user, None)
+            return user, link
+
+        link = db.query(Receiver).filter(Receiver.id == receiver_id,
+                                         Receiver.owner_id == current_user.id).first()
+        if link is None:
+            raise HTTPException(status_code=404, detail="Upload link not found")
+        drop_id = link.vault_id
+        main_id, why = upload_link_move.main_vault_for(db, current_user.id, link)
+        if why:
+            raise HTTPException(status_code=409, detail=why)
+        # Each vault's password hash, to compare with once the move has its slot (_admitted_again), read before the
+        # door's checks, as the file move route reads them.
+        drop_password = _vault_credential_fingerprint(db, drop_id)
+        main_password = _vault_credential_fingerprint(db, main_id)
+        _admitted(db, current_user)
+        token = _bearer_credentials(request).credentials
+        account = current_user.id
+        client_ip = get_client_ip(request)
+
+        def _move_and_record():
+            with upload_link_move.turn(db, receiver_id) as session:
+                if session is None:
+                    raise HTTPException(status_code=409, detail=upload_link_move.BUSY)
+                user, link = _admitted(session, current_user, again=True)
+                answer = upload_link_move.move_received_files(session, user, link, main_id, ip_address=client_ip)
+                link = session.get(Receiver, receiver_id)
+                answer.update(ok=True, id=str(receiver_id),
+                              status=_receiver_status(link) if link is not None else "revoked",
+                              moved_count=len(answer["moved"]), not_moved_count=len(answer["not_moved"]))
+                AuditLogger(session).log_action(
+                    action="receiver_moved_to_main_vault",
+                    status="failure" if answer["not_moved"] else "success", user=user,
+                    resource_type="receiver", resource_id=str(receiver_id),
+                    details={"vault_id": str(main_id), "folder_id": answer["folder_id"],
+                             "moved": answer["moved_count"], "not_moved": answer["not_moved_count"],
+                             "left": answer["left"]},
+                    ip_address=client_ip)
+                return answer
+
+        transfer_slot = await _admitted_holding_no_connection(db, account=account)
+        # Off the event loop, to its end: every file is read, re-encrypted and synced, and the audit rows commit there.
+        return await off_loop.run_to_end_on_session(db, _move_and_record)
+    finally:
+        if transfer_slot is not None:
+            transfer_admission.release(transfer_slot)
+
+
 @app.patch("/receivers/{receiver_id}/retention")
 async def set_receiver_retention(
     receiver_id: uuid.UUID,

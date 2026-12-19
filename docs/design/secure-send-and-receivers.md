@@ -494,6 +494,46 @@ retention, an optional link PIN/password, and — for confidential — the **env
 with the tag's password strength floor applied; the browser derives the verifier locally and the
 password itself is never sent.
 
+### 3.3a Move to my vault
+
+`POST /receivers/{receiver_id}/move-to-main-vault` (`app/core/upload_link_move.py`) moves what a link's
+vault holds into its owner's main vault (`app/core/default_vault.py`): under the root folder **Uploaded
+files** (made when it is missing, used when it is there), in a folder named after the link's label
+("Upload link" for a link without one; "<label> (2)", "(3)" and on when the name is taken there). The
+link's folders are made again inside it, and each file moves through `VaultService.move_file`, the move
+the file route makes: re-encrypted into the main vault, then removed from the link's vault once its copy
+is stored.
+
+- **Who.** The link's owner only (anyone else is answered 404, as by every owner route of a link), never
+  a temporary session (403). It asks what a move to another vault asks: `FILE_DELETE` (the file move
+  route's group) and `FOLDER_MANAGE` (it makes folders in the main vault), at the door and again once it
+  has its transfer slot, with the session and both vaults' access asked again then. It takes one
+  transfer slot for the whole move, as a folder copy does. No step-up: the file move route asks none, and
+  the files stay with their owner.
+- **Refused, moving nothing (409):** no main vault; a zero-knowledge main vault (the server cannot
+  encrypt into it); a main vault or a link vault with a password of its own (a move made for the owner
+  asks for none); a confidential link.
+- **Limits.** Each file is held to what a move holds it to: the main vault's size limit, the owner's file
+  size and storage limit (the bytes leave one of the owner's vaults as they reach another, so they count
+  once), the deployment's storage and the free space the volume keeps. A file with a password of its own
+  is not moved for the owner.
+- **What did not move stays.** A file that cannot be moved stays in the link's vault, whole. The answer
+  lists each file moved (`moved`: id, new id, name) and each not (`not_moved`: id, name, the reason), and
+  `left`: the files past the most one press moves (1000, as a folder copy). A second press moves what is
+  left, into a new "<label> (n)" folder. The link's folders that end up empty go, each only once it is
+  locked and found empty (`VaultService.delete_folder_tree_if_empty`); a press that moves nothing leaves
+  nothing in the main vault. A file whose copy was stored but whose original could not then be removed
+  is said to be in both vaults.
+- **Legal holds** do not stop it: what leaves a held link's vault is kept, as the source of any move is
+  (reason `moved`, `app/core/kept_tables.py`).
+- **Retention.** A file moved takes the main vault's rule; the link's retention no longer applies to it.
+- **One move of a link at a time.** A move takes the link's turn, an advisory lock (class `0x6d76`) held
+  by the one connection the move runs on, across its commits; a press while another runs is answered 409
+  and makes nothing (`tests/test_upload_link_move_to_main_vault_pg.py`).
+- **Audit.** A `file_move` row for each file moved (with `receiver_id`), and a
+  `receiver_moved_to_main_vault` row for each press (how many moved and not, the folder; `failure` when a
+  file was not moved). The link itself is not changed; the answer gives its `status`.
+
 ### 3.4 Admin surface
 
 Settings → Sharing gains two cards and one editor:

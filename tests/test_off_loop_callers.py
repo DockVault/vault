@@ -42,6 +42,7 @@ STEPS = [
     (API, "copy_file_endpoint", "_copy_and_record", ON_SESSION),
     (API, "move_file_endpoint", "_move_and_record", ON_SESSION),
     (API, "copy_folder_endpoint", "_copy_folder_and_record", ON_SESSION),
+    (API, "move_receiver_files_to_main_vault", "_move_and_record", ON_SESSION),
     (CHUNKS, "seal_stream_to_file", "durable_write.sync_file", PLAIN),
     (API, "delete_vault", "removal", REMOVAL),
 ]

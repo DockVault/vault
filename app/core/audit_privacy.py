@@ -335,6 +335,9 @@ DETAIL_KEYS.update({
     # how many secure rooms a change of an account's provider groups left without an administrator (a list of the
     # rooms is never recorded)
     "rooms_left_without_admin": COUNT,
+    # how many of an upload link's files a move into its owner's main vault moved, and how many it did not (their
+    # names are never recorded here: each file moved has its own file_move row)
+    "moved": COUNT, "not_moved": COUNT,
     # what changed on a settings save or an account: the setting's or field's name, then its old and new
     # value; an account's email address is an email address
     "changes": NESTED,

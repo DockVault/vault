@@ -283,6 +283,7 @@ ROUTES = {
     "GET /receivers": USER,
     "POST /receivers": USER,
     "POST /receivers/{receiver_id}/extend": USER,
+    "POST /receivers/{receiver_id}/move-to-main-vault": USER,
     "POST /receivers/{receiver_id}/pause": USER,
     "POST /receivers/{receiver_id}/replace-link": USER,
     "PATCH /receivers/{receiver_id}/retention": USER,
