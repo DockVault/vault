@@ -387,6 +387,23 @@ def test_a_file_the_case_does_not_open_says_why(db, people):  # noqa: F811
     assert cca.NOT_OPENED_VAULT == "Not opened: not in a vault the case covers"
 
 
+def test_a_file_whose_vault_was_deleted_says_no_reason(db, people):  # noqa: F811
+    """A copy in a vault the case covers, the vault deleted since (the row lost its vault and its file, and keeps the
+    id it was written with): the file is not there, so nothing is said of it, not that its vault is not covered."""
+    import json
+    conv = _talk(db, people.olga, people.otto)
+    msg = _say(db, conv, people.olga, "files")
+    a = m.ChatAttachment(id=uuid.uuid4(), message_id=msg.id, holder_id=people.otto.id, size_bytes=5,
+                         state="delivered", position=0, vault_id=None, file_id=None, sent_file_id=uuid.uuid4())
+    a.enc_meta = chat.seal(a.id, json.dumps({"name": "gone.pdf", "mime": "application/pdf"}), "meta")
+    db.add(a)
+    db.commit()
+    case = _approve(db, _ask(db, people.uma, _chats(people.olga) + _vaults(people.v1)), people.carl)
+    (said,) = _read(db, case, people.uma, conv)["messages"]
+    assert [(f["name"], f["vault_id"], f["file_id"], f["not_opened"]) for f in said["files"]] == [
+        ("gone.pdf", None, None, None)]
+
+
 # --------------------------------------------------------------------------- narrowing
 
 def test_narrowing_the_vaults_leaves_the_chats_and_chats_are_left_out_on_their_own(db, people):  # noqa: F811

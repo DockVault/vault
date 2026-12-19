@@ -137,7 +137,8 @@ def listing(db, case_id, user, *, now=None) -> dict:
 def _files(db, case, message_ids, now) -> dict:
     """{message id: [file sent with it]}: each once, whoever holds a copy, with the copy the case can open. A file the
     case does not open says why (``not_opened``): outside the case's dates (judged by the file's own upload and change
-    times), outside the folders it covers, or not in a vault it covers. One the case could open is opened by the id the
+    times), outside the folders it covers, or not in a vault it covers (a copy whose vault was deleted is not there and
+    says nothing). One the case could open is opened by the id the
     row had when it was written when the row has lost it: a file deleted while a legal hold kept it is kept under that
     id."""
     from app.core import chat
@@ -156,6 +157,8 @@ def _files(db, case, message_ids, now) -> dict:
         file_id = a.file_id or a.sent_file_id
         if entry["file_id"] is not None or file_id is None:
             continue                              # opened already, or nothing to open (a copy that never arrived)
+        if a.vault_id is None:
+            continue                              # its vault was deleted: the file is not there, nothing to say
         if a.vault_id not in covered:
             _not_opened(entry, NOT_OPENED_VAULT)
             continue
