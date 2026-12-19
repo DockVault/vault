@@ -19933,11 +19933,11 @@ async def get_receiver_policy(
     them. ``drop_vaults_counted``: whether a live link's vault counts toward its owner's vaults (false under the
     personal profile, where it counts once the link ends: account_limits.drop_vaults_counted), so the web app's
     revoke says what revoking does to the count. ``max_open_days`` and ``keep_days_after_close``: the deployment's own
-    limits (receiver_policy), or null, so the create dialog says them. ``storage``: where what the owner's vaults store
-    is bounded by their
-    storage limit (the personal profile, or ``storage_counts_stored_bytes`` on), how much of it is left and of how
-    much (_link_storage_notice), for the create dialog's notice; absent elsewhere, and never for a temporary
-    credential. The anonymous upload page is told none of it."""
+    limits (receiver_policy), or null, so the create dialog says them; ``keep_days_after_close`` also when no link may
+    be made, as the revoke of a link the person has says what revoking does to its files. ``storage``: where what the
+    owner's vaults store is bounded by their storage limit (the personal profile, or ``storage_counts_stored_bytes``
+    on), how much of it is left and of how much (_link_storage_notice), for the create dialog's notice; absent
+    elsewhere, and never for a temporary credential. The anonymous upload page is told none of it."""
     blob = _global_settings_blob(db)
     enabled = receiver_policy.public_receivers_enabled(blob)
     cap = receiver_policy.public_receiver_user_cap(blob)
@@ -19947,7 +19947,8 @@ async def get_receiver_policy(
                                  "Upload links are turned off on this deployment.")
     if reason:
         return _without_owners_extra({"enabled": enabled, "user_cap": cap, "remaining": 0, "tags": [],
-                                      "entitled": entitled, "reason": reason, "drop_vaults_counted": counted},
+                                      "entitled": entitled, "reason": reason, "drop_vaults_counted": counted,
+                                      "keep_days_after_close": receiver_policy.keep_days_after_close(blob)},
                                      current_user)
     remaining = max(0, cap - _receiver_active_count(db, current_user.id))
     user_gids = _user_group_ids(db, current_user.id)
@@ -20121,7 +20122,10 @@ async def revoke_receiver(
     db: Session = Depends(get_db),
 ):
     """Revoke one of MY receivers (immediate; the link stops accepting uploads). The dedicated vault and
-    its already-received files are KEPT — delete the receiver to remove the vault."""
+    its already-received files stay — delete the receiver to remove the vault. Where the deployment keeps what a link
+    received a number of days after the link ends (receiver_keep_days_after_close), revoking ends it now: its files
+    are deleted that many days from now (upload_link_deadlines.ended), and its owner is reminded before
+    (app/core/expiry_reminders.py); the web app's confirmation says so."""
     if getattr(current_user, "_is_temp_session", False):
         raise HTTPException(status_code=403, detail="A temporary session cannot manage upload links.")
     r = db.query(Receiver).filter(Receiver.id == receiver_id,
@@ -20349,7 +20353,10 @@ async def admin_revoke_receiver(
     current_user: User = Depends(require_interactive_admin),
     db: Session = Depends(get_db),
 ):
-    """Admin-revoke ANY user's receiver (immediate; stops new uploads). Does not delete the vault."""
+    """Admin-revoke ANY user's receiver (immediate; stops new uploads). Does not delete the vault. Where the
+    deployment keeps what a link received a number of days after the link ends (receiver_keep_days_after_close),
+    revoking ends it now: its files are deleted that many days from now (upload_link_deadlines.ended), and its owner
+    is reminded before; the web app's confirmation says so."""
     r = db.query(Receiver).filter(Receiver.id == receiver_id).first()
     if not r:
         raise HTTPException(status_code=404, detail="Upload link not found")

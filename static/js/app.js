@@ -26887,11 +26887,29 @@ function _linkVaultCountedOnceEnded() {
     return !!(state._receiverPolicy && state._receiverPolicy.drop_vaults_counted === false);
 }
 
+// What revoking an upload link does to the files it received, as both confirmations say it (``owner``: its owner's,
+// else the administration's). Where the deployment keeps what a link received a number of days after the link ends
+// (``keep``: GET /receiver-policy's keep_days_after_close, or GET /settings' receiver_keep_days_after_close), revoking
+// ends the link now: its files are deleted that many days from now, and its owner is reminded before
+// (app/core/upload_link_deadlines.py, app/core/expiry_reminders.py). Elsewhere they stay in the link's vault.
+function _revokedFilesWords(keep, owner) {
+    const days = Number(keep);
+    if (!(Number.isFinite(days) && days > 0)) {
+        return owner ? 'The files already received stay in its vault.' : 'Received files stay in its vault.';
+    }
+    return 'The files it received are kept ' + days + (days === 1 ? ' day' : ' days') + ' from now, then deleted. '
+        + (owner ? 'You are' : 'Its owner is') + ' reminded 3 days and 1 day before.';
+}
+
 async function revokeReceiver(id) {
     if (!state._receiverPolicy) { await refreshReceiverAvailability(); }
+    const keep = (state._receiverPolicy || {}).keep_days_after_close;
+    // Kept that many days only: Move to my vault keeps them, where the person has a main vault to move them into.
+    const move = Number(keep) > 0 && typeof _rcMainVault !== 'undefined' && _rcMainVault
+        ? ' To keep them, press Move to my vault first.' : '';
     const counts = _linkVaultCountedOnceEnded() ? ' Its vault then counts as one of your vaults.' : '';
-    const ok = await showConfirm('Revoke this upload link? It stops accepting uploads. The files already received '
-        + 'stay in its vault.' + counts);
+    const ok = await showConfirm('Revoke this upload link? It stops accepting uploads. '
+        + _revokedFilesWords(keep, true) + move + counts);
     if (!ok) return;
     try { await apiRequest('/receivers/' + id + '/revoke', { method: 'POST' }); showSuccess('Upload link revoked'); await loadMyReceivers(); }
     catch (e) { showError((e && e.message) || 'Could not revoke the upload link'); }
@@ -27426,13 +27444,15 @@ function renderAdminReceivers(data) {
 }
 
 // The administration's revoke of someone's upload link. The administration does not read GET /receiver-policy (a
-// person's own route): under the personal profile (GET /settings' deployment_profile, limitsFromHost) the link's
-// vault counts toward its owner's vaults once the link ends, and the confirmation says so.
+// person's own route): GET /settings says how many days what a link received is kept after it ends
+// (receiver_keep_days_after_close), and under the personal profile (deployment_profile, limitsFromHost) the link's
+// vault counts toward its owner's vaults once the link ends; the confirmation says both.
 async function adminRevokeReceiver(id) {
     await settingsKnown();
+    const keep = (currentSettings || {}).receiver_keep_days_after_close;
     const counts = limitsFromHost() ? " Its vault then counts as one of its owner's vaults." : '';
-    const ok = await showConfirm('Revoke this upload link? It stops accepting uploads. Received files stay in its '
-        + 'vault.' + counts);
+    const ok = await showConfirm('Revoke this upload link? It stops accepting uploads. '
+        + _revokedFilesWords(keep, false) + counts);
     if (!ok) return;
     try { await apiRequest('/admin/receivers/' + id + '/revoke', { method: 'POST' }); showSuccess('Upload link revoked'); await loadAdminReceivers(); }
     catch (e) { showError((e && e.message) || 'Could not revoke the upload link'); }

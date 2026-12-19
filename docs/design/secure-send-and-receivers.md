@@ -693,8 +693,11 @@ revocation's (none, for a link that never expires), and one that finishes as the
 deadline before the extension. Neither deletes a file sooner than its owner is told: the owner is told 3 days and
 1 day before the first of a link's files goes, whether or not the link has ended, once each, by an in-app notice and the email "Files an upload link received are about to be
 deleted" (`upload_link_files_deletion`, always sent where the vault sends email), both pointing at Move to my vault
-(§3.3a) (`app/core/expiry_reminders.py`, kind `receiver_files`). The personal profile also holds a person to 5 active
-links (`public_receiver_user_cap`).
+(§3.3a) (`app/core/expiry_reminders.py`, kind `receiver_files`). The confirmation before a link is revoked says it,
+its owner's and the administration's alike: the files it received are kept that many days from now, then deleted,
+with the reminders; the owner's adds that Move to my vault keeps them, where the person has a main vault (without the
+setting, that they stay in the link's vault). The personal profile also holds a person to 5 active links
+(`public_receiver_user_cap`).
 
 ### 5.3 The scan hook — a stream, never a file
 

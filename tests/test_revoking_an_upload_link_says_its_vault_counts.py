@@ -26,7 +26,8 @@ pytestmark = pytest.mark.unit
 ROOT = Path(__file__).resolve().parent.parent
 APP_JS = ROOT / "static" / "js" / "app.js"
 _FUNCTIONS = ("refreshReceiverAvailability", "_askReceiverPolicy", "_showReceiverCreateControl",
-              "_linkVaultCountedOnceEnded", "revokeReceiver", "adminRevokeReceiver", "settingsKnown", "limitsFromHost")
+              "_linkVaultCountedOnceEnded", "_revokedFilesWords", "revokeReceiver", "adminRevokeReceiver",
+              "settingsKnown", "limitsFromHost")
 OWNERS = "Revoke this upload link? It stops accepting uploads. The files already received stay in its vault."
 ADMINS = "Revoke this upload link? It stops accepting uploads. Received files stay in its vault."
 
