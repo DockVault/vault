@@ -13,6 +13,10 @@ undone, and what was kept must still open. So:
 - **Deleting the vault.** Its directory holds the kept blobs, and the database refuses the delete on its own (the
   ``vaults`` trigger). The route asks first, so the answer says why, and takes the trigger's refusal (a hold placed
   in between) for the same answer (is_trigger_refusal).
+- **Messages under a hold that point at a vault's files.** A message in a secure room's channel points at a file of
+  the room's vaults; while a hold keeps the conversation, the file is kept when deleted and its vault cannot be
+  deleted (kept_tables). The case covers the conversation, not the vault, so the answer names no case: whoever
+  deletes the vault was never told of it. The refusal is recorded under the case all the same.
 - **Retiring older key versions** of a zero-knowledge vault deletes the wrapped keys of the epochs below the lowest
   one in use: the kept files, folders and old names were sealed under their epochs, and their owner needs those
   keys to open them for the case. The route asks under the vault's row lock, which a placing waits for, so a hold
@@ -52,10 +56,15 @@ class Keeping:
     standing: List[Tuple[uuid.UUID, Optional[str]]] = field(default_factory=list)
     waiting: List[Tuple[uuid.UUID, Optional[str]]] = field(default_factory=list)
     purge_after: Optional[datetime] = None
+    # The cases whose holds keep messages pointing at files of the vault (a secure room's channel): a standing one over
+    # a file still in it, or one that stands or waits for its purge over a file kept of it. Recorded, never named.
+    by_messages: List[Tuple[uuid.UUID, Optional[str]]] = field(default_factory=list)
+    # Whether one of them stands over a file still in the vault: the vaults trigger refuses for it.
+    messages_point: bool = False
 
     def cases(self) -> List[Tuple[uuid.UUID, Optional[str]]]:
         seen, out = set(), []
-        for case_id, number in self.standing + self.waiting:
+        for case_id, number in self.standing + self.waiting + self.by_messages:
             if case_id not in seen:
                 seen.add(case_id)
                 out.append((case_id, number))
@@ -98,18 +107,45 @@ def _latest(purges) -> Optional[datetime]:
     return max(purges)
 
 
+def _by_messages(db, vid, now: datetime) -> Tuple[set, set]:
+    """(the cases whose standing holds cover a conversation with a message pointing at a file still in the vault
+    ``vid``, those whose holds stand or wait for their purge covering one pointing at a file kept of it): the
+    conditions of the files and vaults triggers (kept_tables) and of the purge (legal_holds.purgeable_vaults_clause)."""
+    from sqlalchemy import or_
+    from app.core import legal_holds
+    from app.core.models import ComplianceCaseChat as C, File, HeldFile, LegalHoldVault as H
+
+    def asked(model, hold) -> set:
+        found = set()
+        for conversation, pointing in legal_holds._pointing(model.id):
+            found |= {r[0] for r in db.query(C.case_id).join(H, H.case_id == C.case_id)
+                      .filter(model.vault_id == vid, *pointing, C.conversation_id == conversation, hold)
+                      .distinct().all()}
+        return found
+    return (asked(File, H.released_at.is_(None)),
+            asked(HeldFile, or_(H.released_at.is_(None), H.purge_after.is_(None), H.purge_after > now)))
+
+
 def vault_keeping(db, vault_id, now: Optional[datetime] = None) -> Optional[Keeping]:
-    """What keeps ``vault_id``, or None when nothing does. Nothing on a database without the kept tables; on
-    Postgres a read that fails is raised, so the caller's step fails with nothing done."""
+    """What keeps ``vault_id``, or None when nothing does: a hold on it, what one kept of it, or messages a hold
+    keeps that point at a file of it. Nothing on a database without the kept tables; on Postgres a read that fails
+    is raised, so the caller's step fails with nothing done."""
     from app.core import kept_tables
     from app.core.models import LegalHoldVault
-    if not kept_tables.vault_keeps(db, vault_id):
+    if not kept_tables._readable(db):
         return None
     vid = uuid.UUID(str(vault_id))
+    now = now or _now()
+    live, kept = _by_messages(db, vid, now)
+    if not live and not kept_tables.vault_keeps(db, vault_id):
+        return None
     rows = (db.query(LegalHoldVault.case_id, LegalHoldVault.released_at, LegalHoldVault.purge_after)
             .filter(LegalHoldVault.vault_id == vid).all())
-    numbers = _numbers(db, [r[0] for r in rows])
+    numbers = _numbers(db, [r[0] for r in rows] + list(live | kept))
     keeping = Keeping()
+    keeping.by_messages = sorted(((c, numbers.get(c)) for c in live | kept),
+                                 key=lambda e: (str(e[1] or ""), str(e[0])))
+    keeping.messages_point = bool(live)
     by_number = lambda r: str(numbers.get(r[0]) or "")  # noqa: E731
     standing = sorted((r for r in rows if r[1] is None), key=by_number)
     keeping.standing = [(r[0], numbers.get(r[0])) for r in standing]
@@ -119,7 +155,6 @@ def vault_keeping(db, vault_id, now: Optional[datetime] = None) -> Optional[Keep
         # delay is the stricter of its value at approval and now, so an earlier release can wait longer than a
         # later one. When every purge time has come, the next pass of the purge takes the rows: the releases of
         # the latest purge time are named.
-        now = now or _now()
         released = [r for r in rows if r[1] is not None]
         waiting = [r for r in released if _waits(r[2], now)]
         if not waiting and released:
@@ -203,10 +238,16 @@ def _until(keeping: Keeping, *, dated: bool = True) -> str:
     return f"until they are purged{when}"
 
 
+MESSAGES_POINT = ("Messages under a legal hold point at files in this vault: it cannot be deleted while the hold "
+                  "keeps them. Your administrator can tell you more.")
+
+
 def vault_text(keeping: Keeping) -> str:
     if keeping.standing:
         return (f"This vault is under a legal hold until {_cases_text(keeping.standing)} ends: it cannot be deleted "
                 "while it is. Your administrator can tell you more.")
+    if keeping.messages_point:
+        return MESSAGES_POINT
     return (f"This vault keeps files, folders or names a legal hold of {_cases_text(keeping.waiting)} kept, "
             f"{_until(keeping)}: it can be deleted then. Your administrator can tell you more.")
 
@@ -218,6 +259,9 @@ def key_versions_text(keeping: Keeping, *, name_cases: bool = True) -> str:
         hold = f"a legal hold until {_cases_text(keeping.standing)} ends" if name_cases else "a legal hold"
         return (f"This vault is under {hold}: its older key versions are kept while it is, so what the hold keeps "
                 "can still be opened.")
+    if keeping.messages_point:
+        return ("Messages under a legal hold point at files in this vault: its older key versions are kept while the "
+                "hold keeps them, so the files can still be opened.")
     of_case = f" of {_cases_text(keeping.waiting)}" if name_cases else ""
     return (f"This vault keeps files, folders or names a legal hold{of_case} kept, {_until(keeping)}: its older key "
             "versions are kept until then, so they can still be opened.")
@@ -244,6 +288,9 @@ def owned_vault_text(keeping: Keeping, name: str, *, named: bool = True) -> str:
     if keeping.standing:
         return (f"A vault {name} owns is under a legal hold until {_cases_text(standing)} ends: neither the vault "
                 "nor the account can be deleted while it is.")
+    if keeping.messages_point:
+        return (f"Messages under a legal hold point at files in a vault {name} owns: neither the vault nor the account "
+                "can be deleted while the hold keeps them.")
     return (f"A vault {name} owns keeps files, folders or names a legal hold of {_cases_text(waiting)} kept, "
             f"{_until(keeping, dated=named)}: neither the vault nor the account can be deleted until then.")
 

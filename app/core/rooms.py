@@ -1382,10 +1382,14 @@ def change_vault(db, me, room_id, vault_id, *, name=None, read_only=None):
     return vault
 
 
+HELD_MEANWHILE = "A legal hold placed meanwhile keeps a vault of this room: nothing was deleted."
+
+
 def _delete_vault_rows(db, me, vaults) -> list:
     """Delete the rows of the room vaults ``vaults`` and what they hold, in the caller's transaction (it commits, then
-    removes their directories with _remove_vault_dirs). A legal hold that keeps anything of one refuses: 409, recorded
-    under its case, nothing deleted. Returns the ids deleted."""
+    removes their directories with _remove_vault_dirs). A legal hold that keeps anything of one, or messages under a
+    hold that point at a file of one, refuses: 409, recorded under its case, nothing deleted; the database's refusal
+    (a hold placed after the question) gives the same answer. Returns the ids deleted."""
     from app.core import hold_refusals
     from app.core.authorization import PermissionService
     from app.services.vault_service import VaultService
@@ -1395,8 +1399,32 @@ def _delete_vault_rows(db, me, vaults) -> list:
         if keeping is not None:
             hold_refusals.record(db, me, hold_refusals.VAULT, keeping, vault_id=vault_id)
             raise RoomError(409, hold_refusals.vault_text(keeping))
-    VaultService(db, PermissionService(db)).delete_vaults_rows_at_once(ids, me)
+    try:
+        VaultService(db, PermissionService(db)).delete_vaults_rows_at_once(ids, me)
+    except Exception as exc:
+        if not hold_refusals.is_trigger_refusal(exc):
+            raise
+        db.rollback()
+        raise RoomError(409, _held_meanwhile(db, me, ids)) from None
     return ids
+
+
+def _held_meanwhile(db, me, ids) -> str:
+    """The database refused to delete one of the vaults ``ids`` (its trigger: a hold placed after the question): the
+    refusal recorded under the case that keeps it, and its sentence. Never raises."""
+    from app.core import hold_refusals
+    held, keeping = None, None
+    try:
+        for vault_id in ids:
+            keeping = hold_refusals.vault_keeping(db, vault_id)
+            if keeping is not None:
+                held = vault_id
+                break
+    except Exception:  # noqa: BLE001 -- the refusal stands without naming its case
+        db.rollback()
+        keeping = None
+    hold_refusals.record(db, me, hold_refusals.VAULT, keeping or hold_refusals.Keeping(), vault_id=held)
+    return hold_refusals.vault_text(keeping) if keeping is not None else HELD_MEANWHILE
 
 
 def _remove_vault_dirs(db, ids) -> None:
@@ -1979,7 +2007,8 @@ def close(db, me, room_id):
 
 
 def _held(db, room, vaults) -> Optional[str]:
-    """Why a legal hold keeps ``room``, or None: one of its vaults kept, or someone in it a held custodian."""
+    """Why a legal hold keeps ``room``, or None: one of its vaults kept (messages under a hold that point at a file of
+    one included, hold_refusals.vault_keeping), or someone in it a held custodian."""
     from app.core import hold_refusals
     from app.core.models import RoomMember
     for vault in vaults:
@@ -1997,12 +2026,20 @@ def _erase(db, room, actor) -> list:
     from app.core.authorization import PermissionService
     from app.core.models import ChatConversation, RoomAllowEntry, RoomInvitation, RoomMember, Vault
     from app.services.vault_service import VaultService
+    from app.core import hold_refusals
     vaults = db.query(Vault).filter(Vault.room_id == room.id).all()
     why = _held(db, room, vaults)
     if why:
         raise RoomError(409, why)
     ids = [v.id for v in vaults]
-    VaultService(db, PermissionService(db)).delete_vaults_rows_at_once(ids, actor)
+    try:
+        VaultService(db, PermissionService(db)).delete_vaults_rows_at_once(ids, actor)
+    except Exception as exc:
+        # The database refused a vault a hold placed after the question keeps: the same answer, nothing deleted.
+        if not hold_refusals.is_trigger_refusal(exc):
+            raise
+        db.rollback()
+        raise RoomError(409, ROOM_HELD) from None
     for conv in db.query(ChatConversation).filter(ChatConversation.room_id == room.id).all():
         db.delete(conv)
     db.query(RoomInvitation).filter(RoomInvitation.room_id == room.id).delete(synchronize_session=False)

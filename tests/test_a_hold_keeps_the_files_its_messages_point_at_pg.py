@@ -12,6 +12,10 @@ is kept when it is deleted, whatever its vault, as a file of a held vault is:
   * a deletion and an approval at the same moment, each order forced: the file is kept whenever the approval commits
     first; neither waits for ever, and an approval that cannot have the conversations in time is refused with nothing
     written;
+  * a vault holding such a file is not deleted, by the database's cascade or by the room's own deletions (a channel,
+    a room-wide vault, the room's erasure), which answer 409 with the hold's sentence and record it under the case;
+  * the purge leaves the kept file while the hold stands and through its release's delay, and an undo in time keeps
+    it; the purge and an undo at the same moment, each order forced;
   * the start installs the triggers and checks them, and a second start changes nothing.
 
 Run: `pytest tests/test_a_hold_keeps_the_files_its_messages_point_at_pg.py`.
@@ -575,6 +579,105 @@ def test_an_approval_holding_the_vault_and_then_the_conversations_is_not_kept_wa
     from app.core import hold_refusals
     assert hold_refusals.is_trigger_refusal(deleting.err), deleting.err
     assert (_vault_live(w, w.rvault), _live(w, terms), _kept(w, terms)) == (1, 1, None)
+
+
+# --------------------------------------------------------------------------- the answers
+
+def _refused(fn, *args):
+    from app.core import rooms as R
+    with pytest.raises(R.RoomError) as refused:
+        fn(*args)
+    return refused.value.status, refused.value.detail
+
+
+def _recorded(w):
+    """[(case id, the vault)] of the refusals recorded."""
+    with w.engine.begin() as c:
+        return [(r[0], r[1]) for r in c.execute(text(
+            "SELECT case_id, details ->> 'vault_id' FROM audit_logs WHERE action = 'hold_blocked_delete' "
+            "ORDER BY timestamp, id"))]
+
+
+def _referenced(w):
+    """A file of the channel's vault and one of the room-wide vault, both pointed at by a message of the channel,
+    and a hold on the room's channels (a vault outside the room is the one it names); the case."""
+    deck, _deck_blob = _store(w, w.cvault, w.ada, "deck.pdf")
+    terms, _terms_blob = _store(w, w.rvault, w.ada, "terms.pdf")
+    _post(w, w.ada, w.cid, [(w.cvault, deck), (w.rvault, terms)])
+    return deck, terms, _approve(w, _room_chats(w))
+
+
+def test_deleting_the_channel_answers_409_with_the_holds_sentence_naming_no_case_and_deletes_nothing(held):
+    from app.core import hold_refusals
+    from app.core import rooms as R
+    w = held
+    deck, _terms, case = _referenced(w)
+    with w.factory() as db:
+        assert _refused(R.delete_channel, db, _me(db, w.ada), w.rid, w.cid) == (409, hold_refusals.MESSAGES_POINT)
+    assert (_vault_live(w, w.cvault), _live(w, deck), _kept(w, deck)) == (1, 1, None)
+    assert _one(w, "SELECT count(*) FROM chat_conversations WHERE id = :c", c=w.cid) == 1
+    assert _recorded(w) == [(case, str(w.cvault))]
+
+
+def test_erasing_the_room_and_deleting_a_room_wide_vault_answer_409_and_delete_nothing(held):
+    from app.core import hold_refusals
+    from app.core import rooms as R
+    w = held
+    _deck, terms, case = _referenced(w)
+    with w.factory() as db:
+        assert _refused(R.delete_vault, db, _me(db, w.ada), w.rid, w.rvault) == (409, hold_refusals.MESSAGES_POINT)
+    assert (_vault_live(w, w.rvault), _live(w, terms)) == (1, 1)
+    with w.factory() as db:
+        R.close(db, _me(db, w.ada), w.rid)
+    with w.factory() as db:
+        assert _refused(R.delete_room, db, _me(db, w.ada), w.rid) == (409, R.ROOM_HELD)
+    with w.factory() as db:
+        assert db.get(m.Room, w.rid).state == R.CLOSED
+    assert (_vault_live(w, w.rvault), _vault_live(w, w.cvault), _live(w, terms)) == (1, 1, 1)
+    assert _recorded(w) == [(case, str(w.rvault))]
+
+
+def test_a_vault_keeping_a_file_a_held_message_points_at_is_refused_until_its_purge_under_the_case(held):
+    """The file deleted and kept: the vault waits for its purge, and the refusal is recorded under the case whose hold
+    keeps the message, named to nobody."""
+    from app.core import hold_refusals
+    from app.core import rooms as R
+    w = held
+    _deck, terms, case = _referenced(w)
+    _delete(w, w.ada, terms)
+    assert _kept(w, terms) == "deleted"
+    with w.factory() as db:
+        assert _refused(R.delete_vault, db, _me(db, w.ada), w.rid, w.rvault) == (
+            409, hold_refusals.vault_text(hold_refusals.Keeping()))
+    assert _vault_live(w, w.rvault) == 1
+    assert _recorded(w) == [(case, str(w.rvault))]
+
+
+def test_the_databases_refusal_after_the_question_gives_the_same_answers(held, monkeypatch):
+    """A hold the question did not see (it answered nothing): the database refuses, and the room's deletions answer
+    409 as above, with nothing deleted."""
+    from app.core import hold_refusals
+    from app.core import rooms as R
+    w = held
+    deck, terms, case = _referenced(w)
+    real, asked = hold_refusals.vault_keeping, []
+
+    def not_yet(db, vault_id, now=None):
+        asked.append(vault_id)
+        return None if len(asked) == 1 else real(db, vault_id, now)
+    monkeypatch.setattr(hold_refusals, "vault_keeping", not_yet)
+    with w.factory() as db:
+        assert _refused(R.delete_channel, db, _me(db, w.ada), w.rid, w.cid) == (409, hold_refusals.MESSAGES_POINT)
+    assert (_vault_live(w, w.cvault), _live(w, deck), _kept(w, deck)) == (1, 1, None)
+    assert _recorded(w) == [(case, str(w.cvault))]
+    with w.factory() as db:
+        R.close(db, _me(db, w.ada), w.rid)
+    monkeypatch.setattr(R, "_held", lambda db, room, vaults: None)
+    with w.factory() as db:
+        assert _refused(R.delete_room, db, _me(db, w.ada), w.rid) == (409, R.ROOM_HELD)
+    with w.factory() as db:
+        assert db.get(m.Room, w.rid).state == R.CLOSED
+    assert (_vault_live(w, w.rvault), _vault_live(w, w.cvault), _live(w, terms)) == (1, 1, 1)
 
 
 # --------------------------------------------------------------------------- the purge, a release and its undo

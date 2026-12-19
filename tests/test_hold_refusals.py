@@ -275,6 +275,21 @@ def test_a_record_that_cannot_be_written_never_raises(world, monkeypatch):
     hr.record(world.db, world.olga, hr.VAULT, hr.Keeping(), vault_id=world.vault.id)
 
 
+def test_messages_a_hold_keeps_that_point_into_a_vault_are_said_naming_no_case_and_recorded_under_it():
+    """The case covers a secure room's conversation, not the vault: whoever deletes the vault (a room's admin, its
+    owner, an administrator) is told of the hold, never of the case; the refusal is recorded under it. PostgreSQL
+    proves the question: tests/test_a_hold_keeps_the_files_its_messages_point_at_pg.py."""
+    case = uuid.uuid4()
+    keeping = hr.Keeping(by_messages=[(case, "2026-0042")], messages_point=True)
+    said = [hr.vault_text(keeping), hr.key_versions_text(keeping), hr.owned_vault_text(keeping, "olga")]
+    assert said[0] == hr.MESSAGES_POINT
+    assert all("Messages under a legal hold point at files in" in t and "2026-0042" not in t and "case" not in t
+               for t in said), said
+    assert keeping.cases() == [(case, "2026-0042")]
+    held = hr.Keeping(standing=[(case, "2026-0042")], by_messages=[(case, "2026-0042")], messages_point=True)
+    assert "case 2026-0042" in hr.vault_text(held) and held.cases() == [(case, "2026-0042")]
+
+
 def test_only_the_vaults_triggers_refusal_is_taken_for_a_hold():
     def raised(hint):
         orig = Exception("refused")
