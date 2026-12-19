@@ -160,11 +160,14 @@ def rooms_administration(current_user: User = Depends(get_current_user), db: Ses
 def hand_over_people(room_id: str, q: str = Query("", max_length=255), current_user: User = Depends(get_current_user),
                      db: Session = Depends(get_db)):
     """The people a vault administrator may hand the room over to: the vault's own active people, by the start of
-    their username or address."""
+    their username or address, whom the administrator could not sign in as. ``why``: what the page says when some
+    were left out (``left_out``) or nobody was found. Charged as a change is: each look-up reads several accounts."""
+    _charge(current_user, rooms.CHANGE_LIMIT)
     try:
-        return {"people": rooms.hand_over_people(db, current_user, room_id, q)}
+        listed = rooms.hand_over_people(db, current_user, room_id, q)
     except rooms.RoomError as exc:
         _raise(exc)
+    return {**listed, "why": rooms.HAND_OVER_WHO}
 
 
 class HandOver(BaseModel):

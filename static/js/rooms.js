@@ -1252,18 +1252,27 @@
             choose.disabled = true;
             const look = async () => {
                 const mine = ++asked;
-                let people;
+                let answer;
                 try {
-                    people = (await api(`/admin/rooms/${enc(room.id)}/hand-over?q=${encodeURIComponent(search.value.trim())}`)).people || [];
+                    answer = await api(`/admin/rooms/${enc(room.id)}/hand-over?q=${encodeURIComponent(search.value.trim())}`);
                 } catch (e) {
                     if (mine === asked) fail(e, 'Nobody could be looked up');
                     return;
                 }
                 if (mine !== asked) return;         // a newer search, or the dialog closed meanwhile
+                const people = (answer && answer.people) || [];
                 found = people;
                 choose.disabled = true;
                 list.replaceChildren();
-                if (!people.length) { list.appendChild(el('p', 'text-secondary text-sm', 'Nobody found.')); return; }
+                // Whom the server leaves out, and why, whenever it left someone out or found nobody: never a bare
+                // "Nobody found".
+                const why = (answer.left_out || !people.length) && answer.why
+                    ? el('p', 'text-secondary text-sm rooms-pick-why', answer.why) : null;
+                if (!people.length) {
+                    list.appendChild(el('p', 'text-secondary text-sm', 'Nobody found.'));
+                    if (why) list.appendChild(why);
+                    return;
+                }
                 people.forEach((p) => {
                     const row = el('label', 'rooms-pick-row');
                     const radio = el('input');
@@ -1275,6 +1284,7 @@
                     if (p.email) row.appendChild(el('span', 'text-secondary text-sm', p.email));
                     list.appendChild(row);
                 });
+                if (why) list.appendChild(why);
             };
             search.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(look, 250); });
             const acts = el('div', 'rooms-actions');

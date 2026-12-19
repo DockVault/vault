@@ -2116,6 +2116,10 @@ HAND_OVER_TO_WHOM = ("Hand the room over to one of this vault's own active peopl
                      "temporary administrator or a temporary credential.")
 ALREADY_ITS_ADMIN = "That person is already an admin of the room."
 HAND_OVER_LISTED = 20
+# The picker reads candidates a page at a time until it has HAND_OVER_LISTED, and at most HAND_OVER_SCANNED of them: a
+# search narrows it.
+HAND_OVER_PAGE = 100
+HAND_OVER_SCANNED = 500
 # A closed room is not handed over: whoever it went to would read all it holds, which for a room nobody runs any more
 # is what a compliance case is for. It is erased when its keeping time ends.
 HAND_OVER_CLOSED = ("A closed room is not handed over. What it holds is read through a compliance case that names it, "
@@ -2136,6 +2140,10 @@ HAND_OVER_PASSWORD_NOT_OWN = ("Someone else set that person's password, so they 
 HAND_OVER_RECENT_CHANGE = ("Someone else changed how that person signs in within the last 14 days. Hand the room to "
                            "someone else, or wait until those 14 days have passed.")
 HAND_OVER_TENURE = timedelta(days=14)
+# What the picker says when it leaves people out (or finds nobody): never a bare "Nobody found".
+HAND_OVER_WHO = ("Only people you could not sign in as are listed: accounts at least 14 days old, with a password of "
+                 "their own or signing in only through your provider, whose sign-in no administrator changed in the "
+                 "last 14 days, and who are not administrators, auditors or locked.")
 
 
 def _not_independent(db, me, target, now=None):
@@ -2205,12 +2213,14 @@ def may_hand_over(db, me, room_id, user_id) -> None:
     _hand_over_target(db, me, room.id, user_id)
 
 
-def hand_over_people(db, me, room_id, text: str = "") -> list:
+def hand_over_people(db, me, room_id, text: str = "") -> dict:
     """The people a vault administrator may hand ``room_id`` over to, by the start of their username or address (the
     first few without one): the vault's own active people, not the administrator, not a temporary administrator, not
-    already its admins, and only those the administrator could not sign in as (_not_independent). Nothing of the
-    room: not whether a person is in it (the administrators see how many are, never who), nor what it holds."""
+    already its admins, and only those the administrator could not sign in as (_not_independent). ``left_out``: some
+    who matched were not listed by that rule (the page then says why: HAND_OVER_WHO). Nothing of the room: not whether a person is in it (the administrators see how many are,
+    never who), nor what it holds."""
     from app.core import contacts
+    from app.core import credential_changes as cc
     from app.core.models import RoleEnum, RoomMember, User
     _need_deployment_admin(me)
     room = _room_to_hand_over(db, _uuid(room_id))
@@ -2222,10 +2232,24 @@ def hand_over_people(db, me, room_id, text: str = "") -> list:
     if text:
         like = contacts.escape_like(text) + "%"
         query = query.filter(User.username.ilike(like, escape="\\") | User.email.ilike(like, escape="\\"))
-    # Read a few more than are listed, since the administrator could sign in as some; a search narrows it.
-    candidates = query.order_by(User.username).limit(HAND_OVER_LISTED * 5).all()
-    found = [u for u in candidates if _not_independent(db, me, u) is None][:HAND_OVER_LISTED]
-    return [{"id": str(u.id), "username": u.username, "email": u.email} for u in found]
+    query = query.order_by(User.username, User.id)
+    now = cc.utcnow()
+    found, left_out, read = [], False, 0
+    # Reading stops with fewer than HAND_OVER_LISTED found only once more than that many were refused: left_out says so.
+    while len(found) < HAND_OVER_LISTED and read < HAND_OVER_SCANNED:
+        page = query.offset(read).limit(HAND_OVER_PAGE).all()
+        read += len(page)
+        for user in page:
+            if len(found) == HAND_OVER_LISTED:
+                break
+            if _not_independent(db, me, user, now) is None:
+                found.append(user)
+            else:
+                left_out = True
+        if len(page) < HAND_OVER_PAGE:
+            break
+    return {"people": [{"id": str(u.id), "username": u.username, "email": u.email} for u in found],
+            "left_out": left_out}
 
 
 def overview(db, me) -> list:

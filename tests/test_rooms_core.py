@@ -2611,13 +2611,14 @@ def test_a_vault_administrator_hands_a_room_over_and_reads_nothing_of_it(deal, m
         # Whom the page offers: the vault's own active people, not the administrator, not its admins, by the start of
         # a username or address; a wildcard typed finds nobody. Not whether each is in the room: the administrators
         # see how many are, never who.
-        people = R.hand_over_people(db, _me(db, sam), w.rid)
-        assert [p["username"] for p in people] == ["bob", "cara"]
+        listed = R.hand_over_people(db, _me(db, sam), w.rid)
+        people = listed["people"]
+        assert [p["username"] for p in people] == ["bob", "cara"] and listed["left_out"] is False
         assert {key for p in people for key in p} == {"id", "username", "email"}
-        assert [p["username"] for p in R.hand_over_people(db, _me(db, sam), w.rid, "CA")] == ["cara"]
-        assert [p["username"] for p in R.hand_over_people(db, _me(db, sam), w.rid, "bob@vault")] == ["bob"]
-        assert R.hand_over_people(db, _me(db, sam), w.rid, "%") == [] == R.hand_over_people(db, _me(db, sam), w.rid,
-                                                                                            "_ara")
+        assert [p["username"] for p in R.hand_over_people(db, _me(db, sam), w.rid, "CA")["people"]] == ["cara"]
+        assert [p["username"] for p in R.hand_over_people(db, _me(db, sam), w.rid, "bob@vault")["people"]] == ["bob"]
+        for wild in ("%", "_ara"):
+            assert R.hand_over_people(db, _me(db, sam), w.rid, wild) == {"people": [], "left_out": False}
         room, target, before = R.hand_over(db, _me(db, sam), w.rid, cara)
         assert (room.id, target.id, before) == (w.rid, cara, None)
     assert _role(w, w.rid, cara) == (R.ADMIN, False)
@@ -2727,7 +2728,7 @@ def test_a_room_is_handed_only_to_someone_the_administrator_could_not_sign_in_as
         for uid, why in refused.items():
             assert _status(R.hand_over, db, _me(db, sam), w.rid, uid) == (400, why), why
             assert _status(R.may_hand_over, db, _me(db, sam), w.rid, uid) == (400, why), why
-        offered = {uuid.UUID(p["id"]) for p in R.hand_over_people(db, _me(db, sam), w.rid)}
+        offered = {uuid.UUID(p["id"]) for p in R.hand_over_people(db, _me(db, sam), w.rid)["people"]}
         assert offered & set(refused) == set() and set(taken) <= offered, offered
         for uid in taken:
             R.hand_over(db, _me(db, sam), w.rid, uid)
@@ -2735,6 +2736,44 @@ def test_a_room_is_handed_only_to_someone_the_administrator_could_not_sign_in_as
         assert _role(w, w.rid, uid) is None
     for uid in taken:
         assert _role(w, w.rid, uid) == (R.ADMIN, False)
+
+
+def test_the_hand_over_picker_reads_on_past_people_it_leaves_out_and_says_why(deal, monkeypatch):
+    """The picker reads a page at a time until it has enough people, so the people it may not list (here accounts
+    too new) never hide those it may; it says when it left people out, and it stops after a set number read, saying
+    so then too. The route charges each look-up and gives the line the page shows. Mutations: one page only, no
+    limit on how many are read, the left-out flag never set, the route not charged, the line not given: caught."""
+    from app.api import rooms_router as routes
+    from app.core import admin_power
+    w = deal
+    monkeypatch.setattr(admin_power, "administration_served_here", lambda: True)
+    monkeypatch.setattr(R, "HAND_OVER_LISTED", 2)
+    monkeypatch.setattr(R, "HAND_OVER_PAGE", 3)
+    monkeypatch.setattr(R, "HAND_OVER_SCANNED", 30)
+    sam = _person(w, "sam", role=m.RoleEnum.ADMIN, email="sam@vault.example")
+    for n in range(12):                                     # ahead of everyone else by name, and too new
+        _person(w, f"a{n:02}", email=f"a{n:02}@vault.example")
+    wanted = [_person(w, name, email=f"{name}@vault.example") for name in ("zz1", "zz2", "zz3")]
+    _aged(w, *wanted)
+    with w.factory() as db:
+        listed = R.hand_over_people(db, _me(db, sam), w.rid)
+        assert [p["username"] for p in listed["people"]] == ["zz1", "zz2"] and listed["left_out"] is True
+        assert R.hand_over_people(db, _me(db, sam), w.rid, "zz") == {
+            "people": [{"id": str(wanted[0]), "username": "zz1", "email": "zz1@vault.example"},
+                       {"id": str(wanted[1]), "username": "zz2", "email": "zz2@vault.example"}],
+            "left_out": False}
+        assert R.hand_over_people(db, _me(db, sam), w.rid, "a0") == {"people": [], "left_out": True}
+    monkeypatch.setattr(R, "HAND_OVER_SCANNED", 6)          # stopped before it reached anyone it may list
+    with w.factory() as db:
+        assert R.hand_over_people(db, _me(db, sam), w.rid) == {"people": [], "left_out": True}
+    charged = []
+    monkeypatch.setattr(routes, "_charge", lambda user, limits: charged.append((user.id, limits)))
+    monkeypatch.setattr(R, "HAND_OVER_SCANNED", 30)
+    with w.factory() as db:
+        answer = routes.hand_over_people(str(w.rid), "zz", current_user=_me(db, sam), db=db)
+    assert answer["why"] == R.HAND_OVER_WHO and answer["left_out"] is False and len(answer["people"]) == 2
+    assert charged == [(sam, R.CHANGE_LIMIT)]
+    assert "could not sign in as" in R.HAND_OVER_WHO and "14 days" in R.HAND_OVER_WHO
 
 
 def test_a_line_written_when_an_administrator_took_a_room_over_still_reads(deal):
@@ -3063,7 +3102,7 @@ def test_a_temporary_administrator_sees_the_record_of_rooms_and_enters_none(plac
         assert [r["name"] for r in R.overview(db, _me(db, temporary))] == ["Deal room"]
         assert _status(R.add_member, db, _me(db, w.ada), rid, temporary) == (404, "No such active account.")
         assert _status(R.hand_over, db, _me(db, sam), rid, temporary) == (400, R.HAND_OVER_TO_WHOM)
-        assert temporary not in [uuid.UUID(p["id"]) for p in R.hand_over_people(db, _me(db, sam), rid)]
+        assert temporary not in [uuid.UUID(p["id"]) for p in R.hand_over_people(db, _me(db, sam), rid)["people"]]
         assert R.membership(db, rid, temporary) is None
         R.hand_over(db, _me(db, sam), rid, w.bob)
         assert R.membership(db, rid, w.bob).room_role == R.ADMIN and R.membership(db, rid, sam) is None
