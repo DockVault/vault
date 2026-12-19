@@ -613,3 +613,46 @@ def test_the_rooms_list_head_keeps_its_buttons_together_at_its_end(page: Page, a
     title = head.locator("h2").bounding_box()
     assert abs((title["y"] + title["height"] / 2) - (n["y"] + n["height"] / 2)) < 6, (title, n)
     assert errors == []
+
+
+def test_crossing_the_phone_width_keeps_the_open_channel_and_what_is_written(page: Page, people, errors):
+    """Turning a phone (or resizing a window) across the phone's width drew the room again: a new message box, and
+    the reply being written was gone. The open channel is now kept, only which half shows changes."""
+    _ada, ada_u, _rid, _cid = _room_with_talk(people, "Swell room", lines=4)
+    page.set_viewport_size({"width": 390, "height": 844})
+    _login(page, ada_u["_username"], ada_u["_password"])
+    page.evaluate("() => navigateToSection('rooms')")
+    page.locator(".rooms-card", has_text="Swell room").click()
+    page.locator(".rooms-channel-item", has_text="Pricing").click()
+    box = page.locator("#rooms-section .chat-input")
+    expect(box).to_be_visible(timeout=10000)
+    box.fill("a reply half written")
+    page.evaluate("() => { document.querySelector('#rooms-section .chat-input').dataset.kept = 'yes'; }")
+    kept = "() => (document.querySelector('#rooms-section .chat-input') || {dataset: {}}).dataset.kept === 'yes'"
+    # Turned sideways: wider than a phone. The list shows beside the same channel, the text still in its box.
+    page.set_viewport_size({"width": 900, "height": 390})
+    page.wait_for_timeout(1500)
+    expect(page.locator(".rooms-rail")).to_be_visible()
+    expect(page.locator(".rooms-channel-item.active")).to_contain_text("Pricing")
+    assert page.evaluate(kept)
+    expect(box).to_have_value("a reply half written")
+    # Upright again: the channel, not the list, and still the same box.
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.wait_for_timeout(1500)
+    expect(page.locator(".rooms-rail")).to_be_hidden()
+    assert page.evaluate(kept)
+    expect(box).to_have_value("a reply half written")
+    # Wide, with General open as the first channel nobody picked: narrowed to a phone, it stays open.
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.get_by_role("button", name="Back to the rooms").click()
+    page.locator(".rooms-card", has_text="Swell room").click()
+    expect(page.locator(".rooms-channel-title")).to_have_text("General", timeout=10000)
+    expect(box).to_be_visible(timeout=10000)
+    box.fill("one more")
+    page.evaluate("() => { document.querySelector('#rooms-section .chat-input').dataset.kept = 'yes'; }")
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.wait_for_timeout(1500)
+    expect(page.locator("section.rooms-channel")).to_be_visible()
+    assert page.evaluate(kept)
+    expect(box).to_have_value("one more")
+    assert errors == []

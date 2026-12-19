@@ -75,10 +75,25 @@
     const PHONE = window.matchMedia ? window.matchMedia('(max-width: 760px)') : null;
     function phone() { return !!(PHONE && PHONE.matches); }
     if (PHONE && PHONE.addEventListener) {
-        // Across the phone's width, the open room's channels are drawn again: in turns, or side by side.
+        // Across the phone's width (a phone turned, a window resized), the channels show in turns or side by side.
+        // An open channel is kept as it is, with what is being written in it: only which half shows changes, in CSS,
+        // as on the Chats page. Only the list alone (a phone's, before a channel is picked) is drawn again.
         PHONE.addEventListener('change', () => {
             const section = document.getElementById('rooms-section');
-            if (R.room && R.tab === 'channels' && section && section.classList.contains('active')) openRoom(R.room.id);
+            if (!R.room || R.tab !== 'channels' || !section || !section.classList.contains('active')) return;
+            const split = page() && page().querySelector('.rooms-split');
+            if (split && split.querySelector('.rooms-channel .chat-conv')) {
+                R.picked = true;
+                split.classList.add('is-picked');
+                split.querySelectorAll('.rooms-channel-item').forEach((b) => {
+                    const on = b.dataset.channel === String(R.channelId);
+                    b.classList.toggle('active', on);
+                    if (on) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current');
+                });
+                remember();
+                return;
+            }
+            openRoom(R.room.id);
         });
     }
 
@@ -332,6 +347,7 @@
             const li = el('li');
             const b = btn('rooms-channel-item' + (shown && c.id === shown.id ? ' active' : ''), null,
                 () => openChannel(c.id));
+            b.dataset.channel = String(c.id);
             if (shown && c.id === shown.id) b.setAttribute('aria-current', 'true');
             b.appendChild(el('span', 'rooms-channel-name', (c.channel === 'general' ? '# ' : '') + (c.title || 'Channel')));
             if (c.internal_only) b.appendChild(el('span', 'rooms-chip', 'Internal'));
