@@ -645,9 +645,9 @@ def test_both_creates_pass_the_recheck_into_the_service():
         # An upload link's drop vault says whether it counts (under the personal profile not, live or ended, and the
         # link is refused only to a person past the count, early and in the turn).
         # Under the personal profile a link's vault sets nothing aside (reserves False), and its row is written with
-        # the vault.
+        # the vault; the owner's live links are counted again in the turn against the cap on them (link_cap).
         size = ("requested_size, vault_type" if route == "create_vault" else
-                "int(total_bytes), counted=counted, reserves=reserves, with_vault=_link_row")
+                "int(total_bytes), counted=counted, reserves=reserves, with_vault=_link_row, link_cap=cap")
         assert f"**_create_in_turn(db, current_user, {size})" in ast.unparse(call), route
         asked = "_enforce_vault_count(db, current_user" + (")" if route == "create_vault" else ", past=not counted)")
         early = _lines(node, asked)

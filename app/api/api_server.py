@@ -4007,20 +4007,22 @@ def _enforce_vault_count(db: Session, owner: User, *, past: bool = False) -> Non
 
 
 def _create_in_turn(db: Session, owner: User, size: int, vault_type: str = "standard", counted: bool = True,
-                    reserves: bool = True, with_vault=None) -> dict:
+                    reserves: bool = True, with_vault=None, link_cap: Optional[int] = None) -> dict:
     """VaultService.create_vault's hooks for a vault of ``size`` bytes that ``owner`` funds: ``recheck``, in the
     insert's transaction just before the vault is added, takes the owner's turn (app/core/account_limits.py,
     take_vault_turn) and asks the vault count (409, as _enforce_vault_count) and the allocation budget (400, as
     _enforce_vault_size) again under it; ``with_vault`` writes the owner's grant in that same transaction, before its
     commit. So two creates at once cannot together pass the count or the budget: the second counts the first's vault
     and its grant. A refusal rolls the transaction back, letting the turn go. Nothing is read until the service calls
-    them. ``counted`` False (an upload link's drop vault under the personal profile, not counted while its link is
-    live: account_limits.drop_vaults_counted): the count is asked under the turn as the early answer asks it, refusing
-    only an owner already past it (more vaults counted than it), so links ended one after another add no vault past
-    it; the budget is asked as for any vault, unless ``reserves`` is False (the same vault under that profile, which
-    sets nothing aside from its owner's storage: account_limits.unreserved; the caller holds its size to the storage
-    limit). ``with_vault``: more to write with the vault, in the same transaction, after the grant (an upload link's
-    row, so its vault never stands without it).
+    them. ``counted`` False (an upload link's drop vault under the personal profile, which never counts toward the
+    person's vaults, live or ended: account_limits.drop_vaults_counted): the count is asked under the turn as the
+    early answer asks it, refusing only an owner already past it (more vaults counted than it); the budget is asked as
+    for any vault, unless ``reserves`` is False (the same vault under that profile, which sets nothing aside from its
+    owner's storage: account_limits.unreserved; the caller holds its size to the storage limit). ``with_vault``: more
+    to write with the vault, in the same transaction, after the grant (an upload link's row, so its vault never stands
+    without it). ``link_cap`` (an upload link's create): the owner's live links are counted again under the turn
+    against it (409, as the early answer), so two creates at once cannot together pass the cap on active links: the
+    second counts the first's row, written in the same transaction as its vault.
 
     For a zero-knowledge vault (``vault_type``) the recheck also reads again, under the turn, whether the owner's
     account still includes zero-knowledge vaults (400, as _resolve_vault_type_for_create): a change of it takes the
@@ -4033,6 +4035,9 @@ def _create_in_turn(db: Session, owner: User, size: int, vault_type: str = "stan
                                                      past=not counted)
         if refusal:
             raise HTTPException(status_code=409, detail=refusal)
+        if link_cap is not None and _receiver_active_count(db, owner.id) >= link_cap:
+            db.rollback()
+            raise HTTPException(status_code=409, detail=_link_cap_refusal(link_cap))
         if vault_type == "zero_knowledge" and not account_limits.recheck_entitled(db, owner,
                                                                                   account_limits.ZERO_KNOWLEDGE):
             db.rollback()
@@ -19637,6 +19642,11 @@ def _receiver_active_count(db, owner_id) -> int:
         Receiver.owner_id == owner_id, *account_limits.live_link()).scalar() or 0)
 
 
+def _link_cap_refusal(cap: int) -> str:
+    """The refusal of an upload link past its owner's cap on active links (public_receiver_user_cap)."""
+    return f"You have reached your limit of {cap} active upload links. Revoke one first."
+
+
 def _receiver_random_vault_name() -> str:
     return "recv-" + _notelink_gen_token(12)
 
@@ -19757,16 +19767,17 @@ async def create_receiver(
                                                    _user_group_ids(db, current_user.id)):
         raise HTTPException(status_code=403, detail="You are not permitted to create links with this tag.")
 
-    # Per-user active-receiver cap (secondary anti-abuse; the owner-paid budget is the primary control).
+    # Per-user active-receiver cap (secondary anti-abuse; the owner-paid budget is the primary control). Asked here,
+    # then again in the owner's turn as the link's vault is written (_create_in_turn, link_cap), so two creates at
+    # once cannot together pass it.
     cap = receiver_policy.public_receiver_user_cap(_global_settings_blob(db))
     if _receiver_active_count(db, current_user.id) >= cap:
-        raise HTTPException(status_code=409,
-                            detail=f"You have reached your limit of {cap} active upload links. Revoke one first.")
+        raise HTTPException(status_code=409, detail=_link_cap_refusal(cap))
     # The drop vault below is the person's own, and counts toward their vault count as any vault they own does, but
-    # under the personal profile, where it does not count while the link is live (what it receives counts toward the
-    # storage limit there) and counts again once the link ends: there the link is refused only to a person already
-    # past the count, so links revoked one after another add no vault past it. app/core/account_limits.py,
-    # drop_vaults_counted.
+    # under the personal profile, where the link's vault never counts toward the person's vaults, live or ended (what
+    # it receives counts toward the storage limit there); once the link has ended and nothing is left in it, it is
+    # deleted with the link (app/core/emptied_link_vaults.py). There the link is refused only to a person already past
+    # the count. app/core/account_limits.py, drop_vaults_counted.
     counted = account_limits.drop_vaults_counted()
     _enforce_vault_count(db, current_user, past=not counted)
 
@@ -19849,7 +19860,7 @@ async def create_receiver(
             # The vault count and the budget asked again in the owner's turn; the grant and the link's
             # row written with the vault.
             **_create_in_turn(db, current_user, int(total_bytes), counted=counted, reserves=reserves,
-                              with_vault=_link_row),
+                              with_vault=_link_row, link_cap=cap),
         )
     except IntegrityError:
         # The token's unique index: another link took it since it was checked above.
