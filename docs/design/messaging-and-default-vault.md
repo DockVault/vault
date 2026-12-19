@@ -43,6 +43,17 @@ does). Files can be picked across folders and vaults, up to the administrator's 
 message. Zero-knowledge vaults are listed but cannot be opened from the picker yet: the server cannot read their
 files, so it cannot hand a copy to someone else (see section 6).
 
+Files can also be dropped from the computer anywhere on the conversation, which does the same as "Upload from this
+computer". The **Vault** button opens the person's vaults in a panel beside the conversation: docked on a wide screen,
+over the right side on a medium one, a sheet on a phone. Each file there has an Add button, and its row can be dragged
+into the message. A dragged row carries only a random token that means something in this page alone, never a name or an
+id. The panel opens no previews: each one is recorded as an access of the file.
+
+**In a secure room's channel** a file is not copied: the message points at it in the room's vault
+(`secure-rooms.md`, section 6). The panel lists the channel's files and the room's vaults instead of the person's own.
+Files from the computer go up only at Send, into the channel's files, after the server has said that the channel takes
+them.
+
 **The default vault.** Every person has one main vault, named "*First name*'s Vault", made at their first sign-in
 after this release (the web app asks for it once signed in) or when somebody sends them a file, whichever comes
 first. It holds one fixed folder, **Shared**,
@@ -54,7 +65,9 @@ cannot be deleted (it can be renamed). On the Vaults page a switch says what the
 folder shows, for each such file, who sent it, when and from which conversation. From there it is an ordinary file:
 preview, download, select one or many and move them anywhere with the existing move (within the vault or to another
 Standard vault). In the chat, an attachment opens a preview, downloads, or "Show in Shared", which opens the default
-vault at Shared, scrolls to the file and highlights it twice with a pulse between.
+vault at Shared, scrolls to the file and highlights it twice with a pulse between. "Move to a folder…" on a received
+file's card moves the copy within the main vault; the card goes on opening it, and says where it is. A file that was
+deleted, or is in a vault the reader can no longer open, keeps its card with its name and size and offers nothing.
 
 ## 2. Decisions, and why
 
@@ -133,7 +146,8 @@ vault at Shared, scrolls to the file and highlights it twice with a pulse betwee
   second one.
 - **Audit**: starting a conversation, adding and removing people, deleting for everyone, files sent (how many, to
   how many people, the source vaults and files by id, never names or text), each copy delivered (`chat_file_delivered`:
-  the source file and vault, the recipient, the vault and new file it landed in) and the chat settings' changes are
+  the source file and vault, the recipient, the vault and new file it landed in), room files a channel's message points
+  at (`chat_files_referenced`: the message, the vaults and the files, by id) and the chat settings' changes are
   recorded, so a copy can be traced from the file it came from to the file it became. Message text is never written to
   the audit log or the server log.
 - **Erase and retention**: chat rows are deleted with the account (a person's messages in other people's
@@ -160,6 +174,8 @@ Chat (`app/api/chat_router.py`): `GET /chat/config`, `GET /chat/people`, `GET|PO
 `GET|PATCH /chat/conversations/{id}`, `POST /chat/conversations/{id}/members`,
 `DELETE /chat/conversations/{id}/members/{user_id}`, `POST /chat/conversations/{id}/leave`,
 `POST /chat/conversations/{id}/clear`, `GET|POST /chat/conversations/{id}/messages`,
+`POST /chat/conversations/{id}/files/check` (a room's channel only: whether a message may carry these files, asked
+before anything is uploaded; it writes nothing),
 `POST /chat/conversations/{id}/read`, `POST /chat/conversations/{id}/typing`, `PATCH /chat/messages/{id}`,
 `POST /chat/messages/{id}/delete`, `GET /chat/attachments/{id}`,
 `GET /chat/unread`, `PUT /chat/me` (the person's own chat choices: whether they show when online),
