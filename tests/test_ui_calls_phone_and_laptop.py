@@ -16,7 +16,8 @@ touch, held upright or sideways:
     differ; a phone held upright puts the tiles one under another, so a laptop's picture fills each across the phone;
     a tap shows a picture whole;
   * each side sends its voice in a stream apart from its picture's, so a picture late on a slow upload never holds
-    the voice back with it; a camera's picture is sent within limits (smaller from a phone), a screen as it is;
+    the voice back with it; a camera's picture is sent within limits (smaller from a phone), as the browser's own
+    report of what it sends says too, and a screen as it is;
   * nothing of this writes an error to the console.
 """
 import time
@@ -72,6 +73,30 @@ UPRIGHT_PICTURE = """(() => {
             g.fillRect(40, (n * 9) % 600, 280, 40);
         }, 66);
         const picture = canvas.captureStream(15).getVideoTracks()[0];
+        s.getVideoTracks().forEach((t) => { s.removeTrack(t); t.stop(); });
+        s.addTrack(picture);
+        return s;
+    };
+})();"""
+
+# A laptop's camera that gives a picture larger than the most it is sent at: 1920 by 1080, moving, 30 frames a second.
+FULL_HD_PICTURE = """(() => {
+    const md = navigator.mediaDevices;
+    const real = md.getUserMedia.bind(md);
+    md.getUserMedia = async (c) => {
+        const s = await real(c);
+        if (!c || !c.video) return s;
+        const canvas = Object.assign(document.createElement('canvas'), { width: 1920, height: 1080 });
+        const g = canvas.getContext('2d');
+        let n = 0;
+        setInterval(() => {
+            n += 1;
+            g.fillStyle = `hsl(${(n * 7) % 360} 60% 45%)`;
+            g.fillRect(0, 0, 1920, 1080);
+            g.fillStyle = '#fff';
+            g.fillRect((n * 23) % 1800, 200, 120, 680);
+        }, 33);
+        const picture = canvas.captureStream(30).getVideoTracks()[0];
         s.getVideoTracks().forEach((t) => { s.removeTrack(t); t.stop(); });
         s.addTrack(picture);
         return s;
@@ -148,6 +173,20 @@ SENT = """() => {
     const set = s.track.getSettings();
     return { preference: p.degradationPreference || null, encoding: (p.encodings || [])[0] || {},
              short: Math.min(set.width || 0, set.height || 0), screen: s.track.contentHint === 'detail' };
+}"""
+
+# A camera's picture is being sent (not a screen), as the page set its line to send one.
+CAMERA_SENT = f"() => {{ const x = ({SENT})(); return !!x && x.preference === 'balanced' && !x.screen; }}"
+
+# What the browser reports the two-person call's picture line sends: the size of the frames it encodes, the frames a
+# second, the bits a second it aims at, and how many frames it has sent.
+OUT = """async () => {
+    let o = null;
+    (await window.Calls._state.call.pc.getStats()).forEach((r) => {
+        if (r.type === 'outbound-rtp' && r.kind === 'video') o = r;
+    });
+    return o && { size: [o.frameWidth || 0, o.frameHeight || 0], fps: o.framesPerSecond || 0,
+                  target: o.targetBitrate || 0, sent: o.framesSent || 0 };
 }"""
 
 # The stream each line of a connection sends in, as the page's own description of the connection says it: pairs of
@@ -471,33 +510,55 @@ def _within(sent: dict, most_bits: int, most_frames: int, most_lines: int) -> No
     assert sent["short"] / enc.get("scaleResolutionDownBy", 1) <= most_lines + 0.5, sent
 
 
+def _sends_within(page: Page, most_bits: int, most_frames: int, most_lines: int) -> None:
+    """What the browser reports it sends, read three times a second apart once it has sent two seconds of frames: a
+    picture of no more than ``most_lines`` on its short side, no more than ``most_frames`` a second (two over, as a
+    second's count can run), aiming at no more than ``most_bits`` a second. The page's own settings say what it asked
+    for; this says the browser does it."""
+    out = None
+    for _ in range(60):
+        out = page.evaluate(OUT)
+        if out and out["sent"] > 60 and out["size"][1] > 0:
+            break
+        page.wait_for_timeout(250)
+    assert out and out["sent"] > 60, out
+    for _ in range(3):
+        out = page.evaluate(OUT)
+        assert 0 < min(out["size"]) <= most_lines and out["fps"] <= most_frames + 2, out
+        assert out["target"] <= most_bits * 1.05, out
+        page.wait_for_timeout(1000)
+
+
 def test_a_camera_is_sent_within_its_limits_and_a_screen_as_it_is(media_browser, pair):  # noqa: F811
     """A camera's picture sent at no more than 480 lines, 0.8 Mbit/s and 24 frames a second from a phone (720 lines,
     1.5 Mbit/s and 30 from a laptop) leaves a slow upload room for the voice, and the browser need not lower it on
     its own: measured on a 1.5 Mbit/s upload, the phone's picture then stayed at 480 lines and 24 frames a second
     where without limits it went up and down between 90 and 720 lines, and its voice came about 0.12 s late in place
-    of 0.25 s. A screen shown is sent as the browser sends one (keeping its size), and the camera's limits come back
-    when it stops."""
+    of 0.25 s. The laptop's camera here gives 1080 lines, so its picture is sent smaller. A screen shown is sent as
+    the browser sends one (keeping its size), and the camera's limits come back when it stops."""
     ada, bob = pair
     _conversation(bob, ada)
     errors = []
-    a = _page(media_browser, ada, errors)
+    a = _page(media_browser, ada, errors, LAPTOP, (FULL_HD_PICTURE,))
     b = _page(media_browser, bob, errors, PHONE_UPRIGHT)
     _video_call(a, b, bob)
     _connected(a)
     _connected(b)
-    camera = f"() => {{ const x = ({SENT})(); return !!x && x.preference === 'balanced' && !x.screen; }}"
     for page in (a, b):
-        page.wait_for_function(camera, timeout=10000)
+        page.wait_for_function(CAMERA_SENT, timeout=10000)
     _within(b.evaluate(SENT), 800000, 24, 480)
-    _within(a.evaluate(SENT), 1500000, 30, 720)
+    sent = a.evaluate(SENT)
+    _within(sent, 1500000, 30, 720)
+    assert sent["short"] == 1080 and sent["encoding"].get("scaleResolutionDownBy", 1) >= 1.5, sent
+    _sends_within(b, 800000, 24, 480)
+    _sends_within(a, 1500000, 30, 720)
     a.locator(".call-stage").get_by_role("button", name="Show your screen").click()
     a.wait_for_function(f"() => {{ const x = ({SENT})(); return !!x && x.screen"
                         " && x.preference === 'maintain-resolution'; }", timeout=10000)
     shown = a.evaluate(SENT)
     assert "maxBitrate" not in shown["encoding"] and shown["encoding"].get("scaleResolutionDownBy", 1) == 1, shown
     a.locator(".call-stage").get_by_role("button", name="Stop showing your screen").click()
-    a.wait_for_function(camera, timeout=10000)
+    a.wait_for_function(CAMERA_SENT, timeout=10000)
     _within(a.evaluate(SENT), 1500000, 30, 720)
     a.locator(".call-stage").get_by_role("button", name="Leave").click()
     assert errors == [], errors
