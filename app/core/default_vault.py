@@ -12,13 +12,17 @@ theirs alone to take (adoptable: Standard, without a password of its own, shared
 its Shared folder and its record written in the transaction and under the turns a new one is made in (adopt). A
 folder named Shared already at its root stays the person's own: the fixed one gets the first free name, "Shared
 (2)" and on. One that cannot be taken leaves the person without a main vault (NOT_ADOPTABLE), unless their vault
-count has room for another, which is then made; so does a person past their vault count (VAULT_LIMIT). There the
+count has room for another, which is then made; so does a person past their vault count (VAULT_LIMIT).
+
+Where the storage limit counts what is stored (storage_counts_stored_bytes; the personal profile pins it on) the
 main vault sets nothing aside from the person's storage (account_limits.unreserved): its size is their storage
-limit (main_vault_size), and follows a change of it (follow_storage_limit).
+limit (main_vault_size), and follows a change of it (follow_storage_limit, and where it is read). Elsewhere it is
+set aside from the person's storage as any vault is, and is made at half of what they have left, at most
+DEFAULT_VAULT_SIZE_GB and at least 256 MB (reserved_size), so a vault or an upload link still fits beside it.
 
 No default vault is made where the person may not have a Standard vault (the deployment's types, or a
-zero-knowledge requirement that applies to them), nor when their storage budget has no room for one: the answer
-says why (Unavailable.reason), and nothing is sent to them.
+zero-knowledge requirement that applies to them), nor when their storage budget, or the deployment's largest vault,
+has no room for one of 256 MB: the answer says why (Unavailable.reason), and nothing is sent to them.
 
 The functions take the request's session and import what they need when called.
 """
@@ -39,6 +43,8 @@ NOT_ALLOWED = "not_allowed"
 GONE = "recipient_gone"      # as a file that could not be delivered names it (app/core/chat.py)
 NOT_ADOPTABLE = "one_vault_not_adoptable"
 VAULT_LIMIT = "vault_limit"
+# The smallest main vault that sets its size aside (reserved_size): with less left, none is made.
+FLOOR_BYTES = 256 * 1024 ** 2
 REASONS = {
     ZK_REQUIRED: "This account may only have zero-knowledge vaults, so it has no main vault to receive files in.",
     NO_STORAGE: "This account's storage has no room for a main vault.",
@@ -252,13 +258,13 @@ def _ensured(db, user, *, ip_address=None, via=None) -> Default:
             # The person's one vault: taken when they have it, else made, as their vault count allows.
             found = adopt(db, service, user)
     if found is None:
-        # Under the personal profile the main vault sets nothing aside from the person's storage
-        # (account_limits.unreserved): its size is their storage limit, and no budget is asked.
-        reserves = not account_limits.unreserved()
-        try:
-            size = (None if reserves else main_vault_size(db, user)) or api._size_for_create(db, user, None)
-        except HTTPException:
-            raise Unavailable(NO_STORAGE)
+        # Where stored bytes count (the personal profile among them) the main vault sets nothing aside from the
+        # person's storage (account_limits.unreserved): its size is their storage limit, and no budget is asked.
+        # Elsewhere it is set aside, at half of what is left (reserved_size).
+        reserves = not account_limits.unreserved(db)
+        size = None if reserves else main_vault_size(db, user)
+        if size is None:
+            size = reserved_size(db, user)
 
         user_id = user.id
 
@@ -312,13 +318,46 @@ def _ensured(db, user, *, ip_address=None, via=None) -> Default:
 
 
 def main_vault_size(db, user) -> Optional[int]:
-    """The size of a main vault that sets nothing aside (account_limits.unreserved, the personal profile): the
-    person's storage limit, which what their vaults store is held to anyway, so a single vault is never above it;
-    one byte for a limit of 0 (a size of 0 is read as no size limit). None with no storage limit (-1, or an
-    administrator's exemption): the vault then gets the size a vault gets when none is named."""
+    """The size of a main vault that sets nothing aside (account_limits.unreserved): the person's storage limit,
+    which what their vaults store is held to anyway, so a single vault is never above it, nor above the deployment's
+    largest vault (max_vault_size) when it sets one; one byte for a limit of 0 (a size of 0 is read as no size
+    limit). None with no storage limit (-1, or an administrator's exemption): the vault then gets the size a main
+    vault that sets its size aside would get (reserved_size)."""
     from app.api import api_server as api
+    from app.core import storage_quota
     limit = api._account_quota_bytes(db, user)
-    return None if limit is None else max(1, int(limit))
+    if limit is None:
+        return None
+    ceiling = storage_quota.quota_setting_bytes(api._settings_blob(db).get("max_vault_size"))
+    return max(1, int(limit if ceiling is None else min(limit, ceiling)))
+
+
+def reserved_size(db, user) -> int:
+    """The size of a new main vault that sets its size aside from the person's storage (not
+    account_limits.unreserved): half of what the person has left to allocate, at most DEFAULT_VAULT_SIZE_GB (as a
+    vault made with no size) and at least FLOOR_BYTES, and never above the deployment's largest vault. Half, so the
+    vault the system makes for them leaves room for one they make, or an upload link: made at all of what was left
+    (10 GB of a 10 GB budget, or the last 5 GB of 50), it left them nothing, and nothing said where it went. Raises
+    Unavailable(NO_STORAGE) when less than FLOOR_BYTES is left (the budget then refuses even the floor), or the
+    largest vault is below it, as no main vault is made where there is no room for one."""
+    from fastapi import HTTPException
+    from app.api import api_server as api
+    from app.core import storage_quota
+    size = api.DEFAULT_VAULT_SIZE_BYTES
+    ceiling = storage_quota.quota_setting_bytes(api._settings_blob(db).get("max_vault_size"))
+    headroom = storage_quota.account_headroom_bytes(api._account_quota_bytes(db, user),
+                                                    api._account_allocated_bytes(db, user.id))
+    if headroom is not None:
+        size = min(size, max(FLOOR_BYTES, headroom // 2))
+    if ceiling is not None:
+        if ceiling < FLOOR_BYTES:
+            raise Unavailable(NO_STORAGE)
+        size = min(size, ceiling)
+    try:
+        api._enforce_vault_size(db, user, size)
+    except HTTPException:
+        raise Unavailable(NO_STORAGE)
+    return size
 
 
 def _follow_if_moved(db, user, found) -> None:
@@ -331,7 +370,7 @@ def _follow_if_moved(db, user, found) -> None:
     from sqlalchemy import func
     from app.core import account_limits
     from app.core.models import Vault, VaultStorageGrant
-    if not account_limits.unreserved():
+    if not account_limits.unreserved(db):
         return
     size = main_vault_size(db, user)
     if size is None:
@@ -356,7 +395,7 @@ def follow_storage_limit(db, user) -> None:
     from sqlalchemy import func
     from app.core import account_limits
     from app.core.models import DefaultVault, Vault, VaultStorageGrant
-    if not account_limits.unreserved():
+    if not account_limits.unreserved(db):
         return
     vault_id = db.query(DefaultVault.vault_id).filter(DefaultVault.user_id == user.id).scalar()
     if vault_id is None:

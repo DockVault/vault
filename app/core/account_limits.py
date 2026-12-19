@@ -25,11 +25,12 @@ again):
   vaults counted than it), early and again under the turn. The person's main vault (app/core/default_vault.py)
   does not count, being the one vault the system gives everybody; under the personal profile it is the person's
   one vault and counts (main_vault_counted).
-- Under the personal profile neither the main vault nor an upload link's vault sets anything aside from the person's
-  storage (unreserved): what they store counts toward it, as everything stored in the person's vaults does, so a
-  main vault the size of the whole storage leaves room for links, and a link leaves room for the person's files.
-  The main vault's size limit is the person's storage limit, and a link's vault's the link's total, never above it.
-  What the person gives other people's vaults counts toward what they allocate, as before.
+- Where the storage limit counts what is stored (STORED_KEY; the personal profile pins it on) neither the main vault
+  nor an upload link's vault sets anything aside from the person's storage (unreserved): what they store counts
+  toward it, as everything stored in the person's vaults does, so a main vault the size of the whole storage leaves
+  room for links, and a link leaves room for the person's files. The main vault's size limit is the person's
+  storage limit, and a link's vault's the link's total, never above it. What the person gives other people's vaults
+  counts toward what they allocate, as before.
 - ``file_size_limit_bytes``: NULL follows the deployment's file size (MAX_FILE_SIZE_MB, lowered by
   ``max_file_size``, MB), N bytes, never above MAX_FILE_SIZE_MB. The vault owner's applies to every file stored in
   their vaults, whoever sends it.
@@ -715,17 +716,17 @@ def owned_vaults(db, owner_id) -> int:
     return query.count()
 
 
-def unreserved() -> bool:
+def unreserved(db) -> bool:
     """Whether a person's main vault (app/core/default_vault.py) and the vaults of their upload links set nothing
-    aside from the person's storage. Under the personal profile they do not: there the storage limit counts what the
-    vaults a person owns store (STORED_KEY pinned on), so what those vaults hold is what they spend, and setting their
-    size aside as well would spend it twice (a main vault sized to the whole 1 GB left no room for any link). Their
-    size limit is the person's storage limit (a link's vault: the link's own total, never above it). The owner's
-    grant on them stays in the ledger, since a vault's size limit is the sum of its grants everywhere, and allocated
-    leaves it out of what the person allocated. What the person gives other people's vaults counts as before.
-    Elsewhere every grant counts, as it always did: with stored bytes not counted, what a person allocates is the
-    only bound on what they store."""
-    return not drop_vaults_counted()
+    aside from the person's storage. Where the storage limit counts what the vaults a person owns store (STORED_KEY,
+    read from ``db``; the personal profile pins it on) they do not: what those vaults hold is what they spend, and
+    setting their size aside as well would spend it twice (a main vault sized to the whole 1 GB left no room for any
+    link). Their size limit is the person's storage limit (a link's vault: the link's own total, never above it). The
+    owner's grant on them stays in the ledger, since a vault's size limit is the sum of its grants everywhere, and
+    allocated leaves it out of what the person allocated. What the person gives other people's vaults counts as
+    before. Elsewhere every grant counts, as it always did: with stored bytes not counted, what a person allocates is
+    the only bound on what they store."""
+    return defaults(stored_settings(db))["stored_counted"]
 
 
 def unreserved_clause(owner_id):
@@ -748,7 +749,7 @@ def allocated(db, user_id, exclude_vault_id=None) -> int:
              .filter(VaultStorageGrant.user_id == user_id, Vault.is_active == True))  # noqa: E712
     if exclude_vault_id is not None:
         query = query.filter(VaultStorageGrant.vault_id != exclude_vault_id)
-    if unreserved():
+    if unreserved(db):
         query = query.filter(~unreserved_clause(user_id))
     return int(query.scalar() or 0)
 

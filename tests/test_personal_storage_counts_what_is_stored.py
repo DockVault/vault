@@ -154,17 +154,19 @@ def test_the_owner_does_not_set_the_main_vaults_size_by_hand(people, monkeypatch
     assert _vault_row(people.w, vid)["size_limit"] == GIB
 
 
-def test_on_the_standard_profile_the_main_vault_and_a_links_vault_set_their_size_aside_as_before(people,
-                                                                                                monkeypatch):
-    """Unchanged where stored bytes are not the bound: the main vault takes min(10 GB, what is left) of the budget,
-    and a link's total is allocated from what is left after it."""
+def test_on_the_standard_profile_the_main_vault_and_a_links_vault_set_their_size_aside(people, monkeypatch):
+    """Where stored bytes are not the bound: the main vault takes half of what is left of the budget (at most 10 GB,
+    tests/test_main_vault_size.py), and a link's total is allocated from what is left after it."""
     monkeypatch.setattr(api, "_enforce_step_up", lambda *a, **k: None)
     _settings(people.w, public_receivers_enabled=True)
     tag = _receiver_tag(people.w)
     _own(people.w, people.mia, storage_quota_bytes=2 * GIB)
     main = _main(people.w, people.mia)
-    assert _vault_row(people.w, main["vault_id"])["size_limit"] == 2 * GIB
-    assert _allocated(people.w, people.mia) == 2 * GIB
+    assert _vault_row(people.w, main["vault_id"])["size_limit"] == GIB
+    assert _allocated(people.w, people.mia) == GIB
+    assert _create_link(people.w, people.mia, tag)["token"]
+    assert _allocated(people.w, people.mia) == GIB + MIB
+    _own(people.w, people.mia, storage_quota_bytes=GIB + MIB)
     with pytest.raises(api.HTTPException) as refused:
         _create_link(people.w, people.mia, tag)
     assert refused.value.status_code == 400 and "exceeds the maximum size" in refused.value.detail

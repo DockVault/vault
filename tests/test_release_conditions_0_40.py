@@ -165,9 +165,10 @@ def test_the_way_back_says_what_0_39_1_does_not_know():
     assert "DefaultVault" not in _at_source_floor("app/core/account_limits.py")
     assert "DefaultVault" in (ROOT / "app" / "core" / "account_limits.py").read_text(encoding="utf-8")
     assert "it counts toward its owner's vault limit and can be deleted" in text
-    # 0.39.1 counts every grant toward the storage limit; 0.40.0 leaves those out under the personal profile.
-    assert ("Under DEPLOYMENT_PROFILE=personal 0.39.1 also counts the main vault and the vaults of upload links toward "
-            "the person's storage limit at their full size") in text
+    # 0.39.1 counts every grant toward the storage limit; 0.40.0 leaves those out where stored bytes count (the
+    # personal profile pins it on).
+    assert ("Where storage_counts_stored_bytes is on (DEPLOYMENT_PROFILE=personal turns it on) 0.39.1 also counts the "
+            "main vault and the vaults of upload links toward the person's storage limit at their full size") in text
     assert "unreserved" not in _at_source_floor("app/core/account_limits.py")
     assert "internal_tls" not in _at_source_floor("app/core/config.py")
     assert dockvault.INTERNAL_TLS_SINCE == rc._version_key(rc.INTO)
@@ -220,17 +221,21 @@ def test_the_chats_text_is_the_settings_own_defaults():
 
 
 def test_the_chats_text_says_what_a_main_vault_takes():
-    """The size a vault made with none named gets: the default, or what is left of the person's storage, never under
-    the floor. Mutation: the default or the floor changed in the code and not here, or the main vault made another way:
-    caught."""
+    """The size a main vault that sets its size aside gets: half of what is left of the person's storage, at most the
+    default and at least the floor; where stored bytes count, none set aside. Mutation: the default or the floor
+    changed in the code and not here, or the main vault made another way: caught."""
     from app.api import api_server as api
+    from app.core import default_vault
     text = rc.SUMMARY["chats-from-the-first-start"]
-    assert (f"{api.DEFAULT_VAULT_SIZE_GB} GB, or what is left of it when that is less but at least "
-            f"{api.VAULT_SIZE_FLOOR_BYTES // 1024 ** 3} GB") in text
+    assert (f"half of what is left of it, at most {api.DEFAULT_VAULT_SIZE_GB} GB and at least "
+            f"{default_vault.FLOOR_BYTES // 1024 ** 2} MB (none with less left)") in text
     main_vault = (ROOT / "app" / "core" / "default_vault.py").read_text(encoding="utf-8")
-    assert ("size = (None if reserves else main_vault_size(db, user)) or api._size_for_create(db, user, None)"
-            in main_vault)
+    assert "size = None if reserves else main_vault_size(db, user)" in main_vault
+    assert "size = reserved_size(db, user)" in main_vault and "max(FLOOR_BYTES, headroom // 2)" in main_vault
     assert "api._write_vault_grant(db, vault, user.id, size)" in main_vault
+    limits = (ROOT / "app" / "core" / "account_limits.py").read_text(encoding="utf-8")
+    assert "Where storage_counts_stored_bytes is on it sets nothing aside: its size is the storage limit" in text
+    assert 'return defaults(stored_settings(db))["stored_counted"]' in limits
     # Under the personal profile it sets nothing aside: its size is the storage limit (main_vault_size), and the
     # owner's grant on it is left out of what they allocated (account_limits.unreserved_clause).
     assert ("DEPLOYMENT_PROFILE=personal there are no rooms and no calls, and the main vault is the person's one "
