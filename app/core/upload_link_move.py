@@ -11,9 +11,10 @@ what leaves it, as it keeps the source of any move (app/core/kept_tables.py, rea
 
 A file that cannot be moved stays in the drop vault, whole, and the answer names it and says why; a second press moves
 what is left. A file whose original went from the drop vault (deleted or expired) as its copy was being stored is
-moved, and the answer says so of it (``note``). The drop vault's folders that end up empty go; the drop vault and the link stay as they are. A press that
-moves nothing leaves nothing behind in the main vault. At most VaultService._COPY_MAX_ITEMS files move in one press
-(as a folder copy): the answer counts the rest, which the next press moves.
+moved, and the answer says so of it (``note``). The drop vault's folders that end up empty go; the drop vault and the
+link stay as they are. A press that moves nothing leaves nothing behind in the main vault but "Uploaded files", which
+the moves of every link share. At most VaultService._COPY_MAX_ITEMS files move in one press (as a folder copy): the
+answer counts the rest, which the next press moves.
 
 One move of a link at a time (``turn``): a press while another of the same link runs is told so at once. Without the
 turn, two at once each made a "<label>" folder (the second "<label> (2)", or a commit lost to the folders' unique
@@ -173,19 +174,19 @@ def _new_folder(service, db, vault_id, parent_id, name, user):
 
 
 def _root_folder(service, db, vault_id, user):
-    """The folder "Uploaded files" at the root of the main vault, and whether this press made it."""
+    """The id of the folder "Uploaded files" at the root of the main vault, made when it is missing."""
     from app.services.vault_service import DuplicateNameError
     found = _child_named(db, vault_id, None, ROOT_NAME)
     if found is not None:
-        return found.id, False
+        return found.id
     try:
-        return service.create_folder(vault_id, ROOT_NAME, user).id, True
+        return service.create_folder(vault_id, ROOT_NAME, user).id
     except DuplicateNameError:
         db.rollback()
         found = _child_named(db, vault_id, None, ROOT_NAME)
         if found is None:
             raise
-        return found.id, False
+        return found.id
 
 
 def _reason(exc) -> str:
@@ -241,7 +242,7 @@ def move_received_files(db, user, receiver, main_vault_id, *, ip_address=None) -
     if not files and not folders:
         return answer
 
-    root_id, made_root = _root_folder(service, db, main_vault_id, user)
+    root_id = _root_folder(service, db, main_vault_id, user)
     target_id, target_name = _new_folder(service, db, main_vault_id, root_id, label, user)
     answer.update(root_folder_id=str(root_id), folder_id=str(target_id), folder_name=target_name)
 
@@ -298,12 +299,11 @@ def move_received_files(db, user, receiver, main_vault_id, *, ip_address=None) -
             ip_address=ip_address)
 
     if not answer["moved"] and answer["not_moved"]:
-        # Nothing moved: what this press made in the main vault goes again (unless a copy is in it: FILE_IN_BOTH),
-        # and the drop vault keeps its folders.
+        # Nothing moved: the folder this press made for the link goes again (unless a copy is in it: FILE_IN_BOTH),
+        # and the drop vault keeps its folders. "Uploaded files" stays, made by this press or not: it is every link's,
+        # and a move of another link, which takes a turn of its own, may have found it and be making its folder there.
         if service.delete_folder_tree_if_empty(main_vault_id, target_id, user):
-            if made_root:
-                service.delete_folder_tree_if_empty(main_vault_id, root_id, user)
-            answer.update(root_folder_id=None, folder_id=None, folder_name=None)
+            answer.update(folder_id=None, folder_name=None)
         return answer
 
     # The drop vault's folders that hold nothing now go, the deepest first, each only once it is locked and empty.

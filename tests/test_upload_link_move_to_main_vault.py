@@ -256,15 +256,43 @@ def test_a_file_whose_original_goes_as_its_copy_is_stored_is_moved_and_said_so(m
     assert (row["resource_id"], row["details"]["new_file_id"]) == (str(after), moved["new_id"])
 
 
-def test_a_press_that_moves_nothing_leaves_nothing_in_the_main_vault(mia):
+def test_a_press_that_moves_nothing_leaves_only_uploaded_files_in_the_main_vault(mia):
+    """The folder it made for the link goes again; "Uploaded files", which it made too, stays: the moves of every
+    link share it."""
     link, drop = _link(mia)
     folder = _folder(mia, drop, "Scans")
     _put(mia, drop, "big.bin", b"B" * (12 * KIB), folder=folder)
     _own(mia.w, mia.id, file_size_limit_bytes=8 * KIB)
     answer = _move(mia, link)
     assert answer["moved"] == [] and len(answer["not_moved"]) == 1 and answer["folder_id"] is None
-    assert _tree(mia, mia.main) == {"Shared/": {}}
+    assert answer["root_folder_id"] is not None
+    assert _tree(mia, mia.main) == {"Shared/": {}, "Uploaded files/": {}}
     assert _tree(mia, drop) == {"Scans/": {"big.bin": b"B" * (12 * KIB)}}
+
+
+def test_a_press_that_moves_nothing_keeps_uploaded_files_for_another_links_move_that_found_it(mia, monkeypatch):
+    """Two links' moves take a turn each, so they run at once: the second finds "Uploaded files", which the first
+    made, and makes its own folder in it after the first, which moved nothing, has cleaned up. That folder is
+    made where the second found it: "Uploaded files" was not taken away under it."""
+    first, first_drop = _link(mia, "First")
+    _put(mia, first_drop, "big.bin", b"B" * (12 * KIB))
+    second, second_drop = _link(mia, "Second")
+    _put(mia, second_drop, "small.bin", b"s" * KIB)
+    _own(mia.w, mia.id, file_size_limit_bytes=8 * KIB)
+    found, real_root = [], ulm._root_folder
+
+    def found_while_the_first_press_ran(*args, **kw):
+        if not found:
+            found.append(real_root(*args, **kw))
+        return found[0]
+    monkeypatch.setattr(ulm, "_root_folder", found_while_the_first_press_ran)
+
+    assert _move(mia, first)["moved"] == []
+    answer = _move(mia, second)
+
+    assert [f["name"] for f in answer["moved"]] == ["small.bin"] and answer["root_folder_id"] == str(found[0])
+    assert _tree(mia, mia.main) == {"Shared/": {}, "Uploaded files/": {"Second/": {"small.bin": b"s" * KIB}}}
+    assert _tree(mia, first_drop) == {"big.bin": b"B" * (12 * KIB)}
 
 
 def test_an_empty_links_vault_moves_nothing_and_makes_no_folder(mia):

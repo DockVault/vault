@@ -521,8 +521,9 @@ is stored.
   lists each file moved (`moved`: id, new id, name) and each not (`not_moved`: id, name, the reason), and
   `left`: the files past the most one press moves (1000, as a folder copy). A second press moves what is
   left, into a new "<label> (n)" folder. The link's folders that end up empty go, each only once it is
-  locked and found empty (`VaultService.delete_folder_tree_if_empty`); a press that moves nothing leaves
-  nothing in the main vault. A file whose copy was stored but whose original could not then be removed
+  locked and found empty (`VaultService.delete_folder_tree_if_empty`); a press that moves nothing removes
+  the folder it made for the link and leaves *Uploaded files*, which the moves of every link share (a move
+  of another link, in a turn of its own, may have found it and be making its folder there). A file whose copy was stored but whose original could not then be removed
   is said to be in both vaults. A file whose original was deleted or expired in the link's vault as its
   copy was stored is moved: its entry in `moved` carries a `note` saying so, the dialog shows it, and
   it has its `file_move` audit row.
