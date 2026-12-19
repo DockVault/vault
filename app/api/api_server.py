@@ -8174,6 +8174,9 @@ def _take_back_password_at_promotion(db, user, *, by) -> Optional[dict]:
     password_origin.note_it_was_known(user)                          # it has had a password: recorded for good
     user.password_hash = hash_password(_secrets.token_urlsafe(32))   # nobody knows it
     password_origin.mark_nobody_knows(user)
+    # Kept on the account, which no room is handed to for 14 days after (app/core/rooms.py): the audit row below may
+    # be deleted sooner.
+    password_origin.taken_back(user)
     user.updated_at = datetime.now(timezone.utc)
     _revoke_sessions(db, user_id=user.id, actor_username=by.username if by is not None else cc.HOST_OPERATOR)
     sign_in.spend_sign_ins_under_way(db, user.id)

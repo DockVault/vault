@@ -569,8 +569,9 @@ def test_the_columns_are_filled_only_when_they_are_added(monkeypatch):
 
 
 def test_existing_accounts_get_the_end_of_a_password_someone_else_set_from_the_audit_log(db, monkeypatch):
-    """At the upgrade each account gets the newest end the audit rows show: its own password set where the row before
-    said someone else's, or where no row before said whose (the rows before may be archived or gone). Not an account
+    """At the upgrade each account gets the newest end the audit rows show: a password taken back at a promotion, or
+    its own password set where the row before said someone else's, or where no row before said whose (the rows
+    before may be archived or gone). Not an account
     made with a password only it knew, nor one whose own password replaced its own, nor one someone else set it for
     (the mark refuses it), nor one the rows say nothing of: with the rows of the 14 days before the upgrade all
     there, those accounts are held by nothing."""
@@ -579,7 +580,7 @@ def test_existing_accounts_get_the_end_of_a_password_someone_else_set_from_the_a
     now = datetime(2026, 12, 19, 12, 0)
     ada = User(username="ada", password_hash="x", role=RoleEnum.ADMIN)
     names = ("lately_own", "own_unknown_before", "signed_up", "invited", "set_now", "untouched", "long_own",
-             "linked_by_ada")
+             "linked_by_ada", "taken_back")
     p = {n: User(username=n, password_hash="x") for n in names}
     db.add_all([ada, *p.values()])
     db.commit()
@@ -598,16 +599,19 @@ def test_existing_accounts_get_the_end_of_a_password_someone_else_set_from_the_a
     _row(db, "password_reset_link_minted", now - timedelta(days=4), by=ada,
          details={"target_user_id": str(p["linked_by_ada"].id)})
     _row(db, "password_reset_completed", now - timedelta(days=4, hours=-1), by=p["linked_by_ada"])
+    _row(db, "user_updated", now - timedelta(days=30), by=ada, resource=p["taken_back"],
+         details={"changes": {"password": "changed"}})
+    _row(db, "password_reset_at_promotion", now - timedelta(days=2), by=ada, resource=p["taken_back"])
     db.commit()
     po.backfill_from_audit(db)
     db.commit()
-    assert po.fill_ended_at_upgrade(db, now) == 3
+    assert po.fill_ended_at_upgrade(db, now) == 4
     db.commit()
     db.expire_all()
     assert {n: db.get(User, u.id).password_set_by_other_ended_at for n, u in p.items()} == {
         "lately_own": now - timedelta(days=3), "own_unknown_before": now - timedelta(days=5), "signed_up": None,
         "invited": None, "set_now": None, "untouched": None, "long_own": now - timedelta(days=40),
-        "linked_by_ada": None}
+        "linked_by_ada": None, "taken_back": now - timedelta(days=2)}
 
 
 @pytest.mark.parametrize("gone", ["a pass deleted rows of those days", "a pass that does not say what it deleted",
@@ -678,11 +682,14 @@ def test_the_end_column_is_filled_only_when_it_is_added(monkeypatch):
 
 def test_a_password_taken_back_at_a_promotion_leaves_the_record_that_the_account_had_one(db, world):
     """The account's password was set by somebody else: the promotion replaces it by one nobody knows. That the
-    account has had a password stays on the account (the hash that said so is gone)."""
+    account has had a password stays on the account (the hash that said so is gone), and so does when the password
+    someone else set ended, which no audit row is needed for; the account stays marked."""
     ada, bob = _user(db, "ada", RoleEnum.ADMIN), _user(db, "bob")
     po.set_by_other(bob, ada.id)
     db.commit()
-    assert bob.had_a_password_at is None
+    assert bob.had_a_password_at is None and bob.password_set_by_other_ended_at is None
+    before = datetime.utcnow()
     assert api._take_back_password_at_promotion(db, bob, by=ada) == {"user_id": bob.id}
     db.commit()
     assert po.nobody_knows(bob) and bob.had_a_password_at is not None and po.has_had_one(bob)
+    assert before <= _ended(db, bob) <= datetime.utcnow() and po.is_set_by_other(db.get(User, bob.id))

@@ -2690,17 +2690,18 @@ def test_a_room_is_handed_only_to_someone_the_administrator_could_not_sign_in_as
     administrator locked; not an account made in the last 14 days, whoever made it (an administrator who was deleted or
     demoted since, a sign-up, a provider's first sign-in); not one whose password someone else set, unless the account
     signs in only through a provider (a password nobody can type alone is not enough), or did until less than 14 days
-    ago; not one for which a reset link someone else made is open (also one from before links recorded that); not one
-    whose sign-in someone else changed in the last 14 days (its address, its password, its password taken back at a
-    promotion); not one to which a provider's identity was linked in the last 14 days other than by the person (by
-    address, by an administrator); not one with a change to its sign-in waiting for approval. Each is refused before
-    anything changes, and none is among the people the page offers. Taken: an account the administrator made, 30 days
-    old, with a password of its own; one that signs in only through a provider; one a step past each rule (a link
-    expired, used, or asked for by the person; a password of its own for 15 days; a password taken back 15 days ago; an
-    identity linked 15 days ago, or by the person; a held change expired, or denied). Mutations: each rule dropped, the
-    14 days shortened, an account of unknown age let through, the provider's exception dropped or widened to any
-    password nobody can type, a used or expired link counted, a link the person asked for counted, a link the person
-    made counted, an expired or decided request counted: caught."""
+    ago (the person set their own, or it was taken back at a promotion); not one for which a reset link someone else
+    made is open (also one from before links recorded that); not one whose sign-in someone else changed in the last 14
+    days (its address, its password); not one to which a provider's identity was linked in the last 14 days other than
+    by the person (by address, by an administrator); not one with a change to its sign-in waiting for approval. Each is
+    refused before anything changes, and none is among the people the page offers. Taken: an account the administrator
+    made, 30 days old, with a password of its own; one that signs in only through a provider; one a step past each rule
+    (a link expired, used, or asked for by the person; a password of its own for 15 days; a password taken back 15 days
+    ago, or only an audit row saying so, which the rule does not read; an identity linked 15 days ago, or by the person;
+    a held change expired, or denied). Mutations: each rule dropped, the 14 days shortened, an account of unknown age
+    let through, the provider's exception dropped or widened to any password nobody can type, a used or expired link
+    counted, a link the person asked for counted, a link the person made counted, an expired or decided request counted:
+    caught."""
     from datetime import timedelta
     from app.core import admin_power, password_origin
     w = deal
@@ -2771,11 +2772,15 @@ def test_a_room_is_handed_only_to_someone_the_administrator_could_not_sign_in_as
             db.commit()
         return uid
 
-    def taken_back(uid, days_ago):
-        """The audit row of ``uid``'s password taken back when zed made them an administrator, ``days_ago``."""
+    def taken_back(uid, days_ago, row_only=False):
+        """``uid``'s password taken back when zed made them an administrator, ``days_ago``, as the account keeps it
+        (``row_only``: only the audit row of it, which the rule does not read)."""
         with w.factory() as db:
-            db.add(m.AuditLog(action=R.PASSWORD_TAKEN_BACK, status="success", user_id=zed, resource_type="user",
-                              resource_id=str(uid), timestamp=now - timedelta(days=days_ago)))
+            if row_only:
+                db.add(m.AuditLog(action="password_reset_at_promotion", status="success", user_id=zed,
+                                  resource_type="user", resource_id=str(uid), timestamp=now - timedelta(days=days_ago)))
+            else:
+                password_origin.taken_back(db.get(m.User, uid), now - timedelta(days=days_ago))
             db.commit()
         return uid
     # Made through hal, who is then deleted (the account keeps no maker) or demoted (no grant left): still too new.
@@ -2803,7 +2808,8 @@ def test_a_room_is_handed_only_to_someone_the_administrator_could_not_sign_in_as
         link(person("lio"), zed, made_by_other=None): R.HAND_OVER_OPEN_LINK,  # from before links recorded it
         changed(person("ric"), 3): R.HAND_OVER_RECENT_CHANGE,
         changed(person("rue"), 13, kind="password"): R.HAND_OVER_RECENT_CHANGE,
-        taken_back(person("tbk"), 13): R.HAND_OVER_RECENT_CHANGE,
+        # Since made to sign in only through a provider: the password someone else set no longer refuses it.
+        taken_back(person("tbk", nobody_knows=True, sso_only=True), 13): R.HAND_OVER_PASSWORD_LATELY_OWN,
         linked(person("lem"), 3): R.HAND_OVER_RECENT_LINK,                      # by a verified address
         linked(person("lad"), 13, by="admin"): R.HAND_OVER_RECENT_LINK,
         held(person("hel")): R.HAND_OVER_HELD_CHANGE,
@@ -2818,7 +2824,8 @@ def test_a_room_is_handed_only_to_someone_the_administrator_could_not_sign_in_as
              person("sso", nobody_knows=True, sso_only=True), person("kid", created_by=zed),
              link(person("lix"), zed, minutes=-1), link(person("liu"), zed, used=True),
              link(person("lis"), made_by_other=False), link(person("lit"), made_by_other=None),
-             ended(person("mel"), 15), taken_back(person("tbo"), 15), linked(person("leo"), 15), linked(person("les"), 3, by="self"),
+             ended(person("mel"), 15), taken_back(person("tbo", nobody_knows=True, sso_only=True), 15),
+             taken_back(person("tba"), 3, row_only=True), linked(person("leo"), 15), linked(person("les"), 3, by="self"),
              held(person("hex"), days_left=-1), held(person("hed"), status="denied")]
     with w.factory() as db:
         assert password_origin.is_set_by_other(db.query(m.User).filter(m.User.username == "sso").one())
@@ -2904,6 +2911,70 @@ def test_someone_made_an_administrator_and_at_once_made_one_no_more_is_not_hande
     with w.factory() as db:
         assert not password_origin.is_set_by_other(db.get(m.User, pam))  # the record now says her own
     refused(R.HAND_OVER_PASSWORD_LATELY_OWN)
+
+
+def test_a_password_taken_back_at_a_promotion_holds_the_account_14_days_without_its_audit_row(deal, monkeypatch):
+    """pam's password was set by sam. Where no email can go, sam makes pam an administrator (her password is taken
+    back, and he is handed the link that chooses her next one) and at once makes her one no more; she is then made to
+    sign in only through a provider, so the password someone else set no longer refuses her. The audit row of the
+    take-back is deleted (retention may delete it after a day): the account keeps the take-back, and for the 14 days
+    after it the hand-over, its check and the picker refuse her; 15 days on she is taken. Mutations: the take-back not
+    kept on the account: caught."""
+    import importlib
+    from datetime import timedelta
+    from types import SimpleNamespace
+    from _async_run import run_coroutine
+    from app.api import user_management_api as um
+    from app.core import admin_power, password_origin, password_reset
+    from app.core import credential_changes as cc
+    from app.core import rate_limiter
+    from app.core.security import hash_password
+    api = importlib.import_module("app.api.api_server")
+    w = deal
+    monkeypatch.setattr(admin_power, "administration_served_here", lambda: True)
+    for name in ("_notify_users", "_notify_credential_change", "_announce_admin_granted", "_announce_lost_standing",
+                 "_notify_account_status_changes", "_fire_action_email", "_enforce_step_up", "_revoke_sessions"):
+        monkeypatch.setattr(api, name, lambda *a, **k: None)
+    monkeypatch.setattr(api, "_enforce_user_cap", lambda db, **kw: None)
+    monkeypatch.setattr(api, "_smtp_configured", lambda db: False)              # no email can go
+    monkeypatch.setattr(api, "_reset_pepper", lambda: "r" * 48 + ":password_reset")
+    monkeypatch.setattr(password_reset, "pepper_ok", lambda pepper: True)
+    monkeypatch.setattr(rate_limiter.rate_limiter, "check_rate_limit", lambda **kw: (True, 0, 0))
+    for module in (api, um):
+        monkeypatch.setattr(module, "removes_last_admin", lambda db, target: False)
+    request = SimpleNamespace(headers={}, client=SimpleNamespace(host="192.0.2.46"), base_url="https://vault.example/")
+    sam = _person(w, "sam", role=m.RoleEnum.ADMIN, email="sam@vault.example")
+    pam = _person(w, "pam", email="pam@vault.example")
+    _aged(w, sam, pam)
+    with w.factory() as db:
+        user = db.get(m.User, pam)
+        user.password_hash = hash_password("Set-By-Sam-1!")
+        password_origin.set_by_other(user, sam, datetime.utcnow() - timedelta(days=30))
+        db.commit()
+    for new in (m.RoleEnum.ADMIN, m.RoleEnum.USER):
+        with w.factory() as db:
+            run_coroutine(um.change_user_role(user_id=pam, request=um.ChangeRoleRequest(new_role=new),
+                                              current_user=_me(db, sam), db=db, http_request=request))
+    start = cc.utcnow()
+    with w.factory() as db:
+        assert db.query(m.AuditLog).filter(m.AuditLog.action == "password_reset_at_promotion").delete() == 1
+        db.get(m.User, pam).sso_only = True        # its password is already one nobody can type
+        db.commit()
+        assert R._signs_in_only_through_a_provider(db.get(m.User, pam))
+
+    def refused():
+        with w.factory() as db:
+            for call in (R.hand_over, R.may_hand_over):
+                assert _status(call, db, _me(db, sam), w.rid, pam) == (400, R.HAND_OVER_PASSWORD_LATELY_OWN)
+            assert str(pam) not in {p["id"] for p in R.hand_over_people(db, _me(db, sam), w.rid)["people"]}
+            assert R.membership(db, w.rid, pam) is None
+    refused()
+    monkeypatch.setattr(cc, "utcnow", lambda: start + timedelta(days=13))
+    refused()
+    monkeypatch.setattr(cc, "utcnow", lambda: start + timedelta(days=15))
+    with w.factory() as db:
+        R.hand_over(db, _me(db, sam), w.rid, pam)
+    assert _role(w, w.rid, pam) == (R.ADMIN, False)
 
 
 def test_a_password_someone_else_set_counts_as_the_persons_only_14_days_after_they_change_it(deal, monkeypatch):

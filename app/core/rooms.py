@@ -2157,9 +2157,6 @@ HAND_OVER_RECENT_LINK = ("A sign-in at a provider was linked to that person's ac
 HAND_OVER_HELD_CHANGE = ("A change to that person's sign-in is waiting for another administrator's approval. Hand the "
                          "room to someone else, or wait until it is decided or expires.")
 HAND_OVER_TENURE = timedelta(days=14)
-# The audit row of a password taken back when its holder was made an administrator (app/api/api_server.py,
-# _take_back_password_at_promotion): a change to how they sign in that someone else made.
-PASSWORD_TAKEN_BACK = "password_reset_at_promotion"
 # What the picker says when it stopped reading at HAND_OVER_SCANNED with accounts still unread: the people listed are
 # only the first it could list, and finding nobody there does not mean nobody may be chosen.
 HAND_OVER_NARROW = ("Only the first accounts in name order were read, and there are more: type more of a name or "
@@ -2174,15 +2171,16 @@ HAND_OVER_WHO = ("Only people you could not sign in as are listed: accounts at l
 
 def _not_independent(db, me, target, now=None):
     """Why ``target``, one of the vault's own active people, may not be handed a room, or None: someone the
-    administrator could sign in as, or who reaches other people's data already. An administrator or an auditor (or
-    one proposed: app/core/privileged_accounts.py); an account an administrator locked; an account made in the last
-    14 days, by anyone (an administrator, a sign-up, a provider's first sign-in); one whose password someone else set,
-    unless the account signs in only through its provider (``users.sso_only``: not any password nobody can type), or
-    was until less than 14 days ago (``users.password_set_by_other_ended_at``: the one who set it could have signed
-    in as the person and changed it); one for which a reset link someone else made is still open; one whose sign-in someone else changed in the last
-    14 days (its password, a reset link, its second factor, its address, an SSH key or a passkey, or its password
-    taken back when it was made an administrator); one to which a provider's identity was linked in the last 14
-    days, other than by the person themselves; one with a change to its sign-in waiting for approval.
+    administrator could sign in as, or who reaches other people's data already. An administrator or an auditor (or one
+    proposed: app/core/privileged_accounts.py); an account an administrator locked; an account made in the last 14 days,
+    by anyone (an administrator, a sign-up, a provider's first sign-in); one whose password someone else set, unless the
+    account signs in only through its provider (``users.sso_only``: not any password nobody can type), or was until less
+    than 14 days ago (``users.password_set_by_other_ended_at``: the person set one of their own, and the one who set it
+    could have signed in as them and done it; or it was taken back when they were made an administrator, and whoever
+    made them one may hold the link that chooses the next); one for which a reset link someone else made is still open;
+    one whose sign-in someone else changed in the last 14 days (its password, a reset link, its second factor, its
+    address, an SSH key or a passkey); one to which a provider's identity was linked in the last 14 days, other than by
+    the person themselves; one with a change to its sign-in waiting for approval.
     ``me`` is not asked: what an administrator can do after the hand-over (reset the person's password, or sign in as
     them at a provider they run) is recorded, and the hand-over tells the room and the other administrators.
 
@@ -2212,7 +2210,7 @@ def _not_independent(db, me, target, now=None):
         return HAND_OVER_PASSWORD_LATELY_OWN
     if _open_link_by_another(db, target, now):
         return HAND_OVER_OPEN_LINK
-    if cc.last_applied(db, target.id, now) is not None or _password_taken_back(db, target, now):
+    if cc.last_applied(db, target.id, now) is not None:
         return HAND_OVER_RECENT_CHANGE
     if _linked_not_by_them(db, target, now):
         return HAND_OVER_RECENT_LINK
@@ -2256,16 +2254,6 @@ def _linked_not_by_them(db, target, now) -> bool:
     return db.query(ExternalIdentity.id).filter(ExternalIdentity.user_id == target.id,
                                                 ExternalIdentity.linked_by != "self",
                                                 ExternalIdentity.linked_at > now - HAND_OVER_TENURE).first() is not None
-
-
-def _password_taken_back(db, target, now) -> bool:
-    """Whether ``target``'s password was taken back at a promotion within the last 14 days: whoever made them an
-    administrator may have been handed the link that chooses the next one (when no email could go), and the person
-    may have been made one no more since. Read from that step's audit row, written in the promotion's own commit."""
-    from app.core.models import AuditLog
-    return db.query(AuditLog.id).filter(AuditLog.action == PASSWORD_TAKEN_BACK, AuditLog.status == "success",
-                                        AuditLog.resource_type == "user", AuditLog.resource_id == str(target.id),
-                                        AuditLog.timestamp > now - HAND_OVER_TENURE).first() is not None
 
 
 def _room_to_hand_over(db, room_id):

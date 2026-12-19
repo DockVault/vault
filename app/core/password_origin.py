@@ -27,8 +27,9 @@ not approve a held change (credential_changes.refusal_reason).
 
 ``users.password_set_by_other_ended_at`` records when a password someone else set last stopped being the
 account's: the person replaced it with one of their own (whoever was signed in as them: the one who set it could
-have done it). A secure room is not handed to the account for 14 days after it (app/core/rooms.py), so signing in
-as the person and changing the password one set for them does not make it "theirs" at once. It is kept on the
+have done it), or it was taken back at a promotion (whoever made the promotion may hold the link that chooses the
+next one). A secure room is not handed to the account for 14 days after it (app/core/rooms.py), so signing in as
+the person and changing the password one set for them does not make it "theirs" at once. It is kept on the
 account, not read from the audit log, which retention may delete sooner.
 
 This module never commits: each caller changes the account in its own transaction.
@@ -69,6 +70,12 @@ def set_by_self(user, now: Optional[datetime] = None) -> None:
         user.password_set_by_other_ended_at = now or _now()
     user.password_set_by = None
     user.password_set_by_other_at = None
+
+
+def taken_back(user, now: Optional[datetime] = None) -> None:
+    """``user``'s password, set by someone else, was taken back at a promotion: it ended now. The account stays
+    marked as holding a password someone else set until the person sets one of their own."""
+    user.password_set_by_other_ended_at = now or _now()
 
 
 def set_by_other_ended_since(user, since: datetime) -> bool:
@@ -150,18 +157,19 @@ def _link_maker(row, account: str):
     return who
 
 
-# What a password event of the audit log did to whose the password is: someone else set it, the person set it, or
-# the account was made with no password anyone else knew.
-OTHER, OWN, MADE = "other", "own", "made"
+# What a password event of the audit log did to whose the password is: someone else set it, the person set it, the
+# account was made with no password anyone else knew, or a password someone else set was taken back at a promotion
+# (the account stays marked).
+OTHER, OWN, MADE, TAKEN_BACK = "other", "own", "made", "taken_back"
 # The rows of accounts made with no password anyone else knew: by sign-up or from an invitation (the person chose
 # it), at a first sign-in through a provider (nobody knows it). Read only at the upgrade (_ended_from_audit).
 _MADE_OWN = ("account_self_signup", "account_invitation_accepted", "sso_account_created")
 
 
 def _events(db, actions=_ACTIONS):
-    """(account id (str), OTHER / OWN / MADE, setter id or None, when) for each audit row among ``actions`` that
-    says whose an account's password became, oldest first. A reset link used is judged by the newest link made for
-    that account before it (derive_from_audit)."""
+    """(account id (str), OTHER / OWN / MADE / TAKEN_BACK, setter id or None, when) for each audit row among
+    ``actions`` that says whose an account's password became, oldest first. A reset link used is judged by the newest
+    link made for that account before it (derive_from_audit)."""
     from app.core.models import AuditLog
     names = None
     links = {}        # account -> the maker of the newest reset link for it: (made by another, maker id)
@@ -212,6 +220,9 @@ def _events(db, actions=_ACTIONS):
         elif action == "self_account_update":
             if row.user_id is not None and "password" in (details.get("fields") or []):
                 yield str(row.user_id), OWN, None, row.timestamp
+        elif action == "password_reset_at_promotion":
+            if row.resource_id:
+                yield row.resource_id, TAKEN_BACK, None, row.timestamp
         elif action in _MADE_OWN:
             if row.user_id is not None:
                 yield str(row.user_id), MADE, None, row.timestamp
@@ -275,16 +286,16 @@ def add_columns_once(db) -> Optional[int]:
 
 def _ended_from_audit(db) -> dict:
     """{account id (str): when a password someone else set last stopped being its own} as the audit rows in the table
-    show: the person set one of their own when the row before said it was someone else's, or when no row before said
-    whose it was. Earlier rows may have moved into the archive (app/core/audit_archive.py) or been deleted, so a
-    change to a password of the person's own with nothing before it counts: the one it replaced may have been
-    someone else's. An account made by sign-up, from an invitation or at a first sign-in through a provider started
-    with no password anyone else knew."""
+    show: it was taken back at a promotion, or the person set one of their own when the row before said it was someone
+    else's, or when no row before said whose it was. Earlier rows may have moved into the archive
+    (app/core/audit_archive.py) or been deleted, so a change to a password of the person's own with nothing before it
+    counts: the one it replaced may have been someone else's. An account made by sign-up, from an invitation or at a
+    first sign-in through a provider started with no password anyone else knew."""
     whose, ended = {}, {}
-    for account, kind, _setter, when in _events(db, _ACTIONS + _MADE_OWN):
-        if kind == OWN and whose.get(account, OTHER) == OTHER:
+    for account, kind, _setter, when in _events(db, _ACTIONS + _MADE_OWN + ("password_reset_at_promotion",)):
+        if kind == TAKEN_BACK or (kind == OWN and whose.get(account, OTHER) == OTHER):
             ended[account] = when
-        whose[account] = OTHER if kind == OTHER else OWN
+        whose[account] = OTHER if kind in (OTHER, TAKEN_BACK) else OWN
     return ended
 
 
