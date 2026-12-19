@@ -13,6 +13,8 @@ Real browsers, each with a fake microphone and camera, and the browser's fake sc
   * showing a screen turned off during a share stops it, the capture with it, and the button goes;
   * while a person's begin is on its way to the vault, their tab's word that it is there says nothing of their screen
     (said "none" and noted after the begin, it would end the share the vault had just noted).
+  * a call begun with video and showing a screen both off has picture lines that only receive: showing a screen
+    turned on later is refused there (leave and join again), before the browser asks which screen.
 """
 import json
 
@@ -23,7 +25,8 @@ from conftest import BASE_URL
 from test_api_calls import calls_on  # noqa: F401
 from test_api_group_calls import group_calls_on  # noqa: F401
 from test_ui_group_calls import TRACKS, _open, _sign_in, browsers, trio  # noqa: F401
-from test_ui_group_calls_setup import _connected_within, _join_button, _set_screen_share, _start, _team, _wait_until
+from test_ui_group_calls_setup import (_connected_within, _join_button, _set_call_video, _set_screen_share, _start, _team,
+                                        _wait_until)
 
 pytestmark = pytest.mark.ui
 
@@ -237,4 +240,37 @@ def test_while_a_begin_is_on_its_way_the_tab_does_not_say_it_shows_no_screen(bro
     held[0].continue_()
     _sees(b, ada["id"])
     assert a.evaluate("() => window.GroupCalls._state.call.sharing") is True
+    assert errors == [], errors
+
+
+def test_showing_a_screen_turned_on_after_the_call_began_with_no_picture_is_refused_until_joined_again(
+        browsers, trio, admin):  # noqa: F811
+    """Video calls and showing a screen are both off as ada and bob start a call: its picture lines only receive (the
+    vault refuses one that sends). Showing a screen is then turned on, and her page learns it. Her Share tells her to
+    leave and join again: a screen put on those lines would reach nobody. She is not asked which screen, and the call
+    shows nobody sharing."""
+    ada, bob, _ = trio
+    title, _ = _team(trio)
+    errors = []
+    _set_call_video(admin, False)
+    _set_screen_share(admin, False)
+    try:
+        a = _page(browsers[0], ada, errors)
+        b = _page(browsers[1], bob, errors)
+        for p in (a, b):
+            _open(p, title)
+        _start(a)
+        _join_button(b).click()
+        _connected_within([a, b], 30)
+        _set_screen_share(admin, True)
+        a.wait_for_function("() => window.GroupCalls._state.config.screen_share === true", timeout=25000)
+        expect(_share_button(a)).to_be_visible(timeout=10000)        # drawn again at the next reading of the connections
+        _share_button(a).click()
+        _toast(a, "Showing a screen was turned on after this call began: leave and join again to show one.")
+        assert a.evaluate("() => window.__asked") == 0
+        assert a.evaluate("() => window.GroupCalls._state.call.sharing") is False
+        assert b.evaluate("() => window.GroupCalls._state.call.sharing") is False
+    finally:
+        _set_screen_share(admin, True)
+        _set_call_video(admin, True)
     assert errors == [], errors

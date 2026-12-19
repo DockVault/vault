@@ -245,6 +245,14 @@
         return t ? t.sender : null;
     }
 
+    // Whether the picture line was agreed able to send. With video and showing a screen both off when the call began,
+    // it only receives (the server refuses one that sends), and turned on later, nothing negotiates it again: a
+    // screen put on it would reach nobody.
+    function pictureLineSends(call) {
+        const t = call.pc && call.pc.getTransceivers().find((x) => x.receiver && x.receiver.track && x.receiver.track.kind === 'video');
+        return !!t && (t.currentDirection === 'sendrecv' || t.currentDirection === 'sendonly');
+    }
+
     function audioSender(call) {
         const t = call.pc && call.pc.getTransceivers().find((x) => x.receiver && x.receiver.track && x.receiver.track.kind === 'audio');
         return t ? t.sender : null;
@@ -783,6 +791,10 @@
         if (call.sharing) { await stopScreen(call); return; }
         if (C.config && C.config.screen_share === false) { toast('Showing a screen is turned off on this vault.', 'info'); return; }
         if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) { toast('This browser cannot show a screen.', 'info'); return; }
+        if (!pictureLineSends(call)) {
+            toast('Showing a screen was turned on after this call began: leave and join again to show one.', 'info');
+            return;
+        }
         let stream;
         try {
             stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 15 } }, audio: false });

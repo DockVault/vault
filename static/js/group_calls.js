@@ -386,6 +386,18 @@
         return !!(navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function');
     }
 
+    // Whether a screen shown would reach everyone: each connection's picture line was agreed able to send. With video
+    // and showing a screen both off when a connection was made, its line only receives (the server refuses one that
+    // sends), and turned on later, nothing negotiates it again.
+    const SCREEN_TOO_LATE = 'Showing a screen was turned on after this call began: leave and join again to show one.';
+    function linesCanSend(call) {
+        return Array.from(call.people.values()).every((peer) => {
+            if (!peer.connected) return true;
+            const t = pictureLine(peer);
+            return !!t && (t.currentDirection === 'sendrecv' || t.currentDirection === 'sendonly');
+        });
+    }
+
     // Whether a session description sends a picture: an open video line that sends (as the server reads it).
     function sendsPicture(sdp) {
         let video = false, open = false, dir = null, sending = false;
@@ -1362,6 +1374,7 @@
 
     async function startScreen(call) {
         if (!canShowScreen()) { toast('This browser cannot show a screen.', 'info'); return; }
+        if (!linesCanSend(call)) { toast(SCREEN_TOO_LATE, 'info'); return; }
         // Someone else shows theirs (their page said so): told at once, never asked which screen.
         const other = Array.from(call.people.values()).find((p) => p.state.screen);
         if (other) {

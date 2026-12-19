@@ -27,7 +27,9 @@ from playwright.sync_api import Page, expect
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
 from conftest import ApiClient, BASE_URL, unique
+from _chat_settings_live import put_chat_setting
 from test_api_calls import calls_on  # noqa: F401 -- calls are off until an administrator turns them on
+from test_api_group_calls import _wait_call_setting
 
 pytestmark = pytest.mark.ui
 
@@ -71,6 +73,16 @@ TRACKS = """(() => {
             return s;
         };
     }
+})();"""
+
+
+# Counts each time the page asks the browser for a screen.
+ASKED = """(() => {
+    window.__asked = 0;
+    const md = navigator.mediaDevices;
+    if (!md || !md.getDisplayMedia) return;
+    const real = md.getDisplayMedia.bind(md);
+    md.getDisplayMedia = async (c) => { window.__asked += 1; return real(c); };
 })();"""
 
 
@@ -409,6 +421,48 @@ def test_closing_the_tab_closes_the_calls_connection_at_once(media_browser, pair
     # and the browser notes every refused request on the console: the vault doing its job, not an error of the page.
     refused = "Failed to load resource: the server responded with a status of 409"
     assert [e for e in errors if refused not in e] == [], errors
+
+
+def _set_call_setting(admin, key, field, value, what):
+    r = put_chat_setting(admin, key, value)
+    assert r.status_code == 200, r.text
+    _wait_call_setting(admin, field, value, what)
+
+
+def test_showing_a_screen_turned_on_after_a_call_began_with_no_picture_is_refused(media_browser, pair, admin):
+    """Video calls and showing a screen are both off as ada calls bob: the call's picture line only receives. Showing
+    a screen is turned on, and ada's page reads the settings again. Her Show your screen tells her to leave and join
+    again (a screen put on the line would reach nobody); she is not asked which screen."""
+    ada, bob = pair
+    _conversation(bob, ada)
+    errors = []
+    _set_call_setting(admin, "chat_call_video", "video", False, "video calls")
+    _set_call_setting(admin, "chat_call_screen_share", "screen_share", False, "showing a screen")
+    try:
+        a = _page(media_browser, ada, errors, init=(ASKED,))
+        b = _page(media_browser, bob, errors)
+        _open_conversation(a, bob["_username"])
+        a.locator("#chat-main-head .chat-call-btn[data-call=audio]").click()
+        card = b.locator(".call-incoming")
+        expect(card).to_be_visible(timeout=10000)
+        card.get_by_role("button", name="Accept", exact=True).click()
+        _connected(a)
+        _connected(b)
+        _set_call_setting(admin, "chat_call_screen_share", "screen_share", True, "showing a screen")
+        a.evaluate("() => window.Calls.loadConfig(true)")
+        for name in ("Mute", "Unmute"):                      # the call drawn again, with what the settings say now
+            a.locator(".call-stage").get_by_role("button", name=name, exact=True).click()
+        share = a.locator(".call-stage").get_by_role("button", name="Show your screen")
+        expect(share).to_be_visible(timeout=5000)
+        share.click()
+        expect(a.locator("#toast-container .toast", has_text="Showing a screen was turned on after this call began")
+               .first).to_be_visible(timeout=10000)
+        assert a.evaluate("() => window.__asked") == 0
+        assert a.evaluate("() => window.Calls._state.call.sharing") is not True
+    finally:
+        _set_call_setting(admin, "chat_call_screen_share", "screen_share", True, "showing a screen")
+        _set_call_setting(admin, "chat_call_video", "video", True, "video calls")
+    assert errors == [], errors
 
 
 def _until(page: Page, fn, what, timeout=15):
