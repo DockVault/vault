@@ -495,7 +495,7 @@ def test_existing_accounts_are_filled_from_the_audit_log(db):
     bea = User(username="bea", password_hash="x", role=RoleEnum.ADMIN)
     names = ("created", "set", "set_then_own", "host_set", "linked", "self_link", "approved", "invited", "nothing",
              "host_link", "failed_set", "set_by_gone", "approved_named", "approved_link", "linked_then_own",
-             "own_route")
+             "own_route", "linked_by_gone", "asked_after_link")
     people = {n: User(username=n, password_hash="x") for n in names}
     db.add_all([ada, bea, gone, *people.values()])
     db.commit()
@@ -525,6 +525,14 @@ def test_existing_accounts_are_filled_from_the_audit_log(db):
     # Their own, through an administrator's route.
     _row(db, "user_updated", t, by=p["own_route"], resource=p["own_route"], details={"changes": {"password": "changed"}})
     _row(db, "account_invitation_accepted", t, by=p["invited"])
+    # The row of a used link says whose the password became: a link whose maker's account was deleted since (its row
+    # names nobody now); a link the person asked for after an administrator's (which leaves no row naming them).
+    _row(db, "password_reset_link_minted", t, username="gone", details={"target_user_id": str(p["linked_by_gone"].id)})
+    _row(db, "password_reset_completed", t + timedelta(hours=1), by=p["linked_by_gone"],
+         details={"link_made_by_other": True})
+    _row(db, "password_reset_link_minted", t, by=ada, details={"target_user_id": str(p["asked_after_link"].id)})
+    _row(db, "password_reset_completed", t + timedelta(hours=1), by=p["asked_after_link"],
+         details={"link_made_by_other": False})
     _row(db, "password_reset_link_minted", t, username=cc.HOST_OPERATOR, details={"target_user_id": str(p["host_link"].id)})
     _row(db, "password_reset_completed", t + timedelta(hours=1), by=p["host_link"])
     _row(db, "user_updated", t, by=ada, resource=p["failed_set"], details={"changes": {"password": "changed"}},
@@ -536,7 +544,7 @@ def test_existing_accounts_are_filled_from_the_audit_log(db):
     gone_id = gone.id
     db.execute(User.__table__.delete().where(User.__table__.c.id == gone_id))
     db.commit()
-    assert po.backfill_from_audit(db) == 8
+    assert po.backfill_from_audit(db) == 9
     db.expire_all()
     got = {n: (db.get(User, u.id).password_set_by, db.get(User, u.id).password_set_by_other_at) for n, u in p.items()}
     assert got == {
@@ -545,7 +553,8 @@ def test_existing_accounts_are_filled_from_the_audit_log(db):
         # Set as the one who asked chose it; whose account is gone, so nobody is named.
         "approved": (None, t), "invited": (None, None), "nothing": (None, None), "host_link": (None, None),
         "failed_set": (None, None), "set_by_gone": (None, t), "approved_named": (bea.id, t),
-        "approved_link": (ada.id, t + timedelta(hours=1)), "linked_then_own": (None, None), "own_route": (None, None)}
+        "approved_link": (ada.id, t + timedelta(hours=1)), "linked_then_own": (None, None), "own_route": (None, None),
+        "linked_by_gone": (None, t + timedelta(hours=1)), "asked_after_link": (None, None)}
     assert gone_id not in {v[0] for v in got.values()}
 
 
@@ -580,7 +589,7 @@ def test_existing_accounts_get_the_end_of_a_password_someone_else_set_from_the_a
     now = datetime(2026, 12, 19, 12, 0)
     ada = User(username="ada", password_hash="x", role=RoleEnum.ADMIN)
     names = ("lately_own", "own_unknown_before", "signed_up", "invited", "set_now", "untouched", "long_own",
-             "linked_by_ada", "taken_back")
+             "linked_by_ada", "taken_back", "asked_after_ada", "linked_by_gone")
     p = {n: User(username=n, password_hash="x") for n in names}
     db.add_all([ada, *p.values()])
     db.commit()
@@ -602,16 +611,29 @@ def test_existing_accounts_get_the_end_of_a_password_someone_else_set_from_the_a
     _row(db, "user_updated", now - timedelta(days=30), by=ada, resource=p["taken_back"],
          details={"changes": {"password": "changed"}})
     _row(db, "password_reset_at_promotion", now - timedelta(days=2), by=ada, resource=p["taken_back"])
+    # ada set it and made a link; the person later used one they asked for (no row names it): their own change.
+    _row(db, "user_updated", now - timedelta(days=30), by=ada, resource=p["asked_after_ada"],
+         details={"changes": {"password": "changed"}})
+    _row(db, "password_reset_link_minted", now - timedelta(days=10), by=ada,
+         details={"target_user_id": str(p["asked_after_ada"].id)})
+    _row(db, "password_reset_completed", now - timedelta(days=3), by=p["asked_after_ada"],
+         details={"link_made_by_other": False})
+    # A link made by an account deleted since: not the person's own change.
+    _row(db, "password_reset_link_minted", now - timedelta(days=5), username="gone",
+         details={"target_user_id": str(p["linked_by_gone"].id)})
+    _row(db, "password_reset_completed", now - timedelta(days=5, hours=-1), by=p["linked_by_gone"],
+         details={"link_made_by_other": True})
     db.commit()
     po.backfill_from_audit(db)
     db.commit()
-    assert po.fill_ended_at_upgrade(db, now) == 5
+    assert po.fill_ended_at_upgrade(db, now) == 6
     db.commit()
     db.expire_all()
     assert {n: db.get(User, u.id).password_set_by_other_ended_at for n, u in p.items()} == {
         "lately_own": now - timedelta(days=3), "own_unknown_before": now - timedelta(days=5),
         "signed_up": now - timedelta(days=2), "invited": now - timedelta(days=2), "set_now": None, "untouched": None,
-        "long_own": None, "linked_by_ada": None, "taken_back": now - timedelta(days=2)}
+        "long_own": None, "linked_by_ada": None, "taken_back": now - timedelta(days=2),
+        "asked_after_ada": now - timedelta(days=3), "linked_by_gone": None}
 
 
 def test_the_end_at_the_upgrade_is_the_latest_own_change_whatever_came_before(db, monkeypatch):

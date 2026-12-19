@@ -164,8 +164,8 @@ OTHER, OWN, TAKEN_BACK = "other", "own", "taken_back"
 
 def _events(db, actions=_ACTIONS):
     """(account id (str), OTHER / OWN / TAKEN_BACK, setter id or None, when) for each audit row among
-    ``actions`` that says whose an account's password became, oldest first. A reset link used is judged by the newest
-    link made for that account before it (derive_from_audit)."""
+    ``actions`` that says whose an account's password became, oldest first. A reset link used is judged as its row says,
+    or, on a row that does not say, by the newest link made for that account before it (derive_from_audit)."""
     from app.core.models import AuditLog
     names = None
     links = {}        # account -> the maker of the newest reset link for it: (made by another, maker id)
@@ -212,6 +212,12 @@ def _events(db, actions=_ACTIONS):
                 continue
             account = str(row.user_id)
             made_by_other, maker = links.pop(account, (False, None))
+            # The release that used the link wrote whose the password became (rows since 0.34.0), knowing the link
+            # itself: the newest one the rows name may not be it (a link the person asks for writes no row that
+            # names them), and a maker whose account was deleted since is named by none.
+            said = details.get("link_made_by_other")
+            if isinstance(said, bool):
+                made_by_other = said
             yield (account, OTHER, maker, row.timestamp) if made_by_other else (account, OWN, None, row.timestamp)
         elif action == "self_account_update":
             if row.user_id is not None and "password" in (details.get("fields") or []):
@@ -224,9 +230,10 @@ def _events(db, actions=_ACTIONS):
 def derive_from_audit(db) -> dict:
     """{account id (str): (setter id or None, when)} for every account whose current password the audit log
     says someone else set, reading the rows oldest first so the newest event decides. An account the log
-    says nothing about is not in it (its password counts as its own). A reset link used is judged by the
-    newest link made for that account before it: made by another account, the password counts as that
-    account's; asked for by the person, or made on the host, as the person's own."""
+    says nothing about is not in it (its password counts as its own). A reset link used is judged as its row
+    says (whose the release that used it recorded), else by the newest link made for that account before it:
+    made by another account, the password counts as that account's; asked for by the person, or made on the
+    host, as the person's own."""
     state = {}        # account -> (setter id or None, when) when someone else set it; None when its own
     for account, kind, setter, when in _events(db):
         state[account] = (setter, when) if kind == OTHER else None
