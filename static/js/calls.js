@@ -591,7 +591,15 @@
         return s;
     }
 
+    // The call's ringing notice on this device goes too (static/js/push.js): the person took the call in the page.
+    function closeNotice(id) {
+        if (window.Push && typeof window.Push.closeCall === 'function') {
+            try { window.Push.closeCall(id); } catch (_) { /* nothing shown */ }
+        }
+    }
+
     function dropIncoming(id) {
+        closeNotice(id);
         const r = C.incoming.get(id);
         if (!r) return;
         C.incoming.delete(id);

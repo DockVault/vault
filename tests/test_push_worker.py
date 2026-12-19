@@ -130,26 +130,30 @@ def _options(n):
 
 def test_a_message_is_shown_as_the_server_sent_it_and_replaces_the_last_quietly(seen):
     assert seen["message"]["title"] == "ada"
-    assert _options(seen["message"]) == {"body": "New message", "tag": f"chat-{CID}", "data": {"url": f"/#chat={CID}"},
+    assert _options(seen["message"]) == {"body": "New message", "tag": f"chat-{CID}",
+                                         "data": {"url": f"/#chat={CID}", "ring": False},
                                          "renotify": False, "requireInteraction": False, "silent": False}
     assert seen["message"]["options"]["icon"] == "/static/assets/logo-small.png"
 
 
 def test_a_call_asks_to_be_seen_and_rings_again_under_its_tag(seen):
-    assert _options(seen["ring"]) == {"body": "Incoming call", "tag": f"call-{CID}", "data": {"url": f"/#chat={CID}"},
+    assert _options(seen["ring"]) == {"body": "Incoming call", "tag": f"call-{CID}",
+                                      "data": {"url": f"/#chat={CID}", "ring": True},
                                       "renotify": True, "requireInteraction": True, "silent": False}
 
 
 @pytest.mark.parametrize("kind, body", [("answered", "Answered on another device"),
                                         ("declined", "Declined on another device")])
 def test_a_ring_answered_or_declined_elsewhere_replaces_its_notice_without_a_sound(seen, kind, body):
-    assert _options(seen[kind]) == {"body": body, "tag": f"call-{CID}", "data": {"url": f"/#chat={CID}"},
+    assert _options(seen[kind]) == {"body": body, "tag": f"call-{CID}",
+                                    "data": {"url": f"/#chat={CID}", "ring": False},
                                     "renotify": False, "requireInteraction": False, "silent": True}
 
 
 def test_a_secure_rooms_notice_names_nothing_and_opens_the_front_page(seen):
     assert seen["room"]["title"] == "Team Vault"
-    assert _options(seen["room"]) == {"body": "Missed call in a secure room", "tag": "room-call", "data": {"url": "/"},
+    assert _options(seen["room"]) == {"body": "Missed call in a secure room", "tag": "room-call",
+                                      "data": {"url": "/", "ring": False},
                                       "renotify": False, "requireInteraction": False,
                                       "silent": False}
 
@@ -157,7 +161,8 @@ def test_a_secure_rooms_notice_names_nothing_and_opens_the_front_page(seen):
 @pytest.mark.parametrize("case", ["empty", "not_json", "unknown_kind", "wrong_version", "no_words"])
 def test_a_push_it_cannot_read_still_shows_a_notice_in_general_words(seen, case):
     assert seen[case]["title"] == "New notice"
-    assert _options(seen[case]) == {"body": "Open the vault to see it.", "tag": "notice", "data": {"url": "/"},
+    assert _options(seen[case]) == {"body": "Open the vault to see it.", "tag": "notice",
+                                    "data": {"url": "/", "ring": False},
                                     "renotify": False, "requireInteraction": False,
                                     "silent": False}
 
@@ -166,7 +171,7 @@ def test_no_control_or_direction_characters_no_long_words_and_only_the_servers_s
     n = seen["hostile"]
     assert n["title"] == "ada" + "x" * 77 and len(n["title"]) == 80
     assert n["options"]["body"] == ("New message" + "y" * 300)[:120]
-    assert n["options"]["tag"] == "notice" and n["options"]["data"] == {"url": "/"}
+    assert n["options"]["tag"] == "notice" and n["options"]["data"] == {"url": "/", "ring": False}
 
 
 def test_a_click_focuses_a_tab_of_the_vault_and_tells_it_which_conversation(seen):

@@ -55,8 +55,14 @@ function page({ owner = null, sub = null, user = 'u1', permission = 'granted', h
     });
     if (sub) { state.sub = subscription(sub.endpoint, sub.key); state.registered = true; }
     const shown = [1, 2].map((n) => ({ close: () => { log.push(['close', n]); } }));
+    const calling = [['call-c1', true, 'ring'], ['call-c1', false, 'missed'], ['call-c2', true, 'other ring'],
+                     ['chat-c1', false, 'message']]
+        .map(([tag, ring, what]) => ({ tag, data: { url: '/', ring }, close: () => { log.push(['close', what]); } }));
     const reg = {
-        getNotifications: async () => { log.push(['getNotifications']); return shown; },
+        getNotifications: async (o) => {
+            log.push(['getNotifications']);
+            return o && o.tag ? calling.filter((n) => n.tag === o.tag) : shown;
+        },
         pushManager: {
             getSubscription: async () => state.sub,
             subscribe: async (o) => {
@@ -150,6 +156,13 @@ const out = {};
         for (let i = 0; i < 5; i += 1) await tick();
         out['reset_' + name] = { unsubscribed: calls(p.log, 'unsubscribe').length, owner: p.owned(),
                                  closed: calls(p.log, 'close').length, settled };
+    }
+
+    {
+        const q = page({ owner: 'u1', sub: { endpoint: OLD, key: KEY } });
+        await q.Push.closeCall('c1');
+        await q.Push.closeCall('');
+        out.close_call = calls(q.log, 'close').map((e) => e[1]);
     }
 
     let p = page({ owner: null });
@@ -265,3 +278,16 @@ def test_turning_notices_off_turns_the_subscription_off_and_tells_the_server(see
 def test_a_click_on_a_notice_opens_only_a_conversation_of_the_vault(seen):
     assert seen["opened"] == [["want", CID], ["section", "chats"]]
 
+
+def test_a_page_that_takes_a_call_closes_only_that_calls_ringing_notice(seen):
+    """The page answered, declined or joined a call, or learnt it no longer rings: of the notices the browser shows,
+    only that call's ringing one closes; its missed call's notice, another call's ring and a message stay."""
+    assert seen["close_call"] == ["ring"]
+    for name in ("calls.js", "group_calls.js"):
+        source = (ROOT / "static" / "js" / name).read_text(encoding="utf-8")
+        assert "window.Push.closeCall(id)" in source, name
+    calls_js = (ROOT / "static" / "js" / "calls.js").read_text(encoding="utf-8")
+    assert re.search(r"function dropIncoming\(id\) \{\s*closeNotice\(id\);", calls_js)
+    group_js = (ROOT / "static" / "js" / "group_calls.js").read_text(encoding="utf-8")
+    assert re.search(r"function onEnded\(ev\) \{\s*closeNotice\(ev\.call_id\);", group_js)
+    assert re.search(r"async function joinCall\([^)]*\) \{\s*closeNotice\(card\.id\);", group_js)

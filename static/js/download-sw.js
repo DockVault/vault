@@ -205,7 +205,9 @@ self.addEventListener('push', event => {
         tag: notice.tag,
         icon: NOTICE_ICON,
         badge: NOTICE_ICON,
-        data: { url: notice.url },
+        // Whether it rings (an incoming call, a group call's start): a page that takes the call closes it
+        // (static/js/push.js closeCall), and leaves a missed call's notice under the same tag.
+        data: { url: notice.url, ring: notice.ring },
         // A call rings again under the same tag; a message replaces the one before it quietly.
         renotify: notice.ring,
         requireInteraction: notice.ring,

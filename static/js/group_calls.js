@@ -511,7 +511,16 @@
             { kind, device: DEVICE }), known);
     }
 
+    // A group call's start rang as a notice on this device (static/js/push.js): joining it, or learning that it has
+    // ended, closes that notice.
+    function closeNotice(id) {
+        if (id && window.Push && typeof window.Push.closeCall === 'function') {
+            try { window.Push.closeCall(id); } catch (_) { /* nothing shown */ }
+        }
+    }
+
     async function joinCall(conversationId, card, kind) {
+        closeNotice(card.id);
         return enter(conversationId, kind, () => post(`/chat/group-calls/${encodeURIComponent(card.id)}/join`,
             { device: DEVICE }), card.id);
     }
@@ -1235,6 +1244,7 @@
     }
 
     function onEnded(ev) {
+        closeNotice(ev.call_id);
         const call = G.call;
         if (call && ev.call_id === call.id) finish(call);
         G.cards.delete(String(ev.conversation_id));

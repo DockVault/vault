@@ -130,6 +130,24 @@
         } catch (_) { /* nothing shown, or nothing that can be closed */ }
     }
 
+    // The ringing notice of one call (an incoming call, a group call's start: tag call-<id>), closed: the page
+    // answered, declined or joined that call, or learnt that it no longer rings (static/js/calls.js,
+    // static/js/group_calls.js). A device that showed the ring and took the call in the page does not keep saying it
+    // rings. A missed call's notice, under the same tag, stays.
+    async function closeCall(id) {
+        if (!id || typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+        try {
+            const reg = await navigator.serviceWorker.getRegistration('/');
+            if (!reg || typeof reg.getNotifications !== 'function') return;
+            const shown = await reg.getNotifications({ tag: 'call-' + id });
+            (shown || []).forEach((n) => {
+                if (n.tag === 'call-' + id && n.data && n.data.ring === true) {
+                    try { n.close(); } catch (_) { /* gone already */ }
+                }
+            });
+        } catch (_) { /* nothing shown, or nothing that can be closed */ }
+    }
+
     // ------------------------------------------------------------------ the sign-in
 
     async function loadConfig() {
@@ -489,7 +507,7 @@
     }
 
     window.addEventListener('dockvault:signed-in', () => { start().catch(() => {}); });
-    window.Push = { start, reset, open, turnOn, turnOff, setHideNames, opened, config: () => P.config };
+    window.Push = { start, reset, open, turnOn, turnOff, setHideNames, opened, closeCall, config: () => P.config };
 
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', wire);
     else wire();

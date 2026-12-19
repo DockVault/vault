@@ -27,6 +27,7 @@ from playwright.sync_api import expect
 from _account_change_helpers import psql
 from _ui_hand_over import replaced, sign_in_on_the_tab, sign_out
 from conftest import ApiClient, BASE_URL, unique
+from test_api_calls import calls_on  # noqa: F401 -- calls are off until an administrator turns them on
 
 pytestmark = pytest.mark.ui
 
@@ -252,7 +253,8 @@ def test_a_push_to_the_vaults_worker_shows_the_notice_the_server_sent(tab, perso
     shown = _until(lambda: page.evaluate("""async () => (await (await navigator.serviceWorker.ready).getNotifications())
         .map((n) => ({ title: n.title, body: n.body, tag: n.tag, data: n.data }))"""),
         "the worker showed no notice")
-    assert shown == [{"title": "ada", "body": "Missed call", "tag": f"call-{cid}", "data": {"url": f"/#chat={cid}"}}]
+    assert shown == [{"title": "ada", "body": "Missed call", "tag": f"call-{cid}",
+                      "data": {"url": f"/#chat={cid}", "ring": False}}]
     # A ring answered on another device: the notice under the call's tag is replaced, without a sound.
     cdp.send("ServiceWorker.deliverPushMessage", {"origin": BASE_URL, "registrationId": reg["registrationId"],
                                                    "data": json.dumps(dict(sent, kind="answered",
@@ -306,3 +308,59 @@ def test_a_sign_out_the_person_asked_for_leaves_no_notice_shown_even_while_the_p
     assert _shown(page) == [], "a notice of the person who signed out is still shown"
     assert page.errors == []
 
+
+def test_a_ring_the_page_declines_or_learns_has_ended_leaves_no_ringing_notice(tab, person, admin, calls_on):
+    """A phone that showed the ring as a notice, and whose person then takes the call in the page (declines it here,
+    or the page learns it stopped ringing): the ringing notice of that call is closed, and no other (a missed call's
+    notice shown before it stays)."""
+    page = tab
+    ada = admin.create_user(username=unique("ada"))
+    try:
+        caller = ApiClient(BASE_URL)
+        caller.login(ada["_username"], ada["_password"])
+        cid = caller.post("/chat/conversations", json={"people": [person["id"]]}).json()["conversation"]["id"]
+        cdp = page.context.new_cdp_session(page)
+        found = []
+        cdp.on("ServiceWorker.workerRegistrationUpdated",
+               lambda e: found.extend(r for r in e["registrations"] if not r.get("isDeleted")))
+        cdp.send("ServiceWorker.enable")
+        sign_in_on_the_tab(page, person)
+        page.wait_for_function("() => window.dockvaultSocketState === 'open'", timeout=15000)
+        _worker_registered(page)
+        registration = _listed_worker(page, found)
+
+        def ring(kind="ring", body="Incoming call"):
+            r = caller.post(f"/chat/conversations/{cid}/calls", json={"kind": "audio", "device": "uiPushTabAAAAAAA"})
+            assert r.status_code == 200, r.text
+            call = r.json()["call"]["id"]
+            expect(page.locator(".call-incoming")).to_have_count(1, timeout=10000)
+            cdp.send("ServiceWorker.deliverPushMessage", {
+                "origin": BASE_URL, "registrationId": registration,
+                "data": json.dumps({"v": 1, "kind": kind, "title": ada["_username"], "body": body,
+                                    "tag": f"call-{call}", "url": f"/#chat={cid}", "ring": True})})
+            _until(lambda: [f"call-{call}", body] in _shown(page), "the worker showed no ring")
+            return call
+
+        # The caller ends it first (a decline makes them wait a moment before calling again).
+        first = ring()
+        assert caller.post(f"/chat/calls/{first}/end", json={"device": "uiPushTabAAAAAAA"}).status_code == 200
+        expect(page.locator(".call-incoming")).to_have_count(0, timeout=10000)
+        _until(lambda: _shown(page) == [], "the ring that stopped is still shown")
+        cdp.send("ServiceWorker.deliverPushMessage", {
+            "origin": BASE_URL, "registrationId": registration,
+            "data": json.dumps({"v": 1, "kind": "missed", "title": ada["_username"], "body": "Missed call",
+                                "tag": f"call-{first}", "url": f"/#chat={cid}", "ring": False})})
+        missed = [[f"call-{first}", "Missed call"]]
+        _until(lambda: _shown(page) == missed, "the missed call was not shown")
+
+        second = ring()
+        page.locator(".call-incoming").get_by_role("button", name="Decline").click()
+        _until(lambda: _shown(page) == missed, "the ring the page declined is still shown")
+        page.wait_for_timeout(1500)
+        assert _shown(page) == missed and first != second
+        assert page.errors == []
+    finally:
+        try:
+            admin.delete_user(ada["id"])
+        except Exception:  # noqa: BLE001
+            pass
