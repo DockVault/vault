@@ -1,0 +1,222 @@
+"""The page's side of notices on a device (static/js/push.js): the SHIPPED file run under Node with a browser of fakes
+(a service worker registration, its push manager, the page's storage and the vault's API), so:
+
+  * a sign-in that finds the browser subscribed for another account, or for nobody known on this device, turns the
+    subscription off before anything else and gives the server nothing (a shared computer never shows the last
+    person's notices);
+  * the same person's subscription is given again to the server for this sign-in; one made for another key of the
+    vault is turned off;
+  * a full sign-out of the person who turned notices on turns the browser's subscription off too; another tab's sign-out
+    message, or a subscription of someone else, is left alone;
+  * turning notices on asks the browser's permission, registers the vault's one worker (/download-sw.js, scope "/"),
+    subscribes with the vault's key and visible notices only, and gives the server the address; turning them off
+    turns the subscription off and tells the server;
+  * a click on a notice opens only a conversation address of the vault's shape.
+"""
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.unit
+
+ROOT = Path(__file__).resolve().parents[1]
+PAGE = ROOT / "static" / "js" / "push.js"
+CID = "1b4e28ba-2fa1-11d2-883f-0016d3cca427"
+
+HARNESS = r"""
+const fs = require('fs');
+const vm = require('vm');
+const SOURCE = fs.readFileSync(process.argv[2], 'utf8');
+const CID = process.argv[3];
+const b64url = (bytes) => Buffer.from(bytes).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const KEY = b64url(Buffer.concat([Buffer.from([4]), Buffer.alloc(64, 7)]));
+const OTHER_KEY = b64url(Buffer.concat([Buffer.from([4]), Buffer.alloc(64, 9)]));
+const tick = () => new Promise((r) => setTimeout(r, 20));
+
+function page({ owner = null, sub = null, user = 'u1', permission = 'granted' } = {}) {
+    const log = [];
+    const store = new Map(owner ? [['dockvault.push.owner', owner]] : []);
+    const state = { sub: null, registered: false };
+    const subscription = (endpoint, key) => ({
+        endpoint,
+        options: { applicationServerKey: Uint8Array.from(Buffer.from(key.replace(/-/g, '+').replace(/_/g, '/'), 'base64')).buffer },
+        toJSON: () => ({ endpoint, keys: { p256dh: 'P256', auth: 'AUTH' } }),
+        unsubscribe: async () => { log.push(['unsubscribe', endpoint]); if (state.sub && state.sub.endpoint === endpoint) state.sub = null; return true; },
+    });
+    if (sub) { state.sub = subscription(sub.endpoint, sub.key); state.registered = true; }
+    const reg = {
+        pushManager: {
+            getSubscription: async () => state.sub,
+            subscribe: async (o) => {
+                log.push(['subscribe', o.userVisibleOnly, b64url(new Uint8Array(o.applicationServerKey))]);
+                state.sub = subscription('https://fcm.googleapis.com/fcm/send/new', b64url(new Uint8Array(o.applicationServerKey)));
+                return state.sub;
+            },
+        },
+    };
+    const answers = {
+        '/push/config': { available: true, key: KEY, devices: 1, this_device: true, hide_names: false, here_every: 30 },
+        '/push/subscriptions': { devices: 1, this_device: true, hide_names: false },
+        '/push/unsubscribe': { devices: 0, this_device: false, hide_names: false },
+        '/push/here': { ok: true },
+    };
+    const ctx = {
+        console, Promise, Date, Math, JSON, Uint8Array, ArrayBuffer, String, Number, Object, Error,
+        atob, btoa, setTimeout, clearTimeout, setInterval, clearInterval,
+        crypto: { getRandomValues: (a) => { a.fill(1); return a; } },
+        isSecureContext: true,
+        PushManager: function PushManager() {},
+        Notification: { permission: 'default', requestPermission: async () => { log.push(['permission']); return permission; } },
+        matchMedia: () => ({ matches: false }),
+        addEventListener: () => {},
+        navigator: {
+            userAgent: 'Mozilla/5.0 (X11; Linux x86_64)',
+            serviceWorker: {
+                register: async (url, o) => { log.push(['register', url, o]); state.registered = true; return reg; },
+                getRegistration: async (scope) => { log.push(['getRegistration', scope]); return state.registered ? reg : undefined; },
+                ready: Promise.resolve(reg),
+                addEventListener: () => {},
+            },
+        },
+        document: {
+            readyState: 'complete', visibilityState: 'hidden', hasFocus: () => false,
+            getElementById: () => null, querySelector: () => null, addEventListener: () => {},
+        },
+        localStorage: {
+            getItem: (k) => (store.has(k) ? store.get(k) : null),
+            setItem: (k, v) => { store.set(k, String(v)); },
+            removeItem: (k) => { store.delete(k); },
+        },
+        currentUser: user ? { id: user } : null,
+        apiRequest: async (path, o) => {
+            log.push(['api', path, (o && o.method) || 'GET', o && o.body ? JSON.parse(o.body) : null]);
+            return JSON.parse(JSON.stringify(answers[path] || {}));
+        },
+        showToast: () => {},
+        navigateToSection: (s) => { log.push(['section', s]); },
+        Chat: { want: (id) => { log.push(['want', id]); } },
+    };
+    ctx.window = ctx;
+    vm.createContext(ctx);
+    new vm.Script(SOURCE, { filename: 'push.js' }).runInContext(ctx);
+    const owned = () => (store.has('dockvault.push.owner') ? store.get('dockvault.push.owner') : null);
+    return { Push: ctx.Push, log, owned, state };
+}
+
+const calls = (log, kind) => log.filter((e) => e[0] === kind);
+const posts = (log) => log.filter((e) => e[0] === 'api' && e[2] !== 'GET').map((e) => [e[1], e[3]]);
+const out = {};
+
+(async () => {
+    const OLD = 'https://fcm.googleapis.com/fcm/send/old';
+    for (const [name, opts] of Object.entries({
+        other_owner: { owner: 'someone-else', sub: { endpoint: OLD, key: KEY } },
+        no_owner: { owner: null, sub: { endpoint: OLD, key: KEY } },
+        same: { owner: 'u1', sub: { endpoint: OLD, key: KEY } },
+        new_key: { owner: 'u1', sub: { endpoint: OLD, key: OTHER_KEY } },
+        nobody_signed_in: { owner: 'u1', sub: { endpoint: OLD, key: KEY }, user: null },
+    })) {
+        const p = page(opts);
+        await p.Push.start();
+        out['start_' + name] = { unsubscribed: calls(p.log, 'unsubscribe').length, posts: posts(p.log), owner: p.owned() };
+    }
+
+    for (const [name, opts, mode] of [
+        ['end_mine', { owner: 'u1', sub: { endpoint: OLD, key: KEY } }, 'end'],
+        ['end_not_mine', { owner: 'someone-else', sub: { endpoint: OLD, key: KEY } }, 'end'],
+        ['another_tab', { owner: 'u1', sub: { endpoint: OLD, key: KEY } }, 'tab'],
+    ]) {
+        const p = page(opts);
+        p.Push.reset(mode);
+        await tick();
+        out['reset_' + name] = { unsubscribed: calls(p.log, 'unsubscribe').length, owner: p.owned() };
+    }
+
+    let p = page({ owner: null });
+    await p.Push.start();
+    await p.Push.turnOn();
+    out.turn_on = { permission: calls(p.log, 'permission').length, register: calls(p.log, 'register'),
+                    subscribe: calls(p.log, 'subscribe'), posts: posts(p.log), owner: p.owned(), key: KEY };
+
+    p = page({ owner: null, permission: 'denied' });
+    await p.Push.start();
+    try { await p.Push.turnOn(); out.turn_on_denied = { thrown: null }; }
+    catch (e) { out.turn_on_denied = { thrown: e.message }; }
+    out.turn_on_denied.register = calls(p.log, 'register').length;
+    out.turn_on_denied.subscribe = calls(p.log, 'subscribe').length;
+    out.turn_on_denied.owner = p.owned();
+
+    p = page({ owner: 'u1', sub: { endpoint: OLD, key: KEY } });
+    await p.Push.start();
+    p.log.length = 0;
+    await p.Push.turnOff();
+    out.turn_off = { unsubscribed: calls(p.log, 'unsubscribe').length, posts: posts(p.log), owner: p.owned() };
+
+    p = page({});
+    for (const url of ['/#chat=' + CID, '/#chat=../../x', 'https://evil.example/#chat=' + CID, '/']) p.Push.opened(url);
+    out.opened = p.log.filter((e) => e[0] === 'want' || e[0] === 'section');
+
+    process.stdout.write(JSON.stringify(out));
+    process.exit(0);
+})().catch((e) => { console.error(e && e.stack || e); process.exit(1); });
+"""
+
+
+@pytest.fixture(scope="module")
+def seen():
+    node = shutil.which("node")
+    assert node, "Node is required: the page's own code must not be skipped"
+    done = subprocess.run([node, "-", str(PAGE), CID], input=HARNESS, capture_output=True, text=True,
+                          encoding="utf-8", timeout=60, cwd=str(ROOT), env=dict(os.environ))
+    assert done.returncode == 0, done.stdout + done.stderr
+    return json.loads(done.stdout)
+
+
+@pytest.mark.parametrize("case", ["other_owner", "no_owner", "nobody_signed_in"])
+def test_a_sign_in_finding_a_subscription_given_for_someone_else_turns_it_off_and_tells_the_server_nothing(seen, case):
+    assert seen[f"start_{case}"] == {"unsubscribed": 1, "posts": [], "owner": None}
+
+
+def test_the_same_persons_subscription_is_given_again_for_this_sign_in(seen):
+    assert seen["start_same"] == {
+        "unsubscribed": 0, "owner": "u1",
+        "posts": [["/push/subscriptions", {"endpoint": "https://fcm.googleapis.com/fcm/send/old",
+                                           "keys": {"p256dh": "P256", "auth": "AUTH"}}]]}
+
+
+def test_a_subscription_made_for_another_key_of_the_vault_is_turned_off(seen):
+    assert seen["start_new_key"] == {"unsubscribed": 1, "posts": [], "owner": None}
+
+
+def test_a_full_sign_out_turns_off_the_subscription_of_the_person_leaving_and_nothing_else(seen):
+    assert seen["reset_end_mine"] == {"unsubscribed": 1, "owner": None}
+    assert seen["reset_end_not_mine"] == {"unsubscribed": 0, "owner": "someone-else"}
+    assert seen["reset_another_tab"] == {"unsubscribed": 0, "owner": "u1"}
+
+
+def test_turning_notices_on_asks_the_browser_registers_the_one_worker_and_subscribes_with_the_vaults_key(seen):
+    on = seen["turn_on"]
+    assert on["permission"] == 1
+    assert on["register"] == [["register", "/download-sw.js", {"scope": "/"}]]
+    assert on["subscribe"] == [["subscribe", True, on["key"]]]
+    assert on["posts"] == [["/push/subscriptions", {"endpoint": "https://fcm.googleapis.com/fcm/send/new",
+                                                    "keys": {"p256dh": "P256", "auth": "AUTH"}}]]
+    assert on["owner"] == "u1"
+
+
+def test_a_browser_that_refuses_its_permission_subscribes_nothing(seen):
+    assert seen["turn_on_denied"] == {"thrown": "The browser did not allow notices for this site.", "register": 0,
+                                      "subscribe": 0, "owner": None}
+
+
+def test_turning_notices_off_turns_the_subscription_off_and_tells_the_server(seen):
+    assert seen["turn_off"] == {"unsubscribed": 1, "owner": None,
+                                "posts": [["/push/unsubscribe", {"endpoint": "https://fcm.googleapis.com/fcm/send/old"}]]}
+
+
+def test_a_click_on_a_notice_opens_only_a_conversation_of_the_vault(seen):
+    assert seen["opened"] == [["want", CID], ["section", "chats"]]
