@@ -472,10 +472,14 @@ def _own_vaults(db, user_id) -> list:
 def adoptable(db, vault, user_id) -> bool:
     """Whether ``vault`` may be taken as ``user_id``'s main vault: theirs, active, Standard, without a password of its
     own, not an upload link's or a secure room's, and shared with nobody (no member, no group, no share that is
-    active, no public link that is not revoked)."""
+    active, no public link that is not revoked, no temporary credential that reaches it and has neither ended nor been
+    revoked: one that names it, or one of its owner's that reaches every vault of theirs). Under the personal profile
+    no temporary credential is made, and one made before is refused at its next request; the vault is still not taken
+    while one reaches it, should this be asked elsewhere."""
     from datetime import datetime
     from sqlalchemy import or_, select
-    from app.core.models import PublicLink, Receiver, Share, vault_group_access, vault_members
+    from app.core.models import (PublicLink, Receiver, Share, TemporaryCredential, TempCredentialVaultAccess,
+                                 vault_group_access, vault_members)
     if (vault is None or vault.owner_id != user_id or not vault.is_active or (vault.type or "standard") != "standard"
             or vault.password_hash or vault.room_id is not None):
         return False
@@ -490,6 +494,17 @@ def adoptable(db, vault, user_id) -> bool:
     if (db.query(Share.id).filter(Share.vault_id == vault.id, Share.status == "active", Share.expires_at > now)
             .first() is not None):
         return False
+    live = (TemporaryCredential.is_active == True, TemporaryCredential.expires_at > now)  # noqa: E712
+    if (db.query(TempCredentialVaultAccess.id)
+            .join(TemporaryCredential, TemporaryCredential.id == TempCredentialVaultAccess.temp_credential_id)
+            .filter(TempCredentialVaultAccess.vault_id == vault.id, *live).first() is not None):
+        return False
+    # The owner's own that reach every vault of theirs: one with no scope (made before scopes, unrestricted) or one
+    # made for all their vaults. Read in Python: a scope of none is kept as SQL NULL or as JSON null.
+    for scope, mode in (db.query(TemporaryCredential.scope, TemporaryCredential.vault_access_mode)
+                        .filter(TemporaryCredential.user_id == user_id, *live)):
+        if scope is None or mode == "all":
+            return False
     return (db.query(PublicLink.id).filter(PublicLink.vault_id == vault.id, PublicLink.revoked == False,  # noqa: E712
                                            or_(PublicLink.expires_at.is_(None), PublicLink.expires_at > now))
             .first() is None)

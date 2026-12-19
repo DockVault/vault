@@ -117,6 +117,59 @@ def test_a_vault_that_is_not_the_persons_alone_is_not_taken(people, monkeypatch,
     assert got["available"] is True and got["vault_id"] != str(vid), got
 
 
+def _temp_credential(w, user_id, *, vault_id=None, scope=True, mode="selected", hours=1, active=True):
+    """A temporary credential of ``user_id``'s, written as the mint writes one: ``scope`` False for one made before
+    scopes (unrestricted); ``vault_id``: a vault it names; ``hours`` until it ends (negative: ended)."""
+    from datetime import datetime, timedelta
+    import sqlalchemy as sa
+    t = w.md.tables["temporary_credentials"]
+    cid = uuid.uuid4()
+    ends = datetime.utcnow() + timedelta(hours=hours)
+    values = dict(id=cid, user_id=user_id, temp_username="t-" + cid.hex[:12], credential_hash="x", expires_at=ends,
+                  deactivate_at=ends, is_active=active, can_create_temp_credentials=False, vault_access_mode=mode,
+                  scope={"actions": ["file.download"]} if scope else sa.null())
+    with w.engine.begin() as c:
+        c.execute(t.insert().values(**values))
+        if vault_id is not None:
+            c.execute(w.md.tables["temp_credential_vault_access"].insert().values(
+                id=uuid.uuid4(), temp_credential_id=cid, vault_id=vault_id, vault_caps=["file.download"]))
+    return cid
+
+
+@pytest.mark.parametrize("which", ["names it", "all of the owner's vaults", "made before scopes"])
+def test_a_vault_a_live_temporary_credential_reaches_is_not_taken(people, monkeypatch, which):
+    """A temporary credential that reaches the vault, neither ended nor revoked: the vault is not taken (no member
+    stands for it). None is made under the personal profile; this holds should the question be asked elsewhere."""
+    _personal(monkeypatch)
+    own = _create_sized(people.w, people.mia, 0.5, "Mine")
+    vid = uuid.UUID(str(own.id))
+    if which == "names it":
+        _temp_credential(people.w, people.owen, vault_id=vid)
+    elif which == "all of the owner's vaults":
+        _temp_credential(people.w, people.mia, mode="all")
+    else:
+        _temp_credential(people.w, people.mia, scope=False)
+    got = _main(people.w, people.mia)
+    assert got == {"available": False, "reason": default_vault.NOT_ADOPTABLE,
+                   "detail": default_vault.REASONS[default_vault.NOT_ADOPTABLE]}, got
+    assert _rows(people.w, "default_vaults") == []
+
+
+@pytest.mark.parametrize("how", ["ended", "revoked", "another vault"])
+def test_a_temporary_credential_that_does_not_reach_it_leaves_the_vault_to_be_taken(people, monkeypatch, how):
+    _personal(monkeypatch)
+    own = _create_sized(people.w, people.mia, 0.5, "Mine")
+    vid = uuid.UUID(str(own.id))
+    if how == "ended":
+        _temp_credential(people.w, people.mia, vault_id=vid, mode="all", hours=-1)
+    elif how == "revoked":
+        _temp_credential(people.w, people.mia, vault_id=vid, mode="all", active=False)
+    else:
+        _temp_credential(people.w, people.mia, vault_id=people.vault)
+    got = _main(people.w, people.mia)
+    assert got["available"] is True and got["vault_id"] == str(vid), got
+
+
 def test_several_vaults_past_the_count_leave_no_main_vault(people, monkeypatch):
     _personal(monkeypatch)
     _own(people.w, people.mia, vault_limit=2)
