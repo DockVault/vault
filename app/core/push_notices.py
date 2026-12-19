@@ -90,6 +90,8 @@ QUEUE_SIZE = 1000
 WORKERS = 2
 CALL_QUEUE_SIZE = 200
 CALL_WORKERS = 2
+RING_QUEUE_SIZE = 200
+RING_WORKERS = 2
 # The limit on the routes a page calls (per account): subscribing and its settings, and the "in front" heartbeat.
 CHANGE_LIMIT = (20, 300, "push_change")
 HERE_LIMIT = (60, 60, "push_here")
@@ -760,12 +762,30 @@ def deliver(job: Job, *, now: Optional[datetime] = None, send=None) -> dict:
     return counts
 
 
-# Two lanes, each a bounded queue with its own threads: the calls' notices never wait behind a message's fan-out,
-# and a lane that is full drops its own new jobs, so a burst of messages never costs a call's notice.
-CALL_KINDS = frozenset({RING, MISSED, GROUP_STARTED, GROUP_MISSED, ANSWERED, DECLINED})
+# Three lanes, each a bounded queue with its own threads, and a lane that is full drops its own new jobs: an incoming
+# call's notice, and the answer or decline that replaces it (one person each, urgent, worth sending for 45 seconds),
+# never wait behind a fan-out; a missed call's and a group call's notices (a group's fan-out can be long) never wait
+# behind a message's; a burst of messages never costs a call's notice.
+RING_KINDS = frozenset({RING, ANSWERED, DECLINED})
+CALL_KINDS = frozenset({MISSED, GROUP_STARTED, GROUP_MISSED})
 _lanes: dict = {}
+_lane_threads: dict = {}
 _lanes_lock = threading.Lock()
 _STOP = None
+STOP_WAIT_SECONDS = 20
+
+
+def _lane_of(kind: str) -> str:
+    return "rings" if kind in RING_KINDS else "calls" if kind in CALL_KINDS else "messages"
+
+
+def _lane_size(name: str) -> tuple:
+    """(the lane's queue size, its threads), read when the lane is made."""
+    if name == "rings":
+        return RING_QUEUE_SIZE, RING_WORKERS
+    if name == "calls":
+        return CALL_QUEUE_SIZE, CALL_WORKERS
+    return QUEUE_SIZE, WORKERS
 
 
 def _worker(lane: queue.Queue) -> None:
@@ -789,11 +809,14 @@ def _lane(name: str) -> queue.Queue:
     with _lanes_lock:
         lane = _lanes.get(name)
         if lane is None:
-            size, workers = (CALL_QUEUE_SIZE, CALL_WORKERS) if name == "calls" else (QUEUE_SIZE, WORKERS)
+            size, workers = _lane_size(name)
             lane = queue.Queue(maxsize=size)
-            for n in range(workers):
-                threading.Thread(target=_worker, args=(lane,), name=f"push-{name}-{n}", daemon=True).start()
+            threads = [threading.Thread(target=_worker, args=(lane,), name=f"push-{name}-{n}", daemon=True)
+                       for n in range(workers)]
+            for t in threads:
+                t.start()
             _lanes[name] = lane
+            _lane_threads[name] = threads
     return lane
 
 
@@ -803,7 +826,7 @@ def later(job: Job) -> None:
     try:
         if not job.recipients or not push_settings.enabled():
             return
-        _lane("calls" if job.kind in CALL_KINDS else "messages").put_nowait(job._replace(queued=_monotonic()))
+        _lane(_lane_of(job.kind)).put_nowait(job._replace(queued=_monotonic()))
     except queue.Full:
         print(f"⚠ push: the notice queue is full; a notice of kind {job.kind} was dropped")
     except Exception as exc:  # noqa: BLE001
@@ -811,16 +834,23 @@ def later(job: Job) -> None:
 
 
 def stop() -> None:
-    """Stop this process's push workers (the tests' end): each takes the stop mark and returns."""
+    """Stop this process's push workers (the tests' end): each lane's jobs are sent first, then each thread takes the
+    stop mark and returns; waits for them, at most STOP_WAIT_SECONDS."""
     with _lanes_lock:
         lanes = dict(_lanes)
+        threads = dict(_lane_threads)
         _lanes.clear()
+        _lane_threads.clear()
+    end = time.monotonic() + STOP_WAIT_SECONDS
     for name, lane in lanes.items():
-        for _ in range(CALL_WORKERS if name == "calls" else WORKERS):
+        for _ in threads.get(name, ()):
             try:
-                lane.put(_STOP, timeout=1)
+                lane.put(_STOP, timeout=max(0.1, end - time.monotonic()))
             except queue.Full:
                 pass
+    for mine in threads.values():
+        for t in mine:
+            t.join(max(0.0, end - time.monotonic()))
 
 
 # --------------------------------------------------------------------------- the events (called by the routes)

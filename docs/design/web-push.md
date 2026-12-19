@@ -76,10 +76,12 @@ cannot take another's notices away, nor receive them. The page subscribes again 
 to the session in force; a renewal of a session carries its rows to the new session row.
 
 **The send** (app/core/push_notices.py). Each event (a message posted, a call rung, a call ended, a group call started
-or ended) hands a small job to one of two lanes, each a bounded queue served by two threads of the process: one for
-the calls' notices (200 jobs), one for messages (1000). The route returns at once. A call's notice never waits
-behind a message's fan-out, and a full lane drops its own new job only, so a burst of messages never costs a call's
-notice (a notice is a hint: the page shows everything when opened). A job reads, in one short database session: the
+or ended) hands a small job to one of three lanes, each a bounded queue served by two threads of the process: one
+for an incoming call's notice and the answer or decline that replaces it (200 jobs; one person each, urgent), one
+for missed calls and group calls' notices (200; a group's fan-out can be long), one for messages (1000). The route
+returns at once. An incoming call's notice never waits behind a fan-out, a call's notice never waits behind a
+message's, and a full lane drops its own new job only, so a burst of messages never costs a call's notice (a notice
+is a hint: the page shows everything when opened). A job reads, in one short database session: the
 conversation, the recipients (the people the event's live frames go to, minus the actor, minus those who muted the
 conversation for a message), the devices of each (account active, `kept_until` not passed, session not revoked or
 ended by a sign-out nobody asked for; for a room that asks for a second factor, only devices whose sign-in had one, as

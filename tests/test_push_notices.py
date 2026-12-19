@@ -1169,6 +1169,56 @@ def test_a_calls_notice_never_waits_behind_messages_and_a_full_lane_drops_only_i
     assert "queue is full; a notice of kind message was dropped" in capsys.readouterr().out
 
 
+def test_a_ring_never_waits_behind_a_group_calls_fan_out(lanes, monkeypatch):
+    """A group call's start or its missed call goes to every member, and a slow push service can hold each of its
+    sends for seconds: an incoming call's notice, queued meanwhile, still goes out at once."""
+    w = lanes
+    for who in (w.bob, w.cy, w.dee):
+        _device(w, who)
+    entered, gate, rang = threading.Semaphore(0), threading.Event(), threading.Event()
+
+    def send(sub, body, **kw):
+        kind = json.loads(body.decode("utf-8"))["kind"]
+        if kind in ("group_missed", "group_started"):
+            entered.release()
+            gate.wait(10)
+        elif kind == "ring":
+            rang.set()
+        return wp.SENT
+
+    monkeypatch.setattr(wp, "send", send)
+    try:
+        people = (str(w.bob), str(w.cy), str(w.dee))
+        pn.later(pn.Job(pn.GROUP_MISSED, str(w.gid), str(w.ada), people, call_id=str(uuid.uuid4())))
+        pn.later(pn.Job(pn.GROUP_STARTED, str(w.gid), str(w.ada), people, call_id=str(uuid.uuid4())))
+        assert entered.acquire(timeout=5) and entered.acquire(timeout=5)     # both fan-outs hang at the service
+        pn.later(pn.Job(pn.RING, str(w.cid), str(w.ada), (str(w.bob),), call_id=str(uuid.uuid4())))
+        assert rang.wait(5), "the incoming call's notice waited behind a group call's fan-out"
+    finally:
+        gate.set()
+
+
+def test_stopping_the_lanes_sends_what_they_hold_and_waits_for_their_threads(lanes, monkeypatch):
+    w = lanes
+    browser, _, _ = _device(w, w.bob)
+    monkeypatch.setattr(pn, "WORKERS", 1)
+    slow = []
+
+    def send(sub, body, **kw):
+        time.sleep(0.2)
+        slow.append(json.loads(body.decode("utf-8"))["kind"])
+        return wp.SENT
+
+    monkeypatch.setattr(wp, "send", send)
+    for conv in (w.cid, w.gid):
+        pn.later(pn.Job(pn.MESSAGE, str(conv), str(w.ada), (str(w.bob),)))
+    threads = [t for mine in pn._lane_threads.values() for t in mine]
+    assert threads
+    pn.stop()
+    assert slow == ["message", "message"]
+    assert not [t for t in threads if t.is_alive()]
+
+
 def test_a_worker_lives_on_after_a_job_that_failed(lanes, monkeypatch):
     seen, done = [], threading.Event()
 
