@@ -85,9 +85,13 @@ def test_configured_smtp_reports_configured(admin, smtp_to_mailpit):
 
 def test_test_email_delivers_to_mailpit(admin, smtp_to_mailpit):
     _mp_clear()
-    to = (admin.get("/users/me").json().get("email") or "vault@example.com")
     r = admin.post("/settings/test-email")
     assert r.status_code == 200, r.text
+    # It goes to the administrator who asked, whom the answer names: another one than ``admin`` when that one's
+    # step-ups were used up by the tests before this one and the client asked as an administrator made for it.
+    said = re.fullmatch(r"Test email sent to (\S+@\S+)", r.json()["message"])
+    assert said, r.text
+    to = said.group(1)
     assert _wait_for_message(to, subject_contains="test email") is not None, \
         "the test email never reached Mailpit"
 
