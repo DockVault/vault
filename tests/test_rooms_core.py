@@ -3228,7 +3228,6 @@ def test_handing_a_room_over_asks_the_password_and_a_strong_second_factor_every_
         return (action, receipt) == ("admin.room.hand_over", "earned")
     monkeypatch.setattr(sf, "consume_step_up_receipt", consume)
     monkeypatch.setattr(routes, "_charge", lambda *a, **k: None)
-    monkeypatch.setattr(routes, "_audit", lambda *a, **k: None)
     monkeypatch.setattr(routes, "_nudge_room", lambda *a, **k: None)
 
     def call(who, receipt=None, room=rid, to=w.bob):
@@ -3279,10 +3278,11 @@ def test_handing_a_room_over_asks_the_password_and_a_strong_second_factor_every_
 
 
 def test_the_hand_over_is_written_in_the_audit_log_as_a_warning_in_its_own_commit(place, monkeypatch):
-    """The row names who handed the room over and from where, the room by id, who it went to and the room role they
-    had; never the room's name. It is written in the hand-over's own commit: a row that cannot be written undoes the
-    hand-over, and nothing after the commit can lose it. Mutations: the row's action or its details changed, the row
-    added after the commit: caught."""
+    """The row names who handed the room over and from where, the room by id and who it went to; never the room's
+    name, nor whether the person was in the room or with which role (the administrators see how many are in a room,
+    never who). It is written in the hand-over's own commit: a row that cannot be written undoes the hand-over, and
+    nothing after the commit can lose it. Mutations: the row's action or its details changed, the room role written
+    back into the row, the row added after the commit: caught."""
     from types import SimpleNamespace
     from app.api import rooms_router as routes
     from app.core import active_factors as af
@@ -3306,11 +3306,20 @@ def test_the_hand_over_is_written_in_the_audit_log_as_a_warning_in_its_own_commi
         routes.hand_over_room(str(rid), routes.HandOver(user_id=str(w.bob)), request, current_user=_me(db, sam), db=db)
     rows = [r for r in _rows(w, "audit_logs") if r["action"] == "room_handed_over"]
     assert [(r["user_id"], r["status"], r["ip_address"], r["resource_type"], r["resource_id"], r["details"])
-            for r in rows] == [(sam, "success", "203.0.113.7", "room", str(rid),
-                                {"target_user_id": str(w.bob), "from_role": None})]
+            for r in rows] == [(sam, "success", "203.0.113.7", "room", str(rid), {"target_user_id": str(w.bob)})]
     from app.core import audit_catalog, audit_privacy
     assert audit_catalog.lookup("room_handed_over").severity == "warning"
-    assert {audit_privacy.DETAIL_KEYS[k] for k in ("target_user_id", "from_role")} == {audit_privacy.IDENTIFIER}
+    assert audit_privacy.DETAIL_KEYS["target_user_id"] == audit_privacy.IDENTIFIER
+    # Nothing of whether, or how, the person was in the room: someone in it already gets the same row.
+    dan = _person(w, "dan", email="dan@vault.example")
+    _aged(w, dan)
+    with w.factory() as db:
+        db.add(m.RoomMember(room_id=rid, user_id=dan, room_role=R.MANAGER))
+        db.commit()
+        routes.hand_over_room(str(rid), routes.HandOver(user_id=str(dan)), request, current_user=_me(db, sam), db=db)
+    assert [r["details"] for r in _rows(w, "audit_logs") if r["action"] == "room_handed_over"] == [
+        {"target_user_id": str(w.bob)}, {"target_user_id": str(dan)}]
+    assert _role(w, rid, dan) == (R.ADMIN, False)
 
     def unwritable(self, **kw):
         raise RuntimeError("the audit log cannot be written")

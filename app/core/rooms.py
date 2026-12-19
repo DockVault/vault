@@ -2278,8 +2278,9 @@ def hand_over(db, me, room_id, user_id, *, ip=None):
     """A vault administrator hands an open room over to one of the vault's own people, who becomes its admin (to
     recover a room whose admins are gone): said in its General channel, and written in the audit log
     (``room_handed_over``, from ``ip``) in the same commit, so a hand-over is never left without its row. The
-    administrator does not join the room. Not a closed or erased room (_room_to_hand_over). Returns ``(room, the new
-    admin, the room role they had before or None)``."""
+    administrator does not join the room. Not a closed or erased room (_room_to_hand_over). The row names who it went
+    to, never whether they were in the room: the administrators see how many are in a room, never who. Returns
+    ``(room, the new admin, the room role they had before or None)``."""
     from app.core.models import RoomMember
     from app.services.audit_logger import AuditLogger
     _need_deployment_admin(me)
@@ -2300,7 +2301,7 @@ def hand_over(db, me, room_id, user_id, *, ip=None):
     _general_line(db, rid, me, "room_handed_over", [target.id])
     db.add(AuditLogger(db).build_row(action="room_handed_over", status="success", user=me, ip_address=ip,
                                      resource_type="room", resource_id=str(rid),
-                                     details={"target_user_id": str(target.id), "from_role": before}))
+                                     details={"target_user_id": str(target.id)}))
     db.commit()
     return room, target, before
 
