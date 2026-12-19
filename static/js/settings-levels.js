@@ -383,6 +383,8 @@
         });
         if (S.data) {
             S.data.entries.forEach((e) => {
+                // A setting of a group the deployment's profile holds off is not drawn: there is nothing to go to.
+                if (e.held_off) return;
                 const item = found[e.key] || (found[e.key] = {
                     key: e.key, page: e.page, label: '', help: '', drawn: false, shown: false,
                 });

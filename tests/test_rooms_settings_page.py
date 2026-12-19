@@ -4,7 +4,8 @@ the server sends arranged here:
   * where the deployment's profile holds secure rooms off, the room settings change nothing, so their group is not
     drawn; with rooms on, or held on, it is, under its heading;
   * a locked row says why: the server's words for a setting the profile holds or a lock that keeps its default (no
-    .env line), and for a lock an .env line sets, that line and the restart the server's words leave out.
+    .env line), and for a lock an .env line sets, that line and the restart the server's words leave out;
+  * the Settings search does not offer the settings of a group the profile holds off (static/js/settings-levels.js).
 """
 import json
 import os
@@ -95,3 +96,13 @@ def test_the_room_settings_are_drawn_only_where_rooms_are_not_held_off_and_a_loc
     assert env_lock == ("Set by your provider and locked (SETTINGS_LOCKED_KEYS). Whoever runs the vault changes it: "
                         "CHAT_HISTORY_DAYS=5 in .env, then restart the vault (python dockvault.py restart)."), seen
     assert seen["default_lock"]["chat_history_days"] == ["SERVER WORDS FOR A KEPT DEFAULT"], seen
+
+
+def test_the_settings_search_leaves_out_what_the_catalogue_holds_off():
+    """The search offers every catalogue entry a page has not drawn (a row drawn only when its page opens). A setting
+    of a group the profile holds off is never drawn: it is left out, or a press of it waits for a row that never
+    comes (app/core/settings_catalogue.py GROUP_SWITCHES)."""
+    src = (ROOT / "static" / "js" / "settings-levels.js").read_text(encoding="utf-8")
+    body = src[src.index("    function candidates() {"):src.index("    function search(query) {")]
+    each = body[body.index("S.data.entries.forEach((e) => {"):]
+    assert each.index("if (e.held_off) return;") < each.index("found[e.key] ||")

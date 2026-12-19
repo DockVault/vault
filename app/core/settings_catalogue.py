@@ -69,16 +69,35 @@ def _spec_env(spec) -> str:
     return spec.env.upper() if spec.env else ""
 
 
+# A group of settings with a switch of its own. Where the deployment's profile holds the switch off, the group's other
+# settings change nothing: the Settings pages do not draw them (static/js/settings-retention.js CHAT_GROUPS), and the
+# search does not offer them (``held_off``, static/js/settings-levels.js).
+GROUP_SWITCHES = {"rooms": "rooms_enabled"}
+
+
+def _held_off_groups(settings) -> set:
+    held = set()
+    for group, key in GROUP_SWITCHES.items():
+        spec = registry.spec_for(key)
+        if spec is not None and registry._pinned(spec, settings) is False:
+            held.add(group)
+    return held
+
+
 def entries(*, current: str, seen: Optional[str] = None, settings=None) -> list[dict]:
     """One row per entry of the registry, in the order the pages list them: key, kind (setting, listed, group
     or field), page, level, since, new, label and help (empty for a field: its page holds them), locked, and
-    for a locked one its value in words and the reason."""
+    for a locked one its value in words and the reason. ``held_off``, only where it is true: a setting of a group
+    whose switch the deployment's profile holds off (GROUP_SWITCHES)."""
     settings = settings if settings is not None else registry._deployment_settings()
     stored = registry._cache.rows
     from app.core import deployment_profile
+    held = _held_off_groups(settings)
     rows = []
     for spec in registry.all_specs():
         row = _row(spec.key, spec, current, seen, "setting")
+        if spec.group in held and spec.key != GROUP_SWITCHES[spec.group]:
+            row["held_off"] = True
         why = locked_reason(spec, settings)
         if why is not None:
             value = registry._resolve(spec, stored, settings)[0]

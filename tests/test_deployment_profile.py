@@ -365,6 +365,19 @@ def test_a_locked_room_setting_says_the_lock_keeps_its_default(deployment, monke
     assert row["locked_reason"] == settings_catalogue.kept_at_default_reason()
 
 
+def test_the_room_settings_are_held_off_in_the_catalogue_where_the_profile_holds_rooms_off(deployment):
+    """Where the profile holds rooms off, the other room settings change nothing: the pages do not draw them, and the
+    Settings search offered them anyway, from the catalogue, going to a row that never came. The catalogue marks them
+    held off (the search leaves them out); the switch itself stays, locked, with the profile's reason."""
+    from app.core import room_settings as rs
+    deployment.profile(P.PERSONAL)
+    rows = {r["key"]: r for r in settings_catalogue.entries(current="0.40.0")}
+    assert {k for k, r in rows.items() if r.get("held_off")} == set(rs.KEYS) - {rs.ENABLED}
+    assert rows[rs.ENABLED]["locked"] and rows[rs.ENABLED]["reason"] == P.REASON and "held_off" not in rows[rs.ENABLED]
+    deployment.profile(P.STANDARD)
+    assert not [r for r in settings_catalogue.entries(current="0.40.0") if r.get("held_off")]
+
+
 def test_the_settings_pages_show_the_preset_set_by_your_provider_and_take_it_back(deployment):
     root = _person(deployment, "root", role=m.RoleEnum.ADMIN)
     _save(deployment, **OTHER, app_name="Before")
