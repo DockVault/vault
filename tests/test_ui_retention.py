@@ -95,9 +95,12 @@ def test_values_show_their_source_and_a_locked_one_its_env_line(page: Page, admi
     page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
 
     def lock_hot_days(data):
+        # As the server locks a setting an .env line sets: with its own reason, which leaves out the line's value
+        # and the restart, so the page says those instead.
         for row in data["settings"]:
             if row["key"] == "audit_hot_days":
-                row["locked"], row["source"] = True, "locked"
+                row["locked"], row["source"], row["pinned"] = True, "locked", False
+                row["locked_reason"] = "Set by your provider in the deployment's .env (AUDIT_HOT_DAYS), locked there."
     _login(page, admin_creds["username"], admin_creds["password"])
     _serve_managed(page, lock_hot_days)
     _open(page)

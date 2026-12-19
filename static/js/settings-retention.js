@@ -262,8 +262,9 @@
             value.appendChild(el('strong', null, shown(row, row.value)));
             item.appendChild(value);
             let why;
-            if (row.locked && (row.locked_reason || !row.env)) {
-                // The server's words: the deployment's profile, or a lock that keeps the default (no .env line).
+            if (row.locked && (row.pinned || !row.env)) {
+                // The server's words: the deployment's profile, or a lock that keeps the default (no .env line). A
+                // lock an .env line sets says that line and the restart instead, which the server's words leave out.
                 why = row.locked_reason || 'Locked by your provider with SETTINGS_LOCKED_KEYS, so it cannot be ' +
                     'changed here. Whoever runs the vault can lift the lock.';
             } else if (row.locked) {

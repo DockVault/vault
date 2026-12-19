@@ -1,0 +1,97 @@
+"""The Chats and rooms settings page, run in Node on its own code (static/js/settings-retention.js), with the rows
+the server sends arranged here:
+
+  * where the deployment's profile holds secure rooms off, the room settings change nothing, so their group is not
+    drawn; with rooms on, or held on, it is, under its heading;
+  * a locked row says why: the server's words for a setting the profile holds or a lock that keeps its default (no
+    .env line), and for a lock an .env line sets, that line and the restart the server's words leave out.
+"""
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.unit
+
+ROOT = Path(__file__).resolve().parents[1]
+
+PAGE = r"""
+const dom = require('./tests/js/mini_dom.js');
+const { document } = dom.install();
+for (const id of ['retention-groups', 'chat-settings-groups']) {
+    const box = document.createElement('div'); box.id = id; document.body.appendChild(box);
+}
+global.currentUser = { role: 'admin' };
+global.showToast = () => {};
+global.showConfirm = async () => false;
+global.localStorage = { getItem: () => null, setItem: () => {} };
+const ROW = (more) => Object.assign({ group: 'chat', label: 'A setting', help: '', kind: 'int', choices: [], unit: '',
+    floor: false, ceiling: null, unlimited: null, editable: 'admin', locked: false, pinned: false, locked_reason: null,
+    unavailable: null, reduction: null, value: 5, source: 'default', clamped: false, deployment: 5, stored: null,
+    env: '', floor_env: null, ceiling_env: null, key: 'a_setting' }, more);
+const SWITCH = (more) => ROW(Object.assign({ group: 'rooms', key: 'rooms_enabled', label: 'Secure rooms', kind: 'bool',
+    value: true, deployment: true, env: 'ROOMS_ENABLED' }, more));
+const CHAT = ROW({ key: 'chat_history_days', env: 'CHAT_HISTORY_DAYS' });
+const ROOM = ROW({ group: 'rooms', key: 'rooms_guest_maximum', env: 'ROOMS_GUEST_MAXIMUM' });
+let rows = [];
+global.apiRequest = async (path) => {
+    if (path === '/settings/managed') return { settings: rows, pending: [], pending_chain: {} };
+    throw new Error('not arranged: ' + path);
+};
+require('./static/js/settings-retention.js');
+const box = document.getElementById('chat-settings-groups');
+const why = (key) => {
+    const item = box.querySelectorAll('.retention-row').find((r) => r.dataset.setting === key);
+    return item ? item.querySelectorAll('.retention-env').map((p) => p.textContent) : null;
+};
+const seen = {};
+const arranged = {
+    held_off: [CHAT, SWITCH({ value: false, deployment: false, locked: true, pinned: true,
+                              locked_reason: 'PROFILE WORDS' }), ROOM],
+    on: [CHAT, SWITCH({}), ROOM],
+    held_on: [CHAT, SWITCH({ locked: true, pinned: true, locked_reason: 'PROFILE WORDS' }), ROOM],
+    env_lock: [ROW({ key: 'chat_history_days', env: 'CHAT_HISTORY_DAYS', locked: true, source: 'locked',
+                     locked_reason: 'SERVER WORDS FOR AN ENV LOCK' })],
+    default_lock: [ROW({ key: 'chat_history_days', env: '', locked: true, source: 'locked',
+                         locked_reason: 'SERVER WORDS FOR A KEPT DEFAULT' })],
+};
+for (const [name, arrangedRows] of Object.entries(arranged)) {
+    rows = arrangedRows;
+    await window.RetentionSettings.load();
+    seen[name] = { groups: box.querySelectorAll('section').map((s) => s.dataset.group),
+                   headings: box.querySelectorAll('h4').map((h) => h.textContent),
+                   rooms_enabled: why('rooms_enabled'), chat_history_days: why('chat_history_days') };
+}
+console.log(JSON.stringify(seen));
+"""
+
+
+def _run():
+    node = shutil.which("node")
+    assert node, "Node is required: the page's own code must not be skipped"
+    script = ("global.window = global;\n(async () => {\n" + PAGE
+              + "\n})().catch((e) => { console.error(e); process.exit(1); });\n")
+    done = subprocess.run([node, "-"], input=script, capture_output=True, text=True, encoding="utf-8", timeout=60,
+                          cwd=str(ROOT), env=dict(os.environ, TZ="UTC"))
+    assert done.returncode == 0, done.stdout + done.stderr
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+def test_the_room_settings_are_drawn_only_where_rooms_are_not_held_off_and_a_lock_says_its_reason():
+    seen = _run()
+    # Held off by the profile: the room settings change nothing, so their group is not drawn; the chat's is.
+    assert seen["held_off"]["groups"] == ["chat"] and seen["held_off"]["headings"] == [], seen
+    assert seen["held_off"]["rooms_enabled"] is None
+    for name in ("on", "held_on"):
+        assert seen[name]["groups"] == ["chat", "rooms"] and seen[name]["headings"] == ["Secure rooms"], seen
+    # The profile's hold says the server's words.
+    assert seen["held_on"]["rooms_enabled"] == ["PROFILE WORDS"], seen
+    assert seen["on"]["rooms_enabled"] == [], seen
+    # A lock an .env line sets says that line and the restart; the server's words are for what no line sets.
+    (env_lock,) = seen["env_lock"]["chat_history_days"]
+    assert env_lock == ("Set by your provider and locked (SETTINGS_LOCKED_KEYS). Whoever runs the vault changes it: "
+                        "CHAT_HISTORY_DAYS=5 in .env, then restart the vault (python dockvault.py restart)."), seen
+    assert seen["default_lock"]["chat_history_days"] == ["SERVER WORDS FOR A KEPT DEFAULT"], seen

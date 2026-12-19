@@ -255,16 +255,3 @@ def test_add_files_is_offered_before_the_vault_exists_only_where_it_can_be_made(
     body = _function(src, "mayAddFiles")
     assert "return vault ? !!vault.can_add : answer.may_make_channel_vault === true;" in body
     assert ": true;" not in body
-
-
-def test_the_room_settings_are_left_out_where_the_profile_holds_rooms_off_and_a_lock_says_its_reason():
-    """Under the personal profile rooms are held off: the six other room settings change nothing, so the Chats and
-    rooms page does not draw them (the switch is listed under "Set by your provider" with its reason). A locked row
-    says the server's reason; it told every locked row to change "its .env line", which a room setting does not have."""
-    src = _read("static", "js", "settings-retention.js")
-    assert "const CHAT_GROUPS = [['chat', null], ['rooms', 'Secure rooms', 'rooms_enabled']];" in src
-    groups = _function(src, "renderGroups")
-    assert "if (sw && sw.pinned && !sw.value) return;" in groups
-    row = _function(src, "renderRow")
-    assert "if (row.locked && (row.locked_reason || !row.env)) {" in row
-    assert "why = row.locked_reason ||" in row
