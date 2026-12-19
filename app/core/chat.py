@@ -1344,36 +1344,50 @@ def _in_channels_reach(vault, conversation_id, room_id) -> bool:
 
 
 NO_CHANNEL_UPLOAD = "You cannot add files to this channel's files."
+# The upload's own words for someone without the permission to upload files (endpoint_permissions).
+NO_UPLOAD_PERMISSION = ("You do not have permission to access this resource. Required permission: FILE_UPLOAD")
 
 
-def check_files(db, me, conversation_id, files, *, uploads: int = 0, upload_bytes: int = 0) -> None:
+def check_files(db, me, conversation_id, files, *, uploads=()) -> None:
     """Whether a message of a secure room's channel may carry ``files`` (references, [(vault_id, file_id)]) and
-    ``uploads`` files from the computer, ``upload_bytes`` in all, asked before anything is uploaded or written: the
-    web app asks it at Send, so a refusal leaves nothing behind (no file uploaded, no channel vault made). Raises the
-    first refusal, in the words the steps after it would use; writes nothing and locks nothing.
+    ``uploads``, the files from the computer ([(size in bytes, extension)]), asked before anything is uploaded or
+    written: the web app asks it at Send, so a refusal leaves nothing behind (no file uploaded, no channel vault made).
+    Raises the first refusal, in the words the steps after it would use; writes nothing and locks nothing.
 
-    Of the files from the computer only their number and size are known here (never a name): the channel's vault
-    takes them where the person may add files to it, or, where it does not exist yet, may make it; and the room has
-    space for them. The upload itself asks both again."""
+    Of the files from the computer only their size and extension are known here (never a name), which is all the
+    upload judges them by: _check_channel_uploads asks what the upload asks. The upload itself asks it all again."""
     conv, _member = membership(db, conversation_id, me.id)
     if conv.room_id is None:
         raise ChatError(400, "Only a room's channel checks its files before a message is sent.")
     _room_open(db, conv)
     if not cs.value(cs.ATTACHMENTS):
         raise ChatError(403, "Sending files in messages is turned off on this vault.")
-    uploads, upload_bytes = max(0, int(uploads or 0)), max(0, int(upload_bytes or 0))
+    uploads = [(max(0, int(size or 0)), _extension(ext)) for size, ext in uploads]
     most = int(cs.value(cs.MAX_FILES))
-    if len({(str(v), str(f)) for v, f in files}) + uploads > most:
+    # Counted as the send counts them: one reference for each file named, one for each file uploaded.
+    if len(files) + len(uploads) > most:
         raise ChatError(400, f"A message carries at most {most} files.")
     if files:
         _check_refs(db, me, conv, files, lock=False)
     if uploads:
-        _check_channel_uploads(db, me, conv, upload_bytes)
+        _check_channel_uploads(db, me, conv, uploads)
 
 
-def _check_channel_uploads(db, me, conv, size: int) -> None:
-    """The channel's vault takes files from ``me`` (or ``me`` may make it), and the room has ``size`` bytes left."""
-    from app.core import rooms
+def _extension(ext) -> str:
+    """The part of a file's name after its last dot, lowercased (upload_policy.file_ext), from what the web app sent."""
+    return str(ext or "").rsplit(".", 1)[-1].strip().lower()
+
+
+def _check_channel_uploads(db, me, conv, uploads) -> None:
+    """What the upload asks of each file from the computer (app/api/api_server.py, init_chunked_upload), asked of
+    ``uploads`` ([(size, extension)]) before any is sent, in its words: the channel's vault takes files from ``me``
+    (or ``me`` may make it); ``me`` may upload files; the vault takes files of each type and of each size; and the
+    vault's own size limit, the room's space, the deployment's storage limit and the free space the storage keeps
+    leave room for them all. A size over the largest file is refused before the room's space is asked, so the
+    answer tells nobody more of the room's total than the upload does."""
+    from fastapi import HTTPException
+    from app.api import api_server as api
+    from app.core import endpoint_permissions, rooms
     from app.core.models import Vault
     vault = db.query(Vault).filter(Vault.channel_id == conv.id).first()
     if vault is not None:
@@ -1386,9 +1400,32 @@ def _check_channel_uploads(db, me, conv, size: int) -> None:
         why = rooms.vault_type_refusal(db, me)
         if why:
             raise ChatError(403, rooms.CHANNEL_REQUIRES_ZERO_KNOWLEDGE if why == rooms.REQUIRES_ZERO_KNOWLEDGE else why)
-    limit = rooms.storage_limit()
-    if limit is not None and size > 0 and rooms.storage_used(db, conv.room_id) + size > limit:
-        raise ChatError(413, rooms.storage_text(limit))
+    # The permission to upload files. Someone from outside holds none, and in a room vault they reach the room
+    # stands in for it, as it will in the channel's vault made for them (endpoint_permissions.ROOM_FILE_GROUPS).
+    denied = endpoint_permissions.endpoint_permission_denial(db, me, "FILE_UPLOAD",
+                                                             {"vault_id": vault.id if vault is not None else None})
+    if denied and not (vault is None and rooms.is_external(me)):
+        raise ChatError(403, NO_UPLOAD_PERMISSION)
+    allowed, largest = api._upload_policy(db)
+    owner = None
+    if vault is not None:
+        largest, owner = api._owner_file_size(db, vault, largest)
+    total = sum(size for size, _ext in uploads)
+    try:
+        for size, ext in uploads:
+            api._enforce_file_type(f"file.{ext}" if ext else "file", allowed)
+            if size > largest:
+                raise HTTPException(status_code=413, detail=api._file_size_detail(
+                    size, largest, owner, me, f"File exceeds maximum size of {largest // (1024 * 1024)}MB"))
+        if vault is not None and vault.size_limit and (vault.total_size_bytes or 0) + total > vault.size_limit:
+            raise HTTPException(status_code=413, detail="File would exceed the vault size limit")
+        limit = rooms.storage_limit()
+        if limit is not None and total > 0 and rooms.storage_used(db, conv.room_id) + total > limit:
+            raise HTTPException(status_code=413, detail=rooms.storage_text(limit))
+        api._enforce_deployment_storage_quota(db, total)
+        api._enforce_free_space(total)
+    except HTTPException as exc:
+        raise ChatError(exc.status_code, exc.detail) from None
 
 
 def _write_ref_rows(db, me, msg, sources) -> None:

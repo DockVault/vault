@@ -180,8 +180,9 @@ def test_a_drop_is_refused_while_editing_or_with_files_turned_off_and_past_the_l
     # Files turned off by an administrator: once the page knows, a drop is not offered.
     assert put_chat_setting(admin, "chat_attachments_enabled", False).status_code == 200
     end = time.monotonic() + 20                  # each web process reads a changed setting within its refresh interval
+    one = {"files": [], "uploads": [{"size": 1, "extension": "txt"}]}
     while time.monotonic() < end and ada_c.post(f"/chat/conversations/{cid}/files/check",
-                                                json={"files": [], "uploads": 1, "upload_bytes": 1}).status_code != 403:
+                                                json=one).status_code != 403:
         time.sleep(1)
     page.reload()
     _open_conversation(page, cid)

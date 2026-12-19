@@ -457,11 +457,16 @@ def send_message(conversation_id: uuid.UUID, body: NewMessage, request: Request,
     return {"message": chat.messages_out(db, current_user, [msg])[0], "made": posted.made}
 
 
+class UploadInfo(BaseModel):
+    """A file from the computer, by what the upload judges it by: its size, and the part of its name after the last
+    dot (the vault's allowed file types). No name goes to the check."""
+    size: int = Field(ge=0, le=2 ** 53)
+    extension: str = Field(default="", max_length=40)
+
+
 class FilesCheck(BaseModel):
     files: List[FileRef] = Field(default_factory=list, max_length=60)
-    # Files from the computer, by number and size only: no name goes to the check.
-    uploads: int = Field(default=0, ge=0, le=60)
-    upload_bytes: int = Field(default=0, ge=0, le=2 ** 53)
+    uploads: List[UploadInfo] = Field(default_factory=list, max_length=60)
 
 
 @router.post("/chat/conversations/{conversation_id}/files/check")
@@ -473,7 +478,7 @@ def check_files(conversation_id: uuid.UUID, body: FilesCheck, current_user: User
     _charge(current_user, chat.SEND_LIMIT)
     try:
         chat.check_files(db, current_user, conversation_id, [(f.vault_id, f.file_id) for f in body.files],
-                         uploads=body.uploads, upload_bytes=body.upload_bytes)
+                         uploads=[(u.size, u.extension) for u in body.uploads])
     except chat.ChatError as exc:
         _raise(exc)
     return {"ok": True}

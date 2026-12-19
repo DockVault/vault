@@ -2200,7 +2200,9 @@
                 method: 'POST',
                 body: JSON.stringify({
                     files: chips.filter((f) => !f.local).map((f) => ({ vault_id: f.vault_id, file_id: f.file_id })),
-                    uploads: ups.length, upload_bytes: ups.reduce((n, f) => n + (f.size || 0), 0),
+                    // Of a file from this computer only its size and the part of its name after the last dot.
+                    uploads: ups.map((f) => ({ size: f.size || 0,
+                        extension: (f.name || '').includes('.') ? f.name.split('.').pop().toLowerCase() : '' })),
                 }),
             });
         } catch (e) {

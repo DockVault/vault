@@ -327,7 +327,7 @@ def test_the_check_refusing_uploads_nothing_and_the_chips_say_why(page: Page, pe
     why, end = None, time.monotonic() + 20      # each web process reads a changed setting within its refresh interval
     while time.monotonic() < end:
         r = ada.post(f"/chat/conversations/{room['general_id']}/files/check",
-                     json={"files": [], "uploads": 1, "upload_bytes": 13})
+                     json={"files": [], "uploads": [{"size": 13, "extension": "txt"}]})
         if r.status_code == 403:
             why = r.json()["detail"]
             break
@@ -344,6 +344,52 @@ def test_the_check_refusing_uploads_nothing_and_the_chips_say_why(page: Page, pe
     assert _files_seen(bob, room, "the plan") is None
     assert text.input_value() == "the plan"                                 # the message is still there to send
     assert [e for e in errors if "403" not in e] == []                      # the browser's line for the refusal
+
+
+@pytest.fixture
+def file_types_back(admin):
+    before = admin.get("/settings").json().get("allowed_file_types")
+    yield
+    admin.put("/settings", json={"allowed_file_types": before if before is not None else []})
+
+
+def test_a_file_of_a_type_the_vault_refuses_is_refused_at_send_with_nothing_uploaded(page: Page, people, admin, errors,
+                                                                                      file_types_back):
+    """Only PDFs are allowed: a .txt dropped in a channel is refused at Send in the upload's words, before the
+    channel's vault is made or any file uploaded. The page tells the check each file's extension, never its name."""
+    ada, ada_u = people("ada")
+    bob, bob_u = people("bob")
+    room = _room(ada, bob_u, unique("Shrike deal"))
+    _ok(admin.put("/settings", json={"allowed_file_types": ["pdf"]}))
+    why = "File type '.txt' is not permitted here. Allowed: .pdf."
+    asked, end = None, time.monotonic() + 20
+    while time.monotonic() < end and asked != why:
+        r = ada.post(f"/chat/conversations/{room['general_id']}/files/check",
+                     json={"files": [], "uploads": [{"size": 13, "extension": "txt"}]})
+        asked = r.json().get("detail") if r.status_code == 400 else None
+        if asked != why:
+            time.sleep(1)
+    assert asked == why, "the setting did not reach the web process"
+    page.set_viewport_size({"width": 1440, "height": 900})
+    _login(page, ada_u)
+    _open_room(page, room["name"])
+    checks = []
+    page.on("request", lambda r: checks.append(r.post_data_json) if r.url.split("?", 1)[0].endswith(
+        "/files/check") else None)
+    seen = _requests(page)
+    assert page.evaluate(DROP, ["plan.txt"])["drop"]
+    chip = page.locator("#rooms-section .chat-chip", has_text="plan.txt")
+    expect(chip).to_be_visible()
+    text = page.locator("#rooms-section .chat-input")
+    text.fill("the plan")
+    text.press("Enter")
+    expect(chip.locator(".chat-chip-why")).to_have_text(why)
+    page.wait_for_timeout(800)
+    assert seen == ["check"], seen                                          # nothing uploaded, made or posted
+    assert checks == [{"files": [], "uploads": [{"size": 13, "extension": "txt"}]}], checks
+    assert _channel_vault_of(ada, room) is None
+    assert _files_seen(bob, room, "the plan") is None
+    assert [e for e in errors if "400" not in e] == []                      # the browser's line for the refusal
 
 
 def test_a_message_that_fails_after_its_upload_is_sent_again_without_uploading(page: Page, people, errors):
