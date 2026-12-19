@@ -18,11 +18,11 @@ again):
 - ``vault_limit``: NULL follows ``max_vaults_per_user`` (0 there: no limit), -1 no limit, N >= 0 vaults the person
   owns. Asked at every create of a vault the person will own (POST /vaults, an upload link's drop vault) and asked
   again in the insert's transaction, under the person's turn (take_vault_turn), so that two creates at once cannot
-  pass it together. Under the personal profile the drop vault of a live upload link (not revoked, expired or used
-  up: live_link) does not count toward it, and counts again once its link ends (drop_vaults_counted): what the link
-  receives counts toward the storage limit there, as everything stored in the person's vaults does. A link's create
-  there is refused only to a person already past the count (more vaults counted than it), early and again under the
-  turn, so links ended one after another cannot add vaults past it. The person's main vault (app/core/default_vault.py)
+  pass it together. Under the personal profile the drop vault of an upload link does not count toward it, live or
+  ended (drop_vaults_counted): what the link receives counts toward the storage limit there, as everything stored in
+  the person's vaults does, and an ended link's vault is deleted once nothing is left in it
+  (app/core/emptied_link_vaults.py). A link's create there is refused only to a person already past the count (more
+  vaults counted than it), early and again under the turn. The person's main vault (app/core/default_vault.py)
   does not count, being the one vault the system gives everybody; under the personal profile it is the person's
   one vault and counts (main_vault_counted).
 - Under the personal profile neither the main vault nor an upload link's vault sets anything aside from the person's
@@ -241,32 +241,17 @@ def temporary(actor) -> bool:
     return bool(getattr(actor, "_is_temp_session", False))
 
 
-def vaults_refusal(cap: int, owned: int, *, own_value: bool, actor=None, ended: int = 0) -> str:
+def vaults_refusal(cap: int, owned: int, *, own_value: bool, actor=None) -> str:
     """The refusal of a vault past the vault count. The deployment's default keeps the words it always had. A
-    temporary credential (``actor``) is told no number (NO_MORE_VAULTS_HERE). ``ended``: how many of the vaults
-    counted hold what upload links that have ended received (ended_link_vaults, never above 0 but under the personal
-    profile); the Vaults page does not list them, so the refusal says how many and where to delete one
-    (ended_links_words)."""
+    temporary credential (``actor``) is told no number (NO_MORE_VAULTS_HERE). Every vault it counts is one the Vaults
+    page lists: under the personal profile no upload link's vault is counted (owned_vaults), and elsewhere a link's
+    vault counts as any vault does."""
     if temporary(actor):
         return NO_MORE_VAULTS_HERE
     if not own_value:
-        said = (f"You have reached the maximum of {cap} vault(s) per account. "
+        return (f"You have reached the maximum of {cap} vault(s) per account. "
                 f"Delete a vault or ask an administrator to raise the limit.")
-    else:
-        said = f"You have reached your limit of {cap} vault(s): you own {owned}. Delete a vault to make another."
-    return said + ended_links_words(ended)
-
-
-def ended_links_words(ended: int) -> str:
-    """What a refusal of the vault count adds when ``ended`` of the vaults counted hold what upload links that have
-    ended received (nothing for 0): how many, and that Upload links opens them (Open vault), where each is deleted."""
-    if ended <= 0:
-        return ""
-    if ended == 1:
-        return (" 1 of your vaults holds what an upload link that has ended received: open Upload links and choose "
-                "Open vault to delete it.")
-    return (f" {ended} of your vaults hold what upload links that have ended received: open Upload links and choose "
-            f"Open vault to delete one.")
+    return f"You have reached your limit of {cap} vault(s): you own {owned}. Delete a vault to make another."
 
 
 # What anyone but a vault's owner (a member, an upload link's sender) is told of a file larger than the owner's file
@@ -679,11 +664,12 @@ def entitlements(db, user, *, blob: Optional[dict] = None) -> dict:
 
 def drop_vaults_counted() -> bool:
     """Whether an upload link's drop vault (the vault a ``receivers`` row wraps, one to one, for its life) counts
-    toward its owner's vault count while its link is live, and its create asks the count as any vault's does. Under
-    the personal profile it does not: what the link receives counts toward the storage limit, which stored bytes count
-    there (deployment_profile, STORED pinned on), and its size sets nothing aside from it (unreserved); its vault
-    counts again once the link ends (owned_vaults), and the link's create is refused only to a person already past
-    the count. Elsewhere it counts, as any vault the person owns."""
+    toward its owner's vault count, and its create asks the count as any vault's does. Under the personal profile it
+    does not, while its link is live or after it ends: what the link receives counts toward the storage limit, which
+    stored bytes count there (deployment_profile, STORED pinned on), and its size sets nothing aside from it
+    (unreserved); once the link has ended and nothing is left in its vault, the vault is deleted with the link
+    (app/core/emptied_link_vaults.py). The link's create there is refused only to a person already past the count.
+    Elsewhere it counts, as any vault the person owns."""
     from app.core import deployment_profile
     return not deployment_profile.is_personal()
 
@@ -691,8 +677,9 @@ def drop_vaults_counted() -> bool:
 def live_link(now=None) -> tuple:
     """The conditions on ``receivers`` of an upload link that is live: not revoked, not expired, not used up. A paused
     link is live: it keeps its vault and its size. The links the cap on active links counts
-    (api_server._receiver_active_count), and those whose drop vaults owned_vaults leaves out under the personal
-    profile. ``now``: naive UTC, as the rows keep it (default the current time)."""
+    (api_server._receiver_active_count); a link that is not live has ended, and its vault is deleted once nothing is
+    left in it, where what links receive is kept after they end (app/core/emptied_link_vaults.py). ``now``: naive
+    UTC, as the rows keep it (default the current time)."""
     from datetime import datetime
     from sqlalchemy import or_
     from app.core.models import Receiver
@@ -712,34 +699,20 @@ def main_vault_counted() -> bool:
 def owned_vaults(db, owner_id) -> int:
     """How many active vaults ``owner_id`` owns that count toward their vault count: every one but their main
     vault (app/core/default_vault.py), the one the system gives everybody; under the personal profile, where the main
-    vault is the person's one vault and counts (main_vault_counted), every one but the drop vault of a live upload
-    link (drop_vaults_counted, live_link). The vault of a link revoked, expired or used up counts again. The vaults
-    left out are about the cap on active links: two creates at once can pass it together (it is asked before the
-    owner's turn); a link's vault and its row are written in one transaction, so no drop vault stands without the
-    row that leaves it out."""
+    vault is the person's one vault and counts (main_vault_counted), every one but the drop vaults of their upload
+    links (drop_vaults_counted), whether the link is live or has ended. So every vault counted is one the Vaults page
+    lists (it leaves out a link's vault: Upload links opens it), and a refusal of the count never asks the person to
+    delete a vault they cannot see there. The cap on active links bounds the live links, and an ended link's vault
+    goes once nothing is left in it (app/core/emptied_link_vaults.py). A link's vault and its row are written in one
+    transaction, so no drop vault stands without the row that leaves it out."""
     from sqlalchemy import exists, select
     from app.core.models import DefaultVault, Receiver, Vault
     query = db.query(Vault).filter(Vault.owner_id == owner_id, Vault.is_active == True)  # noqa: E712
     if main_vault_counted():
-        query = query.filter(~exists().where(Receiver.vault_id == Vault.id, *live_link()))
+        query = query.filter(~exists().where(Receiver.vault_id == Vault.id))
     else:
         query = query.filter(~Vault.id.in_(select(DefaultVault.vault_id)))
     return query.count()
-
-
-def ended_link_vaults(db, owner_id) -> int:
-    """How many of the vaults owned_vaults counts for ``owner_id`` hold what an upload link that has ended (revoked,
-    expired or used up) received: under the personal profile only, where a live link's vault is not counted and an
-    ended one's is again; elsewhere every vault counts alike and this is 0, asked of nothing. A refusal of the count
-    says it (vaults_refusal), since the Vaults page does not list a link's vault (Upload links does)."""
-    if drop_vaults_counted():
-        return 0
-    from sqlalchemy import exists
-    from app.core.models import Receiver, Vault
-    return (db.query(Vault).filter(Vault.owner_id == owner_id, Vault.is_active == True,  # noqa: E712
-                                   exists().where(Receiver.vault_id == Vault.id),
-                                   ~exists().where(Receiver.vault_id == Vault.id, *live_link()))
-            .count())
 
 
 def unreserved() -> bool:
@@ -915,7 +888,7 @@ def recheck_vault_count(db, owner, limits, *, past: bool = False) -> Optional[st
     back, the turn let go), else None. ``limits``: the owner's Limits, or a callable that works them out, called
     once the turn is taken, so a default saved while the create waited for it is the one that holds. ``past``: refused
     only when the owner is past the count (more vaults counted than it), not at it: an upload link's drop vault under
-    the personal profile, which does not count while its link is live (drop_vaults_counted)."""
+    the personal profile, which does not count (drop_vaults_counted)."""
     take_vault_turn(db, owner.id)
     if callable(limits):
         limits = limits()
@@ -923,10 +896,9 @@ def recheck_vault_count(db, owner, limits, *, past: bool = False) -> Optional[st
         return None
     owned = owned_vaults(db, owner.id)
     if (owned > limits.vaults) if past else (owned >= limits.vaults):
-        ended = ended_link_vaults(db, owner.id)
         db.rollback()
         return vaults_refusal(limits.vaults, owned, own_value=getattr(owner, "vault_limit", None) is not None,
-                              actor=owner, ended=ended)
+                              actor=owner)
     return None
 
 

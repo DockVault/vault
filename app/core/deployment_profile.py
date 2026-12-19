@@ -22,8 +22,9 @@ any endpoint, on either surface:
 - each person's default limits: STORAGE_GB of storage, VAULTS vaults, FILE_SIZE_MB per file (0: no limit of its own,
   so the deployment's MAX_FILE_SIZE_MB), with the storage limit counting what a person's vaults store
   (``storage_counts_stored_bytes``), so a lowered limit stops new uploads; the host command's ``set-limits ... default``
-  returns a person to them. The vault of a live upload link does not count toward a person's vaults, and counts again
-  once the link ends (app/core/account_limits.py, drop_vaults_counted). Neither it nor the person's main vault sets
+  returns a person to them. The vault of an upload link does not count toward a person's vaults, live or ended
+  (app/core/account_limits.py, drop_vaults_counted): once the link has ended and nothing is left in it, it is deleted
+  with the link (app/core/emptied_link_vaults.py). Neither it nor the person's main vault sets
   anything aside from their storage (account_limits.unreserved): what they store counts toward the storage limit as
   it arrives, the main vault's size is the storage limit and a link's its total, never above it;
 - no secure rooms and no calls (REGISTERED): both need a workspace of one's own, and the people of one of these

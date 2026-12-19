@@ -16591,16 +16591,27 @@ async function runMoveToVault() {
     const srcPw = _vaultPasswordFor(srcVault.id);
     if (srcPw) headers['X-Vault-Password'] = srcPw;
     let ok = 0;
+    let gone = false;
     const failures = [];
     for (const f of targets) {
         try {
-            await _pasteOne(f.name, `/vaults/${srcVault.id}/files/${f.id}/move`, { dest_vault_id: destId, dest_folder_id: null }, headers);
+            const out = await _pasteOne(f.name, `/vaults/${srcVault.id}/files/${f.id}/move`,
+                { dest_vault_id: destId, dest_folder_id: null }, headers);
             ok++;
+            // The last of an ended upload link's files moved out: the server deleted its vault, and the link with it.
+            if (out && out.source_vault_deleted) { gone = true; break; }
         } catch (e) {
             failures.push(`${f.name}: ${(e && e.message) || 'failed'}`);
         }
     }
     btn.disabled = false;
+    if (gone) {
+        closeModal();
+        if (state.selectedFileIds) state.selectedFileIds.clear();
+        showSuccess(`Moved ${ok} file${ok === 1 ? '' : 's'}. ` + LINK_VAULT_DELETED);
+        closeVault();
+        return;
+    }
     if (failures.length && err) { err.textContent = `Could not move ${failures.length}: ${failures.slice(0, 3).join('; ')}`; err.hidden = false; }
     else closeModal();
     if (ok) showSuccess(`Moved ${ok} file${ok === 1 ? '' : 's'}`);
@@ -16767,7 +16778,17 @@ async function bulkDeleteFiles() {
     let failed = 0;
     for (const item of items) {
         const kind = item.type === 'folder' ? 'folders' : 'files';
-        try { await apiRequest(`/vaults/${state.currentVault.id}/${kind}/${item.id}/delete`, { method: 'POST', headers }); }
+        try {
+            const out = await apiRequest(`/vaults/${state.currentVault.id}/${kind}/${item.id}/delete`,
+                { method: 'POST', headers });
+            // The last of an ended upload link's files: the server deleted its vault, and the link with it.
+            if (out && out.vault_deleted) {
+                state.selectedFileIds.clear();
+                showSuccess('Deleted. ' + LINK_VAULT_DELETED);
+                closeVault();
+                return;
+            }
+        }
         catch (_) { failed++; }
     }
     state.selectedFileIds.clear();
@@ -20885,7 +20906,9 @@ async function deleteVaultItem(itemId, itemName, type) {
         const path = type === 'folder'
             ? `/vaults/${state.currentVault.id}/folders/${itemId}/delete`
             : `/vaults/${state.currentVault.id}/files/${itemId}/delete`;
-        await apiRequest(path, { method: 'POST', headers });
+        const out = await apiRequest(path, { method: 'POST', headers });
+        // The last of an ended upload link's files: the server deleted its vault, and the link with it.
+        if (out && out.vault_deleted) { showSuccess('Deleted. ' + LINK_VAULT_DELETED); closeVault(); return; }
 
         showSuccess('Deleted successfully');
 
@@ -26880,26 +26903,27 @@ async function pauseReceiver(id, paused) {
     catch (e) { showError((e && e.message) || 'Could not update the upload link'); }
 }
 
-// Whether an upload link's vault counts toward its owner's vaults only once the link has ended (revoked, expired or
-// used up): under the personal profile, which GET /receiver-policy says as drop_vaults_counted false (the server's
-// rule, app/core/account_limits.py). A server that does not say so counts every link's vault alike, as before.
-function _linkVaultCountedOnceEnded() {
-    return !!(state._receiverPolicy && state._receiverPolicy.drop_vaults_counted === false);
-}
-
 // What revoking an upload link does to the files it received, as both confirmations say it (``owner``: its owner's,
 // else the administration's). Where the deployment keeps what a link received a number of days after the link ends
 // (``keep``: GET /receiver-policy's keep_days_after_close, or GET /settings' receiver_keep_days_after_close), revoking
 // ends the link now: its files are deleted that many days from now, and its owner is reminded before
-// (app/core/upload_link_deadlines.py, app/core/expiry_reminders.py). Elsewhere they stay in the link's vault.
+// (app/core/upload_link_deadlines.py, app/core/expiry_reminders.py); once nothing is left in the link's vault, the
+// vault is deleted, and the link with it, at once when it holds nothing already (app/core/emptied_link_vaults.py).
+// Elsewhere the files stay in the link's vault.
 function _revokedFilesWords(keep, owner) {
     const days = Number(keep);
     if (!(Number.isFinite(days) && days > 0)) {
         return owner ? 'The files already received stay in its vault.' : 'Received files stay in its vault.';
     }
     return 'The files it received are kept ' + days + (days === 1 ? ' day' : ' days') + ' from now, then deleted. '
-        + (owner ? 'You are' : 'Its owner is') + ' reminded 3 days and 1 day before.';
+        + (owner ? 'You are' : 'Its owner is') + ' reminded 3 days and 1 day before. Once nothing is left in its '
+        + 'vault, the vault is deleted, and the link with it.';
 }
+
+// What the page says when the server deleted an upload link's vault, and the link with it, because the link had ended
+// and nothing was left in the vault (a revoke's, a delete's or a move's answer: vault_deleted, source_vault_deleted).
+const LINK_VAULT_DELETED = 'The upload link had ended and nothing was left in its vault, so the vault was deleted, '
+    + 'and the link with it.';
 
 async function revokeReceiver(id) {
     if (!state._receiverPolicy) { await refreshReceiverAvailability(); }
@@ -26907,11 +26931,14 @@ async function revokeReceiver(id) {
     // Kept that many days only: Move to my vault keeps them, where the person has a main vault to move them into.
     const move = Number(keep) > 0 && typeof _rcMainVault !== 'undefined' && _rcMainVault
         ? ' To keep them, press Move to my vault first.' : '';
-    const counts = _linkVaultCountedOnceEnded() ? ' Its vault then counts as one of your vaults.' : '';
     const ok = await showConfirm('Revoke this upload link? It stops accepting uploads. '
-        + _revokedFilesWords(keep, true) + move + counts);
+        + _revokedFilesWords(keep, true) + move);
     if (!ok) return;
-    try { await apiRequest('/receivers/' + id + '/revoke', { method: 'POST' }); showSuccess('Upload link revoked'); await loadMyReceivers(); }
+    try {
+        const out = await apiRequest('/receivers/' + id + '/revoke', { method: 'POST' });
+        showSuccess(out && out.vault_deleted ? 'Upload link revoked. ' + LINK_VAULT_DELETED : 'Upload link revoked');
+        await loadMyReceivers();
+    }
     catch (e) { showError((e && e.message) || 'Could not revoke the upload link'); }
 }
 
@@ -26987,6 +27014,8 @@ function _rcShowMoveResult(r, out) {
     const open = out.status === 'active' || out.status === 'paused';
     if (open) body.appendChild(_el('p', 'text-secondary text-sm mt-md', 'The link still takes uploads. End it if you '
         + 'need no more files through it.'));
+    if (out.vault_deleted) body.appendChild(_el('p', 'text-secondary text-sm mt-md rc-move-vault-deleted',
+        LINK_VAULT_DELETED));
     const actions = _el('div', 'flex gap-sm mt-md rc-move-actions');
     if (out.folder_id && moved.length) {
         const see = _el('button', 'btn btn-primary btn-sm', 'Open the folder'); see.type = 'button';
@@ -27445,16 +27474,18 @@ function renderAdminReceivers(data) {
 
 // The administration's revoke of someone's upload link. The administration does not read GET /receiver-policy (a
 // person's own route): GET /settings says how many days what a link received is kept after it ends
-// (receiver_keep_days_after_close), and under the personal profile (deployment_profile, limitsFromHost) the link's
-// vault counts toward its owner's vaults once the link ends; the confirmation says both.
+// (receiver_keep_days_after_close), which the confirmation says, with what then happens to the link's vault.
 async function adminRevokeReceiver(id) {
     await settingsKnown();
     const keep = (currentSettings || {}).receiver_keep_days_after_close;
-    const counts = limitsFromHost() ? " Its vault then counts as one of its owner's vaults." : '';
     const ok = await showConfirm('Revoke this upload link? It stops accepting uploads. '
-        + _revokedFilesWords(keep, false) + counts);
+        + _revokedFilesWords(keep, false));
     if (!ok) return;
-    try { await apiRequest('/admin/receivers/' + id + '/revoke', { method: 'POST' }); showSuccess('Upload link revoked'); await loadAdminReceivers(); }
+    try {
+        const out = await apiRequest('/admin/receivers/' + id + '/revoke', { method: 'POST' });
+        showSuccess(out && out.vault_deleted ? 'Upload link revoked. ' + LINK_VAULT_DELETED : 'Upload link revoked');
+        await loadAdminReceivers();
+    }
     catch (e) { showError((e && e.message) || 'Could not revoke the upload link'); }
 }
 

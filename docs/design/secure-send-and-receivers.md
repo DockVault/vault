@@ -535,7 +535,9 @@ is stored.
   and makes nothing (`tests/test_upload_link_move_to_main_vault_pg.py`).
 - **Audit.** A `file_move` row for each file moved (with `receiver_id`), and a
   `receiver_moved_to_main_vault` row for each press (how many moved and not, the folder; `failure` when a
-  file was not moved). The link itself is not changed; the answer gives its `status`.
+  file was not moved). The link itself is not changed; the answer gives its `status`. A link that has ended whose
+  vault the move empties goes with its vault at once, where what links receive is kept after they end (§5.2), and
+  the answer says so (`vault_deleted`); a live link keeps its vault, empty or not.
 - **The page.** Each link on the Upload links page (its card and its row in the Links table) has *Move to
   my vault* while the person has a main vault (`MainVault.main()` answers `available`), and none
   otherwise. After a move a dialog says how many files moved and where, names each file not moved with
@@ -702,6 +704,28 @@ its owner's and the administration's alike: the files it received are kept that 
 with the reminders; the owner's adds that Move to my vault keeps them, where the person has a main vault (without the
 setting, that they stay in the link's vault). The personal profile also holds a person to 5 active links
 (`public_receiver_user_cap`).
+
+**An ended link's vault goes once nothing is left in it (from 0.40.0).** With `receiver_keep_days_after_close` set,
+the vault of a link that has ended (revoked, expired or used up; a paused link is live) is deleted at once, with its
+folders and the link, as soon as it holds no file and no upload in progress (`app/core/emptied_link_vaults.py`): the
+link's row names its vault for the link's whole life and the database deletes it with the vault, as when the owner
+deletes the vault. It is deleted as every vault is (`VaultService.delete_vaults_rows_at_once`, then its directory),
+with a `vault_deleted` audit row carrying the link's id and the reason `upload_link_emptied`, in the same
+transaction. Asked by what ends a link or takes what is left out of its vault, once its own work has committed:
+revoking (the owner's and the administration's; a link whose vault holds nothing goes as it is revoked), Move to my
+vault (§3.3a), deleting a file or a folder of the vault, moving a file out of it; their answers say so
+(`vault_deleted`, `source_vault_deleted` for a move), and the web app leaves the vault, saying why. And by the
+expiry sweep after each run, for every ended link whose vault holds nothing: the run that deletes the last of a
+link's files deletes its vault; a vault emptied another way (SFTP, a link that expired with nothing in it, an upload
+refused as its link ended) goes at the next run. With file expiry switched off the sweep deletes none. A vault a
+legal hold keeps anything of is never deleted (the database refuses it too), and nothing is deleted without the
+setting (the standard profile's default: an ended link's vault stays until its owner deletes it). What the vault
+holds is counted under its row lock (`FOR UPDATE`, read fresh), so a file stored into it meanwhile (an upload, a
+copy or a move into it, each of which takes that lock as its row is written) is either counted, keeping the vault,
+or refused, the vault gone (`tests/test_emptied_upload_link_vaults_pg.py`). Under the personal profile no link's
+vault counts toward the person's one vault, live or ended (`account_limits.owned_vaults`): every vault the count
+counts is one the Vaults page lists, so a refusal of it never asks the person to delete a vault they cannot see
+there.
 
 ### 5.3 The scan hook — a stream, never a file
 

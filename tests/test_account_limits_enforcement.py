@@ -377,16 +377,11 @@ def test_under_the_personal_profile_a_vault_that_took_the_whole_1_gib_still_leav
 # The count's sentence under the personal profile (one vault, the deployment's default), for a link as for a vault.
 ONE_VAULT_REACHED = ("You have reached the maximum of 1 vault(s) per account. Delete a vault or ask an administrator "
                      "to raise the limit.")
-# What it adds there when vaults of upload links that have ended are among those counted: the Vaults page does not
-# list them, so it says how many and where to delete one.
-ONE_ENDED = (" 1 of your vaults holds what an upload link that has ended received: open Upload links and choose Open "
-             "vault to delete it.")
-TWO_ENDED = (" 2 of your vaults hold what upload links that have ended received: open Upload links and choose Open "
-             "vault to delete one.")
 
 
 def _revoke(w, user_id, receiver_id):
-    """POST /receivers/{id}/revoke, the real route: the link stops, its vault and what it received stay."""
+    """POST /receivers/{id}/revoke, the real route: the link stops; its vault stays while it holds anything (under the
+    personal profile an ended link's vault that holds nothing goes with the link: app/core/emptied_link_vaults.py)."""
     with w.factory() as db:
         user = db.get(m.User, user_id)
         return run_coroutine(_raw(api.revoke_receiver)(receiver_id=uuid.UUID(str(receiver_id)), request=_request(),
@@ -421,31 +416,39 @@ def _counted(w, user_id):
         return al.use(db, db.get(m.User, user_id))["vaults"]
 
 
+def _holding(w, user_id, made):
+    """A file stored into the vault of the link ``made`` (its create's answer), so that its vault stays once the link
+    ends; returns the vault's id."""
+    with w.factory() as db:
+        vault_id = db.get(m.Receiver, uuid.UUID(str(made["id"]))).vault_id
+    _store(w, vault_id, user_id, KIB)
+    return vault_id
+
+
 @pytest.mark.parametrize("how", ["revoked", "expired", "used up"])
-def test_under_the_personal_profile_an_ended_links_vault_counts_again_and_refuses_the_next_link(people, monkeypatch,
-                                                                                                how):
-    """With her one vault, mia makes an upload link, whose vault does not count while the link is live. The link
-    ends (revoked, expired or used up), and its vault, which stays with what it received, counts again: she owns
-    more vaults than her one, so her next link is refused by the count (409) with the count's sentence, as a second
-    ordinary vault is, and nothing is made. The sentence adds that 1 of her vaults holds what an ended link received,
-    and where to delete it: the Vaults page does not list it."""
+def test_under_the_personal_profile_an_ended_links_vault_is_not_counted_and_the_next_link_is_made(people,
+                                                                                                 monkeypatch, how):
+    """With her one vault, mia makes an upload link, which receives a file. The link ends (revoked, expired or used
+    up), and its vault stays with what it received, not counted, as while the link was live: she owns one vault
+    counted, her next link is made, and a second ordinary vault is refused with the count's sentence alone, which asks
+    her to delete a vault the Vaults page lists."""
     tag = _personal_links(people.w, monkeypatch, people.mia)
     _create_sized(people.w, people.mia, 0.5)
     made = _create_link(people.w, people.mia, tag)
+    kept = _holding(people.w, people.mia, made)
     assert _counted(people.w, people.mia) == 1
     _end_link(people.w, people.mia, made, how)
-    assert _counted(people.w, people.mia) == 2
-    assert _refused_link(people.w, people.mia, tag) == (409, ONE_VAULT_REACHED + ONE_ENDED)
+    assert _counted(people.w, people.mia) == 1 and _rows(people.w, "vaults", id=kept)
+    assert _create_link(people.w, people.mia, tag)["token"]
     with pytest.raises(api.HTTPException) as second:
         _create_sized(people.w, people.mia, 0.1, "A second")
-    assert (second.value.status_code, second.value.detail) == (409, ONE_VAULT_REACHED + ONE_ENDED)
-    assert len(_rows(people.w, "vaults", owner_id=people.mia)) == 2 and len(_rows(people.w, "receivers")) == 1
+    assert (second.value.status_code, second.value.detail) == (409, ONE_VAULT_REACHED)
+    assert len(_rows(people.w, "vaults", owner_id=people.mia)) == 3 and len(_rows(people.w, "receivers")) == 2
 
 
 def test_under_the_personal_profile_a_paused_links_vault_is_still_not_counted(people, monkeypatch):
-    """A paused link is live (it keeps its vault and its size, as the cap on active links counts it): its vault still
-    does not count, the next link is made, and a second ordinary vault is still refused, with the count's sentence
-    alone (no link has ended)."""
+    """A paused link is live (it keeps its vault and its size, as the cap on active links counts it): its vault does
+    not count, the next link is made, and a second ordinary vault is still refused, with the count's sentence."""
     tag = _personal_links(people.w, monkeypatch, people.mia)
     _create_sized(people.w, people.mia, 0.5)
     _end_link(people.w, people.mia, _create_link(people.w, people.mia, tag), "paused")
@@ -458,38 +461,38 @@ def test_under_the_personal_profile_a_paused_links_vault_is_still_not_counted(pe
 
 
 @pytest.mark.parametrize("vaults_first", [1, 0])
-def test_under_the_personal_profile_making_and_revoking_links_stops_once_past_the_one_vault(people, monkeypatch,
-                                                                                            vaults_first):
-    """Make a link, revoke it, make another: each revoked link's vault stays and counts again, so the loop gives no
-    vault past the one beside the live links. With her one vault, the second link is refused; with none, the first
-    revoked link's vault is her one, the second link is made (she is at her limit, not past it), and the third is
-    refused. The cap on active links frees each revoked one, so it is not what stops the loop."""
+def test_under_the_personal_profile_making_and_revoking_links_leaves_no_vault_of_them(people, monkeypatch,
+                                                                                     vaults_first):
+    """Make a link, revoke it, make another: each revoked link's vault held nothing, so it went with the link as the
+    link was revoked (app/core/emptied_link_vaults.py). Three rounds leave no vault or link of them, the count counts
+    her own vaults only (one, or none), and a fourth link is made."""
     tag = _personal_links(people.w, monkeypatch, people.mia)
     if vaults_first:
         _create_sized(people.w, people.mia, 0.5)
-    for _ in range(2 - vaults_first):
-        _revoke(people.w, people.mia, _create_link(people.w, people.mia, tag)["id"])
+    for _ in range(3):
+        assert _revoke(people.w, people.mia, _create_link(people.w, people.mia, tag)["id"])["vault_deleted"] is True
     with people.w.factory() as db:
         assert api._receiver_active_count(db, people.mia) == 0
-    assert _counted(people.w, people.mia) == 2
-    assert _refused_link(people.w, people.mia, tag) == (409, ONE_VAULT_REACHED + (ONE_ENDED if vaults_first
-                                                                                   else TWO_ENDED))
-    assert len(_rows(people.w, "vaults", owner_id=people.mia)) == 2
-    assert len(_rows(people.w, "receivers")) == 2 - vaults_first
+    assert _counted(people.w, people.mia) == vaults_first
+    assert len(_rows(people.w, "vaults", owner_id=people.mia)) == vaults_first and _rows(people.w, "receivers") == []
+    assert _create_link(people.w, people.mia, tag)["token"]
 
 
 def test_under_the_personal_profile_a_links_count_is_asked_again_in_the_owners_turn(people, monkeypatch):
     """The early answer let through (two creates at once both pass it): the count asked again under the owner's turn,
-    just before the drop vault is added, refuses a person past their one vault (409), with the clause on the ended
-    link's vault, and no vault or link is made. tests/test_account_limits_pg.py runs two creates of ordinary vaults at
-    once on PostgreSQL under the standard profile; no PostgreSQL run covers a link's create under the personal
-    profile."""
+    just before the drop vault is added, refuses a person past their vault count (409), here one whose own count was
+    lowered below the two vaults she owns, and no vault or link is made. tests/test_account_limits_pg.py runs two
+    creates of ordinary vaults at once on PostgreSQL under the standard profile; no PostgreSQL run covers a link's
+    create under the personal profile."""
     tag = _personal_links(people.w, monkeypatch, people.mia)
-    _create_sized(people.w, people.mia, 0.5)
-    _revoke(people.w, people.mia, _create_link(people.w, people.mia, tag)["id"])
+    _own(people.w, people.mia, vault_limit=2)
+    _create_sized(people.w, people.mia, 0.4)
+    _create_sized(people.w, people.mia, 0.4, "Another")
+    _own(people.w, people.mia, vault_limit=1)
     monkeypatch.setattr(api, "_enforce_vault_count", lambda *a, **k: None)
-    assert _refused_link(people.w, people.mia, tag) == (409, ONE_VAULT_REACHED + ONE_ENDED)
-    assert len(_rows(people.w, "vaults", owner_id=people.mia)) == 2 and len(_rows(people.w, "receivers")) == 1
+    assert _refused_link(people.w, people.mia, tag) == (
+        409, "You have reached your limit of 1 vault(s): you own 2. Delete a vault to make another.")
+    assert len(_rows(people.w, "vaults", owner_id=people.mia)) == 2 and _rows(people.w, "receivers") == []
 
 
 def _vaults_listed(w, user_id):
@@ -504,66 +507,60 @@ def _vaults_listed(w, user_id):
     return {str(v["id"]): bool(v.get("is_receiver")) for v in items}
 
 
-def test_under_the_personal_profile_the_refusal_says_where_the_vault_of_an_ended_link_is(people, monkeypatch):
-    """mia has her one vault and an upload link, which expires. Her next link is refused, and the Vaults page would
-    show her only her own vault (the link's is marked is_receiver, which Upload links lists with Open vault), so
-    "Delete a vault" alone leads her to delete her own, with her files, and still make no vault. The refusal says
-    that 1 of her vaults holds what an ended link received and where to delete it. Deleting that one, her next link
-    is made, and her own vault and its files stay."""
+def test_under_the_personal_profile_the_vaults_counted_are_the_ones_the_vaults_page_lists(people, monkeypatch):
+    """mia has her one vault, a live upload link and one that has ended with a file in its vault. GET /vaults marks
+    both links' vaults is_receiver (the Vaults page leaves them out; Upload links opens them), and the count counts
+    exactly her vaults it does not mark: "Delete a vault" in a refusal points at a vault she sees there."""
     tag = _personal_links(people.w, monkeypatch, people.mia)
     mine = str(_create_sized(people.w, people.mia, 0.5).id)
-    first = _create_link(people.w, people.mia, tag)
-    _end_link(people.w, people.mia, first, "expired")
-    assert _refused_link(people.w, people.mia, tag) == (409, ONE_VAULT_REACHED + ONE_ENDED)
-    with people.w.factory() as db:
-        listed = run_coroutine(_raw(api.list_receivers)(current_user=db.get(m.User, people.mia), db=db))
-    [ended] = listed["receivers"]
-    assert ended["status"] == "expired"
-    assert {k: v for k, v in _vaults_listed(people.w, people.mia).items() if k in (mine, ended["vault_id"])} == {
-        mine: False, ended["vault_id"]: True}
-    with people.w.factory() as db:
-        vs.VaultService(db, PermissionService(db)).delete_vault_rows(uuid.UUID(ended["vault_id"]),
-                                                                     db.get(m.User, people.mia))
-    assert _create_link(people.w, people.mia, tag)["token"]
-    assert {str(v["id"]) for v in _rows(people.w, "vaults", owner_id=people.mia) if v["is_active"]} >= {mine}
+    _create_link(people.w, people.mia, tag)
+    ended = _create_link(people.w, people.mia, tag)
+    _holding(people.w, people.mia, ended)
+    _end_link(people.w, people.mia, ended, "expired")
+    owned = {str(v["id"]) for v in _rows(people.w, "vaults", owner_id=people.mia)}
+    links = {str(r["vault_id"]) for r in _rows(people.w, "receivers")}
+    listed = {k: v for k, v in _vaults_listed(people.w, people.mia).items() if k in owned}
+    assert listed == {mine: False, **{v: True for v in links}} and len(links) == 2
+    assert _counted(people.w, people.mia) == 1
 
 
-def test_under_the_personal_profile_ones_own_vault_count_says_the_ended_links_too_and_two_of_them(people,
-                                                                                                  monkeypatch):
-    """The sentence of a person's own vault count carries the same clause, for a link as for a vault; two ended links
-    are said as 2, with one to delete. A paused link is live: its vault is not among them."""
+def test_under_the_personal_profile_ones_own_vault_count_counts_no_links_vault_either(people, monkeypatch):
+    """With a vault count of her own (1) and her one vault, mia's links are made while one of them is paused and one
+    has ended with a file in its vault, and again once the paused one is used up; a second ordinary vault is refused
+    with her own count's sentence, which counts her one vault."""
     tag = _personal_links(people.w, monkeypatch, people.mia)
     _own(people.w, people.mia, vault_limit=1)
     _create_sized(people.w, people.mia, 0.5)
     paused = _create_link(people.w, people.mia, tag)
     _end_link(people.w, people.mia, paused, "paused")
-    _end_link(people.w, people.mia, _create_link(people.w, people.mia, tag), "revoked")
-    own = "You have reached your limit of 1 vault(s): you own {}. Delete a vault to make another."
-    assert _refused_link(people.w, people.mia, tag) == (409, own.format(2) + ONE_ENDED)
+    ended = _create_link(people.w, people.mia, tag)
+    _holding(people.w, people.mia, ended)
+    _end_link(people.w, people.mia, ended, "revoked")
+    assert _create_link(people.w, people.mia, tag)["token"]
     _end_link(people.w, people.mia, paused, "used up")
-    assert _refused_link(people.w, people.mia, tag) == (409, own.format(3) + TWO_ENDED)
+    assert _create_link(people.w, people.mia, tag)["token"]
+    own = "You have reached your limit of 1 vault(s): you own 1. Delete a vault to make another."
     with pytest.raises(api.HTTPException) as second:
         _create_sized(people.w, people.mia, 0.1, "A second")
-    assert (second.value.status_code, second.value.detail) == (409, own.format(3) + TWO_ENDED)
+    assert (second.value.status_code, second.value.detail) == (409, own)
+    assert _counted(people.w, people.mia) == 1
 
 
-def test_the_vault_counts_words_add_nothing_without_ended_links():
-    """The two sentences of the count, as they always were with no ended link (the standard profile never has one:
-    ended_link_vaults answers 0 there), and with one or two."""
+def test_the_vault_counts_words_are_the_ones_they_always_were():
+    """The two sentences of the count, as they always were, and none for a temporary credential: no clause about the
+    vaults of upload links, which the count never counts where the Vaults page leaves them out."""
     assert al.vaults_refusal(1, 1, own_value=False) == ONE_VAULT_REACHED
     assert al.vaults_refusal(2, 3, own_value=True) == ("You have reached your limit of 2 vault(s): you own 3. Delete a "
                                                        "vault to make another.")
-    assert al.vaults_refusal(1, 2, own_value=False, ended=1) == ONE_VAULT_REACHED + ONE_ENDED
-    assert al.vaults_refusal(1, 3, own_value=False, ended=2) == ONE_VAULT_REACHED + TWO_ENDED
     temporary = SimpleNamespace(id=uuid.uuid4(), _is_temp_session=True)
-    assert al.vaults_refusal(1, 2, own_value=False, actor=temporary, ended=1) == al.NO_MORE_VAULTS_HERE
+    assert al.vaults_refusal(1, 2, own_value=False, actor=temporary) == al.NO_MORE_VAULTS_HERE
 
 
 @pytest.mark.parametrize("personal", [True, False])
-def test_the_receiver_policy_says_whether_a_live_links_vault_counts(people, monkeypatch, personal):
-    """GET /receiver-policy says drop_vaults_counted, the server's rule the web app's revoke confirmation follows:
-    false under the personal profile (a live link's vault counts once the link ends), true on the standard one, with
-    link types to make and with none (an account that does not include public links)."""
+def test_the_receiver_policy_says_whether_a_links_vault_counts(people, monkeypatch, personal):
+    """GET /receiver-policy says drop_vaults_counted, the server's rule: false under the personal profile (no link's
+    vault counts there, live or ended), true on the standard one, with link types to make and with none (an account
+    that does not include public links)."""
     if personal:
         _personal_links(people.w, monkeypatch, people.mia)
     else:
@@ -593,36 +590,31 @@ def test_under_the_personal_profile_live_links_take_no_storage_until_they_receiv
         assert al.use(db, db.get(m.User, people.mia))["storage_bytes"] == GIB - MIB
 
 
-def test_the_readme_and_the_env_example_say_a_live_links_vault_is_beside_the_one_and_an_ended_ones_counts():
+def test_the_readme_and_the_env_example_say_no_links_vault_counts_and_an_emptied_ended_one_goes():
     """What the README's --vaults and .env.example's DEPLOYMENT_PROFILE say of an upload link's vault under the
-    personal profile: beside the vaults counted (--vaults takes any number), counted again once the link ends, and a
-    person past their limit makes no link until they delete enough of their vaults to be back at it (one is not
-    enough when two links ended). --vaults 0 does not stop links at once: taking public links away does. The vaults
-    left out are about the cap on active links, which two creates at once can pass together."""
+    personal profile: beside the vaults counted, live or ended (--vaults takes any number), and deleted with the link
+    once the link has ended and nothing is left in it. --vaults 0 stops links only for a person who owns a vault
+    counted: taking public links away stops them all."""
     def words(text):
         return " ".join(line.lstrip("# ").strip() for line in text.splitlines())
     readme = words((ROOT / "README.md").read_text(encoding="utf-8"))
     example = words((ROOT / ".env.example").read_text(encoding="utf-8"))
     assert ("under `DEPLOYMENT_PROFILE=personal` their main vault, where files sent to them in a chat land, is one "
             "of them") in readme
-    assert ("there the vault of a live upload link is not counted among them, so it exists beside the vaults "
-            "counted") in readme
-    assert ("it counts again once the link is revoked, expires or is used up, and a person whose vaults then count "
-            "past their limit makes no new link until they delete enough of them to be back at their limit") in readme
-    assert ("there `--vaults 0` stops ordinary vaults at once, and upload links only once one has ended: to stop "
-            "those, take public links away with `set-entitlements`)") in readme
-    assert ("the vault of a live upload link not counted as one of their vaults, so it exists beside their one vault "
-            "(nothing is set aside from the 1 GB for it or for their main vault: the files they receive count toward "
-            "it), and counted again once "
-            "the link is revoked, expires or is used up (a person whose vaults then count past their limit makes no "
-            "new link until they delete enough of them to be back at their limit)") in example
-    assert "an upload link's vault is not counted among them" not in readme
-    assert "an upload link's vault not counted as one of their vaults" not in example
+    assert ("there the vault of an upload link is not counted among them, live or ended, so it exists beside the "
+            "vaults counted") in readme
+    assert ("once the link is revoked, expires or is used up and nothing is left in its vault, the vault is deleted "
+            "with the link") in readme
+    assert ("there `--vaults 0` stops ordinary vaults, and upload links for a person who owns any vault counted, "
+            "their main vault among them: to stop every link, take public links away with "
+            "`set-entitlements`)") in readme
+    assert ("the vault of an upload link not counted as one of their vaults, live or ended, so it exists beside their "
+            "one vault (nothing is set aside from the 1 GB for it or for their main vault: the files they receive "
+            "count toward it), and deleted with the link once the link is revoked, expires or is used up and nothing "
+            "is left in it") in example
     for said in (readme, example):
-        assert "makes no new link until they delete one" not in said
-    assert "exists beside the one vault" not in readme
-    assert ("about the cap on active links: two creates at once can pass it together"
-            in " ".join(al.owned_vaults.__doc__.split()))
+        assert "counts again once the link" not in said and "counted again once the link" not in said
+    assert "every one but the drop vaults of their upload links" in " ".join(al.owned_vaults.__doc__.split())
 
 
 @pytest.mark.parametrize("how", [None, "revoked", "expired"])
@@ -650,8 +642,8 @@ def test_both_creates_pass_the_recheck_into_the_service():
         (call,) = [n for n in ast.walk(node) if isinstance(n, ast.Call) and ast.unparse(n.func).endswith(
             "vault_service.create_vault")]
         # A vault's create passes its type too: a zero-knowledge one is asked the creator's extra again in the turn.
-        # An upload link's drop vault says whether it counts (under the personal profile not while its link is live,
-        # and the link is refused only to a person past the count, early and in the turn).
+        # An upload link's drop vault says whether it counts (under the personal profile not, live or ended, and the
+        # link is refused only to a person past the count, early and in the turn).
         # Under the personal profile a link's vault sets nothing aside (reserves False), and its row is written with
         # the vault.
         size = ("requested_size, vault_type" if route == "create_vault" else
@@ -676,7 +668,7 @@ def test_every_create_takes_the_owners_turn_asks_the_budget_under_it_and_writes_
     """With no vault count for mia (her own: none), a create still takes her turn, asks the allocation budget again
     under it, and its commit carries the vault's grant: a second create meanwhile waits for the turn and then counts
     the first's grant (tests/test_account_limits_pg.py runs the two at once). So does an upload link's under the
-    personal profile, where its drop vault is not counted while its link is live: there the count is asked early and
+    personal profile, where its drop vault is not counted, live or ended: there the count is asked early and
     again under the turn, and lets mia, at her one vault and not past it, make the link; no budget is asked, as the
     link's vault sets nothing aside there (account_limits.unreserved), and its grant is not counted as allocated."""
     from sqlalchemy import event

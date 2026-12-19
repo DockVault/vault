@@ -1,0 +1,169 @@
+"""The vault of an upload link that has ended goes, with the link, as soon as nothing is left in it.
+
+Where the deployment keeps what a link received a number of days after the link ends (receiver_keep_days_after_close,
+app/core/receiver_policy.py: the personal profile's preset, which an administrator may set elsewhere), the vault of a
+link that has ended (revoked, expired or used up: account_limits.live_link) only holds what the link received until it
+is moved out (Move to my vault, app/core/upload_link_move.py), deleted by its owner, or deleted by the expiry sweep
+past its deadline. Once it holds no file, it is deleted at once, with its folders and with the link: a link's row
+names its vault for the link's whole life (receivers.vault_id), and the database deletes the row with the vault, as
+when the owner deletes the vault. It is deleted as every vault is (VaultService.delete_vaults_rows_at_once, then its
+directory), recorded as a ``vault_deleted`` audit row with the link's id and the reason, in the same transaction.
+
+Asked:
+
+  * by the routes that end a link or take what is left out of its vault, once their own work has committed: revoking
+    a link (its owner's and the administration's), Move to my vault, deleting a file or a folder in the link's vault,
+    moving a file out of it. Their answers say whether the vault went (``vault_deleted``), so the page can say so;
+  * by the expiry sweep, after each run (app/core/file_expiry.py, sweep_once), for every ended link whose vault holds
+    nothing: the run that deleted the last of its files deletes it, and a vault emptied another way (over SFTP, a link
+    that expired with nothing in it, an upload that failed as its link ended) goes at the sweep's next run. With file
+    expiry switched off (ENFORCE_FILE_EXPIRY=false) the sweep deletes nothing, and so none of these either.
+
+Never deleted here: the vault of a live link (a paused link is live), empty or not; any link's vault where nothing is
+kept after a link ends (the standard profile's default: an ended link's vault stays until its owner deletes it); a
+vault with an upload in progress (an upload session still open: the sweep asks again once it has ended); a vault a
+legal hold keeps anything of (kept_tables.vault_keeps, and the database refuses its deletion too).
+
+What the vault holds is counted under the vault's row lock (FOR UPDATE, read fresh), taken first: a file stored into
+the vault meanwhile (an upload, a copy or a move into it, which take that row's lock as their row is written:
+VaultService._claim_room) either commits before the count, and is counted, or waits for the deletion and is
+refused, its vault gone (DestinationGoneError). Without the lock a file committed between the count and the deletion
+went with the vault (tests/test_emptied_upload_link_vaults_pg.py)."""
+from datetime import datetime
+from typing import Optional
+
+from app.core.safe_log import safe_event
+
+# The ``reason`` of the vault_deleted audit row.
+REASON = "upload_link_emptied"
+# The most vaults one run of the sweep deletes; the rest wait for the next run.
+SWEEP_LIMIT = 500
+
+
+def applies(db) -> bool:
+    """Whether what upload links receive is kept a number of days after they end (receiver_keep_days_after_close in
+    force): only then is an ended link's emptied vault deleted."""
+    from app.core.account_limits import stored_settings
+    from app.core.receiver_policy import keep_days_after_close
+    return bool(keep_days_after_close(stored_settings(db)))
+
+
+def _ended(now: datetime):
+    """The condition on ``receivers`` of a link that has ended: not live (account_limits.live_link)."""
+    from sqlalchemy import and_, not_
+    from app.core.account_limits import live_link
+    return not_(and_(*live_link(now)))
+
+
+def _holds_nothing(vault_column, now: datetime) -> tuple:
+    """The conditions of a vault (``vault_column``: its id) that holds no file, expired or not, and no upload in
+    progress (an upload session still open, as the upload routes count them)."""
+    from sqlalchemy import exists
+    from app.core.models import ChunkedUploadSession, File
+    return (~exists().where(File.vault_id == vault_column),
+            ~exists().where(ChunkedUploadSession.vault_id == vault_column, ChunkedUploadSession.status == "active",
+                            ChunkedUploadSession.expires_at > now))
+
+
+def remove_if_emptied(db, receiver_id, *, actor=None, ip_address: Optional[str] = None,
+                      now: Optional[datetime] = None) -> bool:
+    """Delete the vault of the upload link ``receiver_id``, and with it the link, when the link has ended and its vault
+    holds nothing, where what links receive is kept after they end (applies). ``actor``: the account whose action
+    emptied it or ended the link (what the audit row and a kept row record), None for the server's own (the sweep).
+    Ends ``db``'s transaction: committed when the vault went, rolled back when it did not. Returns whether it went.
+    Never raises: the work that emptied the vault or ended the link has committed already, and a vault left here is
+    the sweep's at its next run."""
+    try:
+        return _remove(db, receiver_id, actor, ip_address, now or datetime.utcnow())
+    except Exception as e:  # noqa: BLE001
+        try:
+            db.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        from app.core import hold_refusals
+        if not hold_refusals.is_trigger_refusal(e):
+            safe_event("upload-link.emptied-vault.failed", e)
+        return False
+
+
+def _remove(db, receiver_id, actor, ip_address, now: datetime) -> bool:
+    from app.core import kept_tables
+    from app.core.authorization import PermissionService
+    from app.core.models import Receiver, Vault
+    from app.services.audit_logger import AuditLogger
+    from app.services.vault_service import VaultService
+
+    if not applies(db):
+        db.rollback()
+        return False
+    vault_id = db.query(Receiver.vault_id).filter(Receiver.id == receiver_id).scalar()
+    if vault_id is None:
+        db.rollback()
+        return False
+    # The vault's row first, read fresh under its lock: a file stored into the vault takes the same row's lock as its
+    # row is written, so it is counted below or refused once the vault has gone (module docstring).
+    vault = (db.query(Vault).populate_existing().with_for_update()
+             .filter(Vault.id == vault_id).first())
+    if vault is None:
+        db.rollback()
+        return False
+    still = (db.query(Receiver.id)
+             .filter(Receiver.id == receiver_id, Receiver.vault_id == vault_id, _ended(now),
+                     *_holds_nothing(Receiver.vault_id, now))
+             .first())
+    if still is None or kept_tables.vault_keeps(db, vault_id):
+        db.rollback()
+        return False
+    name = vault.name
+    VaultService(db, PermissionService(db)).delete_vaults_rows_at_once([vault_id], actor)
+    # Built, not logged: log_action commits on its own, and the deletion and its record commit together.
+    db.add(AuditLogger(db).build_row(
+        action="vault_deleted", status="success", user=actor, resource_type="vault", resource_id=str(vault_id),
+        ip_address=ip_address, details={"vault_name": name, "receiver_id": str(receiver_id), "reason": REASON}))
+    db.commit()
+    try:
+        VaultService(db, PermissionService(db)).remove_vault_dir(vault_id)
+    except Exception as e:  # noqa: BLE001 -- the rows are gone; a directory left holds no file of theirs
+        safe_event("upload-link.emptied-vault-dir.failed", e)
+    finally:
+        try:
+            db.rollback()                 # what the directory's gate read, so the session ends with no transaction
+        except Exception:  # noqa: BLE001
+            pass
+    return True
+
+
+def remove_for_vault(db, vault_id, *, actor=None, ip_address: Optional[str] = None) -> bool:
+    """remove_if_emptied for the link whose vault is ``vault_id``, when the vault is a link's; False when it is not, or
+    when it stays. Ends ``db``'s transaction. For the routes that take files out of a vault, after their commit."""
+    try:
+        from app.core.models import Receiver
+        receiver_id = db.query(Receiver.id).filter(Receiver.vault_id == vault_id).scalar()
+    except Exception as e:  # noqa: BLE001
+        try:
+            db.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        safe_event("upload-link.emptied-vault.failed", e)
+        return False
+    if receiver_id is None:
+        db.rollback()
+        return False
+    return remove_if_emptied(db, receiver_id, actor=actor, ip_address=ip_address)
+
+
+def sweep(db, now: Optional[datetime] = None, limit: int = SWEEP_LIMIT) -> int:
+    """Delete the vault of every link that has ended and whose vault holds nothing, at most ``limit`` (the oldest
+    links first), each in a transaction of its own (remove_if_emptied, which asks again under the vault's lock).
+    Returns how many went. Nothing where what links receive is not kept after they end (applies)."""
+    from app.core.models import Receiver
+    now = now or datetime.utcnow()
+    try:
+        if not applies(db):
+            return 0
+        ids = [row[0] for row in (db.query(Receiver.id)
+                                  .filter(_ended(now), *_holds_nothing(Receiver.vault_id, now))
+                                  .order_by(Receiver.created_at, Receiver.id).limit(max(1, int(limit))).all())]
+    finally:
+        db.rollback()
+    return sum(1 for receiver_id in ids if remove_if_emptied(db, receiver_id, now=now))

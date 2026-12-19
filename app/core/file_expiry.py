@@ -234,7 +234,11 @@ def sweep_once(batch_size: int = SWEEP_BATCH_SIZE, max_batches: int = SWEEP_MAX_
     Does nothing with enforcement off. Never raises: a failed batch is rolled back and logged, and
     the run stops there for the next one to retry, because a batch that failed once will usually
     fail again straight away. A batch smaller than ``batch_size`` means nothing else is due (rows
-    another sweeper holds are skipped, not waited for), so the run ends."""
+    another sweeper holds are skipped, not waited for), so the run ends.
+
+    A run whose batches all went then deletes the vault of every upload link that has ended and holds
+    nothing now, where what links receive is kept after they end (app/core/emptied_link_vaults.py): the
+    run that deleted the last of a link's files deletes its vault, and the link with it."""
     if not enforcement_enabled():
         return 0
     from app.core.authorization import PermissionService
@@ -249,13 +253,33 @@ def sweep_once(batch_size: int = SWEEP_BATCH_SIZE, max_batches: int = SWEEP_MAX_
                     batch_size=batch_size)
         except Exception as e:  # noqa: BLE001
             safe_event('file-expiry.sweep.failed', e, removed=total)
-            break
+            return _swept(total)
         total += len(deleted)
         if len(deleted) < batch_size:
             break
+    _emptied_link_vaults()
+    return _swept(total)
+
+
+def _swept(total: int) -> int:
     if total:
         safe_event('file-expiry.swept', removed=total)
     return total
+
+
+def _emptied_link_vaults() -> None:
+    """The sweep's last step (sweep_once): the vaults of ended upload links that hold nothing, deleted with their links
+    (app/core/emptied_link_vaults.py), in a session of their own. Never raises."""
+    from app.core import emptied_link_vaults
+    from app.core.database import get_db_context
+    try:
+        with get_db_context() as db:
+            gone = emptied_link_vaults.sweep(db)
+    except Exception as e:  # noqa: BLE001
+        safe_event('file-expiry.emptied-link-vaults.failed', e)
+        return
+    if gone:
+        safe_event('file-expiry.emptied-link-vaults', removed=gone)
 
 
 def _executor() -> ThreadPoolExecutor:

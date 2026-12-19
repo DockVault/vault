@@ -66,6 +66,10 @@ class _Session:
         self.checked_out()
         return self.world.item_row()
 
+    def scalar(self):
+        self.checked_out()
+        return None
+
     def commit(self):
         self.held = 0
         self.world.log.append("commit")
@@ -320,7 +324,11 @@ def test_it_waits_holding_no_connection_and_asks_everything_again_once_it_has_it
         asked_after = world.threads[-len(AFTER_THE_WAIT[kind]):]
         assert {thread for _, thread in asked_after} == {world.worked[0][1]}, asked_after
         assert world.worked[0][1].startswith("stored-bytes"), world.worked
-        assert after[-2:] == [("work", "asked-again"), ("audited", "asked-again")], after
+        # A move to another vault then asks, once its work has ended, whether it took the last file out of the vault
+        # of an upload link that has ended (app/core/emptied_link_vaults.py): this vault is no link's, and that read
+        # ends its own transaction. Nothing else follows the work's audit row.
+        tail = ["rollback"] if kind == "move" else []
+        assert after[-2 - len(tail):] == [("work", "asked-again"), ("audited", "asked-again")] + tail, after
         assert answer["id"]
         if kind != "folder copy":
             assert world.worked[0][2] is True, "the replace the door decided was not the one asked again"

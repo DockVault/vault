@@ -57,6 +57,7 @@ from app.core import sharing_policy
 from app.core import note_link_policy
 from app.core import receiver_policy
 from app.core import upload_link_deadlines
+from app.core import emptied_link_vaults
 from app.core import storage_quota
 from app.core import account_limits
 from app.core import settings_store
@@ -3992,7 +3993,7 @@ def _enforce_vault_count(db: Session, owner: User, *, past: bool = False) -> Non
     exact). The early answer: the create asks again in its insert's transaction, under the owner's turn
     (_create_in_turn), so two creates at once cannot both pass it. ``past``: rejected only when the owner is already
     past the count (more vaults counted than it), not at it: an upload link under the personal profile, whose drop
-    vault does not count while the link is live (account_limits.drop_vaults_counted)."""
+    vault never counts (account_limits.drop_vaults_counted)."""
     limits = _vault_count_limits(db, owner)
     if limits.vaults is None:
         return
@@ -4002,7 +4003,7 @@ def _enforce_vault_count(db: Session, owner: User, *, past: bool = False) -> Non
             status_code=409,
             detail=account_limits.vaults_refusal(limits.vaults, count,
                                                  own_value=getattr(owner, "vault_limit", None) is not None,
-                                                 actor=owner, ended=account_limits.ended_link_vaults(db, owner.id)))
+                                                 actor=owner))
 
 
 def _create_in_turn(db: Session, owner: User, size: int, vault_type: str = "standard", counted: bool = True,
@@ -17462,11 +17463,6 @@ def _tell_about_expiry(item: dict) -> bool:
         return _tell_about_deletion(item, when)
     body = "Extend it if people still need it; otherwise nothing needs doing."
     change = f"{item['title']} expires {when}."
-    # Under the personal profile an upload link's vault counts toward its owner's vaults once the link ends
-    # (account_limits.drop_vaults_counted): the reminder says so, in the notice and in the email.
-    if item.get("kind") == "receiver" and not account_limits.drop_vaults_counted():
-        counts = "Once it expires, its vault counts as one of your vaults."
-        body, change = f"Extend it if people still need it. {counts}", f"{change} {counts}"
     notified = _notify_users([item["owner_id"]], "expiry_reminder", f"{item['title']} expires {when}", body,
                              target=item["target"], dedup_prefix=expiry_reminders.dedup_key(item), once=True)
     if not notified:
@@ -19930,11 +19926,11 @@ async def get_receiver_policy(
     shape its controls. FAIL-CLOSED: feature off -> no tags; a temp session -> no tags; a tag whose
     allowlist excludes the user is dropped. v1 hides confidential-floor tags (not creatable yet). An account
     that does not include public links -> no tags; ``entitled`` and ``reason`` as GET /note-link-policy answers
-    them. ``drop_vaults_counted``: whether a live link's vault counts toward its owner's vaults (false under the
-    personal profile, where it counts once the link ends: account_limits.drop_vaults_counted), so the web app's
-    revoke says what revoking does to the count. ``max_open_days`` and ``keep_days_after_close``: the deployment's own
-    limits (receiver_policy), or null, so the create dialog says them; ``keep_days_after_close`` also when no link may
-    be made, as the revoke of a link the person has says what revoking does to its files. ``storage``: where what the
+    them. ``drop_vaults_counted``: whether a link's vault counts toward its owner's vaults (false under the personal
+    profile, whether the link is live or has ended: account_limits.drop_vaults_counted). ``max_open_days`` and
+    ``keep_days_after_close``: the deployment's own limits (receiver_policy), or null, so the create dialog says them;
+    ``keep_days_after_close`` also when no link may be made, as the revoke of a link the person has says what revoking
+    does to its files and its vault (app/core/emptied_link_vaults.py). ``storage``: where what the
     owner's vaults store is bounded by their storage limit (the personal profile, or ``storage_counts_stored_bytes``
     on), how much of it is left and of how much (_link_storage_notice), for the create dialog's notice; absent
     elsewhere, and never for a temporary credential. The anonymous upload page is told none of it."""
@@ -20125,7 +20121,9 @@ async def revoke_receiver(
     its already-received files stay — delete the receiver to remove the vault. Where the deployment keeps what a link
     received a number of days after the link ends (receiver_keep_days_after_close), revoking ends it now: its files
     are deleted that many days from now (upload_link_deadlines.ended), and its owner is reminded before
-    (app/core/expiry_reminders.py); the web app's confirmation says so."""
+    (app/core/expiry_reminders.py); the web app's confirmation says so. There a link whose vault holds nothing goes,
+    with its vault, at once (app/core/emptied_link_vaults.py; ``vault_deleted`` says so), and so does one revoked
+    again once its vault holds nothing."""
     if getattr(current_user, "_is_temp_session", False):
         raise HTTPException(status_code=403, detail="A temporary session cannot manage upload links.")
     r = db.query(Receiver).filter(Receiver.id == receiver_id,
@@ -20140,10 +20138,12 @@ async def revoke_receiver(
         try:
             AuditLogger(db).log_action(
                 action="receiver_revoke", status="success", user=current_user,
-                resource_type="receiver", resource_id=str(r.id), ip_address=get_client_ip(request))
+                resource_type="receiver", resource_id=str(receiver_id), ip_address=get_client_ip(request))
         except Exception:
             pass
-    return {"ok": True, "id": str(r.id), "revoked": True}
+    gone = emptied_link_vaults.remove_if_emptied(db, receiver_id, actor=current_user,
+                                                 ip_address=get_client_ip(request))
+    return {"ok": True, "id": str(receiver_id), "revoked": True, "vault_deleted": gone}
 
 
 @app.post("/receivers/{receiver_id}/move-to-main-vault")
@@ -20229,6 +20229,10 @@ async def move_receiver_files_to_main_vault(
                              "moved": answer["moved_count"], "not_moved": answer["not_moved_count"],
                              "left": answer["left"]},
                     ip_address=client_ip)
+                # A link that has ended, its vault emptied by this move, goes with its vault now, where what links
+                # receive is kept after they end (app/core/emptied_link_vaults.py). A live link keeps its vault.
+                answer["vault_deleted"] = emptied_link_vaults.remove_if_emptied(
+                    session, receiver_id, actor=user, ip_address=client_ip)
                 return answer
 
         transfer_slot = await _admitted_holding_no_connection(db, account=account)
@@ -20353,10 +20357,11 @@ async def admin_revoke_receiver(
     current_user: User = Depends(require_interactive_admin),
     db: Session = Depends(get_db),
 ):
-    """Admin-revoke ANY user's receiver (immediate; stops new uploads). Does not delete the vault. Where the
-    deployment keeps what a link received a number of days after the link ends (receiver_keep_days_after_close),
-    revoking ends it now: its files are deleted that many days from now (upload_link_deadlines.ended), and its owner
-    is reminded before; the web app's confirmation says so."""
+    """Admin-revoke ANY user's receiver (immediate; stops new uploads). The vault stays while it holds anything; where
+    the deployment keeps what a link received a number of days after the link ends (receiver_keep_days_after_close),
+    revoking ends it now, its files are deleted that many days from now (upload_link_deadlines.ended), and its owner
+    is reminded before; the web app's confirmation says so. There a link whose vault holds nothing goes, with its
+    vault, at once (app/core/emptied_link_vaults.py; ``vault_deleted`` says so)."""
     r = db.query(Receiver).filter(Receiver.id == receiver_id).first()
     if not r:
         raise HTTPException(status_code=404, detail="Upload link not found")
@@ -20367,11 +20372,13 @@ async def admin_revoke_receiver(
         try:
             AuditLogger(db).log_action(
                 action="receiver_admin_revoke", status="success", user=current_user,
-                resource_type="receiver", resource_id=str(r.id),
+                resource_type="receiver", resource_id=str(receiver_id),
                 details={"owner_id": str(r.owner_id)}, ip_address=get_client_ip(request))
         except Exception:
             pass
-    return {"ok": True, "id": str(r.id), "revoked": True}
+    gone = emptied_link_vaults.remove_if_emptied(db, receiver_id, actor=current_user,
+                                                 ip_address=get_client_ip(request))
+    return {"ok": True, "id": str(receiver_id), "revoked": True, "vault_deleted": gone}
 
 
 # --- Anonymous upload path: session OPEN (reserve-at-open + bind to receiver) -----------------------
@@ -29410,6 +29417,16 @@ async def _serve_file(vault_id, file_id, request, file_password, current_user, d
                     tracker.complete_operation(operation_id, success=False)
                 end_operation(operation_id)
 
+def _with_emptied_link_vault(db: Session, answer: dict, vault_id, user, request, key: str = "vault_deleted") -> dict:
+    """``answer``, with ``key`` true when ``vault_id`` is the vault of an upload link that has ended and nothing is
+    left in it now, where what links receive is kept after they end: then the vault, and the link with it, were
+    deleted at once (app/core/emptied_link_vaults.py), and the web app leaves the vault. For the routes that take
+    files out of a vault, once their own work has committed. A vault that stays adds nothing to the answer."""
+    if emptied_link_vaults.remove_for_vault(db, vault_id, actor=user, ip_address=get_client_ip(request)):
+        answer[key] = True
+    return answer
+
+
 @app.post("/vaults/{vault_id}/files/{file_id}/delete")
 @require_endpoint_permission("FILE_DELETE")
 @require_vault_cap("file.delete")
@@ -29472,7 +29489,8 @@ async def delete_file(
         except Exception:
             pass
 
-        return {'message': f'File "{disp_name}" deleted successfully'}
+        return _with_emptied_link_vault(db, {'message': f'File "{disp_name}" deleted successfully'}, vault_id,
+                                        current_user, request)
         
     except RateLimitExceededError as e:
         # Too many wrong vault passwords: 429, as the application's own handler answers it (the catch-all
@@ -30164,7 +30182,11 @@ async def move_file_endpoint(
         # Off the event loop, to its end: a move to another vault reads, re-encrypts and syncs the whole
         # file, then removes the source; its audit row commits there too.
         new_id = await off_loop.run_to_end_on_session(db, _move_and_record, True)
-        return {'message': 'File moved', 'id': new_id}
+        # The last file out of the vault of an upload link that has ended takes the vault, and the link, with it
+        # (``source_vault_deleted``).
+        return await off_loop.run_to_end_on_session(db, _with_emptied_link_vault, db,
+                                                    {'message': 'File moved', 'id': new_id}, vault_id, current_user,
+                                                    request, key='source_vault_deleted')
     except DuplicateNameError as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except HTTPException:
@@ -30558,7 +30580,8 @@ async def delete_folder(
             ip_address=get_client_ip(request)
         )
 
-        return {'message': f'Folder "{folder_name}" deleted'}
+        return _with_emptied_link_vault(db, {'message': f'Folder "{folder_name}" deleted'}, vault_id, current_user,
+                                        request)
     except RateLimitExceededError as e:
         # Too many wrong vault passwords: 429, as the application's own handler answers it (the catch-all
         # below would answer 500).

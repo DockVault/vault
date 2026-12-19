@@ -2,8 +2,9 @@
 the Links table, offers it while the person has a main vault (GET /vaults/default through static/js/main-vault.js
 answers one available), and not otherwise. Pressed and confirmed, it asks POST /receivers/{id}/move-to-main-vault and
 says what the answer says: how many files moved and where to, each file not moved with its reason, the files left for
-another press; then it offers to open the folder, to end the link while it still takes uploads (the page's own
-revoke, which asks first), or to close. A refusal is said in the server's words, and the button can be pressed again.
+another press, and that the link's vault went with the link when the move emptied the vault of a link that has
+ended; then it offers to open the folder, to end the link while it still takes uploads (the page's own revoke, which
+asks first), or to close. A refusal is said in the server's words, and the button can be pressed again.
 
 The page's own functions run in Node on the small document of tests/js/mini_dom.js, against a stand-in for the
 server (the server's side: tests/test_upload_link_move_to_main_vault.py).
@@ -25,7 +26,7 @@ APP_JS = ROOT / "static" / "js" / "app.js"
 _FUNCTIONS = ("_el", "_pausedByPlanTip", "renderReceiverVaults", "renderMyReceivers", "_rcEl", "_mbFromBytes",
               "_mbShown", "_rcExpiryText", "_rcAskMainVault", "_rcMoveButton", "rcMoveToMainVault", "_rcFileCount",
               "_rcShowMoveResult", "serverSaid")
-_CONSTANTS = ("_RC_STATUS_LABEL", "_RC_MOVE_SHOWN")
+_CONSTANTS = ("_RC_STATUS_LABEL", "_RC_MOVE_SHOWN", "LINK_VAULT_DELETED")
 
 PRELUDE = r"""
 const dom = require('./tests/js/mini_dom.js');
@@ -181,6 +182,26 @@ out(await press(Object.assign({}, LINK, { status: '%s' }), Object.assign({}, MOV
 """ % (status, status))
     assert got["buttons"] == ["Open the folder", "Close"]
     assert got["said"] == "2 files moved to Uploaded files / Signed pages (2) in your main vault."
+
+
+def test_a_move_that_emptied_an_ended_links_vault_says_the_vault_went_with_the_link():
+    """The answer says vault_deleted when the link had ended and the move took the last of its files (the server's
+    side: tests/test_emptied_upload_link_vaults.py); a live link's vault stays, and nothing is said of it."""
+    got = page_node(r"""
+_rcMainVault = { available: true, vault_id: 'main-1' };
+const note = () => texts(document.querySelector('.rc-move-modal'), '.rc-move-vault-deleted');
+const seen = {};
+seen.gone = await press(Object.assign({}, LINK, { status: 'revoked' }),
+                        Object.assign({}, MOVED, { status: 'revoked', not_moved: [], vault_deleted: true }));
+seen.gone.note = note();
+seen.kept = await press(LINK, Object.assign({}, MOVED, { not_moved: [], vault_deleted: false }));
+seen.kept.note = note();
+out(seen);
+""")
+    assert got["gone"]["note"] == ["The upload link had ended and nothing was left in its vault, so the vault was "
+                                   "deleted, and the link with it."]
+    assert got["gone"]["buttons"] == ["Open the folder", "Close"] and got["gone"]["did"] == ["reload"]
+    assert got["kept"]["note"] == [] and got["kept"]["buttons"] == ["Open the folder", "End the link", "Close"]
 
 
 def test_files_left_for_another_press_and_a_vault_with_nothing_are_said():

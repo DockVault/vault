@@ -126,8 +126,8 @@ limit below what the person uses keeps everything they have, readable, and refus
 ``limits`` (``storage_bytes``, ``vaults``: null for no limit, ``file_size_bytes``) in force where the account signs
 in (an administrator's exemption from storage and the vault count holds only where the web address serves the
 administration), ``exempt``, ``use`` (``storage_bytes`` allocated, ``vaults`` owned as the vault count counts them:
-under the personal profile, not the vault of a live upload link; ``stored_bytes`` stored in the vaults they own, given
-whether or not it is counted), ``stored_bytes_counted`` (whether the storage limit bounds
+under the personal profile, not the vault of an upload link, live or ended; ``stored_bytes`` stored in the vaults
+they own, given whether or not it is counted), ``stored_bytes_counted`` (whether the storage limit bounds
 ``stored_bytes`` too), ``entitlements`` (``zero_knowledge``, ``public_links``: in force, the deployment offers it and
 the person has it), ``entitled`` (the person has it, whether or not the deployment offers it) and ``own`` (their own
 values: null follows the deployment's default); ``set-limits`` adds ``changed``.
@@ -302,7 +302,7 @@ def build_parser():
     p.add_argument("--storage-gb", dest="storage_gb",
                    help="set-limits: the account's storage limit in GB, or default (the deployment's)")
     p.add_argument("--vaults", help="set-limits: how many vaults the account may own, or default (under the personal "
-                                    "profile the vault of a live upload link is not counted)")
+                                    "profile the vault of an upload link is not counted)")
     p.add_argument("--file-size-mb", dest="file_size_mb",
                    help="set-limits: the largest file the account's vaults take, in MB, or default (the "
                         "deployment's; under the personal profile no limit below MAX_FILE_SIZE_MB)")

@@ -173,11 +173,11 @@ def test_a_reminder_names_the_kind_of_thing_never_the_vault_or_the_note(db, owne
 
 
 @pytest.mark.parametrize("profile", ["personal", "standard"])
-def test_an_upload_links_reminder_says_its_vault_then_counts_under_the_personal_profile(db, owner, emails,
-                                                                                       monkeypatch, profile):
-    """Under the personal profile an upload link's vault counts toward its owner's vaults once the link ends: the
-    reminder before it expires says so, in the notice and in the email, in place of "otherwise nothing needs doing".
-    A share's reminder there, and every reminder on the standard profile, say what they always said."""
+def test_an_upload_links_reminder_says_what_it_always_said_under_either_profile(db, owner, emails, monkeypatch,
+                                                                              profile):
+    """No upload link's vault counts toward its owner's vaults under the personal profile, live or ended
+    (account_limits.owned_vaults), and an ended link's vault goes once nothing is left in it: the reminder before a
+    link expires says nothing of a count, under either profile, as a share's says what it always said."""
     from app.core import deployment_profile
     from app.core.config import settings
     monkeypatch.setattr(settings, "deployment_profile", getattr(deployment_profile, profile.upper()))
@@ -190,14 +190,9 @@ def test_an_upload_links_reminder_says_its_vault_then_counts_under_the_personal_
                                        "title": title, "expires_at": soon, "target": target}) is True
     said = {r.target: r.body for r in notices(db, "expiry_reminder", owner)}
     changes = [e[2]["change"] for e in emails]
-    counts = "Once it expires, its vault counts as one of your vaults."
     as_always = "Extend it if people still need it; otherwise nothing needs doing."
-    if profile == "personal":
-        assert said["#uploadlinks/drops"] == f"Extend it if people still need it. {counts}"
-        assert changes[0] == f"Your upload link Signed contracts expires {when}. {counts}"
-    else:
-        assert said["#uploadlinks/drops"] == as_always
-        assert changes[0] == f"Your upload link Signed contracts expires {when}."
+    assert said["#uploadlinks/drops"] == as_always
+    assert changes[0] == f"Your upload link Signed contracts expires {when}."
     assert said["#shared/by-me"] == as_always and changes[1] == f"Your share of a folder expires {when}."
 
 
