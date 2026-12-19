@@ -1373,7 +1373,8 @@
             else if (outOfReach(f)) {
                 sub.textContent = [bytes(f.size), outOfReachText(f)].filter(Boolean).join(' · ');
                 card.classList.add('is-out-of-reach');
-            } else sub.textContent = [fileKind(f), bytes(f.size), f.state === 'delivered' && !f.filed ? 'in your Shared folder' : ''].filter(Boolean).join(' · ');
+            } else sub.textContent = [fileKind(f), bytes(f.size), f.state === 'delivered' && !f.filed ? 'in your Shared folder' : '',
+                f.state === 'ref' && f.vault_label ? 'in ' + f.vault_label : ''].filter(Boolean).join(' · ');
             text.appendChild(sub);
             card.append(ic, text);
             if (f.available && isImage(f) && !String(f.id).startsWith('local-')) thumbnail(f, card, ic);
@@ -1393,7 +1394,8 @@
                 down.addEventListener('click', () => downloadAttachment(f.id));
                 const show = button('chat-file-btn', null, 'folder', f.state === 'delivered' && !f.filed ? 'Show in Shared' : 'Show in its vault');
                 show.addEventListener('click', () => openFile(f.id, {}));
-                acts.append(down);
+                // A room's read-only vault lets someone from outside view a file, not download it (the list says).
+                if (f.can_download !== false) acts.append(down);
                 if (f.state === 'delivered') acts.appendChild(fileItButton(f));
                 acts.appendChild(show);
                 card.appendChild(acts);
@@ -1439,7 +1441,8 @@
                 { label: 'Reply', icon: 'reply', run: () => this.startReply(m) },
                 m.text && { label: 'Copy text', icon: 'copy', run: () => copyText(m.text) },
                 mine && m.kind === 'text' && this.mayEdit(m) && { label: 'Edit', icon: 'edit', run: () => this.startEdit(m) },
-                files.length === 1 && { label: 'Download', icon: 'download', run: () => downloadAttachment(files[0].id) },
+                files.length === 1 && files[0].can_download !== false
+                    && { label: 'Download', icon: 'download', run: () => downloadAttachment(files[0].id) },
                 files.length === 1 && { label: files[0].state === 'delivered' ? 'Show in Shared' : 'Show in its vault',
                     icon: 'folder', run: () => openFile(files[0].id, {}) },
                 m.kind === 'text' && { label: 'Delete…', icon: 'trash', danger: true, run: () => deleteMessage(this.id, m) },
@@ -1742,11 +1745,11 @@
             vault: { id: a.vault_id, has_password: !!a.vault_has_password, type: 'standard' },
             password,
             size: a.size || 0,
-            download: (a.size || 0) <= CHAT_DOWNLOAD_MAX ? () => downloadHere(a, headers) : null,
+            download: a.can_download !== false && (a.size || 0) <= CHAT_DOWNLOAD_MAX ? () => downloadHere(a, headers) : null,
             go: {
                 label: inShared ? 'Show in Shared' : 'Show in its vault',
                 icon: 'folder',
-                run: () => { if (window.MainVault) window.MainVault.reveal(a, { from: 'chats' }); },
+                run: () => { if (window.MainVault) window.MainVault.reveal(a, { from: openedFrom(a) }); },
             },
         });
     }
@@ -1790,9 +1793,10 @@
             return;
         }
         if (!a.available) { learnOutOfReach(attachmentId, a); return; }
+        if (a.can_download === false) { showToast('You can view this file, but not download it.', 'info'); return; }
         if ((a.size || 0) > CHAT_DOWNLOAD_MAX) {
             showToast('A large file is downloaded from its vault: opening it there.', 'info');
-            if (window.MainVault) window.MainVault.reveal(a, { from: 'chats' });
+            if (window.MainVault) window.MainVault.reveal(a, { from: openedFrom(a) });
             return;
         }
         const password = await unlock(a, 'download it');
@@ -1831,7 +1835,7 @@
             const out = await api(`/chat/attachments/${encodeURIComponent(attachmentId)}`);
             const a = out.attachment;
             if (!a.available) { learnOutOfReach(attachmentId, a); return; }
-            if (window.MainVault) window.MainVault.reveal(a, Object.assign({ from: 'chats' }, opts || {}));
+            if (window.MainVault) window.MainVault.reveal(a, Object.assign({ from: openedFrom(a) }, opts || {}));
         } catch (e) {
             showToast((e && e.message) || 'The file could not be opened', 'error');
         }
@@ -1842,7 +1846,8 @@
     // A file a card can no longer open: gone (deleted, expired, or moved to another vault), or in a vault that no
     // longer lets the reader in. The card keeps the name and size it was sent with, and offers nothing.
     function outOfReach(f) {
-        return (f.state === 'source' || f.state === 'delivered') && !f.available && !String(f.id).startsWith('local-');
+        return (f.state === 'source' || f.state === 'delivered' || f.state === 'ref') && !f.available
+            && !String(f.id).startsWith('local-');
     }
 
     function outOfReachText(f) {
@@ -2286,6 +2291,11 @@
             };
             go();
         });
+    }
+
+    // Where a file a card opens was sent: a room's channel goes back to the room (app.js VAULT_ORIGIN_SECTIONS).
+    function openedFrom(a) {
+        return a && a.state === 'ref' ? 'rooms' : 'chats';
     }
 
     // The room's files beside a channel: a right column on a wide screen, an overlay on a medium one, a sheet on a

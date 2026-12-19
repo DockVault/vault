@@ -11,10 +11,16 @@
   * a message that fails after its file went up: the message keeps Try again, the card says the file is already in
     the channel's files, and Try again sends the message without uploading it again;
   * someone from outside in a read-only channel vault is offered no file from the computer, by drop or by the
-    paperclip, and may still send a pointer to a file they can view.
+    paperclip, and may still send a pointer to a file they can view;
+  * the card of a room's file: its picture drawn once it scrolls into view, two at a time, each read recorded as a
+    preview; the vault it is in; no Download for someone who may only view it (card, menu, preview); Show in its
+    vault, and a file too large to download here, open the vault with Back to the room; a file deleted since says so.
 """
 import base64
+import json
+import os
 import re
+import subprocess
 import time
 import uuid
 
@@ -412,4 +418,149 @@ def test_someone_from_outside_in_a_read_only_channel_vault_gets_no_file_from_the
     text.press("Enter")
     _sent(page, "this one")
     assert _files_seen(eve, room, "this one") == [("deck.png", "ref", True)]
+    assert errors == []
+
+
+# --------------------------------------------------------------------------- the card of a room's file
+
+# Each picture read the page asks for, held a moment: how many at once, and how many in all.
+PREVIEWS = """(() => {
+    const seen = {now: 0, max: 0, total: 0};
+    window.__previews = seen;
+    const real = window.fetch;
+    window.fetch = function (input, init) {
+        const url = String((input && input.url) || input);
+        if (!/\\/files\\/[0-9a-f-]{36}\\/preview/.test(url)) return real.apply(this, arguments);
+        seen.now += 1; seen.total += 1; seen.max = Math.max(seen.max, seen.now);
+        return new Promise((r) => setTimeout(r, 600)).then(() => real.call(window, input, init))
+            .finally(() => { seen.now -= 1; });
+    };
+})();"""
+
+ATTACHMENT = re.compile(r".*/chat/attachments/[0-9a-f-]{36}$")
+_DB = os.environ.get("VAULT_DB_CONTAINER", "vault-db")
+
+
+def _previewed(file_id):
+    r = subprocess.run(["docker", "exec", _DB, "psql", "-U", "sftp_user", "-d", "sftp_db", "-tAc",
+                        f"SELECT count(*) FROM audit_logs WHERE resource_id='{file_id}' AND action='file_previewed'"],
+                       capture_output=True, text=True, timeout=20)
+    return int((r.stdout or "0").strip() or 0)
+
+
+def _post(c, room, text, refs):
+    return _ok(c.post(f"/chat/conversations/{room['general_id']}/messages",
+                      json={"text": text, "files": [{"vault_id": v, "file_id": f} for v, f in refs]}))
+
+
+def test_room_pictures_are_drawn_when_in_view_two_at_a_time_each_read_recorded(page: Page, people, errors):
+    ada, _ada_u = people("ada")
+    _bob, bob_u = people("bob")
+    room = _room(ada, bob_u, unique("Kite deal"))
+    cvault = _channel_vault(ada, room)
+    ids = [_upload(ada, cvault, f"photo-{i}.png", PIXEL, "image/png") for i in range(1, 5)]
+    _post(ada, room, "the photos", [(cvault, f) for f in ids])
+    for i in range(30):
+        _ok(ada.post(f"/chat/conversations/{room['general_id']}/messages", json={"text": f"later {i}"}))
+    before = {f: _previewed(f) for f in ids}
+    page.add_init_script(PREVIEWS)
+    page.set_viewport_size({"width": 1440, "height": 900})
+    _login(page, bob_u)
+    _open_room(page, room["name"])
+    expect(page.locator("#rooms-section .chat-text", has_text="later 29")).to_be_visible(timeout=15000)
+    page.wait_for_timeout(1500)
+    assert page.evaluate("window.__previews.total") == 0                   # nothing read while out of view
+
+    page.locator("#rooms-section .chat-row", has_text="the photos").scroll_into_view_if_needed()
+    expect(page.locator("#rooms-section .chat-file-thumb")).to_have_count(4, timeout=20000)
+    seen = page.evaluate("window.__previews")
+    assert seen["total"] == 4 and seen["max"] == 2, seen
+    card = page.locator("#rooms-section .chat-file", has_text="photo-1.png")
+    expect(card.locator(".chat-file-sub")).to_contain_text("in Channel files")
+    end = time.monotonic() + 10
+    while time.monotonic() < end and any(_previewed(f) <= before[f] for f in ids):
+        time.sleep(0.5)
+    assert {f: _previewed(f) - before[f] for f in ids} == {f: 1 for f in ids}
+    assert errors == []
+
+
+def test_someone_from_outside_views_a_file_they_may_not_download(page: Page, people, errors):
+    ada, _ada_u = people("ada")
+    dom = f"{uuid.uuid4().hex[:10]}.example"
+    _eve, eve_u = people("eve", role="external", domain=dom)
+    room = _ok(ada.post("/rooms", json={"name": unique("Supplier room")}))
+    _ok(ada.post(f"/rooms/{room['id']}/allow", json={"kind": "domain", "value": dom}))
+    _ok(ada.post(f"/rooms/{room['id']}/members", json={"user_id": eve_u["id"], "role": "member"}))
+    cvault = _channel_vault(ada, room)
+    deck = _upload(ada, cvault, "deck.png", PIXEL, "image/png")
+    _ok(ada.patch(f"/rooms/{room['id']}/vaults/{cvault}", json={"read_only": True}))
+    _post(ada, room, "the deck", [(cvault, deck)])
+    page.set_viewport_size({"width": 1440, "height": 900})
+    _login(page, eve_u)
+    _open_room(page, room["name"])
+
+    card = page.locator("#rooms-section .chat-file", has_text="deck.png")
+    expect(card.locator(".chat-file-thumb")).to_be_visible(timeout=15000)
+    expect(card.locator('.chat-file-btn[aria-label^="Download"]')).to_have_count(0)
+    page.locator("#rooms-section .chat-text", has_text="the deck").click(button="right")
+    expect(page.locator(".chat-menu-item").first).to_be_visible()
+    assert "Download" not in page.locator(".chat-menu-item").all_inner_texts()
+    page.keyboard.press("Escape")
+    card.locator(".chat-file-name").click()
+    expect(page.locator("#file-preview-modal")).to_be_visible(timeout=10000)
+    expect(page.locator("#file-preview-download")).to_be_hidden()
+    page.locator("#file-preview-modal .close-modal-btn").click()
+    expect(page.locator("#file-preview-modal")).to_be_hidden()
+
+    # Its vault, and Back to the room, for someone who has no vault list.
+    card.locator('.chat-file-btn[aria-label="Show in its vault"]').click()
+    expect(page.locator("#vault-view-section")).to_be_visible(timeout=15000)
+    page.click("#close-vault-btn")
+    expect(page.locator(".rooms-room-name")).to_have_text(room["name"])
+    expect(card).to_be_visible()
+    assert errors == []
+
+
+def test_a_room_file_opened_in_its_vault_comes_back_to_the_room(page: Page, people, errors):
+    ada, ada_u = people("ada")
+    _bob, bob_u = people("bob")
+    room = _room(ada, bob_u, unique("Swift deal"))
+    cvault = _channel_vault(ada, room)
+    report = _upload(ada, cvault, "report.txt", b"the report")
+    old = _upload(ada, cvault, "old.txt", b"an old note")
+    _post(ada, room, "the report", [(cvault, report)])
+    _post(ada, room, "an old note", [(cvault, old)])
+    _ok(ada.post(f"/vaults/{cvault}/files/{old}/delete"))
+    downloads = []
+    page.on("download", lambda d: downloads.append(d.suggested_filename))
+    page.set_viewport_size({"width": 1440, "height": 900})
+    _login(page, ada_u)
+    _open_room(page, room["name"])
+
+    gone = page.locator("#rooms-section .chat-file", has_text="old.txt")
+    expect(gone).to_have_class(re.compile(r"\bis-out-of-reach\b"))
+    expect(gone.locator(".chat-file-sub")).to_contain_text("This file was moved or deleted")
+
+    card = page.locator("#rooms-section .chat-file", has_text="report.txt")
+    card.locator('.chat-file-btn[aria-label="Show in its vault"]').click()
+    expect(page.locator("#vault-view-section")).to_be_visible(timeout=15000)
+    expect(page.locator(f'.file-name[data-file-id="{report}"]')).to_be_visible()
+    page.click("#close-vault-btn")
+    expect(page.locator("#rooms-section")).to_be_visible()
+    expect(page.locator(".rooms-room-name")).to_have_text(room["name"])
+    expect(card).to_be_visible()
+
+    # A file too large to download here is opened in its vault, with Back to the room.
+    def large(route):
+        resp = route.fetch()
+        data = resp.json()
+        data["attachment"]["size"] = 200 * 1024 * 1024
+        route.fulfill(status=resp.status, content_type="application/json", body=json.dumps(data))
+    page.route(ATTACHMENT, large)
+    card.locator('.chat-file-btn[aria-label^="Download"]').click()
+    expect(page.locator("#vault-view-section")).to_be_visible(timeout=15000)
+    page.click("#close-vault-btn")
+    expect(page.locator("#rooms-section")).to_be_visible()
+    expect(page.locator(".rooms-room-name")).to_have_text(room["name"])
+    assert downloads == []
     assert errors == []
