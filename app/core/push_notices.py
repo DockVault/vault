@@ -9,7 +9,8 @@ Who gets what. Every notice goes only to people the live frames of the same even
 conversation the chat nudges, the people a call rings), and never to the person whose action it was:
 
 - an incoming call (two people), to the person rung, while none of their pages is in front of them (urgency high,
-  kept by the push service only while the call rings);
+  kept by the push service only while the call rings); answered or declined on one of their devices, the notice is
+  replaced quietly on the others it reached ("Answered on another device", "Declined on another device");
 - a group call started, to its conversation's members who have not muted it, the same way, at most once in
   GROUP_START_EVERY for each conversation and person; none for a secure room's channel;
 - a missed call: a two-person call that ended unanswered (the caller hung up, or nobody answered), to the person
@@ -68,6 +69,9 @@ GROUP_START_EVERY = 300
 # for the notice of its end, which each call sends once.
 ONCE_RING_SECONDS = 60
 ONCE_END_SECONDS = 120
+# That an incoming call's notice reached a device of the person: only then is its answer or decline elsewhere sent,
+# to replace it. As long as the call can ring.
+RANG_KEY = "push:rang:"
 # The person's choice to leave names out of their notices, in their preferences (app/api/api_server.py keeps it).
 HIDE_NAMES_PREF = "push_hide_names"
 TTL_RING = 45
@@ -88,7 +92,10 @@ RING = "ring"
 MISSED = "missed"
 GROUP_STARTED = "group_started"
 GROUP_MISSED = "group_missed"
-KINDS = (MESSAGE, RING, MISSED, GROUP_STARTED, GROUP_MISSED)
+# A ring answered or declined on another device of the person: replaces the incoming call's notice quietly.
+ANSWERED = "answered"
+DECLINED = "declined"
+KINDS = (MESSAGE, RING, MISSED, GROUP_STARTED, GROUP_MISSED, ANSWERED, DECLINED)
 
 ADDED_ACTION = "push_device_added"
 REMOVED_ACTION = "push_device_removed"
@@ -354,6 +361,16 @@ def _first_in(key: str, seconds: int) -> bool:
         return True
 
 
+def _marked(key: str) -> bool:
+    """Whether ``key`` was set by ``_first_in`` and still lives (the cache, or this process's own memory)."""
+    r = _redis()
+    found = redis_guard.best_effort("push_notices.marked", lambda: r.exists(key), default=_NOT_ASKED)
+    if found is not _NOT_ASKED:
+        return bool(found)
+    with _local_lock:
+        return _local_until.get(key, 0) > time.monotonic()
+
+
 # --------------------------------------------------------------------------- what a notice says
 
 class Job(NamedTuple):
@@ -364,6 +381,7 @@ class Job(NamedTuple):
     call_id: Optional[str] = None
     video: bool = False
     queued: float = 0.0          # when it was handed over (time.monotonic()); 0: now
+    skip_session: Optional[str] = None   # the sign-in that answered or declined: its devices are not told
 
 
 def _brand_name(db) -> str:
@@ -397,6 +415,10 @@ def wording(kind: str, *, room: bool, group: bool, name: Optional[str], brand: s
         body = "Missed call"
     elif kind == GROUP_STARTED:
         body = "Group call started"
+    elif kind == ANSWERED:
+        body = "Answered on another device"
+    elif kind == DECLINED:
+        body = "Declined on another device"
     else:
         body = "Missed group call"
     return title, body
@@ -412,16 +434,19 @@ def notice(kind: str, *, conversation_id: str, call_id: Optional[str], room: boo
         tag = "room-call" if kind in (MISSED, GROUP_MISSED) else "room-message"
         url = "/"
     else:
-        tag = (f"call-{call_id}" if kind in (RING, MISSED, GROUP_STARTED, GROUP_MISSED) and call_id
-               else f"chat-{conversation_id}")
+        tag = (f"call-{call_id}" if kind in (RING, MISSED, GROUP_STARTED, GROUP_MISSED, ANSWERED, DECLINED)
+               and call_id else f"chat-{conversation_id}")
         url = f"/#chat={conversation_id}"
     return {"v": 1, "kind": kind, "title": title, "body": body, "tag": tag, "url": url,
             "ring": kind == RING}
 
 
 def _ttl_and_urgency(kind: str) -> tuple:
+    # An answer or a decline elsewhere replaces a ring still on the screen: as urgent as the ring, and no longer
+    # worth delivering than it.
     return {RING: (TTL_RING, "high"), GROUP_STARTED: (TTL_GROUP_START, "high"), MISSED: (TTL_MISSED, "normal"),
-            GROUP_MISSED: (TTL_MISSED, "normal")}.get(kind, (TTL_MESSAGE, "normal"))
+            GROUP_MISSED: (TTL_MISSED, "normal"), ANSWERED: (TTL_RING, "high"),
+            DECLINED: (TTL_RING, "high")}.get(kind, (TTL_MESSAGE, "normal"))
 
 
 # --------------------------------------------------------------------------- sending
@@ -479,8 +504,11 @@ def candidates(db, job: Job) -> list:
 def due(job: Job, uid: str, now_s: Optional[float] = None) -> bool:
     """Whether ``uid``, who has a device for it, gets ``job``'s notice now: not while a page of theirs is in front of
     them (all but a missed call), each conversation at most once in RATE_SECONDS for a message and in
-    GROUP_START_EVERY for a group call's start, each call once for each person and kind."""
+    GROUP_START_EVERY for a group call's start, each call once for each person and kind; an answer or a decline
+    elsewhere only to a person whose device got the incoming call's notice."""
     if job.kind in (MESSAGE, RING, GROUP_STARTED) and someone_here(uid, now_s):
+        return False
+    if job.kind in (ANSWERED, DECLINED) and not _marked(f"{RANG_KEY}{job.call_id}:{uid}"):
         return False
     if job.kind == MESSAGE:
         return _first_in(f"{RATE_KEY}{uid}:{job.conversation_id}", RATE_SECONDS)
@@ -493,6 +521,7 @@ def due(job: Job, uid: str, now_s: Optional[float] = None) -> bool:
 
 
 class _Send(NamedTuple):
+    user_id: str
     device_id: object
     host: str
     subscription: web_push.Subscription
@@ -520,7 +549,7 @@ def _plan(db, job: Job, now: datetime) -> Optional[_Plan]:
         return None
     from app.core import chat
     room = getattr(conv, "room_id", None) is not None
-    if room and job.kind in (RING, GROUP_STARTED):
+    if room and job.kind in (RING, GROUP_STARTED, ANSWERED, DECLINED):
         return None
     if job.kind == MESSAGE and not room:
         from app.core import chat_settings as cs
@@ -532,6 +561,8 @@ def _plan(db, job: Job, now: datetime) -> Optional[_Plan]:
     second_factor_only = room and bool(chat.asks_second_factor(db, conv.id))
     by_person = {}
     for d in _devices(db, people, now, second_factor_only=second_factor_only):
+        if job.skip_session and str(d.session_id) == job.skip_session:
+            continue                      # the device that answered or declined knows it
         by_person.setdefault(str(d.user_id), []).append(d)
     devices = [d for uid, mine in by_person.items() if due(job, uid) for d in mine]
     if not devices:
@@ -546,7 +577,7 @@ def _plan(db, job: Job, now: datetime) -> Optional[_Plan]:
                                                    room=room, group=group, name=None if hide else name, brand=brand,
                                                    video=job.video))
     ttl, urgency = _ttl_and_urgency(job.kind)
-    sends = [_Send(d.id, _host(d.endpoint), web_push.Subscription(d.endpoint, d.p256dh, d.auth),
+    sends = [_Send(str(d.user_id), d.id, _host(d.endpoint), web_push.Subscription(d.endpoint, d.p256dh, d.auth),
                    shown[str(d.user_id) in hidden]) for d in devices]
     return _Plan(sends, ttl, urgency)
 
@@ -656,6 +687,8 @@ def deliver(job: Job, *, now: Optional[datetime] = None, send=None) -> dict:
             _told_to_wait(item.host, answer.get("retry_after"))
         elif outcome == web_push.SENT:
             _taken(item.host)
+            if job.kind == RING:
+                _first_in(f"{RANG_KEY}{job.call_id}:{item.user_id}", ONCE_RING_SECONDS)
     if gone:
         PS = _model()
         with database.get_db_context() as db:
@@ -665,7 +698,7 @@ def deliver(job: Job, *, now: Optional[datetime] = None, send=None) -> dict:
 
 # Two lanes, each a bounded queue with its own threads: the calls' notices never wait behind a message's fan-out,
 # and a lane that is full drops its own new jobs, so a burst of messages never costs a call's notice.
-CALL_KINDS = frozenset({RING, MISSED, GROUP_STARTED, GROUP_MISSED})
+CALL_KINDS = frozenset({RING, MISSED, GROUP_STARTED, GROUP_MISSED, ANSWERED, DECLINED})
 _lanes: dict = {}
 _lanes_lock = threading.Lock()
 _STOP = None
@@ -743,12 +776,40 @@ def after_ring(call, others) -> None:
               video=getattr(call, "kind", None) == "video"))
 
 
-def after_call_end(call) -> None:
-    """A two-person call ended: missed by the person rung when nobody answered or the caller hung up first."""
-    if getattr(call, "outcome", None) not in ("missed", "cancelled"):
+def after_answer(call, session_id=None) -> None:
+    """The person rung answered (on the sign-in ``session_id``): the incoming call's notice on their other devices is
+    replaced quietly."""
+    later(Job(ANSWERED, str(call.conversation_id), str(call.caller_id), _ids([call.callee_id]), call_id=str(call.id),
+              skip_session=str(session_id) if session_id else None))
+
+
+def after_call_end(call, session_id=None) -> None:
+    """A two-person call ended: missed by the person rung when nobody answered or the caller hung up first; declined
+    by them (on the sign-in ``session_id``), the incoming call's notice on their other devices is replaced
+    quietly."""
+    outcome = getattr(call, "outcome", None)
+    if outcome == "declined":
+        later(Job(DECLINED, str(call.conversation_id), str(call.caller_id), _ids([call.callee_id]),
+                  call_id=str(call.id), skip_session=str(session_id) if session_id else None))
+        return
+    if outcome not in ("missed", "cancelled"):
         return
     later(Job(MISSED, str(call.conversation_id), str(call.caller_id), _ids([call.callee_id]),
               call_id=str(call.id)))
+
+
+def session_of(db, user) -> Optional[str]:
+    """The id of the sign-in a request came with (its token's session row), or None. Never raises."""
+    token = getattr(user, "_session_token", None)
+    if not token:
+        return None
+    try:
+        from app.core.models import ActiveSession
+        from app.core.session_hash_utils import hash_session_token
+        found = db.query(ActiveSession.id).filter(ActiveSession.session_token == hash_session_token(token)).scalar()
+        return str(found) if found is not None else None
+    except Exception:  # noqa: BLE001 -- best-effort, as every notice
+        return None
 
 
 def after_group_start(call, members) -> None:

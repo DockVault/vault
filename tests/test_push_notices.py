@@ -94,6 +94,9 @@ class FakeRedis:
         self.sets.pop(key, None)
         self.keys.pop(key, None)
 
+    def exists(self, key):
+        return int(self.keys.get(key, 0) > self.now)
+
 
 @pytest.fixture
 def push(room, monkeypatch):
@@ -790,7 +793,8 @@ def test_a_declined_or_answered_call_is_not_a_missed_one(push, monkeypatch):
                 chat_router.end_call(call_id, chat_router.CallDevice(device=TAB_B), None,
                                      current_user=_me(db, w.bob), db=db)
     _deliver(w)
-    assert [n["kind"] for n in _to(w, bob)] == ["ring", "ring"]
+    # Each ring's notice is replaced quietly by its answer or decline (on another device), never by a missed call.
+    assert [n["kind"] for n in _to(w, bob)] == ["ring", "answered", "ring", "declined"]
 
 
 def test_a_group_call_is_missed_only_by_the_members_who_never_joined_it(push, monkeypatch):
@@ -1061,9 +1065,12 @@ def test_the_marks_of_a_calls_notices_last_only_as_long_as_the_call(push):
         _deliver(w, pn.Job(kind, str(w.cid), str(w.ada), (str(w.bob),), call_id=call))
     for kind in (pn.GROUP_STARTED, pn.GROUP_MISSED):
         _deliver(w, pn.Job(kind, str(w.gid), str(w.ada), (str(w.bob),), call_id=group))
-    lives = {k.split(":")[1] + ":" + k.split(":")[2]: round(t - w.redis.now) for k, t in w.redis.keys.items()}
-    assert lives == {"once:ring": pn.ONCE_RING_SECONDS, "once:missed": pn.ONCE_END_SECONDS,
-                     "group:" + str(w.bob): pn.GROUP_START_EVERY, "once:group_missed": pn.ONCE_END_SECONDS}
+    lives = {}
+    for k, t in w.redis.keys.items():
+        part = k.split(":")
+        lives[part[1] + (":" + part[2] if part[1] == "once" else "")] = round(t - w.redis.now)
+    assert lives == {"once:ring": pn.ONCE_RING_SECONDS, "once:missed": pn.ONCE_END_SECONDS, "rang": pn.ONCE_RING_SECONDS,
+                     "group": pn.GROUP_START_EVERY, "once:group_missed": pn.ONCE_END_SECONDS}
     assert pn.ONCE_RING_SECONDS >= pn.TTL_RING and max(lives.values()) <= 300
 
 
@@ -1122,6 +1129,89 @@ def test_a_ring_nobody_looks_at_again_ends_missed_once_its_time_is_up_and_the_pe
     ((_s, check, args),) = later
     check(*args)
     assert _call_row(w, second)["state"] == "active"
+
+
+def test_a_ring_answered_or_declined_on_one_device_is_replaced_quietly_on_the_others_it_reached(push):
+    """The ring's notice reached bob's phone and tablet; he answers on the phone (its page opened from the notice):
+    the tablet's notice becomes "Answered on another device", under the same tag, as urgent as the ring and kept no
+    longer; the phone is told nothing (it answered). Declined the same way. Nothing for a ring that reached no device
+    (bob was in front of a page, or its sends failed), nothing for the caller, and a cancelled call is the missed
+    one, as before."""
+    from app.api import chat_router
+    w = push
+    phone_sid, phone_token = _sign_in(w, w.bob)
+    phone, _, _ = _device(w, w.bob, session=(phone_sid, phone_token))
+    tablet, _, _ = _device(w, w.bob)
+    ada, _, _ = _device(w, w.ada)
+
+    def ring():
+        w.redis.keys.clear()
+        with _db(w) as db:
+            out = chat_router.start_call(w.cid, chat_router.CallStart(kind="audio", device=TAB_A), None,
+                                         current_user=_me(db, w.ada), db=db)
+            return uuid.UUID(json.loads(out.body)["call"]["id"])
+
+    def as_phone(db):
+        me = _me(db, w.bob)
+        me._session_token = phone_token
+        return me
+
+    def hang_up(call_id):
+        with _db(w) as db:
+            chat_router.end_call(call_id, chat_router.CallDevice(device=TAB_A), None, current_user=_me(db, w.ada),
+                                 db=db)
+
+    answered = ring()
+    _deliver(w)
+    with _db(w) as db:
+        chat_router.answer_call(answered, chat_router.CallDevice(device=TAB_B), current_user=as_phone(db), db=db)
+    _deliver(w)
+    tag = f"call-{answered}"
+    assert [n["body"] for n in _to(w, phone)] == ["Incoming call"]
+    assert [(n["kind"], n["title"], n["body"], n["tag"], n["ring"]) for n in _to(w, tablet)] == [
+        ("ring", "ada", "Incoming call", tag, True), ("answered", "ada", "Answered on another device", tag, False)]
+    assert [(t, u) for e, n, t, u in w.sent if n["kind"] == "answered"] == [(pn.TTL_RING, "high")]
+    assert _to(w, ada) == []
+    hang_up(answered)
+    w.sent.clear()
+    w.jobs.clear()
+
+    cancelled = ring()
+    _deliver(w)
+    hang_up(cancelled)
+    _deliver(w)
+    assert [n["body"] for n in _to(w, tablet)] == ["Incoming call", "Missed call"]
+    w.sent.clear()
+
+    unseen = ring()
+    pn.mark_here(w.bob, "pageCCCCCCCC", True)             # bob is in front of a page: the ring reached no device
+    _deliver(w)
+    with _db(w) as db:
+        chat_router.answer_call(unseen, chat_router.CallDevice(device=TAB_B), current_user=_me(db, w.bob), db=db)
+    _deliver(w)
+    assert w.sent == []
+    hang_up(unseen)
+    pn.mark_here(w.bob, "pageCCCCCCCC", False)
+    w.jobs.clear()
+
+    lost = ring()
+    w.answer = {phone.endpoint: wp.FAILED, tablet.endpoint: wp.FAILED}    # the ring's sends failed: none shows it
+    _deliver(w)
+    w.answer, w.sent[:] = {}, []
+    with _db(w) as db:
+        chat_router.answer_call(lost, chat_router.CallDevice(device=TAB_B), current_user=_me(db, w.bob), db=db)
+    _deliver(w)
+    assert w.sent == []
+    hang_up(lost)
+    w.jobs.clear()
+
+    declined = ring()                                     # last: a decline holds the caller's next call a moment
+    _deliver(w)
+    with _db(w) as db:
+        chat_router.decline_call(declined, None, current_user=as_phone(db), db=db)
+    _deliver(w)
+    assert [n["body"] for n in _to(w, tablet)] == ["Incoming call", "Declined on another device"]
+    assert [n["body"] for n in _to(w, phone)] == ["Incoming call"]
 
 
 def test_the_readme_and_the_data_inventory_name_the_push_services_the_vault_sends_to():

@@ -650,7 +650,8 @@ def _told_of_end(db, request, user, call) -> None:
     chat.nudge(people, call.conversation_id, "message", actor=user.id, db=db)
     for uid in people:
         calls.nudge(uid, call, "ended", actor=user.id)
-    push_notices.after_call_end(call)
+    declined = call.outcome == calls.DECLINED
+    push_notices.after_call_end(call, push_notices.session_of(db, user) if declined else None)
 
 
 # A ring is looked at again once its time is up, a moment after: nobody may look at it otherwise.
@@ -765,6 +766,7 @@ def answer_call(call_id: uuid.UUID, body: CallDevice, current_user: User = Depen
     db.commit()
     for uid in (call.caller_id, call.callee_id):
         calls.nudge(uid, call, "answered", actor=current_user.id, device=body.device)
+    push_notices.after_answer(call, push_notices.session_of(db, current_user))
     return {"call": calls.call_dict(call, current_user.id)}
 
 

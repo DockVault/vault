@@ -169,7 +169,7 @@ self.addEventListener('fetch', event => {
  * in general words, as a browser requires every push to show one.
  */
 const NOTICE_ICON = '/static/assets/logo-small.png';
-const NOTICE_KINDS = new Set(['message', 'ring', 'missed', 'group_started', 'group_missed']);
+const NOTICE_KINDS = new Set(['message', 'ring', 'missed', 'group_started', 'group_missed', 'answered', 'declined']);
 const NOTICE_TAG = /^(?:(?:chat|call)-[0-9a-f-]{36}|room-(?:message|call))$/;
 const NOTICE_URL = /^\/(?:#chat=[0-9a-f-]{36})?$/;
 
@@ -180,7 +180,8 @@ function noticeText(value, most) {
 }
 
 function readNotice(data) {
-    const shown = { title: 'New notice', body: 'Open the vault to see it.', tag: 'notice', url: '/', ring: false };
+    const shown = { title: 'New notice', body: 'Open the vault to see it.', tag: 'notice', url: '/', ring: false,
+        quiet: false };
     if (!data || typeof data !== 'object' || data.v !== 1 || !NOTICE_KINDS.has(data.kind)) return shown;
     const title = noticeText(data.title, 80);
     const body = noticeText(data.body, 120);
@@ -190,6 +191,8 @@ function readNotice(data) {
     if (typeof data.tag === 'string' && NOTICE_TAG.test(data.tag)) shown.tag = data.tag;
     if (typeof data.url === 'string' && NOTICE_URL.test(data.url)) shown.url = data.url;
     shown.ring = data.kind === 'ring' || data.kind === 'group_started';
+    // A ring answered or declined on another device: its notice is replaced without a sound.
+    shown.quiet = data.kind === 'answered' || data.kind === 'declined';
     return shown;
 }
 
@@ -206,6 +209,7 @@ self.addEventListener('push', event => {
         // A call rings again under the same tag; a message replaces the one before it quietly.
         renotify: notice.ring,
         requireInteraction: notice.ring,
+        silent: notice.quiet,
     };
     event.waitUntil(self.registration.showNotification(notice.title, options));
 });

@@ -7,7 +7,8 @@ and what it showed, focused, told or opened is recorded. So:
 
   * every push shows a notice (a browser requires it): what the server sends as it is (title, words, the tag that
     replaces an earlier notice, the address to open), and anything it cannot read in general words;
-  * a call's notice asks to be seen (and rings again under its tag); a message's replaces the last quietly;
+  * a call's notice asks to be seen (and rings again under its tag); a message's replaces the last quietly; a ring
+    answered or declined on another device is replaced under its tag without a sound;
   * no control or direction characters, nothing longer than its bounds, only a tag and an address of the shapes the
     server sends (an address of this origin);
   * a click focuses a tab of the vault and tells it which conversation to open, or opens the vault there; a tab of
@@ -85,6 +86,10 @@ const out = {};
                                url: '/#chat=' + CID, ring: false });
     out.ring = await push({ v: 1, kind: 'ring', title: 'ada', body: 'Incoming call', tag: 'call-' + CID,
                             url: '/#chat=' + CID, ring: true });
+    out.answered = await push({ v: 1, kind: 'answered', title: 'ada', body: 'Answered on another device',
+                                tag: 'call-' + CID, url: '/#chat=' + CID, ring: false });
+    out.declined = await push({ v: 1, kind: 'declined', title: 'ada', body: 'Declined on another device',
+                                tag: 'call-' + CID, url: '/#chat=' + CID, ring: false });
     out.room = await push({ v: 1, kind: 'missed', title: 'Team Vault', body: 'Missed call in a secure room',
                             tag: 'room-call', url: '/', ring: false });
     out.empty = await push(undefined);
@@ -120,32 +125,41 @@ def seen():
 
 
 def _options(n):
-    return {k: n["options"][k] for k in ("body", "tag", "data", "renotify", "requireInteraction")}
+    return {k: n["options"][k] for k in ("body", "tag", "data", "renotify", "requireInteraction", "silent")}
 
 
 def test_a_message_is_shown_as_the_server_sent_it_and_replaces_the_last_quietly(seen):
     assert seen["message"]["title"] == "ada"
     assert _options(seen["message"]) == {"body": "New message", "tag": f"chat-{CID}", "data": {"url": f"/#chat={CID}"},
-                                         "renotify": False, "requireInteraction": False}
+                                         "renotify": False, "requireInteraction": False, "silent": False}
     assert seen["message"]["options"]["icon"] == "/static/assets/logo-small.png"
 
 
 def test_a_call_asks_to_be_seen_and_rings_again_under_its_tag(seen):
     assert _options(seen["ring"]) == {"body": "Incoming call", "tag": f"call-{CID}", "data": {"url": f"/#chat={CID}"},
-                                      "renotify": True, "requireInteraction": True}
+                                      "renotify": True, "requireInteraction": True, "silent": False}
+
+
+@pytest.mark.parametrize("kind, body", [("answered", "Answered on another device"),
+                                        ("declined", "Declined on another device")])
+def test_a_ring_answered_or_declined_elsewhere_replaces_its_notice_without_a_sound(seen, kind, body):
+    assert _options(seen[kind]) == {"body": body, "tag": f"call-{CID}", "data": {"url": f"/#chat={CID}"},
+                                    "renotify": False, "requireInteraction": False, "silent": True}
 
 
 def test_a_secure_rooms_notice_names_nothing_and_opens_the_front_page(seen):
     assert seen["room"]["title"] == "Team Vault"
     assert _options(seen["room"]) == {"body": "Missed call in a secure room", "tag": "room-call", "data": {"url": "/"},
-                                      "renotify": False, "requireInteraction": False}
+                                      "renotify": False, "requireInteraction": False,
+                                      "silent": False}
 
 
 @pytest.mark.parametrize("case", ["empty", "not_json", "unknown_kind", "wrong_version", "no_words"])
 def test_a_push_it_cannot_read_still_shows_a_notice_in_general_words(seen, case):
     assert seen[case]["title"] == "New notice"
     assert _options(seen[case]) == {"body": "Open the vault to see it.", "tag": "notice", "data": {"url": "/"},
-                                    "renotify": False, "requireInteraction": False}
+                                    "renotify": False, "requireInteraction": False,
+                                    "silent": False}
 
 
 def test_no_control_or_direction_characters_no_long_words_and_only_the_servers_shapes(seen):

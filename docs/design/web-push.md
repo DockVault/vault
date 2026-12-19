@@ -31,6 +31,11 @@ Microsoft's for Edge on Windows).
     "Missed group call". It replaces the incoming call's notice (same tag). The server looks at each ring again once
     its 45 seconds are up and ends it missed if it still rings, so the missed call is told even when no page of
     either person looks at the call again (the caller's tabs closed, the person rung away).
+  - A ring answered or declined on one of the person's devices: on their other devices that showed the incoming
+    call, its notice is replaced without a sound (same tag) by "Answered on another device" or "Declined on another
+    device", as urgent as the ring and kept by the push service no longer. The device that answered or declined
+    (its sign-in) is told nothing; a person whose devices the ring never reached gets nothing. A ring the caller
+    cancelled is replaced by the missed call, as above.
   - Mute: a muted conversation gets no notice of its messages, of its group calls starting, or of a group call
     missed. A two-person call rings the person called whatever the mute, as their page does, and its missed call is
     told the same way.
