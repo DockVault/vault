@@ -34,15 +34,15 @@
     // A picture sent with less room than this on the way out is fair at best.
     const LOW_OUTGOING = 100000;
     // What a page sends on a connection is lowered a step once its upload or processor held it back, or the other
-    // side lost much of it, this many readings in a row; raised a step after this many good readings with nothing
-    // holding it back. At most this many steps.
+    // side lost much of it, this many readings in a row; raised a step after this many readings with nothing holding
+    // it back. At most this many steps.
     const LOWER_AFTER = 2;
     const RAISE_AFTER = 4;
     const MAX_STEP = 2;
-    // A raise undone this many readings after it or sooner (the connection could not carry more after all) makes the
-    // next raise wait twice as many good readings, at most RAISE_MAX; a raise back to the full picture that holds
-    // longer starts the count over.
-    const BOUNCE = 4;
+    // A raise is on trial for this many readings, or for as many as it waited, when more, and until nothing holds the
+    // picture back. Undone meanwhile (the connection could not carry more after all), the next raise waits twice as
+    // many readings, at most RAISE_MAX; held through it, half as many, at least RAISE_AFTER.
+    const TRIAL = 8;
     const RAISE_MAX = 32;
 
     function entries(report) {
@@ -144,47 +144,55 @@
 
     // How far a page lowers what it sends on one connection (``state``: what adapt() returned before, or null): a
     // step lower once its upload or processor held back the picture, or the other side lost much of what it sent,
-    // LOWER_AFTER readings in a row; a step back once the connection was good with nothing holding it back,
-    // ``wait`` readings in a row (RAISE_AFTER, doubled each time a raise is soon undone: BOUNCE, RAISE_MAX).
-    // ``level``: the grade of this reading.
+    // LOWER_AFTER readings in a row; a step back after ``wait`` readings with nothing holding it back (RAISE_AFTER,
+    // doubled each time a raise is undone on trial, halved each time one holds: TRIAL, RAISE_MAX). Only what holds
+    // back what this side sends counts: a reading slow there and back, or poor for what comes in, counts toward a
+    // raise as well; one with some of what is sent lost (FAIR.loss), or little room on the way out, adds nothing,
+    // and one held back starts the count again.
     //
     // ``why`` is what held back what this side sends ('bandwidth' or 'cpu'), held as the level shown is: set as the
-    // page lowers for it, kept while what is sent is lowered, and let go once it is back in full and BETTER_AFTER
-    // readings in a row had nothing holding it back. So the words that go with it (hint) neither come and go with
-    // each reading nor while a raise is tried.
-    function adapt(state, m, level) {
-        const s = Object.assign({ step: 0, held: 0, clear: 0, why: '', quiet: 0, wait: RAISE_AFTER, since: null },
+    // page lowers for it (or, at the lowest step, once held back again after it was let go), and let go once nothing
+    // held it back for as long as a raise waits and is on trial, lowered or not. So the words that go with it (hint)
+    // neither come and go with each reading, nor while a raise is tried (a limit back within the trial keeps them,
+    // as it doubles the wait), nor change with what holds it back from one reading to the next; and they go once the
+    // connection carries what is sent.
+    function adapt(state, m) {
+        const s = Object.assign({ step: 0, held: 0, clear: 0, why: '', quiet: 0, wait: RAISE_AFTER, trial: null },
             state || {});
         const limit = (m && (m.limited === 'cpu' || m.limited === 'bandwidth')) ? m.limited : '';
-        const strained = !!(limit || (m && m.outLoss >= POOR.loss));
-        const next = { step: s.step, held: 0, clear: 0, why: s.why, quiet: 0, wait: s.wait,
-            since: s.since === null ? null : s.since + 1 };
+        const outLoss = (m && m.outLoss) || 0;
+        const strained = !!(limit || outLoss >= POOR.loss);
+        const tight = outLoss >= FAIR.loss
+            || !!(m && m.sendingVideo && m.outgoing !== null && m.outgoing !== undefined && m.outgoing < LOW_OUTGOING);
+        const next = { step: s.step, held: 0, clear: s.clear, why: s.why, quiet: limit ? 0 : s.quiet + 1,
+            wait: s.wait, trial: s.trial === null ? null : s.trial + 1 };
         if (strained) {
             next.held = s.held + 1;
+            next.clear = 0;
             if (next.held >= LOWER_AFTER) {
-                if (limit) next.why = limit;
                 if (s.step < MAX_STEP) {
+                    if (limit) next.why = limit;
                     next.step = s.step + 1;
                     next.held = 0;
-                    if (next.since !== null && next.since <= BOUNCE) next.wait = Math.min(RAISE_MAX, s.wait * 2);
-                    next.since = null;
+                    if (next.trial !== null) next.wait = Math.min(RAISE_MAX, s.wait * 2);
+                    next.trial = null;
+                } else if (limit && !next.why) {
+                    next.why = limit;
                 }
             }
-        } else if (level === 'good') {
+        } else if (!tight) {
             next.clear = s.clear + 1;
             if (next.clear >= s.wait && s.step > 0) {
                 next.step = s.step - 1;
                 next.clear = 0;
-                next.since = 0;
+                next.trial = 0;
             }
         }
-        if (next.step === 0 && next.since !== null && next.since > BOUNCE) {
-            next.wait = RAISE_AFTER;
-            next.since = null;
+        if (next.trial !== null && next.held === 0 && next.trial >= Math.max(TRIAL, next.wait)) {
+            next.wait = Math.max(RAISE_AFTER, next.wait / 2);
+            next.trial = null;
         }
-        // Readings with nothing holding it back, counted once what is sent is back in full (from the reading after).
-        if (next.step === 0 && s.step === 0 && !limit) next.quiet = s.quiet + 1;
-        if (next.step === 0 && next.quiet >= BETTER_AFTER) next.why = '';
+        if (next.why && next.quiet >= next.wait + Math.max(TRIAL, next.wait)) next.why = '';
         return next;
     }
 
@@ -234,7 +242,7 @@
         if (seen <= WARMUP) return Object.assign({}, s, { m, seen });
         const level = grade(m);
         const h = hold(s.hold, level);
-        const a = adapt(s.adapt, m, level);
+        const a = adapt(s.adapt, m);
         return { m, seen, hold: h, adapt: a, shown: h.shown, step: a.step, strained: a.why };
     }
 

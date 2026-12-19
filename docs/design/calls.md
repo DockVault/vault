@@ -49,15 +49,21 @@ readings of a connection only start the counts (a connection starting is still f
 connection whose picture is held back by this side's upload or processor (or whose other side loses 8 % of what it
 sends) two readings in a row is lowered a step, at most two: the camera's picture half the size and half the frames,
 then a quarter of the size and a third of the frames (never under 5 a second), with the rate cut alike; a screen shown
-keeps its size and drops to half, then a quarter, of its frames. Four good readings with nothing holding it back raise
-it a step; a raise undone within four readings (the connection could not carry more after all) makes the next one wait
-twice as many, at most 32 (80 s), and a raise back to the full picture that holds starts the count over, so a steady
-upload limit is not tried every ten seconds. The hint about this person's own side shows when what they send is held
-back on most of their connections while lowered for it, or, in a call with two connections or more, when all of them
-are poor; one poor connection among good ones is the other person's side, and is only shown on their sign. What held a
-connection back is held as the level shown is: kept while what is sent is lowered, and let go only three readings
-after it is back in full with nothing holding it back, so the hint is not taken back and read out again with each
-reading, or while a raise is tried. The statistics stay in the browser:
+keeps its size and drops to half, then a quarter, of its frames. Four readings with nothing holding back what is sent
+raise it a step: a reading slow there and back, or poor only for what comes in, counts toward a raise too (the upload
+carries the picture); one with some of what is sent lost on the way (2 %), or little room on the way out, adds nothing,
+and one held back starts the count again. A raise is on trial for eight readings, or as many as it waited when more,
+and until nothing holds the picture back: undone meanwhile (the connection could not carry more after all), even a few
+readings after it as the rate climbs back, the next raise waits twice as many readings, at most 32 (80 s); held
+through its trial, the next waits half as many, at least four. So a steady upload limit is not tried every ten seconds,
+and one that has passed is not kept for the rest of the call. The hint about this person's own side shows when what
+they send is held back on most of their connections while lowered for it, or, in a call with two connections or more,
+when all of them are poor; one poor connection among good ones is the other person's side, and is only shown on their
+sign. What held a connection back is held as the level shown is: set as it is lowered for it (and at the lowest step
+kept as first given, so the processor and the upload taking turns do not change the words), kept while a raise is on
+trial, and let go once nothing has held it back for as long as a raise waits and is tried, lowered or not (30 s at
+best). So the hint is neither taken back and read out again with each reading or each raise tried, nor left up once
+the connection carries what is sent. The statistics stay in the browser:
 nothing of them is sent to the server or written to the console.
 
 The call runs between the two browsers over WebRTC. The sound, the picture and a shared screen go from one browser to

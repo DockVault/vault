@@ -8,10 +8,13 @@ The file is loaded into a blank page (no vault needed) and given made-up reading
   * the numbers grade the connection good, fair or poor;
   * the level shown is held steady: worse after two readings in a row, better after three, never flickering on one;
   * what a page sends is lowered a step once its upload or processor held it back two readings in a row, at most
-    two steps, and raised a step after four good readings, twice as many each time a raise is soon undone; a camera
-    gets smaller and slower, a screen only slower;
+    two steps, and raised a step after four readings with nothing holding it back (slow there and back does not), twice
+    as many each time a raise is undone on trial, also when the limit comes back a few readings after it, and half as
+    many each time one holds; a camera gets smaller and slower, a screen only slower;
   * what holds back what this side sends is held as the level shown is: it does not come and go with each reading,
-    nor while a raise is tried, so the words a person is told about it stay put;
+    nor while a raise is tried, nor change with each reading's reason, so the words a person is told about it stay
+    put; and it is let go once nothing has held the picture back for a while, lowered or not, so they never stay for
+    the rest of a call;
   * a connection followed from its first reading: the first two only start the counts (a connection starting is
     still finding how much it can send), then poor readings show poor and lower what is sent, and good ones undo it;
   * what a person is told about their own side, and only when it is theirs;
@@ -141,6 +144,7 @@ ADAPT = """(readings) => {
         return s.step;
     });
 }"""
+# (The level is passed as a page passed it before what is sent was raised on what holds it back alone.)
 
 
 def test_what_is_sent_is_lowered_on_a_strained_connection_and_raised_when_good(q):
@@ -153,9 +157,11 @@ def test_what_is_sent_is_lowered_on_a_strained_connection_and_raised_when_good(q
     # Much of what it sends lost on the way counts as held back; the processor too.
     assert q.evaluate(ADAPT, [["", 0.1, "poor"], ["", 0.1, "poor"]]) == [0, 1]
     assert q.evaluate(ADAPT, [["cpu", 0, "fair"], ["cpu", 0, "fair"]]) == [0, 1]
-    # Raised a step after four good readings with nothing holding it back; a fair one starts the count again.
-    assert q.evaluate(ADAPT, [held, held, held, held] + [good] * 3 + [["", 0, "fair"]] + [good] * 8) == \
-        [0, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 0]
+    # Raised a step after four readings with nothing holding it back, fair ones too (slow there and back, say); one
+    # with some of what is sent lost on the way adds nothing to the count, and one held back starts it again.
+    fair, lossy = ["", 0, "fair"], ["", 0.03, "fair"]
+    assert q.evaluate(ADAPT, [held] * 4 + [good, fair, good, lossy, good] + [good, held] + [good] * 4) == \
+        [0, 1, 1, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 0]
 
 
 def test_a_camera_is_made_smaller_and_slower_a_screen_only_slower(q):
@@ -186,7 +192,7 @@ FOLLOW = """(readings) => {
 def test_a_connection_is_followed_from_its_first_reading(q):
     poor = _reading(rtt=0.8, out_loss=0.1, why="bandwidth")
     good = _reading()
-    seen = q.evaluate(FOLLOW, [poor] * 6 + [good] * 11)
+    seen = q.evaluate(FOLLOW, [poor] * 6 + [good] * 12)
     assert seen == [
         ["good", 0, ""], ["good", 0, ""],                           # starting: only counted
         ["good", 0, ""], ["poor", 1, "bandwidth"], ["poor", 1, "bandwidth"], ["poor", 2, "bandwidth"],
@@ -194,9 +200,9 @@ def test_a_connection_is_followed_from_its_first_reading(q):
         ["good", 2, "bandwidth"],                                   # shown better after three good readings
         ["good", 1, "bandwidth"],                                   # a step back after four
         ["good", 1, "bandwidth"], ["good", 1, "bandwidth"], ["good", 1, "bandwidth"], ["good", 0, "bandwidth"],
-        ["good", 0, "bandwidth"], ["good", 0, "bandwidth"],
-        ["good", 0, ""],                                            # let go three readings after it is back in full
-    ]
+    ] + [["good", 0, "bandwidth"]] * 3 + [
+        ["good", 0, ""],                                            # let go once nothing held it back for as long as
+    ]                                                               # a raise waits and is tried (4 + 8 readings)
     # Packets are counted from one reading to the next, the first two included.
     assert q.evaluate("""(r) => { let s = null; r.forEach((x) => { s = window.CallQuality.follow(s, x); });
                                   return s.m.totals; }""",
@@ -243,29 +249,125 @@ CEILING = """(n) => {
 }"""
 
 
+def _gaps(steps):
+    """The readings from each lowering to the raise after it."""
+    lowers = [i for i in range(1, len(steps)) if steps[i] > steps[i - 1]]
+    raises = [i for i in range(1, len(steps)) if steps[i] < steps[i - 1]]
+    return [r - lw for lw, r in zip(lowers, raises)]
+
+
 def test_a_raise_soon_undone_waits_longer_the_next_time_and_the_reason_is_held_through_it(q):
     """Each raise is tried after twice as many good readings as the one before, when the last was undone at once (at
     most 32), rather than every four; and what holds the picture back is not let go while a raise is tried."""
     seen = q.evaluate(CEILING, 100)
-    lowers = [i for i in range(1, len(seen)) if seen[i][0] > seen[i - 1][0]]
-    raises = [i for i in range(1, len(seen)) if seen[i][0] < seen[i - 1][0]]
-    assert [r - lw for lw, r in zip(lowers, raises)] == [4, 8, 16, 32]
-    assert len(lowers) == 5
+    assert _gaps([step for step, _ in seen]) == [4, 8, 16, 32]
     assert {why for _, why in seen[1:]} == {"bandwidth"}
-    # A raise that holds starts the count over: back in full and good, then held back again, it is raised after four.
-    again = q.evaluate("""() => {
+    # A raise that holds through its trial halves the wait: after the longest, each time back in full for a while and
+    # then held back again, it is raised after 16 readings, then 8, then 4, and never fewer.
+    waited = q.evaluate("""() => {
         const C = window.CallQuality;
         let s = null;
-        const r = (limited, level) => { s = C.adapt(s, { limited, outLoss: 0 }, level); return s.step; };
-        for (let i = 0; i < 40; i++) r(s && s.step > 0 ? '' : 'bandwidth', s && s.step > 0 ? 'good' : 'fair');
-        while (s.step > 0) r('', 'good');
-        for (let i = 0; i < 6; i++) r('', 'good');
-        r('bandwidth', 'fair'); r('bandwidth', 'fair');
-        let waited = 0;
-        while (s.step > 0) { r('', 'good'); waited += 1; }
-        return [waited, s.why];
+        const r = (limited) => { s = C.adapt(s, { limited, outLoss: 0 }, limited ? 'fair' : 'good'); return s.step; };
+        for (let i = 0; i < 70; i++) r(s && s.step > 0 ? '' : 'bandwidth');
+        const out = [];
+        for (let round = 0; round < 4; round++) {
+            for (let i = 0; i < 100 && s.step > 0; i++) r('');
+            for (let i = 0; i < 40; i++) r('');
+            r('bandwidth'); r('bandwidth');
+            let n = 0;
+            for (; n < 100 && s.step > 0; n++) r('');
+            out.push(n);
+        }
+        return out;
     }""")
-    assert again == [4, "bandwidth"]
+    assert waited == [16, 8, 4, 4]
+
+
+# A connection whose limit comes back the ``k``-th reading after each raise (while lowered, nothing holds it back),
+# and what its person is told at each reading (sending a camera).
+RETURNS = """([k, n, held, clear]) => {
+    const C = window.CallQuality;
+    let s = null;
+    let after = null;
+    const out = [];
+    for (let i = 0; i < n; i++) {
+        const before = s ? s.step : 0;
+        s = C.follow(s, before === 0 && (after === null || after >= k) ? held : clear);
+        if (s.step < before) after = 1; else if (s.step > before) after = null; else if (after !== null) after += 1;
+        out.push([s.step, C.hint([{ shown: s.shown, limited: s.strained }], { camera: true })]);
+    }
+    return out;
+}"""
+
+
+@pytest.mark.parametrize("k", [4, 6])
+def test_a_limit_that_comes_back_a_few_readings_after_each_raise_backs_off_too_and_the_words_stay(q, k):
+    """The upload carries the full picture for a few readings after each raise (as the rate climbs back), then holds
+    it back again: that raise was undone on trial too, so each one waits twice as long, and the words, told once,
+    stay."""
+    told = q.evaluate(RETURNS, [k, 150, _reading(why="bandwidth"), _reading()])
+    assert _gaps([step for step, _ in told]) == [4, 8, 16, 32, 32]
+    assert told[3][1] == "Your connection is struggling: turning video off will help."
+    assert _changes(told) == 1
+
+
+# Raises undone at once until the wait is the longest (32 readings), then nothing holds the picture back but one
+# reading in 20 is fair (jitter): what the page sends and says, reading by reading.
+STUCK = """([held, clear, fair]) => {
+    const C = window.CallQuality;
+    let s = null;
+    let lowers = 0;
+    for (let i = 0; i < 200 && lowers < 5; i++) {
+        const before = s ? s.step : 0;
+        s = C.follow(s, before === 0 ? held : clear);
+        if (s.step > before) lowers += 1;
+    }
+    const out = [];
+    for (let i = 1; i <= 120; i++) {
+        s = C.follow(s, i % 20 === 0 ? fair : clear);
+        out.push([s.step, C.hint([{ shown: s.shown, limited: s.strained }], { camera: true })]);
+    }
+    return out;
+}"""
+
+
+def test_after_the_longest_wait_a_fair_reading_now_and_then_neither_keeps_the_picture_lowered_nor_the_words(q):
+    told = q.evaluate(STUCK, [_reading(why="bandwidth"), _reading(), _reading(jitter=0.05)])
+    assert told[0] == [1, "Your connection is struggling: turning video off will help."]
+    assert [step for step, _ in told].index(0) == 31                  # raised after the 32 readings it waits
+    assert [said for _, said in told].index("") == 63                 # let go once that raise held its trial
+    assert {step for step, _ in told[31:]} == {0} and {said for _, said in told[63:]} == {""}
+
+
+# A connection followed, and at each reading: the level shown, the step, and what its person is told (a camera).
+SERIES = """(readings) => {
+    const C = window.CallQuality;
+    let s = null;
+    return readings.map((r) => {
+        s = C.follow(s, r);
+        return [s.shown, s.step, C.hint([{ shown: s.shown, limited: s.strained }], { camera: true })];
+    });
+}"""
+
+
+def test_a_connection_always_slow_there_and_back_is_raised_after_a_dip_and_the_words_go(q):
+    """A long way to the other side (0.3 s there and back, always fair) and one dip of the upload: the picture is
+    lowered for it, raised again once the upload carries it, and the words go, while the level shown stays fair."""
+    dip = _reading(rtt=0.3, why="bandwidth")
+    seen = q.evaluate(SERIES, [_reading(), _reading(), dip, dip] + [_reading(rtt=0.3)] * 30)
+    assert seen[3] == ["fair", 1, "Your connection is struggling: turning video off will help."]
+    assert [step for _, step, _ in seen].index(0, 4) == 7
+    assert [said for _, _, said in seen].index("", 4) == 15
+    assert seen[-1] == ["fair", 0, ""]
+
+
+def test_the_words_do_not_change_with_each_readings_reason_at_the_lowest_step(q):
+    """Lowered as far as it goes, the browser then gives the processor and the upload as the reason in turn: the words
+    told when it was lowered stay, rather than changing at every reading."""
+    held = _reading(why="bandwidth")
+    seen = q.evaluate(SERIES, [_reading(), _reading()] + [held] * 4 + [_reading(why="cpu"), held] * 10)
+    assert [step for _, step, _ in seen[5:]] == [2] * 21
+    assert {said for _, _, said in seen[3:]} == {"Your connection is struggling: turning video off will help."}
 
 
 HINT = "([list, what]) => window.CallQuality.hint(list, what)"
