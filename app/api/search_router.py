@@ -2,9 +2,12 @@
 
 Refused (403) for a temporary credential, a temporary administrator, and an account neither the chat nor secure rooms
 serve. Charged as the chat's people search is, before anything is read: per account on the chat's search limit (the
-same count, so the box and the chat's own search share it), and a name typed for people per account and per address
-on the lookup's limits; refused past either (429) and while the limiter cannot be reached (503). Answered no sooner
-than the lookup's least time, found or not. Nothing is written to the audit log.
+same count, so the box and the chat's own search share it), refused past it (429) and while the limiter cannot be
+reached (503). A name typed for people is charged on the lookup's limits too, per account and per address, when the
+chat's search would look anyone up for it (search.people_would_look); past those, or while the limiter cannot answer
+for them, the answer leaves people out and says so (``people_limited``) and still names the caller's channels, which
+look nobody up. Every answer of the route itself comes no sooner than the lookup's least time, found or not (a
+missing or refused session is answered before the route runs). Nothing is written to the audit log.
 """
 from __future__ import annotations
 
@@ -18,14 +21,16 @@ from app.core.models import User
 
 router = APIRouter(tags=["Search"])
 
+UNAVAILABLE = "Search is temporarily unavailable."
+
 
 @router.get("/search")
 async def search(request: Request, q: str = Query("", max_length=search_core.MAX_TEXT),
                  current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """What the caller may find for ``q``: ``{"people": [{"id", "username", "contact"}], "channels": [{"id",
-    "room_id", "title", "room", "internal_only", "closed"}]}``. People as the chat's people search finds them, for
-    someone the chat serves; channels of the caller's own secure rooms, for someone the rooms serve. An empty ``q``
-    finds nothing."""
+    "room_id", "title", "room", "internal_only", "closed"}], "people_limited": bool}``. People as the chat's people
+    search finds them, for someone the chat serves; channels of the caller's own secure rooms, for someone the rooms
+    serve. ``people_limited``: the lookup's limits left people out of this answer. An empty ``q`` finds nothing."""
     from app.api.chat_router import _charge
     from app.core import chat, contacts
     started = contacts.clock()
@@ -33,15 +38,28 @@ async def search(request: Request, q: str = Query("", max_length=search_core.MAX
         why = search_core.refusal(current_user)
         if why:
             raise HTTPException(status_code=403, detail=why)
-        _charge(current_user, chat.SEARCH_LIMIT)
+        try:
+            _charge(current_user, chat.SEARCH_LIMIT)
+        except HTTPException as exc:
+            if exc.status_code != 503:
+                raise
+            raise HTTPException(status_code=503, detail=UNAVAILABLE, headers=exc.headers) from None
         text = (q or "").strip()
         people = []
-        if text and search_core.people_refusal(current_user) is None:
+        limited = False
+        if search_core.people_refusal(current_user) is None and search_core.people_would_look(db, text):
             # A name typed is a lookup of a person: charged to the caller's address too, as the chat's search is.
             from app.api.api_server import _charge_lookup
-            _charge_lookup(current_user, request)
-            people = chat.search_people(db, current_user, text)
-        return {"people": people, "channels": search_core.channels(db, current_user, text)}
+            try:
+                _charge_lookup(current_user, request)
+            except HTTPException as exc:
+                if exc.status_code not in (429, 503):
+                    raise
+                limited = True
+            else:
+                people = chat.search_people(db, current_user, text)
+        channels = search_core.channels(db, current_user, text)
+        return {"people": people, "channels": channels, "people_limited": limited}
     finally:
         # Answered no sooner than the lookup's least time, found or not, refused or not.
         await contacts.answer_no_sooner(started)

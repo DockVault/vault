@@ -9,9 +9,10 @@
     only for the vault's own people, nothing once out of the room or while rooms are off;
   * every seat is read, a page at a time, up to what the caller can hold; a seat the caller may not open now is not
     read at all;
-  * the route: refused (403) as the core says, charged on the chat's own search limit and, for a name typed for
-    people, on the lookup's limits per account and per address, 429 past a limit and 503 while the limiter cannot be
-    reached, every answer (a refusal too) no sooner than the lookup's least time, and nothing in the audit log.
+  * the route: refused (403) as the core says; charged on the chat's own search limit (429 past it, 503 while the
+    limiter cannot be reached, in the search's own words) and, for a name the chat's search would look up, on the
+    lookup's limits per account and per address, past which people are left out (people_limited) and the channels
+    still answered; every answer (a refusal too) no sooner than the lookup's least time; nothing in the audit log.
 
 tests/test_api_search.py exercises the route on the running app; tests/test_ui_search.py the box in a browser.
 """
@@ -126,11 +127,12 @@ def limits(monkeypatch):
         calls = []
         refuse = set()
         down = False
+        down_for = set()
         waited = 0
 
     def check(identifier, limit, window, prefix="rate_limit", fail_open=True, entry_id=None):
         assert fail_open is False                                    # every charge here fails closed
-        if L.down:
+        if L.down or prefix in L.down_for:
             raise rl.RateLimiterUnavailable("down")
         L.calls.append((prefix, identifier, limit, window))
         return (prefix not in L.refuse), 0, 0
@@ -166,7 +168,7 @@ def test_people_are_what_the_chats_own_search_finds(box, limits):
 
 def test_an_empty_search_finds_nothing(box, limits):
     w = box
-    assert _route(w, w.ada, "   ") == {"people": [], "channels": []}
+    assert _route(w, w.ada, "   ") == {"people": [], "channels": [], "people_limited": False}
     assert [c[0] for c in limits.calls] == [chat.SEARCH_LIMIT[2]]    # nobody looked up: no lookup charged
 
 
@@ -301,23 +303,76 @@ def test_the_route_is_charged_as_the_chats_people_search(box, limits):
     assert limits.calls == [(chat.SEARCH_LIMIT[2], str(w.eve), chat.SEARCH_LIMIT[0], chat.SEARCH_LIMIT[1])]
 
 
-@pytest.mark.parametrize("refused", [chat.SEARCH_LIMIT[2], "contact_lookup", "contact_lookup_ip"])
-def test_past_a_limit_the_route_answers_429_and_finds_nothing(box, limits, monkeypatch, refused):
+def test_past_the_search_limit_the_route_answers_429_and_finds_nothing(box, limits, monkeypatch):
     w = box
     looked = []
     monkeypatch.setattr(chat, "search_people", lambda *a, **k: looked.append(a) or [])
     monkeypatch.setattr(S, "channels", lambda *a, **k: looked.append(a) or [])
-    limits.refuse = {refused}
+    limits.refuse = {chat.SEARCH_LIMIT[2]}
     out = _route(w, w.ada, "bo")
     assert isinstance(out, HTTPException) and out.status_code == 429 and "Retry-After" in out.headers
     assert looked == []
     assert limits.waited == 1
 
 
-def test_while_the_limiter_cannot_be_reached_the_route_answers_503(box, limits):
+@pytest.mark.parametrize("refused", ["contact_lookup", "contact_lookup_ip"])
+@pytest.mark.parametrize("how", ["past", "down"])
+def test_past_a_lookup_limit_people_are_left_out_and_the_channels_still_answered(box, limits, monkeypatch, refused,
+                                                                                    how):
+    """The lookup's limits are shared by everyone behind one address: past them (or while the limiter cannot answer
+    for them) nobody is looked up, and the caller's own channels, which look nobody up, are still named."""
+    w = box
+    _channel(w, w.rid, w.ada, "Bonds")
+    looked = []
+    monkeypatch.setattr(chat, "search_people", lambda *a, **k: looked.append(a) or [])
+    if how == "past":
+        limits.refuse = {refused}
+    else:
+        limits.down_for = {refused}
+    out = _route(w, w.ada, "bo")
+    assert out["people"] == [] and out["people_limited"] is True
+    assert [c["title"] for c in out["channels"]] == ["Bonds"]
+    assert looked == []                                              # fail closed: nobody looked up
+    assert limits.waited == 1
+    # Within the limits again, people are looked up and nothing is marked.
+    limits.refuse, limits.down_for = set(), set()
+    out = _route(w, w.ada, "bo")
+    assert out["people_limited"] is False and len(looked) == 1
+
+
+def test_a_lookup_is_charged_only_when_the_chats_search_would_look_anyone_up(box, limits, monkeypatch):
+    """The chat's people search finds nobody for one character under prefix discovery or the everyone reach: such a
+    search is not charged on the lookup's limits. Under the contacts reach and exact or no discovery any text is."""
+    w = box
+    _person(w, "bobby", email="bobby@vault.example")
+    real = C.policy
+    discovery = {"value": C.PREFIX}
+    monkeypatch.setattr(C, "policy", lambda db=None, **k: real(db, **k)._replace(discovery=discovery["value"]))
+    cases = [(cs.REACH_DIRECTORY, C.PREFIX, False), (cs.REACH_DIRECTORY, C.EXACT, True),
+             (cs.REACH_DIRECTORY, C.OFF, True), (cs.REACH_EVERYONE, C.PREFIX, False),
+             (cs.REACH_CONTACTS, C.PREFIX, True)]
+    for reach, mode, one_letter in cases:
+        w.chat[cs.REACH] = reach
+        discovery["value"] = mode
+        for text, charged in (("b", one_letter), ("bo", True)):
+            limits.calls.clear()
+            _route(w, w.ada, text)
+            lookups = [c[0] for c in limits.calls if c[0] != chat.SEARCH_LIMIT[2]]
+            assert lookups == (["contact_lookup_ip", "contact_lookup"] if charged else []), (reach, mode, text)
+            # Never skipped where the chat's own search would find someone.
+            with w.factory() as db:
+                me = _me(db, w.ada)
+                if not S.people_would_look(db, text):
+                    assert chat.search_people(db, me, text) == [], (reach, mode, text)
+
+
+def test_while_the_limiter_cannot_be_reached_the_route_answers_503_in_its_own_words(box, limits):
     limits.down = True
     out = _route(box, box.ada, "bo")
     assert isinstance(out, HTTPException) and out.status_code == 503
+    assert out.detail == search_router.UNAVAILABLE                   # a guest with no chat is not told of the chat
+    out = _route(box, box.eve, "general")
+    assert isinstance(out, HTTPException) and out.detail == "Search is temporarily unavailable."
 
 
 def test_a_search_writes_nothing_to_the_audit_log(box, limits):

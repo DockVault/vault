@@ -98,6 +98,7 @@ def test_people_are_what_the_chats_own_search_finds(people):
     chat = _ok(ada.get("/chat/people", params={"q": prefix}))["people"]
     assert found["people"] == chat
     assert set(found["people"][0]) == {"id", "username", "contact"}     # nothing more than the chat's search shows
+    assert found["people_limited"] is False                             # within the lookup's limits
 
 
 def test_a_member_finds_the_channels_of_their_room_and_no_one_else_does(deal, people):

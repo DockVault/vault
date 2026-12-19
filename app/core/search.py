@@ -51,11 +51,31 @@ def refusal(user) -> Optional[str]:
     from app.core import run_admins
     if run_admins.is_one(user):
         return SEARCH_OFF
+    # A guard for a direct call: through the route, the session's own check refuses an inactive account first.
     if not getattr(user, "is_active", False):
         return SEARCH_OFF
     if people_refusal(user) is None or channels_refusal(user) is None:
         return None
     return SEARCH_OFF
+
+
+def people_would_look(db, text) -> bool:
+    """Whether the chat's people search (chat.search_people) looks anyone up for ``text``, branch for branch: any text
+    under the contacts reach and under exact or no discovery; under the everyone reach and prefix discovery only text
+    of at least contacts.MIN_PREFIX characters (shorter, it finds nobody). A lookup is charged only when it does."""
+    from app.core import chat_settings as cs
+    from app.core import contacts
+    text = (text or "").strip()[:MAX_TEXT]
+    if not text:
+        return False
+    reach = cs.value(cs.REACH)
+    if reach == cs.REACH_CONTACTS:
+        return True
+    if reach == cs.REACH_EVERYONE:
+        return len(text) >= contacts.MIN_PREFIX
+    if contacts.policy(db).discovery in (contacts.OFF, contacts.EXACT):
+        return True
+    return len(text) >= contacts.MIN_PREFIX
 
 
 def _fold(text) -> str:

@@ -166,20 +166,24 @@ Chat (`app/api/chat_router.py`): `GET /chat/config`, `GET /chat/people`, `GET|PO
 `POST|DELETE /chat/presence` (the web app's heartbeat, answering which of the person's contacts are online). Calls (`feat/calls`) add their own routes, listed in `docs/design/calls.md`.
 
 Search box (`app/api/search_router.py`, `app/core/search.py`): `GET /search?q=`, behind the field at the top of the
-web app (`static/js/search.js`). It answers `{"people", "channels"}` and finds nothing its sources would not show.
-People are the chat's own people search (`chat.search_people`: its reach rule, discovery mode, findability, contacts
-and department scope), for someone the chat serves only; an account from outside the vault never searches people and
-is never found. Channels are the titles of the channels of the caller's own secure rooms: a member of the room and
-seated in the channel, a closed room only for the vault's own people, an internal-only channel never for someone from
-outside, and a room that asks for a second factor only to a sign-in that used one. These are conditions of the query,
-so a seat the caller may not open now is never read. Titles are sealed at rest and there is no index: the caller's own
-seats are read newest first, a page at a time, and their titles opened for that answer only, until 20 match or every
-seat the caller can hold has been read (their rooms times the 200 channels a room holds at most). A temporary
-credential and a temporary administrator are refused (403), and so is anyone neither the chat nor the rooms serve. Each search is charged on the chat's search limit (the same count as
-`GET /chat/people`), and a name typed for people on the lookup's limits per account and per address; past a limit it
-answers 429, while the limiter cannot be reached 503, and every answer comes no sooner than the lookup's least time.
-Nothing is written to the audit log, and the access log drops the query's value. A person found opens a small card
-(their name, whether the chat shows them online, Message, and Call where calls are on); a channel opens its room on it.
+web app (`static/js/search.js`). It answers `{"people", "channels", "people_limited"}` and finds nothing its sources
+would not show. People are the chat's own people search (`chat.search_people`: its reach rule, discovery mode,
+findability, contacts and department scope), for someone the chat serves only; an account from outside the vault never
+searches people and is never found. Channels are the titles of the channels of the caller's own secure rooms: a member
+of the room and seated in the channel, a closed room only for the vault's own people, an internal-only channel never
+for someone from outside, and a room that asks for a second factor only to a sign-in that used one. These are
+conditions of the query, so a seat the caller may not open now is never read. Titles are sealed at rest and there is
+no index: the caller's own seats are read newest first, a page at a time, and their titles opened for that answer
+only, until 20 match or every seat the caller can hold has been read (their rooms times the 200 channels a room holds
+at most). A temporary credential and a temporary administrator are refused (403), and so is anyone neither the chat
+nor the rooms serve. Each search is charged on the chat's search limit (the same count as `GET /chat/people`): past
+it 429, and while the limiter cannot be reached 503. A name typed for people is charged on the lookup's limits too,
+per account and per address, when the chat's search would look anyone up for it (not for one character where it
+needs two); past those the answer leaves people out (`people_limited`, and the box says so) and still names the
+channels. Every answer of the route itself comes no sooner than the lookup's least time.
+Nothing is written to the audit log, and the access log drops the query's value. A
+person found opens a small card (their name, whether the chat shows them online, Message, and Call where calls are
+on); a channel opens its room on it.
 
 Default vault: `GET /vaults/default` (makes it when missing; answers its id and the two folders, or why there is
 none). The vault listing marks the default vault (`is_default`), the folder listing marks fixed folders
