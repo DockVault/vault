@@ -475,6 +475,7 @@ class Job(NamedTuple):
     queued: float = 0.0          # when it was handed over (time.monotonic()); 0: now
     skip_session: Optional[str] = None   # the sign-in that answered or declined: its devices are not told
     counted: bool = False        # an incoming call's notice counted as on its way when it was handed over
+    wait_until: float = 0.0      # put aside for its incoming call's notice until then (time.monotonic()); 0: never
 
 
 def _brand_name(db) -> str:
@@ -864,22 +865,76 @@ def _taken(host: str, endpoint: Optional[str] = None) -> None:
 # An incoming call's notice on its way (handed over, or being sent): the notices that replace it under the same tag
 # (an answer or a decline elsewhere, a missed call) wait for it, at most RING_WAIT_SECONDS, so they never reach a
 # device before it, and an answer or a decline finds the mark a ring that reached a device leaves. Per process; the
-# web server is one.
+# web server is one. A lane's thread does not wait: it puts the notice aside (_hold) and takes the lane's next job;
+# the notice goes back on its lane once the ring has been sent, or at RING_WAIT_SECONDS, whichever comes first.
 RING_WAIT_SECONDS = web_push.SEND_TIMEOUT_SECONDS + 2
 _rings_lock = threading.Condition()
 _rings_on_way: dict = {}         # call id -> how many of its incoming call's notices are on their way
+_held: dict = {}                 # call id -> [(lane, job)] put aside until its ring has been sent (_hold)
+_held_thread: Optional[threading.Thread] = None
 
 
 def _ring_on_way(call_id: Optional[str], by: int) -> None:
     if not call_id:
         return
+    released = []
     with _rings_lock:
         left = _rings_on_way.get(call_id, 0) + by
         if left > 0:
             _rings_on_way[call_id] = left
         else:
             _rings_on_way.pop(call_id, None)
+            released = _held.pop(call_id, [])
             _rings_lock.notify_all()
+    for lane, job in released:
+        _back_on(lane, job)
+
+
+def _hold(lane: queue.Queue, job: Job) -> bool:
+    """Whether ``job`` (an answer or a decline elsewhere, a missed call) was put aside because its incoming call's
+    notice is still on its way: it goes back on ``lane`` once that has been sent, or at its wait's end."""
+    global _held_thread
+    if job.kind not in (ANSWERED, DECLINED, MISSED) or not job.call_id:
+        return False
+    with _rings_lock:
+        now = time.monotonic()
+        until = job.wait_until or now + RING_WAIT_SECONDS
+        if not _rings_on_way.get(job.call_id) or until <= now:
+            return False
+        _held.setdefault(job.call_id, []).append((lane, job._replace(wait_until=until)))
+        if _held_thread is None or not _held_thread.is_alive():
+            _held_thread = threading.Thread(target=_release_held, name="push-held", daemon=True)
+            _held_thread.start()
+        _rings_lock.notify_all()
+    return True
+
+
+def _release_held() -> None:
+    """One thread for the process: puts back on its lane each notice whose wait for its ring has ended."""
+    while True:
+        due = []
+        with _rings_lock:
+            now = time.monotonic()
+            for call_id in list(_held):
+                waiting = [(lane, job) for lane, job in _held[call_id] if job.wait_until > now]
+                due += [(lane, job) for lane, job in _held[call_id] if job.wait_until <= now]
+                if waiting:
+                    _held[call_id] = waiting
+                else:
+                    del _held[call_id]
+            if not due:
+                ends = [job.wait_until for held in _held.values() for _lane, job in held]
+                _rings_lock.wait(max(0.0, min(ends) - now) if ends else None)
+                continue
+        for lane, job in due:
+            _back_on(lane, job)
+
+
+def _back_on(lane: queue.Queue, job: Job) -> None:
+    try:
+        lane.put_nowait(job)
+    except queue.Full:
+        print(f"⚠ push: the notice queue is full; a notice of kind {job.kind} was dropped")
 
 
 def _after_rings(call_id: Optional[str], seconds: Optional[float] = None) -> bool:
@@ -906,7 +961,7 @@ def deliver(job: Job, *, now: Optional[datetime] = None, send=None) -> dict:
         finally:
             _ring_on_way(job.call_id, -1)
     if job.kind in (ANSWERED, DECLINED, MISSED):
-        _after_rings(job.call_id)
+        _after_rings(job.call_id, max(0.0, job.wait_until - time.monotonic()) if job.wait_until else None)
     return _deliver(job, now=now, send=send)
 
 
@@ -1018,6 +1073,8 @@ def _worker(lane: queue.Queue, name: str = "") -> None:
         if job is _STOP:
             return
         try:
+            if _hold(lane, job):
+                continue
             counts = deliver(job)
             failed = counts.get(web_push.FAILED, 0) + counts.get(web_push.BUSY, 0)
             if failed:
@@ -1073,6 +1130,11 @@ def stop() -> None:
         threads = dict(_lane_threads)
         _lanes.clear()
         _lane_threads.clear()
+    with _rings_lock:                      # what waits for a ring goes now, before each thread's stop mark
+        held = [pair for waiting in _held.values() for pair in waiting]
+        _held.clear()
+    for lane, job in held:
+        _back_on(lane, job._replace(wait_until=time.monotonic()))
     end = time.monotonic() + STOP_WAIT_SECONDS
     for name, lane in lanes.items():
         for _ in threads.get(name, ()):

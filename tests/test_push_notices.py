@@ -1560,6 +1560,44 @@ def test_an_answer_or_a_missed_call_waits_for_the_incoming_calls_notice_on_its_w
         assert order == ["ring", after]
 
 
+def test_a_notice_waiting_for_its_ring_holds_no_lane_thread_and_goes_at_the_waits_end(lanes, monkeypatch):
+    """While a slow push service takes one call's incoming notice, the missed call's notice that replaces it is put
+    aside, not waited for in a lane's thread: the lane's next job (another call's missed call) goes at once. Past
+    RING_WAIT_SECONDS the missed call goes anyway, with the ring still on its way."""
+    w = lanes
+    monkeypatch.setattr(pn, "_held", {})
+    _device(w, w.bob)
+    order, ringing, gate = [], threading.Event(), threading.Event()
+    first, second = str(uuid.uuid4()), str(uuid.uuid4())
+
+    def send(sub, body, **kw):
+        notice = json.loads(body.decode("utf-8"))
+        if notice["tag"] == f"call-{first}" and notice["kind"] == "ring":
+            ringing.set()
+            gate.wait(10)
+        order.append((notice["kind"], notice["tag"]))
+        return wp.SENT
+
+    monkeypatch.setattr(wp, "send", send)
+    monkeypatch.setattr(pn, "CALL_WORKERS", 1)
+    monkeypatch.setattr(pn, "RING_WAIT_SECONDS", 2.5)
+    try:
+        pn.later(pn.Job(pn.RING, str(w.cid), str(w.ada), (str(w.bob),), call_id=first))
+        assert ringing.wait(5)
+        pn.later(pn.Job(pn.MISSED, str(w.cid), str(w.ada), (str(w.bob),), call_id=first))
+        pn.later(pn.Job(pn.MISSED, str(w.cid), str(w.ada), (str(w.bob),), call_id=second))
+        _wait_for(lambda: ("missed", f"call-{second}") in order,
+                  "the lane's one thread waited for another call's ring", seconds=1.5)
+        assert ("missed", f"call-{first}") not in order, "the missed call went before its ring"
+        _wait_for(lambda: ("missed", f"call-{first}") in order, "the missed call waited past its wait's end",
+                  seconds=6)
+        assert not gate.is_set() and ("ring", f"call-{first}") not in order
+    finally:
+        gate.set()
+    _wait_for(lambda: ("ring", f"call-{first}") in order, "the ring was lost")
+    assert pn._held == {}
+
+
 def _wait_for(check, what, seconds=5):
     end = time.monotonic() + seconds
     while time.monotonic() < end:
