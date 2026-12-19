@@ -100,6 +100,10 @@ def push(room, monkeypatch):
     w.set(CALLS=True, CALL_VIDEO=True, GROUP_CALLS=True)
     w.redis = FakeRedis()
     monkeypatch.setattr(pn, "_redis", lambda: w.redis)
+    from app.core import rate_limiter, redis_guard
+    # A cache found down by an earlier test (the limiter's breaker, the guard's own memory): not this test's.
+    monkeypatch.setattr(redis_guard, "_guard_open_until", 0.0)
+    monkeypatch.setattr(rate_limiter, "_cb_is_open", lambda now: False)
     w.on = True
     monkeypatch.setattr(push_settings, "enabled", lambda: w.on)
     monkeypatch.setattr(wp, "extra_hosts", lambda: (HOST,))            # the push service of the tests' browsers
@@ -312,10 +316,13 @@ def test_without_the_cache_nobody_counts_as_in_front_and_a_burst_is_still_held(p
     w = push
     bob, _, _ = _device(w, w.bob)
 
-    def down():
-        raise ConnectionError("no cache")
+    class Down:
+        def __getattr__(self, name):
+            def call(*a, **k):
+                raise ConnectionError("no cache")
+            return call
 
-    monkeypatch.setattr(pn, "_redis", down)
+    monkeypatch.setattr(pn, "_redis", lambda: Down())
     monkeypatch.setattr(pn, "_local_until", {})
     for _ in range(3):
         _deliver(w, pn.Job(pn.MESSAGE, str(w.cid), str(w.ada), (str(w.bob),)))

@@ -45,6 +45,7 @@ from datetime import datetime
 from typing import Iterable, NamedTuple, Optional
 
 from app.core import push_settings
+from app.core import redis_guard
 from app.core import web_push
 
 MOST_PER_PERSON = 10
@@ -258,11 +259,13 @@ def _redis():
 
 
 def mark_here(user_id, page: str, here: bool, now: Optional[float] = None) -> None:
-    """A page of ``user_id`` is in front of them (``here``) or no longer. Best-effort."""
+    """A page of ``user_id`` is in front of them (``here``) or no longer. Best-effort, behind the cache's read-through
+    guard (app/core/redis_guard.py): while the cache is down nothing is marked, and the notices are sent."""
     now = now or time.time()
     key = HERE_KEY + str(user_id)
-    try:
-        r = _redis()
+    r = _redis()
+
+    def write():
         if here:
             r.zadd(key, {page: now + HERE_TTL})
             r.zremrangebyscore(key, "-inf", now)
@@ -270,46 +273,47 @@ def mark_here(user_id, page: str, here: bool, now: Optional[float] = None) -> No
             r.expire(key, HERE_TTL + 15)
         else:
             r.zrem(key, page)
-    except Exception as exc:  # noqa: BLE001 -- a hint: without it the notice is sent
-        print(f"⚠ push: page mark not kept: {type(exc).__name__}")
+        return True
+
+    redis_guard.best_effort("push_notices.mark_here", write)
 
 
 def forget_here(user_id) -> None:
-    try:
-        _redis().delete(HERE_KEY + str(user_id))
-    except Exception:  # noqa: BLE001
-        pass
+    r = _redis()
+    redis_guard.best_effort("push_notices.forget_here", lambda: r.delete(HERE_KEY + str(user_id)))
 
 
 def someone_here(user_id, now: Optional[float] = None) -> bool:
-    """Whether a page of ``user_id`` is in front of them now. False when the cache cannot say."""
+    """Whether a page of ``user_id`` is in front of them now. False when the cache cannot say (the notice is sent)."""
     now = now or time.time()
-    try:
-        return bool(_redis().zcount(HERE_KEY + str(user_id), now, "+inf"))
-    except Exception:  # noqa: BLE001
-        return False
+    r = _redis()
+    return bool(redis_guard.best_effort("push_notices.someone_here",
+                                        lambda: r.zcount(HERE_KEY + str(user_id), now, "+inf"), default=0))
 
 
 # A stand-in for the cache's one-at-a-time keys when it cannot be reached: per process, so a burst is still held.
 _local_lock = threading.Lock()
 _local_until: dict = {}
+_NOT_ASKED = object()
 
 
 def _first_in(key: str, seconds: int) -> bool:
     """Whether this is the first use of ``key`` in ``seconds`` (the cache's SET NX; this process's own memory when
-    the cache cannot be reached)."""
-    try:
-        return bool(_redis().set(key, "1", nx=True, ex=seconds))
-    except Exception:  # noqa: BLE001
-        now = time.monotonic()
-        with _local_lock:
-            if len(_local_until) > 10000:
-                for k in [k for k, t in _local_until.items() if t <= now]:
-                    del _local_until[k]
-            if _local_until.get(key, 0) > now:
-                return False
-            _local_until[key] = now + seconds
-            return True
+    the cache cannot be reached, or its guard says it is down)."""
+    r = _redis()
+    taken = redis_guard.best_effort("push_notices.first_in", lambda: r.set(key, "1", nx=True, ex=seconds),
+                                    default=_NOT_ASKED)
+    if taken is not _NOT_ASKED:
+        return bool(taken)
+    now = time.monotonic()
+    with _local_lock:
+        if len(_local_until) > 10000:
+            for k in [k for k, t in _local_until.items() if t <= now]:
+                del _local_until[k]
+        if _local_until.get(key, 0) > now:
+            return False
+        _local_until[key] = now + seconds
+        return True
 
 
 # --------------------------------------------------------------------------- what a notice says

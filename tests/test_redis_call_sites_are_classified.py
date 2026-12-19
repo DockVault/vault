@@ -115,6 +115,11 @@ _REGISTRY = {
         "beat": ("D", 1),                        # while the breaker is open; read off the loop, by /health on its
         "read": ("E", 1),                        # probe's short-timeout client only once the probe answered
     },
+    "core/push_notices.py": {                    # notices on a device: the marks of a page in front of the
+        "mark_here": ("D", 5), "forget_here": ("D", 1),  # person and the one-at-a-time keys, read and written off
+        "someone_here": ("D", 1),                # the loop (sync routes, the push workers), each behind the
+        "_first_in": ("D", 1),                   # guard: skipped while open (the notice is sent, or the
+    },                                           # process's own memory holds a burst)
     "core/internal_tls.py": {                    # the proof that the vault reaches the cache over TLS: a command
         "probe": ("E", 1),                       # of its own (python -m app.core.internal_tls probe), one ping
     },                                           # in that process, never on the server's loop
