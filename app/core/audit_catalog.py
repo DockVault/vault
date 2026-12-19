@@ -341,6 +341,7 @@ ACTIONS: Tuple[AuditAction, ...] = (
     AuditAction("vault_permission_revoked", "vaults", "Vault access removed", "notice"),
     AuditAction("vault_storage_allocated", "vaults", "Vault storage allocation changed", "info"),
     AuditAction("vault_settings_updated", "vaults", "Vault settings changed", "notice"),
+    AuditAction("vault_size_fitted", "vaults", "Vault made smaller to fit its owner's storage limit", "notice"),
     # An administrator gave a vault's password to see its names on the Activity page (or gave a wrong one).
     AuditAction("activity_vault_unlocked", "vaults", "Vault names unlocked on the Activity page", "notice"),
     # Zero-knowledge keys

@@ -522,6 +522,12 @@ def fit_storage(db, user) -> bool:
     return changed or freed > 0
 
 
+# The audit row of a vault the fit made smaller (_lower_own_grant) and its reason: a system act, written with
+# the change.
+FITTED_ACTION = "vault_size_fitted"
+FITTED_REASON = "storage_counts_stored_bytes_off"
+
+
 def _own_grant(db, vault_id, user_id):
     from app.core.models import VaultStorageGrant
     return (db.query(VaultStorageGrant.granted_bytes)
@@ -541,7 +547,9 @@ def _open_upload_bytes(db, vault_id, now) -> int:
 def _lower_own_grant(db, vault_id, owner_id, now, at_least: int = 0) -> int:
     """Lower ``owner_id``'s own grant on the vault ``vault_id`` they own, in the caller's transaction, so the vault's
     size is what it holds plus what its open uploads will add, or ``at_least`` when that is more, and never above
-    what it was. Its row is locked first (fit_storage). Returns how many bytes the owner got back."""
+    what it was. Its row is locked first (fit_storage). Each vault changed is recorded, in the same transaction, as a
+    system act (FITTED_ACTION) naming the vault, its owner, and its size and the owner's grant before and after.
+    Returns how many bytes the owner got back."""
     from sqlalchemy import func
     from app.core.models import Vault, VaultStorageGrant
     vault = (db.query(Vault).filter(Vault.id == vault_id)
@@ -559,9 +567,15 @@ def _lower_own_grant(db, vault_id, owner_id, now, at_least: int = 0) -> int:
     current = int(own.granted_bytes or 0)
     if target >= current:
         return 0
+    before = int(vault.size_limit or 0)
     own.granted_bytes = target
     db.flush()
     vault.size_limit = others + target
+    from app.services.audit_logger import AuditLogger
+    db.add(AuditLogger(db).build_row(
+        action=FITTED_ACTION, status="success", user=None, resource_type="vault", resource_id=str(vault_id),
+        details={"vault_name": vault.name, "owner_id": str(owner_id), "reason": FITTED_REASON,
+                 "old": before, "new": others + target, "previous_bytes": current, "granted_bytes": target}))
     return current - target
 
 
