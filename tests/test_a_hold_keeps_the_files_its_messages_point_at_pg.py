@@ -315,6 +315,26 @@ def test_a_file_a_held_channel_points_at_is_kept_with_its_bytes_and_a_case_with_
     assert _opens(w, deck) == [(str(deck), None), (str(terms), None)]
 
 
+def test_a_case_reads_a_file_messages_keep_after_its_vaults_hold_was_released_and_its_date_passed(held):
+    """The room-wide vault was held by a case of its own, the room's channels by another; a file a channel message
+    points at was deleted and kept. The vault's hold is released and the date its release set passes: the purge
+    leaves the file, which the channels' hold still keeps, and a case over the room still opens it."""
+    w = held
+    terms, blob = _store(w, w.rvault, w.ada, "terms.pdf")
+    _post(w, w.ada, w.cid, [(w.rvault, terms)])
+    vault_case = _approve(w, [], vaults=[w.rvault])
+    _approve(w, _room_chats(w))
+    _delete(w, w.ada, terms)
+    _release(w, vault_case, purge_in=-timedelta(minutes=1))
+    assert _one(w, "SELECT purge_after IS NOT NULL FROM held_files WHERE id = :f", f=terms)   # the release set it
+    with w.engine.begin() as c:
+        c.execute(text("UPDATE held_files SET purge_after = :t WHERE id = :f"),
+                  {"t": legal_holds.utcnow() - timedelta(minutes=1), "f": terms})
+    assert _purge(w) == 0
+    assert (_kept(w, terms), blob.exists()) == ("deleted", True)
+    assert _opens(w, terms) == [(str(terms), None)]
+
+
 def test_a_hold_on_the_chats_of_someone_in_the_channel_keeps_the_file_too(held):
     w = held
     deck, blob = _store(w, w.cvault, w.ada, "deck.pdf")

@@ -181,9 +181,16 @@ def _kept_readable(db) -> bool:
 
 
 def _not_due(model, now: datetime):
-    """A kept row still to be read: no purge set, or a purge still ahead (an undone release clears it)."""
+    """A kept row still to be read: no purge set, or a purge still ahead (an undone release clears it). A kept file
+    also while a message under a hold, or one waiting for its purge, points at it, though the release of its vault's
+    hold has set its date: the purge leaves it for those messages (legal_holds.messages_keep_clause)."""
     from sqlalchemy import or_
-    return or_(model.purge_after.is_(None), model.purge_after > now)
+    from app.core.models import HeldFile
+    ahead = or_(model.purge_after.is_(None), model.purge_after > now)
+    if model is not HeldFile:
+        return ahead
+    from app.core.legal_holds import messages_keep_clause
+    return or_(ahead, messages_keep_clause(HeldFile, now))
 
 
 class Folders:

@@ -1073,7 +1073,6 @@ def purgeable_vaults_clause(model, now: datetime):
     conversation whose message points at it (_pointing): the rule of the kept messages
     (kept_chats.purgeable), so a release, a lapse and an undo keep it exactly as they keep those messages."""
     from sqlalchemy import and_, exists, not_, or_
-    from app.core import kept_chats
     from app.core.models import HeldFile, LegalHoldVault
     standing_or_waiting = exists().where(
         LegalHoldVault.vault_id == model.vault_id,
@@ -1081,8 +1080,16 @@ def purgeable_vaults_clause(model, now: datetime):
             LegalHoldVault.purge_after > now))
     if model is not HeldFile:
         return and_(not_(standing_or_waiting))
-    return and_(not_(standing_or_waiting), *(~exists().where(*pointing, ~kept_chats.purgeable(conversation, now))
-                                            for conversation, pointing in _pointing(model.id)))
+    return and_(not_(standing_or_waiting), not_(messages_keep_clause(model, now)))
+
+
+def messages_keep_clause(model, now: datetime):
+    """Kept files of ``model`` (HeldFile) that a message points at in a conversation a case whose hold stands or waits
+    for its purge covers (kept_chats.purgeable): the purge leaves them, whatever their own purge date says."""
+    from sqlalchemy import exists, or_
+    from app.core import kept_chats
+    return or_(*(exists().where(*pointing, ~kept_chats.purgeable(conversation, now))
+                 for conversation, pointing in _pointing(model.id)))
 
 
 def _pointing(file_id):
