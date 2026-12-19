@@ -1,7 +1,7 @@
 # Messaging and the default vault
 
-Status: built on branch `feat/messaging` (not released). This document records what was built and every decision
-taken while building it, so a reviewer can disagree with a decision rather than discover it.
+Status: new in 0.40.0. This document says how chats and each person's main vault work, and gives each decision with
+its reason.
 
 ## 1. What people get
 
@@ -56,26 +56,26 @@ preview, download, select one or many and move them anywhere with the existing m
 Standard vault). In the chat, an attachment opens a preview, downloads, or "Show in Shared", which opens the default
 vault at Shared, scrolls to the file and highlights it twice with a pulse between.
 
-## 2. Decisions taken on the owner's behalf
+## 2. Decisions, and why
 
 | Question | Decision | Why |
 |---|---|---|
-| Is chat on by default? | On (`chat_enabled`). | The owner's rule: helpful features are on unless they are an edge case or one-way. Turning it off hides the page and refuses every chat route; messages are kept. |
-| Who may be found and messaged? | `chat_reach`: `directory` (default) follows the deployment's discovery settings and each person's own "who can find me" / "who may share with me or invite me" (0.37.0). `contacts`: only accepted contacts. `everyone`: a company directory: every active internal account may find and message every other, whatever they chose (the administrator overrides people's choices for chat only). | The owner asked that people choose whether they are discoverable and that the administrator may respect or override it. The 0.37.0 choices are exactly "discoverable"; a second per-person switch for chat would be a second answer to the same question. |
+| Is chat on by default? | On (`chat_enabled`). | Helpful features are on unless they are an edge case or one-way. Turning it off hides the page and refuses every chat route; messages are kept. |
+| Who may be found and messaged? | `chat_reach`: `directory` (default) follows the deployment's discovery settings and each person's own "who can find me" / "who may share with me or invite me" (0.37.0). `contacts`: only accepted contacts. `everyone`: a company directory: every active internal account may find and message every other, whatever they chose (the administrator overrides people's choices for chat only). | People choose whether they are discoverable, and the administrator may respect or override that. The 0.37.0 choices are exactly "discoverable"; a second per-person switch for chat would be a second answer to the same question. |
 | Search: partial or exact names? | Follows `directory_discovery` (prefix, exact username, off) under `directory`; `everyone` searches by the start of a username or email. `directory_search_scope = same_department` narrows every mode. | Same rules as every other place a person is found. |
 | Replying to someone you could not reach | Allowed: once a conversation exists, its members may write in it. Starting one, adding someone to a group, and sending them files ask the reach rule. | Being messaged and unable to answer would be absurd; files give the recipient a copy, so they ask more (see Attachments). |
 | Groups | On (`chat_groups_enabled`), up to `chat_max_group_members` (default 50). A group has a name any member can change (a line in the chat says who did); its owner (its creator, or the next member when the owner leaves) adds and removes people; anyone can leave. | Enterprise expectation; renaming a group chat is open to its members in the common chat tools. |
-| Edit and delete | Edit own messages (`chat_allow_edit`, within `chat_edit_window_minutes`, default 0 = always); the message shows "edited". Delete for me (always). Delete for everyone (`chat_allow_delete_for_everyone`, within `chat_delete_window_minutes`, default 0 = always) leaves "This message was deleted" and wipes the text from the database. | As asked. |
-| Message auto-delete | `chat_retention_days` (default 0 = keep). A shorter value deletes sooner, so it waits the deployment's reduction delay and is sealed in the audit chain, like every other retention setting. Files already delivered to someone's Shared folder are theirs and are not deleted with the message. | As asked; reuses the settings registry's safety for deleting sooner. |
-| Typing and read state | `chat_typing_indicators` and `chat_read_receipts`, both on. | Admin-tunable, as asked. |
+| Edit and delete | Edit own messages (`chat_allow_edit`, within `chat_edit_window_minutes`, default 0 = always); the message shows "edited". Delete for me (always). Delete for everyone (`chat_allow_delete_for_everyone`, within `chat_delete_window_minutes`, default 0 = always) leaves "This message was deleted" and wipes the text from the database. | What people expect of a chat; an organisation that must keep what was written turns them off. |
+| Message auto-delete | `chat_retention_days` (default 0 = keep). A shorter value deletes sooner, so it waits the deployment's reduction delay and is sealed in the audit chain, like every other retention setting. Files already delivered to someone's Shared folder are theirs and are not deleted with the message. | Reuses the settings registry's safety for deleting sooner. |
+| Typing and read state | `chat_typing_indicators` and `chat_read_receipts`, both on. | The administrator may turn either off. |
 | Message length | `chat_max_message_length` (default 4000 characters, at most 20000). | Bounded input. |
-| Attachments | `chat_attachments_enabled` (on), `chat_max_files_per_message` (default 10, at most 50). Also refused when the deployment turned sharing off, to an account without the file-download permission (a copy kept by someone else is a download), and to an account no share type's allowlist admits (whoever may not make a share may not hand out a copy either). A message with files asks the second factor the sharing policy asks for a share (`share.create`), when it asks one. Files of a password-protected Standard vault may be sent once its password is given (unlike a share, which the vault's password could not protect after it was made: here the recipient gets a copy, not access). One message makes at most 500 copies (files × recipients) and 10 GiB of them; at most 20 messages with files per 10 minutes per person; each process makes two messages' copies at a time, in threads of their own. | Admin decides the maximum, as asked; the owner asked for the password prompt; the bounds keep one person from tying up the server or filling a large group's storage. |
-| What does "Shared" hold? | The recipient's copies of files sent to them, under their original names (a clash gets " (2)", " (3)"…), with the sender, time and conversation beside each. | The owner's later sentences describe Shared as a received-files folder showing the sender; uuid names would make the folder unusable in the file browser and over SFTP. The sender's own file stays where it was. |
-| Opening a file from a chat | Clicking a file opens it over the chat in the vault's own viewer, read through the vault's preview route (the same gates, limits and audit record as a preview from the vault), with "Show in Shared" (the sender: "Show in its vault") beside Download. A file of a password-protected vault asks the password once; it is kept in the page until sign-out. A file card shows the name, the kind and size, where it went, Download, and for an image a thumbnail. A thumbnail is read through the same preview route, so it is recorded as a preview like any other: it is fetched only for a file in a vault the person owns with no password (a recipient's copy in their main vault, a sender's own file; never a file reached through someone else's vault or a share, which counts its previews), only when the card scrolls into view, once per page, two at a time (so pictures never take every transfer the page may run), and never above 8 MB. "Show in Shared" opens the folder, scrolls to the file and tints its row twice before it fades. | The owner asked for a live preview without going to the folder, a better highlight, and thumbnails on file cards; the bounds keep a long image-heavy chat from recording a preview of every image the moment it opens. |
-| A "Downloads" folder? | None. A download is the browser's download; a received file stays in Shared until its owner moves it like any other file. | The owner removed it: it had no purpose a browser download or an ordinary move does not serve. |
+| Attachments | `chat_attachments_enabled` (on), `chat_max_files_per_message` (default 10, at most 50). Also refused when the deployment turned sharing off, to an account without the file-download permission (a copy kept by someone else is a download), and to an account no share type's allowlist admits (whoever may not make a share may not hand out a copy either). A message with files asks the second factor the sharing policy asks for a share (`share.create`), when it asks one. Files of a password-protected Standard vault may be sent once its password is given (unlike a share, which the vault's password could not protect after it was made: here the recipient gets a copy, not access). One message makes at most 500 copies (files × recipients) and 10 GiB of them; at most 20 messages with files per 10 minutes per person; each process makes two messages' copies at a time, in threads of their own. | The administrator decides the maximum; a protected vault's file leaves it only for someone who knows its password; the bounds keep one person from tying up the server or filling a large group's storage. |
+| What does "Shared" hold? | The recipient's copies of files sent to them, under their original names (a clash gets " (2)", " (3)"…), with the sender, time and conversation beside each. | It is a folder of received files that shows who sent each; uuid names would make the folder unusable in the file browser and over SFTP. The sender's own file stays where it was. |
+| Opening a file from a chat | Clicking a file opens it over the chat in the vault's own viewer, read through the vault's preview route (the same gates, limits and audit record as a preview from the vault), with "Show in Shared" (the sender: "Show in its vault") beside Download. A file of a password-protected vault asks the password once; it is kept in the page until sign-out. A file card shows the name, the kind and size, where it went, Download, and for an image a thumbnail. A thumbnail is read through the same preview route, so it is recorded as a preview like any other: it is fetched only for a file in a vault the person owns with no password (a recipient's copy in their main vault, a sender's own file; never a file reached through someone else's vault or a share, which counts its previews), only when the card scrolls into view, once per page, two at a time (so pictures never take every transfer the page may run), and never above 8 MB. "Show in Shared" opens the folder, scrolls to the file and tints its row twice before it fades. | A file is seen without leaving the conversation, and found at once in its folder; the bounds keep a long image-heavy chat from recording a preview of every image the moment it opens. |
+| A "Downloads" folder? | None. A download is the browser's download; a received file stays in Shared until its owner moves it like any other file. | It would serve no purpose a browser download or an ordinary move does not. |
 | Default vault name | "*First name*'s Vault": the first word of the person's name at their identity provider when they sign in through one, otherwise the part of the username before `.`, `_`, `-`, `@` or a space, capitalised ("alice.smith" → "Alice's Vault"). | Accounts have no first-name field. |
 | Default vault and limits | It is a Standard vault with no password, made through the normal create path (owner's storage budget, vault size default). It is not counted against the person's vault limit (it is the one vault the system gives everybody). Where the deployment requires zero-knowledge vaults for the person, no default vault is made: the Vaults switch is not offered and files cannot be sent to them (the sender is told). | A system-provided vault should never fail because the person already made their allowed vaults; it must never bypass a zero-knowledge requirement. |
-| Who is online | On (`chat_presence`). Shown only to people who share a conversation and may still message the person under the reach rule in force now (a conversation that stays after the rule narrows, or a group with someone one may not message, shows nothing), and only between people who both show it: whoever hides it ("Hide when I am online" in the Chats menu, `users.chat_show_online`) sees nobody's. Accounts no longer active are never shown. | Teams shows it; the owner asked for an enterprise chat. Reciprocity keeps it from being a way to watch others unseen. |
+| Who is online | On (`chat_presence`). Shown only to people who share a conversation and may still message the person under the reach rule in force now (a conversation that stays after the rule narrows, or a group with someone one may not message, shows nothing), and only between people who both show it: whoever hides it ("Hide when I am online" in the Chats menu, `users.chat_show_online`) sees nobody's. Accounts no longer active are never shown. | People expect it of a work chat. Reciprocity keeps it from being a way to watch others unseen. |
 | Search in a conversation | In the browser, over the messages already loaded ("Search older messages" loads more). | Message text is sealed per row at rest; a server-side search would need an index of the text, a store of plaintext the design avoids. |
 | Temporary credentials | Refused on every chat route; the Chats item is hidden for them. | A credential is not a person. |
 | Who gets a main vault | Internal, active accounts that may create vaults (`VAULT_CREATE`). An external account, or one whose administrator took vault creation away, has none; files sent to it fail with that reason. | A system-given vault must not hand a vault to an account the administrator kept from having one. |
@@ -144,16 +144,15 @@ vault at Shared, scrolls to the file and highlights it twice with a pulse betwee
 ## 4. Data
 
 New tables, and one nullable column on `users`, `chat_show_online` (null or true: shown; false: hidden). An older
-release ignores the column.
+release ignores the column. Rooms and calls have tables of their own (`secure-rooms.md`, `calls.md`).
 
 - `chat_conversations`, `chat_members`, `chat_messages`, `chat_message_hides`, `chat_attachments`;
 - `default_vaults` (person → their default vault), `system_folders` (folder → its fixed role), `shared_items`
   (a received file → who sent it, when, from which conversation).
 
 Leaving `files`, `folders` and `vaults` untouched keeps the legal-hold triggers, the upgrade path and older releases
-unaffected. An older release ignores the new tables. **Not done on this branch:** the `docs/upgrade-matrix.json`
-entry for the release that ships it (new tables and one nullable column, so going back loses nothing but the chats
-themselves, the fixed-folder protection and the presence choice); it belongs to the release's own change.
+unaffected. An older release ignores the new tables, so while one runs there are no chats, the fixed folders are not
+protected and the presence choice does nothing; the rows wait for 0.40.0 or later.
 
 ## 5. Routes
 
@@ -164,7 +163,7 @@ Chat (`app/api/chat_router.py`): `GET /chat/config`, `GET /chat/people`, `GET|PO
 `POST /chat/conversations/{id}/read`, `POST /chat/conversations/{id}/typing`, `PATCH /chat/messages/{id}`,
 `POST /chat/messages/{id}/delete`, `GET /chat/attachments/{id}`,
 `GET /chat/unread`, `PUT /chat/me` (the person's own chat choices: whether they show when online),
-`POST|DELETE /chat/presence` (the web app's heartbeat, answering which of the person's contacts are online). Calls (`feat/calls`) add their own routes, listed in `docs/design/calls.md`.
+`POST|DELETE /chat/presence` (the web app's heartbeat, answering which of the person's contacts are online). Calls add routes of their own (`docs/design/calls.md`).
 
 Search box (`app/api/search_router.py`, `app/core/search.py`): `GET /search?q=`, behind the field at the top of the
 web app (`static/js/search.js`). It answers `{"people", "channels", "people_limited"}` and finds nothing its sources
@@ -199,8 +198,8 @@ new Settings tab, Chat.
   It needs the browser to re-wrap the file key to the recipient's public key (the key-member machinery), which is a
   design of its own.
 - **End-to-end encrypted messages.** Not built, by decision: see section 7.
-- **Message search across conversations, reactions, push to a phone.** Out of scope for a first release. (Calls
-  are built on `feat/calls`: `docs/design/calls.md`.)
+- **Message search across conversations, reactions, push to a phone.** Out of scope for a first release. (Calls:
+  `docs/design/calls.md`.)
 
 ## 7. Encryption: what is decided, what is built for later, what is left to decide
 
@@ -239,8 +238,8 @@ limit `docs/design/calls.md` section 4 states.
 4. *Devices*: keys per account (as zero-knowledge vaults today) or per device (a lost device can be cut off alone).
 5. *Post-quantum*: wrapping conversation keys with a hybrid of ML-KEM and the current curve, as the vault keys will be.
 6. *Calls*: first, the browsers sign their DTLS fingerprints with the people's identity keys, which closes the
-   server-in-the-middle limit for calls between two people; group calls need a media server and frame encryption
-   (SFrame, RFC 9605), keyed by the same group scheme.
+   server-in-the-middle limit for every connection between two browsers, in a group call too. Larger calls through a
+   media server, if they come, need frame encryption (SFrame, RFC 9605), keyed by the same group scheme.
 
 Whatever is chosen, the server still sees who talks to whom, when, and how much: end-to-end encryption hides content,
 not that metadata.

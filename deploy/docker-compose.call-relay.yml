@@ -13,9 +13,10 @@
 #
 # Network: it uses the host's network (Linux), so the addresses it hands the browsers are the host's own and no port
 # range has to be published. Open in the firewall: 3478 UDP and TCP, and the UDP range CALL_RELAY_MIN_PORT to
-# CALL_RELAY_MAX_PORT (49160 to 49359 by default: 200 relays, so about 50 two-person calls at once, each browser
-# taking one relay for each relay address and network it has; see docs/design/calls.md for sizing). Behind a 1:1 NAT
-# (a cloud server with a public address the host does not see), set CALL_RELAY_EXTERNAL_IP to that public address.
+# CALL_RELAY_MAX_PORT (49160 to 49359 by default: 200 relays, so about 50 two-person calls at once, or one six-person
+# call and about 20 two-person calls, each browser taking one relay for each relay address and network it has; see
+# docs/design/calls.md for sizing). Behind a 1:1 NAT (a cloud server with a public address the host does not see), set
+# CALL_RELAY_EXTERNAL_IP to that public address.
 #
 # It never relays to private, loopback, link-local or reserved addresses, nor to any address of this host (read from
 # its interfaces as it starts, and CALL_RELAY_EXTERNAL_IP), so it cannot be used to reach this host's own services or

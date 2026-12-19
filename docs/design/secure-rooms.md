@@ -1,7 +1,6 @@
 # Secure rooms
 
-Status: built on branch `feat/rooms`, on top of `feat/calls` (not released). This document records what was built
-and every decision taken while building it, so a reviewer can disagree with a decision rather than discover it.
+Status: new in 0.40.0. This document says how secure rooms work, and why they are built so.
 
 ## 1. What a secure room is
 
@@ -191,9 +190,9 @@ only the members of the room they are looking at.
 
 A room keeps its files in vaults of its own, which nobody owns (`vaults.room_id`, owner NULL): **room-wide vaults**
 (everyone in the room) and **one vault per channel** (that channel's people), made the first time someone opens the
-channel's files. The design proposed one room vault with a folder per channel; a vault per channel was built instead,
-because the vault's whole access check is per vault, so a channel's files can never reach someone outside the channel
-through a folder rule missed somewhere. Each opens in the normal Files view.
+channel's files. A channel has a vault, not a folder in one vault of the room, because the vault's whole access check
+is per vault, so a channel's files can never reach someone outside the channel through a folder rule missed somewhere.
+Each opens in the normal Files view.
 
 What each person may do comes from the room, asked in the vault access check: read for everyone the vault reaches, add
 while the room is open, delete for admins and managers. Nobody manages a room vault's access, members, groups, shares,

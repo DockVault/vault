@@ -1,7 +1,7 @@
 # Calls
 
-Status: built on branch `feat/calls`, on top of `feat/messaging` (not released). This document records what was
-built and every decision taken while building it, so a reviewer can disagree with a decision rather than discover it.
+Status: new in 0.40.0. Calls between two people are experimental and group calls are a preview; both are off until an
+administrator turns them on. This document says how calls work, and gives each decision with its reason.
 
 ## 1. What people get
 
@@ -146,13 +146,13 @@ large (the "kept in step" figure, which would be nothing, shows by how much). Th
 held back is what people heard on a slow upload, and a picture about a twentieth of a second further behind its sound
 there is the price. Put plainly: on a weak link, the voice can run about 0.1 s ahead of the picture.
 
-## 3. Decisions taken on the owner's behalf
+## 3. Decisions, and why
 
 | Question | Decision | Why |
 |---|---|---|
 | On by default? | No: calls are experimental, off until an administrator turns them on (`chat_calls_enabled`, Settings, Chats and rooms), on a new deployment and after an upgrade alike. | They have not yet been used across many networks; a call that cannot connect says little about why. |
 | Audio first, or both? | Audio and video together, with showing a screen. | The connection is the same; video is one more channel. Building both at once sets the foundations once. |
-| How many people? | Two, from a conversation between two people. | Group calls need a media server (an SFU) to be fast, which is its own piece of work. The record, the frames and the page are written so a group call adds a kind of call, not a rewrite. |
+| How many people? | Two, from a conversation between two people; at most six in a group conversation or a room's channel (a preview, section 5a). | In a group call each browser sends to each other one, which works for a few people. More need a media server (an SFU), which is its own piece of work. |
 | Peer to peer or through a server? | Peer to peer, with a relay where the two cannot reach each other. | The fastest path, and the vault never holds the media. |
 | A relay (TURN)? | Optional, off by default, a coturn container `dockvault.py setup` offers to run on the same host. | Without it calls work inside one network; across the internet many networks need it. It forwards packets it cannot read. |
 | STUN from an outside provider? | None by default (`CALL_STUN_URLS` empty). | A public STUN server learns who calls whom and from where. The relay answers STUN itself. |
@@ -297,14 +297,11 @@ from and left, and, only while that tab shows its screen, since when). Kept and 
 everyone left without a word (every place silent for ten minutes) is ended by the pruner on every pass (it deletes
 nothing, so neither the chat's retention nor the hold switch stops it).
 
-The release that ships this adds three tables, `chat_calls`, `chat_group_calls` and `chat_group_call_participants`,
-made at the first start (new tables need no step of `_run_lightweight_migrations`, which adds columns to tables that
-exist; a column added since to `chat_group_call_participants`, `sharing_at`, is added there for a database an earlier
-build of this release made). Its entry in `docs/upgrade-matrix.json` (the version's notes, their "Schema:" sentence)
-and its release notes are written at the release. Going back to 0.39.1 needs no restore and no row in
-`data_requirements`: 0.39.1 serves no chats, so these rows are not read there and open nothing again, and the
-database's own cascades remove a deleted account's or conversation's rows; a call left going on is ended by the sweep
-once this release runs again.
+0.40.0 adds the three tables, made at its first start (new tables need no step of `_run_lightweight_migrations`, which
+adds columns to tables that exist; a column added since to `chat_group_call_participants`, `sharing_at`, is added there
+for a database an earlier build of 0.40.0 made). Going back to 0.39.1 needs no restore and no row in `data_requirements`:
+0.39.1 serves no chats, so these rows are not read there and open nothing again, and the database's own cascades remove a
+deleted account's or conversation's rows; a call left going on is ended by the sweep once 0.40.0 or later runs again.
 
 ## 5a. Group calls (preview)
 
