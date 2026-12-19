@@ -186,6 +186,9 @@ def test_a_screen_shown_reaches_everyone_one_at_a_time(browsers, trio):  # noqa:
     b.wait_for_function("() => window.__screens.length === 1 && window.__screens.every((t) => t.readyState === 'ended')",
                         timeout=10000)
     assert b.evaluate("() => window.GroupCalls._state.call.sharing") is False
+    # bob's page has heard her all along: it is told that she shows hers once more (her page says so only as it
+    # changes), so her Stop below is heard as a stop.
+    b.evaluate("(id) => { window.GroupCalls._state.call.people.get(id).state.screen = true; }", ada["id"])
 
     # The browser's own Stop: ended for everyone at once. The vault lets her turn go with her tab's next word that it
     # is there (within 15 s): meanwhile bob's page, which saw her stop, tells him so, and does not ask which screen.
