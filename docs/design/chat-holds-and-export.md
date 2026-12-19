@@ -73,14 +73,17 @@ deletes, is not kept: the case shows its name, size, sender and date, and says t
 **In a room's channel, a message points at the file** where it is, in one of the room's vaults: nobody gets a copy, so
 that file is the only one. While a channel is under a hold, every file a message of the channel points at is kept when
 it is deleted, by whatever path (deleted in its vault, its channel deleted, the room erased), as the files of a held
-vault are. A vault that holds such a file cannot be deleted: deleting it, its channel or the room is refused, and the
-answer says that messages under a legal hold point at files in it. It names no case, since whoever deletes the vault was
-never told of one; the refusal is recorded under the case. Its older key versions are not retired meanwhile, so the file
-can still be opened. A file is known by the id it had when it was sent, which a message keeps even after the file goes.
-This keeps the file; it does not widen what the case reads (section 4). A file kept this way is purged as the
-conversation's kept messages are: not while a case that covers the conversation has a hold that stands, nor while a
-released one waits for its purge. A file moved within its vault keeps its id and stays reachable; one moved to another
-vault is a new file, and the message no longer reaches it (the original is kept if a hold covers it).
+vault are. A vault that holds such a file, or a kept file such a message points at, cannot be deleted. Deleting it or
+its channel is refused, and the answer says that messages under a legal hold point at files in it. It names no case and
+no date, since whoever deletes the vault was never told of a case, and the vault is kept as long as the messages are.
+Erasing the room is refused as erasing any room a hold keeps. Each refusal an administrator meets is recorded under the
+case; the daily erasure of rooms past their retention, which asks again the next day, is not. Its older key versions are
+not retired meanwhile, so the file can still be opened. A file is known by the id it had when it was sent, which a
+message keeps even after the file goes. This keeps the file; it does not widen what the case reads (section 4). A file
+kept this way is purged as the conversation's kept messages are: not while a case that covers the conversation has a
+hold that stands, nor while a released one waits for its purge. A file moved within its vault keeps its id and stays
+reachable; one moved to another vault is a new file, and the message no longer reaches it (the original is kept if a
+hold covers it).
 
 Calls leave one line in the conversation (who called, when, for how long). What was said is never recorded.
 

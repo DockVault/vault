@@ -2020,9 +2020,25 @@ def _held(db, room, vaults) -> Optional[str]:
     return None
 
 
+def _erase_refused(db, actor, vaults) -> None:
+    """An erasure ``actor`` asked for, refused because a hold keeps one of the room's vaults (a hold on it, what one
+    kept of it, or messages under a hold that point at a file of it): recorded under the case, as a vault's deletion
+    is. Not for the pruner's erasure, which asks again every day. Never raises."""
+    from app.core import hold_refusals
+    try:
+        for vault in vaults:
+            keeping = hold_refusals.vault_keeping(db, vault.id)
+            if keeping is not None:
+                hold_refusals.record(db, actor, hold_refusals.VAULT, keeping, vault_id=vault.id)
+                return
+    except Exception:  # noqa: BLE001 -- the refusal stands unrecorded
+        db.rollback()
+
+
 def _erase(db, room, actor) -> list:
     """Erase ``room`` in the caller's transaction (it holds the turn, commits, then removes the vaults' directories
-    with _remove_vault_dirs). Refused, nothing deleted, while a legal hold keeps it. Returns the vault ids deleted."""
+    with _remove_vault_dirs). Refused, nothing deleted, while a legal hold keeps it: when ``actor`` asked for it (not
+    the pruner), the refusal is recorded under the case that keeps a vault of it. Returns the vault ids deleted."""
     from app.core.authorization import PermissionService
     from app.core.models import ChatConversation, RoomAllowEntry, RoomInvitation, RoomMember, Vault
     from app.services.vault_service import VaultService
@@ -2030,6 +2046,8 @@ def _erase(db, room, actor) -> list:
     vaults = db.query(Vault).filter(Vault.room_id == room.id).all()
     why = _held(db, room, vaults)
     if why:
+        if actor is not None:
+            _erase_refused(db, actor, vaults)
         raise RoomError(409, why)
     ids = [v.id for v in vaults]
     try:
@@ -2039,6 +2057,8 @@ def _erase(db, room, actor) -> list:
         if not hold_refusals.is_trigger_refusal(exc):
             raise
         db.rollback()
+        if actor is not None:
+            _held_meanwhile(db, actor, ids)
         raise RoomError(409, ROOM_HELD) from None
     for conv in db.query(ChatConversation).filter(ChatConversation.room_id == room.id).all():
         db.delete(conv)

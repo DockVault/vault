@@ -12,8 +12,9 @@ is kept when it is deleted, whatever its vault, as a file of a held vault is:
   * a deletion and an approval at the same moment, each order forced: the file is kept whenever the approval commits
     first; neither waits for ever, and an approval that cannot have the conversations in time is refused with nothing
     written;
-  * a vault holding such a file is not deleted, by the database's cascade or by the room's own deletions (a channel,
-    a room-wide vault, the room's erasure), which answer 409 with the hold's sentence and record it under the case;
+  * a vault holding such a file is not deleted, by the database's cascade or by the room's own deletions: a channel
+    or a room-wide vault answers 409 with the messages' sentence, naming no case and no date, the room's erasure as a
+    room a hold keeps, and each refusal an administrator met is recorded under the case;
   * the purge leaves the kept file while the hold stands and through its release's delay, and an undo in time keeps
     it; the purge and an undo at the same moment, each order forced;
   * the start installs the triggers and checks them, and a second start changes nothing.
@@ -654,7 +655,9 @@ def test_erasing_the_room_and_deleting_a_room_wide_vault_answer_409_and_delete_n
     with w.factory() as db:
         assert db.get(m.Room, w.rid).state == R.CLOSED
     assert (_vault_live(w, w.rvault), _vault_live(w, w.cvault), _live(w, terms)) == (1, 1, 1)
-    assert _recorded(w) == [(case, str(w.rvault))]
+    first, erased = _recorded(w)                       # the vault's deletion, then the room's erasure
+    assert first == (case, str(w.rvault))
+    assert erased[0] == case and erased[1] in (str(w.cvault), str(w.rvault))
 
 
 def test_a_vault_keeping_a_file_a_held_message_points_at_is_refused_with_the_messages_sentence_under_the_case(held):
@@ -716,6 +719,9 @@ def test_the_databases_refusal_after_the_question_gives_the_same_answers(held, m
     with w.factory() as db:
         assert db.get(m.Room, w.rid).state == R.CLOSED
     assert (_vault_live(w, w.rvault), _vault_live(w, w.cvault), _live(w, terms)) == (1, 1, 1)
+    first, erased = _recorded(w)                       # the channel's deletion, then the room's erasure
+    assert first == (case, str(w.cvault))
+    assert erased[0] == case and erased[1] in (str(w.cvault), str(w.rvault))
 
 
 # --------------------------------------------------------------------------- the purge, a release and its undo
