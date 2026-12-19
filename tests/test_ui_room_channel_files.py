@@ -139,6 +139,12 @@ def _open_room(page: Page, name):
     expect(page.locator("#rooms-section .chat-input")).to_be_visible(timeout=15000)
 
 
+def _back_in_room(page: Page, name):
+    """After a refresh: the rooms page comes back to the room and channel that were open."""
+    expect(page.locator(".rooms-room-name")).to_have_text(name, timeout=15000)
+    expect(page.locator("#rooms-section .chat-input")).to_be_visible(timeout=15000)
+
+
 def _open_panel(page: Page):
     page.locator("#rooms-section .chat-vault-toggle").click()
     panel = page.locator(PANEL)
@@ -229,12 +235,12 @@ def test_room_files_beside_a_channel_are_sent_where_they_are(page: Page, people,
 
     # The panel stays open from one visit to the next, and closed once closed.
     page.reload()
-    _open_room(page, room["name"])
+    _back_in_room(page, room["name"])
     expect(page.locator(PANEL)).to_be_visible()
     page.locator(PANEL).locator(".chat-vault-close").click()
     expect(page.locator(PANEL)).to_be_hidden()
     page.reload()
-    _open_room(page, room["name"])
+    _back_in_room(page, room["name"])
     expect(page.locator(PANEL)).to_be_hidden()
     assert errors == []
 
@@ -285,6 +291,7 @@ def test_a_channel_opens_its_files_again_beside_it_never_as_a_phones_sheet(page:
     expect(page.locator(PANEL)).to_be_visible()                             # beside the conversation
 
     page.set_viewport_size({"width": 390, "height": 844})
+    page.locator("#rooms-section .rooms-back").click()                     # a phone: the channel list behind Back
     page.locator("#rooms-section .rooms-channel-item", has_text="Pricing").click()
     expect(page.locator("#rooms-section .rooms-channel-item.active")).to_contain_text("Pricing")
     expect(page.locator("#rooms-section .chat-vault-toggle")).to_have_attribute("aria-expanded", "false")
