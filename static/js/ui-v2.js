@@ -10,9 +10,12 @@
     'use strict';
     if (document.documentElement.getAttribute('data-ui') !== 'v2') return;
 
-    // Sidebar group labels — purely visual rail sections. Each group leads
-    // with an always-visible item, so labels never sit over an empty group
-    // (Users/Groups/Settings are admin-only and revealed later by app.js).
+    // Sidebar group labels — purely visual rail sections. Not every group
+    // leads with an always-visible item: Collaborate's Chats and Rooms show
+    // once the chat and the rooms have answered (chat.js, rooms.js), System's
+    // Activity is admin-only. app.js reconcileNavGroupLabels hides a label
+    // over a run with nothing shown; app.js, chat.js and rooms.js call it once
+    // they have shown or hidden their items.
     var GROUPS = [
         { before: 'dashboard', label: 'Overview' },
         { before: 'vaults', label: 'Storage' },

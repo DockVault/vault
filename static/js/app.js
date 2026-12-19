@@ -341,11 +341,12 @@ function hideAdminNavForTempSession() {
     reconcileNavGroupLabels();
 }
 
-// The v2 (Console) skin injects presentational rail group labels (Overview / Storage / Access /
-// System) unconditionally, assuming each group leads with an always-visible item. That holds for a
-// full admin, but a scoped temp credential (or a regular non-admin) hides whole groups of items,
-// leaving a label stranded over an empty run. Hide a label when every sidebar-item until the next
-// label is hidden. No-op on the v1 skin (no labels) and for an admin (every group keeps an item).
+// The v2 (Console) skin injects presentational rail group labels (Overview / Storage / Collaborate /
+// Access / System) unconditionally (static/js/ui-v2.js). A scoped temp credential (or a regular
+// non-admin) hides whole groups of items, and Collaborate's Chats and Rooms show only once the chat
+// and the rooms have answered, so a label can sit over an empty run. Hide a label when every
+// sidebar-item until the next label is hidden; chat.js and rooms.js call this again once they have
+// decided their items. No-op on the v1 skin (no labels).
 function reconcileNavGroupLabels() {
     const nav = document.querySelector('.sidebar-nav');
     if (!nav) return;
