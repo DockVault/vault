@@ -226,6 +226,7 @@ def ensure(db, user, *, ip_address=None, via=None) -> Default:
 def _ensured(db, user, *, ip_address=None, via=None) -> Default:
     found = find(db, user.id)
     if found is not None and found.shared_folder_id:
+        _follow_if_moved(db, user, found)
         return found
     from fastapi import HTTPException
     from app.api import api_server as api
@@ -320,6 +321,32 @@ def main_vault_size(db, user) -> Optional[int]:
     return None if limit is None else max(1, int(limit))
 
 
+def _follow_if_moved(db, user, found) -> None:
+    """A main vault that sets nothing aside (account_limits.unreserved), read when its size is no longer the person's
+    storage limit: set to it again (follow_storage_limit) and committed. Its size moves with the limit when the host
+    changes it, but not when the limit moves otherwise (the profile's own storage limit changed, a person's limit set
+    back to the same value), nor after its owner resized it on an earlier release, which has no main vault: its owner
+    cannot set it here (api_server._refuse_main_vault_resize), so it is set where it is read. Nothing is written
+    while it already follows the limit."""
+    from sqlalchemy import func
+    from app.core import account_limits
+    from app.core.models import Vault, VaultStorageGrant
+    if not account_limits.unreserved():
+        return
+    size = main_vault_size(db, user)
+    if size is None:
+        return
+    own = (db.query(VaultStorageGrant.granted_bytes)
+           .filter(VaultStorageGrant.vault_id == found.vault_id, VaultStorageGrant.user_id == user.id).scalar())
+    total = (db.query(func.coalesce(func.sum(VaultStorageGrant.granted_bytes), 0))
+             .filter(VaultStorageGrant.vault_id == found.vault_id).scalar())
+    limit = db.query(Vault.size_limit).filter(Vault.id == found.vault_id).scalar()
+    if own is not None and int(own) == size and int(limit or 0) == int(total or 0):
+        return
+    follow_storage_limit(db, user)
+    db.commit()
+
+
 def follow_storage_limit(db, user) -> None:
     """Set the person's main vault, when it sets nothing aside (account_limits.unreserved), to their storage limit as
     it now stands, in the caller's transaction: their own grant on it is the limit, and its size the sum of its
@@ -334,7 +361,7 @@ def follow_storage_limit(db, user) -> None:
     vault_id = db.query(DefaultVault.vault_id).filter(DefaultVault.user_id == user.id).scalar()
     if vault_id is None:
         return
-    vault = db.query(Vault).filter(Vault.id == vault_id).with_for_update(key_share=True).first()
+    vault = db.query(Vault).filter(Vault.id == vault_id).populate_existing().with_for_update(key_share=True).first()
     if vault is None or vault.owner_id != user.id:
         return
     size = main_vault_size(db, user)

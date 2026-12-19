@@ -101,6 +101,41 @@ def test_a_change_of_the_storage_limit_from_the_host_moves_the_main_vault_with_i
     assert _allocated(people.w, people.mia) == 0
 
 
+def _shrink(w, vault_id, user_id, size):
+    """The main vault set to ``size`` straight in the database, as its owner sets it on a release before it was a main
+    vault (0.39.1, where it is an ordinary vault): its owner's grant and its size."""
+    grants, vaults = w.md.tables["vault_storage_grants"], w.md.tables["vaults"]
+    with w.engine.begin() as c:
+        c.execute(grants.update().where(grants.c.vault_id == vault_id, grants.c.user_id == user_id)
+                  .values(granted_bytes=size))
+        c.execute(vaults.update().where(vaults.c.id == vault_id).values(size_limit=size))
+
+
+def test_a_main_vault_resized_on_an_earlier_release_follows_the_storage_limit_again_once_read(people, monkeypatch):
+    """Resized to 100 MB on 0.39.1 (which the going-back text asks for), the main vault is set to the storage limit
+    again when it is read (GET /vaults/default), not left at 100 MB with every upload past it refused."""
+    _personal_links(people.w, monkeypatch, people.mia)
+    vid = uuid.UUID(_main(people.w, people.mia)["vault_id"])
+    _shrink(people.w, vid, people.mia, 100 * MIB)
+    assert _main(people.w, people.mia)["available"] is True
+    assert _vault_row(people.w, vid)["size_limit"] == GIB
+    grants = _rows(people.w, "vault_storage_grants", vault_id=vid)
+    assert [(g["user_id"], g["granted_bytes"]) for g in grants] == [(people.mia, GIB)]
+    assert _allocated(people.w, people.mia) == 0
+
+
+def test_a_main_vault_follows_a_change_of_the_profiles_own_storage_limit_once_read(people, monkeypatch):
+    """The profile's storage limit moves (a person with no limit of their own has it): no column of theirs changes,
+    and the main vault is set to the new limit when it is read."""
+    from app.core import deployment_profile as P
+    _personal_links(people.w, monkeypatch, people.mia)
+    vid = uuid.UUID(_main(people.w, people.mia)["vault_id"])
+    assert _vault_row(people.w, vid)["size_limit"] == GIB
+    monkeypatch.setitem(P.STORED, "default_user_quota", 2)
+    _main(people.w, people.mia)
+    assert _vault_row(people.w, vid)["size_limit"] == storage_quota.gb_to_bytes(2)
+
+
 @pytest.mark.parametrize("route", ["settings", "storage"])
 def test_the_owner_does_not_set_the_main_vaults_size_by_hand(people, monkeypatch, route):
     _personal_links(people.w, monkeypatch, people.mia)
