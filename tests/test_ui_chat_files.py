@@ -79,6 +79,14 @@ def errors(page: Page):
     return seen
 
 
+# Starts a drag of the vault panel's row of a file (by name) and never ends it; returns the token the drag carries.
+DRAG_ROW = """(name) => { const row = [...document.querySelectorAll('.chat-vault-file')]
+    .find((r) => r.textContent.includes(name));
+    const dt = new DataTransfer();
+    row.dispatchEvent(new DragEvent('dragstart', {bubbles: true, cancelable: true, dataTransfer: dt}));
+    return dt.getData(window.ChatPicker.TYPE); }"""
+
+
 def _open_conversation(page: Page, cid: str):
     expect(page.locator("#nav-chats")).to_be_visible(timeout=10000)
     page.click("#nav-chats")
@@ -461,12 +469,21 @@ def test_a_panel_left_open_opens_again_when_chats_is_shown_not_at_sign_in(page: 
     assert errors == []
 
 
-def test_signing_out_drops_what_the_panel_held(page: Page, pair, errors):
-    """What a sign-out runs (the chat's reset) drops the panel's drags and what it showed, and closes it."""
+def test_signing_out_drops_what_the_panel_held(page: Page, pair, admin, errors):
+    """What a sign-out runs (the chat's reset) drops the panel's drags and what it showed, and closes it; beside a
+    room's channel too, where its Escape goes with it."""
     ada, bob = pair
+    granted = admin.post(f"/permissions/users/{ada['id']}/grant", json={"endpoint_group": "ROOM_CREATE"})
+    assert granted.status_code == 200, granted.text
     ada_c = _client(ada)
     locked = _vault_with_a_folder(ada_c, "Locked", password="Vault-Passw0rd!x")
     cid = _direct(_client(bob), ada)
+    made = ada_c.post("/rooms", json={"name": unique("Kestrel deal")})
+    assert made.status_code == 200, made.text
+    room = made.json()
+    cvault = ada_c.post(f"/rooms/{room['id']}/channels/{room['general_id']}/vault", json={})
+    assert cvault.status_code == 200, cvault.text
+    _upload_one(ada_c, cvault.json()["id"], "terms.txt", b"the terms")
     page.set_viewport_size({"width": 1440, "height": 900})
     _login(page, ada["_username"], ada["_password"])
     _open_conversation(page, cid)
@@ -476,17 +493,36 @@ def test_signing_out_drops_what_the_panel_held(page: Page, pair, errors):
     page.locator("#confirm-modal-confirm-btn").click()
     panel.locator(".chat-picker-folder", has_text="Docs").click()
     expect(panel.locator(".chat-vault-file", has_text="plan.txt")).to_be_visible()
-    token = page.evaluate("""() => { const row = [...document.querySelectorAll('.chat-vault-file')]
-        .find((r) => r.textContent.includes('plan.txt'));
-        const dt = new DataTransfer();
-        row.dispatchEvent(new DragEvent('dragstart', {bubbles: true, cancelable: true, dataTransfer: dt}));
-        return dt.getData(window.ChatPicker.TYPE); }""")                   # a drag under way: never ended
+    token = page.evaluate(DRAG_ROW, "plan.txt")                               # a drag under way: never ended
     held = page.evaluate("(t) => window.ChatPicker.dragged(t)", token)
     assert held and held["name"] == "plan.txt" and held.get("password"), held      # the drag carries the password
     page.evaluate("() => window.Chat.reset()")
     assert page.evaluate("(t) => window.ChatPicker.dragged(t)", token) is None
     assert page.evaluate("""() => { const p = document.getElementById('chat-vault-panel');
         return !p || (p.hidden && p.childElementCount === 0 && !p.textContent.includes('plan.txt')); }""")
+
+    # A room's channel with its Room files open: the reset drops the drag and what the panel showed, and the panel's
+    # Escape goes too (on an overlay's width it would close a panel of a session that ended).
+    page.reload()
+    expect(page.locator("#nav-rooms")).to_be_visible(timeout=10000)
+    page.click("#nav-rooms")
+    page.locator(".rooms-card", has_text=room["name"]).click()
+    expect(page.locator("#rooms-section .chat-input")).to_be_visible(timeout=15000)
+    page.locator("#rooms-section .chat-vault-toggle").click()
+    files = page.locator("#chat-channel-vault-panel")
+    files.locator(".chat-picker-vault", has_text="Channel files").click()
+    expect(files.locator(".chat-vault-file", has_text="terms.txt")).to_be_visible()
+    assert page.evaluate("() => localStorage.getItem('dockvault.rooms.vault')") == "open"
+    token = page.evaluate(DRAG_ROW, "terms.txt")
+    held = page.evaluate("(t) => window.ChatPicker.dragged(t)", token)
+    assert held and held["name"] == "terms.txt", held
+    page.evaluate("() => window.Chat.reset()")
+    assert page.evaluate("(t) => window.ChatPicker.dragged(t)", token) is None
+    assert page.evaluate("""() => { const p = document.getElementById('chat-channel-vault-panel');
+        return !p || (p.childElementCount === 0 && !p.textContent.includes('terms.txt')); }""")
+    page.set_viewport_size({"width": 1000, "height": 800})
+    page.keyboard.press("Escape")
+    assert page.evaluate("() => localStorage.getItem('dockvault.rooms.vault')") == "open"
     assert errors == []
 
 

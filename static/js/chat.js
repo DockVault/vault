@@ -3423,6 +3423,7 @@
         S.people = [];
         S.channels = new Map();
         if (S.channelView) { S.channelView.destroy(); S.channelView = null; }
+        forgetChannelPanel();               // a channel's files beside it, and their keys, go with the session
         S.roomsOnly = false;
         previewPasswords.clear();
         forgetVaultPanel();
