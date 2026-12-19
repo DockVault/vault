@@ -1106,7 +1106,10 @@ Chats and each person's main vault:
   `room_member_removed`, `room_left`, `room_role_changed`, `room_allow_added`, `room_allow_removed`,
   `room_guest_maximum_changed`, `room_second_factor_changed`, `room_channel_*`, `room_vault_*`, `room_invitation_*`,
   `room_life_changed`, `room_closed`, `room_deleted`, `room_handed_over` with the id of the person it went to),
-  naming the room by id and never by name, and never what was written.
+  naming the room by id and never by name, and never what was written. The vault's administrators see how many people
+  are in each room, never who; a hand-over shows them whether the one person it went to was in it, as that count grows
+  by one when they were not. The other administrators are told of a hand-over in the app, by who did it and to whom,
+  without the room's name.
 - The call relay (optional, `CALL_TURN_URLS`): it forwards a call's encrypted packets when the two browsers cannot
   reach each other. It sees the two network addresses and how much was sent, never the content, and its credentials
   are made for each person and expire (`CALL_TURN_TTL_SECONDS`). The relay this repository runs

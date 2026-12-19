@@ -2181,7 +2181,12 @@ def _not_independent(db, me, target, now=None):
     taken back when it was made an administrator); one to which a provider's identity was linked in the last 14
     days, other than by the person themselves; one with a change to its sign-in waiting for approval.
     ``me`` is not asked: what an administrator can do after the hand-over (reset the person's password, or sign in as
-    them at a provider they run) is recorded, and the hand-over tells the room."""
+    them at a provider they run) is recorded, and the hand-over tells the room and the other administrators.
+
+    Not stopped: an account prepared 14 days ahead, new or existing. An administrator who set an existing account's
+    password, then signed in as the person and changed it (the password then counts as the person's own), or who
+    moved its address to a mailbox they hold and later used the forgot-password form (which sends to the new address
+    once 14 days have passed), passes these rules after 14 days."""
     from app.core import password_origin, privileged_accounts
     from app.core import credential_changes as cc
     from app.services.auth_service import admin_locked
@@ -2368,8 +2373,9 @@ def hand_over(db, me, room_id, user_id, *, ip=None):
     recover a room whose admins are gone): said in its General channel, and written in the audit log
     (``room_handed_over``, from ``ip``) in the same commit, so a hand-over is never left without its row. The
     administrator does not join the room. Not a closed or erased room (_room_to_hand_over). The row names who it went
-    to, never whether they were in the room: the administrators see how many are in a room, never who. Returns
-    ``(room, the new admin, the room role they had before or None)``."""
+    to, never whether they were in the room. The count of people in the room (overview) does show that, for this one
+    person: it grows by one when they were not in it. That is accepted and documented (docs/design/secure-rooms.md,
+    section 2). Returns ``(room, the new admin, the room role they had before or None)``."""
     from app.core.models import RoomMember
     from app.services.audit_logger import AuditLogger
     _need_deployment_admin(me)
