@@ -1292,11 +1292,17 @@ def test_a_push_service_that_asks_to_wait_for_a_device_is_left_alone_that_long_f
 
 @pytest.fixture
 def lanes(push, monkeypatch):
-    """The real hand-over (later) and lanes of their own, stopped at the end."""
+    """The real hand-over (later) and lanes of their own, stopped at the end: what they hold is sent before the test's
+    stand-ins (the database, the switch, the sends) are put back, and no thread of theirs outlives the test."""
     monkeypatch.setattr(pn, "_lanes", {})
+    monkeypatch.setattr(pn, "_lane_threads", {})
     monkeypatch.setattr(pn, "later", _REAL_LATER)
     yield push
+    threads = [t for mine in pn._lane_threads.values() for t in mine]
+    lanes = list(pn._lanes.values())
     pn.stop()
+    assert not [t.name for t in threads if t.is_alive()], "a lane's thread outlived the test"
+    assert all(lane.empty() for lane in lanes), "a lane still held jobs"
 
 
 def test_a_calls_notice_never_waits_behind_messages_and_a_full_lane_drops_only_its_own(lanes, monkeypatch, capsys):
