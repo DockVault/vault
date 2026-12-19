@@ -8,6 +8,7 @@ touch, held upright or sideways:
     begun), whatever each device's own clock says and however long each took to connect or to join;
   * a phone held upright asks for its camera by height only, in no shape (asked for a wide picture, it cuts its upright
     one to a wide one, which looks zoomed in); its upright picture is shown whole on the laptop;
+  * a phone held sideways sees a screen shown from the laptop whole and large, with nothing of the call over it;
   * nothing of this writes an error to the console.
 """
 import time
@@ -27,6 +28,12 @@ pytestmark = pytest.mark.ui
 LAPTOP = {"viewport": {"width": 1280, "height": 800}}
 PHONE_UPRIGHT = {"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touch": True,
                  "device_scale_factor": 2}
+PHONE_SIDEWAYS = {"viewport": {"width": 844, "height": 390}, "is_mobile": True, "has_touch": True,
+                  "device_scale_factor": 2}
+# Sideways, with the browser's own bar showing: less height still.
+PHONE_SIDEWAYS_BAR = {"viewport": {"width": 780, "height": 330}, "is_mobile": True, "has_touch": True,
+                      "device_scale_factor": 2}
+
 # The video this page asks the browser for, each time it asks for a camera.
 CAMERA_ASKED = """(() => {
     window.__cameraAsked = [];
@@ -85,7 +92,8 @@ WATCHED = """(selector) => {
 }"""
 
 # Where a picture is seen in its element (shown whole, the part of the element it fills), and what of the page is
-# over it: the topmost element at 81 points across the picture, other than the picture itself and its own name.
+# over it: the topmost element at 81 points across the picture (6 pixels in from its edges, inside the rounded
+# corners of the picture's box), other than the picture itself and its own name.
 SEEN = """(selector) => {
     const v = document.querySelector(selector);
     if (!v || !v.videoWidth) return { error: 'no picture' };
@@ -97,7 +105,7 @@ SEEN = """(selector) => {
     const x0 = r.left + (r.width - w) / 2, y0 = r.top + (r.height - h) / 2;
     const over = [];
     for (let i = 0; i <= 8; i++) for (let j = 0; j <= 8; j++) {
-        const x = x0 + 1 + (w - 2) * i / 8, y = y0 + 1 + (h - 2) * j / 8;
+        const x = x0 + 6 + (w - 12) * i / 8, y = y0 + 6 + (h - 12) * j / 8;
         const top = document.elementFromPoint(x, y);
         if (top === v || (top && top.closest('.group-call-cap'))) continue;
         const name = !top ? 'off the page'
@@ -260,6 +268,34 @@ def test_a_phone_held_upright_asks_for_its_camera_in_no_shape_and_is_shown_whole
     assert errors == [], errors
 
 
+@pytest.mark.parametrize("device", [PHONE_SIDEWAYS, PHONE_SIDEWAYS_BAR, PHONE_UPRIGHT],
+                         ids=["sideways", "sideways with the browser's bar", "upright"])
+def test_a_phone_sees_a_screen_shown_whole_and_large(media_browser, pair, device):  # noqa: F811
+    ada, bob = pair
+    _conversation(bob, ada)
+    errors = []
+    a = _page(media_browser, ada, errors)
+    b = _page(media_browser, bob, errors, device)
+    _video_call(a, b, bob)
+    _connected(a)
+    _connected(b)
+    a.locator(".call-stage").get_by_role("button", name="Show your screen").click()
+    b.wait_for_function("() => { const v = document.getElementById('call-remote-video');"
+                        " return v && v.classList.contains('is-screen') && !v.hidden && v.videoWidth > 0; }",
+                        timeout=15000)
+    b.wait_for_timeout(500)
+    seen = b.evaluate(SEEN, "#call-remote-video")
+    assert seen["fit"] == "contain" and seen["over"] == [], seen
+    x, y, w, h = seen["box"]
+    page_w, page_h = seen["page"]
+    assert x >= 0 and y >= 0 and x + w <= page_w and y + h <= page_h, seen
+    # Large: as wide as the page, or most of its height.
+    assert w >= 0.9 * page_w or h >= 0.6 * page_h, seen
+    a.locator(".call-stage").get_by_role("button", name="Leave").click()
+    expect(b.locator(".call-stage")).to_have_count(0, timeout=10000)
+    assert errors == [], errors
+
+
 # --------------------------------------------------------------------------------------------- group calls
 
 
@@ -335,3 +371,25 @@ def test_a_phone_held_upright_joins_a_group_call_asking_in_no_shape_and_is_shown
     assert errors == [], errors
 
 
+@pytest.mark.parametrize("device", [PHONE_SIDEWAYS, PHONE_SIDEWAYS_BAR, PHONE_UPRIGHT],
+                         ids=["sideways", "sideways with the browser's bar", "upright"])
+def test_a_phone_sees_a_screen_shown_in_a_group_call_whole_and_large(browsers, trio, device):  # noqa: F811
+    ada, bob, _ = trio
+    errors = []
+    a, b, _ = _group(browsers, trio, errors, device)
+    _join(b)
+    _connected_within([a, b], 30)
+    a.locator(".group-call-stage").get_by_role("button", name="Show your screen").click()
+    tile = f".group-call-tile.is-screen[data-user='{ada['id']}'] video"
+    b.wait_for_function("(s) => { const v = document.querySelector(s); return v && !v.hidden && v.videoWidth > 0; }",
+                        arg=tile, timeout=20000)
+    b.wait_for_timeout(500)
+    seen = b.evaluate(SEEN, tile)
+    assert seen["fit"] == "contain" and seen["over"] == [], seen
+    x, y, w, h = seen["box"]
+    page_w, page_h = seen["page"]
+    assert x >= 0 and y >= 0 and x + w <= page_w and y + h <= page_h, seen
+    assert w >= 0.9 * page_w or h >= 0.6 * page_h, seen
+    for page in (a, b):
+        page.locator(".group-call-stage").get_by_role("button", name="Leave the call").click()
+    assert errors == [], errors

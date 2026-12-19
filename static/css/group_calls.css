@@ -123,5 +123,18 @@
 .group-call-shown { display: inline-flex; align-items: center; gap: .25rem; color: var(--call-dim); }
 .group-call-shown .icon { width: 12px; height: 12px; }
 .group-call-shown[hidden] { display: none; }
+/* A phone held sideways (little height): a screen shown takes the height, on the left, and everyone else a column
+   beside it (one screen is shown at a time; one row for each other person). */
+@media (orientation: landscape) and (max-height: 500px) {
+    .group-call-stage:not(.is-mini) .group-call-grid:has(> .is-screen) {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 24%);
+    }
+    .group-call-stage:not(.is-mini) .group-call-grid:has(> .is-screen) > :not(.is-screen) { grid-column: 2; }
+    .group-call-stage:not(.is-mini) .group-call-tile.is-screen { grid-column: 1; grid-row: 1 / span 5; }
+    .group-call-stage:not(.is-mini) [data-count="2"] > .is-screen { grid-row: 1 / span 1; }
+    .group-call-stage:not(.is-mini) [data-count="3"] > .is-screen { grid-row: 1 / span 2; }
+    .group-call-stage:not(.is-mini) [data-count="4"] > .is-screen { grid-row: 1 / span 3; }
+    .group-call-stage:not(.is-mini) [data-count="5"] > .is-screen { grid-row: 1 / span 4; }
+}
 /* A control this page does not offer (no camera, no way to show a screen): gone, not just inert. */
 .group-call-stage .call-btn[hidden] { display: none; }
