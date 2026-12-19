@@ -78,8 +78,19 @@ def person(admin):
 
 
 @pytest.fixture
-def tab(browser):
-    context = browser.new_context(base_url=BASE_URL, permissions=["notifications"])
+def notices_browser(playwright, browser_type_launch_args):
+    """Chromium's own build: the headless shell that runs the other browser tests answers every page that notices are
+    denied, whatever the context allows, and shows none."""
+    args = dict(browser_type_launch_args)
+    args.setdefault("channel", "chromium")
+    browser = playwright.chromium.launch(**args)
+    yield browser
+    browser.close()
+
+
+@pytest.fixture
+def tab(notices_browser):
+    context = notices_browser.new_context(base_url=BASE_URL, permissions=["notifications"])
     context.add_init_script(FAKE_PUSH)
     errors = []
     page = context.new_page()
@@ -171,13 +182,14 @@ def test_a_subscription_given_for_another_account_is_turned_off_at_the_next_sign
 
 def test_a_push_to_the_vaults_worker_shows_the_notice_the_server_sent(tab, person):
     page = tab
-    sign_in_on_the_tab(page, person)
-    _worker_registered(page)
+    # DevTools lists a worker's registration as it is made (not one made before it was asked to list them).
     cdp = page.context.new_cdp_session(page)
     found = []
     cdp.on("ServiceWorker.workerRegistrationUpdated",
            lambda e: found.extend(r for r in e["registrations"] if not r.get("isDeleted")))
     cdp.send("ServiceWorker.enable")
+    sign_in_on_the_tab(page, person)
+    _worker_registered(page)
     _until(lambda: found, "the worker's registration was not listed")
     (reg,) = {r["registrationId"]: r for r in found if r["scopeURL"] == BASE_URL + "/"}.values()
     cid = str(uuid.uuid4())
