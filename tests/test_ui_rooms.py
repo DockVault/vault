@@ -210,8 +210,11 @@ def test_back_from_a_channels_files_is_the_room_and_channel_and_a_refresh_keeps_
     # ... and so does Back after a refresh inside the channel's files.
     _channel_bar_button(page, "Files").click()
     expect(page.locator("#vault-view-section")).to_be_visible(timeout=10000)
+    expect(page.locator("#vault-view-title")).to_have_text("Files of #Pricing")
     page.reload()
     expect(page.locator("#vault-view-section")).to_be_visible(timeout=15000)
+    # Still under the room's name for it, not the stored one every channel's vault has.
+    expect(page.locator("#vault-view-title")).to_have_text("Files of #Pricing", timeout=10000)
     page.click("#close-vault-btn")
     expect(page.locator(".rooms-room-name")).to_have_text("Harbour deal", timeout=10000)
     expect(page.locator(".rooms-channel-item.active")).to_contain_text("Pricing")

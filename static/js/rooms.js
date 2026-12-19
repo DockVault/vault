@@ -597,7 +597,7 @@
         try {
             vault = await post(`/rooms/${enc(R.room.id)}/channels/${enc(channel.id)}/vault`, {});
         } catch (e) { fail(e, 'The channel\'s files could not be opened'); return; }
-        await openFiles(vault.id, channelVaultTitle(channel.title || (channel.channel === 'general' ? 'General' : '')));
+        await openFiles(vault.id, channelVaultTitle(channelName(channel)));
         if (!upload || !isOpen(vault.id)) return;
         const pick = document.getElementById('upload-file-btn');
         if (!pick || pick.style.display === 'none' || pick.disabled) return;
@@ -786,6 +786,28 @@
 
     function channelVaultTitle(title) {
         return `Files of #${title || 'a channel'}`;
+    }
+
+    // A channel's name as its list shows it: the room's first channel has no title of its own.
+    function channelName(c) {
+        return c.title || (c.channel === 'general' ? 'General' : '');
+    }
+
+    // A refresh inside a channel's vault opens it again from the saved view (app.js restoreLastView), which keeps
+    // only ids: the title is found again from the room's own lists (the vault's channel, then the channel's name),
+    // never kept in the browser. Until they answer, or if they cannot, the stored name stays.
+    async function titleRestored(vaultId) {
+        const roomId = isOpen(vaultId) && state.currentVault.room_id;
+        if (!roomId) return;
+        try {
+            const vaults = (await api(`/rooms/${enc(roomId)}/vaults`)).vaults || [];
+            const vault = vaults.find((v) => String(v.id) === String(vaultId));
+            if (!vault || !vault.channel_id) return;
+            const channels = (await api(`/rooms/${enc(roomId)}/channels`)).channels || [];
+            const channel = channels.find((c) => String(c.id) === String(vault.channel_id));
+            const head = document.getElementById('vault-view-title');
+            if (channel && head && isOpen(vaultId)) head.textContent = channelVaultTitle(channelName(channel));
+        } catch (_) { /* the stored name stays */ }
     }
 
     async function showFiles(body) {
@@ -1355,5 +1377,5 @@
     }
 
     window.addEventListener('dockvault:signed-in', () => { start(); });
-    window.Rooms = { start, openPage, reset, initInviteFlow };
+    window.Rooms = { start, openPage, reset, initInviteFlow, titleRestored };
 })();

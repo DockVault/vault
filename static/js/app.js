@@ -21019,6 +21019,10 @@ async function restoreLastView() {
             navigateToSection(VAULT_ORIGIN_SECTIONS.includes(nav.from) ? nav.from : 'vaults');
             return true;
         }
+        // A channel's vault opened from Rooms is shown under the room's name for it ("Files of #Pricing").
+        if (nav.from === 'rooms' && window.Rooms && typeof window.Rooms.titleRestored === 'function') {
+            window.Rooms.titleRestored(nav.vaultId);
+        }
         // Restore folder depth if we were inside one.
         if (nav.folderId && state.currentFolderId !== nav.folderId) {
             state.currentFolderId = nav.folderId;
