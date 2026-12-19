@@ -2836,7 +2836,8 @@
     window.addEventListener('dockvault:chat', (e) => { onNudge(e.detail).catch(() => {}); });
     function catchUpThreads() {
         if (!S.ready) return;
-        loadConversations();
+        // Someone with only their rooms' channels has no list of conversations to ask for (the server refuses it).
+        if (!S.roomsOnly) loadConversations();
         S.threads.forEach((t, id) => { if (t.loaded) loadThread(id, { after: lastSeq(id) }).catch(() => {}); });
     }
     window.addEventListener('dockvault:catch-up', catchUpThreads);

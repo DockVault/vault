@@ -251,6 +251,33 @@ def test_a_guest_views_a_read_only_rooms_file_and_is_offered_no_download(page: P
     expect(page.locator("#file-preview-body")).to_contain_text("the price is 12", timeout=10000)
     expect(page.locator("#file-preview-download")).to_be_hidden()
     assert errors == []
+
+
+def test_a_catch_up_asks_someone_with_only_rooms_for_no_chat_list(page: Page, people, errors, only_rooms):
+    """Someone from outside who has only their rooms has no chat list. When the live connection opened or caught up,
+    the list was asked for all the same: the server refused it, and the browser logged the refusal as an error."""
+    ada, _ = people("ada")
+    dom = _domain()
+    _eve, eve_u = people("eve", role="external", domain=dom)
+    room = _ok(ada.post("/rooms", json={"name": "Pier room"}))
+    rid = room["id"]
+    _ok(ada.post(f"/rooms/{rid}/allow", json={"kind": "domain", "value": dom}))
+    _ok(ada.post(f"/rooms/{rid}/members", json={"user_id": eve_u["id"], "role": "member"}))
+    _login(page, eve_u["_username"], eve_u["_password"])
+    _open_rooms(page)
+    page.locator(".rooms-card", has_text="Pier room").click()
+    expect(page.locator("#rooms-section .chat-input")).to_be_visible(timeout=10000)
+    asked, refused = [], []
+    page.on("request", lambda r: asked.append(r.url) if urlparse(r.url).path == "/chat/conversations" else None)
+    page.on("response", lambda r: refused.append(r.url) if r.status == 403 else None)
+    # Both ways the page catches up: the app's catch-up, and the live connection opening (asked 1.5 s later).
+    page.evaluate("""() => {
+        window.dispatchEvent(new CustomEvent('dockvault:catch-up'));
+        window.dispatchEvent(new CustomEvent('dockvault:socket', { detail: { state: 'open' } }));
+    }""")
+    page.wait_for_timeout(2500)
+    assert asked == []
+    assert refused == []
     assert errors == []
 
 
