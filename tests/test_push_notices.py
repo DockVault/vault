@@ -49,6 +49,8 @@ from app.core.session_hash_utils import hash_session_token  # noqa: E402
 pytestmark = pytest.mark.unit
 
 _REAL_LATER = pn.later          # the fixture below replaces it; the tests of the lanes put it back
+from app.api import chat_router as _chat_router  # noqa: E402
+_REAL_AFTER = _chat_router._after    # the same for the server's looks at rings
 
 BRAND = "Team Vault"
 TAB_A = "tabAAAAAAAAAAAAA"
@@ -591,6 +593,47 @@ def test_after_its_token_ends_a_device_gets_notices_without_names_until_the_rene
     p = retention.Pass(w.factory, now=limit + timedelta(seconds=1), batch_rows=50)
     p.job_name = job.name
     assert job.run(p).deleted == 1 and _devices(w, w.bob) == []
+
+
+def test_the_rings_looks_run_on_one_thread_and_a_look_that_cannot_start_fails_no_call(push, monkeypatch):
+    """Every call started sets a look at its ring once its time is up: they all wait on one thread of the server, not
+    one each; and when no thread can be started, the call (committed, rung) still answers, and its look is left to
+    the next one at the call."""
+    from app.api import chat_router
+    w = push
+    monkeypatch.setattr(chat_router, "_after", _REAL_AFTER)
+    monkeypatch.setattr(chat_router, "_timers", [])
+    monkeypatch.setattr(chat_router, "_timer_thread", None)
+    ran, done = [], threading.Event()
+
+    def look(n):
+        ran.append((n, threading.current_thread().name))
+        if len(ran) == 30:
+            done.set()
+
+    before = {t.ident for t in threading.enumerate()}
+    for n in range(30):
+        chat_router._after(0.2 + (29 - n) * 0.02, look, n)
+    made = [t for t in threading.enumerate() if t.ident not in before
+            and (t.name == "call-timers" or isinstance(t, threading.Timer))]
+    assert len(made) == 1, f"{len(made)} threads for 30 looks"
+    assert done.wait(10)
+    assert [n for n, _ in ran] == list(range(29, -1, -1))                     # in the order they fall due
+    assert {name for _, name in ran} == {made[0].name}
+    # No thread can be started: the call is still made and answered.
+    real_start = threading.Thread.start
+
+    def no_thread(self):
+        if self.name == "call-timers" or isinstance(self, threading.Timer):
+            raise RuntimeError("can't start new thread")
+        return real_start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", no_thread)
+    monkeypatch.setattr(chat_router, "_timer_thread", None)
+    with _db(w) as db:
+        out = chat_router.start_call(w.cid, chat_router.CallStart(kind="audio", device=TAB_A), None,
+                                     current_user=_me(db, w.ada), db=db)
+    assert json.loads(out.body)["call"]["state"] == "ringing"
 
 
 def test_a_long_fan_out_reads_its_devices_again_so_a_sign_out_meanwhile_is_not_sent_to(push, monkeypatch):
@@ -1527,8 +1570,11 @@ def test_a_ring_nobody_looks_at_again_ends_missed_once_its_time_is_up_and_the_pe
     check(*args)
     row = _call_row(w, call_id)
     assert (row["state"], row["outcome"]) == ("ended", "missed")
-    details = [a["details"] for a in _rows(w, "audit_logs", action="chat_call")]
-    assert [(json.loads(d) if isinstance(d, str) else d)["outcome"] for d in details] == ["missed"]
+    # The server ended it: its own row, naming no one and no address, never the caller's (who did nothing then).
+    closed = _rows(w, "audit_logs", action="chat_call_closed")
+    assert [(a["user_id"], a["ip_address"], (json.loads(a["details"]) if isinstance(a["details"], str)
+                                            else a["details"])["outcome"]) for a in closed] == [(None, None, "missed")]
+    assert _rows(w, "audit_logs", action="chat_call") == []
     (job,) = w.jobs
     assert (job.kind, job.recipients, job.call_id) == (pn.MISSED, (str(w.bob),), str(call_id))
     _deliver(w)
@@ -1536,7 +1582,7 @@ def test_a_ring_nobody_looks_at_again_ends_missed_once_its_time_is_up_and_the_pe
                                                            ("Missed call", f"call-{call_id}")]
     w.jobs.clear()
     check(*args)
-    assert w.jobs == [] and len(_rows(w, "audit_logs", action="chat_call")) == 1
+    assert w.jobs == [] and len(_rows(w, "audit_logs", action="chat_call_closed")) == 1
     # Answered in time: the look once its time is up changes nothing.
     later.clear()
     with _db(w) as db:

@@ -1110,7 +1110,8 @@ Chats and each person's main vault:
   candidates, which hold the network addresses each browser can be reached at) to the other side's tab only. An
   administrator can make every call go through the call relay (`chat_call_relay_only`), so neither side learns the
   other's address. The audit log records each call's end (`chat_call`: the conversation, audio or video, how it ended
-  and its length).
+  and its length; or `chat_call_closed`, the server's own row with no person and no address, when its ring's time
+  ran out or its tabs went silent).
 - `chat_group_calls`, `chat_group_call_participants` (see [Access and collaboration](#access-and-collaboration)):
   group calls of up to six people in a group conversation or a room's channel (a preview: off until an administrator
   turns them on, and never in a personal workspace; each person sends their sound and picture to every other person,

@@ -10,7 +10,10 @@ never what was written.
 """
 from __future__ import annotations
 
+import heapq
+import itertools
 import threading
+import time
 import uuid
 from contextlib import contextmanager
 from typing import List, Literal, Optional
@@ -75,6 +78,23 @@ def _charge(user, limits, *, frees: bool = False) -> bool:
         raise HTTPException(status_code=429, detail=TOO_MANY,
                             headers={"Retry-After": str(retry_after_seconds(reset, window))})
     return True
+
+
+def _audit_by_server(db, action: str, *, resource_id=None, details=None) -> None:
+    """An audit row the server writes on its own: no person and no address, and nothing of whichever request it
+    happens in. Best-effort: never raises."""
+    import contextvars
+    try:
+        contextvars.Context().run(_server_audit_write, db, action, str(resource_id) if resource_id else None,
+                                  details or {})
+    except Exception:  # noqa: BLE001 -- what was done stands without its row
+        pass
+
+
+def _server_audit_write(db, action: str, resource_id, details) -> None:
+    from app.services.audit_logger import AuditLogger
+    AuditLogger(db).log_action(action=action, status="success", resource_type="chat", resource_id=resource_id,
+                               details=details)
 
 
 def _audit(db, request, user, action: str, *, resource_id=None, details=None) -> None:
@@ -639,13 +659,22 @@ def _call_ready(user) -> None:
         _raise(exc)
 
 
-def _told_of_end(db, request, user, call) -> None:
+CALL_ENDED_ACTION = "chat_call"
+CALL_CLOSED_ACTION = "chat_call_closed"     # ended by the server: its ring's time ran out, or its tabs went silent
+
+
+def _told_of_end(db, request, user, call, *, by_server: bool = False) -> None:
     """After a call ended (and the transaction committed): the audit row, the line in the conversation for both
-    people's pages, and the call's end to both people's tabs."""
+    people's pages, and the call's end to both people's tabs. ``by_server``: the call ended because its time ran out
+    (its ring unanswered, its tabs silent), found by the server's own look or by a request that happened to look at
+    it; its row is the server's (no person, no address), as a group call's, never that of whoever looked."""
     summary = calls.summary(call)
-    _audit(db, request, user, "chat_call", resource_id=call.conversation_id,
-           details={"call_id": summary["id"], "kind": summary["kind"], "outcome": summary["outcome"],
-                    "seconds": summary["seconds"]})
+    details = {"call_id": summary["id"], "kind": summary["kind"], "outcome": summary["outcome"],
+               "seconds": summary["seconds"]}
+    if by_server:
+        _audit_by_server(db, CALL_CLOSED_ACTION, resource_id=call.conversation_id, details=details)
+    else:
+        _audit(db, request, user, CALL_ENDED_ACTION, resource_id=call.conversation_id, details=details)
     people = [call.caller_id, call.callee_id]
     chat.nudge(people, call.conversation_id, "message", actor=user.id, db=db)
     for uid in people:
@@ -658,17 +687,51 @@ def _told_of_end(db, request, user, call) -> None:
 RING_CHECK_AFTER = calls.RING_SECONDS + 2
 
 
+# The server's looks at rings once their time is up: one thread runs them all, in the order they fall due, so a burst
+# of calls costs no thread each. A look that cannot be kept (more than TIMERS_MOST waiting, a thread that cannot
+# start) is left to the next look at the call, by a page or a new call; nothing is kept across a restart either.
+TIMERS_MOST = 10000
+_timers_lock = threading.Condition()
+_timers: list = []                           # heap of (when, its number, fn, args)
+_timer_numbers = itertools.count()
+_timer_thread = None
+
+
 def _after(seconds: float, fn, *args) -> None:
-    """``fn(*args)`` on a thread of its own once ``seconds`` have passed."""
-    timer = threading.Timer(seconds, fn, args)
-    timer.daemon = True
-    timer.start()
+    """``fn(*args)`` once ``seconds`` have passed, on the thread of the server's looks. Never raises: the call it is
+    for has been committed and rung, and its answer must not fail for want of a look."""
+    global _timer_thread
+    try:
+        with _timers_lock:
+            if len(_timers) >= TIMERS_MOST:
+                print("[CALLS] too many rings waiting for their look; this one is left to the next look")
+                return
+            heapq.heappush(_timers, (time.monotonic() + seconds, next(_timer_numbers), fn, args))
+            if _timer_thread is None or not _timer_thread.is_alive():
+                thread = threading.Thread(target=_run_timers, name="call-timers", daemon=True)
+                thread.start()
+                _timer_thread = thread
+            _timers_lock.notify()
+    except Exception as exc:  # noqa: BLE001 -- the look is left to the next one at the call
+        print(f"[CALLS] a ring's look could not be set: {type(exc).__name__}")
+
+
+def _run_timers() -> None:
+    while True:
+        with _timers_lock:
+            while not _timers or _timers[0][0] > time.monotonic():
+                _timers_lock.wait(_timers[0][0] - time.monotonic() if _timers else None)
+            _when, _n, fn, args = heapq.heappop(_timers)
+        try:
+            fn(*args)
+        except Exception as exc:  # noqa: BLE001 -- the thread runs the next look
+            print(f"[CALLS] a ring's look failed: {type(exc).__name__}")
 
 
 def _end_if_unanswered(call_id, caller_id) -> None:
-    """A ring's time is up: a call still ringing is missed, and told and audited as any end, so the person rung gets
-    the missed call (its line in the conversation, its notice) even when no page of either person looks at the call
-    again. Nothing when it was answered, declined or cancelled. Never raises."""
+    """A ring's time is up: a call still ringing is missed, told as any end and audited as the server's, so the person
+    rung gets the missed call (its line in the conversation, its notice) even when no page of either person looks at
+    the call again. Nothing when it was answered, declined or cancelled. Never raises."""
     from app.core import database
     try:
         with database.get_db_context() as db:
@@ -678,7 +741,7 @@ def _end_if_unanswered(call_id, caller_id) -> None:
             db.commit()
             caller = db.get(User, caller_id)
             if caller is not None:
-                _told_of_end(db, None, caller, call)
+                _told_of_end(db, None, caller, call, by_server=True)
     except Exception as exc:  # noqa: BLE001 -- the call ends the next time a page looks at it
         print(f"[CALLS] a ring's end could not be checked: {type(exc).__name__}")
 
@@ -695,14 +758,14 @@ def call_config(current_user: User = Depends(get_current_user)):
 @router.get("/chat/calls/live")
 def live_calls(request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """The calls ringing or going on for the caller now: a page opened while a call rings shows it. A call found
-    over is ended here, and told and audited as any end."""
+    over is ended here, told as any end and audited as the server's (whoever looked did not end it)."""
     if calls.refusal(current_user):
         return {"calls": []}
     found, ended = calls.live_for(db, current_user)
     out = [calls.call_dict(c, current_user.id) for c in found]
     db.commit()
     for call in ended:
-        _told_of_end(db, request, current_user, call)
+        _told_of_end(db, request, current_user, call, by_server=True)
     return {"calls": out}
 
 
@@ -721,7 +784,7 @@ def start_call(conversation_id: uuid.UUID, body: CallStart, request: Request,
     call = rung.call
     db.commit()
     for over in rung.ended:
-        _told_of_end(db, request, current_user, over)
+        _told_of_end(db, request, current_user, over, by_server=True)
     if call.state == calls.ENDED:
         _told_of_end(db, request, current_user, call)
     else:
@@ -812,7 +875,7 @@ def call_alive(call_id: uuid.UUID, body: CallDevice, request: Request, current_u
         _raise(exc)
     db.commit()
     if ended_now:
-        _told_of_end(db, request, current_user, call)
+        _told_of_end(db, request, current_user, call, by_server=True)
     return {"call": calls.call_dict(call, current_user.id)}
 
 

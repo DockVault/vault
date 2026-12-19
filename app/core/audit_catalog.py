@@ -235,6 +235,9 @@ ACTIONS: Tuple[AuditAction, ...] = (
     AuditAction("chat_files_referenced", "chat", "Room files added to a message", "info"),
     AuditAction("chat_file_delivered", "chat", "File delivered through a chat", "info"),
     AuditAction("chat_call", "chat", "Call", "info"),
+    # A two-person call the server ended: its ring's time ran out, or its tabs went silent; found by the server's own
+    # look or by whichever request looked at it, whose person it never names.
+    AuditAction("chat_call_closed", "chat", "Call ended by the server", "info", automatic=True),
     AuditAction("chat_group_call", "chat", "Group call", "info"),
     # A group call's people (app/core/group_calls.py): each join and leave, a place ended for someone (``outcome``:
     # their tab went silent, or they were taken out: removed, suspended, locked), a start, join or relay credential

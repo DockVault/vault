@@ -115,9 +115,11 @@ the other, encrypted by the browsers (DTLS-SRTP), and never through the vault's 
 4. keeps the call's state: each tab says it is still there every 15 s (`alive`); an unanswered call is missed after
    45 s, and an answered call one side of which has been silent for 60 s has ended (each side's last word is kept
    apart, so one side alone cannot keep a call going). Both are noticed whenever the call is next looked at; the
-   server also looks at a ringing call again a moment after its 45 s (a timer in the process that started it), so a
-   missed call is told, and audited as the caller's, even when no page looks at it again (after a restart in
-   between, the next look ends it). A call is ended only under its conversation's lock, read again under it, so a
+   server also looks at a ringing call again a moment after its 45 s (one thread of the process that started it
+   keeps every such look, in the order they fall due), so a missed call is told even when no page looks at it again
+   (after a restart in between, or when no look could be set, the next look ends it). A call that ended because its
+   time ran out is audited as the server's own act (`chat_call_closed`, naming no one and no address), whoever's
+   request happened to find it over; a hang-up or a decline is the person's (`chat_call`). A call is ended only under its conversation's lock, read again under it, so a
    call two requests find over at once ends once, with one line, one audit entry and one word to each side. A page that
    answered but does not connect within 25 s hangs up;
 5. ends it (`end`, `decline`), writes its line in the conversation, records it in the audit log, and tells both sides.

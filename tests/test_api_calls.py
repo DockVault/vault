@@ -157,7 +157,7 @@ def test_the_page_may_use_the_microphone_camera_and_screen_for_itself_only(peopl
 
 def test_a_call_nobody_answered_is_ended_missed_by_the_server_told_and_audited_once(admin, people):
     """No page looks at the call again: once its ring's time is up the server ends it missed by itself, writes its line
-    and one audit row (the caller's: it was their call), and the pages' looks afterwards end nothing more."""
+    and one audit row (the server's own: no person acted then), and the pages' looks afterwards end nothing more."""
     ada, ada_u = people("Ada")
     bob, bob_u = people("Bob")
     cid = _start(ada, bob_u["id"])["id"]
@@ -169,9 +169,14 @@ def test_a_call_nobody_answered_is_ended_missed_by_the_server_told_and_audited_o
     def audited(user):
         return _ok(admin.get("/activity/events", params={"action": "chat_call", "user": user["_username"],
                                                          "user_match": "exact"}))["events"]
-    assert len(audited(ada_u)) == 1 and audited(bob_u) == []                  # ended before anyone looked
+
+    def closed():
+        events = _ok(admin.get("/activity/events", params={"action": "chat_call_closed"}))["events"]
+        return [e for e in events if (e.get("details") or {}).get("call_id") == call_id]
+    assert len(closed()) == 1                                                 # ended before anyone looked
+    assert audited(ada_u) == [] and audited(bob_u) == []
     assert _ok(bob.get("/chat/calls/live"))["calls"] == []
     assert _ok(ada.get("/chat/calls/live"))["calls"] == []
     assert [(x["id"], x["outcome"]) for x in _calls_of(bob, cid)] == [(call_id, "missed")]
     time.sleep(0.5)
-    assert len(audited(ada_u)) == 1 and audited(bob_u) == []
+    assert len(closed()) == 1 and audited(ada_u) == [] and audited(bob_u) == []
