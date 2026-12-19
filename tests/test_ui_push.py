@@ -138,8 +138,11 @@ def _turn_on(page):
     expect(dialog.get_by_role("checkbox", name="Hide names in notices")).to_be_enabled()
     expect(dialog).to_contain_text("Notices reach this device while you stay signed in on it")
     device.check()
-    expect(dialog.get_by_role("checkbox", name="Hide names in notices")).to_be_enabled(timeout=15000)
-    expect(dialog.get_by_role("checkbox", name="Notices on this device")).to_be_checked()
+    # The switch is held while the browser is asked, the worker made ready and the server told; the dialog is then
+    # drawn again, the switch enabled and on. (The names switch is enabled throughout: it says nothing of this.)
+    expect(device).to_be_enabled(timeout=15000)
+    expect(device).to_be_checked()
+    expect(dialog.get_by_role("checkbox", name="Hide names in notices")).to_be_enabled()
 
 
 def test_turning_notices_on_subscribes_through_the_one_worker_and_a_sign_out_turns_them_off(tab, person):
