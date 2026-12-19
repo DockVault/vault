@@ -698,11 +698,15 @@ the days after it. A file already past its deadline keeps it: it is gone to ever
 The link's expiry passing needs no write: its files already carry that deadline. A link made
 before the setting keeps its files' deadlines until its next end, revocation or extension, which gives them the
 deadline above and turns its vault's expiry on at the number of days (the sweep deletes only from a vault whose
-expiry is on). An upload's stamp, the link's end (revoked by its owner or an administrator) and its extension each lock
-the link's vault's row and then the link's first, read again, the order an upload takes them as it counts itself, so
-they come one after the other and each reads what the one before it committed: an upload that finishes as the link is
-revoked gets an ended link's deadline, not the open link's, and one that finishes as it is extended the extension's
-(`tests/test_upload_link_end_and_finish_pg.py`). The owner is told 3 days and
+expiry is on). An upload's deadline is decided as it counts itself on the link, in the transaction that writes its
+file's row, with the link's vault's row and then the link's locked and read again, and written with the row: no step
+after that commit can leave the file on the deadline its vault gave it as the upload started, which comes before the
+link's end. The link's end (revoked by its owner or an administrator) and its extension take the same two rows in the
+same order first, so they come one after the other and each reads what the one before it committed: an upload that
+finishes as the link is revoked gets an ended link's deadline, not the open link's, and one that finishes as it is
+extended the extension's (`tests/test_upload_link_end_and_finish_pg.py`). What a finish does after its commit (its
+reservation given back, its session deleted) runs off the event loop, so a finish waiting for another finish into the
+same link holds no other request (`tests/test_upload_link_finish_deadline_pg.py`). The owner is told 3 days and
 1 day before the first of a link's files goes, whether or not the link has ended, once each, by an in-app notice and the email "Files an upload link received are about to be
 deleted" (`upload_link_files_deletion`, always sent where the vault sends email), both pointing at Move to my vault
 (§3.3a) (`app/core/expiry_reminders.py`, kind `receiver_files`). The confirmation before a link is revoked says it,

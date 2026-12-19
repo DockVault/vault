@@ -6,19 +6,18 @@ Where what a link received is kept a number of days after the link ends (receive
 link, by its owner or an administrator, and extending it write the link's row, its vault's row (the vault's expiry,
 turned on at that number of days) and its files' deadlines (app/core/upload_link_deadlines.py). A finish holds the
 vault's row from its turn to store the file (VaultService._claim_room) to the commit that writes the file's row, and
-locks the link's row inside it to count the upload; after that commit it gives the file its deadline, which writes the
-same three. A revocation or an extension used to write the link's row and then the vault's: as a finish held the
-vault's row and came to the link's, each of the two waited for the other, and the database ended one of them, the
-finish (the upload refused) or the revocation or extension (an error). Each now locks the vault's row and then the
-link's, read again, before it changes anything (upload_link_deadlines.lock_link), as the finish does, and so does the
-finish's deadline, which otherwise held the files' rows while it waited for a revocation that waited for them.
+locks the link's row inside it (upload_link_deadlines.lock_link) to count the upload and decide the file's deadline,
+which writes the same three, with the file's row. A revocation or an extension used to write the link's row and then
+the vault's: as a finish held the vault's row and came to the link's, each of the two waited for the other, and the
+database ended one of them, the finish (the upload refused) or the revocation or extension (an error). Each now locks
+the vault's row and then the link's, read again, before it changes anything (lock_link), as the finish does.
 
 Each case holds one side at a point of its own and runs the other until it waits for a lock: the finish inside its
 turn at the vault's row, before it counts; the revocation or extension once it holds its locks, before it writes; the
-finish after its file's deadline is written, before that commit. Then both end, and what each wrote is there: the file
-stored, counted and its session gone, the link revoked or extended, the vault's expiry on at the days, and the file's
-deadline the one the link, as the later of the two left it, gives (an ended link's: that moment and the days; an
-extended one's: its new expiry and the days).
+finish inside its turn once its file's deadline is decided, before its file's row and its commit. Then both end, and
+what each wrote is there: the file stored, counted and its session gone, the link revoked or extended, the vault's
+expiry on at the days, and the file's deadline the one the link, as the later of the two left it, gives (an ended
+link's: that moment and the days; an extended one's: its new expiry and the days).
 
 Each upload is opened as the session open makes one and its one chunk staged, as tests/test_upload_link_finish_pg.py
 does; the finish runs through the real route, its storage under a temporary folder.
@@ -160,14 +159,15 @@ def _hold_the_end_once_locked(monkeypatch, gate, which):
 
 
 def _hold_the_finish_after_its_deadline(monkeypatch, gate):
-    """The finish stops after it wrote its file's deadline (after_upload), before that commit."""
-    original = api.upload_link_deadlines.after_upload
+    """The finish stops once its file's deadline is decided (for_upload), in its turn, before its file's row and its
+    commit."""
+    original = api.upload_link_deadlines.for_upload
 
     def held(*args, **kwargs):
         done = original(*args, **kwargs)
         gate.stop()
         return done
-    monkeypatch.setattr(api.upload_link_deadlines, "after_upload", held)
+    monkeypatch.setattr(api.upload_link_deadlines, "for_upload", held)
 
 
 def _what_each_left(w, link):

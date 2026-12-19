@@ -190,22 +190,34 @@ def _fails(*args, **kwargs):
     raise RuntimeError("the database connection was lost")
 
 
+def _fails_after(done):
+    """``done``, and then the failure: what it wrote is committed, and what comes after it is not done."""
+    def broken(*args, **kwargs):
+        done(*args, **kwargs)
+        _fails()
+    return broken
+
+
 # Where a finish fails: in the file's row, inside the real finalize with the vault's row locked (a failure that is
-# not a refusal for room), and after the file is stored, in what the finish writes about it.
+# not a refusal for room); in the file's deadline, decided in the same transaction as its row (asked of every finish,
+# also where the deployment keeps nothing after a link ends); and after the file is stored, once its reservation is
+# given back, as its session is deleted.
+REFUSED = (500, "Failed to finalize the upload.")
 FAILURES = {
-    "in the file's row": ((vs, "_seal_file_checksum"), (500, "Failed to finalize the upload.")),
-    "after the file is stored": ((api.upload_link_deadlines, "after_upload"), "ok"),
+    "in the file's row": ((vs, "_seal_file_checksum"), _fails, REFUSED),
+    "in the file's deadline": ((api.upload_link_deadlines, "for_upload"), _fails, REFUSED),
+    "after the file is stored": ((api, "_receiver_refund_upload"), _fails_after(api._receiver_refund_upload), "ok"),
 }
 
 
 @pytest.mark.parametrize("where", sorted(FAILURES))
 def test_a_finish_that_fails_gives_its_reservation_back_once(world, monkeypatch, where):
-    (owner, name), answer = FAILURES[where]
+    (owner, name), failing, answer = FAILURES[where]
     link = _link(world)
     a, b = _open(world, link, 1000), _open(world, link, 5000)
     assert _state(world, link).reserved == 6000
     with monkeypatch.context() as broken:
-        broken.setattr(owner, name, _fails)
+        broken.setattr(owner, name, failing)
         outcome = _finish(world, link, a)
     assert (outcome[0] if answer == "ok" else outcome) == answer, outcome
     after = _state(world, link)
@@ -391,16 +403,30 @@ class _Side(threading.Thread):
 
 
 class _AtTheCount:
-    """Holds a finish at the commit that writes the link's count, until let go."""
+    """Holds a finish at the commit of the transaction that writes the link's count, until let go. The finish writes
+    the count before its file's row, with the file's deadline (a flush in that transaction): a flush that wrote it is
+    remembered until the transaction ends."""
 
     def __init__(self, monkeypatch):
         self.held, self.go = threading.Event(), threading.Event()
 
     def on(self, db):
+        def counting(session):
+            return any(isinstance(o, m.Receiver) and inspect(o).attrs.upload_count.history.has_changes()
+                       for o in session.dirty)
+
+        @event.listens_for(db, "after_flush")
+        def wrote(session, context):
+            if counting(session):
+                session.info["counted"] = True
+
+        @event.listens_for(db, "after_rollback")
+        def undone(session):
+            session.info.pop("counted", None)
+
         @event.listens_for(db, "before_commit")
         def stop(session):
-            counted = any(isinstance(o, m.Receiver) and inspect(o).attrs.upload_count.history.has_changes()
-                          for o in session.dirty)
+            counted = session.info.pop("counted", False) or counting(session)
             if counted and not self.held.is_set():
                 self.held.set()
                 assert self.go.wait(60), "never let go"

@@ -20,6 +20,8 @@ from test_account_limits_enforcement import (  # noqa: F401
 
 from app.core import deployment_profile as P
 from app.core import receiver_policy, upload_link_deadlines
+from app.core.authorization import PermissionService
+from app.services import vault_service as vs
 
 pytestmark = pytest.mark.unit
 ROOT = Path(__file__).resolve().parent.parent
@@ -63,6 +65,28 @@ def _extend(w, user_id, link_id, until):
 
 def _close(a, b, slack=timedelta(minutes=2)):
     return a is not None and b is not None and abs(a - b) <= slack
+
+
+def _received(w, link_id, size=10, counted=False):
+    """A file received through the link as the link's finish writes it: in finalize's turn, the link's vault's row and
+    then the link's locked (upload_link_deadlines.lock_link), the upload counted on the link when ``counted``, and the
+    file's row written with the deadline the link gives it (upload_link_deadlines.for_upload). Its id."""
+    with w.factory() as db:
+        link = db.get(m.Receiver, uuid.UUID(str(link_id)))
+        svc = vs.VaultService(db, PermissionService(db))
+        info, ctx = svc.upload_file_streaming(link.vault_id, f"f-{uuid.uuid4().hex[:6]}.bin",
+                                              db.get(m.User, link.owner_id), folder_id=None,
+                                              mime_type="application/octet-stream")
+        with ctx:
+            ctx.write_chunk(b"x" * size)
+
+        def in_turn():
+            r = upload_link_deadlines.lock_link(db, link.id)
+            if counted:
+                r.upload_count = int(r.upload_count or 0) + 1
+            info["expires_at"] = upload_link_deadlines.for_upload(db, r, info["expires_at"], 10)
+            db.flush()
+        return svc.finalize_streaming_upload(info, ctx.get_total_size(), ctx.get_checksum(), under_lock=in_turn).id
 
 
 def test_the_personal_preset_is_five_links_ten_days_open_and_ten_days_kept(monkeypatch):
@@ -141,11 +165,7 @@ def test_under_the_personal_profile_what_a_link_receives_is_kept_ten_days_after_
     assert refused.value.status_code == 400 and "cannot be changed per link" in refused.value.detail
 
     # While open: a file received is kept until the link's expiry and the 10 days after it.
-    first = _store(people.w, link["vault_id"], people.mia, 10)
-    with people.w.factory() as db:
-        r = db.get(m.Receiver, link["id"])
-        upload_link_deadlines.after_upload(db, r, first, 10)
-        db.commit()
+    _received(people.w, link["id"])
     assert _close(_deadlines(people.w, link["vault_id"])[0], link["expires_at"] + 10 * DAY)
 
     # Extended: they move with the expiry.
@@ -165,31 +185,38 @@ def test_the_upload_that_uses_a_link_up_starts_its_ten_days_for_every_file(peopl
     tag = _personal_links(people.w, monkeypatch, people.mia)
     made = _make(people.w, people.mia, tag, max_uploads=2)
     link = _link(people.w, made["id"])
-    ids = [_store(people.w, link["vault_id"], people.mia, 10) for _ in range(2)]
-    with people.w.factory() as db:
-        r = db.get(m.Receiver, link["id"])
-        r.upload_count = 2                                  # the counter, as the finish bumps it with the stamp
-        upload_link_deadlines.after_upload(db, r, ids[1], 10)
-        db.commit()
+    _received(people.w, link["id"], counted=True)          # the first of two: the link is still open
+    assert _close(_deadlines(people.w, link["vault_id"])[0], link["expires_at"] + 10 * DAY)
+    _received(people.w, link["id"], counted=True)          # the second of two: the link is used up
     now = datetime.utcnow()
+    assert len(_deadlines(people.w, link["vault_id"])) == 2
     assert all(_close(d, now + 10 * DAY) for d in _deadlines(people.w, link["vault_id"]))
 
 
-def test_a_links_finish_stamps_the_file_after_the_commit_that_counts_the_upload():
-    """The anonymous finish (receiver_complete_upload) counts the upload in the commit that writes the file's row
-    (_count_the_upload, finalize's step under the link's row lock), and gives the file its deadline in a commit after
-    it, which reads the link as that commit left it: a link used up by the upload is ended at that commit."""
+def test_a_links_finish_gives_the_file_its_deadline_in_the_transaction_that_writes_its_row():
+    """The anonymous finish (receiver_complete_upload) counts the upload and decides the file's deadline in the
+    transaction that writes the file's row: in _count_the_upload, finalize's step in its turn (under_lock), after the
+    link's vault's row and then the link's are locked and read again, and written before the row. A link used up by
+    the upload is ended there, and nothing after that commit can leave the file without the link's deadline."""
     src = API.read_text(encoding="utf-8")
     fn = next(n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.AsyncFunctionDef)
               and n.name == "receiver_complete_upload")
     body = ast.get_source_segment(src, fn)
+    lock = body.index("link = upload_link_deadlines.lock_link(db, receiver.id)")
     count = body.index("link.upload_count = int(link.upload_count or 0) + 1")
+    deadline = body.index(
+        "file_info['expires_at'] = upload_link_deadlines.for_upload(db, link, file_info['expires_at'], keep)")
+    written = body.index("db.flush()", deadline)
+    keep = body.index("keep = receiver_policy.keep_days_after_close(_global_settings_blob(db))")
     finalize = body.index("under_lock=_count_the_upload")
     stored = body.index("file = await off_loop.run_to_end_on_session(db, _record")
-    stamp = body.index("upload_link_deadlines.after_upload(db, receiver, file.id,")
-    commit = body.index("db.commit()", stamp)
-    assert count < finalize < stored < stamp < commit < body.index("shutil.rmtree(sdir, ignore_errors=True)", commit)
-    assert body.count("upload_link_deadlines.after_upload(") == 1
+    assert lock < count < deadline < written < keep < finalize < stored
+    turn = next(n for n in ast.walk(fn) if isinstance(n, ast.FunctionDef) and n.name == "_count_the_upload")
+    called = [ast.unparse(c.func) for c in ast.walk(fn) if isinstance(c, ast.Call)
+              and ast.unparse(c.func).startswith("upload_link_deadlines.")]
+    in_turn = [ast.unparse(c.func) for c in ast.walk(turn) if isinstance(c, ast.Call)
+               and ast.unparse(c.func).startswith("upload_link_deadlines.")]
+    assert called == in_turn == ["upload_link_deadlines.lock_link", "upload_link_deadlines.for_upload"], called
     assert body.count(".upload_count = ") == 1     # counted once, under the lock
 
 
@@ -262,9 +289,7 @@ def test_a_file_past_its_deadline_keeps_it_when_the_link_is_extended_or_ends(peo
     assert deadline(passed) == gone_at, "a revocation brought a file past its deadline back"
 
     # An upload that finishes after the end gives every file the end's deadline: still not the one past it.
-    arrived = _store(people.w, link["vault_id"], people.mia, 10)
-    with people.w.factory() as db:
-        upload_link_deadlines.after_upload(db, db.get(m.Receiver, link["id"]), arrived, 10)
-        db.commit()
+    arrived = _received(people.w, link["id"])
     assert _close(deadline(arrived), datetime.utcnow() + 10 * DAY)
+    assert _close(deadline(live), datetime.utcnow() + 10 * DAY)
     assert deadline(passed) == gone_at, "an upload after the end brought a file past its deadline back"

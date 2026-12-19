@@ -21145,28 +21145,40 @@ async def receiver_complete_upload(
                 # The storage volume reached the free space it keeps as the file was written.
                 raise _no_room(refused, "This upload would exceed the link's space.", anonymous=True) from None
 
+        keep = None     # the days what the link receives is kept after it ends, read once the file is written
+
         def _count_the_upload():
             # Counted in the transaction that writes the file's row, from the link's row read again under its lock.
             # The count is safe because finishes into the link take turns at its vault's row (finalize's _claim_room,
             # held to this commit): two uploads finishing at once each count, and the one that would pass the link's
             # limit on uploads is refused here (finalize removes its file; nothing of it is kept). The link's row is
-            # taken after the vault's: the order every writer that changes both the link and its vault takes them
-            # (upload_link_deadlines.lock_link; the link's revocation, extension and retention, the deletion of its
-            # emptied vault). The link's other writers take its row alone.
-            link = (db.query(Receiver).filter(Receiver.id == receiver.id)
-                    .populate_existing().with_for_update().first())
+            # taken after the vault's, both read again (upload_link_deadlines.lock_link; the vault's row is this
+            # transaction's already): the order every writer that changes both the link and its vault takes them (the
+            # link's revocation, extension and retention, the deletion of its emptied vault). The link's other writers
+            # take its row alone.
+            link = upload_link_deadlines.lock_link(db, receiver.id)
             if link is None or (link.max_uploads is not None
                                 and int(link.upload_count or 0) >= int(link.max_uploads)):
                 raise HTTPException(status_code=404, detail="This upload is not available.")
             link.upload_count = int(link.upload_count or 0) + 1
             link.last_upload_at = datetime.utcnow()
+            # Where what a link received is kept a number of days after it ends, the file's deadline is the link's
+            # end and those days (app/core/upload_link_deadlines.py), decided here, from the link as this turn reads
+            # it, and written with the file's row: no later step whose failure would leave the file on the deadline
+            # its vault gave it as the upload started, which comes before the link's end. The upload that uses the
+            # link up gives every file the link holds its end. Written now: finalize reads the vault's expiry, which
+            # this may turn on, from the database before it keeps the file's deadline.
+            file_info['expires_at'] = upload_link_deadlines.for_upload(db, link, file_info['expires_at'], keep)
+            db.flush()
 
         def _record(final_checksum, final_size):
+            nonlocal keep
             if final_size != session.total_size:
                 raise HTTPException(status_code=409, detail={
                     "code": "size_mismatch",
                     "message": (f"This upload delivered {final_size} bytes but declared "
                                 f"{session.total_size}. Nothing has been stored.")})
+            keep = receiver_policy.keep_days_after_close(_global_settings_blob(db))
 
             # An anonymous drop never OVERWRITES an existing file (no delete authority) and is never
             # refused for a name it could not know was taken: a name already in the drop vault's root
@@ -21220,24 +21232,22 @@ async def receiver_complete_upload(
                 await _remove_orphan_blob()
             raise
 
-        # Success: the bytes are now stored on the vault and counted on the link (with the file's row), so
-        # reconcile (refund) the reservation, once, with its binding (_receiver_refund_upload); the cap invariant
-        # stored + reserved <= max_total_bytes is preserved. Then delete the session and clear the staged chunks.
-        _receiver_refund_upload(db, receiver.id, session_id, session.total_size)
-        try:
-            # Where what a link received is kept a number of days after it ends: this file's deadline is the link's
-            # end and those days (app/core/upload_link_deadlines.py). That writes the link's vault's row, the link's
-            # and the files', so the vault's and then the link's are locked first and read again: the order the upload
-            # took them to count itself and the link's revocation and extension take them, so none of them waits on
-            # this while this waits on it, and this reads what one of them committed before it.
-            keep = receiver_policy.keep_days_after_close(_global_settings_blob(db))
-            if keep and upload_link_deadlines.lock_link(db, receiver.id) is None:
-                keep = None                              # gone with its vault meanwhile: nothing left to stamp
-            upload_link_deadlines.after_upload(db, receiver, file.id, keep)
+        # Success: the bytes are now stored on the vault, counted on the link and given their deadline (with the
+        # file's row), so reconcile (refund) the reservation, once, with its binding (_receiver_refund_upload); the
+        # cap invariant stored + reserved <= max_total_bytes is preserved. Then delete the session and clear the
+        # staged chunks. Off the event loop, under this finish's slot still (off_loop.run_to_end_on_session): the
+        # refund writes the link's row, which another finish into the link holds from its count to its commit, and a
+        # wait for it never holds the loop. A failure here keeps the file as it was stored; the session left
+        # expires, and the sweep gives back what its binding still holds and removes it.
+        def _after_the_commit():
+            _receiver_refund_upload(db, receiver.id, session_id, session.total_size)
             db.delete(session)
             db.commit()
+
+        try:
+            await off_loop.run_to_end_on_session(db, _after_the_commit)
         except Exception:
-            db.rollback()
+            pass                                         # rolled back in its thread
         shutil.rmtree(sdir, ignore_errors=True)
 
         try:

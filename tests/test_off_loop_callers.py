@@ -16,6 +16,11 @@ tests/test_vault_deletion_off_the_loop.py drives the endpoint.
 The deletion of an upload link's emptied vault, after a file or a folder is deleted in it or a file moved out of it,
 takes the vault's row lock and the link's: _with_emptied_link_vault asks first without a lock, on the loop, and hands
 only a link whose vault goes to it, off the loop; each route awaits it.
+
+An upload link's finish locks the link's vault's row and then the link's to count the upload and decide its file's
+deadline: in its turn inside finalize (_count_the_upload), off the loop; what is left after its file's commit (the
+reservation given back, the session deleted: _after_the_commit) is handed off the loop too. A finish into a vault waits
+for the vault's row while another finish into it holds it, from its turn to its commit.
 """
 import ast
 from pathlib import Path
@@ -36,6 +41,7 @@ STEPS = [
     (API, "receiver_complete_upload", "_assemble", ON_SESSION),
     (API, "receiver_complete_upload", "_record", ON_SESSION),
     (API, "receiver_complete_upload", "vault_service._remove_blobs", ON_SESSION),
+    (API, "receiver_complete_upload", "_after_the_commit", ON_SESSION),
     (API, "_complete_chunked_upload", "_assemble", ON_SESSION),
     (API, "_complete_chunked_upload", "_record", ON_SESSION),
     (API, "_complete_chunked_upload", "vault_service._remove_blobs", ON_SESSION),
@@ -130,6 +136,23 @@ def test_a_vaults_deletion_hands_its_directorys_removal_off_the_loop_holding_no_
     ended = [n.lineno for n in statements if ast.unparse(n) == "db.rollback()" and n.lineno > gate[0].lineno]
     waits = [c.lineno for c in handed(node, "removal", REMOVAL)]
     assert ended and waits and min(ended) < min(waits), "the read transaction does not end before the wait"
+
+
+def test_an_upload_links_finish_locks_its_link_only_in_its_turn_off_the_loop():
+    """The finish takes the link's vault's row and the link's (upload_link_deadlines.lock_link) and decides its file's
+    deadline only in _count_the_upload, the step finalize runs in the finish's turn (under_lock), inside _record,
+    which is handed off the loop: none of upload_link_deadlines' calls runs on the event loop, where its wait for the
+    vault's row held every other request."""
+    node = _async_function((ROOT / API).read_text(encoding="utf-8"), "receiver_complete_upload")
+    on_the_loop = [ast.unparse(c.func) for c in _on_the_loop(node) if isinstance(c, ast.Call)]
+    assert not [f for f in on_the_loop if f.startswith("upload_link_deadlines.")], on_the_loop
+    steps = {n.name: n for n in ast.walk(node) if isinstance(n, ast.FunctionDef)}
+    in_turn = {ast.unparse(c.func) for c in ast.walk(steps["_count_the_upload"]) if isinstance(c, ast.Call)}
+    assert {"upload_link_deadlines.lock_link", "upload_link_deadlines.for_upload"} <= in_turn, in_turn
+    finalize = [c for c in ast.walk(steps["_record"]) if isinstance(c, ast.Call)
+                and ast.unparse(c.func) == "vault_service.finalize_streaming_upload"]
+    assert [ast.unparse(k.value) for c in finalize for k in c.keywords if k.arg == "under_lock"] == [
+        "_count_the_upload"], "the link is not counted in the finish's turn"
 
 
 def test_a_move_runs_on_the_loop_only_within_one_vault():
