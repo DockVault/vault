@@ -8,7 +8,7 @@ upload), then good ones again. On that side:
   * this person is told, once, in plain words, what will help ("turning video off"), in a region read out politely;
     and the words go when the connection is good again;
   * the camera's picture is sent smaller and slower while it struggles, and as before once it is good again; a screen
-    shown meanwhile keeps its size and is only sent slower;
+    shown meanwhile keeps its size and is only sent slower, at each step, also as the step changes while it is shown;
   * in a group call, only the connection that struggles is lowered, and one poor connection among good ones is the
     other person's: this person is told nothing;
   * nothing of it goes to the server or to the console.
@@ -30,11 +30,13 @@ from test_ui_group_calls_setup import _connected_within, _join_button, _team
 
 pytestmark = pytest.mark.ui
 
-# The page's own readings, replaced by the test's once it gives some (window.__stats).
+# The page's own readings, replaced by the test's once it gives some (window.__stats: readings, or a function giving
+# the next readings each time, as IN_TURN makes).
 STATS = """(() => {
     const real = RTCPeerConnection.prototype.getStats;
     RTCPeerConnection.prototype.getStats = function (...args) {
-        const fake = window.__stats;
+        let fake = window.__stats;
+        if (typeof fake === 'function') fake = fake();
         if (!fake || args.length) return real.apply(this, args);
         return Promise.resolve(new Map(fake.map((s) => [s.id, s])));
     };
@@ -50,6 +52,7 @@ STATS_BY = """(() => {
         const c = window.GroupCalls && window.GroupCalls._state.call;
         let fake = window.__stats;
         if (c) c.people.forEach((peer, id) => { if (peer.pc === this && by[id]) fake = by[id]; });
+        if (typeof fake === 'function') fake = fake();
         if (!fake) return real.apply(this, args);
         return Promise.resolve(new Map(fake.map((s) => [s.id, s])));
     };
@@ -57,6 +60,15 @@ STATS_BY = """(() => {
 
 POOR = _reading(rtt=0.8, out_loss=0.1, why="bandwidth")
 GOOD = _reading()
+# Some of what is sent lost on the way: fair, and it neither lowers what is sent nor counts toward raising it.
+TIGHT = _reading(out_loss=0.03)
+# Readings given one after another (one per reading of the connection), the last from then on; ``key``: for the
+# connection with that person only (window.__statsBy), else for every connection (window.__stats).
+IN_TURN = """([key, readings]) => {
+    let i = 0;
+    const next = () => readings[Math.min(i++, readings.length - 1)];
+    if (key) window.__statsBy = { [key]: next }; else window.__stats = next;
+}"""
 STRUGGLING = "Your connection is struggling: turning video off will help."
 STRUGGLING_SCREEN = "Your connection is struggling: stopping the screen you show will help."
 # Words of the readings that must never leave the page.
@@ -205,6 +217,17 @@ def test_a_call_between_two_shows_a_struggling_connection_and_sends_less_until_i
         return e.scaleResolutionDownBy === 1 && e.maxFramerate === 4; }""", timeout=5000)
     assert a.evaluate(PAIR_PICTURE) == {"scale": 1, "fps": 4, "rate": None, "sending": True}
 
+    # Better for four readings, raised a step while the screen is shown, and held there: about half its frames, its
+    # size kept.
+    a.evaluate(IN_TURN, [None, [GOOD] * 4 + [TIGHT]])
+    a.wait_for_function(PAIR_STEP_IS, arg=1, timeout=10000)
+    a.wait_for_function("""() => { const pc = window.Calls._state.call.pc;
+        const t = pc.getTransceivers().find((x) => x.receiver.track && x.receiver.track.kind === 'video');
+        return ((t.sender.getParameters().encodings || [])[0] || {}).maxFramerate === 8; }""", timeout=5000)
+    a.wait_for_timeout(900)                             # several readings more: held at that step
+    assert a.evaluate(PAIR_PICTURE) == {"scale": 1, "fps": 8, "rate": None, "sending": True}
+    assert a.evaluate("() => window.Calls._state.call.quality.step") == 1
+
     a.evaluate("(s) => { window.__stats = s; }", GOOD)
     expect(sign).to_have_attribute("data-level", "good", timeout=10000)
     expect(hint).to_have_text("", timeout=10000)
@@ -223,6 +246,12 @@ def test_a_call_between_two_shows_a_struggling_connection_and_sends_less_until_i
 STEP_IS = """([id, step]) => {
     const q = window.GroupCalls._state.call.people.get(id).quality;
     return !!q && q.step === step;
+}"""
+# The frame rate a group call's connection with one person sends its picture line at.
+SCREEN_FPS_IS = """([id, fps]) => {
+    const p = window.GroupCalls._state.call.people.get(id);
+    const t = p.pc.getTransceivers().find((x) => x.receiver.track && x.receiver.track.kind === 'video');
+    return ((t.sender.getParameters().encodings || [])[0] || {}).maxFramerate === fps;
 }"""
 FIRST_STEP_IS = """(step) => {
     const q = window.GroupCalls._state.call.people.values().next().value.quality;
@@ -280,6 +309,15 @@ def test_in_a_group_call_only_the_struggling_connection_is_lowered_and_a_screen_
     screen = sent_to[cyd["id"]]["scale"]
     assert screen >= 1 and sent_to[cyd["id"]] == {"scale": screen, "fps": 5, "rate": 500000, "step": 0}, sent_to
     assert sent_to[bob["id"]] == {"scale": screen, "fps": 1, "rate": 500000, "step": 2}, sent_to
+
+    # Better for four readings, raised a step while the screen is shown, and held there: about half its frames, its
+    # size as for anyone.
+    a.evaluate(IN_TURN, [bob["id"], [GOOD] * 4 + [TIGHT]])
+    a.wait_for_function(STEP_IS, arg=[bob["id"], 1], timeout=10000)
+    a.wait_for_function(SCREEN_FPS_IS, arg=[bob["id"], 3], timeout=5000)
+    a.wait_for_timeout(900)                             # several readings more: held at that step
+    sent_to = a.evaluate(PICTURE_BY)
+    assert sent_to[bob["id"]] == {"scale": screen, "fps": 3, "rate": 500000, "step": 1}, sent_to
 
     a.evaluate("() => { window.__statsBy = null; }")
     a.wait_for_function(STEP_IS, arg=[bob["id"], 0], timeout=15000)
