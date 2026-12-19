@@ -82,20 +82,30 @@ def _audit(db, request, user, action: str) -> None:
         pass
 
 
+def _token_payload(request) -> dict:
+    from app.core.security import verify_access_token
+    token = request.headers.get("Authorization", "").replace("Bearer ", "").strip()
+    return verify_access_token(token) or {}
+
+
+def _session_row(db, user, payload):
+    """The session row of this request's token (None when it has none)."""
+    from app.core.models import ActiveSession
+    from app.core.session_hash_utils import hash_session_token
+    session_token = getattr(user, "_session_token", None) or payload.get("session_token")
+    if not session_token:
+        return None
+    return db.query(ActiveSession).filter(ActiveSession.session_token == hash_session_token(session_token)).first()
+
+
 def _session_and_until(db, request, user):
     """The session row of this request's token, and the end of its sign-in's renewal limit: no notice is sent after
     it, as the sign-in could not be kept going either."""
     from app.api.api_server import _session_renewal_limit
-    from app.core.models import ActiveSession
-    from app.core.security import verify_access_token
-    from app.core.session_hash_utils import hash_session_token
-    token = request.headers.get("Authorization", "").replace("Bearer ", "").strip()
-    payload = verify_access_token(token) or {}
-    session_token = getattr(user, "_session_token", None) or payload.get("session_token")
-    if not session_token:
+    payload = _token_payload(request)
+    if not (getattr(user, "_session_token", None) or payload.get("session_token")):
         raise HTTPException(status_code=401, detail="This session has ended.")
-    row = (db.query(ActiveSession).filter(ActiveSession.session_token == hash_session_token(session_token))
-           .first())
+    row = _session_row(db, user, payload)
     try:
         signed_in = int(payload.get("auth_time") or payload.get("iat"))
     except (TypeError, ValueError):
@@ -105,12 +115,14 @@ def _session_and_until(db, request, user):
 
 
 @router.get("/push/config")
-def push_config(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def push_config(request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     why = push_notices.refusal(current_user)
     out = {"available": why is None, "reason": why, "here_every": push_notices.HERE_EVERY}
     if why is None:
         out["key"] = web_push.application_server_key()
-        out.update(push_notices.state(db, current_user))
+        # "This device": the browser of this sign-in, whose push address the page never has to send to be known.
+        row = _session_row(db, current_user, _token_payload(request))
+        out.update(push_notices.state(db, current_user, session_id=row.id if row is not None else None))
     return JSONResponse(out, headers={"Cache-Control": "no-store"})
 
 

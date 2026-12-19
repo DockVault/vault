@@ -505,6 +505,23 @@ def test_turning_notices_off_on_the_device_ends_it_and_only_it(push):
     assert _devices(w, w.bob) == [two.endpoint]
 
 
+def test_the_configuration_knows_the_device_of_this_sign_in_and_no_other(push):
+    """The page asks the configuration whether notices are on here without sending its push address: the device of
+    the sign-in that asks is this device; another sign-in of the same person, with no device, is not."""
+    from types import SimpleNamespace
+    from app.api import push_router
+    w = push
+    _browser, _sid, token = _device(w, w.bob)
+    _other_sid, other = _sign_in(w, w.bob)
+    for session_token, here in ((token, True), (other, False)):
+        with _db(w) as db:
+            user = _me(db, w.bob)
+            user._session_token = session_token
+            out = json.loads(push_router.push_config(request=SimpleNamespace(headers={}), current_user=user,
+                                                     db=db).body)
+        assert (out["devices"], out["this_device"]) == (1, here), session_token == token
+
+
 def test_the_pruner_takes_the_devices_past_their_limit(push, monkeypatch):
     from app.core import retention
     w = push

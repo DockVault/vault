@@ -233,13 +233,14 @@ def set_hide_names(db, user, hide: bool) -> int:
     return db.query(PS).filter(PS.user_id == user.id).update({PS.hide_names: bool(hide)}, synchronize_session=False)
 
 
-def state(db, user, endpoint=None) -> dict:
-    """What the page shows: how many devices, whether this one (``endpoint``) is among them, whether names are
-    hidden. Never an address."""
+def state(db, user, endpoint=None, *, session_id=None) -> dict:
+    """What the page shows: how many devices, whether this one (the browser at ``endpoint``, or the browser of the
+    sign-in ``session_id``) is among them, whether names are hidden. Never an address."""
     PS = _model()
-    rows = db.query(PS.endpoint, PS.hide_names).filter(PS.user_id == user.id).all()
-    return {"devices": len(rows), "this_device": bool(endpoint) and any(r[0] == endpoint for r in rows),
-            "hide_names": any(r[1] for r in rows)}
+    rows = db.query(PS.endpoint, PS.hide_names, PS.session_id).filter(PS.user_id == user.id).all()
+    here = any((endpoint and r[0] == endpoint) or (session_id is not None and str(r[2]) == str(session_id))
+               for r in rows)
+    return {"devices": len(rows), "this_device": bool(here), "hide_names": any(r[1] for r in rows)}
 
 
 def sweep_while_off(db) -> int:

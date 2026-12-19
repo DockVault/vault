@@ -101,6 +101,8 @@ def test_turning_notices_on_refuses_what_the_rule_refuses_and_keeps_ten_devices(
     assert _devices(person["id"]) == 0
 
     assert _ok(c.post("/push/subscriptions", json=good)) == {"devices": 1, "this_device": True, "hide_names": False}
+    assert _ok(c.get("/push/config"))["this_device"] is True
+    assert _ok(_signed_in(person).get("/push/config"))["this_device"] is False
     assert _ok(c.post("/push/subscriptions", json=good))["devices"] == 1        # the same browser again
     other = admin.create_user(username=unique("pu"))
     try:
