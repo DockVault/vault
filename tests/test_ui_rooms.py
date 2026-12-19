@@ -765,10 +765,28 @@ def test_the_rooms_list_head_keeps_its_buttons_together_at_its_end(page: Page, a
     assert errors == []
 
 
+def _cross(page, size, asked):
+    """Resize across the phone's width and return once the page has answered it, with no fixed wait: the change has
+    reached a listener made after the page's own (the lists of one width are told in the order they were made, so the
+    page's ran first, and a redraw's request for the room was sent in it), and a request sent after that change is
+    answered. Returns the paths asked for meanwhile (``asked`` collects every GET)."""
+    page.evaluate("""() => { window.__crossed = false; window.matchMedia('(max-width: 760px)')
+        .addEventListener('change', () => { window.__crossed = true; }, { once: true }); }""")
+    start = len(asked)
+    page.set_viewport_size(size)
+    page.wait_for_function("() => window.__crossed === true")
+    page.evaluate("() => apiRequest('/rooms', { silent: true })")
+    return asked[start:]
+
+
 def test_crossing_the_phone_width_keeps_the_open_channel_and_what_is_written(page: Page, people, errors):
     """Turning a phone (or resizing a window) across the phone's width drew the room again: a new message box, and
-    the reply being written was gone. The open channel is now kept, only which half shows changes."""
-    _ada, ada_u, _rid, _cid = _room_with_talk(people, "Swell room", lines=4)
+    the reply being written was gone. The open channel is now kept, only which half shows changes. Each crossing is
+    waited for by the page's own answer to it; a redraw would have asked for the room again."""
+    _ada, ada_u, rid, _cid = _room_with_talk(people, "Swell room", lines=4)
+    asked = []
+    page.on("request", lambda r: asked.append(urlparse(r.url).path) if r.method == "GET" else None)
+    room_path = re.compile(rf".*/rooms/{re.escape(rid)}(/channels)?$")
     page.set_viewport_size({"width": 390, "height": 844})
     _login(page, ada_u["_username"], ada_u["_password"])
     page.evaluate("() => navigateToSection('rooms')")
@@ -780,15 +798,13 @@ def test_crossing_the_phone_width_keeps_the_open_channel_and_what_is_written(pag
     page.evaluate("() => { document.querySelector('#rooms-section .chat-input').dataset.kept = 'yes'; }")
     kept = "() => (document.querySelector('#rooms-section .chat-input') || {dataset: {}}).dataset.kept === 'yes'"
     # Turned sideways: wider than a phone. The list shows beside the same channel, the text still in its box.
-    page.set_viewport_size({"width": 900, "height": 390})
-    page.wait_for_timeout(1500)
+    assert not [p for p in _cross(page, {"width": 900, "height": 390}, asked) if room_path.match(p)]
     expect(page.locator(".rooms-rail")).to_be_visible()
     expect(page.locator(".rooms-channel-item.active")).to_contain_text("Pricing")
     assert page.evaluate(kept)
     expect(box).to_have_value("a reply half written")
     # Upright again: the channel, not the list, and still the same box.
-    page.set_viewport_size({"width": 390, "height": 844})
-    page.wait_for_timeout(1500)
+    assert not [p for p in _cross(page, {"width": 390, "height": 844}, asked) if room_path.match(p)]
     expect(page.locator(".rooms-rail")).to_be_hidden()
     assert page.evaluate(kept)
     expect(box).to_have_value("a reply half written")
@@ -800,8 +816,7 @@ def test_crossing_the_phone_width_keeps_the_open_channel_and_what_is_written(pag
     expect(box).to_be_visible(timeout=10000)
     box.fill("one more")
     page.evaluate("() => { document.querySelector('#rooms-section .chat-input').dataset.kept = 'yes'; }")
-    page.set_viewport_size({"width": 390, "height": 844})
-    page.wait_for_timeout(1500)
+    assert not [p for p in _cross(page, {"width": 390, "height": 844}, asked) if room_path.match(p)]
     expect(page.locator("section.rooms-channel")).to_be_visible()
     assert page.evaluate(kept)
     expect(box).to_have_value("one more")
