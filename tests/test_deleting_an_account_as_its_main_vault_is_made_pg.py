@@ -15,7 +15,6 @@ Without the turn, a vault made after the deletion had read which vaults go was m
 
 Each side runs in a thread with a connection of its own. tests/test_chat_core.py covers the answers offline.
 """
-import asyncio
 import secrets
 import threading
 import time
@@ -25,6 +24,7 @@ import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 
+from _async_run import run_coroutine
 from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
@@ -109,7 +109,7 @@ def _deletion(two, who):
         delete_user = delete_user.__wrapped__
 
     def by_an_administrator(db):
-        return asyncio.run(delete_user(user_id=two.cy, current_user=db.get(m.User, two.root), db=db, request=None))
+        return run_coroutine(delete_user(user_id=two.cy, current_user=db.get(m.User, two.root), db=db, request=None))
 
     def by_the_host(db):
         return host_accounts.delete_person(db, api, db.get(m.User, two.cy))

@@ -9,13 +9,12 @@ would end one of the two (40P01, deadlock detected).
 
 Each side runs in a thread with a connection of its own, held where it has its first turns until the other waits.
 """
-import asyncio
-import threading
 import time
 
 import pytest
 from sqlalchemy import create_engine, text
 
+from _async_run import run_coroutine
 from test_deleting_an_account_as_its_main_vault_is_made_pg import (  # noqa: F401
     NOTHING, _deletion, _Gate, _left, _Side, pg_url, two)
 from app.api import api_server as api
@@ -32,8 +31,8 @@ def _change(two, **fields):
         update_user = update_user.__wrapped__
 
     def step(db):
-        answer = asyncio.run(update_user(user_id=two.cy, user_update=api.UserUpdate(**fields),
-                                         current_user=db.get(m.User, two.root), db=db, request=None))
+        answer = run_coroutine(update_user(user_id=two.cy, user_update=api.UserUpdate(**fields),
+                                           current_user=db.get(m.User, two.root), db=db, request=None))
         return answer.zero_knowledge_entitled
     return _Side(two.url, step)
 
@@ -73,8 +72,7 @@ def test_a_change_under_way_is_made_and_the_deletion_follows_it(two, monkeypatch
 
     def held(db, user_id):
         turn(db, user_id)
-        if threading.current_thread() is changing:
-            gate()
+        gate()                              # holds the first that comes: the change, as the deletion starts after it
     monkeypatch.setattr(api, "_sessions_turn", held)
     _run(two, changing, gate, deleting)
     assert changing.outcome == ("ok", False), (changing.outcome, deleting.outcome)
