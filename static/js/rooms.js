@@ -489,7 +489,8 @@
     async function makeInternal(channel) {
         const ok = await showConfirm(`Make "${channel.title || 'this channel'}" internal-only? This cannot be undone: `
             + 'people from outside this vault will never be in this channel or see its files, because what is said and '
-            + 'kept in it is then for this vault\'s people only. For people from outside, make a new channel.',
+            + 'kept in it is then for this vault\'s people only. For people from outside, make a new channel. The '
+            + 'room\'s overseers are then in it only if someone adds them; its admins stay.',
         'Make the channel internal-only', null, 'Make internal-only');
         if (!ok) return;
         await changeChannel(channel, { internal_only: true });

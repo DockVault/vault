@@ -355,6 +355,8 @@ def test_make_internal_asks_first_and_a_new_channel_may_start_internal(page: Pag
     expect(dialog).to_contain_text("cannot be undone")
     expect(dialog).to_contain_text("never be in this channel or see its files")
     expect(dialog).to_contain_text("make a new channel")
+    # The vault's own overseers lose the seat their role gave them: said too.
+    expect(dialog).to_contain_text("overseers are then in it only if someone adds them; its admins stay")
     page.click("#confirm-modal-cancel-btn")
     expect(dialog).to_be_hidden()
     assert not next(c for c in _ok(ada.get(f"/rooms/{rid}/channels"))["channels"] if c["id"] == cid)["internal_only"]
