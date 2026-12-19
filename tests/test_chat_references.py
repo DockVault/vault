@@ -435,36 +435,58 @@ def test_a_reference_outside_its_channels_reach_is_out_of_reach_on_the_list_and_
         (False, False, None, None), (False, False, None, None), (True, False, str(w.cvault), str(w.deck))]
 
 
+def _stored(w, vault_id, who, name):
+    """A file stored by ``who`` through the real streaming upload and finish, with bytes a move reads."""
+    from app.core.authorization import PermissionService
+    from app.services.vault_service import VaultService
+    with w.factory() as db:
+        svc = VaultService(db, PermissionService(db))
+        info, ctx = svc.upload_file_streaming(vault_id, name, _me(db, who), folder_id=None,
+                                              mime_type="application/pdf")
+        with ctx:
+            ctx.write_chunk(b"x" * 64)
+        return svc.finalize_streaming_upload(info, ctx.get_total_size(), ctx.get_checksum()).id
+
+
+def _move(w, who, fid, vault_id, folder=None):
+    """The move the files page asks for (POST /vaults/{v}/files/{f}/move), as its route calls it: VaultService's."""
+    from app.core.authorization import PermissionService
+    from app.services.vault_service import VaultService
+    with w.factory() as db:
+        return VaultService(db, PermissionService(db)).move_file(fid, _me(db, who), vault_id, folder).id
+
+
 def test_a_reference_says_where_its_file_is_now(channel, monkeypatch):
-    """Moved to a folder of its vault: still there, in that folder. Moved to another vault of the room (a copy there,
-    this one deleted), deleted or expired: gone, saying nothing of where it is."""
+    """Moved to a folder of its vault by the vault's own move: still there, by the same id, in that folder. Deleted or
+    expired: gone, saying nothing of where it is. (A move to another vault: tests/test_chat_references_pg.py, as the
+    move's accounting is PostgreSQL's.)"""
     from app.core.config import settings
     w = channel
     monkeypatch.setattr(settings, "enforce_file_expiry", True)
-    moved, away, deleted, ending = (_file(w, w.cvault, f"{n}.pdf") for n in ("moved", "away", "deleted", "ending"))
-    mid = _post(w, w.ada, w.cid, [(w.cvault, f) for f in (moved, away, deleted, ending)])
+    moved = _stored(w, w.cvault, w.ada, "moved.pdf")
+    deleted, ending = (_file(w, w.cvault, f"{n}.pdf") for n in ("deleted", "ending"))
+    mid = _post(w, w.ada, w.cid, [(w.cvault, f) for f in (moved, deleted, ending)])
     rows = {r.file_id: r.id for r in _rows(w, message_id=mid)}
     folder = uuid.uuid4()
     with w.factory() as db:
         db.add(m.Folder(id=folder, vault_id=w.cvault, name="Signed"))
-        db.flush()
-        db.get(m.File, moved).folder_id = folder
-        db.add(m.File(id=uuid.uuid4(), vault_id=w.rvault, name="away.pdf", original_name="away.pdf", size_bytes=5,
-                      storage_path="y"))
-        db.delete(db.get(m.File, away))
+        db.commit()
+    assert _move(w, w.ada, moved, w.cvault, folder) == moved
+    with w.factory() as db:
         db.delete(db.get(m.File, deleted))
         db.get(m.File, ending).expires_at = datetime.utcnow() - timedelta(minutes=1)
         db.commit()
     there = _open(w, w.bob, rows[moved])
-    assert (there["available"], there["folder_id"], there["folder_name"]) == (True, str(folder), "Signed")
-    for fid in (away, deleted, ending):
+    assert (there["available"], there["file_id"], there["folder_id"], there["folder_name"]) == (
+        True, str(moved), str(folder), "Signed")
+    for fid in (deleted, ending):
         out = _open(w, w.bob, rows[fid])
         assert (out["available"], out["gone"], out["vault_id"], out["file_id"]) == (False, True, None, None), fid
     cards = {c["id"]: c for c in _cards(w, w.bob, w.cid, mid)}
-    assert [cards[str(rows[f])]["gone"] for f in (moved, away, deleted, ending)] == [False, True, True, True]
+    assert [cards[str(rows[f])]["gone"] for f in (moved, deleted, ending)] == [False, True, True]
     with w.factory() as db:                                         # the id it pointed at is kept on the row
         assert {r.sent_file_id for r in db.query(m.ChatAttachment).filter_by(message_id=mid)} == {
-            moved, away, deleted, ending}
+            moved, deleted, ending}
 
 
 # --------------------------------------------------------------------------- the route

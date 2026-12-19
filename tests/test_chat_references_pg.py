@@ -11,7 +11,8 @@
     a case that covers the room's vaults and its channels opens the file (one deleted under the hold too, by the id
     the row kept), one that covers the channels alone names it and says why it is not opened, and the case's dates
     are the file's own;
-  * the export's text names a referenced file by its id.
+  * the export's text names a referenced file by its id;
+  * a file moved to another vault by the vault's own move leaves its reference gone.
 
 tests/test_chat_references.py holds the rest offline. Run: `pytest tests/test_chat_references_pg.py`.
 """
@@ -36,7 +37,7 @@ from _bare_api_env import set_bare_api_env
 set_bare_api_env()
 
 from _throwaway_pg import reclaim_stale  # noqa: E402
-from test_chat_references import _file, _post, _rows, channel  # noqa: E402,F401
+from test_chat_references import _file, _move, _open, _post, _rows, _stored, channel  # noqa: E402,F401
 from test_host_accounts import PEPPER  # noqa: E402
 from test_rooms_core import _me, _own_vault, deal, place  # noqa: E402,F401
 
@@ -375,6 +376,27 @@ def test_a_deadlock_that_ends_the_deletion_lets_the_message_through(channel):  #
     assert ended == ["DeadlockDetected"] and made
     assert [(r.state, r.file_id) for r in _rows(w, message_id=mid)] == [("ref", low), ("ref", high)]
     assert _one(w, "SELECT count(*) FROM files WHERE id IN (:a, :b)", a=low, b=high) == 2
+
+
+def test_a_file_moved_to_another_vault_leaves_its_reference_gone(channel):  # noqa: F811
+    """Moved by the vault's own move to a room-wide vault: the copy there has a new id and the file pointed at is
+    deleted, so the reference loses it (its file emptied, the id it was written with kept) and is gone, on the list
+    and when opened, saying nothing of where the copy is."""
+    w = channel
+    away = _stored(w, w.cvault, w.ada, "away.pdf")
+    mid = _post(w, w.ada, w.cid, [(w.cvault, away)])
+    (row,) = _rows(w, message_id=mid)
+    elsewhere = _move(w, w.ada, away, w.rvault)
+    assert elsewhere != away
+    assert _one(w, "SELECT vault_id FROM files WHERE id = :f", f=elsewhere) == w.rvault
+    assert _one(w, "SELECT count(*) FROM files WHERE id = :f", f=away) == 0
+    (row,) = _rows(w, message_id=mid)
+    assert (row.file_id, row.sent_file_id) == (None, away)
+    out = _open(w, w.bob, row.id)
+    assert (out["available"], out["gone"], out["vault_id"], out["file_id"]) == (False, True, None, None)
+    with w.factory() as db:
+        (said,) = [x for x in chat.page(db, _me(db, w.bob), w.cid)["messages"] if x["id"] == str(mid)]
+    assert [(f["available"], f["gone"], f["file_id"]) for f in said["files"]] == [(False, True, None)]
 
 
 def _team(w, monkeypatch, owner, *others):
