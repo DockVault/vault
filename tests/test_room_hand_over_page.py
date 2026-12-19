@@ -5,7 +5,7 @@ app/api/rooms_router.py).
     the administrator does not join the room;
   * the line a hand-over writes in a room's General channel reads in the room and in a compliance case's chats, and
     so does the line an administrator who made themselves a room's admin wrote before the hand-over;
-  * no route lets an administrator make themselves a room's admin.
+  * the hand-over's routes are the administration's, and no route of the take-over is left.
 """
 import re
 from pathlib import Path
@@ -79,7 +79,10 @@ def test_the_lines_of_a_hand_over_and_of_a_take_over_both_read():
     assert "room_taken_over: (w) => w + ', an administrator, made themselves an admin of the room'" in says
 
 
-def test_no_route_makes_an_administrator_a_rooms_admin():
+def test_the_hand_over_routes_are_the_administrations_and_no_take_over_route_is_left():
+    """What the routes say, not what each does (the core's and the route's tests hold that): the two hand-over routes
+    exist and are served by the administration, and no route of the take-over is left among the rooms' or in the
+    list of what each surface serves."""
     from app.api import rooms_router
     from app.core import surfaces
     paths = {(sorted(r.methods)[0], r.path) for r in rooms_router.router.routes}
