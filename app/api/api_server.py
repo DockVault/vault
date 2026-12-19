@@ -15231,6 +15231,11 @@ async def update_user(
     # here, each of them finds the turn taken. After the vault rows above, which are always locked first.
     if not is_self:
         _sessions_turn(db, user.id)
+        # A deletion of the account holds the same turn to its commit: one that ended while this request waited leaves
+        # nothing to change. Written all the same, the change met no row and answered 500.
+        if db.query(User).filter(User.id == user_id).first() is None:
+            db.rollback()
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
         # The SFTP refusal asked again in the turn, as the sign-in details' is (_credential_change): a promotion of
         # the account committed while this request read it or waited for the turn is seen. Its role is read again
         # as committed, since a promotion to administrator takes this turn too (_record_admin_grant), and nothing of
