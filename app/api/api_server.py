@@ -19715,6 +19715,31 @@ def _receiver_release_bytes(db, receiver_id, size) -> None:
             pass
 
 
+def _receiver_refund_upload(db, receiver_id, session_id, size) -> bool:
+    """Give an anonymous upload's reservation back, once. The upload session's binding is the mark that
+    its reservation is still held (the sweep reads it too: _sweep_orphaned_upload_chunks), so the binding
+    is deleted and the bytes given back in one transaction, and only when the delete found the binding.
+    A reservation already given back, by the upload's completion or by the sweep, is not given back again,
+    also when both come at once: the second delete waits for the first and finds nothing. On a failure
+    neither happens, and the binding left keeps the reservation for the sweep. True when this gave it back."""
+    from sqlalchemy import delete as _sa_delete, update as _sa_update, func as _f
+    try:
+        found = db.execute(_sa_delete(ReceiverUploadSession).where(
+            ReceiverUploadSession.session_id == session_id,
+            ReceiverUploadSession.receiver_id == receiver_id)).rowcount
+        if found:
+            db.execute(_sa_update(Receiver).where(Receiver.id == receiver_id).values(
+                reserved_bytes=_f.greatest(Receiver.reserved_bytes - int(size), 0)))
+        db.commit()
+        return bool(found)
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        return False
+
+
 class ReceiverPauseBody(BaseModel):
     paused: bool = True
 
@@ -21082,7 +21107,7 @@ async def receiver_complete_upload(
             file = await off_loop.run_to_end_on_session(db, _record, final_checksum, final_size)
         except HTTPException:
             await _remove_orphan_blob()
-            _receiver_release_bytes(db, receiver.id, session.total_size)
+            _receiver_refund_upload(db, receiver.id, session_id, session.total_size)
             try:
                 db.delete(session); db.commit()
             except Exception:
@@ -21091,7 +21116,7 @@ async def receiver_complete_upload(
             raise
         except (DuplicateNameError, DestinationGoneError) as e:
             await _remove_orphan_blob()
-            _receiver_release_bytes(db, receiver.id, session.total_size)
+            _receiver_refund_upload(db, receiver.id, session_id, session.total_size)
             try:
                 db.delete(session); db.commit()
             except Exception:
@@ -21100,14 +21125,14 @@ async def receiver_complete_upload(
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
         except Exception as e:
             await _remove_orphan_blob()
-            _receiver_release_bytes(db, receiver.id, session.total_size)
+            _receiver_refund_upload(db, receiver.id, session_id, session.total_size)
             fail_chunk_session(db, session, sdir, e)
             raise HTTPException(status_code=500, detail="Failed to finalize the upload.")
 
-        # Success: the bytes are now stored on the vault, so reconcile (refund) the reservation; the
-        # cap invariant stored + reserved <= max_total_bytes is preserved. Bump the receiver counters,
-        # then delete the session (cascading its binding) and clear the staged chunks.
-        _receiver_release_bytes(db, receiver.id, session.total_size)
+        # Success: the bytes are now stored on the vault, so reconcile (refund) the reservation, once, with its
+        # binding (_receiver_refund_upload); the cap invariant stored + reserved <= max_total_bytes is preserved.
+        # Bump the receiver counters, then delete the session and clear the staged chunks.
+        _receiver_refund_upload(db, receiver.id, session_id, session.total_size)
         try:
             receiver.upload_count = int(receiver.upload_count or 0) + 1
             receiver.last_upload_at = datetime.utcnow()
@@ -27143,12 +27168,13 @@ def _sweep_orphaned_upload_chunks(db: Session, idle_minutes: Optional[int] = Non
     for s in remove_rows:
         # A receiver (anonymous upload) session that never finalized still holds its reserve-at-open
         # allocation. Refund it BEFORE deleting the row (which cascades the binding) — the binding's
-        # existence is the "not yet refunded" marker, so this reclaims each reservation exactly once.
+        # existence is the "not yet refunded" marker, deleted with the refund (_receiver_refund_upload), so
+        # this reclaims each reservation exactly once, also against a completion failing at the same time.
         try:
             _binding = db.query(ReceiverUploadSession).filter(
                 ReceiverUploadSession.session_id == s.id).first()
             if _binding is not None:
-                _receiver_release_bytes(db, _binding.receiver_id, s.total_size or 0)
+                _receiver_refund_upload(db, _binding.receiver_id, s.id, s.total_size or 0)
         except Exception:
             pass
         db.delete(s)
