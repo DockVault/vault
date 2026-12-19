@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from datetime import timedelta
 from typing import NamedTuple, Optional
 
 from app.core import room_settings as rs
@@ -2119,43 +2120,48 @@ HAND_OVER_LISTED = 20
 # is what a compliance case is for. It is erased when its keeping time ends.
 HAND_OVER_CLOSED = ("A closed room is not handed over. What it holds is read through a compliance case that names it, "
                     "and it is erased when its keeping time ends.")
-# The person a room goes to reads everything in it, so they must be independent of the administrator who hands it
-# over, as an auditor must be of whoever approves their grant (app/core/auditor_rights.py preconditions,
-# app/core/independence.py): otherwise the administrator could read the room through them.
+# The person a room goes to reads everything in it, so the administrator who hands it over must not be able to sign
+# in as them: otherwise the administrator could read the room through them. An account at least 14 days old (the
+# tenure app/core/credential_changes.py asks of an approver), with a password of its own or one nobody can type (it
+# signs in only through a provider), whose sign-in no administrator changed in the last 14 days. Who made the account
+# is not asked: an account's maker can be deleted or demoted, and in a vault whose one administrator made everyone,
+# no room could ever be handed over.
 HAND_OVER_PRIVILEGED = ("Hand the room over to someone who is not an administrator and holds no auditor right: "
                         "they reach other people's data already.")
 HAND_OVER_LOCKED = "That person's account is locked by an administrator."
+HAND_OVER_NEW_ACCOUNT = ("That person's account is less than 14 days old. Hand the room to someone else, or wait until "
+                         "it is 14 days old.")
 HAND_OVER_PASSWORD_NOT_OWN = ("Someone else set that person's password, so they could sign in as them. The person "
                               "sets a password of their own first.")
 HAND_OVER_RECENT_CHANGE = ("Someone else changed how that person signs in within the last 14 days. Hand the room to "
                            "someone else, or wait until those 14 days have passed.")
-HAND_OVER_MADE_BY_YOU = ("That person's account was made by you, or by an administrator you made one or who made you "
-                         "one: hand the room to someone independent of you.")
+HAND_OVER_TENURE = timedelta(days=14)
 
 
 def _not_independent(db, me, target, now=None):
-    """Why ``target`` may not be handed a room by the administrator ``me``, though one of the vault's own active
-    people, or None: an administrator or an auditor (or one proposed: app/core/privileged_accounts.py); an account an
-    administrator locked; one whose password someone else set, or whose sign-in someone else changed in the last 14
-    days (they could sign in as the person); one ``me`` made, or an administrator ``me`` made or who made ``me`` an
-    administrator did."""
-    from app.core import admin_grants, auditor_rights, password_origin, privileged_accounts
+    """Why ``target``, one of the vault's own active people, may not be handed a room, or None: someone the
+    administrator could sign in as, or who reaches other people's data already. An administrator or an auditor (or
+    one proposed: app/core/privileged_accounts.py); an account an administrator locked; an account made in the last
+    14 days, by anyone (an administrator, a sign-up, a provider's first sign-in); one whose password someone else set,
+    unless nobody can type it (the account signs in only through a provider); one whose sign-in someone else changed
+    in the last 14 days (its password, a reset link, its second factor, its address, an SSH key or a passkey).
+    ``me`` is not asked: what an administrator can do after the hand-over (reset the person's password, or sign in as
+    them at a provider they run) is recorded, and the hand-over tells the room."""
+    from app.core import password_origin, privileged_accounts
     from app.core import credential_changes as cc
     from app.services.auth_service import admin_locked
+    now = now or cc.utcnow()
     if privileged_accounts.kind(db, target) is not None:
         return HAND_OVER_PRIVILEGED
     if admin_locked(target):
         return HAND_OVER_LOCKED
-    if password_origin.is_set_by_other(target):
+    # An account whose making time is not known is treated as new: refused, never let through.
+    if target.created_at is None or target.created_at > now - HAND_OVER_TENURE:
+        return HAND_OVER_NEW_ACCOUNT
+    if password_origin.is_set_by_other(target) and not password_origin.nobody_knows(target):
         return HAND_OVER_PASSWORD_NOT_OWN
     if cc.last_applied(db, target.id, now) is not None:
         return HAND_OVER_RECENT_CHANGE
-    creator, creator_grant = auditor_rights.creator_of(db, target)
-    if creator is not None:
-        mine = admin_grants.of(db, [me.id]).get(me.id)
-        if (str(creator) == str(me.id) or admin_grants.made_by(mine, creator)
-                or admin_grants.made_by(creator_grant, me.id)):
-            return HAND_OVER_MADE_BY_YOU
     return None
 
 
@@ -2172,8 +2178,8 @@ def _room_to_hand_over(db, room_id):
 
 def _hand_over_target(db, me, room_id, user_id):
     """``(account, its membership or None)`` for the person ``me`` would hand ``room_id`` over to: one of the vault's
-    own active people, never ``me``, never a temporary administrator (a temporary credential is no account),
-    independent of ``me`` (_not_independent), not already one of its admins."""
+    own active people, never ``me``, never a temporary administrator (a temporary credential is no account), nobody
+    ``me`` could sign in as (_not_independent), not already one of its admins."""
     from app.core import run_admins
     from app.core.models import User
     target_id = _uuid_or_400(user_id)
@@ -2202,8 +2208,8 @@ def may_hand_over(db, me, room_id, user_id) -> None:
 def hand_over_people(db, me, room_id, text: str = "") -> list:
     """The people a vault administrator may hand ``room_id`` over to, by the start of their username or address (the
     first few without one): the vault's own active people, not the administrator, not a temporary administrator, not
-    already its admins, and only those independent of the administrator (_not_independent). Nothing of the room: not
-    whether a person is in it (the administrators see how many are, never who), nor what it holds."""
+    already its admins, and only those the administrator could not sign in as (_not_independent). Nothing of the
+    room: not whether a person is in it (the administrators see how many are, never who), nor what it holds."""
     from app.core import contacts
     from app.core.models import RoleEnum, RoomMember, User
     _need_deployment_admin(me)
@@ -2216,7 +2222,7 @@ def hand_over_people(db, me, room_id, text: str = "") -> list:
     if text:
         like = contacts.escape_like(text) + "%"
         query = query.filter(User.username.ilike(like, escape="\\") | User.email.ilike(like, escape="\\"))
-    # Read a few more than are listed, since some may not be independent of the administrator; a search narrows it.
+    # Read a few more than are listed, since the administrator could sign in as some; a search narrows it.
     candidates = query.order_by(User.username).limit(HAND_OVER_LISTED * 5).all()
     found = [u for u in candidates if _not_independent(db, me, u) is None][:HAND_OVER_LISTED]
     return [{"id": str(u.id), "username": u.username, "email": u.email} for u in found]

@@ -54,11 +54,19 @@ Rules that hold whatever the table says:
 - The vault's administrators see every room's name, state, dates, admins and how many are in it, never what is written
   or kept in it. An administrator may **hand an open room over** to recover one whose admins are gone: they choose one
   of the vault's own active people (not someone from outside, not a temporary administrator; a temporary credential is
-  no account), who becomes its admin and reads all of it. That person is independent of the administrator, by the
-  rules an auditor's grant follows: not an administrator or someone holding or proposed for the auditor right, not an
-  account an administrator locked, not one whose password someone else set or whose sign-in someone else changed in
-  the last 14 days, and not one the administrator made, or an administrator they made or who made them one made. The
-  people the page offers are only those. The administrator does not join the room and reads nothing of it; one who
+  no account), who becomes its admin and reads all of it. The administrator must not be able to sign in as that
+  person, so it is not an administrator or someone holding or proposed for the auditor right (they reach other
+  people's data already), not an account an administrator locked, not an account made in the last 14 days by anyone
+  (an administrator, a sign-up or a provider's first sign-in), not one whose password someone else set (unless nobody
+  can type it: the account signs in only through a provider), and not one whose sign-in someone else changed in the
+  last 14 days (its password, a reset link, its second factor, its address, an SSH key or a passkey). Who made the
+  account is not asked: its maker can be deleted or demoted, and in a vault whose one administrator made everyone no
+  room could ever be handed over. The people the page offers are only those, and it says why when it leaves people
+  out. What these rules do not stop: an account prepared 14 days ahead; an administrator who resets the person's
+  password or changes their address after the hand-over (recorded as a change to their sign-in, and the person is
+  told); an administrator who runs the provider the person signs in through, who reaches them there. The control for
+  those is the hand-over's own record: the room's General channel names the new admin, and the audit row names the
+  administrator. The administrator does not join the room and reads nothing of it; one who
   chooses themselves is refused and told that reading a room needs an approved compliance case that names it
   (section 7). A hand-over is confirmed as a step of compliance access is: the administrator's password and a TOTP
   code, a recovery code or a passkey, every time, never an email code (an administrator with none of them sets one up
@@ -232,8 +240,8 @@ only the Rooms page while `externals_only_through_rooms` is on.
 
 A room's only admin made an account from outside by an administrator is refused while the room is open (name another
 admin first). Single sign-on decides the role itself: the person follows the provider, and the vault's administrators
-are told how many rooms were left without an admin (not their names, which are sealed), to hand each over to a
-new admin on the Rooms page.
+are told how many rooms were left without an admin (not their names, which are sealed), to hand each over on the
+Rooms page to one of the vault's own people they could not sign in as (section 2).
 
 ## 9. The record
 

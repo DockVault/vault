@@ -2572,6 +2572,15 @@ def test_single_sign_on_follows_the_provider_even_for_a_rooms_only_admin(deal):
     assert src.count("keep_room_admins=False") == 2 and src.count("applied.rooms_left = _rooms_left(db, user)") == 2
 
 
+def _aged(w, *uids, days=30):
+    """Make these accounts ``days`` old: a room is handed only to an account at least 14 days old."""
+    from datetime import timedelta
+    with w.factory() as db:
+        for uid in uids:
+            db.get(m.User, uid).created_at = datetime.utcnow() - timedelta(days=days)
+        db.commit()
+
+
 def test_a_vault_administrator_hands_a_room_over_and_reads_nothing_of_it(deal, monkeypatch):
     """Handing a room over makes one of the vault's own people its admin, said in its General channel with the new
     admin named. The administrator does not join it, so they read nothing of it: reading a room is a compliance case
@@ -2583,6 +2592,7 @@ def test_a_vault_administrator_hands_a_room_over_and_reads_nothing_of_it(deal, m
     w = deal
     sam = _person(w, "sam", role=m.RoleEnum.ADMIN, email="sam@vault.example")
     cara = _person(w, "cara", email="cara@vault.example")
+    _aged(w, cara, w.bob, w.ada)
     temporary = _by_hand(w, "cd" * 16)
     monkeypatch.setattr(admin_power, "administration_served_here", lambda: True)
     with w.factory() as db:
@@ -2624,6 +2634,7 @@ def test_a_vault_administrator_hands_a_room_over_and_reads_nothing_of_it(deal, m
     assert _role(w, w.rid, w.bob) == (R.ADMIN, False) and _role(w, w.rid, sam) is None
     monkeypatch.setattr(admin_power, "administration_served_here", lambda: False)
     erin = _person(w, "erin2", email="erin2@vault.example")
+    _aged(w, erin)
     with w.factory() as db:                                        # not where administration is not served
         assert _status(R.hand_over, db, _me(db, sam), w.rid, erin)[0] == 403
     monkeypatch.setattr(admin_power, "administration_served_here", lambda: True)
@@ -2640,52 +2651,68 @@ def test_a_vault_administrator_hands_a_room_over_and_reads_nothing_of_it(deal, m
         assert R.overview(db, _me(db, sam))[0]["state"] == R.ERASED
 
 
-def test_a_room_is_handed_only_to_someone_independent_of_the_administrator(deal, monkeypatch):
-    """Whoever a room goes to reads everything in it, so they are independent of the administrator who hands it over,
-    by the rules an auditor's grant follows: not an administrator, nor someone holding or proposed for the auditor
-    right; not an account an administrator locked; not one whose password someone else set, or whose sign-in someone
-    else changed in the last 14 days; not one the administrator made, nor one made by an administrator they made or
-    who made them one. Each is refused before anything changes, and none is among the people the page offers; the
-    same account a step past each rule is taken. Mutations: each rule dropped: caught."""
+def test_a_room_is_handed_only_to_someone_the_administrator_could_not_sign_in_as(deal, monkeypatch):
+    """Whoever a room goes to reads everything in it, so the administrator who hands it over must not be able to sign
+    in as them: not an administrator, nor someone holding or proposed for the auditor right; not an account an
+    administrator locked; not an account made in the last 14 days, whoever made it (an administrator who was deleted
+    or demoted since, a sign-up, a provider's first sign-in); not one whose password someone else set, unless nobody
+    can type it (the account signs in only through a provider); not one whose sign-in someone else changed in the last
+    14 days (its address, its password). Each is refused before anything changes, and none is among the people the
+    page offers. Taken: an account the administrator made, 30 days old, with a password of its own; one that signs in
+    only through a provider; one a step past each rule. Mutations: each rule dropped, the 14 days shortened, an
+    account of unknown age let through, the provider's exception dropped or widened: caught."""
     from datetime import timedelta
-    from app.core import admin_power
+    from app.core import admin_power, password_origin
     w = deal
     monkeypatch.setattr(admin_power, "administration_served_here", lambda: True)
     now = datetime.utcnow()
     sam = _person(w, "sam", role=m.RoleEnum.ADMIN, email="sam@vault.example")
-    pat = _person(w, "pat", role=m.RoleEnum.ADMIN, email="pat@vault.example")      # sam made pat an administrator
-    rex = _person(w, "rex", role=m.RoleEnum.ADMIN, email="rex@vault.example")      # rex made sam one
-    zed = _person(w, "zed", role=m.RoleEnum.ADMIN, email="zed@vault.example")      # unrelated to sam
+    zed = _person(w, "zed", role=m.RoleEnum.ADMIN, email="zed@vault.example")
+    hal = _person(w, "hal", role=m.RoleEnum.ADMIN, email="hal@vault.example")     # an administrator sam made
     with w.factory() as db:
-        db.add(m.AdminGrant(user_id=pat, granted_by_id=sam, granted_by_name="sam", granted_at=now, lineage=[str(sam)]))
-        db.add(m.AdminGrant(user_id=sam, granted_by_id=rex, granted_by_name="rex", granted_at=now, lineage=[str(rex)]))
+        db.add(m.AdminGrant(user_id=hal, granted_by_id=sam, granted_by_name="sam", granted_at=now, lineage=[str(sam)]))
         db.commit()
 
-    def person(name, **columns):
+    def person(name, days=30, nobody_knows=False, **columns):
         uid = _person(w, name, email=f"{name}@vault.example")
         with w.factory() as db:
             user = db.get(m.User, uid)
+            user.created_at = None if days is None else now - timedelta(days=days)
             for key, value in columns.items():
                 setattr(user, key, value)
+            if nobody_knows:                       # made at a provider's first sign-in: a password nobody can type
+                password_origin.set_by_other(user, None)
+                password_origin.mark_nobody_knows(user)
             db.commit()
         return uid
 
-    def changed(uid, days_ago):
+    def changed(uid, days_ago, kind="email"):
         with w.factory() as db:
-            db.add(m.CredentialChange(target_user_id=uid, kind="email", status="made", requested_by_id=zed,
+            db.add(m.CredentialChange(target_user_id=uid, kind=kind, status="made", requested_by_id=zed,
                                       requested_by_name="zed", requested_at=now - timedelta(days=days_ago),
                                       applied_at=now - timedelta(days=days_ago)))
             db.commit()
         return uid
+    # Made through hal, who is then deleted (the account keeps no maker) or demoted (no grant left): still too new.
+    by_deleted = person("dora", days=2, created_by=None)
+    by_demoted = person("dex", days=5, created_by=hal)
+    with w.factory() as db:
+        db.get(m.User, hal).role = m.RoleEnum.USER
+        db.query(m.AdminGrant).filter(m.AdminGrant.user_id == hal).delete()
+        db.commit()
     refused = {
         zed: R.HAND_OVER_PRIVILEGED,
         person("aud"): R.HAND_OVER_PRIVILEGED,
         person("lou", is_locked=True, locked_until=None): R.HAND_OVER_LOCKED,
+        by_deleted: R.HAND_OVER_NEW_ACCOUNT,
+        by_demoted: R.HAND_OVER_NEW_ACCOUNT,
+        person("sue", days=1, created_by=None): R.HAND_OVER_NEW_ACCOUNT,                  # a sign-up
+        person("pip", days=1, nobody_knows=True): R.HAND_OVER_NEW_ACCOUNT,               # a provider's first sign-in
+        person("ned", days=13, created_by=sam): R.HAND_OVER_NEW_ACCOUNT,
+        person("nul", days=None): R.HAND_OVER_NEW_ACCOUNT,                                # of unknown age
         person("pam", password_set_by_other_at=now): R.HAND_OVER_PASSWORD_NOT_OWN,
         changed(person("ric"), 3): R.HAND_OVER_RECENT_CHANGE,
-        person("mo", created_by=sam): R.HAND_OVER_MADE_BY_YOU,
-        person("mia", created_by=pat): R.HAND_OVER_MADE_BY_YOU,
-        person("max", created_by=rex): R.HAND_OVER_MADE_BY_YOU,
+        changed(person("rue"), 13, kind="password"): R.HAND_OVER_RECENT_CHANGE,
     }
     with w.factory() as db:
         aud = db.query(m.User).filter(m.User.username == "aud").one()
@@ -2693,14 +2720,15 @@ def test_a_room_is_handed_only_to_someone_independent_of_the_administrator(deal,
                               proposed_by_username="zed", proposed_at=now))
         db.commit()
     taken = [person("auto", is_locked=True, locked_until=now + timedelta(minutes=5)), changed(person("old"), 15),
+             person("mo", created_by=sam), person("max", days=15, created_by=hal), person("sso", nobody_knows=True),
              person("kid", created_by=zed)]
     with w.factory() as db:
+        assert password_origin.is_set_by_other(db.query(m.User).filter(m.User.username == "sso").one())
         for uid, why in refused.items():
             assert _status(R.hand_over, db, _me(db, sam), w.rid, uid) == (400, why), why
             assert _status(R.may_hand_over, db, _me(db, sam), w.rid, uid) == (400, why), why
         offered = {uuid.UUID(p["id"]) for p in R.hand_over_people(db, _me(db, sam), w.rid)}
         assert offered & set(refused) == set() and set(taken) <= offered, offered
-        assert {uuid.UUID(p["id"]) for p in R.hand_over_people(db, _me(db, sam), w.rid, "m")} == set()
         for uid in taken:
             R.hand_over(db, _me(db, sam), w.rid, uid)
     for uid in refused:
@@ -3027,6 +3055,7 @@ def test_a_temporary_administrator_sees_the_record_of_rooms_and_enters_none(plac
     rid = _room(w)
     temporary = _by_hand(w, "ab" * 16)
     sam = _person(w, "sam", role=m.RoleEnum.ADMIN, email="sam@vault.example")
+    _aged(w, w.bob)
     with w.factory() as db:
         for step in (lambda me: R.create(db, me, "x"), lambda me: R.hand_over(db, me, rid, w.bob),
                      lambda me: R.hand_over_people(db, me, rid), lambda me: R.my_rooms(db, me)):
@@ -3145,6 +3174,7 @@ def test_handing_a_room_over_asks_the_password_and_a_strong_second_factor_every_
     rid = _room(w)
     from app.core import admin_power
     sam = _person(w, "sam", role=m.RoleEnum.ADMIN, email="sam@vault.example")
+    _aged(w, w.bob, w.ada)
     monkeypatch.setattr(admin_power, "administration_served_here", lambda: True)
     with w.factory() as db:
         for method, passkeys, otp in ((None, 0, False), ("totp", 0, True), ("email", 0, False), (None, 1, True)):
@@ -3225,6 +3255,7 @@ def test_the_hand_over_is_written_in_the_audit_log_as_a_warning_in_its_own_commi
     rid = _room(w)
     sam = _person(w, "sam", role=m.RoleEnum.ADMIN, email="sam@vault.example")
     cara = _person(w, "cara", email="cara@vault.example")
+    _aged(w, w.bob, cara)
     monkeypatch.setattr(admin_power, "administration_served_here", lambda: True)
     monkeypatch.setattr(sf, "consume_step_up_receipt", lambda db, **kw: kw["action"] == "admin.room.hand_over")
     monkeypatch.setattr(af, "active_factors", lambda db, uid: af.ActiveFactors(code_method="totp", passkeys=0))
