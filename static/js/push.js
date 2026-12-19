@@ -1,0 +1,464 @@
+/*
+ * Notices on this device: missed calls and new messages shown by the browser while the vault is not open in front of
+ * the person (GET/POST /push/..., app/api/push_router.py; what is sent: app/core/push_notices.py).
+ *
+ * The person turns notices on for each device from the account menu ("Notices on this device"). The browser asks for
+ * its permission, then gives the vault a push address of its push service (Google, Mozilla, Apple or Microsoft) and
+ * the keys the vault encrypts each notice with; the server keeps them for this sign-in only. The notices are shown
+ * by the vault's one service worker (/download-sw.js, scope "/"), the same one the streamed downloads use.
+ *
+ * A shared computer never shows the last person's notices: a full sign-out turns them off in the browser too (the
+ * server deletes them with the session), and a sign-in finding the browser's push address given for another account
+ * turns it off before anything else.
+ *
+ * While a page of the vault is visible and has the focus, it says so to the server every few seconds, so messages
+ * and calls are not pushed to the person's devices while they are looking at it; a missed call always is.
+ *
+ * Built with createElement and textContent only. Uses app.js's apiRequest, showToast and currentUser.
+ */
+(function () {
+    'use strict';
+
+    const OWNER_KEY = 'dockvault.push.owner';
+    const SAY_AGAIN_MS = 2000;
+    const CHAT_LINK = /^\/#chat=([0-9a-f-]{36})$/i;
+
+    const P = {
+        config: null,        // GET /push/config for this sign-in
+        turn: 0,             // counts sign-ins and sign-outs: an answer for an earlier one changes nothing
+        page: null,          // this tab's random name, for the "in front" mark
+        here: false,         // what was said last
+        hereTimer: null,
+        sayTimer: null,
+        lastSaid: 0,
+    };
+
+    function el(tag, cls, text) {
+        const node = document.createElement(tag);
+        if (cls) node.className = cls;
+        if (text != null) node.textContent = text;
+        return node;
+    }
+
+    function request(path, options) {
+        if (typeof apiRequest !== 'function') return Promise.reject(new Error('not signed in'));
+        return apiRequest(path, Object.assign({ silent: true }, options || {}));
+    }
+
+    function me() {
+        try {
+            return (typeof currentUser !== 'undefined' && currentUser && currentUser.id) ? String(currentUser.id) : null;
+        } catch (_) { return null; }
+    }
+
+    function toast(text, kind) {
+        if (typeof showToast === 'function') showToast(text, kind || 'info');
+    }
+
+    // ------------------------------------------------------------------ what this browser can do
+
+    function supported() {
+        return !!(window.isSecureContext && 'serviceWorker' in navigator && 'PushManager' in window
+                  && 'Notification' in window);
+    }
+
+    function appleTouch() {
+        const ua = navigator.userAgent || '';
+        return /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+    }
+
+    function installed() {
+        try {
+            return window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+        } catch (_) { return false; }
+    }
+
+    function keyBytes(text) {
+        const b64 = String(text).replace(/-/g, '+').replace(/_/g, '/');
+        const raw = atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4));
+        const out = new Uint8Array(raw.length);
+        for (let i = 0; i < raw.length; i += 1) out[i] = raw.charCodeAt(i);
+        return out;
+    }
+
+    function b64url(buffer) {
+        const bytes = new Uint8Array(buffer);
+        let s = '';
+        for (let i = 0; i < bytes.length; i += 1) s += String.fromCharCode(bytes[i]);
+        return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    }
+
+    function sameKey(subscription, key) {
+        try {
+            const given = subscription.options && subscription.options.applicationServerKey;
+            return !!given && b64url(given) === key;
+        } catch (_) { return false; }
+    }
+
+    function registration() {
+        // The one worker of the origin, at its one scope: the same registration the streamed downloads use.
+        return navigator.serviceWorker.register('/download-sw.js', { scope: '/' });
+    }
+
+    async function existing() {
+        if (!supported()) return null;
+        try {
+            const reg = await navigator.serviceWorker.getRegistration('/');
+            return reg ? await reg.pushManager.getSubscription() : null;
+        } catch (_) { return null; }
+    }
+
+    function owner() {
+        try { return localStorage.getItem(OWNER_KEY); } catch (_) { return null; }
+    }
+
+    function setOwner(id) {
+        try {
+            if (id) localStorage.setItem(OWNER_KEY, id);
+            else localStorage.removeItem(OWNER_KEY);
+        } catch (_) { /* storage refused: the server's checks still hold */ }
+    }
+
+    // ------------------------------------------------------------------ the sign-in
+
+    async function loadConfig() {
+        const turn = P.turn;
+        let config = null;
+        try { config = await request('/push/config'); } catch (_) { config = null; }
+        if (turn !== P.turn) return null;
+        P.config = config;
+        return config;
+    }
+
+    async function send(sub, turn) {
+        const json = sub.toJSON();
+        const out = await request('/push/subscriptions', {
+            method: 'POST',
+            body: JSON.stringify({ endpoint: json.endpoint, keys: { p256dh: json.keys.p256dh, auth: json.keys.auth } }),
+        });
+        if (turn === P.turn && P.config) Object.assign(P.config, out || {});
+        return out;
+    }
+
+    async function start() {
+        P.turn += 1;
+        P.config = null;
+        const turn = P.turn;
+        const config = await loadConfig();
+        if (turn !== P.turn) return;
+        const item = document.getElementById('push-notices-btn');
+        if (item) item.hidden = !(config && config.available);
+        const sub = await existing();
+        if (turn !== P.turn) return;
+        const mine = me();
+        if (sub && (!mine || owner() !== mine)) {
+            // The browser's push address was given for someone else on this device, or for nobody known here: it
+            // goes, so this person never sees the last one's notices.
+            try { await sub.unsubscribe(); } catch (_) { /* gone already */ }
+            setOwner(null);
+        } else if (sub && config && config.available) {
+            // Given again for this sign-in, so the server ties it to the session in force.
+            try {
+                if (!sameKey(sub, config.key)) {
+                    await sub.unsubscribe();
+                    setOwner(null);
+                } else {
+                    await send(sub, turn);
+                }
+            } catch (_) { /* tried again at the next sign-in */ }
+        }
+        watchHere();
+    }
+
+    // ------------------------------------------------------------------ turning notices on and off
+
+    async function turnOn() {
+        const turn = P.turn;
+        const config = P.config;
+        if (!config || !config.available || !supported()) throw new Error('Notices cannot be turned on here.');
+        // Asked from the person's own click: a browser refuses the question otherwise.
+        const answer = await Notification.requestPermission();
+        if (answer !== 'granted') throw new Error('The browser did not allow notices for this site.');
+        const reg = await registration();
+        await navigator.serviceWorker.ready;
+        let sub = await reg.pushManager.getSubscription();
+        if (sub && (owner() !== me() || !sameKey(sub, config.key))) {
+            await sub.unsubscribe();
+            sub = null;
+        }
+        if (!sub) {
+            sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(config.key) });
+        }
+        if (turn !== P.turn) {
+            try { await sub.unsubscribe(); } catch (_) { /* gone */ }
+            return;
+        }
+        setOwner(me());
+        try {
+            await send(sub, turn);
+        } catch (e) {
+            try { await sub.unsubscribe(); } catch (_) { /* gone */ }
+            setOwner(null);
+            throw e;
+        }
+        watchHere();
+    }
+
+    async function turnOff() {
+        const sub = await existing();
+        if (sub) {
+            const endpoint = sub.endpoint;
+            try { await sub.unsubscribe(); } catch (_) { /* gone */ }
+            try {
+                const out = await request('/push/unsubscribe', { method: 'POST', body: JSON.stringify({ endpoint }) });
+                if (P.config) Object.assign(P.config, out || {});
+            } catch (_) { /* the push service now refuses the address: the server deletes it at its next notice */ }
+        }
+        setOwner(null);
+        if (P.config) P.config.this_device = false;
+    }
+
+    async function setHideNames(hide) {
+        const out = await request('/push/settings', { method: 'PUT', body: JSON.stringify({ hide_names: !!hide }) });
+        if (P.config) Object.assign(P.config, out || {});
+        return out;
+    }
+
+    // ------------------------------------------------------------------ "in front of the person"
+
+    function randomName() {
+        const bytes = new Uint8Array(16);
+        crypto.getRandomValues(bytes);
+        return b64url(bytes);
+    }
+
+    function inFront() {
+        return document.visibilityState === 'visible' && document.hasFocus();
+    }
+
+    function wanted() {
+        return !!(P.config && P.config.available && P.config.devices > 0 && me());
+    }
+
+    function every() {
+        return Math.max(10, Number(P.config && P.config.here_every) || 30) * 1000;
+    }
+
+    function say(here, leaving) {
+        if (!P.page) P.page = randomName();
+        P.here = here;
+        P.lastSaid = Date.now();
+        request('/push/here', {
+            method: 'POST', keepalive: !!leaving, body: JSON.stringify({ page: P.page, here: !!here }),
+        }).catch(() => {});
+    }
+
+    function sayNow(leaving) {
+        if (P.sayTimer) { clearTimeout(P.sayTimer); P.sayTimer = null; }
+        const here = wanted() && inFront();
+        if (here === P.here && (!here || Date.now() - P.lastSaid < every())) return;
+        say(here, leaving);
+    }
+
+    function changed(leaving) {
+        if (!wanted() && !P.here) return;
+        if (leaving) { sayNow(true); return; }
+        // Many changes in a moment (a window switched back and forth) are said once.
+        if (P.sayTimer) return;
+        const wait = Math.max(0, SAY_AGAIN_MS - (Date.now() - P.lastSaid));
+        P.sayTimer = setTimeout(() => { P.sayTimer = null; sayNow(false); }, wait);
+    }
+
+    function watchHere() {
+        if (P.hereTimer) clearInterval(P.hereTimer);
+        P.hereTimer = null;
+        if (!wanted()) return;
+        P.hereTimer = setInterval(() => { if (inFront()) say(true, false); }, every());
+        changed(false);
+    }
+
+    function stopHere(tell) {
+        if (P.hereTimer) clearInterval(P.hereTimer);
+        P.hereTimer = null;
+        if (P.sayTimer) clearTimeout(P.sayTimer);
+        P.sayTimer = null;
+        if (tell && P.here) say(false, true);
+        P.here = false;
+    }
+
+    // ------------------------------------------------------------------ the dialog
+
+    function closeMenu() {
+        const menu = document.querySelector('.profile-menu');
+        if (menu) menu.classList.remove('active');
+    }
+
+    function dialog() {
+        const id = 'push-notices-modal';
+        let modal = document.getElementById(id);
+        if (!modal) {
+            modal = el('div', 'modal account-page');
+            modal.id = id;
+            modal.setAttribute('role', 'dialog');
+            modal.setAttribute('aria-modal', 'true');
+            modal.setAttribute('aria-labelledby', id + '-title');
+            const content = el('div', 'modal-content');
+            const header = el('div', 'modal-header');
+            const heading = el('h3', null, 'Notices on this device');
+            heading.id = id + '-title';
+            const close = el('button', 'modal-close', '\u00d7');
+            close.type = 'button';
+            close.setAttribute('aria-label', 'Close');
+            close.addEventListener('click', () => modal.classList.remove('active'));
+            header.append(heading, close);
+            const body = el('div', 'modal-body');
+            body.id = id + '-body';
+            const footer = el('div', 'modal-footer');
+            const done = el('button', 'btn btn-secondary', 'Close');
+            done.type = 'button';
+            done.addEventListener('click', () => modal.classList.remove('active'));
+            footer.appendChild(done);
+            content.append(header, body, footer);
+            modal.appendChild(content);
+            document.body.appendChild(modal);
+        }
+        return { modal, body: document.getElementById(id + '-body') };
+    }
+
+    function switchRow(label, checked, onChange) {
+        const row = el('label', 'checkbox-label');
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.checked = !!checked;
+        box.addEventListener('change', () => onChange(box));
+        row.append(box, el('span', null, label));
+        return { row, box };
+    }
+
+    async function draw(body) {
+        const turn = P.turn;
+        body.replaceChildren(el('p', 'text-muted', 'Reading\u2026'));
+        const config = await loadConfig();
+        if (turn !== P.turn) return;
+        const sub = await existing();
+        if (turn !== P.turn) return;
+        const parts = [el('p', null, 'A notice on this device when someone calls you or writes to you while the vault '
+            + 'is not open in front of you. It says who wrote or called, never what was written; a notice of a '
+            + 'secure room names nothing.')];
+        if (!config || !config.available) {
+            parts.push(el('p', 'text-muted', (config && config.reason) || 'Notices cannot be turned on now.'));
+            body.replaceChildren(...parts);
+            return;
+        }
+        if (!supported()) {
+            parts.push(el('p', 'text-muted', appleTouch() && !installed()
+                ? 'On an iPhone or iPad, add the vault to your Home Screen first (Share, then Add to Home Screen), '
+                  + 'and open it from there.'
+                : 'This browser cannot show notices from the vault.'));
+            body.replaceChildren(...parts);
+            return;
+        }
+        const on = !!(sub && owner() === me() && config.this_device);
+        const blocked = Notification.permission === 'denied';
+        const device = switchRow('Notices on this device', on, async (box) => {
+            box.disabled = true;
+            try {
+                if (box.checked) {
+                    await turnOn();
+                    toast('Notices are on for this device.');
+                } else {
+                    await turnOff();
+                    toast('Notices are off for this device.');
+                }
+            } catch (e) {
+                toast((e && e.message) || 'Not changed', 'error');
+            }
+            if (turn === P.turn) draw(body).catch(() => {});
+        });
+        device.box.disabled = blocked && !on;
+        parts.push(device.row);
+        if (blocked && !on) {
+            parts.push(el('p', 'text-muted', 'Notices are blocked for this site in the browser\'s settings. Allow '
+                + 'them there, then turn them on here.'));
+        }
+        const names = switchRow('Hide names in notices', !!config.hide_names, async (box) => {
+            box.disabled = true;
+            try {
+                await setHideNames(box.checked);
+                toast(box.checked ? 'Your notices no longer name anyone.' : 'Your notices name who wrote or called.');
+            } catch (e) {
+                box.checked = !box.checked;
+                toast((e && e.message) || 'Not changed', 'error');
+            }
+            box.disabled = false;
+        });
+        names.box.disabled = !(config.devices > 0);
+        parts.push(names.row);
+        parts.push(el('p', 'text-muted', 'Each notice goes from the vault through this browser\'s push service '
+            + '(Google, Mozilla, Apple or Microsoft), encrypted: the service cannot read it, and sees only that the '
+            + 'vault sent one to this browser, and when. Signing out turns notices off on this device.'));
+        body.replaceChildren(...parts);
+    }
+
+    function open() {
+        closeMenu();
+        const { modal, body } = dialog();
+        modal.classList.add('active');
+        draw(body).catch(() => { body.replaceChildren(el('p', 'text-muted', 'Notices cannot be read now.')); });
+    }
+
+    // ------------------------------------------------------------------ a click on a notice
+
+    function opened(url) {
+        const m = String(url || '').match(CHAT_LINK);
+        if (!m || !me()) return;
+        try {
+            if (window.Chat && typeof window.Chat.want === 'function') window.Chat.want(m[1]);
+            if (typeof navigateToSection === 'function') navigateToSection('chats');
+        } catch (_) { /* the page stays where it is */ }
+    }
+
+    // ------------------------------------------------------------------ the sign-out
+
+    // From app.js's logout: ``mode`` 'end' is a full sign-out of this browser's session; the browser's push address
+    // goes too, when it was given for the person signing out (the server deletes it with the session). A tab told
+    // that another tab signed out, or leaving alone, only stops saying it is in front.
+    function reset(mode) {
+        const leaving = me();
+        P.turn += 1;
+        stopHere(true);
+        const item = document.getElementById('push-notices-btn');
+        if (item) item.hidden = true;
+        const modal = document.getElementById('push-notices-modal');
+        if (modal) {
+            modal.classList.remove('active');
+            const body = document.getElementById('push-notices-modal-body');
+            if (body) body.replaceChildren();
+        }
+        P.config = null;
+        if (mode !== 'end' || !leaving || owner() !== leaving) return;
+        setOwner(null);
+        existing().then((sub) => (sub ? sub.unsubscribe() : null)).catch(() => {});
+    }
+
+    function wire() {
+        const item = document.getElementById('push-notices-btn');
+        if (item) item.addEventListener('click', open);
+        document.addEventListener('visibilitychange', () => changed(document.visibilityState !== 'visible'));
+        window.addEventListener('focus', () => changed(false));
+        window.addEventListener('blur', () => changed(false));
+        window.addEventListener('pagehide', () => { if (P.here) say(false, true); });
+        if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.addEventListener('message', (event) => {
+                const data = event.data || {};
+                if (data.type === 'dv-notice-open') opened(data.url);
+            });
+        }
+    }
+
+    window.addEventListener('dockvault:signed-in', () => { start().catch(() => {}); });
+    window.Push = { start, reset, open, turnOn, turnOff, setHideNames, opened, config: () => P.config };
+
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', wire);
+    else wire();
+})();

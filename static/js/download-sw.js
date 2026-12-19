@@ -157,3 +157,73 @@ self.addEventListener('fetch', event => {
 
     event.respondWith(new Response(slot.stream, { headers }));
 });
+
+/*
+ * Notices of calls and messages (app/core/push_notices.py), pushed through the browser's push service once the
+ * person turned them on for this device (static/js/push.js). The same worker as the download sink above, so the
+ * origin keeps one worker for its one scope.
+ *
+ * A notice carries only what it shows: a title (who wrote or called, or the vault's name), a few words ("New
+ * message", "Missed call"), a tag that replaces the earlier notice of the same conversation or call, and the
+ * address it opens, a path of this origin. Anything else in it is ignored; a notice that cannot be read is shown
+ * in general words, as a browser requires every push to show one.
+ */
+const NOTICE_ICON = '/static/assets/logo-small.png';
+const NOTICE_KINDS = new Set(['message', 'ring', 'missed', 'group_started', 'group_missed']);
+const NOTICE_TAG = /^(?:(?:chat|call)-[0-9a-f-]{36}|room-(?:message|call))$/;
+const NOTICE_URL = /^\/(?:#chat=[0-9a-f-]{36})?$/;
+
+function noticeText(value, most) {
+    if (typeof value !== 'string') return '';
+    // No control or direction characters: the words show as they are, never reordered.
+    return value.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069]/g, '').trim().slice(0, most);
+}
+
+function readNotice(data) {
+    const shown = { title: 'New notice', body: 'Open the vault to see it.', tag: 'notice', url: '/', ring: false };
+    if (!data || typeof data !== 'object' || data.v !== 1 || !NOTICE_KINDS.has(data.kind)) return shown;
+    const title = noticeText(data.title, 80);
+    const body = noticeText(data.body, 120);
+    if (!title || !body) return shown;
+    shown.title = title;
+    shown.body = body;
+    if (typeof data.tag === 'string' && NOTICE_TAG.test(data.tag)) shown.tag = data.tag;
+    if (typeof data.url === 'string' && NOTICE_URL.test(data.url)) shown.url = data.url;
+    shown.ring = data.kind === 'ring' || data.kind === 'group_started';
+    return shown;
+}
+
+self.addEventListener('push', event => {
+    let data = null;
+    try { data = event.data ? event.data.json() : null; } catch (_) { data = null; }
+    const notice = readNotice(data);
+    const options = {
+        body: notice.body,
+        tag: notice.tag,
+        icon: NOTICE_ICON,
+        badge: NOTICE_ICON,
+        data: { url: notice.url },
+        // A call rings again under the same tag; a message replaces the one before it quietly.
+        renotify: notice.ring,
+        requireInteraction: notice.ring,
+    };
+    event.waitUntil(self.registration.showNotification(notice.title, options));
+});
+
+self.addEventListener('notificationclick', event => {
+    event.notification.close();
+    const asked = event.notification.data && event.notification.data.url;
+    const target = (typeof asked === 'string' && NOTICE_URL.test(asked)) ? asked : '/';
+    event.waitUntil((async () => {
+        const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+        for (const client of windows) {
+            let origin = null;
+            try { origin = new URL(client.url).origin; } catch (_) { origin = null; }
+            if (origin !== self.location.origin) continue;
+            try { await client.focus(); } catch (_) { /* the browser may refuse; the message still goes */ }
+            try { client.postMessage({ type: 'dv-notice-open', url: target }); } catch (_) { /* gone */ }
+            return;
+        }
+        if (self.clients.openWindow) await self.clients.openWindow(target);
+    })());
+});

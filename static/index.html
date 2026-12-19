@@ -9,6 +9,8 @@
     <title>DockVault</title>
     <link rel="icon" type="image/png" href="/static/assets/logo-small.png?v=1">
     <link rel="apple-touch-icon" href="/static/assets/logo.png?v=1">
+    <!-- What a phone shows when the vault is added to its Home Screen, with the brand's name (app/routers/info.py). -->
+    <link rel="manifest" href="/manifest.webmanifest">
     <link rel="stylesheet" href="/static/css/theme.css?v=20261213a" integrity="sha384-tMTyToQgc3elES0PNSRWlD6M+kIBwQH2qej3dJ85WtYBPcKlGEk6htVcxEekNqV2">
     <link rel="stylesheet" href="/static/css/components.css?v=20261213a" integrity="sha384-ffBKV3cokxOBtgjKlKIddTW4s1hL0SSjXTSsaiyN5m1zBkYf9net85tKn78lnVra">
     <link rel="stylesheet" href="/static/css/utilities.css?v=20261117a" integrity="sha384-2NkF9P/agT2PgPmYfUVMC+NdrAfRnyIgVXPRrqUgtCgX2bzqsTmPd0IXsgB4oQsD">
@@ -413,6 +415,11 @@
                         <button class="profile-dropdown-item" id="contacts-btn" type="button" hidden>
                             <svg class="icon" aria-hidden="true"><use href="#i-users"/></svg>
                             <span>Contacts</span>
+                        </button>
+                        <!-- Notices of calls and messages on this device (static/js/push.js), shown alike. -->
+                        <button class="profile-dropdown-item" id="push-notices-btn" type="button" hidden>
+                            <svg class="icon" aria-hidden="true"><use href="#i-bell"/></svg>
+                            <span>Notices on this device</span>
                         </button>
                         <button class="profile-dropdown-item" id="my-access-btn" type="button">
                             <svg class="icon"><use href="#i-lock"/></svg>
@@ -4665,7 +4672,7 @@
     <script src="/static/js/client_tasks.js?v=20261217a" integrity="sha384-WBZ1lGhtNAQb8MpoKJe0KSOrUhxa5+4jx0gxknWq/IrBHzeZxA5rvaRXphNW3L6a"></script>
     <script src="/static/js/client_task_views.js?v=20261213a" integrity="sha384-McLG/RydKnobXn07mcq8xjw7D33ElirJkTZMS4rE0p2O2G7xDUSiOv1hmBpMqCxy"></script>
     <script src="/static/js/client_task_admin.js?v=20261217a" integrity="sha384-lOCvSgBRXhMLXysIGmTrhwkuuMqkjtwsXeWBlzMSmZmdwMkxtyEuPzvyKanKN2o9"></script>
-    <script src="/static/js/app.js?v=20261217a" integrity="sha384-mfMFTgHO12QEOedULM07q9nP7FjkpMtDaJIqFfzbFBler2B6QzdVgzCMvbuCER1o"></script>
+    <script src="/static/js/app.js?v=20261217a" integrity="sha384-Q1wY59i6K8VB7u3pqIDdbNjGglN1DYZijSr+f+CuKugCLpNiuLXUEPa4eXKd3DuQ"></script>
     <script src="/static/js/dashboard-actions.js?v=20261213a" integrity="sha384-HtF0pfVKPxGp84lh1uHrRVEXU+cR6YtNMi2GaHdpaJXI/bA1Pz/wqmIL5oTEL/or"></script>
     <script src="/static/js/session-watch.js?v=20261126c" integrity="sha384-436ioY/oZdqVnGvFxdR4XvCokvrAEwjs85Kp1zIoPi+WeWRc/qcXut0IRU/ACbeb"></script>
     <script src="/static/js/settings-help.js?v=20261207a" integrity="sha384-gvthdrdHyiU9iwpq7PrNdT3YcxAp67FQ8o5fu2a/yQsegNOq7IhiT6ubza68rP2c"></script>
@@ -4695,6 +4702,7 @@
     <script src="/static/js/calls.js?v=20261210f" integrity="sha384-i74zQSkQYDONRRpr6lQw1YHGBPXKe2FMPEQ6f3A84i0IlB+FEBePylW3+vcesaGt"></script>
     <script src="/static/js/group_calls.js?v=20261218g" integrity="sha384-ZCJ+HHIfupqjxuNcNgqRxWjHHL35XeTGhR0BrRpSsgzimtCUI1zGcVYioWD3clob"></script>
     <script src="/static/js/search.js?v=20261218a" integrity="sha384-/g6W3oLPifYSkp+izgI9eYbPhahiAy4AitjczpgN/u1qqI6x3yBJM0d8nx/zhHfI"></script>
+    <script src="/static/js/push.js?v=20261218a" integrity="sha384-/Y9iwabA3FV/LPpApmHXOYDZK5TqrHdjudv6WMQe4p3CZqGnU3s/c1unwTGVtNBx"></script>
 </body>
 </html>
 

@@ -4421,6 +4421,9 @@ function logout(how, reason) {
     }
     if (window.Chat && typeof window.Chat.reset === 'function') { try { window.Chat.reset(); } catch (_) {} }
     if (window.Rooms && typeof window.Rooms.reset === 'function') { try { window.Rooms.reset(); } catch (_) {} }
+    // Notices on this device (static/js/push.js): a full sign-out turns them off in this browser too, so the next
+    // person on it never sees this one's.
+    if (window.Push && typeof window.Push.reset === 'function') { try { window.Push.reset(mode); } catch (_) {} }
     // The search box: what was typed, the results and a person's card go too (static/js/search.js).
     if (window.TopSearch && typeof window.TopSearch.reset === 'function') { try { window.TopSearch.reset(); } catch (_) {} }
     if (window.MainVault && typeof window.MainVault.reset === 'function') { try { window.MainVault.reset(); } catch (_) {} }

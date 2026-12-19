@@ -38,10 +38,12 @@ def _starts():
 
 
 def test_the_only_worker_the_app_starts_is_its_own_service_worker_file():
+    """Two places register it: the streamed downloads (app.js) and the notices on a device (push.js), the same file at
+    the same scope, so the origin has one worker."""
     starts = _starts()
-    assert [path for path, _ in starts] == ["static/js/app.js"], starts
-    [(_, line)] = starts
-    assert re.search(r"navigator\.serviceWorker\.register\('/download-sw\.js', \{ scope: '/' \}\)", line), line
+    assert [path for path, _ in starts] == ["static/js/app.js", "static/js/push.js"], starts
+    for _, line in starts:
+        assert re.search(r"navigator\.serviceWorker\.register\('/download-sw\.js', \{ scope: '/' \}\)", line), line
     worker = (STATIC / "js" / "download-sw.js").read_text(encoding="utf-8")
     assert not _STARTS.search(worker), "the service worker loads no code of its own"
     source = (ROOT / "app" / "api" / "api_server.py").read_text(encoding="utf-8")
