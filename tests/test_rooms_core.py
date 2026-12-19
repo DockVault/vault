@@ -3097,8 +3097,10 @@ def test_the_hand_over_picker_reads_on_past_people_it_leaves_out_and_says_why(de
 
 def test_a_line_written_when_an_administrator_took_a_room_over_still_reads(deal):
     """Before the hand-over an administrator made themselves a room's admin: the line that wrote in its General channel,
-    and its audit row, still read as they did."""
-    from app.core import audit_catalog
+    and its audit row, still read as they did. Both rows record a vault administrator's power over a room, the control
+    on it: they are administration rows, which the size cap never deletes and the administration minimum keeps.
+    Mutations: either in the chat category, which retention can delete after a day: caught."""
+    from app.core import audit_catalog, audit_retention
     w = deal
     with w.factory() as db:
         R._general_line(db, w.rid, _me(db, w.ada), "room_taken_over", ())
@@ -3108,7 +3110,10 @@ def test_a_line_written_when_an_administrator_took_a_room_over_still_reads(deal)
     old = audit_catalog.lookup("room_taken_over")
     assert (old.label, old.severity) == ("Administrator made themselves a secure room's admin", "warning")
     new = audit_catalog.lookup("room_handed_over")
-    assert (new.category, new.severity) == (old.category, "warning")
+    assert (new.category, new.severity) == (old.category, "warning") == ("administration", "warning")
+    assert "administration" in audit_retention.PROTECTED_CATEGORIES
+    protected = audit_retention.protected_actions()
+    assert "room_handed_over" in protected and "room_taken_over" in protected
 
 
 # --------------------------------------------------------------------------- people from outside, outside rooms

@@ -159,7 +159,7 @@ COUNTED = {
         "log_token_disabled", "log_token_generated", "note_link_tag_created", "note_link_tag_deactivated",
         "note_link_tag_updated", "person_erase_cancelled", "person_erase_requested", "person_erased",
         "receiver_tag_created", "receiver_tag_deactivated", "receiver_tag_updated", "retention_pruned",
-        "run_administrator_created", "run_administrator_removed", "run_administrator_switch_off_failed",
+        "room_handed_over", "room_taken_over", "run_administrator_created", "run_administrator_removed", "run_administrator_switch_off_failed",
         "setting_change_applied",
         "setting_change_cancelled", "setting_change_requested", "setting_change_scheduled", "setting_changed",
         "settings_updated", "share_tag_created", "share_tag_deactivated", "share_tag_updated",
@@ -177,8 +177,9 @@ COUNTED = {
 }
 # The kinds the administration count leaves out on purpose: the Accounts kind has a count of its own
 # (accounts_changed), and the rest are a person's own work, not the administration's. The Chat kind holds the rooms'
-# actions too, an administrator's taking a room over among them: a temporary administrator, whose changes this counts,
-# is refused every one of them (run_admins.NO_CHAT, NO_ROOMS).
+# actions too; an administrator's handing a room over (or, before it, taking one over) is of the Administration kind,
+# kept with its rows, and counted above. A temporary administrator, whose changes this counts, is refused every one of
+# them (run_admins.NO_CHAT, NO_ROOMS).
 NOT_COUNTED_KINDS = ("accounts", "chat", "devices", "files", "notes", "public_links", "shares", "sign_in",
                      "temp_credentials", "upload_links", "vaults", "zero_knowledge")
 

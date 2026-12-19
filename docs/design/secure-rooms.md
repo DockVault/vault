@@ -83,7 +83,8 @@ Rules that hold whatever the table says:
   refused and told that reading a room needs an approved compliance case that names it (section 7). A hand-over is
   confirmed as a step of compliance access is: the administrator's password and a TOTP code, a recovery code or a
   passkey, every time, never an email code (an administrator with none of them sets one up first); it is written in
-  the audit log (`room_handed_over`, a warning) and said in the room's General channel, naming the new admin. A closed
+  the audit log (`room_handed_over`, a warning among the administration rows, which the size cap never deletes and
+  retention keeps at least a year by default) and said in the room's General channel, naming the new admin. A closed
   room is not handed over: what it holds is read through a compliance case that names it, and it is erased when its
   keeping time ends. A hand-over shows the administrators one fact of the room's people: whether the person it went to
   was in it, as the count of people in it grows by one when they were not. Builds before the first release that had
