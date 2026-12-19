@@ -76,14 +76,19 @@ def test_setup_turns_it_off_on_an_engine_that_remaps_users_and_on_docker_desktop
     import argparse
     args = dv.build_parser().parse_args(["setup", "--non-interactive", "--server-name", "vault.example.com",
                                          "--admin-password", "Strong-Pass-1234"])
-    for kind, expected in (("plain", "on"), ("rootless", "on"), ("desktop", "off"), (None, "on"), ("remapped", "off")):
+    # Run on Windows, every engine is Docker Desktop's (docker_desktop), so only a remapping one is told otherwise.
+    windows = dv.os.name == "nt"
+    other = "off" if windows else "on"
+    for kind, expected in (("plain", other), ("rootless", other), ("desktop", "off"), (None, other),
+                           ("remapped", "off")):
         monkeypatch.setattr(dv, "docker_engine_kind", lambda *a, _k=kind, **k: _k)
         cfg = dv.DockVault(dv.Palette(False), root=str(tmp_path))._collect_setup_config(args)
         assert cfg["internal_tls"] == expected, kind
         assert ("INTERNAL_TLS=%s" % expected) in dv.build_env_lines(cfg)
         out = capsys.readouterr().out
         assert ("userns-remap" in out) is (kind == "remapped")
-        assert ("Docker Desktop" in out and "tls on turns" in out) is (kind == "desktop")
+        desktop = kind == "desktop" or (windows and kind != "remapped")
+        assert ("Docker Desktop" in out and "tls on turns" in out) is desktop, kind
     assert isinstance(args, argparse.Namespace)
 
 
