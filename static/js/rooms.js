@@ -596,11 +596,17 @@
         try {
             vault = await post(`/rooms/${enc(R.room.id)}/channels/${enc(channel.id)}/vault`, {});
         } catch (e) { fail(e, 'The channel\'s files could not be opened'); return; }
-        await openFiles(vault.id);
-        if (!upload || typeof state === 'undefined' || !state.currentVault
-            || String(state.currentVault.id) !== String(vault.id)) return;
+        await openFiles(vault.id, channelVaultTitle(channel.title || (channel.channel === 'general' ? 'General' : '')));
+        if (!upload || !isOpen(vault.id)) return;
         const pick = document.getElementById('upload-file-btn');
-        if (pick && pick.style.display !== 'none' && !pick.disabled) pick.click();
+        if (!pick || pick.style.display === 'none' || pick.disabled) return;
+        // The browser opens a file picker only soon after a click; the vault took a moment to open, so where that
+        // moment has passed, Upload is shown ready (focused and marked) instead.
+        pick.focus();
+        if (!navigator.userActivation || navigator.userActivation.isActive) { pick.click(); return; }
+        pick.classList.add('rooms-upload-ready');
+        setTimeout(() => pick.classList.remove('rooms-upload-ready'), 6000);
+        if (typeof showToast === 'function') showToast('Choose the files to add with Upload.', 'info');
     }
 
     // A dialog of check boxes: the ids picked, or null.
@@ -763,9 +769,22 @@
 
     // A room vault opens in the Files view, from Rooms: the side menu keeps Rooms marked, and Back returns to the room
     // and channel it was opened from (app.js closeVault), not to the vault list (which someone from outside has not).
-    function openFiles(vaultId) {
+    // A channel's vault is shown under the name the room's pages give it ("Files of #Pricing"), not its stored one.
+    function openFiles(vaultId, title) {
         if (typeof openVault !== 'function') return Promise.resolve();
-        return openVault(vaultId, { from: 'rooms' }).catch((e) => fail(e, 'The files could not be opened'));
+        return openVault(vaultId, { from: 'rooms' }).then(() => {
+            if (!title || !isOpen(vaultId)) return;
+            const head = document.getElementById('vault-view-title');
+            if (head) head.textContent = title;
+        }).catch((e) => fail(e, 'The files could not be opened'));
+    }
+
+    function isOpen(vaultId) {
+        return typeof state !== 'undefined' && !!state.currentVault && String(state.currentVault.id) === String(vaultId);
+    }
+
+    function channelVaultTitle(title) {
+        return `Files of #${title || 'a channel'}`;
     }
 
     async function showFiles(body) {
@@ -814,7 +833,7 @@
         const card = el('div', 'card rooms-card');
         const top = el('div', 'rooms-card-top');
         top.appendChild(el('span', 'rooms-card-name',
-            v.channel_id ? `Files of #${titles[v.channel_id] || 'a channel'}` : v.name));
+            v.channel_id ? channelVaultTitle(titles[v.channel_id]) : v.name));
         if (v.read_only) top.appendChild(el('span', 'rooms-chip', 'Read-only for guests'));
         card.appendChild(top);
         card.appendChild(el('div', 'text-secondary text-sm',
@@ -824,7 +843,8 @@
                 + 'Download button. A preview sends the file to their browser, so it cannot stop them keeping a copy.'));
         }
         const row = el('div', 'rooms-actions');
-        row.appendChild(btn('btn btn-primary btn-sm', 'Open', () => openFiles(v.id)));
+        row.appendChild(btn('btn btn-primary btn-sm', 'Open',
+            () => openFiles(v.id, v.channel_id ? channelVaultTitle(titles[v.channel_id]) : null)));
         if (adminHere() && R.room.state !== 'closed') {
             row.appendChild(btn('btn btn-ghost btn-sm', v.read_only ? 'Let guests download' : 'Read-only for guests',
                 () => changeVault(v, { read_only: !v.read_only })));

@@ -161,7 +161,9 @@ def test_someone_from_outside_sees_only_their_rooms(page: Page, people, errors, 
     asked = []
     page.on("request", lambda r: asked.append(r.url) if urlparse(r.url).path == "/vaults" else None)
     card.locator("button", has_text="Open").click()
-    expect(page.locator("#vault-view-title")).to_have_text(vault["name"], timeout=10000)
+    # Opened, it is called what its card calls it, not by its stored name.
+    expect(page.locator("#vault-view-title")).to_have_text("Files of #General", timeout=10000)
+    assert vault["name"] != "Files of #General"
     expect(page.locator('.sidebar-item[data-section="rooms"]')).to_have_class(re.compile(r"\bactive\b"))
     page.click("#close-vault-btn")
     expect(page.locator("#rooms-section")).to_be_visible()
@@ -248,6 +250,7 @@ def test_a_guest_views_a_read_only_rooms_file_and_is_offered_no_download(page: P
     page.get_by_text("terms.txt", exact=True).first.click()
     expect(page.locator("#file-preview-body")).to_contain_text("the price is 12", timeout=10000)
     expect(page.locator("#file-preview-download")).to_be_hidden()
+    assert errors == []
     assert errors == []
 
 
@@ -416,6 +419,31 @@ def test_add_files_opens_the_channels_vault_at_its_upload_picker(page: Page, peo
     expect(page.locator("#vault-view-section")).to_be_visible()
     chosen.value.set_files([{"name": "manifest.txt", "mimeType": "text/plain", "buffer": b"made-up cargo list"}])
     expect(page.locator("#vault-view-section", has_text="manifest.txt")).to_be_visible(timeout=15000)
+    expect(page.locator("#vault-view-title")).to_have_text("Files of #Manifests")
+    assert errors == []
+
+
+def test_add_files_shows_upload_ready_where_the_browser_would_not_open_the_picker(page: Page, people, errors):
+    ada, ada_u = people("ada")
+    room = _ok(ada.post("/rooms", json={"name": "Slip room"}))
+    _channel(ada, room["id"], "Waybills")
+    _login(page, ada_u["_username"], ada_u["_password"])
+    _open_rooms(page)
+    page.locator(".rooms-card", has_text="Slip room").click()
+    page.locator(".rooms-channel-item", has_text="Waybills").click()
+    add = _channel_bar_button(page, "Add files")
+    expect(add).to_be_visible()
+    # The moment after the click has passed by the time the vault is open (as on a slow connection).
+    page.evaluate("() => Object.defineProperty(navigator, 'userActivation', { value: { isActive: false } })")
+    chosen = []
+    page.on("filechooser", lambda c: chosen.append(c))
+    add.click()
+    upload = page.locator("#upload-file-btn")
+    expect(upload).to_have_class(re.compile(r"\brooms-upload-ready\b"), timeout=10000)
+    expect(upload).to_be_focused()
+    expect(page.locator("#vault-view-title")).to_have_text("Files of #Waybills")
+    page.wait_for_timeout(500)
+    assert chosen == []
     assert errors == []
 
 
@@ -485,6 +513,7 @@ def test_the_files_tab_names_each_channels_vault_and_groups_them(page: Page, peo
     page.get_by_role("region", name="Channels").locator(".rooms-card", has_text="Files of #Pricing") \
         .get_by_role("button", name="Open").click()
     expect(page.locator("#vault-view-section")).to_be_visible(timeout=10000)
+    expect(page.locator("#vault-view-title")).to_have_text("Files of #Pricing")
     assert errors == []
 
 

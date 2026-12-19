@@ -80,6 +80,8 @@ button.rooms-card:focus-visible { outline: 2px solid var(--brand-secondary); out
 /* Delete and Leave read as what they are, as in Chats. */
 .btn.rooms-danger { color: var(--error-strong, var(--error)); }
 .btn.rooms-danger:hover { background: color-mix(in srgb, var(--error) 10%, transparent); color: var(--error-strong, var(--error)); }
+/* Add files, where the browser would no longer open the picker by itself: Upload is shown ready (static/js/rooms.js). */
+#upload-file-btn.rooms-upload-ready { box-shadow: var(--focus-ring, 0 0 0 3px rgba(59, 130, 246, .45)); }
 
 /* An empty page or list (static/js/rooms.js emptyState), as the Chats page has them. */
 .rooms-empty {
