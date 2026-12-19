@@ -2198,6 +2198,42 @@ def test_a_second_factor_asked_while_a_channel_waits_to_be_deleted_holds_its_fra
     assert plain == [None]
 
 
+def test_a_group_call_started_while_a_channel_waits_to_be_deleted_is_told_ended_with_it(deal, monkeypatch):
+    """What the deletion tells is read under the room's turn and the channel's lock: a group call started while the
+    deletion waits goes with the channel, and its people are told it ended, as a normal end tells them; someone added
+    to the channel meanwhile is told the channel is gone. Mutations: the call or the people read before the wait:
+    caught."""
+    from types import SimpleNamespace
+    from app.api import rooms_router
+    from app.core import chat_settings as cs
+    from app.core import group_calls as gc
+    w = deal
+    real = cs.value
+    monkeypatch.setattr(cs, "value", lambda key: True if key in (cs.CALLS, cs.GROUP_CALLS) else real(key))
+    _add(w, w.rid, w.ada, w.olga)
+    cid = _channel(w, w.rid, w.ada, "Plans", people=[w.bob])
+    sent = _frames(monkeypatch)
+    monkeypatch.setattr(rooms_router, "_charge", lambda *a, **k: None)
+    monkeypatch.setattr(rooms_router, "_audit", lambda *a, **k: None)
+    started = []
+
+    def meanwhile(s):
+        started.append(gc.start(s, _me(s, w.bob), cid, "audio", "tabbobbAAAAAAAAA").call.id)
+        R.add_to_channel(s, _me(s, w.ada), w.rid, cid, [w.olga])
+    fired = _meanwhile(monkeypatch, w, meanwhile)
+    request = SimpleNamespace(headers={}, state=SimpleNamespace(), cookies={}, client=None)
+    with w.factory() as db:
+        rooms_router.delete_channel(str(w.rid), str(cid), request, current_user=_signed(db, w.ada), db=db)
+    assert fired and started
+    with w.factory() as db:
+        assert db.get(m.ChatGroupCall, started[0]) is None              # deleted with the channel
+    ended = [f["event"] for f in sent if f["event"].get("type") == "group_call"]
+    assert [(e["owner_user_id"], e["call_event"], e["call_id"]) for e in ended if e["owner_user_id"] == str(w.bob)] == [
+        (str(w.bob), "ended", str(started[0]))]
+    told = {f["event"]["owner_user_id"] for f in sent if f["event"].get("chat_event") == "members"}
+    assert {str(w.bob), str(w.olga)} <= told
+
+
 def test_a_rooms_group_call_frames_reach_only_sessions_with_the_second_factor(deal, monkeypatch):
     """A group call in the channel of a room that asks for a second factor: its start, its people's comings and
     goings, its setup messages and its end reach a member's session only with a second factor, from a route and

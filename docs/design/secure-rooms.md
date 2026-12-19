@@ -141,8 +141,13 @@ from the start.
 A channel is the chat's own conversation view, with everything the chat has, except:
 
 - no attachments: a channel's files are its vault (section 6);
-- no calls yet;
+- group calls as a group conversation has them (a preview, off unless an administrator turns them on);
 - its name and people are changed in the room, not with a group's controls.
+
+Deleting a channel (the room's admins) deletes what was written in it, its vault and a group call going on in it. What
+the deletion tells is read under the room's turn and the channel's lock, as it is made: the call's people are told it
+ended, as when a call ends, even for a call started while the deletion waited, and someone added meanwhile is told the
+channel is gone.
 
 A channel never appears in the Chats list, and someone from outside sees no people search, presence or contacts:
 only the members of the room they are looking at.

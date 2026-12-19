@@ -11,7 +11,10 @@
     through, the other is refused, in either order. The first holds the person's turn (an advisory lock) with its
     call written until the second is seen waiting for it; the second then finds the first call and is refused;
   * a tab back to a place gone silent while its person starts a call elsewhere: one call, in either order (the old
-    tab's place ends, or the new call is refused). Without the turn both went through.
+    tab's place ends, or the new call is refused). Without the turn both went through;
+  * a room's channel deleted while a group call is being started in it: the deletion waits for the channel's lock the
+    start holds, then sees the call it deletes with the channel, so its people can be told it ended. Read before
+    that lock, the call was not there yet, went with the channel all the same, and nobody was told.
 
 Each race fails the same way if the second request is never seen waiting: it is let through to take its place, and
 the counts show what it did. Run as processes of their own, as two web workers would.
@@ -144,12 +147,17 @@ _RUN = textwrap.dedent('''
     initialize_runtime(interactive=False)
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
-    from app.core import calls, chat, group_calls
+    from app.core import calls, chat, group_calls, rooms
     from app.core import chat_settings as cs
     from app.core import models as m
+    from app.core import room_settings as rs
     # Calls and group calls are off until an administrator turns them on: on here, as an administrator would have.
     _value = cs.value
     cs.value = lambda key: True if key in (cs.CALLS, cs.GROUP_CALLS) else _value(key)
+    # Secure rooms likewise, and whoever makes one here was given the permission to.
+    _room_value = rs.value
+    rs.value = lambda key: True if key == rs.ENABLED else _room_value(key)
+    rooms.creation_refusal = lambda db, me: None
     # The server has been up for long: a place silent for a while is silent, not one heard of before a start.
     import datetime
     group_calls.mark_started(datetime.datetime(2000, 1, 1))
@@ -177,6 +185,16 @@ _RUN = textwrap.dedent('''
         elif action == "alive":
             j = group_calls.alive(db, user, uuid.UUID(arg), device)
             out = {{"gone": [[str(u), d] for u, d in j.gone], "ended": j.ended_now}}
+        elif action == "room":
+            room = rooms.create(db, user, "Deal room")
+            rooms.add_member(db, user, room.id, uuid.UUID(arg))
+            conv = rooms.create_channel(db, user, room.id, "Plans", people=[arg])
+            out = {{"room": str(room.id), "channel": str(conv.id)}}
+        elif action == "delete":
+            room_id, channel_id = arg.split(":")
+            gone = rooms.delete_channel(db, user, room_id, channel_id)
+            out = {{"call": str(gone.call[0].id) if gone.call else None,
+                   "told": sorted(str(u) for u in gone.call[2]) if gone.call else []}}
         else:
             j = group_calls.join(db, user, uuid.UUID(arg), device)
             out = {{"call": str(j.call.id), "created": j.created}}
@@ -352,3 +370,29 @@ def test_a_tab_back_to_a_silent_place_while_its_person_starts_another_call_leave
         assert a["created"] is True and places == [there]
         assert b == {"gone": [[str(ann), "tab-" + ann.hex[:8]]], "ended": True}
     assert how == "waiting"
+
+
+@pytest.mark.docker
+def test_a_channel_deleted_while_a_group_call_starts_in_it_sees_the_call_it_deletes(pg_url, tmp_path):
+    """bob starts a group call in a room's channel and holds, his call written and the channel's lock held; ada, the
+    room's admin, deletes the channel meanwhile. The deletion takes the room's turn, waits for the channel's lock,
+    and once the call is committed reads it: the call it deletes with the channel, and the people to tell it ended.
+    Mutation: the call read before the channel's lock: caught (none seen, as before)."""
+    engine = create_engine(pg_url)
+    with engine.begin() as c:
+        ada, bob = _people(c, "ada", "bob")
+    made = _run(pg_url, tmp_path, "room", ada, bob)
+    start = ("gstart", bob, made["channel"], "tab-bob-" + bob.hex[:6])
+    delete = ("delete", ada, made["room"] + ":" + made["channel"], "tab-ada-" + ada.hex[:6])
+    a, b, how = _race(pg_url, tmp_path, start, delete, _ROW_WAIT)
+    with engine.begin() as c:
+        left = c.execute(text("SELECT count(*) FROM chat_group_calls WHERE conversation_id = :c"),
+                         {"c": made["channel"]}).scalar()
+        channel = c.execute(text("SELECT count(*) FROM chat_conversations WHERE id = :c"),
+                            {"c": made["channel"]}).scalar()
+    engine.dispose()
+    assert a["created"] is True
+    assert b["call"] == a["call"]                                        # the call it deleted, seen
+    assert str(bob) in b["told"] and str(ada) in b["told"]
+    assert left == 0 and channel == 0                                    # gone with the channel
+    assert how == "waiting"                                              # the interleaving was forced

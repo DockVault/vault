@@ -546,19 +546,19 @@ def delete_channel(room_id: str, channel_id: str, request: Request, current_user
     try:
         _room, _mine, conv = rooms.find_channel(db, current_user, room_id, channel_id)
         conv_id = conv.id
-        people = rooms.channel_member_ids(db, conv_id)
-        from app.core import chat, group_calls
-        in_call = group_calls.going_on(db, conv_id)         # deleted with the channel
-        # Whether the room asks for a second factor, as it stood under the room's turn, never as read before the
-        # wait for it: a rule turned on meanwhile holds the frames below from sessions without one.
-        guarded = rooms.delete_channel(db, current_user, room_id, channel_id)
+        # The room's rule, the channel's people and its group call, as they stood under the room's turn and the
+        # channel's lock, never as read before the wait for them: a rule turned on meanwhile holds the frames below
+        # from sessions without one, and someone added or a call started meanwhile is told too.
+        gone = rooms.delete_channel(db, current_user, room_id, channel_id)
     except rooms.RoomError as exc:
         _raise(exc)
     _audit(db, request, current_user, "room_channel_deleted", resource_id=room_id,
            details={"conversation_id": str(conv_id)})
-    chat.nudge([str(p) for p in people], conv_id, "members", actor=current_user.id, second_factor=guarded)
+    from app.core import chat
+    chat.nudge([str(p) for p in gone.people], conv_id, "members", actor=current_user.id,
+               second_factor=gone.second_factor)
     from app.api import chat_router
-    chat_router.group_call_deleted(db, in_call, request=request, second_factor=guarded)
+    chat_router.group_call_deleted(db, gone.call, request=request, second_factor=gone.second_factor)
     return {"deleted": True}
 
 

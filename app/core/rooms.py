@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from typing import Optional
+from typing import NamedTuple, Optional
 
 from app.core import room_settings as rs
 
@@ -1083,26 +1083,40 @@ def remove_from_channel(db, me, room_id, channel_id, user_id) -> bool:
     return leaving
 
 
-def delete_channel(db, me, room_id, channel_id) -> bool:
+class ChannelGone(NamedTuple):
+    """What the frames telling of a channel's deletion need, read as it was deleted: whether the room asks for a second
+    factor, the channel's people, and the group call deleted with it (group_calls.going_on), or None."""
+    second_factor: bool
+    people: list
+    call: object
+
+
+def delete_channel(db, me, room_id, channel_id) -> ChannelGone:
     """Delete a private channel and what was written in it (the room's admins). General stays while the room does.
-    Returns whether the room asks for a second factor, read under the room's turn (as its change is: a change that
-    waited is seen), so the frames that tell of the deletion reach only the sessions the room reaches."""
+    What the frames telling of it need is read under the room's turn and the channel's lock, as the deletion is made:
+    a change that waited for either is seen (the room's rule, someone added, a group call started meanwhile, which goes
+    with the channel), so the frames reach the sessions the room reaches and everyone the channel had."""
+    from app.core import chat, group_calls
     room, mine, conv = _hold_channel(db, me, room_id, channel_id)
     _need_admin(mine, me)
     _writable(room)
     if conv.channel == GENERAL:
         raise RoomError(409, "General stays while the room does.")
     asks = bool(room.require_second_factor)
+    # The channel's lock, after the room's turn (as adding people takes them): a group call starts under it, so one
+    # started meanwhile is seen here, and none starts until the channel is gone.
+    chat._lock(db, conv.id)
+    gone = ChannelGone(asks, channel_member_ids(db, conv.id), group_calls.going_on(db, conv.id))
     from app.core.models import Vault
     files = db.query(Vault).filter(Vault.channel_id == conv.id).all()
     # The channel's files go with it, in the same transaction, under the room's turn held to the commit: a vault
     # asked for meanwhile waits, and finds no channel. A legal hold refuses, as for any vault.
-    gone = _delete_vault_rows(db, me, files)
+    removed = _delete_vault_rows(db, me, files)
     conv = db.get(type(conv), conv.id)
     db.delete(conv)
     db.commit()
-    _remove_vault_dirs(db, gone)
-    return asks
+    _remove_vault_dirs(db, removed)
+    return gone
 
 
 def channel_member_ids(db, conv_id) -> list:

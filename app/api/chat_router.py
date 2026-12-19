@@ -813,10 +813,11 @@ def group_calls_member_gone(db, user_id, *, conversations=None, room_id=None, re
 
 
 def group_call_deleted(db, gone, request=None, *, second_factor=True) -> None:
-    """After a room's channel was deleted with a group call going on in it (``gone``: group_calls.going_on, read before
-    the delete, which took the call and its places with it): each place and the call's end are recorded as the
-    server's, and the members it had are told it ended, so their pages close it now; ``second_factor``: whether the
-    channel asked for a second factor (chat.asks_second_factor, read before the delete). Best-effort."""
+    """After a room's channel was deleted with a group call going on in it (``gone``: group_calls.going_on, read by
+    rooms.delete_channel under the room's turn and the channel's lock, as the delete that took the call and its places
+    with it was made): each place and the call's end are recorded as the server's, and the members it had are told it
+    ended, so their pages close it now; ``second_factor``: whether the room asked for a second factor, read there too.
+    Best-effort."""
     if gone is None:
         return
     from datetime import datetime
