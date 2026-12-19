@@ -52,6 +52,31 @@ def test_where_stored_bytes_are_not_counted_the_policy_says_nothing_of_storage(p
     assert got["tags"] and "storage" not in got, got
 
 
+def test_an_administrator_whose_uploads_are_held_to_the_limit_is_told_it(people, monkeypatch):
+    """The administration served on demand (here, by this process): the administrator acts as one in the request,
+    yet their uploads stop at their storage limit, which the exemption where they sign in decides (none on demand).
+    The notice follows the refusal: it is shown."""
+    from app.core import surfaces
+    _personal_links(people.w, monkeypatch, people.ada)
+    monkeypatch.setattr(surfaces, "_declared", surfaces.ADMIN)
+    assert _policy(people.w, people.ada)["storage"] == {"left_bytes": GIB, "limit_bytes": GIB}
+
+
+def test_an_administrator_exempt_where_they_sign_in_is_told_nothing(people, monkeypatch):
+    """The administration served at the vault's address (combined), the request from outside its network: the
+    administrator does not act as one in it, yet their uploads are exempt from the limit. The notice promises no
+    refusal that never comes."""
+    from app.core import admin_access
+    from app.core.config import settings
+    monkeypatch.setattr(api, "_enforce_step_up", lambda *a, **k: None)
+    monkeypatch.setattr(settings, "admin_surface", "combined")
+    _settings(people.w, public_receivers_enabled=True, storage_counts_stored_bytes=True)
+    _receiver_tag(people.w)
+    monkeypatch.setattr(admin_access, "request_refused", lambda: True)
+    got = _policy(people.w, people.ada)
+    assert got["tags"] and "storage" not in got, got
+
+
 def test_an_upload_past_what_is_left_is_refused_and_leaves_nothing(people, monkeypatch):
     """What the notice says: with the person's vault holding all but 10 bytes of the 1 GiB, a file of 11 bytes into
     the link's vault is refused for the owner's storage, and neither a row nor a file of it is left."""

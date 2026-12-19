@@ -20025,10 +20025,12 @@ def _link_storage_notice(db: Session, owner: User) -> Optional[dict]:
     storage limit counts stored bytes: account_limits.Limits.stored_limit). None where it does not (the link's own
     total is the bound there), for an administrator's exemption, and for a temporary credential, which is told none
     of its owner's numbers. An upload that would go past it is refused as its row is written
-    (VaultService._claim_room), and nothing of it is kept (_give_up removes what was written)."""
+    (VaultService._claim_room), and nothing of it is kept (_give_up removes what was written). The exemption is
+    decided as that refusal decides it: the owner's where they sign in (account_limits.exempt_where_they_sign_in),
+    never the request's, so the notice is shown exactly where the refusal applies."""
     if account_limits.temporary(owner):
         return None
-    limits = account_limits.effective_limits(db, owner)
+    limits = account_limits.effective_limits(db, owner, exempt=account_limits.exempt_where_they_sign_in(owner))
     if limits.stored_limit is None:
         return None
     stored, given = account_limits.owned_room(db, owner.id)
