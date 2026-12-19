@@ -401,6 +401,40 @@ def test_a_reference_opens_only_from_a_message_its_reader_still_sees(channel):
     assert (opened["available"], opened["file_id"]) == (True, str(w.terms))
 
 
+def test_a_reference_outside_its_channels_reach_is_out_of_reach_on_the_list_and_when_opened(channel):
+    """Rows no message could have written (a sent message points only into its own channel's vault or a room-wide
+    vault of its room), written by hand: one into another channel's vault of the same room, one into another room's
+    vault. Their reader reaches both vaults, yet each is out of reach, saying nothing of where it is; a row into the
+    channel's own vault, beside them, opens."""
+    w = channel
+    board = _channel(w, w.rid, w.ada, name="Board", people=[w.bob])
+    board_vault, _ = _channel_vault(w, w.rid, w.ada, board)
+    elsewhere = _room(w, name="Other deal")
+    elsewhere_vault = _vault_of(w, elsewhere, w.ada)
+    picks = [(board_vault, _file(w, board_vault, "minutes.pdf")),
+             (elsewhere_vault, _file(w, elsewhere_vault, "other.pdf")), (w.cvault, w.deck)]
+    with w.factory() as db:
+        mid = chat.post(db, _me(db, w.ada), w.cid, "three").message.id
+        ids = []
+        for pos, (vault, fid) in enumerate(picks):
+            aid = uuid.uuid4()
+            row = m.ChatAttachment(id=aid, message_id=mid, holder_id=w.ada, vault_id=vault, file_id=fid,
+                                   sent_file_id=fid, size_bytes=5, state="ref", position=pos)
+            row.enc_meta = chat._meta(aid, chat.Source(vault, fid, f"{pos}.pdf", "application/pdf", 5))
+            db.add(row)
+            ids.append(aid)
+        db.commit()
+    for vault, fid in picks[:2]:                                    # ada reaches both vaults herself
+        with w.factory() as db:
+            assert R.vault_powers(db, _me(db, w.ada), db.get(m.Vault, vault))["read"]
+    cards = _cards(w, w.ada, w.cid, mid)
+    assert [(c["available"], c["gone"], c["vault_id"], c["file_id"]) for c in cards] == [
+        (False, False, None, None), (False, False, None, None), (True, False, str(w.cvault), str(w.deck))]
+    opened = [_open(w, w.ada, aid) for aid in ids]
+    assert [(o["available"], o["gone"], o["vault_id"], o["file_id"]) for o in opened] == [
+        (False, False, None, None), (False, False, None, None), (True, False, str(w.cvault), str(w.deck))]
+
+
 def test_a_reference_says_where_its_file_is_now(channel, monkeypatch):
     """Moved to a folder of its vault: still there, in that folder. Moved to another vault of the room (a copy there,
     this one deleted), deleted or expired: gone, saying nothing of where it is."""

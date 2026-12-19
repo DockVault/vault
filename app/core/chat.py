@@ -1311,8 +1311,7 @@ def _check_refs(db, me, conv, files) -> list:
             continue
         if vault_id not in readable:
             vault = db.query(Vault).filter(Vault.id == vault_id).first()
-            fits = (vault is not None and vault.is_active and vault.room_id == conv.room_id
-                    and (vault.channel_id is None or vault.channel_id == conv.id))
+            fits = vault is not None and vault.is_active and _in_channels_reach(vault, conv.id, conv.room_id)
             powers = rooms.vault_powers(db, me, vault) if fits else None
             readable[vault_id] = bool(powers and powers.get("read"))
         if not readable[vault_id]:
@@ -1335,6 +1334,13 @@ def _check_refs(db, me, conv, files) -> list:
         out.append(Source(vault_id, file_id, f.original_name or f.name or "file", f.mime_type,
                           int(f.size_bytes or 0)))
     return out
+
+
+def _in_channels_reach(vault, conversation_id, room_id) -> bool:
+    """Whether ``vault`` is one a message of the channel ``conversation_id`` (of room ``room_id``) may point into: a
+    vault of the same room, room-wide or the channel's own."""
+    return (vault is not None and room_id is not None and vault.room_id == room_id
+            and (vault.channel_id is None or vault.channel_id == conversation_id))
 
 
 def _write_ref_rows(db, me, msg, sources) -> None:
@@ -1621,13 +1627,17 @@ def _attachments_for(db, me, message_ids) -> dict:
     vaults = {v.id: v for v in db.query(Vault).filter(Vault.id.in_(vault_ids)).all()} if vault_ids else {}
     powers = {vid: rooms.vault_powers(db, me, vault) for vid, vault in vaults.items()}
     downloads = bool(powers) and _may_download_files(db, me)
+    # Each reference only in the reach of its own channel (as _check_refs wrote it): any other is out of reach.
+    homes = {r[0]: (r[1], r[2]) for r in db.query(ChatMessage.id, ChatConversation.id, ChatConversation.room_id)
+             .join(ChatConversation, ChatConversation.id == ChatMessage.conversation_id)
+             .filter(ChatMessage.id.in_({a.message_id for a, _ in rows if a.vault_id in powers}))} if powers else {}
     for a, written in rows:
         item = attachment_dict(a, written=written, now=now, me_id=me.id)
         if a.file_id in expired:
             _out_of_reach(item, gone=True)
         elif a.state == "ref" and item["available"]:
             power = powers.get(a.vault_id)
-            if not (power and power.get("read")):
+            if not (power and power.get("read") and _in_channels_reach(vaults[a.vault_id], *homes[a.message_id])):
                 _out_of_reach(item, gone=False)
             else:
                 item["can_download"] = bool(power.get("download")) and downloads
@@ -1794,7 +1804,7 @@ def _open_reference(db, me, row) -> dict:
     if f is None or file_expiry.is_expired(f):
         return _out_of_reach(out, gone=True)
     vault = db.query(Vault).filter(Vault.id == f.vault_id).first()
-    powers = rooms.vault_powers(db, me, vault) if vault is not None and vault.room_id == conv.room_id else None
+    powers = rooms.vault_powers(db, me, vault) if _in_channels_reach(vault, conv.id, conv.room_id) else None
     if not (powers and powers.get("read")):
         return _out_of_reach(out, gone=False)
     folder_name = None
