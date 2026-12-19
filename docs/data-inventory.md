@@ -1115,9 +1115,11 @@ Chats and each person's main vault:
   room is handed to the account for 14 days after it: whoever set the password could have signed in as the person and
   changed it, and whoever made the promotion may hold the link that chooses the next one. At the first start of 0.40.0
   it is filled once for the accounts there already, from the audit log, or with the time of the upgrade when audit
-  rows of the 14 days before it may have been deleted (a time only, nothing of the password). A password someone else
-  set that the person replaced while an earlier release ran (after the host's operator went back to one) is not
-  recorded: that release knows no such column. It goes with the account.
+  rows of the 14 days before it may have been deleted (a time only, nothing of the password). The audit rows read are
+  written after the change they record is committed, and not at all when that write fails: the time of the upgrade
+  covers rows that may have been deleted, not a row never written. A password someone else set that the person
+  replaced while an earlier release ran (after the host's operator went back to one) is not recorded: that release
+  knows no such column. It goes with the account.
 - The call relay (optional, `CALL_TURN_URLS`): it forwards a call's encrypted packets when the two browsers cannot
   reach each other. It sees the two network addresses and how much was sent, never the content, and its credentials
   are made for each person and expire (`CALL_TURN_TTL_SECONDS`). The relay this repository runs

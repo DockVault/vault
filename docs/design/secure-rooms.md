@@ -81,20 +81,24 @@ Rules that hold whatever the table says:
   more than 14 days before it, is not refused, and the person and the administrators are told of each such link. These
   rules also miss a password someone else set that the person replaced while an earlier release ran: that release
   records no end (only the host's operator can go back to one, and while the vault holds rooms an earlier release
-  starts only once they set ALLOW_START_ON_NEWER_DATA; with none, nothing asks). The control for those is the
-  hand-over's own record: the room's General channel names the new admin, the audit row names the administrator, and
-  the vault's other active administrators are told in the app who handed a room over and to whom (not the room's name,
-  which is sealed at rest). The administrator does not join the room and reads nothing of it; one who chooses
-  themselves is refused and told that reading a room needs an approved compliance case that names it (section 7). A
-  hand-over is confirmed as a step of compliance access is: the administrator's password and a TOTP code, a recovery
-  code or a passkey, every time, never an email code (an administrator with none of them sets one up first); it is
-  written in the audit log (`room_handed_over`, a warning among the administration rows, which the size cap never
-  deletes and retention keeps at least a year by default) and said in the room's General channel, naming the new
-  admin. A closed room is not handed over: what it holds is read through a compliance case that names it, and it is
-  erased when its keeping time ends. A hand-over shows the administrators one fact of the room's people: whether the
-  person it went to was in it, as the count of people in it grows by one when they were not. Builds before the first
-  release that had rooms let an administrator make themselves a room's admin instead (`room_taken_over`); such audit
-  rows and channel lines still read.
+  starts only once they set ALLOW_START_ON_NEWER_DATA; with none, nothing asks). Nor, at the upgrade to 0.40.0, the
+  end of such a password that the audit log should show and does not: the rows the upgrade reads are written after the
+  change they record is committed, and not at all when that write fails, and its fallback (when rows of the 14 days
+  before it may have been deleted, every account whose password is its own and can be typed waits 14 days from the
+  upgrade) covers rows deleted, not a row never written. The control for those is the hand-over's own record: the
+  room's General channel names the new admin, the audit row names the administrator, and the vault's other active
+  administrators are told in the app who handed a room over and to whom (not the room's name, which is sealed at
+  rest). The administrator does not join the room and reads nothing of it; one who chooses themselves is refused and
+  told that reading a room needs an approved compliance case that names it (section 7). A hand-over is confirmed as a
+  step of compliance access is: the administrator's password and a TOTP code, a recovery code or a passkey, every
+  time, never an email code (an administrator with none of them sets one up first); it is written in the audit log
+  (`room_handed_over`, a warning among the administration rows, which the size cap never deletes and retention keeps
+  at least a year by default) and said in the room's General channel, naming the new admin. A closed room is not
+  handed over: what it holds is read through a compliance case that names it, and it is erased when its keeping time
+  ends. A hand-over shows the administrators one fact of the room's people: whether the person it went to was in it,
+  as the count of people in it grows by one when they were not. Builds before the first release that had rooms let an
+  administrator make themselves a room's admin instead (`room_taken_over`); such audit rows and channel lines still
+  read.
 
 ## 3. Who may come in
 
