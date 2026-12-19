@@ -6929,10 +6929,16 @@ def _reset_pepper() -> str:
 
 def _resolve_reset_user(db: Session, identifier: str):
     """The ACTIVE account a forgot-password request names, or None: by its username, else (an identifier with an "@")
-    by its address, each found as a sign-in finds it (app/core/username_identity.py find_user_by_username, its letters
-    A to Z in any case and none of two accounts that differ only in case; app/core/email_identity.py
-    find_user_by_email_as_typed). So a name means the same account at the reset as at the sign-in, and a link never
-    goes to whichever of such a pair the database returns first."""
+    by its address, each with the sign-in's own finder (app/core/username_identity.py find_user_by_username, its
+    letters A to Z in any case and none of two accounts that differ only in case; app/core/email_identity.py
+    find_user_by_email_as_typed). So the link never goes to one of such a pair that the sign-in would refuse, nor to
+    whichever of them the database returns first.
+
+    It is not the sign-in's lookup in every other way: the identifier is trimmed, and an identifier with an "@" is
+    looked up by address whatever the sign-in method (also where people sign in by username only), so an address
+    or a name typed with a space reaches an account here that the same text would not reach at the sign-in. That
+    tells nothing and takes nothing: the answer is always the same, and the link goes only where that account's
+    forgot-password links always go (_self_service_reset_destination)."""
     ident = (identifier or "").strip()
     if not ident:
         return None
