@@ -4020,9 +4020,10 @@ def _create_in_turn(db: Session, owner: User, size: int, vault_type: str = "stan
     for any vault, unless ``reserves`` is False (a link's vault where stored bytes count, which sets nothing aside from
     its owner's storage: account_limits.unreserved; the caller holds its size to the storage limit). ``with_vault``:
     more to write with the vault, in the same transaction, after the grant (an upload link's row, so its vault never
-    stands without it). ``link_cap`` (an upload link's create): the owner's live links are counted again under the turn
-    against it (409, as the early answer), so two creates at once cannot together pass the cap on active links: the
-    second counts the first's row, written in the same transaction as its vault.
+    stands without it). ``link_cap`` (an upload link's create, the cap on active links the early answer asked): under
+    the turn the cap is read again, as the settings hold it now, and the owner's live links are counted again against
+    it (409, as the early answer), so two creates at once cannot together pass the cap: the second counts the first's
+    row, written in the same transaction as its vault; and a cap an administrator lowered meanwhile is the one asked.
 
     For a zero-knowledge vault (``vault_type``) the recheck also reads again, under the turn, whether the owner's
     account still includes zero-knowledge vaults (400, as _resolve_vault_type_for_create): a change of it takes the
@@ -4035,9 +4036,11 @@ def _create_in_turn(db: Session, owner: User, size: int, vault_type: str = "stan
                                                      past=not counted)
         if refusal:
             raise HTTPException(status_code=409, detail=refusal)
-        if link_cap is not None and _receiver_active_count(db, owner.id) >= link_cap:
-            db.rollback()
-            raise HTTPException(status_code=409, detail=_link_cap_refusal(link_cap))
+        if link_cap is not None:
+            cap_now = receiver_policy.public_receiver_user_cap(settings_store.fresh_global_settings(db))
+            if _receiver_active_count(db, owner.id) >= cap_now:
+                db.rollback()
+                raise HTTPException(status_code=409, detail=_link_cap_refusal(cap_now))
         if vault_type == "zero_knowledge" and not account_limits.recheck_entitled(db, owner,
                                                                                   account_limits.ZERO_KNOWLEDGE):
             db.rollback()
