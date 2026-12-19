@@ -971,6 +971,17 @@ def _sharing(w, who, call_id):
     return _view(w, who, call_id)["sharing"]
 
 
+def _shown(w, call_id, who=None):
+    """Whether any place of ``call_id`` (of ``who`` only, when given), ended or not, is still kept as showing a
+    screen."""
+    with w.engine.begin() as c:
+        t = w.md.tables["chat_group_call_participants"]
+        q = t.select().where(t.c.call_id == call_id, t.c.sharing_at.isnot(None))
+        if who is not None:
+            q = q.where(t.c.user_id == who)
+        return bool(c.execute(q).fetchall())
+
+
 def _username(w, who):
     with _db(w) as db:
         return db.get(m.User, who).username
@@ -1040,16 +1051,13 @@ def _ended_by(w, call_id, how):
         with _db(w) as db:
             gc.alive(db, _me(db, w.cy), call_id, tab(str(w.cy)[:4]), sharing=False)
             db.commit()
-    elif how == "the call ends":
-        for who in (w.ada, w.bob, w.cy):
-            _leave(w, who, call_id)
-        call_id, _, _ = _start(w, w.bob, w.gid)
-        _join(w, w.cy, call_id)
+    elif how == "joins again from the same tab":
+        _join(w, w.cy, call_id)                                  # a leave lost on the way: the page begins again
     return call_id
 
 
 @pytest.mark.parametrize("how", ["leaves", "moves", "goes silent", "is removed", "is suspended",
-                                 "says so when alive", "the call ends"])
+                                 "says so when alive", "joins again from the same tab"])
 def test_a_shown_screen_ends_with_the_place(team, how):
     w = team
     call_id, _, _ = _start(w, w.ada, w.gid)
@@ -1061,6 +1069,56 @@ def test_a_shown_screen_ends_with_the_place(team, how):
     assert _sharing(w, w.bob, call_id) is None, how
     _share(w, w.bob, call_id)
     assert _sharing(w, w.bob, call_id) == str(w.bob), how
+    # Once the call is looked at again, nothing kept says cy shows her screen: the place she showed it from ended
+    # (its record keeps no time the screen was shown from), or shows none now.
+    _alive(w, w.ada, call_id)
+    assert not _shown(w, call_id, w.cy), how
+
+
+def test_a_shown_screen_ends_with_the_call(team):
+    """Everyone goes silent while cy shows her screen; the pruner ends the call. Its record shows nobody showing a
+    screen, and none of its places keeps a time a screen was shown from."""
+    w = team
+    call_id, _, _ = _start(w, w.ada, w.gid)
+    _join(w, w.bob, call_id)
+    _join(w, w.cy, call_id)
+    _share(w, w.cy, call_id)
+    with w.engine.begin() as c:
+        t = w.md.tables["chat_group_calls"]
+        c.execute(t.update().values(created_at=datetime.utcnow() - timedelta(minutes=30)))
+    _age_places(w, call_id, seconds=gc.ABANDONED_SECONDS + 5)
+    with _db(w) as db:
+        assert gc.end_abandoned(db, datetime.utcnow()) == 1
+    with _db(w) as db:
+        call = db.get(m.ChatGroupCall, call_id)
+        assert call.state == gc.ENDED
+        assert gc.call_dict(db, call, w.ada)["sharing"] is None
+    assert not _shown(w, call_id)
+
+
+def test_a_place_taken_up_again_after_it_went_silent_shows_no_screen_until_asked_again(team):
+    """cy shows her screen, then her tab cannot reach the server for a minute. Meanwhile her place does not count,
+    and bob begins showing his. Her tab is heard from again (it says it still shows one): her place is taken up, but
+    shows no screen, so the call has one person showing a screen, bob; her page asks again, and is told it is bob's
+    turn. Had bob not begun, she would be let through again."""
+    w = team
+    call_id, _, _ = _start(w, w.ada, w.gid)
+    _join(w, w.bob, call_id)
+    _join(w, w.cy, call_id)
+    _share(w, w.cy, call_id)
+    _age_places(w, call_id, who=w.cy, seconds=gc.STALE_SECONDS + 5)
+    _share(w, w.bob, call_id)
+    with _db(w) as db:
+        out = gc.alive(db, _me(db, w.cy), call_id, tab(str(w.cy)[:4]), sharing=True)
+        db.commit()
+    assert not out.gone and str(w.cy) in _in(w, call_id)
+    assert _sharing(w, w.ada, call_id) == str(w.bob)
+    assert not _shown(w, call_id, w.cy)
+    status, detail = _status(_share, w, w.cy, call_id)
+    assert status == 409 and detail == gc.sharing_taken(_username(w, w.bob))
+    _share(w, w.bob, call_id, on=False)
+    _share(w, w.cy, call_id)
+    assert _sharing(w, w.ada, call_id) == str(w.cy)
 
 
 def test_a_member_who_may_message_none_of_the_others_may_still_start_a_group_call(team, monkeypatch):

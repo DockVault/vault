@@ -251,6 +251,7 @@ def _sweep_why(db, call, now, *, end_empty: bool = True) -> tuple:
         silent = _stale(place, now)
         if silent or str(place.user_id) not in members:
             place.left_at = min(place.seen_at, now) if silent else now
+            place.sharing_at = None             # a screen shown ends with the place
             gone.append((place.user_id, place.device))
             taken = taken or not silent
     if end_empty and call.state == ACTIVE and not _live_places(db, call.id):
@@ -398,8 +399,10 @@ def _take_place(db, me, call, device, now) -> tuple:
         old = place.device
         for extra in mine[1:]:
             extra.left_at = now
-        if old != device:
-            place.sharing_at = None             # the screen was shown from the tab the place moves from
+            extra.sharing_at = None
+        # A join never comes from a page showing a screen: from another tab the screen was shown from the tab the place
+        # moves from, and from the same tab (its leave lost on the way) the page begins the call again with none.
+        place.sharing_at = None
         place.device = device
         place.seen_at = now
         return (old if old != device else None), gone
@@ -529,6 +532,7 @@ def _leave_locked(db, me, call, device, now, *, sweep: bool = True) -> Left:
     for place in _live_places(db, call.id):
         if str(place.user_id) == str(me.id) and (device is None or place.device == device):
             place.left_at = now
+            place.sharing_at = None
             left = True
     if call.state == ACTIVE and not _live_places(db, call.id):
         call.state = ENDED
@@ -585,13 +589,15 @@ def alive(db, me, call_id, device: str, *, sharing: Optional[bool] = None) -> Le
         # taken for silent, here or in the other calls.
         _heard(now, max((p.seen_at for p in _live_places(db, call.id)), default=None), tab=False)
     for place in mine:
-        if (now - place.seen_at > timedelta(seconds=STALE_SECONDS)
-                and (not late or _went_into_another_call(db, me, now, but_call=call.id, since=place.seen_at))):
+        silent = now - place.seen_at > timedelta(seconds=STALE_SECONDS)
+        if silent and (not late or _went_into_another_call(db, me, now, but_call=call.id, since=place.seen_at)):
             # Gone silent, and into another call meanwhile: not heard from here, it ends as any silent place (below,
             # or once no place is spared for silent any more).
             continue
         place.seen_at = now
-        if sharing is False or not cs.value(cs.CALL_SCREEN):
+        # A place taken up again after it was silent shows no screen: while it did not count, someone else may have
+        # begun showing theirs. A page still showing one asks again (its next word), under the one-at-a-time check.
+        if silent or sharing is False or not cs.value(cs.CALL_SCREEN):
             place.sharing_at = None
     gone, taken = _sweep_why(db, call, now)
     return Left(call, False, was == ACTIVE and call.state == ENDED, tuple(gone), taken=taken)

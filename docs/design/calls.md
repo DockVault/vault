@@ -227,7 +227,7 @@ with the chat's messages (`chat_retention_days`). Never the content. See `docs/d
 
 `chat_group_calls` and `chat_group_call_participants`: a group call (its conversation, who started it, audio or
 video, when it began and ended) and each person's place in it (their tab name, when they joined, were last heard
-from and left, and since when that tab showed its screen, while it did). Kept and deleted as `chat_calls`; a call
+from and left, and, only while that tab shows its screen, since when). Kept and deleted as `chat_calls`; a call
 everyone left without a word (every place silent for ten minutes) is ended by the pruner on every pass (it deletes
 nothing, so neither the chat's retention nor the hold switch stops it).
 
@@ -278,7 +278,9 @@ call's locks, so two people pressing at once cannot both show one: the second is
 screen they chose is let go. A page that already knows someone shows one says so without asking which screen. The
 share ends with the place (Leave, the tab closed, moved to another tab, silent for 45 s, its person removed or
 suspended, the call ended), when its person stops it, when the browser's own Stop ends the capture, and when the
-setting is turned off (the tab's next word that it is there learns it). Only the people in the call are told who
+setting is turned off (the tab's next word that it is there learns it); an ended place keeps no time a screen was shown
+from. A place taken up again after it went silent shows no screen until its page asks again, so someone who began
+showing theirs meanwhile keeps their turn. Only the people in the call are told who
 shows a screen. Phones watch: the button is not shown where the browser cannot capture a screen.
 
 The screen takes the camera's place on each connection rather than going beside it, so each person still sends one
