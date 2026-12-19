@@ -18,7 +18,8 @@ Real browsers, each with a fake microphone and camera:
     join waiting on the microphone can be left at once;
   * with network addresses hidden, a connection made while the settings are read again still uses the relay only;
   * with video calls turned off, a group call still connects, with sound and no picture line sent;
-  * group calls turned off during a call: the pages leave, and the call ends rather than staying open.
+  * group calls turned off during a call: the pages leave, and the call ends rather than staying open;
+  * a call that ended before its start's answer reached the page closes as the answer comes.
 """
 import json
 import time
@@ -1147,4 +1148,40 @@ def test_a_window_joining_while_another_window_of_the_same_person_joins_stays_in
     assert b2.evaluate("() => window.GroupCalls.inCall()")
     _sound_flows(a)
     _sound_flows(b2)
+    assert errors == [], errors
+
+
+def test_a_call_that_ends_before_its_starts_answer_comes_closes_at_once(browsers, trio):
+    """ada starts a group call. The vault starts it, but its answer reaches her page only after the call has ended and
+    the page was told so (as when a room's channel is deleted while a call is started in it, and the deletion's end
+    is told first). The page closes the call as the answer comes, rather than showing it until its first alive
+    request finds it gone, some 15 s later. Mutation: the end told while the answer was on its way not kept: caught."""
+    ada, bob, cyd = trio
+    title, _ = _team(trio)
+    errors = []
+    a = _page(browsers[0], ada, errors)
+    _open(a, title)
+    a.evaluate(FRAMES)
+    held = []
+
+    def hold_the_start(route):
+        if route.request.method != "POST":
+            route.continue_()
+            return
+        held.append((route, route.fetch()))
+    a.route("**/chat/conversations/*/group-call", hold_the_start)
+    a.locator(".group-call-start-btn", has_text="Start a group call").click()
+    _wait_until(a, lambda: held, "the start was never sent")
+    route, answer = held[0]
+    call_id = answer.json()["call"]["id"]
+    # Ended on the vault before the answer comes: its only person leaves (the tab the start gave the place to).
+    c = ApiClient(BASE_URL)
+    c.login(ada["_username"], ada["_password"])
+    r = c.post(f"/chat/group-calls/{call_id}/leave", json={"device": a.evaluate("() => window.GroupCalls._device")})
+    assert r.status_code in (200, 204), r.text
+    a.wait_for_function("(id) => window.__frames.some((f) => f.call_event === 'ended' && f.call_id === id)",
+                        arg=call_id, timeout=15000)
+    route.fulfill(response=answer)
+    a.wait_for_function("() => !window.GroupCalls.inCall()", timeout=5000)
+    expect(a.locator(".group-call-stage")).to_have_count(0)
     assert errors == [], errors

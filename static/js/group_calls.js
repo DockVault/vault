@@ -431,6 +431,8 @@
             camOn: false, ice: cfg.ice_servers || [], timers: [], startedAt: Date.now(), view: 'full', root: null,
             tiles: new Map(), selfTile: null, gen: Math.random(), released: new Map(), early: new Map(),
             queue: [], queueFull: false, warned: false, moves: [],
+            // The calls of this conversation told as ended while the answer was on its way.
+            ended: new Set(),
             // Network addresses hidden when the call began: every connection of this call goes through the relay,
             // whatever the settings read later say (or while they are read again).
             relayOnly: !!cfg.relay_only,
@@ -471,6 +473,15 @@
             return;
         }
         call.id = out.call.id;
+        // Ended while the answer was on its way (a room's channel deleted meanwhile ends the call started in it, and
+        // its end can be told before the start's answer comes): closed now, not when the first alive request finds
+        // the call gone.
+        if (call.ended.has(String(call.id))) {
+            finish(call);
+            G.cards.delete(call.conversationId);
+            refreshCard(call.conversationId);
+            return;
+        }
         if (Array.isArray(out.ice_servers) && out.ice_servers.length) call.ice = out.ice_servers;
         G.dismissed.delete(call.id);
         buildStage(call);
@@ -1163,10 +1174,14 @@
         // Joining, its answer not here yet. A setup message to this tab is kept until the answer gives the call's
         // id (an offer from someone who joined just after arrives first). A tab's leaving and joining told to the
         // people in the call (this tab's join has taken its place) are kept to be read against the answer's list:
-        // a leave told after the list was read is newer than it. Nothing else is replayed over the answer (it would
-        // close a fresh connection, or this tab itself); a change after the answer comes as an offer or through
-        // alive.
+        // a leave told after the list was read is newer than it. A call's end is kept too: the answer for a call
+        // that ended meanwhile closes at once. Nothing else is replayed over the answer (it would close a fresh
+        // connection, or this tab itself); a change after the answer comes as an offer or through alive.
         if (call && call.id === null && String(ev.conversation_id) === call.conversationId) {
+            if (ev.call_event === 'ended' && ev.call_id) {
+                if (call.ended.size < QUEUE_MAX) call.ended.add(String(ev.call_id));
+                return;
+            }
             if ((ev.call_event === 'left' || ev.call_event === 'joined') && ev.device && String(ev.actor_id) !== me()) {
                 if (call.moves.length >= QUEUE_MAX) call.moves.shift();
                 call.moves.push(ev);
