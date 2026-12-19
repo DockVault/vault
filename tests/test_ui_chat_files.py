@@ -326,7 +326,15 @@ def _open_panel(page: Page):
     page.locator(".chat-main .chat-vault-toggle").click()
     panel = page.locator("#chat-vault-panel")
     expect(panel).to_be_visible()
+    _settled(page)
     return panel
+
+
+def _settled(page: Page):
+    """Once the Chats page's columns have stopped moving: they change over a fifth of a second when the panel opens,
+    so a box read before then is between the two layouts."""
+    page.wait_for_function("() => [...document.querySelectorAll('.chat-shell')]"
+                           ".every(s => s.getAnimations().every(a => a.playState !== 'running'))")
 
 
 def _wait_delivered(c, cid, name):
