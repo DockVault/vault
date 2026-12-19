@@ -4,7 +4,9 @@
     its indexes, and the kept tables' check still passes; running them again changes nothing; a fresh database has
     all of it from the model;
   * the lock: a file pointed at cannot be deleted between the check and the message's commit; a file deleted there
-    anyway (a lock let go, or a Chats file, which takes none) answers as no such file, never as a server error;
+    anyway (a lock let go, or a Chats file, which takes none) answers as no such file, never as a server error; the
+    files are locked in the order of their ids, and a deadlock with a deletion that takes them in another order ends
+    the message as busy with nothing written, or ends the deletion and lets the message through;
   * what a legal hold keeps: a reference deleted with its message for everyone is kept with the file it pointed at,
     a case that covers the room's vaults and its channels opens the file (one deleted under the hold too, by the id
     the row kept), one that covers the channels alone names it and says why it is not opened, and the case's dates
@@ -18,6 +20,7 @@ import secrets
 import shutil
 import socket
 import subprocess
+import threading
 import time
 import uuid
 from datetime import datetime, timedelta
@@ -264,6 +267,114 @@ def test_a_file_deleted_between_the_check_and_the_commit_is_no_such_file(channel
     assert (refused.value.status, refused.value.detail) == (404, "No such file.")
     assert _one(w, "SELECT count(*) FROM chat_messages WHERE conversation_id = :c AND kind = 'text'", c=w.cid) == 0
     assert _rows(w) == []
+
+
+class _Run(threading.Thread):
+    """``fn`` in a thread of its own, its result or what it raised kept."""
+
+    def __init__(self, fn):
+        super().__init__(daemon=True)
+        self.fn, self.out, self.err = fn, None, None
+        self.start()
+
+    def run(self):
+        try:
+            self.out = self.fn()
+        except BaseException as exc:  # noqa: BLE001 -- handed to the test
+            self.err = exc
+
+    def done(self, timeout=60):
+        self.join(timeout)
+        assert not self.is_alive(), "still waiting: a lock was never let go"
+        if self.err is not None:
+            raise self.err
+        return self.out
+
+
+def _waiting_for_a_lock(w, run):
+    """Until a session of this database waits for a row lock (``run``'s): the interleaving is in place."""
+    for _ in range(200):
+        if _one(w, "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                   "AND wait_event_type = 'Lock'"):
+            return
+        assert run.is_alive(), "it did not wait"
+        time.sleep(0.05)
+    raise AssertionError("nothing waited for a lock")
+
+
+def _two_files(w):
+    """Two files of the channel's vault, the one with the lower id first."""
+    return sorted([_file(w, w.cvault, "one.pdf"), _file(w, w.cvault, "two.pdf")])
+
+
+def _sending(w, files, *, deadlock_timeout=None):
+    def send():
+        with w.factory() as db:
+            if deadlock_timeout:                                    # how long it waits before it looks for a cycle
+                db.execute(text(f"SET LOCAL deadlock_timeout = '{deadlock_timeout}'"))
+            posted = chat.post(db, _me(db, w.ada), w.cid, "both", files=[(w.cvault, f) for f in files])
+            return posted.made, posted.message.id
+    return _Run(send)
+
+
+def test_a_message_locks_its_files_in_the_order_of_their_ids_whatever_the_order_picked(channel):  # noqa: F811
+    """The lower id is held by a deletion: the message waits for it holding nothing of the other, which the deletion
+    then deletes at once (it does not wait). Once the deletion is committed the message finds its first file gone."""
+    w = channel
+    low, high = _two_files(w)
+    with w.engine.connect() as other:
+        other.execute(text("DELETE FROM files WHERE id = :f"), {"f": low})
+        sending = _sending(w, [high, low])
+        _waiting_for_a_lock(w, sending)
+        other.execute(text("SET LOCAL lock_timeout = '300ms'"))
+        other.execute(text("DELETE FROM files WHERE id = :f"), {"f": high})   # LockNotAvailable if it were held
+        other.commit()
+    with pytest.raises(chat.ChatError) as refused:
+        sending.done()
+    assert (refused.value.status, refused.value.detail) == (404, "No such file.")
+    assert _rows(w) == []
+
+
+def test_a_deadlock_with_a_deletion_ends_the_message_as_busy_with_nothing_written(channel):  # noqa: F811
+    """The deletion holds the higher id and then asks for the lower one, which the message holds while it waits for
+    the higher: the database ends the message (it looks for the cycle first), which is answered as busy, to try
+    again, and nothing is written; the deletion then goes through."""
+    w = channel
+    low, high = _two_files(w)
+    with w.engine.connect() as other:
+        other.execute(text("SET LOCAL deadlock_timeout = '20s'"))
+        other.execute(text("DELETE FROM files WHERE id = :f"), {"f": high})
+        sending = _sending(w, [low, high])
+        _waiting_for_a_lock(w, sending)
+        other.execute(text("DELETE FROM files WHERE id = :f"), {"f": low})    # waits until the message is ended
+        other.commit()
+    with pytest.raises(chat.ChatError) as refused:
+        sending.done()
+    assert (refused.value.status, refused.value.detail) == (503, api.BUSY_TRY_AGAIN)
+    assert _one(w, "SELECT count(*) FROM chat_messages WHERE conversation_id = :c AND kind = 'text'", c=w.cid) == 0
+    assert _rows(w) == []
+    assert _one(w, "SELECT count(*) FROM files WHERE id IN (:a, :b)", a=low, b=high) == 0
+
+
+def test_a_deadlock_that_ends_the_deletion_lets_the_message_through(channel):  # noqa: F811
+    """The same cycle, the deletion looking for it first: the deletion is ended and rolled back, and the message is
+    written pointing at both files, which are still there."""
+    w = channel
+    low, high = _two_files(w)
+    ended = []
+    with w.engine.connect() as other:
+        other.execute(text("DELETE FROM files WHERE id = :f"), {"f": high})
+        sending = _sending(w, [low, high], deadlock_timeout="20s")
+        _waiting_for_a_lock(w, sending)
+        try:
+            other.execute(text("DELETE FROM files WHERE id = :f"), {"f": low})
+        except DBAPIError as exc:
+            ended.append(type(exc.orig).__name__)
+        other.rollback()
+    made, mid = sending.done()
+    assert ended == ["DeadlockDetected"] and made
+    assert [(r.state, r.file_id) for r in _rows(w, message_id=mid)] == [("ref", low), ("ref", high)]
+    assert _one(w, "SELECT count(*) FROM files WHERE id IN (:a, :b)", a=low, b=high) == 2
 
 
 def _team(w, monkeypatch, owner, *others):

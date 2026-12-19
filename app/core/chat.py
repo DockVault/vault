@@ -76,6 +76,11 @@ FILE_NOT_FOUND = "No such file."
 FILE_GONE = "A file you picked is no longer there."
 
 
+# A lock the database did not give: a deadlock it ended here (40P01), a wait longer than a request waits (55P03).
+_LOCK_NOT_HAD = ("40P01", "55P03")
+BUSY = "The vault is busy with this right now. Try again in a moment."
+
+
 class ChatError(Exception):
     def __init__(self, status: int, detail: str):
         super().__init__(detail)
@@ -976,7 +981,7 @@ def post(db, me, conversation_id, text, *, client_id=None, reply_to=None, files=
     if not files:
         sources = []
     elif in_room:
-        sources = _check_refs(db, me, conv, files)
+        sources = _refs_or_busy(db, me, conv, files)
     else:
         sources = _check_files(db, me, conv, files, passwords or {})
     conv = _locked(db, conv.id)
@@ -1005,6 +1010,19 @@ def post(db, me, conversation_id, text, *, client_id=None, reply_to=None, files=
             raise ChatError(404, FILE_NOT_FOUND if in_room else FILE_GONE)
         raise
     return Posted(msg, conv, True, pending)
+
+
+def _refs_or_busy(db, me, conv, files) -> list:
+    """_check_refs, answered as busy (503, to try again, nothing written) when the database ended its lock on the
+    files: a deletion took them in another order (a deadlock), or held one longer than a request waits."""
+    from sqlalchemy.exc import OperationalError
+    try:
+        return _check_refs(db, me, conv, files)
+    except OperationalError as failed:
+        if getattr(getattr(failed, "orig", None), "pgcode", None) not in _LOCK_NOT_HAD:
+            raise
+        db.rollback()
+        raise ChatError(503, BUSY)
 
 
 def _a_file_went(db, sources) -> bool:
@@ -1259,7 +1277,7 @@ def _check_refs(db, me, conv, files) -> list:
     Nothing of what a copy asks (sharing turned on, the share types, who accepts files, the copies' sizes, the second
     factor a share asks) is asked: a reference gives no one anything new. Everyone who reads the channel reads its
     vault and the room-wide vaults, and a channel's vault never becomes another channel's, so an internal-only
-    channel's files never reach a channel people from outside read. Each file is read FOR KEY SHARE, so it cannot be
+    channel's files never reach a channel people from outside read. The files are read FOR KEY SHARE, so none can be
     deleted before the message is written.
 
     Who may send at all (the room, the channel, a temporary credential, the room's second factor) was asked by
@@ -1274,16 +1292,14 @@ def _check_refs(db, me, conv, files) -> list:
     if len(files) > most:
         raise ChatError(400, f"A message carries at most {most} files.")
     readable: dict = {}
-    seen = set()
-    out = []
+    picked = []
     for item in files:
         try:
             vault_id, file_id = uuid.UUID(str(item[0])), uuid.UUID(str(item[1]))
         except (ValueError, TypeError, IndexError):
             raise ChatError(400, "Each file is a vault id and a file id.")
-        if (vault_id, file_id) in seen:
+        if (vault_id, file_id) in picked:
             continue
-        seen.add((vault_id, file_id))
         if vault_id not in readable:
             vault = db.query(Vault).filter(Vault.id == vault_id).first()
             fits = (vault is not None and vault.is_active and vault.room_id == conv.room_id
@@ -1292,11 +1308,18 @@ def _check_refs(db, me, conv, files) -> list:
             readable[vault_id] = bool(powers and powers.get("read"))
         if not readable[vault_id]:
             raise ChatError(404, FILE_NOT_FOUND)
-        q = db.query(File).filter(File.id == file_id, File.vault_id == vault_id, file_expiry.live_clause())
-        if db.get_bind().dialect.name == "postgresql":
-            q = q.with_for_update(read=True, key_share=True)
-        f = q.first()
-        if f is None:
+        picked.append((vault_id, file_id))
+    # Every file in one statement, locked in the order of their ids whatever the order they were picked in: two
+    # messages never wait for each other, and a deletion that takes the files in another order is ended by the
+    # database rather than left waiting (post answers it as busy).
+    q = (db.query(File).filter(File.id.in_({f for _, f in picked}), file_expiry.live_clause()).order_by(File.id))
+    if db.get_bind().dialect.name == "postgresql":
+        q = q.with_for_update(read=True, key_share=True)
+    found = {f.id: f for f in q.all()}
+    out = []
+    for vault_id, file_id in picked:
+        f = found.get(file_id)
+        if f is None or f.vault_id != vault_id:
             raise ChatError(404, FILE_NOT_FOUND)
         if f.password_hash:
             raise ChatError(400, "A file with a password of its own cannot be sent in a chat.")
