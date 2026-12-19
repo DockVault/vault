@@ -116,6 +116,9 @@ ADMINISTRATION_PASSKEY_SET_UP = "A passkey is added at the web address; set up a
 #       and by the host's making of an account for a run, which inserts the new account under it. Nothing that
 #       holds it takes an existing account's turn or row: each account is switched off or removed in a
 #       transaction of its own, after the record is let go, one account per transaction;
+#   2b. the person's turn at the vaults they own (app/core/account_limits.py take_vault_turn), before any vault's row:
+#       taken by a vault's create, a change of the account's extras, and the deletion of the account, so a main vault
+#       made at a first sign-in is written before the deletion reads it, or is not made;
 #   3. the account's turn at its sessions (take_sessions_turn there; api_server._sessions_turn);
 #   4. the account's row (users), read under a lock or written;
 #   5. a row of credential_changes or of auditor_grants, read under a lock or written (an account that loses

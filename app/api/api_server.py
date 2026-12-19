@@ -15204,6 +15204,13 @@ async def update_user(
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                                 detail="Cannot lock your own account")
 
+    # A change of the account's own extras is written in the person's turn at the vaults they own, held until the
+    # commit, as the host's set-entitlements writes it: a zero-knowledge create already under way reads the answer
+    # again under it (_create_in_turn). Taken here, before any vault row is locked and before the account's turn at its
+    # sessions, the order the deletion of an account takes them in (app/services/sign_in.py, the order of the locks).
+    if is_admin and {"zero_knowledge_entitled", "public_links_entitled"} & user_update.model_fields_set:
+        account_limits.take_vault_turn(db, user.id)
+
     # Deactivation also offboards the user's zero-knowledge key access, parity with the
     # user-management deactivate/toggle paths: their active wrapped-DEK rows are switched off (owner
     # rows carved out) so the server can no longer hand them a ZK vault key, and the affected vaults
@@ -15461,10 +15468,7 @@ async def update_user(
                 changes['file_size_limit_bytes'] = {'old': user.file_size_limit_bytes, 'new': new_size}
                 user.file_size_limit_bytes = new_size
             # And the account's own extras (true, false, or null for the deployment's per-person default), written in
-            # the person's turn at the vaults they own, held until the commit, as the host's set-entitlements writes
-            # them: a zero-knowledge create already under way reads the answer again under it (_create_in_turn).
-            if {"zero_knowledge_entitled", "public_links_entitled"} & user_update.model_fields_set:
-                account_limits.take_vault_turn(db, user.id)
+            # the person's turn at the vaults they own, taken above.
             if "zero_knowledge_entitled" in user_update.model_fields_set:
                 new_zk = account_limits.admin_entitlement(user_update.zero_knowledge_entitled,
                                                           "zero_knowledge_entitled")
@@ -16013,6 +16017,12 @@ async def delete_user(
         hold_refusals.record(db, current_user, hold_refusals.ACCOUNT, keeping, target=user)
         raise _kept_by_a_case(db, current_user, user, [case_id for case_id, _n in keeping.cases()],
                               lambda named: hold_refusals.account_text(keeping, named=named))
+
+    # The person's turn at the vaults they own (as a vault's create takes it), held to the commit and taken before any
+    # vault row is locked: a vault being made for them now, their main vault at a first sign-in above all, is read
+    # below once it is written, or is not made. Read without the turn, it was missed, and the delete of the account
+    # that owned it answered 500.
+    account_limits.take_vault_turn(db, user_id)
 
     # A compliance case keeps the account, as it does for the host's delete-person, in the same sentences: the person
     # is a case's auditor, closed or not (the database would refuse the delete, compliance_cases.auditor_id ON DELETE

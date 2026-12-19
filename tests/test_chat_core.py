@@ -521,6 +521,55 @@ def test_the_main_vault_is_made_once_named_after_its_owner_with_two_fixed_folder
         assert account_limits.owned_vaults(db, w.ada) == 0          # not counted against the owner's vault limit
 
 
+@pytest.mark.parametrize("when", ["before it starts", "as the vault is made", "before the Shared folder"])
+def test_a_main_vault_asked_for_by_an_account_deleted_meanwhile_is_answered_plainly(room, monkeypatch, when):
+    """The first sign-in's GET /vaults/default while the account is deleted: 404 with a sentence, and nothing made, not
+    an error of the database's. Mutation: the reading of the account under the turn, or the catch, taken out: caught."""
+    from fastapi import HTTPException
+    from app.api import default_vault_router as dr
+    from app.core import account_limits
+    from app.core import default_vault as dv
+    from app.services.vault_service import VaultService
+    w = room
+    users = w.md.tables["users"]
+    kept = {"vaults": len(_rows(w, "vaults"))}
+
+    def delete():
+        with w.engine.begin() as c:
+            if when == "before the Shared folder":
+                for t in ("default_vaults", "vault_storage_grants", "vaults"):
+                    c.execute(w.md.tables[t].delete())
+            c.execute(users.delete().where(users.c.id == w.ada))
+    with _db(w) as db:
+        me = _me(db, w.ada)
+        if when == "before it starts":
+            db.expire(me)
+            delete()
+        elif when == "as the vault is made":
+            monkeypatch.setattr(account_limits, "take_vault_turn", lambda _db_, _uid: (db.commit(), delete()))
+        else:
+            def gone(self, *a, **kw):
+                db.rollback()
+                delete()
+                raise RuntimeError("the vault is gone")
+            monkeypatch.setattr(VaultService, "create_folder", gone)
+        with pytest.raises(HTTPException) as refused:
+            dr.get_default_vault(request=None, current_user=me, db=db)
+    assert (refused.value.status_code, refused.value.detail) == (404, dv.REASONS[dv.GONE])
+    assert len(_rows(w, "vaults")) == kept["vaults"] and _rows(w, "default_vaults") == []
+
+
+def test_a_failure_to_make_a_main_vault_while_the_account_stands_is_not_hidden(room, monkeypatch):
+    from app.core import default_vault as dv
+    from app.services.vault_service import VaultService
+
+    def broken(self, *a, **kw):
+        raise RuntimeError("the disk said no")
+    monkeypatch.setattr(VaultService, "create_vault", broken)
+    with _db(room) as db, pytest.raises(RuntimeError, match="the disk said no"):
+        dv.ensure(db, _me(db, room.ada))
+
+
 # --------------------------------------------------------------------------- hardening
 
 def test_system_lines_keep_ids_and_read_names_as_they_are_now(room):

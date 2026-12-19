@@ -298,6 +298,14 @@ def test_a_change_of_a_persons_extras_takes_their_turn_before_it_is_written(worl
     taken.clear()
     _patch(world, ada, bob, vault_limit=3)
     assert taken == [], "a change of no extra does not take it"
+    # Before the account's turn at its sessions, as the deletion of the account takes the two: the other way round, the
+    # two could wait for each other.
+    order = []
+    sessions = api._sessions_turn
+    monkeypatch.setattr(al, "take_vault_turn", lambda db, owner_id: order.append("vaults"))
+    monkeypatch.setattr(api, "_sessions_turn", lambda db, uid: (order.append("sessions"), sessions(db, uid))[1])
+    _patch(world, ada, bob, zero_knowledge_entitled=True, vault_limit=4)
+    assert order[:2] == ["vaults", "sessions"], order
 
 
 def _zk_upload_start(w, user_id, vault_id):

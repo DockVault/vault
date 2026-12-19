@@ -728,7 +728,7 @@ def delete_person(db, api, user, *, by=HOST, record_refusals: bool = True) -> di
     itself (SYSTEM)."""
     from sqlalchemy import func
     from app.api.ecc_router import record_rotations_owed_by
-    from app.core import hold_refusals
+    from app.core import account_limits, hold_refusals
     from app.core.admin_power import holds_admin_role
     from app.core.authorization import PermissionService
     from app.core.last_admin import LAST_ADMIN_DETAIL, removes_last_admin
@@ -750,6 +750,8 @@ def delete_person(db, api, user, *, by=HOST, record_refusals: bool = True) -> di
     if keeping is not None:
         refused_under_a_hold(hold_refusals.ACCOUNT, keeping, target=user)
         raise Refused(hold_refusals.account_text(keeping) + NOTHING_DELETED, why=HELD, **suspend_instead(db, user))
+    # The person's turn at the vaults they own, as the administrators' deletion takes it: none is made meanwhile.
+    account_limits.take_vault_turn(db, user_id)
     owned = [vid for (vid,) in db.query(Vault.id).filter(Vault.owner_id == user.id).order_by(Vault.id).all()]
     for vault_id in owned:
         keeping = hold_refusals.vault_keeping(db, vault_id)

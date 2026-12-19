@@ -26,10 +26,12 @@ FOLDER_NAMES = {SHARED: "Shared"}
 ZK_REQUIRED = "zero_knowledge_required"
 NO_STORAGE = "no_storage"
 NOT_ALLOWED = "not_allowed"
+GONE = "recipient_gone"      # as a file that could not be delivered names it (app/core/chat.py)
 REASONS = {
     ZK_REQUIRED: "This account may only have zero-knowledge vaults, so it has no main vault to receive files in.",
     NO_STORAGE: "This account's storage has no room for a main vault.",
     NOT_ALLOWED: "This account cannot have a main vault.",
+    GONE: "This account no longer exists.",
 }
 
 FOLDER_REFUSAL = "The {name} folder of a main vault cannot be renamed, moved or deleted."
@@ -84,6 +86,12 @@ def find(db, user_id) -> Optional[Default]:
         return None
     folders = {r.role: r.folder_id for r in db.query(SystemFolder).filter(SystemFolder.vault_id == row[0]).all()}
     return Default(row[0], folders.get(SHARED))
+
+
+def has_one(db, user) -> bool:
+    """Whether ``user`` has a default vault now (never raises for an account deleted meanwhile)."""
+    from sqlalchemy import inspect
+    return find(db, inspect(user).identity[0]) is not None
 
 
 def default_vault_ids(db, vault_ids=None) -> set:
@@ -157,9 +165,30 @@ def may_have_one(db, user) -> bool:
     return endpoint_permission_denial(db, user, "VAULT_CREATE") is None
 
 
+def _account_gone(db, user_id) -> bool:
+    from app.core.models import User
+    return db.query(User.id).filter(User.id == user_id).first() is None
+
+
 def ensure(db, user) -> Default:
     """The person's default vault, made now when they have none. Raises Unavailable (with the reason) when they may
-    not have one."""
+    not have one; GONE when their account was deleted meanwhile (a deletion takes the person's turn at their vaults,
+    so it comes wholly before the vault is added, or wholly after and takes the vault with it), whatever the step
+    after it met."""
+    from sqlalchemy import inspect
+    user_id = inspect(user).identity[0]     # not user.id: reading an expired account that is gone raises
+    try:
+        return _ensured(db, user)
+    except Unavailable:
+        raise
+    except Exception:
+        db.rollback()
+        if _account_gone(db, user_id):
+            raise Unavailable(GONE) from None
+        raise
+
+
+def _ensured(db, user) -> Default:
     found = find(db, user.id)
     if found is not None and found.shared_folder_id:
         return found
@@ -186,9 +215,13 @@ def ensure(db, user) -> Default:
         except HTTPException:
             raise Unavailable(NO_STORAGE)
 
+        user_id = user.id
+
         def recheck():
-            account_limits.take_vault_turn(db, user.id)
-            _turn(db, user.id)
+            account_limits.take_vault_turn(db, user_id)
+            if _account_gone(db, user_id):
+                raise Unavailable(GONE)
+            _turn(db, user_id)
             if find(db, user.id) is not None:
                 raise _AlreadyMade()
             try:
