@@ -547,3 +547,106 @@ def test_under_the_personal_profile_a_share_or_a_public_link_keeps_an_emptied_va
     take_away()
     _sweep(mia, monkeypatch)
     _went(mia, link, vault, by=None)
+
+
+def _in_use(p, vault, what):
+    """Something in use that reaches the vault: ``what`` is "device grant" (a device of mia's with a live grant to sync
+    it) or "temporary credential" (a live one of mia's named for it). Returns the ways it ends, by name."""
+    now = datetime.utcnow()
+    if what == "device grant":
+        device = _insert(p.w, "devices", user_id=p.id, label="Laptop", secret_hash=uuid.uuid4().hex, epoch=1,
+                         is_active=True, suspended=False)
+        grant = _insert(p.w, "device_grants", device_id=device, vault_id=vault, is_active=True)
+        return {"grant revoked": lambda: _change(p.w, "device_grants", grant, is_active=False),
+                "device revoked": lambda: _change(p.w, "devices", device, is_active=False),
+                "device expired": lambda: _change(p.w, "devices", device, expires_at=now - timedelta(minutes=1))}
+    assert what == "temporary credential"
+    credential = _insert(p.w, "temporary_credentials", user_id=p.id, temp_username=f"t-{uuid.uuid4().hex[:12]}",
+                         credential_hash="x", expires_at=now + timedelta(days=1),
+                         deactivate_at=now + timedelta(minutes=20), is_active=True, vault_access_mode="selected",
+                         can_create_temp_credentials=False)
+    _insert(p.w, "temp_credential_vault_access", temp_credential_id=credential, vault_id=vault, vault_caps=[],
+            passcode_use_count=0)
+    return {"credential revoked": lambda: _change(p.w, "temporary_credentials", credential, is_active=False),
+            "credential expired": lambda: _change(p.w, "temporary_credentials", credential,
+                                                  expires_at=now - timedelta(minutes=1))}
+
+
+_ENDINGS = [("device grant", "grant revoked"), ("device grant", "device revoked"), ("device grant", "device expired"),
+            ("temporary credential", "credential revoked"), ("temporary credential", "credential expired")]
+
+
+def _kept_while_in_use(p, monkeypatch, what, ending):
+    link, vault = _link(p)
+    ends = _in_use(p, vault, what)
+    assert _revoke(p.w, p.id, link)["vault_deleted"] is False
+    _sweep(p, monkeypatch)
+    _kept(p, link, vault)
+    ends[ending]()
+    _sweep(p, monkeypatch)
+    _went(p, link, vault, by=None)
+
+
+@pytest.mark.parametrize("what, ending", _ENDINGS)
+def test_under_the_personal_profile_a_device_grant_or_a_temporary_credential_in_use_keeps_an_emptied_vault(
+        mia, monkeypatch, what, ending):
+    """A device's live grant to sync the vault, or a live temporary credential named for it, keeps an ended link's
+    emptied vault, at the revoke and at the sweep; once it has ended (the grant or the device revoked, the device
+    expired; the credential revoked or expired), the vault goes at the sweep's next run. Mutation: neither asked: the
+    vault goes at the revoke, caught."""
+    _kept_while_in_use(mia, monkeypatch, what, ending)
+
+
+@pytest.mark.parametrize("what, ending", _ENDINGS)
+def test_on_the_standard_profile_a_device_grant_or_a_temporary_credential_in_use_keeps_an_emptied_vault(
+        people, monkeypatch, what, ending):  # noqa: F811 -- the fixture imported above
+    """As under the personal profile. Mutation: neither asked: the vault goes at the revoke, caught."""
+    _kept_while_in_use(_standard(people, monkeypatch), monkeypatch, what, ending)
+
+
+def test_a_suspended_device_still_keeps_an_emptied_vault(mia, monkeypatch):
+    """A suspended device's owner may restore it, its grants as they were: its grant still keeps the vault."""
+    link, vault = _link(mia)
+    _in_use(mia, vault, "device grant")
+    devices = mia.w.md.tables["devices"]
+    with mia.w.engine.begin() as c:
+        c.execute(devices.update().where(devices.c.user_id == mia.id).values(suspended=True))
+    _revoke(mia.w, mia.id, link)
+    _sweep(mia, monkeypatch)
+    _kept(mia, link, vault)
+
+
+def _what_went(p, monkeypatch, folders):
+    """An ended link's emptied vault with what goes with it: two people's favourites and last-viewed times of it, an
+    ended share, a revoked public link, a revoked device grant, an expired temporary credential's scope, and
+    ``folders`` folders. The audit row of its deletion counts each kind, and names none."""
+    link, vault = _link(p)
+    for _ in range(folders):
+        _folder(p, vault, f"Scans {uuid.uuid4().hex[:6]}")
+    for person in (p.id, p.owen):
+        _insert(p.w, "vault_favorites", user_id=person, vault_id=vault)
+        _insert(p.w, "vault_views", user_id=person, vault_id=vault, viewed_at=datetime.utcnow())
+    _give(p, vault, "share")()
+    _give(p, vault, "public link")()
+    _in_use(p, vault, "device grant")["grant revoked"]()
+    _in_use(p, vault, "temporary credential")["credential expired"]()
+    assert _revoke(p.w, p.id, link)["vault_deleted"] is True
+    _went(p, link, vault, by=p.id)
+    for table in ("vault_favorites", "vault_views", "shares", "public_links", "device_grants",
+                  "temp_credential_vault_access"):
+        assert _rows(p.w, table, vault_id=vault) == [], table
+    (row,) = [r for r in _rows(p.w, "audit_logs", action="vault_deleted") if r["resource_id"] == str(vault)]
+    assert row["details"]["removed_with_vault"] == {
+        "folders": folders, "members": 0, "departments": 0, "favourites": 2, "views": 2, "shares": 1,
+        "public_links": 1, "device_grants": 1, "temporary_credential_scopes": 1}, row["details"]
+
+
+def test_under_the_personal_profile_the_audit_row_counts_what_went_with_the_vault(mia, monkeypatch):
+    """Mutation: the counts left out of the row: caught."""
+    _what_went(SimpleNamespace(w=mia.w, id=mia.id, owen=mia.ada, tag=mia.tag), monkeypatch, folders=2)
+
+
+def test_on_the_standard_profile_the_audit_row_counts_what_went_with_the_vault(
+        people, monkeypatch):  # noqa: F811 -- the fixture imported above
+    """There a folder keeps the vault, so none goes with it. Mutation: the counts left out of the row: caught."""
+    _what_went(_standard(people, monkeypatch), monkeypatch, folders=0)

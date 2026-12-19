@@ -8,7 +8,9 @@ past its deadline. Once it holds no file, it is deleted at once, with its folder
 below keeps it: a link's row names its vault for the link's whole life (receivers.vault_id), and the database deletes
 the row with the vault, as when the owner deletes the vault. It is deleted as every vault is
 (VaultService.delete_vaults_rows_at_once, then its directory), recorded as a ``vault_deleted`` audit row with the
-link's id and the reason, in the same transaction.
+link's id, the reason and how many rows of each kind went with it (``removed_with_vault``: its folders, members and
+departments, people's favourites and last-viewed times of it, its ended shares and public links, its devices' revoked
+or expired grants, the ended temporary credentials' scopes naming it; counts, never names), in the same transaction.
 
 Asked:
 
@@ -28,8 +30,11 @@ Never deleted here: the vault of a live link (a paused link is live), empty or n
 kept after a link ends (the standard profile's default: an ended link's vault stays until its owner deletes it); a
 vault with an upload in progress (an upload session still open: the sweep asks again once it has ended); a vault a
 share or a public link still reaches (one active and not expired, one neither revoked nor expired, as
-default_vault.adoptable reads them); a vault a legal hold keeps anything of (kept_tables.vault_keeps, and the
-database refuses its deletion too).
+default_vault.adoptable reads them); a vault something in use still reaches: a device's live grant to sync it (the
+grant not revoked, its device neither revoked nor expired; a suspended one counts) or a live temporary credential
+named for it (not revoked, not expired); a vault a legal hold keeps anything of (kept_tables.vault_keeps, and the
+database refuses its deletion too). These hold on every profile. Once that share, link, grant or credential has
+ended, the vault goes at the sweep's next run, and the row with it.
 
 Nor, on every profile, the vault of a link never given the days: only a link marked as given them goes
 (receivers.keep_days_applied). A link made while they are set is marked at its making (the create route), and one
@@ -43,8 +48,9 @@ vault never goes here.
 
 On the standard profile, where an administrator sets the days (none are set there before 0.40), also never a vault
 its owner gave more than its link made: a folder, a member or a department. Under the personal profile the days are
-its preset, and a link's own folders go with its vault; there only the share and the public link above keep an
-emptied vault. Both the sweep's select and the check under the vault's lock ask the same conditions, as SQL (_goes).
+its preset, and a link's own folders go with its vault; there only a share, a public link, a device's grant or a
+temporary credential above keeps an emptied vault. Both the sweep's select and the check under the vault's lock ask
+the same conditions, as SQL (_goes).
 
 What the vault holds is counted under the vault's row lock (FOR UPDATE, read fresh), taken first: a file stored into
 the vault meanwhile (an upload, a copy or a move into it, which take that row's lock as their row is written:
@@ -107,6 +113,21 @@ def _reached_by_no_link(vault_column, now: datetime) -> tuple:
                             or_(PublicLink.expires_at.is_(None), PublicLink.expires_at > now)))
 
 
+def _used_by_no_device_or_credential(vault_column, now: datetime) -> tuple:
+    """The conditions of a vault nothing in use reaches: no device's grant to sync it that is live (the grant not
+    revoked, its device neither revoked nor past its expiry; a suspended device, which its owner may restore, still
+    counts), and no temporary credential named for it that is live (not revoked and not expired, as
+    default_vault.adoptable reads them)."""
+    from sqlalchemy import exists, or_
+    from app.core.models import Device, DeviceGrant, TemporaryCredential, TempCredentialVaultAccess
+    return (~exists().where(DeviceGrant.vault_id == vault_column, DeviceGrant.is_active.is_(True),
+                            Device.id == DeviceGrant.device_id, Device.is_active.is_(True),
+                            or_(Device.expires_at.is_(None), Device.expires_at > now)),
+            ~exists().where(TempCredentialVaultAccess.vault_id == vault_column,
+                            TemporaryCredential.id == TempCredentialVaultAccess.temp_credential_id,
+                            TemporaryCredential.is_active.is_(True), TemporaryCredential.expires_at > now))
+
+
 def _as_its_link_made_it(vault_column) -> tuple:
     """The conditions of a vault given nothing its link did not make: no folder, no member, no department."""
     from sqlalchemy import exists
@@ -128,10 +149,29 @@ def _goes(db, now: datetime) -> Optional[tuple]:
         return None
     vault = Receiver.vault_id
     goes = (_ended(now), Receiver.keep_days_applied.is_(True), *_holds_nothing(vault, now),
-            *_reached_by_no_link(vault, now))
+            *_reached_by_no_link(vault, now), *_used_by_no_device_or_credential(vault, now))
     if deployment_profile.is_personal():
         return goes
     return goes + _as_its_link_made_it(vault)
+
+
+def _what_goes_with_it(db, vault_id) -> dict:
+    """How many rows of each kind the vault's deletion takes with it, the database deleting them with the vault: its
+    folders, members and departments (none on the standard profile, where they keep it), the favourites and the
+    last-viewed times people kept of it, its shares (all ended: a live one keeps it), its public links (all revoked or
+    expired), its devices' grants (all revoked, or of a device revoked or expired) and the temporary credentials'
+    scopes naming it (all of a credential revoked or expired). Counts only, never a name. Read in one statement, under
+    the vault's lock, before the deletion."""
+    from sqlalchemy import func, select
+    from app.core.models import (DeviceGrant, Folder, PublicLink, Share, TempCredentialVaultAccess, vault_favorites,
+                                 vault_group_access, vault_members, vault_views)
+    tables = {"folders": Folder.__table__, "members": vault_members, "departments": vault_group_access,
+              "favourites": vault_favorites, "views": vault_views, "shares": Share.__table__,
+              "public_links": PublicLink.__table__, "device_grants": DeviceGrant.__table__,
+              "temporary_credential_scopes": TempCredentialVaultAccess.__table__}
+    counted = db.execute(select(*(select(func.count()).select_from(t).where(t.c.vault_id == vault_id)
+                                  .scalar_subquery().label(kind) for kind, t in tables.items()))).one()
+    return {kind: int(n or 0) for kind, n in counted._mapping.items()}
 
 
 def remove_if_emptied(db, receiver_id, *, actor=None, ip_address: Optional[str] = None,
@@ -189,11 +229,13 @@ def _remove(db, receiver_id, actor, ip_address, now: datetime) -> bool:
         db.rollback()
         return False
     name = vault.name
+    went = _what_goes_with_it(db, vault_id)
     VaultService(db, PermissionService(db)).delete_vaults_rows_at_once([vault_id], actor)
     # Built, not logged: log_action commits on its own, and the deletion and its record commit together.
     db.add(AuditLogger(db).build_row(
         action="vault_deleted", status="success", user=actor, resource_type="vault", resource_id=str(vault_id),
-        ip_address=ip_address, details={"vault_name": name, "receiver_id": str(receiver_id), "reason": REASON}))
+        ip_address=ip_address, details={"vault_name": name, "receiver_id": str(receiver_id), "reason": REASON,
+                                        "removed_with_vault": went}))
     db.commit()
     try:
         VaultService(db, PermissionService(db)).remove_vault_dir(vault_id)

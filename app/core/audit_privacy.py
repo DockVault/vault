@@ -359,6 +359,10 @@ DETAIL_KEYS.update({
     # what a per-person erase changed in each store: the store's name, then a count
     "stores": NESTED,
     "stores.*": COUNT,
+    # how many rows of each kind went with a vault deleted with its emptied upload link (folders, favourites, ended
+    # shares, revoked device grants...): the kind, then a count; never a name
+    "removed_with_vault": NESTED,
+    "removed_with_vault.*": COUNT,
     # a detection's counts, by what it counted, and how many fields of its evidence the filter refused
     "counts": NESTED,
     "counts.*": COUNT,

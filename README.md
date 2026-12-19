@@ -659,7 +659,8 @@ docker exec vault python -m app.core.host_operator limits --username ada
   of an upload link is not counted among them, live or ended, so it exists beside the vaults counted, while nothing
   is set aside from their storage for it (nor for their main vault, whose size is their storage limit): the files it
   receives count toward it; once the link is revoked, expires or is used up and nothing is left in its vault, the
-  vault is deleted with the link, unless a share or a public link still reaches it; a person whose vaults count past
+  vault is deleted with the link, unless a share, a public link, a device's sync grant or a temporary credential
+  still in use reaches it; a person whose vaults count past
   their limit makes no new link until they delete enough of them to be back at their limit; there `--vaults 0`
   stops ordinary vaults, and upload links for a person who owns any vault counted, their main vault among them:
   to stop every link, take public links away with `set-entitlements`) and `--file-size-mb` (the largest file

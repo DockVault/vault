@@ -398,3 +398,55 @@ def _raw(endpoint):
     while hasattr(endpoint, "__wrapped__"):
         endpoint = endpoint.__wrapped__
     return endpoint
+
+
+@pytest.mark.parametrize("what", ["device grant", "temporary credential"])
+def test_something_in_use_keeps_the_vault_and_once_it_has_ended_the_audit_row_counts_what_went(ended, what):
+    """A device's live grant to sync the vault, or a live temporary credential named for it, keeps it: under the
+    locks the deletion is not made. Once the grant is revoked, or the credential has expired, the vault goes, and its
+    vault_deleted audit row counts what went with it (here a favourite, a last-viewed time and that grant or scope).
+    The conditions and the count are SQL on PostgreSQL; tests/test_emptied_upload_link_vaults.py has the rest."""
+    now = datetime.utcnow()
+    with ended.engine.begin() as c:
+        c.execute(text("INSERT INTO vault_favorites (user_id, vault_id, created_at) VALUES (:u, :v, :t)"),
+                  {"u": ended.cy, "v": ended.drop, "t": now})
+        c.execute(text("INSERT INTO vault_views (user_id, vault_id, viewed_at) VALUES (:u, :v, :t)"),
+                  {"u": ended.cy, "v": ended.drop, "t": now})
+        if what == "device grant":
+            device, grant = uuid.uuid4(), uuid.uuid4()
+            c.execute(text("INSERT INTO devices (id, user_id, label, secret_hash, epoch, is_active, suspended, "
+                           "created_at) VALUES (:d, :u, 'Laptop', :h, 1, true, false, :t)"),
+                      {"d": device, "u": ended.cy, "h": secrets.token_hex(32), "t": now})
+            c.execute(text("INSERT INTO device_grants (id, device_id, vault_id, is_active, granted_at) "
+                           "VALUES (:g, :d, :v, true, :t)"), {"g": grant, "d": device, "v": ended.drop, "t": now})
+            end = ("UPDATE device_grants SET is_active = false WHERE id = :i", grant)
+        else:
+            credential = uuid.uuid4()
+            c.execute(text("INSERT INTO temporary_credentials (id, user_id, temp_username, credential_hash, "
+                           "created_at, expires_at, deactivate_at, is_used, is_active, can_create_temp_credentials, "
+                           "vault_access_mode) VALUES (:c, :u, :n, 'x', :t, :e, :e, false, true, false, 'selected')"),
+                      {"c": credential, "u": ended.cy, "n": "t-" + secrets.token_hex(6), "t": now,
+                       "e": now + timedelta(days=1)})
+            c.execute(text("INSERT INTO temp_credential_vault_access (id, temp_credential_id, vault_id, vault_caps, "
+                           "passcode_use_count) VALUES (:i, :c, :v, '[]', 0)"),
+                      {"i": uuid.uuid4(), "c": credential, "v": ended.drop})
+            end = ("UPDATE temporary_credentials SET expires_at = now() at time zone 'utc' - interval '1 minute' "
+                   "WHERE id = :i", credential)
+    factory = sessionmaker(bind=ended.engine, autocommit=False, autoflush=False)
+    with factory() as db:
+        assert emptied_link_vaults.link_whose_vault_goes(db, ended.drop) is None
+    with factory() as db:
+        assert emptied_link_vaults._remove(db, ended.id, None, None, datetime.utcnow()) is False
+    assert _state(ended) == {"vault": 1, "link": 1, "files": 0}
+    with ended.engine.begin() as c:
+        c.execute(text(end[0]), {"i": end[1]})
+    with factory() as db:
+        assert emptied_link_vaults.remove_if_emptied(db, ended.id) is True
+    assert _state(ended) == {"vault": 0, "link": 0, "files": 0}
+    with ended.engine.connect() as c:
+        details = c.execute(text("SELECT details FROM audit_logs WHERE action = 'vault_deleted' AND resource_id = :v"),
+                            {"v": str(ended.drop)}).scalar_one()
+    kind = "device_grants" if what == "device grant" else "temporary_credential_scopes"
+    assert details["removed_with_vault"] == {
+        "folders": 0, "members": 0, "departments": 0, "favourites": 1, "views": 1, "shares": 0, "public_links": 0,
+        "device_grants": 0, "temporary_credential_scopes": 0, kind: 1}, details

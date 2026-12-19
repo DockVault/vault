@@ -721,7 +721,9 @@ folders and the link, as soon as it holds no file and no upload in progress, unl
 (`app/core/emptied_link_vaults.py`): the
 link's row names its vault for the link's whole life and the database deletes it with the vault, as when the owner
 deletes the vault. It is deleted as every vault is (`VaultService.delete_vaults_rows_at_once`, then its directory),
-with a `vault_deleted` audit row carrying the link's id and the reason `upload_link_emptied`, in the same
+with a `vault_deleted` audit row carrying the link's id, the reason `upload_link_emptied` and how many rows of each
+kind the database deleted with the vault (`removed_with_vault`: folders, members, departments, favourites, last-viewed
+times, shares, public links, device grants and temporary-credential scopes; counts, never names), in the same
 transaction. Asked by what ends a link or takes what is left out of its vault, once its own work has committed:
 revoking (the owner's and the administration's; a link whose vault holds nothing goes as it is revoked), Move to my
 vault (§3.3a), deleting a file or a folder of the vault, moving a file out of it; their answers say so
@@ -732,7 +734,11 @@ refused as its link ended) goes at the next run. A run asks about at most 500 li
 from where the last run stopped, round again from the first, so vaults that stay each time they are asked (a hold)
 never keep the run from the others. With file expiry switched off the sweep deletes none. A vault a
 legal hold keeps anything of is never deleted (the database refuses it too), nor one a share (active, not expired)
-or a public link (neither revoked nor expired) still reaches, and nothing is deleted without the setting (the
+or a public link (neither revoked nor expired) still reaches, nor, on every profile, one something in use still
+reaches: a device's grant to sync it (the grant not revoked, its device neither revoked nor expired; a suspended
+device counts) or a temporary credential named for it (not revoked, not expired). Once these have ended the vault goes
+at the sweep's next run; the favourites and last-viewed times people kept of it go with it, and so do the ended
+shares, links, grants and scopes, as the audit row counts. And nothing is deleted without the setting (the
 standard profile's default: an ended link's vault stays until its owner deletes it). On every profile only the
 vault of a link given the days goes: `receivers.keep_days_applied`, set when the link is made under the setting, and
 for one made before when it next receives a file, is revoked, used up or extended under it
@@ -742,7 +748,7 @@ setting the days deletes no vault of a link that had ended while none were set, 
 made before that then expires on its own without receiving a file; a link that ended before 0.40.0 has none. On
 the standard profile, where an administrator sets it, a vault its owner gave a folder, a member or a department
 stays too. Under the personal profile, whose preset holds from a link's making, a link's folders go with its vault,
-and only a share or a public link keeps it. The sweep's select and the check under the lock ask the same conditions,
+and only a share, a public link, a device's grant or a temporary credential keeps it. The sweep's select and the check under the lock ask the same conditions,
 in SQL. What the vault
 holds is counted under its row lock (`FOR UPDATE`, read fresh), so a file stored into it meanwhile (an upload, a
 copy or a move into it, each of which takes that lock as its row is written) is either counted, keeping the vault,
