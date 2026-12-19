@@ -10,7 +10,8 @@
     page; Call opens it and rings them;
   * a channel found opens its room on that channel, and the Rooms page opened by hand afterwards shows that room;
     when the lookup's limits left people out of an answer, the list says so and still shows the channels;
-  * on a phone the box is a button that opens a field across the top bar, with the results under it;
+  * on a phone the box is a button that opens a field across the top bar, with the results under it, and a
+    channel found opens on the channel itself, as one picked from the room's list does;
   * a person from outside the vault is offered the channels of their rooms only (the server answers them no
     people, which tests/test_api_search.py also holds); on a Mac the shortcut is Cmd+K, not Ctrl+K;
   * nothing of this writes an error to the console.
@@ -396,6 +397,15 @@ def test_on_a_phone_the_box_opens_across_the_top_bar(page: Page, people, errors)
     page.locator("#topsearch-close").click()
     expect(box).to_be_hidden()
     expect(opener).to_be_visible()
+    # A channel found opens as one picked from a room's list does on a phone: the channel itself, not the list.
+    opener.click()
+    box.fill(word)
+    channel = page.locator(f'{RESULTS} .topsearch-item[data-kind="channel"]')
+    expect(channel).to_have_count(1, timeout=10000)
+    channel.click()
+    expect(page.locator("#rooms-section")).to_be_visible(timeout=10000)
+    expect(page.locator(".rooms-channel-title")).to_have_text(f"Deck {word}", timeout=10000)
+    expect(page.locator(".rooms-back")).to_be_visible()                # and Back leads to the room's channels
     assert errors == []
 
 
