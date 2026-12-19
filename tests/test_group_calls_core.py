@@ -1130,6 +1130,58 @@ def test_a_place_taken_up_again_after_it_went_silent_shows_no_screen_until_asked
     assert _sharing(w, w.ada, call_id) == str(w.cy)
 
 
+@pytest.mark.parametrize("away", ["the database away", "a restart"])
+def test_a_screen_shown_through_an_outage_stays_shown_and_is_in_the_audit_log_once(team, monkeypatch, away):
+    """cy shows her screen. Then the server cannot hear the tabs for a minute (its database away, or it starts again):
+    every place is a minute silent. cy's tab is heard from first, still showing it. Her place counted all along (the
+    server was away, not her tab), so she still shows it, and her page has nothing to ask again: a press again writes
+    no second row."""
+    from test_host_accounts import _audit
+    w = team
+    call_id, _, _ = _start(w, w.ada, w.gid)
+    _join(w, w.bob, call_id)
+    _join(w, w.cy, call_id)
+    _share(w, w.cy, call_id)
+    assert len(_audit(w, gc.SCREEN_ACTION)) == 1
+    _age_places(w, call_id, seconds=60)
+    if away == "a restart":
+        monkeypatch.setattr(gc, "_STARTED", datetime.utcnow(), raising=False)
+    else:
+        monkeypatch.setattr(gc, "_LAST_HEARD", datetime.utcnow() - timedelta(seconds=60), raising=False)
+    with _db(w) as db:
+        out = gc.alive(db, _me(db, w.cy), call_id, tab(str(w.cy)[:4]), sharing=True)
+        db.commit()
+    assert not out.gone and str(w.cy) in _in(w, call_id)
+    assert _sharing(w, w.ada, call_id) == str(w.cy)
+    assert _shown(w, call_id, w.cy)
+    _share(w, w.cy, call_id)
+    assert len(_audit(w, gc.SCREEN_ACTION)) == 1
+
+
+def test_after_an_outage_a_place_that_did_not_count_before_it_shows_no_screen_while_another_shows_one(team,
+                                                                                                    monkeypatch):
+    """cy shows her screen, then her tab cannot reach the server for two minutes: meanwhile her place does not count,
+    and bob begins showing his. Then the server cannot hear the tabs for a minute, and cy's tab is the first heard
+    from after it: her place is taken up (the outage counts against nobody), but bob is the one showing a screen."""
+    w = team
+    call_id, _, _ = _start(w, w.ada, w.gid)
+    _join(w, w.bob, call_id)
+    _join(w, w.cy, call_id)
+    _share(w, w.cy, call_id)
+    _age_places(w, call_id, who=w.cy, seconds=120)
+    _share(w, w.bob, call_id)
+    _age_places(w, call_id, who=w.ada, seconds=60)
+    _age_places(w, call_id, who=w.bob, seconds=60)
+    monkeypatch.setattr(gc, "_LAST_HEARD", datetime.utcnow() - timedelta(seconds=60), raising=False)
+    with _db(w) as db:
+        out = gc.alive(db, _me(db, w.cy), call_id, tab(str(w.cy)[:4]), sharing=True)
+        db.commit()
+    assert gc._RESUMED is not None
+    assert not out.gone and str(w.cy) in _in(w, call_id)
+    assert _sharing(w, w.ada, call_id) == str(w.bob)
+    assert not _shown(w, call_id, w.cy)
+
+
 def test_a_member_who_may_message_none_of_the_others_may_still_start_a_group_call(team, monkeypatch):
     w = team
     monkeypatch.setattr(chat, "may_message", lambda *a, **k: False)

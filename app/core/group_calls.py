@@ -594,10 +594,17 @@ def alive(db, me, call_id, device: str, *, sharing: Optional[bool] = None) -> Le
             # Gone silent, and into another call meanwhile: not heard from here, it ends as any silent place (below,
             # or once no place is spared for silent any more).
             continue
+        # Whether the place counted until now: silent for long, but not while the server could not hear the tabs
+        # (after an outage, or a restart, its silence is not counted; _stale reads that, once _heard above has
+        # decided whether the server is resuming).
+        counted = not _stale(place, now)
         place.seen_at = now
-        # A place taken up again after it was silent shows no screen: while it did not count, someone else may have
-        # begun showing theirs. A page still showing one asks again (its next word), under the one-at-a-time check.
-        if silent or sharing is False or not cs.value(cs.CALL_SCREEN):
+        # A place taken up again after it did not count shows no screen: meanwhile someone else may have begun showing
+        # theirs. A page still showing one asks again (its next word), under the one-at-a-time check. The same when
+        # another place shows one already, as it can after an outage that began while this place did not count.
+        if (not counted or sharing is False or not cs.value(cs.CALL_SCREEN)
+                or (place.sharing_at is not None
+                    and _sharer([p for p in _present(db, call, now) if p is not place]) is not None)):
             place.sharing_at = None
     gone, taken = _sweep_why(db, call, now)
     return Left(call, False, was == ACTIVE and call.state == ENDED, tuple(gone), taken=taken)
