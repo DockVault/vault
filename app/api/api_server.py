@@ -28374,6 +28374,7 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
     # raise, which would orphan a full-size ciphertext blob (the periodic sweep only touches _uploads/
     # chunk dirs, never the final blob). Best-effort remove it on ANY failure. No-op if never assembled.
     file_info = None
+    recorded = []   # the file's row, once committed: from then on its file is never removed here
 
     async def _remove_orphan_blob():
         # Off the event loop: a file is overwritten before it is removed.
@@ -28484,7 +28485,7 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
             zk_kv = current_epoch
 
         try:
-            return vault_service.finalize_streaming_upload(
+            stored = vault_service.finalize_streaming_upload(
                 file_info=file_info, total_size=final_size, checksum=final_checksum,
                 zk_key_version=zk_kv,
                 # ZK: stamp the browser-encrypted name/MIME + client blind index onto the File
@@ -28500,6 +28501,8 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
             )
         except StorageLimitExceeded as refused:
             raise _no_room(refused, "File would exceed the vault size limit") from None
+        recorded.append(stored)
+        return stored
 
     try:
         final_checksum, final_size = await off_loop.run_to_end_on_session(db, _assemble)
@@ -28546,6 +28549,14 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
         _release_web_upload_name(vault_id, _lock_folders, _lock_name, _lock_session)
         # Logged by the 500 handler: an id, the class and the place, never the message.
         raise HTTPException(status_code=500, detail="Failed to finalize upload.") from e
+    except BaseException:
+        # Cancelled (the server stopping) while the file was written or its row was: the work ran to its end
+        # (app/core/off_loop.py) and the cancellation came after it, past every handler above. A file whose row was
+        # not written would stay on the disk with nothing pointing at it, and no sweep looks for one: it is removed.
+        # The session and its staged chunks stay, for the finish asked again or for the sweep.
+        if not recorded:
+            await _remove_orphan_blob()
+        raise
 
     # Success: delete the upload session row entirely. It stored the plaintext
     # filename/MIME (working state during the transfer); keeping it as 'completed'
