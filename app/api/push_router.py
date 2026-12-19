@@ -141,7 +141,13 @@ def push_subscribe(body: SubscriptionIn, request: Request, current_user: User = 
     _refused(current_user)
     _charge(current_user, push_notices.CHANGE_LIMIT)
     row, until, kept_until = _session_and_until(db, request, current_user)
-    from app.core.models import PushSubscription
+    from app.core.models import ActiveSession, PushSubscription
+    if row is not None:
+        # Read again under its lock, as a renewal reads it (app/services/sign_in.py): a renewal, or a revocation, that
+        # committed since is seen, and the device is refused (the page subscribes again with its new token) rather
+        # than kept on a session that no longer sends; one that starts meanwhile waits and then carries the device.
+        row = (db.query(ActiveSession).filter(ActiveSession.id == row.id)
+               .populate_existing().with_for_update().first())
     known = db.query(PushSubscription.id).filter(PushSubscription.user_id == current_user.id,
                                                  PushSubscription.endpoint == body.endpoint).first()
     try:

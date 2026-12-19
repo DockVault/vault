@@ -483,9 +483,10 @@ def test_a_renewed_sign_in_keeps_its_devices(push, monkeypatch):
     assert row["session_id"] == new["id"] != sid and row["endpoint"] == browser.endpoint
 
 
-def _turned_on_through_the_route(w, monkeypatch, *, minutes=30):
+def _turned_on_through_the_route(w, monkeypatch, *, minutes=30, meanwhile=None):
     """bob turns notices on through the route, in a sign-in of a minute ago whose token lasts ``minutes``: (the
-    browser, the token's claims, the row)."""
+    browser, the token's claims, the row). ``meanwhile(session id)``: run once the route has read its session, before
+    it writes the device (another tab renewing the sign-in, say)."""
     from types import SimpleNamespace
     from app.api import push_router
     from app.core.security import create_access_token
@@ -499,6 +500,15 @@ def _turned_on_through_the_route(w, monkeypatch, *, minutes=30):
     browser = Browser(f"ok/{uuid.uuid4().hex}")
     body = push_router.SubscriptionIn(endpoint=browser.endpoint,
                                       keys=push_router.Keys(p256dh=browser.p256dh, auth=browser.auth))
+    if meanwhile is not None:
+        read = push_router._session_and_until
+
+        def then(db, request, user):
+            out = read(db, request, user)
+            meanwhile(sid)
+            return out
+
+        monkeypatch.setattr(push_router, "_session_and_until", then)
     with _db(w) as db:
         user = _me(db, w.bob)
         user._session_token = token
@@ -511,6 +521,28 @@ def _turned_on_through_the_route(w, monkeypatch, *, minutes=30):
 
 def _at(epoch):
     return datetime.fromtimestamp(epoch, tz=timezone.utc).replace(tzinfo=None)
+
+
+def test_turning_notices_on_while_another_tab_renews_the_sign_in_is_refused_not_lost(push, monkeypatch):
+    """The page turns notices on with its old token while another tab presses "Stay signed in": the renewal revokes
+    the old session and carries its devices before this request writes. The request sees it and answers 401 (the
+    page turns notices on again with its new token) rather than keeping the device on a session that sends nothing,
+    while the page would say notices are on."""
+    from fastapi import HTTPException
+    w = push
+    new_sid, _ = _sign_in(w, w.bob)
+
+    def renewed(old_sid):
+        with _db(w) as db:
+            db.query(m.ActiveSession).filter(m.ActiveSession.id == old_sid).update({"revoked": True})
+            pn.carry(db, old_sid, new_sid, until=datetime.utcnow() + timedelta(minutes=30),
+                     kept_until=datetime.utcnow() + timedelta(hours=24))
+            db.commit()
+
+    with pytest.raises(HTTPException) as refused:
+        _turned_on_through_the_route(w, monkeypatch, meanwhile=renewed)
+    assert refused.value.status_code == 401
+    assert _rows(w, "push_subscriptions", user_id=w.bob) == []
 
 
 def test_after_its_token_ends_a_device_gets_notices_without_names_until_the_renewal_limit_then_none(push, monkeypatch):
