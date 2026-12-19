@@ -79,8 +79,9 @@ names, and then for each person the "in front" mark and the once-a-minute and on
 session is closed before the first send: no database transaction is held while a push service is called. Before each
 send the administrator's switch is read again, and an incoming call's notice (or a group call's start) goes only
 while it is younger than its time to live and its call still rings (or still goes on). A push service that answers
-429 is left alone for the wait it asks for (Retry-After, at most an hour), or else for a wait that doubles from 30
-seconds up to 10 minutes; its notices meanwhile are not sent. A device whose service answers 404 or 410 is deleted
+429 is left alone for the wait it asks for (Retry-After), or else for a wait that doubles from 30 seconds; either
+way for at most 10 minutes, so a service that asks for more cannot hold everyone's calls for longer. Its notices
+meanwhile are not sent. A device whose service answers 404 or 410 is deleted
 afterwards, in a second short session, and so is one whose address the rule refuses at send time.
 
 **The message** (app/core/web_push.py): RFC 8291 (aes128gcm: ECDH on P-256 with a new key for each message, HKDF with

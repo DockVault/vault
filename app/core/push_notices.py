@@ -626,7 +626,8 @@ def _still_worth_sending(job: Job) -> bool:
 
 
 # A push service that answered 429 is not sent to again until the wait it asked for (or, without one, a wait that
-# doubles from BACKOFF_FIRST up to BACKOFF_MOST) has passed. Per process; a notice meanwhile is not sent.
+# doubles from BACKOFF_FIRST) has passed, either way at most BACKOFF_MOST. Per process; a notice meanwhile is not
+# sent.
 BACKOFF_FIRST = 30
 BACKOFF_MOST = 600
 _backoff_lock = threading.Lock()
