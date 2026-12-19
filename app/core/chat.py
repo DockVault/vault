@@ -1474,9 +1474,29 @@ def _attachments_for(db, me_id, message_ids) -> dict:
             .order_by(ChatAttachment.position).all())
     out: dict = {}
     now = datetime.utcnow()
+    expired = _expired_files(db, [a.file_id for a, _ in rows if a.file_id and a.state in ("source", "delivered")])
     for a, written in rows:
-        out.setdefault(a.message_id, []).append(attachment_dict(a, written=written, now=now))
+        item = attachment_dict(a, written=written, now=now)
+        if a.file_id in expired:
+            _out_of_reach(item, gone=True)
+        out.setdefault(a.message_id, []).append(item)
     return out
+
+
+def _expired_files(db, file_ids) -> set:
+    """The ids among ``file_ids`` of files that have expired (none while expiry is not enforced): one query."""
+    from app.core import file_expiry
+    from app.core.models import File
+    if not file_ids or not file_expiry.enforcement_enabled():
+        return set()
+    return {r[0] for r in db.query(File.id).filter(File.id.in_(set(file_ids)), file_expiry.expired_clause()).all()}
+
+
+def _out_of_reach(item: dict, *, gone: bool) -> dict:
+    """An attachment its holder can no longer open: ``gone`` when its file was deleted, expired or moved to another
+    vault, else the holder no longer reaches the vault it is in. Nothing says where it is."""
+    item.update({"available": False, "gone": gone, "can_download": False, "vault_id": None, "file_id": None})
+    return item
 
 
 def _attachment_counts(db, me_id, message_ids) -> dict:
@@ -1501,11 +1521,16 @@ def attachment_dict(a, *, written=None, now=None) -> dict:
     reason = a.reason if state == "failed" else None
     if state == "pending" and written is not None and (now or datetime.utcnow()) - written > PENDING_GIVES_UP:
         state, reason = "failed", "interrupted"
+    held = state in ("source", "delivered")
     return {"id": str(a.id), "name": meta.get("name") or "file", "mime": meta.get("mime"),
             "size": int(a.size_bytes or 0), "state": state, "reason": reason,
-            "available": bool(a.file_id) and state in ("source", "delivered"),
-            "vault_id": str(a.vault_id) if a.vault_id and state in ("source", "delivered") else None,
-            "file_id": str(a.file_id) if a.file_id and state in ("source", "delivered") else None,
+            "available": bool(a.file_id) and held,
+            # The file of a copy kept is gone once its row lost the file (deleted, or moved to another vault).
+            "gone": held and not a.file_id,
+            # A copy is its holder's own: they may always download it.
+            "can_download": bool(a.file_id) and held,
+            "vault_id": str(a.vault_id) if a.vault_id and held else None,
+            "file_id": str(a.file_id) if a.file_id and held else None,
             "sent": state == "source"}
 
 
@@ -1530,16 +1555,18 @@ def open_attachment(db, me, attachment_id) -> dict:
     if _visible(db, me, member, conv.id).filter(ChatMessage.id == msg.id).first() is None:
         raise ChatError(404, "No such file.")
     out = attachment_dict(row, written=msg.created_at)
-    f = db.query(File).filter(File.id == row.file_id).first() if row.file_id else None
-    if f is not None and out["state"] in ("source", "delivered"):
-        # Where it is now, only while ``me`` may still read that vault (a sender may have lost a shared vault, a
-        # recipient may have moved the copy to a vault of someone else's): otherwise it is gone for them.
-        from app.core.authorization import PermissionService
-        if not PermissionService(db).can_access_vault(me, f.vault_id):
-            f = None
-    if f is None or out["state"] not in ("source", "delivered"):
+    if out["state"] not in ("source", "delivered"):
         out.update({"available": False, "vault_id": None, "file_id": None})
         return out
+    from app.core import file_expiry
+    f = db.query(File).filter(File.id == row.file_id).first() if row.file_id else None
+    if f is None or file_expiry.is_expired(f):
+        return _out_of_reach(out, gone=True)
+    # Where it is now, only while ``me`` may still read that vault (a sender may have lost a shared vault, a
+    # recipient may have moved the copy to a vault of someone else's): otherwise it is out of their reach.
+    from app.core.authorization import PermissionService
+    if not PermissionService(db).can_access_vault(me, f.vault_id):
+        return _out_of_reach(out, gone=False)
     vault = db.query(Vault).filter(Vault.id == f.vault_id).first()
     folder_name = None
     if f.folder_id:

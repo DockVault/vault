@@ -809,3 +809,8 @@ body:has(.upload-tray.open) .chat-float, body:has(#upload-tray[style*="block"]) 
     .chat-vault-file, .chat-vault-file:active { cursor: default; }
     .chat-vault-hint { display: none; }
 }
+
+/* ---- a file a card can no longer open (chat.js outOfReach) -------------------------------- */
+.chat-file.is-out-of-reach { opacity: .62; border-style: dashed; }
+.chat-file.is-out-of-reach .chat-file-icon { filter: grayscale(1); }
+.chat-file.is-out-of-reach .chat-file-sub { white-space: normal; }

@@ -4,7 +4,13 @@
     vault has been opened in the session; the page does not navigate away, and the text box keeps the focus and the
     caret; let go anywhere else, it does nothing and the draft stays;
   * a picture in a message cannot be dragged, and a drag that starts in the page is never taken as a file from the
-    computer, by the conversation or by a vault's Files tab.
+    computer, by the conversation or by a vault's Files tab;
+  * the panel of the person's vaults beside the conversation (docked on a wide screen, over it on a medium one, a
+    sheet on a phone): a file dragged from it or added with its button becomes a chip, a vault's password is asked
+    once, a zero-knowledge vault and a file with its own password cannot be added, nothing is previewed, and a
+    dragged row carries only a mark this page alone can read;
+  * the card of a file: "Move to a folder…" files a received copy in the main vault, and a file out of reach says
+    whether it is gone or only closed to this person.
 """
 import base64
 import re
@@ -440,3 +446,119 @@ def test_a_dragged_row_carries_nothing_but_a_token_and_a_forged_one_adds_nothing
     expect(page.locator(".chat-main .chat-chip")).to_have_count(0)
     assert errors == []
 
+
+# --------------------------------------------------------------------------- the card of a file in a message
+
+def _send(c, cid, text, vault_id, file_id):
+    r = c.post(f"/chat/conversations/{cid}/messages", json={"text": text, "files": [{"vault_id": vault_id,
+                                                                                    "file_id": file_id}]})
+    assert r.status_code in (200, 201), r.text
+    return r.json()
+
+
+def _upload_one(c, vault_id, name, body):
+    up = c.post(f"/vaults/{vault_id}/files", files=[("files", (name, body, "text/plain"))])
+    up.raise_for_status()
+    return [i for i in c.get(f"/vaults/{vault_id}/files").json()["items"] if i["name"] == name][0]["id"]
+
+
+def _copy_of(c, cid, name):
+    _wait_delivered(c, cid, name)
+    return [f for m in c.get(f"/chat/conversations/{cid}/messages").json()["messages"]
+            for f in (m.get("files") or []) if f["name"] == name][0]
+
+
+def _names_in(c, vault_id, folder_id):
+    return {i["name"]: i["id"] for i in c.get(f"/vaults/{vault_id}/files", params={"folder_id": folder_id}).json()["items"]}
+
+
+def test_a_received_copy_moved_to_a_folder_keeps_its_card(page: Page, pair, errors):
+    ada, bob = pair
+    ada_c, bob_c = _client(ada), _client(bob)
+    vault = ada_c.create_vault(name=unique("Projects"))
+    cid = _direct(bob_c, ada)
+    _send(ada_c, cid, "the plan", vault["id"], _upload_one(ada_c, vault["id"], "plan.txt", b"the plan"))
+    copy = _copy_of(bob_c, cid, "plan.txt")
+    home = bob_c.get("/vaults/default").json()
+    main, shared = home["vault_id"], home["shared_folder_id"]
+    made = bob_c.post(f"/vaults/{main}/folders", json={"name": "Reports"})
+    assert made.status_code in (200, 201), made.text
+    reports = made.json()["folder"]["id"]
+    assert _names_in(bob_c, main, shared)["plan.txt"] == copy["file_id"]
+    used = bob_c.get("/account/plan").json()["use"]
+
+    page.set_viewport_size({"width": 1440, "height": 900})
+    _login(page, bob["_username"], bob["_password"])
+    _open_conversation(page, cid)
+    card = page.locator(".chat-main .chat-file.is-delivered", has_text="plan.txt")
+    expect(card).to_contain_text("in your Shared folder")
+    card.locator('.chat-file-btn[title="Move to a folder…"]').click()
+    picker = page.locator("#chat-picker-modal")
+    expect(picker).to_be_visible()
+    expect(picker.locator("#chat-picker-title")).to_have_text('Move "plan.txt" to a folder')
+    expect(picker.locator(".chat-picker-file")).to_have_count(0)                  # folders only
+    picker.locator(".chat-picker-folder", has_text="Reports").click()
+    expect(picker.locator(".chat-picker-count")).to_have_text("Into Reports")
+    picker.locator(".btn-primary", has_text="Move here").click()
+    expect(picker).to_have_count(0)
+    expect(page.locator(".toast", has_text="Moved to Reports")).to_be_visible()
+
+    assert "plan.txt" not in _names_in(bob_c, main, shared)
+    assert _names_in(bob_c, main, reports) == {"plan.txt": copy["file_id"]}        # the same file, filed
+    assert bob_c.get("/account/plan").json()["use"] == used                       # no more stored than before
+    expect(card).not_to_contain_text("in your Shared folder")
+    card.click()                                                                  # the card still opens it
+    preview = page.locator("#file-preview-modal")
+    expect(preview.locator("#file-preview-body pre")).to_have_text("the plan", timeout=10000)
+    expect(preview.locator("#file-preview-go")).to_contain_text("Show in its vault")
+    preview.locator(".modal-close").click()
+    assert errors == []
+
+
+def test_a_card_says_when_its_file_is_out_of_reach(page: Page, pair, errors, browser):
+    from _account_change_helpers import psql
+    ada, bob = pair
+    ada_c, bob_c = _client(ada), _client(bob)
+    vault = ada_c.create_vault(name=unique("Projects"))
+    team = bob_c.create_vault(name=unique("Team"))
+    assert bob_c.post(f"/vaults/{team['id']}/permissions", json={"user_id": ada["id"], "level": "read"}).status_code == 200
+    cid = _direct(bob_c, ada)
+    _send(ada_c, cid, "first", vault["id"], _upload_one(ada_c, vault["id"], "deleted.txt", b"one"))
+    _send(ada_c, cid, "second", vault["id"], _upload_one(ada_c, vault["id"], "expired.txt", b"two"))
+    _send(ada_c, cid, "third", team["id"], _upload_one(bob_c, team["id"], "team.txt", b"three"))
+    main = bob_c.get("/vaults/default").json()["vault_id"]
+    gone = _copy_of(bob_c, cid, "deleted.txt")
+    assert bob_c.post(f"/vaults/{main}/files/{gone['file_id']}/delete").status_code in (200, 204)
+    old = _copy_of(bob_c, cid, "expired.txt")
+    psql(f"UPDATE files SET expires_at = (now() at time zone 'utc') - interval '1 day' WHERE id = '{old['file_id']}'")
+    _copy_of(bob_c, cid, "team.txt")
+
+    # bob: the copy he deleted and the one that expired.
+    page.set_viewport_size({"width": 1440, "height": 900})
+    _login(page, bob["_username"], bob["_password"])
+    _open_conversation(page, cid)
+    for name in ("deleted.txt", "expired.txt"):
+        card = page.locator(".chat-main .chat-file", has_text=name)
+        expect(card).to_have_class(re.compile(r"is-out-of-reach"))
+        expect(card).to_contain_text("This file was moved or deleted")
+        expect(card.locator(".chat-file-btn")).to_have_count(0)
+        assert card.get_attribute("role") is None                                 # nothing opens
+    expect(page.locator(".chat-main .chat-file", has_text="team.txt")).not_to_have_class(re.compile("out-of-reach"))
+
+    # ada, once bob no longer lets her into the vault she sent from: her card says so when she opens it.
+    assert bob_c.delete(f"/vaults/{team['id']}/permissions/{ada['id']}").status_code in (200, 204)
+    ctx = browser.new_context(base_url=BASE_URL, viewport={"width": 1440, "height": 900})
+    try:
+        ada_page = ctx.new_page()
+        _login(ada_page, ada["_username"], ada["_password"])
+        _open_conversation(ada_page, cid)
+        mine = ada_page.locator(".chat-main .chat-row.is-mine .chat-file", has_text="team.txt")
+        mine.click()
+        expect(ada_page.locator(".toast", has_text="You cannot open this file")).to_be_visible()
+        expect(mine).to_have_class(re.compile(r"is-out-of-reach"))
+        expect(mine).to_contain_text("You cannot open this file")
+        expect(mine.locator(".chat-file-btn")).to_have_count(0)
+        expect(ada_page.locator("#file-preview-modal.active")).to_have_count(0)
+    finally:
+        ctx.close()
+    assert errors == []

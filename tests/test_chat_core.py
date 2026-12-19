@@ -699,6 +699,43 @@ def test_a_thumbnail_is_offered_only_for_a_file_in_a_vault_of_ones_own_with_no_p
     assert attached(w.cy) is False                       # a vault of someone else's that bob may read
 
 
+def test_a_file_out_of_reach_says_whether_it_is_gone(room, monkeypatch):
+    """A copy whose file has expired opens as gone, in the message list and when opened, and says nothing of where
+    it was; one whose vault its holder no longer reaches is out of reach but not gone; a copy kept may always be
+    downloaded by its holder."""
+    from app.core import file_expiry
+    from app.core.authorization import PermissionService
+    reach = {"ok": True}
+    monkeypatch.setattr(PermissionService, "can_access_vault", lambda self, user, vault_id: reach["ok"])
+    monkeypatch.setattr(file_expiry, "enforcement_enabled", lambda: True)
+    w = room
+    cid, _ = _direct(w, w.ada, w.bob)
+    mid = _say(w, w.ada, cid, "two files")
+    vid = _insert(w, "vaults", name="Main", owner_id=w.bob, type="standard")
+    ids = {}
+    for at, (name, expires) in enumerate((("kept.txt", None), ("old.txt", datetime.utcnow() - timedelta(days=1)))):
+        fid = _insert(w, "files", vault_id=vid, name=name, original_name=name, size_bytes=5, storage_path="x",
+                      mime_type="text/plain", expires_at=expires)
+        ids[name] = _insert(w, "chat_attachments", message_id=mid, holder_id=w.bob, vault_id=vid, file_id=fid,
+                            size_bytes=5, state="delivered", position=at)
+
+    def opened(name):
+        with _db(w) as db:
+            return chat.open_attachment(db, _me(db, w.bob), ids[name])
+
+    listed = {f["id"]: f for m in _page(w, w.bob, cid)["messages"] for f in m["files"]}
+    for shown in (opened("old.txt"), listed[str(ids["old.txt"])]):
+        assert (shown["available"], shown["gone"], shown["can_download"]) == (False, True, False), shown
+        assert shown["vault_id"] is None and shown["file_id"] is None
+    for shown in (opened("kept.txt"), listed[str(ids["kept.txt"])]):
+        assert (shown["available"], shown["gone"], shown["can_download"]) == (True, False, True), shown
+
+    reach["ok"] = False                                           # the vault no longer lets bob in
+    lost = opened("kept.txt")
+    assert (lost["available"], lost["gone"], lost["can_download"]) == (False, False, False), lost
+    assert lost["vault_id"] is None and lost["file_id"] is None and "folder_id" not in lost
+
+
 def test_only_internal_accounts_that_may_create_vaults_get_a_main_vault(room):
     from app.core import default_vault as dv
     w = room

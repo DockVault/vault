@@ -1363,7 +1363,10 @@
             const sub = el('span', 'chat-file-sub');
             if (f.state === 'pending' || f.state === 'sending') sub.textContent = mine ? 'Sending…' : 'Arriving…';
             else if (f.state === 'failed') sub.textContent = REASONS[f.reason] || REASONS.error;
-            else sub.textContent = [fileKind(f), bytes(f.size), f.state === 'delivered' ? 'in your Shared folder' : ''].filter(Boolean).join(' · ');
+            else if (outOfReach(f)) {
+                sub.textContent = [bytes(f.size), outOfReachText(f)].filter(Boolean).join(' · ');
+                card.classList.add('is-out-of-reach');
+            } else sub.textContent = [fileKind(f), bytes(f.size), f.state === 'delivered' && !f.filed ? 'in your Shared folder' : ''].filter(Boolean).join(' · ');
             text.appendChild(sub);
             card.append(ic, text);
             if (f.available && isImage(f) && !String(f.id).startsWith('local-')) thumbnail(f, card, ic);
@@ -1381,9 +1384,11 @@
                 const acts = el('div', 'chat-file-actions');
                 const down = button('chat-file-btn', null, 'download', `Download ${f.name || 'file'}`);
                 down.addEventListener('click', () => downloadAttachment(f.id));
-                const show = button('chat-file-btn', null, 'folder', f.state === 'delivered' ? 'Show in Shared' : 'Show in its vault');
+                const show = button('chat-file-btn', null, 'folder', f.state === 'delivered' && !f.filed ? 'Show in Shared' : 'Show in its vault');
                 show.addEventListener('click', () => openFile(f.id, {}));
-                acts.append(down, show);
+                acts.append(down);
+                if (f.state === 'delivered') acts.appendChild(fileItButton(f));
+                acts.appendChild(show);
                 card.appendChild(acts);
             }
             return card;
@@ -1716,7 +1721,7 @@
             showToast((e && e.message) || 'The file could not be opened', 'error');
             return;
         }
-        if (!a.available) { showToast('This file is no longer there: it was deleted or moved to another vault.', 'info'); return; }
+        if (!a.available) { learnOutOfReach(attachmentId, a); return; }
         if (typeof openFilePreview !== 'function') { openFile(attachmentId, { preview: true }); return; }
         const password = await unlock(a, 'preview it');
         if (password === false) return;
@@ -1774,7 +1779,7 @@
             showToast((e && e.message) || 'The file could not be downloaded', 'error');
             return;
         }
-        if (!a.available) { showToast('This file is no longer there: it was deleted or moved to another vault.', 'info'); return; }
+        if (!a.available) { learnOutOfReach(attachmentId, a); return; }
         if ((a.size || 0) > CHAT_DOWNLOAD_MAX) {
             showToast('A large file is downloaded from its vault: opening it there.', 'info');
             if (window.MainVault) window.MainVault.reveal(a, { from: 'chats' });
@@ -1815,11 +1820,82 @@
         try {
             const out = await api(`/chat/attachments/${encodeURIComponent(attachmentId)}`);
             const a = out.attachment;
-            if (!a.available) { showToast('This file is no longer there: it was deleted or moved to another vault.', 'info'); return; }
+            if (!a.available) { learnOutOfReach(attachmentId, a); return; }
             if (window.MainVault) window.MainVault.reveal(a, Object.assign({ from: 'chats' }, opts || {}));
         } catch (e) {
             showToast((e && e.message) || 'The file could not be opened', 'error');
         }
+    }
+
+    // ------------------------------------------------------------------ a file out of reach, and filing a copy
+
+    // A file a card can no longer open: gone (deleted, expired, or moved to another vault), or in a vault that no
+    // longer lets the reader in. The card keeps the name and size it was sent with, and offers nothing.
+    function outOfReach(f) {
+        return (f.state === 'source' || f.state === 'delivered') && !f.available && !String(f.id).startsWith('local-');
+    }
+
+    function outOfReachText(f) {
+        return f.gone === false ? 'You cannot open this file' : 'This file was moved or deleted';
+    }
+
+    // Opening a card told that its file is out of reach: said, and every card of it drawn so.
+    function learnOutOfReach(attachmentId, a) {
+        showToast(outOfReachText(a) + '.', 'info');
+        let where = null;
+        S.threads.forEach((t, cid) => t.messages.forEach((m) => (m.files || []).forEach((f) => {
+            if (String(f.id) !== String(attachmentId)) return;
+            Object.assign(f, { available: false, gone: a.gone !== false, can_download: false });
+            where = cid;
+        })));
+        if (where) emit('messages', where);
+    }
+
+    // "Move to a folder…" of a copy received: one of the folders of the vault it is in (the main vault), then the
+    // vault's own move. A move within one vault keeps the file and the record of who sent it, so the card goes on
+    // opening it, and the vault holds no more than before.
+    function fileItButton(f) {
+        const b = button('chat-file-btn', null, 'move', `Move ${f.name || 'file'} to a folder`);
+        b.title = 'Move to a folder…';
+        b.addEventListener('click', () => fileIt(f));
+        return b;
+    }
+
+    async function fileIt(f) {
+        let a;
+        try {
+            a = (await api(`/chat/attachments/${encodeURIComponent(f.id)}`)).attachment;
+        } catch (e) {
+            showToast((e && e.message) || 'The file could not be opened', 'error');
+            return;
+        }
+        if (!a.available) { learnOutOfReach(f.id, a); return; }
+        if (!window.ChatPicker || !window.ChatPicker.chooseFolder) return;
+        const password = await unlock(a, 'move it');
+        if (password === false) return;
+        const to = await window.ChatPicker.chooseFolder({
+            vault_id: a.vault_id, vault_name: a.vault_name || 'Main vault', password,
+            title: `Move "${a.name || 'file'}" to a folder`, action: 'Move here',
+        });
+        if (!to) return;
+        if (String(to.folder_id || '') === String(a.folder_id || '')) { showToast('It is in that folder already.', 'info'); return; }
+        const headers = {};
+        if (password) { headers['X-Vault-Password'] = password; headers['X-Dest-Vault-Password'] = password; }
+        try {
+            await api(`/vaults/${encodeURIComponent(a.vault_id)}/files/${encodeURIComponent(a.file_id)}/move`, {
+                method: 'POST', headers,
+                body: JSON.stringify({ dest_vault_id: a.vault_id, dest_folder_id: to.folder_id || null, replace_same_name: false }),
+            });
+        } catch (e) {
+            showToast((e && e.message) || 'The file could not be moved', 'error');
+            return;
+        }
+        showToast(to.folder_id ? `Moved to ${to.name}` : 'Moved to the top of the vault', 'success');
+        let where = null;
+        S.threads.forEach((t, cid) => t.messages.forEach((m) => (m.files || []).forEach((x) => {
+            if (String(x.id) === String(f.id)) { x.filed = true; where = cid; }
+        })));
+        if (where) emit('messages', where);
     }
 
     // ------------------------------------------------------------------ files dropped on a conversation
