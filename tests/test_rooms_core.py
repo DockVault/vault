@@ -2696,12 +2696,13 @@ def test_a_room_is_handed_only_to_someone_the_administrator_could_not_sign_in_as
     by the person (by address, by an administrator); not one with a change to its sign-in waiting for approval. Each is
     refused before anything changes, and none is among the people the page offers. Taken: an account the administrator
     made, 30 days old, with a password of its own; one that signs in only through a provider; one a step past each rule
-    (a link expired, used, or asked for by the person; a password of its own for 15 days; a password taken back 15 days
-    ago, or only an audit row saying so, which the rule does not read; an identity linked 15 days ago, or by the person;
-    a held change expired, or denied). Mutations: each rule dropped, the 14 days shortened, an account of unknown age
-    let through, the provider's exception dropped or widened to any password nobody can type, a used or expired link
-    counted, a link the person asked for counted, a link the person made counted, an expired or decided request counted:
-    caught."""
+    (a link expired, used, or asked for by the person, or from before links recorded who made them, made by the person;
+    a password of its own for 15 days, or for 14 days and five minutes; a password taken back 15 days ago, or only an
+    audit row saying so, which the rule does not read; an identity linked 15 days ago, or by the person; a held change
+    expired, or denied). Mutations: each rule dropped, the 14 days shortened, an account of unknown age let through, the
+    provider's exception dropped or widened to any password nobody can type, a used or expired link counted, a link the
+    person asked for counted, a link the person made counted, an expired or decided request counted, the end of a
+    password someone else set read as at most 14 days or not read: caught."""
     from datetime import timedelta
     from app.core import admin_power, password_origin
     w = deal
@@ -2736,10 +2737,12 @@ def test_a_room_is_handed_only_to_someone_the_administrator_could_not_sign_in_as
         return uid
 
     def link(uid, by=None, made_by_other=True, minutes=30, used=False):
-        """A password reset link for ``uid``, made by ``by`` (None: the person, or the host operator)."""
+        """A password reset link for ``uid``, made by ``by`` (None: the person, or the host operator; "self": the
+        account itself, as recorded by links from before they said whether someone else made them)."""
         with w.factory() as db:
             db.add(m.PasswordResetToken(user_id=uid, token_prefix=secrets.token_hex(4),
-                                        token_hash=secrets.token_hex(32), created_by=by, made_by_other=made_by_other,
+                                        token_hash=secrets.token_hex(32), created_by=uid if by == "self" else by,
+                                        made_by_other=made_by_other,
                                         expires_at=now + timedelta(minutes=minutes),
                                         consumed_at=now - timedelta(minutes=1) if used else None))
             db.commit()
@@ -2765,10 +2768,10 @@ def test_a_room_is_handed_only_to_someone_the_administrator_could_not_sign_in_as
             db.commit()
         return uid
 
-    def ended(uid, days_ago):
-        """A password someone else set for ``uid``, replaced by one of their own ``days_ago``."""
+    def ended(uid, days_ago, minutes=0):
+        """A password someone else set for ``uid``, replaced by one of their own ``days_ago`` (and ``minutes``)."""
         with w.factory() as db:
-            db.get(m.User, uid).password_set_by_other_ended_at = now - timedelta(days=days_ago)
+            db.get(m.User, uid).password_set_by_other_ended_at = now - timedelta(days=days_ago, minutes=minutes)
             db.commit()
         return uid
 
@@ -2804,6 +2807,7 @@ def test_a_room_is_handed_only_to_someone_the_administrator_could_not_sign_in_as
         person("tak", nobody_knows=True): R.HAND_OVER_PASSWORD_NOT_OWN,        # nobody can type it, no provider
         ended(person("mae"), 3): R.HAND_OVER_PASSWORD_LATELY_OWN,
         ended(person("meg"), 13): R.HAND_OVER_PASSWORD_LATELY_OWN,
+        ended(person("mev"), 14, minutes=-5): R.HAND_OVER_PASSWORD_LATELY_OWN,       # 14 days less five minutes
         link(person("lin"), zed): R.HAND_OVER_OPEN_LINK,
         link(person("lio"), zed, made_by_other=None): R.HAND_OVER_OPEN_LINK,  # from before links recorded it
         changed(person("ric"), 3): R.HAND_OVER_RECENT_CHANGE,
@@ -2824,9 +2828,11 @@ def test_a_room_is_handed_only_to_someone_the_administrator_could_not_sign_in_as
              person("sso", nobody_knows=True, sso_only=True), person("kid", created_by=zed),
              link(person("lix"), zed, minutes=-1), link(person("liu"), zed, used=True),
              link(person("lis"), made_by_other=False), link(person("lit"), made_by_other=None),
+             link(person("liw"), "self", made_by_other=None), ended(person("mew"), 14, minutes=5),
              ended(person("mel"), 15), taken_back(person("tbo", nobody_knows=True, sso_only=True), 15),
-             taken_back(person("tba"), 3, row_only=True), linked(person("leo"), 15), linked(person("les"), 3, by="self"),
-             held(person("hex"), days_left=-1), held(person("hed"), status="denied")]
+             taken_back(person("tba"), 3, row_only=True), linked(person("leo"), 15),
+             linked(person("les"), 3, by="self"), held(person("hex"), days_left=-1),
+             held(person("hed"), status="denied")]
     with w.factory() as db:
         assert password_origin.is_set_by_other(db.query(m.User).filter(m.User.username == "sso").one())
         for uid, why in refused.items():
