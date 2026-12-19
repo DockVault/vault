@@ -2158,6 +2158,10 @@ HAND_OVER_TENURE = timedelta(days=14)
 # The audit row of a password taken back when its holder was made an administrator (app/api/api_server.py,
 # _take_back_password_at_promotion): a change to how they sign in that someone else made.
 PASSWORD_TAKEN_BACK = "password_reset_at_promotion"
+# What the picker says when it stopped reading at HAND_OVER_SCANNED with accounts still unread: the people listed are
+# only the first it could list, and finding nobody there does not mean nobody may be chosen.
+HAND_OVER_NARROW = ("Only the first accounts in name order were read, and there are more: type more of a name or "
+                    "address to narrow the search.")
 # What the picker says when it leaves people out (or finds nobody): never a bare "Nobody found".
 HAND_OVER_WHO = ("Only people you could not sign in as are listed: accounts at least 14 days old, with a password of "
                  "their own or signing in only through a provider, whose sign-in nobody else changed or linked to a "
@@ -2296,8 +2300,10 @@ def hand_over_people(db, me, room_id, text: str = "") -> dict:
     """The people a vault administrator may hand ``room_id`` over to, by the start of their username or address (the
     first few without one): the vault's own active people, not the administrator, not a temporary administrator, not
     already its admins, and only those the administrator could not sign in as (_not_independent). ``left_out``: some
-    who matched were not listed by that rule (the page then says why: HAND_OVER_WHO). Nothing of the room: not whether a person is in it (the administrators see how many are,
-    never who), nor what it holds."""
+    who matched were not listed by that rule (the page then says why: HAND_OVER_WHO). ``cut_short``: reading stopped
+    at HAND_OVER_SCANNED with accounts still unread (the page then says to narrow the search: HAND_OVER_NARROW).
+    Nothing of the room: not whether a person is in it (the administrators see how many are, never who), nor what it
+    holds."""
     from app.core import contacts
     from app.core import credential_changes as cc
     from app.core.models import RoleEnum, RoomMember, User
@@ -2327,8 +2333,12 @@ def hand_over_people(db, me, room_id, text: str = "") -> dict:
                 left_out = True
         if len(page) < HAND_OVER_PAGE:
             break
+    # Stopped at the cap, not at the end, with fewer listed than asked for: said, so the answer is never taken for a
+    # complete one.
+    cut_short = (len(found) < HAND_OVER_LISTED and read >= HAND_OVER_SCANNED
+                 and query.offset(read).limit(1).first() is not None)
     return {"people": [{"id": str(u.id), "username": u.username, "email": u.email} for u in found],
-            "left_out": left_out}
+            "left_out": left_out, "cut_short": cut_short}
 
 
 def overview(db, me) -> list:

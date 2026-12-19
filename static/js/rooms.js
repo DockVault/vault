@@ -1265,11 +1265,14 @@
                 choose.disabled = true;
                 list.replaceChildren();
                 // Whom the server leaves out, and why, whenever it left someone out or found nobody: never a bare
-                // "Nobody found".
+                // "Nobody found". When it stopped reading before the end, it says so instead of "Nobody found", and
+                // under the people it did list: a search narrows it.
                 const why = (answer.left_out || !people.length) && answer.why
                     ? el('p', 'text-secondary text-sm rooms-pick-why', answer.why) : null;
+                const narrow = answer.cut_short && answer.narrow
+                    ? el('p', 'text-secondary text-sm rooms-pick-narrow', answer.narrow) : null;
                 if (!people.length) {
-                    list.appendChild(el('p', 'text-secondary text-sm', 'Nobody found.'));
+                    list.appendChild(narrow || el('p', 'text-secondary text-sm', 'Nobody found.'));
                     if (why) list.appendChild(why);
                     return;
                 }
@@ -1284,6 +1287,7 @@
                     if (p.email) row.appendChild(el('span', 'text-secondary text-sm', p.email));
                     list.appendChild(row);
                 });
+                if (narrow) list.appendChild(narrow);
                 if (why) list.appendChild(why);
             };
             search.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(look, 250); });

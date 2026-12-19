@@ -74,6 +74,12 @@ def test_the_list_of_every_room_hands_a_room_over_to_a_person_found_on_the_serve
     assert pick.index("if (why) list.appendChild(why);", nobody) < pick.index("return;", nobody)
     assert pick.count("if (why) list.appendChild(why);") == 2
     assert pick.rindex("if (why) list.appendChild(why);") > pick.index("people.forEach(")
+    # When the server stopped reading before the end, the page says so (the line the server gives) in place of
+    # "Nobody found.", and under the people it did list.
+    assert "const narrow = answer.cut_short && answer.narrow" in pick
+    assert "el('p', 'text-secondary text-sm rooms-pick-narrow', answer.narrow)" in pick
+    assert "list.appendChild(narrow || el('p', 'text-secondary text-sm', 'Nobody found.'));" in pick
+    assert pick.index("if (narrow) list.appendChild(narrow);") > pick.index("people.forEach(")
 
 
 def test_the_lines_of_a_hand_over_and_of_a_take_over_both_read():

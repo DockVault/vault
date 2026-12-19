@@ -2649,7 +2649,8 @@ def test_a_vault_administrator_hands_a_room_over_and_reads_nothing_of_it(deal, m
         assert [p["username"] for p in R.hand_over_people(db, _me(db, sam), w.rid, "CA")["people"]] == ["cara"]
         assert [p["username"] for p in R.hand_over_people(db, _me(db, sam), w.rid, "bob@vault")["people"]] == ["bob"]
         for wild in ("%", "_ara"):
-            assert R.hand_over_people(db, _me(db, sam), w.rid, wild) == {"people": [], "left_out": False}
+            assert R.hand_over_people(db, _me(db, sam), w.rid, wild) == {"people": [], "left_out": False,
+                                                                          "cut_short": False}
         room, target, before = R.hand_over(db, _me(db, sam), w.rid, cara)
         assert (room.id, target.id, before) == (w.rid, cara, None)
     assert _role(w, w.rid, cara) == (R.ADMIN, False)
@@ -2897,9 +2898,12 @@ def test_someone_made_an_administrator_and_at_once_made_one_no_more_is_not_hande
 
 def test_the_hand_over_picker_reads_on_past_people_it_leaves_out_and_says_why(deal, monkeypatch):
     """The picker reads a page at a time until it has enough people, so the people it may not list (here accounts
-    too new) never hide those it may; it says when it left people out, and it stops after a set number read, saying
-    so then too. The route charges each look-up and gives the line the page shows. Mutations: one page only, no
-    limit on how many are read, the left-out flag never set, the route not charged, the line not given: caught."""
+    too new) never hide those it may; it says when it left people out. It stops after a set number read: when
+    accounts were still unread and it had not listed enough, it says the search stopped short (not when it stopped
+    exactly at the end, nor when the list was full). The route charges each look-up and gives the lines the page
+    shows. Mutations: one page only, no limit on how many are read, the left-out flag never set, the cut-short flag
+    never set, set whenever the cap is reached or set with a full list, the route not charged, a line not given:
+    caught."""
     from app.api import rooms_router as routes
     from app.core import admin_power
     w = deal
@@ -2915,20 +2919,32 @@ def test_the_hand_over_picker_reads_on_past_people_it_leaves_out_and_says_why(de
     with w.factory() as db:
         listed = R.hand_over_people(db, _me(db, sam), w.rid)
         assert [p["username"] for p in listed["people"]] == ["zz1", "zz2"] and listed["left_out"] is True
+        assert listed["cut_short"] is False
         assert R.hand_over_people(db, _me(db, sam), w.rid, "zz") == {
             "people": [{"id": str(wanted[0]), "username": "zz1", "email": "zz1@vault.example"},
                        {"id": str(wanted[1]), "username": "zz2", "email": "zz2@vault.example"}],
-            "left_out": False}
-        assert R.hand_over_people(db, _me(db, sam), w.rid, "a0") == {"people": [], "left_out": True}
+            "left_out": False, "cut_short": False}
+        assert R.hand_over_people(db, _me(db, sam), w.rid, "a0") == {"people": [], "left_out": True,
+                                                                      "cut_short": False}
     monkeypatch.setattr(R, "HAND_OVER_SCANNED", 6)          # stopped before it reached anyone it may list
     with w.factory() as db:
-        assert R.hand_over_people(db, _me(db, sam), w.rid) == {"people": [], "left_out": True}
+        assert R.hand_over_people(db, _me(db, sam), w.rid) == {"people": [], "left_out": True, "cut_short": True}
+    for cap, short in ((9, True), (10, False)):             # "a0" matches ten: one still unread, or none
+        monkeypatch.setattr(R, "HAND_OVER_SCANNED", cap)
+        with w.factory() as db:
+            assert R.hand_over_people(db, _me(db, sam), w.rid, "a0")["cut_short"] is short, cap
+    monkeypatch.setattr(R, "HAND_OVER_SCANNED", 15)         # stopped at the cap with the list full: not short
+    with w.factory() as db:
+        listed = R.hand_over_people(db, _me(db, sam), w.rid)
+        assert [p["username"] for p in listed["people"]] == ["zz1", "zz2"] and listed["cut_short"] is False
     charged = []
     monkeypatch.setattr(routes, "_charge", lambda user, limits: charged.append((user.id, limits)))
     monkeypatch.setattr(R, "HAND_OVER_SCANNED", 30)
     with w.factory() as db:
         answer = routes.hand_over_people(str(w.rid), "zz", current_user=_me(db, sam), db=db)
     assert answer["why"] == R.HAND_OVER_WHO and answer["left_out"] is False and len(answer["people"]) == 2
+    assert answer["narrow"] == R.HAND_OVER_NARROW and answer["cut_short"] is False
+    assert "type more of a name" in R.HAND_OVER_NARROW
     assert charged == [(sam, R.CHANGE_LIMIT)]
     assert "could not sign in as" in R.HAND_OVER_WHO and "14 days" in R.HAND_OVER_WHO
     # Its reasons are the rule's: changes by anyone else (not only an administrator), a provider only when the
