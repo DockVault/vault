@@ -30,7 +30,11 @@ account's: the person replaced it with one of their own (whoever was signed in a
 have done it), or it was taken back at a promotion (whoever made the promotion may hold the link that chooses the
 next one). A secure room is not handed to the account for 14 days after it (app/core/rooms.py), so signing in as
 the person and changing the password one set for them does not make it "theirs" at once. It is kept on the
-account, not read from the audit log, which retention may delete sooner.
+account, not read from the audit log, which retention may delete sooner. At the upgrade to 0.40.0 it is filled once
+for the accounts there already (fill_ended_at_upgrade), more widely, as the audit log cannot always tell whose a
+password was: with the time of the person's latest change of their own password, or of a take-back, in the 14 days
+before the upgrade, whatever the password was before; or with the time of the upgrade itself when rows of those days
+may have been deleted.
 
 This module never commits: each caller changes the account in its own transaction.
 """

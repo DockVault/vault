@@ -3167,6 +3167,8 @@ def test_the_hand_over_picker_reads_on_past_people_it_leaves_out_and_says_why(de
     assert "Until less than 14 days ago" in R.HAND_OVER_PASSWORD_LATELY_OWN
     # A password nobody knew (an account a provider made) ends the same way: the text does not say someone set it.
     assert "one someone else set or one nobody knew" in R.HAND_OVER_PASSWORD_LATELY_OWN
+    # And the accounts the upgrade holds after any change of their own, or from the upgrade itself, are told why.
+    assert "or may have, in the 14 days before this vault's upgrade to 0.40.0" in R.HAND_OVER_PASSWORD_LATELY_OWN
     assert "is not recorded" in R.HAND_OVER_UNKNOWN_AGE and "wait" not in R.HAND_OVER_UNKNOWN_AGE
 
 

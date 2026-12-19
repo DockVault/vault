@@ -2147,7 +2147,9 @@ HAND_OVER_UNKNOWN_AGE = ("When that person's account was made is not recorded, s
 HAND_OVER_PASSWORD_NOT_OWN = ("Someone else set that person's password, so they could sign in as them. The person "
                               "sets a password of their own first.")
 HAND_OVER_PASSWORD_LATELY_OWN = ("Until less than 14 days ago, that person's password was one someone else set or one "
-                                 "nobody knew. Hand the room to someone else, or wait until those 14 days have passed.")
+                                 "nobody knew, or it changed, or may have, in the 14 days before this vault's upgrade "
+                                 "to 0.40.0, when whose it had been could not be told. Hand the room to someone else, "
+                                 "or wait until those 14 days have passed.")
 HAND_OVER_OPEN_LINK = ("Someone else made a password reset link for that person that is still open. Hand the room to "
                        "someone else, or wait until the link is used or expires.")
 HAND_OVER_RECENT_CHANGE = ("Someone else changed how that person signs in within the last 14 days. Hand the room to "
@@ -2178,10 +2180,12 @@ def _not_independent(db, me, target, now=None):
     than 14 days ago (``users.password_set_by_other_ended_at``: the person set one of their own, and the one who set it
     could have signed in as them and done it; or it was taken back when they were made an administrator, and whoever
     made them one may hold the link that chooses the next; or the person's first password of their own replaced one
-    nobody knew, as an account a provider made holds, and waits the same 14 days); one for which a reset link someone
-    else made is still open; one whose sign-in someone else changed in the last 14 days (its password, a reset link,
-    its second factor, its address, an SSH key or a passkey); one to which a provider's identity was linked in the last
-    14 days, other than by the person themselves; one with a change to its sign-in waiting for approval.
+    nobody knew, as an account a provider made holds, and waits the same 14 days; or, for an account there before the
+    upgrade to 0.40.0, its own change in the 14 days before it, or the upgrade itself, as
+    password_origin.fill_ended_at_upgrade records them); one for which a reset link someone else made is still open;
+    one whose sign-in someone else changed in the last 14 days (its password, a reset link, its second factor, its
+    address, an SSH key or a passkey); one to which a provider's identity was linked in the last 14 days, other than by
+    the person themselves; one with a change to its sign-in waiting for approval.
     ``me`` is not asked: what an administrator can do after the hand-over (reset the person's password, or sign in as
     them at a provider they run) is recorded, and the hand-over tells the room and the other administrators.
 
