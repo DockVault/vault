@@ -290,9 +290,26 @@ def purgeable(column, now):
                                 or_(H.released_at.is_(None), H.purge_after.is_(None), H.purge_after > now)))
 
 
+def covers_in_use(db, conversations) -> set:
+    """Of ``conversations``, those a case's record of what it covers (``compliance_case_chats``) is locked for by
+    another transaction now: an undo of a release locks its case's records FOR UPDATE before it reads the time
+    (legal_holds.undo_release), and they are all it can lock for a conversation deleted since. The others' records
+    are taken FOR KEY SHARE, SKIP LOCKED, until the transaction ends: an undo that comes after waits for this one,
+    then finds its time past. A purge leaves what such a conversation kept for its next pass."""
+    from app.core.models import ComplianceCaseChat as C
+    ids = sorted(set(conversations), key=str)
+    if not ids:
+        return set()
+    key = (C.case_id, C.conversation_id, C.through_id, C.from_seq)
+    every = set(db.query(*key).filter(C.conversation_id.in_(ids)).all())
+    had = set(db.query(*key).filter(C.conversation_id.in_(ids)).order_by(*key)
+              .with_for_update(key_share=True, skip_locked=True).all())
+    return {row[1] for row in every - had}
+
+
 def _one_to_purge(db, now, passed: set):
-    """A conversation with kept rows to purge, its row locked while it has one (an approval that locked it first is
-    left alone: ``passed`` then holds it), or None."""
+    """A conversation with kept rows to purge, its row locked while it has one, and the cases' records of it taken
+    (covers_in_use); one an approval or an undo locked first is left alone (``passed`` then holds it), or None."""
     from app.core.models import ChatConversation
     for _model, column in _models():
         q = db.query(column).filter(column.isnot(None), purgeable(column, now))
@@ -302,7 +319,8 @@ def _one_to_purge(db, now, passed: set):
         while found is not None:
             got = (db.query(ChatConversation.id).filter(ChatConversation.id == found[0])
                    .with_for_update(skip_locked=True).first())
-            if got is not None or db.query(ChatConversation.id).filter(ChatConversation.id == found[0]).first() is None:
+            if (got is not None or db.query(ChatConversation.id).filter(ChatConversation.id == found[0]).first()
+                    is None) and not covers_in_use(db, [found[0]]):
                 return found[0]
             passed.add(found[0])
             found = q.filter(column.notin_(passed)).first()

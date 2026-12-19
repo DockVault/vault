@@ -240,15 +240,18 @@ def _places(db, whose: dict) -> list:
 _NOT_HAD = ("55P03", "57014", "40P01")
 
 
-def lock(db, case, *, conversations: bool = True) -> None:
+def lock(db, case, *, conversations: bool = True, records: bool = False) -> None:
     """Before ``case``'s cover is written (cover): take the turn of who is in which conversation (kept_chats.TURN), and
     with ``conversations`` (a hold will stand) the rows of those it will cover, until the transaction ends: a message
-    deleted meanwhile waits, then finds the hold. Raises Busy, the transaction as it was, when they are not to be had.
-    Nothing outside PostgreSQL."""
+    deleted meanwhile waits, then finds the hold. With ``records`` (an undo of a release) the conversations are also
+    those the case recorded (compliance_case_chats), which a person it follows may have left since, and the case's
+    records themselves are then locked FOR UPDATE: they stand for a conversation deleted since, which has no row to
+    lock, and the purges take them FOR KEY SHARE (kept_chats.covers_in_use). Raises Busy, the transaction as it was,
+    when they are not to be had. Nothing outside PostgreSQL."""
     from sqlalchemy import text
     from sqlalchemy.exc import DBAPIError
     from app.core import kept_chats, settings_store
-    from app.core.models import ChatConversation
+    from app.core.models import ChatConversation, ComplianceCaseChat as C
     bind = db.get_bind()
     if bind is None or bind.dialect.name != "postgresql":
         return
@@ -261,10 +264,15 @@ def lock(db, case, *, conversations: bool = True) -> None:
             db.execute(limit, {"wait": f"{LOCK_WAIT_MS}ms"})
             db.execute(text("SELECT pg_advisory_xact_lock(:c, :k)"), dict(zip("ck", kept_chats.TURN)))
             settings_store.forget(db)
-            wanted = {p[0] for p in _places(db, whose)} if conversations else ()
+            wanted = {p[0] for p in _places(db, whose)} if conversations else set()
+            if records:
+                wanted |= {r[0] for r in db.query(C.conversation_id).filter(C.case_id == case.id)}
             if wanted:
                 (db.query(ChatConversation.id).filter(ChatConversation.id.in_(wanted)).order_by(ChatConversation.id)
                  .with_for_update().all())
+            if records:
+                key = (C.case_id, C.conversation_id, C.through_id, C.from_seq)
+                db.query(*key).filter(C.case_id == case.id).order_by(*key).with_for_update().all()
             db.execute(limit, {"wait": own})
         except DBAPIError as exc:
             point.rollback()                    # every lock taken since goes with it, and the setting

@@ -671,10 +671,10 @@ def _check_unconfirmed(db, placer, now: datetime) -> None:
         raise HoldRefused(TOO_MANY_UNCONFIRMED)
 
 
-def _lock_chats(db, case) -> None:
+def _lock_chats(db, case, *, records: bool = False) -> None:
     from app.core import case_chats, case_rules, cases
     try:
-        case_chats.lock(db, case)
+        case_chats.lock(db, case, records=records)
     except case_chats.Busy:
         raise HoldRefused(case_rules.CHATS_BUSY, detail=cases.text(case_rules.CHATS_BUSY))
 
@@ -982,10 +982,12 @@ def undo_release(db, case, *, by, now: Optional[datetime] = None) -> int:
     caller has checked undo_refusal and the SFTP guard). A hold-only case the release closed opens again.
 
     The vaults' rows are locked FOR UPDATE first, as a placing locks them, then the rows of the conversations the
-    case covers (its chats), and the purge time is read again once they are: the purge leaves a vault or a
-    conversation so locked for its next pass, and a purge that took one first has finished with it by then, so its
-    time has come and the undo is refused (UNDO_TOO_LATE). A hold is never restored over kept rows, kept messages or
-    files its conversations point at, that a purge has already taken."""
+    case covers now or recorded before (its chats, and one a person it follows has left since), then the case's own
+    records of what it covers (compliance_case_chats, which stand for a conversation deleted since: it has no row),
+    and the purge time is read again once they are: the purge leaves a vault, a conversation or a record so locked
+    for its next pass, and a purge that took one first has finished with it by then, so its time has come and the
+    undo is refused (UNDO_TOO_LATE). A hold is never restored over kept rows, kept messages or files its
+    conversations point at, that a purge has already taken."""
     from app.core import case_chats
     now = now or utcnow()
     take_turn(db, shared=False)
@@ -997,7 +999,7 @@ def undo_release(db, case, *, by, now: Optional[datetime] = None) -> int:
     _lock_vaults(db, [h.vault_id for h in holds])
     chats = bool(holds) and case_chats.asked(db, case)
     if chats:
-        _lock_chats(db, case)
+        _lock_chats(db, case, records=True)
     at = max(now, utcnow())
     if any(h.purge_after is None or h.purge_after <= at for h in holds):
         raise HoldRefused(UNDO_TOO_LATE)
@@ -1096,7 +1098,10 @@ def _pointed_at_still_purgeable(db, rows, now: datetime) -> list:
     """Of the kept files ``rows`` (locked), those still to purge once the conversations whose messages point at them
     are locked too (FOR KEY SHARE, SKIP LOCKED: the mode a deletion's trigger takes, so an approval or an undo that
     holds one FOR UPDATE now leaves its files for the next pass, and one that takes it after this waits for this
-    transaction), asked again under those locks: a hold an undo or an approval committed meanwhile is seen."""
+    transaction), and the cases' records of those conversations the same way (an undo holds its case's records,
+    which stand for a conversation deleted since: kept_chats.covers_in_use), asked again under those locks: a hold an
+    undo or an approval committed meanwhile is seen."""
+    from app.core import kept_chats
     from app.core.models import ChatAttachment as A, ChatConversation, ChatMessage as M, HeldChatAttachment as K
     from app.core.models import HeldFile
     ids = [r.id for r in rows]
@@ -1112,7 +1117,8 @@ def _pointed_at_still_purgeable(db, rows, now: datetime) -> list:
     there = {r[0] for r in db.query(ChatConversation.id).filter(ChatConversation.id.in_(wanted))}
     got = {r[0] for r in db.query(ChatConversation.id).filter(ChatConversation.id.in_(wanted))
            .order_by(ChatConversation.id).with_for_update(key_share=True, skip_locked=True).all()}
-    busy = {fid for fid, conv in pairs if conv in there - got}
+    taken = (there - got) | kept_chats.covers_in_use(db, wanted)
+    busy = {fid for fid, conv in pairs if conv in taken}
     ids = [fid for fid in ids if fid not in busy]
     still = {r[0] for r in db.query(HeldFile.id).filter(HeldFile.id.in_(ids),
                                                         purgeable_vaults_clause(HeldFile, now))} if ids else set()

@@ -563,10 +563,10 @@ def test_an_approval_holding_the_vault_and_then_the_conversations_is_not_kept_wa
     locked, go = threading.Event(), threading.Event()
     real = legal_holds._lock_chats
 
-    def lock_chats(db, case):
+    def lock_chats(db, case, **kw):
         locked.set()
         assert go.wait(60)
-        return real(db, case)
+        return real(db, case, **kw)
     monkeypatch.setattr(legal_holds, "_lock_chats", lock_chats)
     approving = _Run(lambda: _approve(w, _room_chats(w), vaults=[w.rvault]))
     assert locked.wait(30)
@@ -751,10 +751,10 @@ def test_a_purge_that_took_the_file_first_leaves_the_undo_too_late(held, monkeyp
     holding, go, at_chats = threading.Event(), threading.Event(), threading.Event()
     real = legal_holds._lock_chats
 
-    def lock_chats(db, case_):
+    def lock_chats(db, case_, **kw):
         at_chats.set()
         assert holding.wait(60)
-        return real(db, case_)
+        return real(db, case_, **kw)
     monkeypatch.setattr(legal_holds, "_lock_chats", lock_chats)
 
     def undo():
@@ -805,6 +805,159 @@ def test_an_undo_that_holds_the_conversations_first_leaves_the_file_to_the_hold_
     assert _standing(w, case) == 1
     assert _purge(w) == 0
     assert (_kept(w, deck), blob.exists()) == ("deleted", True)
+
+
+def _out_of_reach(w, how):
+    """A channel out of the undo's sight, keeping a file of the room-wide vault: a message of the channel pointed at
+    it, the message was deleted and kept under a hold on bob's chats, the file was deleted and kept (a kept reference
+    points at it); then the channel was deleted (``deleted``: its conversation gone, no row to lock), or bob, who
+    never wrote in it, was taken out of it (``left``: the channel is no longer among his chats, only on the case's
+    record). The file, its stored bytes, the case."""
+    from app.core import rooms as R
+    terms, blob = _store(w, w.rvault, w.ada, "terms.pdf")
+    mid = _post(w, w.ada, w.cid, [(w.rvault, terms)])
+    case = _approve(w, [{"kind": "person_chats", "target_id": str(w.bob)}])
+    with w.factory() as db:
+        chat.delete(db, _me(db, w.ada), mid, "everyone")
+    _delete(w, w.ada, terms)
+    with w.factory() as db:
+        if how == "deleted":
+            R.delete_channel(db, _me(db, w.ada), w.rid, w.cid)
+        else:
+            R.remove_from_channel(db, _me(db, w.ada), w.rid, w.cid, w.bob)
+    with w.factory() as db:
+        whose = case_chats.subjects(db, db.get(m.ComplianceCase, case))
+        assert w.cid not in {p[0] for p in case_chats._places(db, whose)}
+    assert _one(w, "SELECT count(*) FROM chat_conversations WHERE id = :c", c=w.cid) == (how == "left")
+    assert _one(w, "SELECT count(*) FROM compliance_case_chats WHERE case_id = :k AND conversation_id = :c",
+                k=case, c=w.cid) == 1
+    assert (_kept(w, terms), blob.exists(), _kept_messages(w) >= 1) == ("deleted", True, True)
+    return terms, blob, case
+
+
+def _kept_messages(w):
+    """What the channel's messages left kept: deleted messages, the texts a deletion wiped, their files' references."""
+    return sum(_one(w, f"SELECT count(*) FROM {t} WHERE conversation_id = :c", c=w.cid)
+               for t in ("held_chat_messages", "held_chat_texts", "held_chat_attachments"))
+
+
+@pytest.mark.parametrize("how", ["deleted", "left"])
+def test_an_undo_that_read_its_time_before_the_purge_keeps_what_a_channel_left_or_deleted_kept(held, monkeypatch,
+                                                                                                how):
+    """The channel is not among the chats the case follows now. The undo reads its time before the purge time and
+    stops right there, uncommitted; once the time has come, the purge of the files and the purge of the kept messages
+    run to their end; then the undo commits. The hold it restores keeps the file, its bytes and the channel's
+    messages: the undo holds the conversations the case recorded, and its records, from before it reads the time,
+    and the purges leave what they cannot have."""
+    w = held
+    terms, blob, case = _out_of_reach(w, how)
+    messages = _kept_messages(w)
+    after = _release(w, case, purge_in=timedelta(seconds=3))
+    undoer = {}
+    armed, at_time, go = threading.Event(), threading.Event(), threading.Event()
+    real_chats, real_now = legal_holds._lock_chats, legal_holds.utcnow
+
+    def lock_chats(db, case_, **kw):
+        real_chats(db, case_, **kw)
+        armed.set()                                    # the next time the undo reads is the time it judges by
+
+    def utcnow():
+        if armed.is_set() and threading.current_thread() is undoer.get("thread"):
+            armed.clear()
+            read = real_now()
+            at_time.set()
+            assert go.wait(60)
+            return read
+        return real_now()
+    monkeypatch.setattr(legal_holds, "_lock_chats", lock_chats)
+    monkeypatch.setattr(legal_holds, "utcnow", utcnow)
+
+    def undo():
+        undoer["thread"] = threading.current_thread()
+        with w.factory() as db:
+            _undo(db, w, case)
+            db.commit()
+    undoing = _Run(undo)
+    assert at_time.wait(30)
+    assert real_now() < after                          # the undo's time is before the purge time
+    time.sleep(max(0.0, (after - real_now()).total_seconds()) + 0.5)
+    files = _Run(lambda: _purge(w)).done()
+    conversations = _Run(lambda: kc.purge(w.factory, now=real_now())).done()
+    # Nothing purged: the file and its bytes kept, the channel's messages kept.
+    assert (files, conversations, _kept(w, terms), blob.exists(), _kept_messages(w)) == (
+        0, 0, "deleted", True, messages)
+    go.set()
+    undoing.done()
+    assert _standing(w, case) == 1
+    assert (_purge(w), kc.purge(w.factory, now=real_now())) == (0, 0)
+    assert (_kept(w, terms), blob.exists(), _kept_messages(w)) == ("deleted", True, messages)
+
+
+@pytest.mark.parametrize("how", ["deleted", "left"])
+@pytest.mark.parametrize("which", ["files", "messages"])
+def test_a_purge_that_took_what_a_channel_left_or_deleted_kept_first_leaves_the_undo_too_late(held, monkeypatch,
+                                                                                               how, which):
+    """The undo starts before the purge time and has the vaults; the purge, once the time has come, takes what the
+    channel kept and holds the conversation or its records; the undo waits for them, reads the time after, and is
+    refused as too late: no hold is restored over what was purged."""
+    w = held
+    terms, blob, case = _out_of_reach(w, how)
+    after = _release(w, case, purge_in=timedelta(seconds=3))
+    holding, go, at_chats = threading.Event(), threading.Event(), threading.Event()
+    real = legal_holds._lock_chats
+
+    def lock_chats(db, case_, **kw):
+        at_chats.set()
+        assert holding.wait(60)
+        return real(db, case_, **kw)
+    monkeypatch.setattr(legal_holds, "_lock_chats", lock_chats)
+
+    def undo():
+        with w.factory() as db:
+            _undo(db, w, case)
+            db.commit()
+    undoing = _Run(undo)
+    assert at_chats.wait(30) and legal_holds.utcnow() < after
+    time.sleep(max(0.0, (after - legal_holds.utcnow()).total_seconds()) + 0.5)
+
+    def record(db, n, table):
+        holding.set()
+        assert go.wait(60)
+    purging = _Run(lambda: _purge(w, record=record) if which == "files"
+                   else kc.purge(w.factory, now=legal_holds.utcnow(), record=record))
+    assert holding.wait(30)
+    _waits(undoing)
+    go.set()
+    assert purging.done() == 1
+    with pytest.raises(legal_holds.HoldRefused) as refused:
+        undoing.done()
+    assert refused.value.reason == legal_holds.UNDO_TOO_LATE
+    assert _standing(w, case) == 0
+    if which == "files":
+        assert (_kept(w, terms), blob.exists()) == (None, False)
+    else:
+        assert _kept_messages(w) == 0
+
+
+def test_an_undo_holds_a_channel_its_person_left_so_a_file_deleted_meanwhile_is_kept(held):
+    """bob, whose chats the case follows, was taken out of the channel. The undo holds the channel's conversation as
+    it holds those he is still in: a file a message there points at, deleted while the undo is under way, waits for
+    it and is then kept by the hold it restored."""
+    from app.core import rooms as R
+    w = held
+    terms, blob = _store(w, w.rvault, w.ada, "terms.pdf")
+    _post(w, w.ada, w.cid, [(w.rvault, terms)])
+    case = _approve(w, [{"kind": "person_chats", "target_id": str(w.bob)}])
+    with w.factory() as db:
+        R.remove_from_channel(db, _me(db, w.ada), w.rid, w.cid, w.bob)
+    _release(w, case)
+    with w.factory() as db:
+        _undo(db, w, case)
+        deleting = _Run(lambda: _delete(w, w.ada, terms))
+        _waits(deleting)
+        db.commit()
+    deleting.done()
+    assert (_standing(w, case), _live(w, terms), _kept(w, terms), blob.exists()) == (1, 0, "deleted", True)
 
 
 # --------------------------------------------------------------------------- the start
