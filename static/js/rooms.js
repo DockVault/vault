@@ -848,7 +848,7 @@
         if (adminHere() && R.room.state !== 'closed') {
             row.appendChild(btn('btn btn-ghost btn-sm', v.read_only ? 'Let guests download' : 'Read-only for guests',
                 () => changeVault(v, { read_only: !v.read_only })));
-            if (!v.channel_id) row.appendChild(btn('btn btn-ghost btn-sm', 'Delete', () => deleteVault(v)));
+            if (!v.channel_id) row.appendChild(btn('btn btn-ghost btn-sm rooms-danger', 'Delete', () => deleteVault(v)));
         }
         card.appendChild(row);
         return card;

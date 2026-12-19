@@ -514,6 +514,11 @@ def test_the_files_tab_names_each_channels_vault_and_groups_them(page: Page, peo
         .get_by_role("button", name="Open").click()
     expect(page.locator("#vault-view-section")).to_be_visible(timeout=10000)
     expect(page.locator("#vault-view-title")).to_have_text("Files of #Pricing")
+    # A room vault's Delete looks like what it is; the channels' vaults have none.
+    page.click("#close-vault-btn")
+    room_card = page.get_by_role("region", name="Room").locator(".rooms-card", has_text="Contracts")
+    expect(room_card.get_by_role("button", name="Delete")).to_have_class(re.compile(r"\brooms-danger\b"))
+    expect(page.get_by_role("region", name="Channels").get_by_role("button", name="Delete")).to_have_count(0)
     assert errors == []
 
 
