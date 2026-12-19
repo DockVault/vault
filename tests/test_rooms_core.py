@@ -1441,6 +1441,47 @@ def test_an_account_with_the_address_joins_signed_in(deal):
         assert R.membership(db, w.rid, w.una) is not None and email_confirmation.confirmed(_me(db, w.una))
 
 
+def test_an_account_of_the_vaults_own_is_refused_and_the_invitation_waits_for_one_from_outside(deal, monkeypatch):
+    """An invitation lets someone from outside in. An account of the vault's own with the invited address (made with
+    the wrong role, say) joined as one of the vault's own, internal-only channels open to it. It is refused before its
+    code is looked at, the refusal is kept, and the invitation and its code stay for the account from outside."""
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from app.api import rooms_router as RR
+    w = deal
+    kim = _person(w, "kim", email="kim@acme.example")           # one of the vault's own, the address not confirmed
+    _, token = _invite(w, w.rid, w.ada, "kim@acme.example")
+    code = _code(w, token)
+    with w.factory() as db:
+        assert _status(R.accept_signed_in, db, _me(db, kim), token, code="wrong") == (403, R.ONLY_FROM_OUTSIDE)
+        assert _status(R.accept_signed_in, db, _me(db, kim), token, code=code) == (403, R.ONLY_FROM_OUTSIDE)
+    recorded = []
+    monkeypatch.setattr(RR, "_public_charge", lambda *a, **k: None)
+    monkeypatch.setattr(RR, "_audit_public", lambda db, req, action, room, details, **k: recorded.append(
+        (action, room, details, k.get("status"), k["user"].id)))
+    with w.factory() as db:
+        with pytest.raises(HTTPException) as asked:
+            RR.join_with_invitation(RR.InvitationCode(token=token, code=code), SimpleNamespace(), _me(db, kim), db)
+        assert (asked.value.status_code, asked.value.detail) == (403, R.ONLY_FROM_OUTSIDE)
+    with w.factory() as db:
+        inv = R.resolve(db, token)
+        refused = {"invitation_id": str(inv.id), "reason": R.NOT_FROM_OUTSIDE}
+        assert recorded == [("room_invitation_refused", w.rid, refused, "failure", kim)]
+        # Nothing was used: no seat, the address not confirmed, the code neither spent nor counted as a wrong one.
+        assert R.membership(db, w.rid, kim) is None and not email_confirmation.confirmed(_me(db, kim))
+        assert inv.code_hash is not None and not inv.code_attempts and inv.accepted_at is None
+        # Even past the acceptance's own check, the join takes nobody of the vault's own.
+        assert _status(R._join, db, R._hold_invitation(db, token), _me(db, kim)) == (403, R.ONLY_FROM_OUTSIDE)
+        db.rollback()
+    # An administrator gives the account the role it should have had: the same invitation and code let it in.
+    with w.factory() as db:
+        db.get(m.User, kim).role = m.RoleEnum.EXTERNAL
+        db.commit()
+    with w.factory() as db:
+        R.accept_signed_in(db, _me(db, kim), token, code=code)
+        assert R.membership(db, w.rid, kim).side == "acme.example" and R.resolve(db, token) is None
+
+
 def test_an_invitation_is_withdrawn_by_its_maker_or_an_admin(deal):
     w = deal
     _add(w, w.rid, w.ada, w.olga, R.MANAGER)

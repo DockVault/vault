@@ -200,9 +200,9 @@ def test_without_mail_the_invitations_page_names_the_way_in_that_remains():
     administrator makes with the address, used to open the link signed in. The rule that the address is proven
     stays: the server takes no unproven address (app/core/rooms.py accept_signed_in).
 
-    The account must be one from outside: made with the Add user dialog's first role, User, the person would join as
-    one of the vault's own (no list, no guest limit, internal-only channels open to them). It must hold an address
-    the room's list lets in, and unlike an account a room's invitation makes, it takes a user place."""
+    The account must be one from outside: made with the Add user dialog's first role, User, the link refuses it
+    (app/core/rooms.py ONLY_FROM_OUTSIDE). It must hold an address the room's list lets in, and unlike an account a
+    room's invitation makes, it takes a user place."""
     invitations = re.sub(r"'\s*\+\s*'", "", _function(_read("static", "js", "rooms.js"), "showInvitations"))
     invitations = invitations.replace("\\'", "'")
     assert "does not send email" in invitations

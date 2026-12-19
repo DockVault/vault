@@ -1393,6 +1393,11 @@ CODE_WAIT_SECONDS = 60
 INVITATION_NOT_FOUND = "Invitation not found."
 WRONG_CODE = "That code is not right, or it has expired. Ask for a new one."
 NOT_YOUR_INVITATION = "This invitation is for another address. Sign in with the account that has it."
+# An invitation lets someone from outside the vault in. An account of the vault's own is added to the room by a manager
+# instead, so an account made with the wrong role never reaches the room as one of the vault's own through a link.
+ONLY_FROM_OUTSIDE = ("This invitation is for someone from outside the vault. Ask a manager of the room to add you "
+                     "directly.")
+NOT_FROM_OUTSIDE = "not_from_outside"
 
 
 def _pepper(purpose: str) -> str:
@@ -1643,7 +1648,8 @@ def _spend_code(db, inv, code) -> None:
 
 
 def _join(db, inv, user, *, new_account: bool = False) -> None:
-    """Put ``user`` in the invitation's room, as its role, and use the invitation (the caller holds the turns).
+    """Put ``user`` in the invitation's room, as its role, and use the invitation (the caller holds the turns). Only
+    an account from outside joins this way (ONLY_FROM_OUTSIDE).
     ``new_account``: the account was made for this invitation just now; the caller asked the vault's guest total
     before making it (once flushed, it counts among the guests itself)."""
     from app.core.models import Room, RoomMember, User
@@ -1651,16 +1657,16 @@ def _join(db, inv, user, *, new_account: bool = False) -> None:
     _writable(room)
     if membership(db, room.id, user.id) is not None:
         raise RoomError(409, "You are in this room already.")
-    outside = is_external(user)
-    if outside:
-        if not qualifies(db, room.id, user):
-            raise RoomError(403, "This room's list no longer lets this address in.")
-        why = _seats_left(db, room, but=inv, already_guest=new_account or _guest_elsewhere(db, user.id))
-        if why:
-            raise RoomError(409, why)
+    if not is_external(user):
+        raise RoomError(403, ONLY_FROM_OUTSIDE, code=NOT_FROM_OUTSIDE)
+    if not qualifies(db, room.id, user):
+        raise RoomError(403, "This room's list no longer lets this address in.")
+    why = _seats_left(db, room, but=inv, already_guest=new_account or _guest_elsewhere(db, user.id))
+    if why:
+        raise RoomError(409, why)
     inviter = db.get(User, inv.created_by) if inv.created_by else None
     db.add(RoomMember(room_id=room.id, user_id=user.id, room_role=inv.room_role, invited_by=inv.created_by,
-                      side=domain_of(user.email) if outside else None))
+                      side=domain_of(user.email)))
     db.flush()
     _sync(db, room.id, user.id)
     _general_line(db, room.id, inviter or user, "added", [user.id])
@@ -1767,7 +1773,8 @@ def _make_guest(db, inv, username, password_hash, take_address=False):
 
 def accept_signed_in(db, me, token, *, code=None):
     """Use an invitation for the signed-in account that has its address: confirmed already, or proven now by the
-    code. Returns the room."""
+    code. Returns the room. An account of the vault's own is refused before its code is looked at: the invitation and
+    its code stay as they were, for the account from outside it is meant for."""
     from app.core import email_confirmation
     from app.core.email_identity import normalize_email
     from app.core.models import Room
@@ -1775,6 +1782,8 @@ def accept_signed_in(db, me, token, *, code=None):
     inv = _hold_invitation(db, token)
     if normalize_email(me.email) != inv.email:
         raise RoomError(403, NOT_YOUR_INVITATION)
+    if not is_external(me):
+        raise RoomError(403, ONLY_FROM_OUTSIDE, code=NOT_FROM_OUTSIDE)
     if not email_confirmation.confirmed(me):
         _spend_code(db, inv, code)
         email_confirmation.confirm(me)

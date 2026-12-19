@@ -859,6 +859,14 @@ def join_with_invitation(body: InvitationCode, request: Request, current_user: U
     try:
         room = rooms.accept_signed_in(db, current_user, body.token, code=body.code)
     except rooms.RoomError as exc:
+        if exc.code == rooms.NOT_FROM_OUTSIDE:
+            # An account of the vault's own tried an invitation meant for someone from outside: kept, as an account
+            # invitation's refusal is. Nothing of the invitation was used.
+            db.rollback()
+            inv = rooms.resolve(db, body.token)
+            _audit_public(db, request, "room_invitation_refused", inv.room_id if inv else None,
+                          {"invitation_id": str(inv.id) if inv else None, "reason": exc.code}, user=current_user,
+                          status="failure")
         _raise(exc)
     _audit(db, request, current_user, "room_invitation_accepted", resource_id=room.id,
            details={"new_account": False})

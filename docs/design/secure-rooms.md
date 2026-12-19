@@ -76,10 +76,17 @@ address, and then either makes an account (a username and a password) or, alread
 same address, joins with that account. The address is therefore always proven. Without mail set up, a new guest
 cannot prove an address by a code; the invitations page says so, and names the way in that remains: an administrator
 of the vault makes the guest an account from outside (Users, Add user, role External) with an address the room's list
-lets in (an address an administrator writes is confirmed), and the guest opens the link signed in to it. The role
-matters: an account of any other role joins as one of the vault's own, with no list and no guest limit, and with the
-internal-only channels open to it. Unlike an account a room's invitation makes, an account an administrator makes
-takes one of the vault's user places (PLAN_MAX_USERS).
+lets in (an address an administrator writes is confirmed), and the guest opens the link signed in to it. Unlike an
+account a room's invitation makes, an account an administrator makes takes one of the vault's user places
+(PLAN_MAX_USERS).
+
+Only someone from outside joins through an invitation. An account of the vault's own that holds the invited address
+(one made with the wrong role, or a colleague whose address was invited) is refused before its code is looked at: "Ask
+a manager of the room to add you directly." The invitation and its code are left as they were, so the same link still
+lets the account in once an administrator gives it the role External, and the refusal is kept in the audit log
+(`room_invitation_refused`). A manager adds an account of the vault's own from the room's People instead. The rule
+holds for both ways in: an account the invitation makes is always one from outside, and the join itself takes no
+other.
 
 Someone may have signed up with the address and never confirmed it. The page then asks whether that sign-up is theirs
 (sign in with it and join) or not: the new account takes the address, and the sign-up keeps everything else and is told
