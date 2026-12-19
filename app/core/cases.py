@@ -604,6 +604,8 @@ def approve(db, case, *, approver=None, now: Optional[datetime] = None):
             raise CaseRefused(SFTP_VERSION, detail=refused.detail)
 
     name = approver.username if approver is not None else HOST_OPERATOR
+    # The number is unique, so writing it changes a key of the case's row: a row naming this case waits for the
+    # approval to commit. No rule records under a case still pending, so none waits on it.
     case.number = case_numbers.allocate(db, now)
     case.status = rules.ACTIVE
     case.approved_by = approver.id if approver is not None else None
