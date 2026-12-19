@@ -23,6 +23,7 @@ import socket
 import subprocess
 import threading
 import time
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -169,6 +170,7 @@ def held(channel, monkeypatch):  # noqa: F811
     from app.core import owner_notices as on
     w = channel
     w.carl = _person(w, "carl")
+    w.uma = _person(w, "uma")                                       # who undoes a release
     w.otto = _person(w, "otto")
     w.outside = _own_vault(w, w.otto)
     values = {key: cs.current(key) for key in cs.KEYS}
@@ -573,6 +575,133 @@ def test_an_approval_holding_the_vault_and_then_the_conversations_is_not_kept_wa
     from app.core import hold_refusals
     assert hold_refusals.is_trigger_refusal(deleting.err), deleting.err
     assert (_vault_live(w, w.rvault), _live(w, terms), _kept(w, terms)) == (1, 1, None)
+
+
+# --------------------------------------------------------------------------- the purge, a release and its undo
+
+def _kept_deck(w):
+    """A file of the channel's vault a held message points at, deleted and kept; the case."""
+    deck, blob = _store(w, w.cvault, w.ada, "deck.pdf")
+    _post(w, w.ada, w.cid, [(w.cvault, deck)])
+    case = _approve(w, _room_chats(w))
+    _delete(w, w.ada, deck)
+    assert _kept(w, deck) == "deleted"
+    return deck, blob, case
+
+
+def _release(w, case, *, purge_in=None):
+    """Release the case's holds; with ``purge_in``, their purge time set that far from now."""
+    with w.factory() as db:
+        legal_holds.release(db, db.get(m.ComplianceCase, case), reason="The dispute was settled.")
+        db.commit()
+    if purge_in is not None:
+        with w.engine.begin() as c:
+            c.execute(text("UPDATE legal_hold_vaults SET purge_after = :t WHERE case_id = :c"),
+                      {"t": legal_holds.utcnow() + purge_in, "c": case})
+    return _one(w, "SELECT max(purge_after) FROM legal_hold_vaults WHERE case_id = :c", c=case)
+
+
+def _purge(w, now=None, record=None):
+    return legal_holds.purge(w.factory, now=now, record=record)
+
+
+def _undo(db, w, case):
+    return legal_holds.undo_release(db, db.get(m.ComplianceCase, case), by=_me(db, w.uma))
+
+
+def _standing(w, case):
+    return _one(w, "SELECT count(*) FROM legal_hold_vaults WHERE case_id = :c AND released_at IS NULL", c=case)
+
+
+def test_the_purge_leaves_the_file_while_the_hold_stands_and_through_the_delay_and_takes_it_after(held):
+    w = held
+    deck, blob, case = _kept_deck(w)
+    assert _purge(w) == 0
+    after = _release(w, case)
+    assert _purge(w) == 0
+    assert (_kept(w, deck), blob.exists()) == ("deleted", True)
+    assert _purge(w, now=after + timedelta(minutes=1)) == 1
+    assert (_kept(w, deck), blob.exists()) == (None, False)
+    assert _one(w, "SELECT count(*) FROM audit_logs WHERE action = 'held_file_purged' AND resource_id = :f",
+                f=str(deck)) == 1
+
+
+def test_a_release_undone_before_the_purge_keeps_the_file(held):
+    w = held
+    deck, blob, case = _kept_deck(w)
+    after = _release(w, case)
+    with w.factory() as db:
+        _undo(db, w, case)
+        db.commit()
+    assert _standing(w, case) == 1
+    assert _purge(w, now=after + timedelta(days=1)) == 0
+    assert (_kept(w, deck), blob.exists()) == ("deleted", True)
+
+
+def test_a_purge_that_took_the_file_first_leaves_the_undo_too_late(held, monkeypatch):
+    """The undo starts before the purge time and has the vaults; the purge, once the time has come, takes the file
+    and holds its conversation; the undo, waiting for the conversation, reads the time after it has it, and is refused
+    as too late: no hold is restored over a file already purged."""
+    w = held
+    deck, blob, case = _kept_deck(w)
+    after = _release(w, case, purge_in=timedelta(seconds=3))
+    holding, go, at_chats = threading.Event(), threading.Event(), threading.Event()
+    real = legal_holds._lock_chats
+
+    def lock_chats(db, case_):
+        at_chats.set()
+        assert holding.wait(60)
+        return real(db, case_)
+    monkeypatch.setattr(legal_holds, "_lock_chats", lock_chats)
+
+    def undo():
+        with w.factory() as db:
+            _undo(db, w, case)
+            db.commit()
+    undoing = _Run(undo)
+    assert at_chats.wait(30) and legal_holds.utcnow() < after
+    time.sleep(max(0.0, (after - legal_holds.utcnow()).total_seconds()) + 0.5)
+
+    def record(db, n, table):
+        holding.set()
+        assert go.wait(60)
+    purging = _Run(lambda: _purge(w, record=record))
+    assert holding.wait(30)
+    _waits(undoing)
+    go.set()
+    assert purging.done() == 1
+    with pytest.raises(legal_holds.HoldRefused) as refused:
+        undoing.done()
+    assert refused.value.reason == legal_holds.UNDO_TOO_LATE
+    assert (_kept(w, deck), blob.exists(), _standing(w, case)) == (None, False, 0)
+
+
+def test_an_undo_that_holds_the_conversations_first_leaves_the_file_to_the_hold_it_restores(held, monkeypatch):
+    """The undo has the vaults and the conversations, before the purge time, and has not committed; the purge, once
+    the time has come, leaves the file for its next pass, which finds the hold standing again. (The purge's last
+    step, the hold marker, waits for the undo's commit: the files are decided before it.)"""
+    w = held
+    deck, blob, case = _kept_deck(w)
+    after = _release(w, case, purge_in=timedelta(seconds=3))
+    files_done = threading.Event()
+    real = legal_holds._sync_marker
+
+    def sync_marker(db):
+        if threading.current_thread() is not threading.main_thread():
+            files_done.set()
+        return real(db)
+    monkeypatch.setattr(legal_holds, "_sync_marker", sync_marker)
+    with w.factory() as db:
+        _undo(db, w, case)
+        time.sleep(max(0.0, (after - legal_holds.utcnow()).total_seconds()) + 0.5)
+        purging = _Run(lambda: _purge(w))
+        assert files_done.wait(30)
+        assert (_kept(w, deck), blob.exists()) == ("deleted", True)
+        db.commit()
+    assert purging.done() == 0
+    assert _standing(w, case) == 1
+    assert _purge(w) == 0
+    assert (_kept(w, deck), blob.exists()) == ("deleted", True)
 
 
 # --------------------------------------------------------------------------- the start

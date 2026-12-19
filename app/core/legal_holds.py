@@ -32,7 +32,8 @@ Releasing. The case's auditor or an independent administrator releases a case's 
 kept is purged COMPLIANCE_HOLD_PURGE_DELAY_DAYS later; until then an independent administrator can undo the
 release, which restores the same holds with their confirmation. A hold-only case closes when its holds end, and
 reopens when the release is undone. A kept file is purged only when no hold stands on its vault and no release of
-one waits for its purge; the purge secure-deletes the blob and records ``held_file_purged``.
+one waits for its purge, nor does a case that covers a conversation whose message points at the file (a secure
+room's channel: kept_tables); the purge secure-deletes the blob and records ``held_file_purged``.
 
 The timers (the lapse, the review prompt, the purge) run as the pruner's job ``legal_holds``
 (app/core/retention.py): off the event loop, one runner at a time.
@@ -980,10 +981,11 @@ def undo_release(db, case, *, by, now: Optional[datetime] = None) -> int:
     """Restore the holds of the case's last release, with their confirmation, in the caller's transaction (the
     caller has checked undo_refusal and the SFTP guard). A hold-only case the release closed opens again.
 
-    The vaults' rows are locked FOR UPDATE first, as a placing locks them, and the purge time is read again once
-    they are: the purge leaves a vault so locked for its next pass, and a purge that took a vault first has
-    finished with it by then, so its time has come and the undo is refused (UNDO_TOO_LATE). A hold is never
-    restored over kept rows a purge has already taken."""
+    The vaults' rows are locked FOR UPDATE first, as a placing locks them, then the rows of the conversations the
+    case covers (its chats), and the purge time is read again once they are: the purge leaves a vault or a
+    conversation so locked for its next pass, and a purge that took one first has finished with it by then, so its
+    time has come and the undo is refused (UNDO_TOO_LATE). A hold is never restored over kept rows, kept messages or
+    files its conversations point at, that a purge has already taken."""
     from app.core import case_chats
     now = now or utcnow()
     take_turn(db, shared=False)
@@ -993,6 +995,9 @@ def undo_release(db, case, *, by, now: Optional[datetime] = None) -> int:
         raise HoldRefused("not_able", code=403)
     holds = last_release(db, case.id)
     _lock_vaults(db, [h.vault_id for h in holds])
+    chats = bool(holds) and case_chats.asked(db, case)
+    if chats:
+        _lock_chats(db, case)
     at = max(now, utcnow())
     if any(h.purge_after is None or h.purge_after <= at for h in holds):
         raise HoldRefused(UNDO_TOO_LATE)
@@ -1001,9 +1006,9 @@ def undo_release(db, case, *, by, now: Optional[datetime] = None) -> int:
         hold.release_reason_enc = hold.purge_after = None
         _audit(db, "hold_release_undone", case, actor=by, vault_id=hold.vault_id)
     db.flush()
-    if holds and case_chats.asked(db, case):
-        # The conversations joined since the release: nothing followed them while no hold stood.
-        _lock_chats(db, case)
+    if chats:
+        # The conversations joined since the release (their rows locked above): nothing followed them while no hold
+        # stood.
         case_chats.cover(db, case)
     _set_kept_purge(db, [h.vault_id for h in holds], None)
     if holds and case.status == "closed" and case.closed_at is not None and case.hold_requested \
@@ -1062,14 +1067,56 @@ def lapse_due(db, now: Optional[datetime] = None) -> int:
 
 def purgeable_vaults_clause(model, now: datetime):
     """Rows of the kept table ``model`` that may be purged: no hold stands on their vault and no release of one
-    waits for its purge."""
+    waits for its purge. A kept file, besides, while no case whose hold stands or waits for its purge covers a
+    conversation whose message points at it (_pointing): the rule of the kept messages
+    (kept_chats.purgeable), so a release, a lapse and an undo keep it exactly as they keep those messages."""
     from sqlalchemy import and_, exists, not_, or_
-    from app.core.models import LegalHoldVault
+    from app.core import kept_chats
+    from app.core.models import HeldFile, LegalHoldVault
     standing_or_waiting = exists().where(
         LegalHoldVault.vault_id == model.vault_id,
         or_(LegalHoldVault.released_at.is_(None), LegalHoldVault.purge_after.is_(None),
             LegalHoldVault.purge_after > now))
-    return and_(not_(standing_or_waiting))
+    if model is not HeldFile:
+        return and_(not_(standing_or_waiting))
+    return and_(not_(standing_or_waiting), *(~exists().where(*pointing, ~kept_chats.purgeable(conversation, now))
+                                            for conversation, pointing in _pointing(model.id)))
+
+
+def _pointing(file_id):
+    """[(the conversation column, the conditions)] that find the messages pointing at the file ``file_id`` (a column,
+    or an id): a reference in a secure room's channel (a ``ref`` row) names it by the id it was written with, a live
+    row through its message, or one kept with its deleted message (app/core/kept_tables.py, the files trigger)."""
+    from app.core.models import ChatAttachment as A, ChatMessage as M, HeldChatAttachment as K
+    return [(M.conversation_id, (A.state == "ref", A.sent_file_id == file_id, M.id == A.message_id)),
+            (K.conversation_id, (K.state == "ref", K.sent_file_id == file_id))]
+
+
+def _pointed_at_still_purgeable(db, rows, now: datetime) -> list:
+    """Of the kept files ``rows`` (locked), those still to purge once the conversations whose messages point at them
+    are locked too (FOR KEY SHARE, SKIP LOCKED: the mode a deletion's trigger takes, so an approval or an undo that
+    holds one FOR UPDATE now leaves its files for the next pass, and one that takes it after this waits for this
+    transaction), asked again under those locks: a hold an undo or an approval committed meanwhile is seen."""
+    from app.core.models import ChatAttachment as A, ChatConversation, ChatMessage as M, HeldChatAttachment as K
+    from app.core.models import HeldFile
+    ids = [r.id for r in rows]
+    if not ids:
+        return rows
+    pairs = set(db.query(A.sent_file_id, M.conversation_id).join(M, M.id == A.message_id)
+                .filter(A.state == "ref", A.sent_file_id.in_(ids)).all())
+    pairs |= set(db.query(K.sent_file_id, K.conversation_id)
+                 .filter(K.state == "ref", K.sent_file_id.in_(ids), K.conversation_id.isnot(None)).all())
+    if not pairs:
+        return rows
+    wanted = sorted({conv for _fid, conv in pairs}, key=str)
+    there = {r[0] for r in db.query(ChatConversation.id).filter(ChatConversation.id.in_(wanted))}
+    got = {r[0] for r in db.query(ChatConversation.id).filter(ChatConversation.id.in_(wanted))
+           .order_by(ChatConversation.id).with_for_update(key_share=True, skip_locked=True).all()}
+    busy = {fid for fid, conv in pairs if conv in there - got}
+    ids = [fid for fid in ids if fid not in busy]
+    still = {r[0] for r in db.query(HeldFile.id).filter(HeldFile.id.in_(ids),
+                                                        purgeable_vaults_clause(HeldFile, now))} if ids else set()
+    return [r for r in rows if r.id in still]
 
 
 def purge(session_factory, *, now: Optional[datetime] = None, batch: int = 200,
@@ -1107,6 +1154,7 @@ def purge(session_factory, *, now: Optional[datetime] = None, batch: int = 200,
                     .filter(HeldFile.vault_id.in_(candidates), purgeable_vaults_clause(HeldFile, now))
                     .order_by(HeldFile.kept_at, HeldFile.id).limit(batch)
                     .with_for_update(of=HeldFile, skip_locked=True).all()) if candidates else []
+            rows = _pointed_at_still_purgeable(db, rows, now)
             if rows:
                 db.query(HeldFile).filter(HeldFile.id.in_([r.id for r in rows])).delete(synchronize_session=False)
                 audit = AuditLogger(db)
