@@ -195,6 +195,22 @@ def test_another_accounts_name_or_a_temporary_credential_is_refused_and_counted(
     assert status == 200 and pending.consumed_at is not None
 
 
+def test_the_stage_takes_the_accounts_username_exactly_as_the_first_step_gave_it(stage):
+    """The first step returned the account's username, which the web app fills in and does not let be changed. Typed
+    in another case it is refused before any password check, and counted: the password check finds an account by the
+    name typed, which in another case could be the other account of a pair that differs only in case. Mutation: the
+    name compared in any case: caught."""
+    pending = _pending(stage.alice)
+    stage.db.tables[stage.PendingLogin].append(pending)
+    token = _stage_token(stage.S, stage.alice, pending)
+    for typed in ("Alice", "ALICE"):
+        status, body = _post_login(stage.S, {"username": typed, "password": "right"}, token)
+        assert status == 401, body
+    assert pending.attempts == 2 and pending.consumed_at is None and stage.calls["authenticate"] == []
+    status, body = _post_login(stage.S, {"username": "alice", "password": "right"}, token)
+    assert status == 200 and pending.consumed_at is not None
+
+
 def test_five_wrong_answers_spend_the_pending_login(stage):
     pending = _pending(stage.alice)
     stage.db.tables[stage.PendingLogin].append(pending)

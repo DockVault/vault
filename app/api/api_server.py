@@ -10218,7 +10218,11 @@ async def login(
             if pending is not None:
                 # The password stage: the account is the one the pending login names, by its exact
                 # username; another name is refused like a wrong password and counts against the pending
-                # login, so a token cannot be turned on a different account.
+                # login, so a token cannot be turned on a different account. Exactly, not in any case as the
+                # form's first step matches a name: the first step returned the account's username, which the
+                # web app fills in and does not let be changed, and the password check below finds the account
+                # by the name typed, which in another case could be the other account of a pair that differs
+                # only in case (made before such pairs were refused).
                 sign_in.too_many_attempts(db, pending)
                 staged_user = db.query(User).filter(User.id == pending.user_id).first()
                 if staged_user is None or login_request.username != staged_user.username:
