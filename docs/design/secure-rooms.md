@@ -125,7 +125,8 @@ it only when its maker may withdraw the old one (an admin, or whoever made it). 
 the rule may still leave the room. Such a member's live sessions also get none of the room's chat or group-call
 frames, not even its conversation or call ids: each frame about a room's channel says whether the room asks for a
 second factor (for a deleted channel, read as it is deleted), and the socket passes it only to a session whose token
-shows one. A frame that does not say, a channel that cannot be read, or a session whose state is not known is held.
+shows one. A frame that does not say, or about a channel that cannot be read, is held; a session whose state is not
+known counts as one without.
 
 ## 5. Channels
 

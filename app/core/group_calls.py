@@ -628,8 +628,8 @@ def nudge(user_ids, call, event: str, *, actor=None, device=None, to_device=None
           second_factor=None) -> None:
     """A group-call frame to each of ``user_ids``' own sessions: the call, what happened (``started``, ``joined``,
     ``left``, ``ended``, ``signal``), who, from which tab, for which tab, and for ``signal`` the cleaned setup
-    message. Each also says whether the call's conversation asks for a second factor, as chat.nudge does (read
-    before its channel was deleted, or now). Best-effort: never raises."""
+    message. Each also says whether the call's conversation asks for a second factor, as chat.nudge does (as its
+    room stood when its channel was deleted, or now). Best-effort: never raises."""
     import json
     from app.core import socket_frames
     try:

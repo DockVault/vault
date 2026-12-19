@@ -1,6 +1,6 @@
 """Which frames the app-wide web socket (/ws/monitor) passes to which connection.
 
-The socket carries three things, and nothing else:
+The socket carries these frames, and nothing else:
 
 - the Activity signal (app/core/audit_signal.py): the id and category of each new audit row, only to a
   signed-in administrator's own session (not a temporary credential), who can open the Activity page;
@@ -13,7 +13,10 @@ The socket carries three things, and nothing else:
   messages itself;
 - a call frame, to each of the two people of a call (app/core/calls.py): the call, what happened (rung, answered,
   declined or ended, or a setup message), the acting account, the browser tab it came from or is for, and for a
-  setup message that message as the server rebuilt it (a session description or a network candidate).
+  setup message that message as the server rebuilt it (a session description or a network candidate);
+- a group-call frame, to each person of a group call's conversation (app/core/group_calls.py): the call, what
+  happened (started, joined, left, ended, or a setup message), the acting account, the browser tabs, how many are
+  in the call, and for a setup message that message as the server rebuilt it.
 
 Besides these, a socket that stayed open while its process's subscription was down is sent one CATCH_UP frame
 when the subscription stands again (app/core/live_feed.py): it carries nothing, and the page fetches again
@@ -26,8 +29,8 @@ A chat nudge or group-call frame about a secure room's channel, where the room a
 factor, reaches only a session that signed in with one (its token's mfa_at), as reading the room does
 (rooms.second_factor_refusal): another session of a member gets none of that room's frames, not even its ids. Its
 publisher states whether the conversation asks for it (SECOND_FACTOR_KEY, chat.asks_second_factor), and a frame
-that does not say it does not is held from every session without the second factor, as is any frame for a
-session whose state is not known.
+that does not say it does not is held from every session without the second factor. A session whose state is not
+known counts as one without.
 
 Until 0.33.0 an administrator's socket also received every upload, download, sign-in and sign-out in the
 deployment, for the Live Monitor page. The page is gone and so is that feed. Frames are passed by listing
