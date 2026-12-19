@@ -660,11 +660,13 @@ def test_erasing_the_room_and_deleting_a_room_wide_vault_answer_409_and_delete_n
     assert erased[0] == case and erased[1] in (str(w.cvault), str(w.rvault))
 
 
-def test_a_refused_erasure_is_recorded_once_under_every_case_that_keeps_the_room(held):
+@pytest.mark.parametrize("refused_by", ["the_question", "the_database"])
+def test_a_refused_erasure_is_recorded_once_under_every_case_that_keeps_the_room(held, monkeypatch, refused_by):
     """Three cases keep the room: a hold on its channels keeps both its vaults through the files a message points at,
     a hold on the room-wide vault itself, and a case about bob (its custodian), who is in the room, holding a vault
     outside it. The room's erasure is refused and recorded once under each case: a vault's cases with the first of
-    their vaults in id order, the custodian's case with bob."""
+    their vaults in id order, the custodian's case with bob. So it is when the question saw none of the holds (all
+    placed after it, ``the_database``) and the database refused the delete."""
     from app.core import rooms as R
     w = held
     _deck, _terms, chats_case = _referenced(w)
@@ -675,6 +677,8 @@ def test_a_refused_erasure_is_recorded_once_under_every_case_that_keeps_the_room
         db.commit()
     with w.factory() as db:
         R.close(db, _me(db, w.ada), w.rid)
+    if refused_by == "the_database":
+        monkeypatch.setattr(R, "_held", lambda db, room, vaults: None)
     with w.factory() as db:
         assert _refused(R.delete_room, db, _me(db, w.ada), w.rid) == (409, R.ROOM_HELD)
     assert (_vault_live(w, w.rvault), _vault_live(w, w.cvault)) == (1, 1)

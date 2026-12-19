@@ -2020,12 +2020,13 @@ def _held(db, room, vaults) -> Optional[str]:
     return None
 
 
-def _erase_refused(db, actor, room, vaults) -> None:
-    """An erasure ``actor`` asked for, refused because a hold keeps ``room`` (_held): recorded once under every case
-    that keeps it, as a vault's deletion is. A case that keeps one of its vaults (a hold on it, what one kept of it, or
-    messages under a hold that point at a file of it) is recorded with that vault, the first in id order; a case about
-    someone in the room (its custodian), with that person. Not for the pruner's erasure, which asks again every day.
-    Never raises."""
+def _erase_refused(db, actor, room, vaults) -> bool:
+    """An erasure ``actor`` asked for, refused because a hold keeps ``room`` (_held, or the database's refusal of a
+    hold placed after that question): recorded once under every case that keeps it, as a vault's deletion is. A case
+    that keeps one of its vaults (a hold on it, what one kept of it, or messages under a hold that point at a file of
+    it) is recorded with that vault, the first in id order; a case about someone in the room (its custodian), with
+    that person. Not for the pruner's erasure, which asks again every day. Whether a row was recorded; never
+    raises."""
     from dataclasses import replace
     from app.core import hold_refusals
     from app.core.models import RoomMember, User
@@ -2055,8 +2056,10 @@ def _erase_refused(db, actor, room, vaults) -> None:
         if found and not seen:                          # kept rows whose hold is gone: one row naming no case
             keeping, about = found[0]
             hold_refusals.record(db, actor, hold_refusals.VAULT, keeping, **about)
+        return bool(found)
     except Exception:  # noqa: BLE001 -- the refusal stands unrecorded
         db.rollback()
+        return False
 
 
 def _erase(db, room, actor) -> list:
@@ -2077,12 +2080,14 @@ def _erase(db, room, actor) -> list:
     try:
         VaultService(db, PermissionService(db)).delete_vaults_rows_at_once(ids, actor)
     except Exception as exc:
-        # The database refused a vault a hold placed after the question keeps: the same answer, nothing deleted.
+        # The database refused a vault a hold placed after the question keeps: the same answer, nothing deleted,
+        # and the refusal recorded as the question's is (the vaults read again, as the rollback left them).
         if not hold_refusals.is_trigger_refusal(exc):
             raise
         db.rollback()
-        if actor is not None:
-            _held_meanwhile(db, actor, ids)
+        if actor is not None and not _erase_refused(
+                db, actor, room, db.query(Vault).filter(Vault.room_id == room.id).all()):
+            hold_refusals.record(db, actor, hold_refusals.VAULT, hold_refusals.Keeping())
         raise RoomError(409, ROOM_HELD) from None
     for conv in db.query(ChatConversation).filter(ChatConversation.room_id == room.id).all():
         db.delete(conv)
