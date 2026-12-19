@@ -81,8 +81,9 @@ _spec(REACH, "enum", REACH_DIRECTORY, "Who may message whom",
       "Everyone: every active account, whatever people chose (for the chat only). The people search's department "
       "scope applies to every mode.", choices=REACH_CHOICES)
 _spec(ATTACHMENTS, "bool", True, "Files in messages",
-      "Whether people may send files from their Standard vaults with a message. Each recipient gets a copy in their "
-      "main vault's Shared folder. Refused anyway while sharing is turned off.")
+      "Whether people may send files with a message. In a person chat each recipient gets a copy in their main "
+      "vault's Shared folder, refused while sharing is turned off. In a room's channel a file stays in the room's "
+      "vault and the message points at it.")
 _spec(MAX_FILES, "int", 10, "Most files in one message",
       "How many files one message may carry.", minimum=1, maximum=50, unit="files")
 _spec(RETENTION_DAYS, "int", 0, "Delete messages after",

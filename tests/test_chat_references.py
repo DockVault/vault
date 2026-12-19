@@ -452,3 +452,10 @@ def test_the_start_adds_the_state_and_the_column_before_it_builds_the_kept_table
     joined = "\n".join(api.CHAT_ATTACHMENT_REFERENCES_DDL)
     assert "ADD COLUMN IF NOT EXISTS sent_file_id UUID" in joined and "'ref'" in joined
     assert "idx_chat_attachment_sent_file" in joined
+
+
+def test_the_administrators_setting_says_what_a_file_sent_in_each_kind_of_chat_becomes():
+    from app.core import settings_registry
+    words = settings_registry.spec_for(cs.ATTACHMENTS).help
+    assert "In a person chat each recipient gets a copy in their main vault's Shared folder" in words
+    assert "In a room's channel a file stays in the room's vault and the message points at it." in words
