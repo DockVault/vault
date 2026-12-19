@@ -154,15 +154,28 @@ def test_a_name_is_given_the_same_stand_in_every_time(Session):
     assert {name: _set_of(name) for name in NAMES[:200]} == sets
 
 
-def test_every_way_of_typing_one_name_is_given_one_stand_in(Session):
-    _accounts(Session, {CURRENT: 1, OLD: 1})
+@pytest.mark.parametrize("sets", [{CURRENT: 1, OLD: 1}, {CURRENT: 3, OLD: 1}])
+def test_a_name_is_given_its_stand_in_by_exactly_the_fold_the_sign_in_counts_it_by(Session, sets):
+    """The stand-in is chosen from the name as the sign-in counts it (counted_name), and nothing more is folded: the
+    ways of typing a name the sign-in takes for one share a stand-in, and names it tells apart (a space before it, a
+    dotted capital I, an accent) are drawn on their own. Otherwise, with more than one parameter set, the sibling of
+    an account's name would check the stand-in that name gets were it no account, and timing the two would tell
+    whether the account exists. Mutation: the choice keyed on a wider fold (trimmed, case-folded, accents dropped):
+    caught."""
+    _accounts(Session, sets)
     S.prepare(Session)
-    for name in NAMES[:50]:
-        local, _, domain = name.partition("@")
-        ways = (name, name.upper(), f"  {name}\t", f"{local.title()}@{domain.upper()}")
-        assert len({S.for_name(way) for way in ways}) == 1, name
-    assert S.folded("  Ǆémile@Example.COM ") == S.folded("dzemile@example.com")
-    assert S.folded(None) == "" and S.folded(12) == "12"
+    names = [f"kim{n}" for n in range(400)]
+    for name in names[:50]:
+        assert len({S.for_name(A.counted_name(way)) for way in (name, name.upper(), name.title())}) == 1, name
+        address = f"{name}@example.test"
+        ways = (address, address.upper(), f"  {address} ")
+        assert len({S.for_name(A.counted_name(way, "email")) for way in ways}) == 1, address
+    share = 1 - sum((weight / sum(sets.values())) ** 2 for weight in sets.values())   # two draws differ this often
+    for sibling in (lambda n: " " + n, lambda n: n.replace("i", "\u0130"), lambda n: n.replace("i", "\u00ed")):
+        assert A.counted_name(sibling("kim0")) != A.counted_name("kim0")
+        apart = sum(_set_of(A.counted_name(sibling(n))) != _set_of(A.counted_name(n)) for n in names) / len(names)
+        assert abs(apart - share) <= 0.15, (apart, share)
+    assert S.for_name(None) == S.for_name("") and S.for_name(12) == S.for_name("12")
 
 
 @pytest.mark.parametrize("old_share", [10, 25])

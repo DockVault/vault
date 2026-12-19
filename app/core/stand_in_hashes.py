@@ -30,7 +30,6 @@ import os
 import re
 import threading
 import time
-import unicodedata
 from typing import Dict, NamedTuple, Optional, Tuple
 
 from argon2 import Type, low_level
@@ -231,15 +230,6 @@ def reset() -> None:
         _installed.clear()
 
 
-def folded(name) -> str:
-    """The name as the choice reads it: trimmed, case-folded, decomposed, without combining marks. That folds at
-    least every difference sign-in itself ignores (an address is looked up trimmed and regardless of case, by
-    the database on both sides: app/core/email_identity.py), so two ways of typing one account's name are never
-    given two stand-ins. Folding more than sign-in does costs nothing: names that differ only there share one."""
-    text = unicodedata.normalize("NFKD", ("" if name is None else str(name)).strip().casefold())
-    return "".join(c for c in text if not unicodedata.combining(c))
-
-
 _keys: Dict[str, bytes] = {}
 
 
@@ -258,15 +248,25 @@ def _key() -> bytes:
 
 def position(name, total: int) -> int:
     """Where ``name`` falls among ``total`` equal places, 0 to total - 1: the first 64 bits of its keyed
-    HMAC-SHA256, scaled. The same name always falls in the same place on one deployment."""
-    digest = hmac.new(_key(), folded(name).encode("utf-8", "surrogatepass"), hashlib.sha256).digest()
+    HMAC-SHA256, scaled. The same name always falls in the same place on one deployment. ``name`` is taken exactly
+    as given: the caller passes the name as its sign-in counts it (for_name)."""
+    text = "" if name is None else str(name)
+    digest = hmac.new(_key(), text.encode("utf-8", "surrogatepass"), hashlib.sha256).digest()
     return (int.from_bytes(digest[:8], "big") * int(total)) >> 64
 
 
 def for_name(name, population: str = ACCOUNTS) -> str:
     """The stand-in hash a sign-in checks for ``name`` when it is no account (or, for TEMPORARY_CREDENTIALS, no
     temporary credential): the same one for the name every time, each set given to names as often as the stored
-    hashes hold it."""
+    hashes hold it.
+
+    ``name`` is the name exactly as the sign-in tells names apart, and nothing more is folded here: an account's
+    sign-in passes the name its attempt is counted under (app/services/auth_service.py counted_name, the fold its
+    lookup uses), a temporary credential's the name as typed (looked up exactly). So the ways of typing a name the
+    sign-in takes for one share a stand-in, and names it tells apart are each drawn on their own. Folding more here
+    would give a name the sign-in tells apart from an account's (a space before it, an accent) the stand-in that
+    account's name would get were it no account: with two parameter sets in use, timing the two would tell whether
+    the account exists."""
     made = installed(population)
     if len(made.hashes) == 1:
         return made.hashes[0]
