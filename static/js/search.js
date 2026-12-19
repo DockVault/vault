@@ -6,8 +6,9 @@
  * Keyboard: "/" (outside a text field) or Ctrl+K (Cmd+K on a Mac) puts the cursor in the box, unless a dialog or a
  * full-screen call is showing; the arrows move through the results, Enter opens one, Escape closes them and then
  * leaves the box. Closing the list drops a search still waiting. A person opens a small card (their name, whether the
- * chat shows them online, Message, and Call where calls are on); a channel opens its room on it. On a phone the box
- * is a button that opens a field across the top bar.
+ * chat shows them online, Message, and Call where calls are on); a channel opens its room on it. When the lookup's
+ * limits leave people out of an answer, the list says so. On a phone the box is a button that opens a field across
+ * the top bar.
  *
  * Built with createElement and textContent only: nothing the server sends is parsed as markup.
  */
@@ -211,9 +212,16 @@
         } else {
             const people = (T.people && out.people) || [];
             const channels = (T.channels && out.channels) || [];
+            const limited = T.people && out.people_limited === true;
             if (people.length) group(box, 'People', people.map((p) => ({ kind: 'person', data: p })));
             if (channels.length) group(box, 'Channels', channels.map((c) => ({ kind: 'channel', data: c })));
-            if (!T.items.length) box.appendChild(el('div', 'topsearch-empty', nothingFound()));
+            if (!T.items.length && (!limited || T.channels)) {
+                box.appendChild(el('div', 'topsearch-empty', limited ? 'No channel found.' : nothingFound()));
+            }
+            if (limited) {
+                box.appendChild(el('div', 'topsearch-empty topsearch-limited',
+                    'Too many searches for people just now: try again in a minute.'));
+            }
         }
         box.hidden = false;
         input().setAttribute('aria-expanded', 'true');

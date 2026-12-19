@@ -7,7 +7,8 @@
   * a person found opens a small card with their name and Message (Call only while calls are on); a card closed by
     the page's own dialog handling gives the cursor back to the box; Message opens their conversation on the Chats
     page;
-  * a channel found opens its room on that channel;
+  * a channel found opens its room on that channel; when the lookup's limits left people out of an answer, the list
+    says so and still shows the channels;
   * on a phone the box is a button that opens a field across the top bar;
   * a person from outside the vault is offered the channels of their rooms only; on a Mac the shortcut is Cmd+K,
     not Ctrl+K;
@@ -16,6 +17,7 @@
 Screenshots of the box and the card, at a desktop and a phone size, are saved where SEARCH_SHOTS names, when set.
 """
 import os
+import re
 import time
 import uuid
 
@@ -282,6 +284,20 @@ def test_a_channel_found_opens_its_room_on_it(page: Page, people, errors):
     expect(found).to_have_count(1, timeout=10000)
     found.click()
     expect(page.locator(".rooms-channel-item.active")).to_contain_text(f"Board {word}", timeout=10000)
+    # When the lookup's limits left people out of an answer, the list says so and still shows the channels.
+    def limited(route):
+        answer = route.fetch()
+        body = answer.json()
+        body["people"], body["people_limited"] = [], True
+        route.fulfill(response=answer, json=body)
+    searches = re.compile(r"/search\?q=")
+    page.route(searches, limited)
+    box.fill(f"plans {word}")
+    expect(page.locator(f"{RESULTS} .topsearch-limited")).to_be_visible(timeout=10000)
+    expect(found).to_have_count(1)
+    expect(found).to_contain_text(f"Plans {word}")
+    _shot(page, "desktop-people-limited.png")
+    page.unroute(searches)
     assert errors == []
 
 
