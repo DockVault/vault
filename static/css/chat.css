@@ -767,3 +767,45 @@ body:has(.upload-tray.open) .chat-float, body:has(#upload-tray[style*="block"]) 
     display: inline-flex; align-items: center; gap: 8px; padding: 10px 18px; border-radius: 999px;
     background: var(--chat-panel); color: var(--text-primary); font-weight: 600; box-shadow: var(--shadow-md);
 }
+
+/* ---- the vault beside the conversation (chat-picker.js mount) ------------------------------
+   Docked in the third column on a wide screen (in place of the details), an overlay on the right side of the
+   conversation on a medium one (the message box stays in sight beside it, so a file can be dragged across), a sheet
+   over the conversation on a phone, where each file is added with its button. */
+.chat-vault-panel {
+    display: flex; flex-direction: column; min-width: 0; min-height: 0;
+    background: var(--chat-panel); border-left: 1px solid var(--chat-line);
+}
+.chat-vault-panel[hidden] { display: none; }
+.chat-shell > .chat-vault-panel { grid-column: 3; grid-row: 1; }
+.chat-shell.vault-open .chat-detail { display: none; }
+.chat-shell.vault-open { grid-template-columns: minmax(264px, 316px) minmax(0, 1fr) minmax(300px, 360px); }
+.chat-shell.vault-open.rail-collapsed { grid-template-columns: 72px minmax(0, 1fr) minmax(300px, 360px); }
+.chat-vault-head { display: flex; align-items: center; gap: 8px; padding: 12px 10px 6px 16px; }
+.chat-vault-title { flex: 1; min-width: 0; margin: 0; font-size: var(--text-base); font-weight: 600; }
+.chat-vault-panel .chat-vault-crumbs { padding: .35rem .75rem; }
+.chat-vault-body { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 8px 8px; scrollbar-width: thin; }
+.chat-vault-panel .chat-picker-empty { padding: 1.75rem .75rem; }
+.chat-vault-file { cursor: grab; }
+.chat-vault-file:active { cursor: grabbing; }
+.chat-vault-file.is-blocked { cursor: not-allowed; }
+.chat-vault-file.is-dragging { opacity: .45; }
+.chat-vault-add { flex: none; }
+.chat-vault-hint { margin: 0; padding: 8px 16px 12px; font-size: var(--text-xs); color: var(--text-tertiary); border-top: 1px solid var(--chat-line); }
+@media (max-width: 1180px) {
+    .chat-shell.vault-open { grid-template-columns: minmax(240px, 290px) minmax(0, 1fr) minmax(300px, 360px); }
+}
+@media (max-width: 1099px) {
+    .chat-shell.vault-open { grid-template-columns: minmax(240px, 290px) minmax(0, 1fr); }
+    .chat-shell.vault-open.rail-collapsed { grid-template-columns: 72px minmax(0, 1fr); }
+    .chat-shell > .chat-vault-panel {
+        position: absolute; right: 0; top: 0; bottom: 0; width: min(340px, 92%); z-index: 4;
+        box-shadow: var(--shadow-lg);
+    }
+}
+@media (max-width: 760px) {
+    .chat-shell.vault-open, .chat-shell.vault-open.rail-collapsed { grid-template-columns: 1fr; }
+    .chat-shell > .chat-vault-panel { left: 0; width: auto; border-left: 0; z-index: 5; box-shadow: none; }
+    .chat-vault-file, .chat-vault-file:active { cursor: default; }
+    .chat-vault-hint { display: none; }
+}

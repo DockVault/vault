@@ -588,6 +588,27 @@ def test_files_are_refused_to_an_account_that_may_not_download(room, monkeypatch
     assert _texts(w, w.bob, cid) == []                              # nothing written
 
 
+def test_a_rooms_file_posted_in_a_person_chat_is_refused(room, monkeypatch):
+    """The vault beside a conversation lists only the person's own vaults, but a page can post any ids: a file of a
+    secure room's vault, posted in a person chat by someone the vault lets read it, is refused and nothing is
+    written."""
+    from app.core.authorization import PermissionService
+    monkeypatch.setattr(PermissionService, "require_vault_permission", lambda self, *a, **kw: None)
+    w = room
+    _files_on(w, monkeypatch)
+    _befriend(w, w.ada, w.bob)                                    # bob takes files from ada
+    cid, _ = _direct(w, w.ada, w.bob)
+    rid = _insert(w, "rooms", enc_name="x", state="active", created_by=w.ada, created_at=datetime.utcnow())
+    vid = _insert(w, "vaults", room_id=rid, name="Deal papers", type="standard", is_active=True, size_limit=10 ** 9,
+                  total_size_bytes=0, file_count=1, team_key_version=1, dek_version=1)
+    fid = _insert(w, "files", vault_id=vid, name="terms.pdf", original_name="terms.pdf", size_bytes=10,
+                  storage_path="x", mime_type="application/pdf")
+    with _db(w) as db:
+        status, detail = _status(chat.post, db, _me(db, w.ada), cid, "see this", files=[(vid, fid)])
+    assert (status, detail) == (409, "Files of a secure room stay in the room.")
+    assert _texts(w, w.bob, cid) == [] and _rows(w, "chat_attachments") == []
+
+
 def test_a_message_asks_for_a_bounded_number_of_copies(room, monkeypatch):
     w = room
     _files_on(w, monkeypatch)

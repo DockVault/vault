@@ -689,6 +689,7 @@
         constructor(root, opts) {
             this.root = root;
             this.compact = !!(opts && opts.compact);
+            this.vaultHost = (opts && opts.vault) || null;     // the vault beside the conversation, where it has one
             this.id = null;
             this.replyTo = null;
             this.editing = null;
@@ -778,6 +779,7 @@
                 this.fileInput.value = '';
                 if (chosen.length) this.uploadFiles(chosen);
             });
+            this.vaultBtn = vaultButton(this);
             this.emoji = button('chat-tool', null, 'smile', 'Emoji');
             this.emoji.addEventListener('click', () => {
                 if (!window.ChatEmoji) return;
@@ -808,7 +810,7 @@
             this.sendBtn = button('chat-send', null, 'send', 'Send (Enter)');
             this.sendBtn.addEventListener('click', () => this.sendNow());
             const tools = el('div', 'chat-composer-tools');
-            tools.append(this.attach, this.emoji);
+            tools.append(this.attach, this.vaultBtn, this.emoji);
             row.append(this.input, tools, this.sendBtn);
             const foot = el('div', 'chat-composer-foot');
             const hint = el('span', 'chat-hint');
@@ -816,7 +818,10 @@
                 document.createTextNode(' + '), el('kbd', null, 'Enter'), document.createTextNode(' for a new line'));
             this.counter = el('span', 'chat-counter');
             foot.append(hint, this.counter);
-            box.append(this.banner, this.chips, row, foot, this.fileInput);
+            // Says what was added to the message (from the vault beside it, or dropped on it).
+            this.addedLine = el('div', 'sr-only chat-added');
+            this.addedLine.setAttribute('aria-live', 'polite');
+            box.append(this.banner, this.chips, row, foot, this.fileInput, this.addedLine);
             return box;
         }
 
@@ -930,6 +935,7 @@
             // A room's channel takes no attachments: its files go to the channel's vault (static/js/rooms.js).
             const c = this.id ? conv(this.id) : null;
             this.attach.hidden = !setting('attachments', true) || !!this.editing || !!(c && c.room_id);
+            syncVaultButton(this);
             this.composer.classList.toggle('is-ready', !this.sendBtn.disabled);
         }
 
@@ -1818,16 +1824,18 @@
 
     // ------------------------------------------------------------------ files dropped on a conversation
 
-    // What a drag over a conversation would add to the message being written: files from the computer ('computer'),
-    // or nothing (null). Nothing while no conversation is open, while a message is being edited, where the person
-    // cannot write or files are turned off, and in a room's channel. A drag that started in the page (a picture in a
-    // message) is never files from the computer (app.js dragHasComputerFiles); what is not taken here, the page's
-    // guard (app.js guardPageDrops) makes do nothing.
+    // What a drag over a conversation would add to the message being written: a file of the vault beside it
+    // ('vault'), files from the computer ('computer'), or nothing (null). Nothing while no conversation is open, while
+    // a message is being edited, where the person cannot write or files are turned off, and in a room's channel. A
+    // drag that started in the page (a picture in a message) is never files from the computer (app.js
+    // dragHasComputerFiles); what is not taken here, the page's guard (app.js guardPageDrops) makes do nothing.
     function dropKind(view, e) {
         if (!view.id || view.editing || view.input.disabled || view.composer.hidden) return null;
         if (!setting('attachments', true)) return null;
         const c = conv(view.id);
         if (c && c.room_id) return null;
+        const types = Array.from((e.dataTransfer && e.dataTransfer.types) || []);
+        if (window.ChatPicker && types.includes(window.ChatPicker.TYPE)) return 'vault';
         if (typeof dragHasComputerFiles === 'function' && dragHasComputerFiles(e)) return 'computer';
         return null;
     }
@@ -1885,8 +1893,102 @@
         if (kind === 'computer') {
             const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
             if (files.length) Promise.resolve(view.uploadFiles(files)).finally(keep);
+        } else if (kind === 'vault') {
+            // Only a token this page gave a row of its vault panel, while that drag lasts: one from another tab or
+            // site, or made up, is nothing.
+            const f = window.ChatPicker.dragged(e.dataTransfer.getData(window.ChatPicker.TYPE));
+            if (f) addVaultFile(view, f);
         }
         keep();
+    }
+
+    // ------------------------------------------------------------------ the vault beside the conversation
+
+    // A file of the person's vaults, added to the message being written (from the panel's Add button or a row
+    // dragged in). At most the files a message carries; one file once.
+    function addVaultFile(view, f) {
+        if (!view.id || view.editing) return false;
+        const say = (text) => { view.addedLine.textContent = ''; setTimeout(() => { view.addedLine.textContent = text; }, 30); };
+        if (view.files.some((x) => x.file_id && String(x.file_id) === String(f.file_id))) {
+            say(`${f.name} is already in your message`);
+            return false;
+        }
+        const most = setting('max_files_per_message', 10);
+        if (view.files.length >= most) {
+            showToast(`A message carries at most ${most} files.`, 'info');
+            return false;
+        }
+        view.files.push({ vault_id: f.vault_id, file_id: f.file_id, name: f.name, size: f.size, mime: f.mime || '' });
+        if (f.password) view.passwords[f.vault_id] = f.password;
+        view.renderChips();
+        say(`Added ${f.name} to your message`);
+        return true;
+    }
+
+    // The composer's Vault button: where the conversation has a vault beside it, files may be sent, and no message
+    // is being edited.
+    function vaultButton(view) {
+        const b = button('chat-tool chat-vault-toggle', null, 'folder', 'Vault');
+        b.hidden = true;
+        b.setAttribute('aria-expanded', 'false');
+        b.addEventListener('click', () => { if (view.vaultHost) view.vaultHost.toggle(view); });
+        return b;
+    }
+
+    function syncVaultButton(view) {
+        const b = view.vaultBtn;
+        if (!b) return;
+        const c = view.id ? conv(view.id) : null;
+        b.hidden = !view.vaultHost || !setting('attachments', true) || !!view.editing || !!(c && c.room_id);
+        const open = !!(view.vaultHost && view.vaultHost.isOpen());
+        b.setAttribute('aria-expanded', String(open));
+        b.classList.toggle('is-on', open);
+        if (view.vaultHost && view.vaultHost.panelId) b.setAttribute('aria-controls', view.vaultHost.panelId);
+    }
+
+    // The Chats page's vault panel: docked in the third column on a wide screen (in place of the details), an
+    // overlay on the right side on a medium one, a sheet over the conversation on a phone (static/css/chat.css).
+    let vaultPanel = null;
+    const VAULT_KEY = 'dockvault.chat.vault';
+
+    function vaultPanelEl() { return document.getElementById('chat-vault-panel'); }
+
+    function vaultPanelOpen() {
+        const p = vaultPanelEl();
+        return !!(p && !p.hidden);
+    }
+
+    function setVaultPanel(on, quiet) {
+        const shell = document.querySelector('#chats-section .chat-shell');
+        const host = vaultPanelEl();
+        if (!shell || !host) return;
+        if (on && !vaultPanel) {
+            vaultPanel = window.ChatPicker.mount(host, {
+                title: 'Your vaults',
+                onAdd: (f) => { if (pageView) addVaultFile(pageView, f); },
+                onClose: () => {
+                    setVaultPanel(false);
+                    if (pageView && pageView.vaultBtn && !pageView.vaultBtn.hidden) pageView.vaultBtn.focus();
+                },
+            });
+        }
+        host.hidden = !on;
+        shell.classList.toggle('vault-open', !!on);
+        // The panel and the details share the third column: opening one closes the other.
+        if (on) shell.classList.add('detail-closed');
+        if (on && vaultPanel) vaultPanel.open();
+        if (!quiet) { try { localStorage.setItem(VAULT_KEY, on ? 'open' : 'closed'); } catch (_) {} }
+        if (pageView) syncVaultButton(pageView);
+        renderHead();
+    }
+
+    function forgetVaultPanel() {
+        if (vaultPanel) vaultPanel.forget();
+        vaultPanel = null;
+        const host = vaultPanelEl();
+        if (host) host.hidden = true;
+        const shell = document.querySelector('#chats-section .chat-shell');
+        if (shell) shell.classList.remove('vault-open');
     }
 
     // ------------------------------------------------------------------ the page
@@ -1940,12 +2042,24 @@
         list.setAttribute('aria-label', 'Conversations');
         list.id = 'chat-list';
         rail.append(head, search, list);
+        const vault = el('aside', 'chat-vault-panel');
+        vault.id = 'chat-vault-panel';
+        vault.hidden = true;
+        shell.appendChild(vault);
 
         const top = el('div', 'chat-main-head');
         top.id = 'chat-main-head';
         const body = el('div', 'chat-main-body');
         main.append(top, body);
-        pageView = new ConversationView(body, { dropZone: main });
+        pageView = new ConversationView(body, { dropZone: main, vault: {
+            panelId: 'chat-vault-panel',
+            isOpen: vaultPanelOpen,
+            toggle: () => {
+                const on = !vaultPanelOpen();
+                setVaultPanel(on);
+                if (on) setTimeout(() => { const p = vaultPanelEl(); const f = p && p.querySelector('.chat-vault-close'); if (f) f.focus(); }, 0);
+            },
+        } });
         let collapsed = false;
         try { collapsed = localStorage.getItem('dockvault.chat.rail') === 'collapsed'; } catch (_) { collapsed = false; }
         setRailCollapsed(collapsed, true);
@@ -2585,6 +2699,7 @@
         const shell = document.querySelector('#chats-section .chat-shell');
         if (!shell) return;
         const open = force !== undefined ? force : shell.classList.contains('detail-closed');
+        if (open && vaultPanelOpen()) setVaultPanel(false);
         shell.classList.toggle('detail-closed', !open);
         try { localStorage.setItem('dockvault.chat.detail', open ? 'open' : 'closed'); } catch (_) {}
     }
@@ -2831,6 +2946,8 @@
             buildPage();
             const pref = (() => { try { return localStorage.getItem('dockvault.chat.detail'); } catch (_) { return null; } })();
             toggleDetail(pref !== 'closed' && window.innerWidth > 1180);
+            const vaultPref = (() => { try { return localStorage.getItem(VAULT_KEY); } catch (_) { return null; } })();
+            if (vaultPref === 'open' && window.innerWidth > 760 && setting('attachments', true)) setVaultPanel(true, true);
             await loadConversations();
             restoreFloat();
             heartbeat();
@@ -2889,6 +3006,7 @@
         if (S.channelView) { S.channelView.destroy(); S.channelView = null; }
         S.roomsOnly = false;
         previewPasswords.clear();
+        forgetVaultPanel();
         typingSentAt.clear();
         // Nothing of the person who signed out stays on the page for the next one: their search, their chat's head.
         document.querySelectorAll('.chat-search').forEach((input) => { input.value = ''; });

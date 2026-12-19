@@ -161,3 +161,282 @@ def test_a_drag_that_starts_in_the_page_is_never_a_file(page: Page, pair, admin,
     assert [i["name"] for i in ada_c.get(f"/vaults/{vault['id']}/files").json()["items"]] == ["pixel.png"]
     assert uploads == []
     assert errors == []
+
+
+# --------------------------------------------------------------------------- the vault beside the conversation
+
+def _vault_with_a_folder(c, name, *, password=None):
+    vault = c.create_vault(name=unique(name), password=password)
+    headers = {"X-Vault-Password": password} if password else {}
+    folder = c.post(f"/vaults/{vault['id']}/folders", json={"name": "Docs"}, headers=headers)
+    assert folder.status_code in (200, 201), folder.text
+    fid = folder.json()["folder"]["id"]
+    for name_, body in (("plan.txt", b"the plan"), ("secret.txt", b"not to be sent")):
+        up = c.post(f"/vaults/{vault['id']}/files", files=[("files", (name_, body, "text/plain"))],
+                    params={"folder_id": fid}, headers=headers)
+        up.raise_for_status()
+    return vault
+
+
+VAULTS = re.compile(r".*/vaults$")
+FILES = re.compile(r".*/vaults/[0-9a-f-]{36}/files(\?.*)?$")
+
+
+def _answer(route, change):
+    import json
+    resp = route.fetch()
+    data = change(resp.json())
+    headers = {k: v for k, v in resp.headers.items() if k.lower() not in ("content-length", "content-encoding")}
+    route.fulfill(status=resp.status, body=json.dumps(data), headers={**headers, "content-type": "application/json"})
+
+
+def _with_a_zero_knowledge_vault(page: Page):
+    """The vault list, as the server gives it to someone with a zero-knowledge vault (only while the panel reads
+    it: the rest of the page never sees the made-up vault)."""
+    def change(data):
+        if isinstance(data, list):
+            data.append({"id": "00000000-0000-4000-8000-00000000000a", "name": "Sealed notes",
+                         "type": "zero_knowledge", "is_active": True, "has_password": False})
+        return data
+    page.route(VAULTS, lambda route: _answer(route, change))
+
+
+def _with_a_file_password(page: Page):
+    """secret.txt as the server lists a file with a password of its own."""
+    def change(data):
+        for item in data.get("items", []):
+            if item.get("name") == "secret.txt":
+                item["has_password"] = True
+        return data
+    page.route(FILES, lambda route: _answer(route, change))
+
+
+def _open_panel(page: Page):
+    page.locator(".chat-main .chat-vault-toggle").click()
+    panel = page.locator("#chat-vault-panel")
+    expect(panel).to_be_visible()
+    return panel
+
+
+def _wait_delivered(c, cid, name):
+    import time
+    got = []
+    for _ in range(40):
+        got = [(f["name"], f.get("state")) for m in c.get(f"/chat/conversations/{cid}/messages").json()["messages"]
+               for f in (m.get("files") or [])]
+        if (name, "delivered") in got:
+            return
+        time.sleep(0.5)
+    raise AssertionError(got)
+
+
+def test_the_vault_beside_the_conversation_on_a_wide_screen(page: Page, pair, errors):
+    ada, bob = pair
+    ada_c, bob_c = _client(ada), _client(bob)
+    projects = _vault_with_a_folder(ada_c, "Projects")
+    locked = ada_c.create_vault(name=unique("Locked"), password="Vault-Passw0rd!x")
+    up = ada_c.post(f"/vaults/{locked['id']}/files", files=[("files", ("inside.txt", b"inside", "text/plain"))],
+                    headers={"X-Vault-Password": "Vault-Passw0rd!x"})
+    up.raise_for_status()
+    cid = _direct(bob_c, ada)
+    page.set_viewport_size({"width": 1440, "height": 900})
+    previews = []
+    page.on("request", lambda r: previews.append(r.url) if "/preview" in r.url or "/thumbnail" in r.url else None)
+    _login(page, ada["_username"], ada["_password"])
+    _open_conversation(page, cid)
+    expect(page.locator("#chats-section .chat-detail")).to_be_visible()
+
+    _with_a_zero_knowledge_vault(page)
+    panel = _open_panel(page)
+    expect(page.locator("#chats-section .chat-detail")).to_be_hidden()             # one or the other
+    assert page.locator(".chat-main .chat-vault-toggle").get_attribute("aria-expanded") == "true"
+    box = panel.bounding_box()
+    assert box["x"] + box["width"] > 1300 and box["width"] >= 300, box             # the third column
+    zk = panel.locator(".chat-picker-vault", has_text="Sealed notes")
+    expect(zk).to_be_disabled()
+    expect(zk).to_contain_text("its files can be sent only after downloading them")
+    page.unroute(VAULTS)
+
+    _with_a_file_password(page)
+    panel.locator(".chat-picker-vault", has_text=projects["name"]).click()
+    panel.locator(".chat-picker-folder", has_text="Docs").click()
+    row = panel.locator(".chat-vault-file", has_text="plan.txt")
+    expect(row).to_be_visible()
+    expect(panel.locator(".chat-vault-file", has_text="secret.txt").locator(".chat-vault-add")).to_be_disabled()
+    expect(panel.locator(".chat-vault-file", has_text="secret.txt")).to_contain_text("password of its own")
+    page.unroute(FILES)
+
+    text = page.locator(".chat-main .chat-input")
+    text.fill("see the plan")
+    row.drag_to(page.locator(".chat-main .chat-scroll"))
+    expect(page.locator(".chat-main .chat-chip", has_text="plan.txt")).to_be_visible()
+    expect(page.locator(".chat-main .chat-added")).to_have_text("Added plan.txt to your message")
+    page.keyboard.type(" now")                                                   # still writing where it was
+    assert text.input_value() == "see the plan now"
+
+    # A vault with a password asks it once.
+    panel.locator(".chat-crumb", has_text="Vaults").click()
+    panel.locator(".chat-picker-vault", has_text=locked["name"]).click()
+    page.locator("#confirm-modal-input").fill("Vault-Passw0rd!x")
+    page.locator("#confirm-modal-confirm-btn").click()
+    expect(panel.locator(".chat-vault-file", has_text="inside.txt")).to_be_visible()
+    panel.locator(".chat-vault-file", has_text="inside.txt").locator(".chat-vault-add").click()
+    panel.locator(".chat-crumb", has_text="Vaults").click()
+    panel.locator(".chat-picker-vault", has_text=locked["name"]).click()
+    expect(panel.locator(".chat-vault-file", has_text="inside.txt")).to_be_visible()
+    expect(page.locator("#confirm-modal.active")).to_have_count(0)               # not asked again
+
+    text.press("Enter")
+    mine = page.locator(".chat-main .chat-row.is-mine", has_text="see the plan now")
+    expect(mine.locator(".chat-file-name", has_text="plan.txt")).to_be_visible(timeout=15000)
+    expect(mine.locator(".chat-file-name", has_text="inside.txt")).to_be_visible()
+    _wait_delivered(bob_c, cid, "plan.txt")
+    _wait_delivered(bob_c, cid, "inside.txt")
+    assert previews == []                                                        # the panel opens no file
+
+    # Closed again, it leaves the details closed (the person chose the panel over them), and stays closed next time.
+    panel.locator(".chat-vault-close").click()
+    expect(panel).to_be_hidden()
+    expect(page.locator("#chats-section .chat-detail")).to_be_hidden()
+    page.reload()
+    _open_conversation(page, cid)
+    expect(page.locator("#chat-vault-panel")).to_be_hidden()
+    assert errors == []
+
+
+def test_the_vault_as_an_overlay_and_as_a_phones_sheet(page: Page, pair, browser, errors):
+    ada, bob = pair
+    ada_c, bob_c = _client(ada), _client(bob)
+    projects = _vault_with_a_folder(ada_c, "Projects")
+    cid = _direct(bob_c, ada)
+    page.set_viewport_size({"width": 900, "height": 800})
+    _login(page, ada["_username"], ada["_password"])
+    _open_conversation(page, cid)
+    panel = _open_panel(page)
+    assert panel.evaluate("p => getComputedStyle(p).position") == "absolute"      # over the conversation
+    composer = page.locator(".chat-main .chat-input").bounding_box()
+    over = panel.bounding_box()
+    assert composer["x"] < over["x"], (composer, over)                          # the message box stays in sight
+    panel.locator(".chat-picker-vault", has_text=projects["name"]).click()
+    panel.locator(".chat-picker-folder", has_text="Docs").click()
+    panel.locator(".chat-vault-file", has_text="plan.txt").drag_to(page.locator(".chat-main .chat-input"),
+                                                                    target_position={"x": 24, "y": 12})
+    expect(page.locator(".chat-main .chat-chip", has_text="plan.txt")).to_be_visible()
+    panel.locator(".chat-vault-file", has_text="plan.txt").click()
+    page.keyboard.press("Escape")
+    expect(panel).to_be_hidden()
+
+    # A phone: the sheet over the conversation, files added with their button; the draft stays.
+    ctx = browser.new_context(base_url=BASE_URL, viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
+    phone = ctx.new_page()
+    try:
+        _login(phone, ada["_username"], ada["_password"])
+        phone.goto(f"/#chat={cid}")                                             # the menu is folded away on a phone
+        expect(phone.locator(".chat-main .chat-input")).to_be_visible(timeout=15000)
+        phone.locator(".chat-main .chat-input").fill("draft kept")
+        sheet = _open_panel(phone)
+        box, under = sheet.bounding_box(), phone.locator(".chat-shell").bounding_box()
+        assert abs(box["x"] - under["x"]) <= 1 and box["width"] >= under["width"] - 2 and box["height"] > 500, (box, under)
+        sheet.locator(".chat-picker-vault", has_text=projects["name"]).click()
+        sheet.locator(".chat-picker-folder", has_text="Docs").click()
+        sheet.locator(".chat-vault-file", has_text="plan.txt").locator(".chat-vault-add").click()
+        expect(phone.locator(".chat-main .chat-added")).to_have_text("Added plan.txt to your message")
+        started = phone.evaluate("""() => { const row = [...document.querySelectorAll('.chat-vault-file')]
+            .find((r) => r.textContent.includes('plan.txt'));
+            const e = new DragEvent('dragstart', {bubbles: true, cancelable: true, dataTransfer: new DataTransfer()});
+            row.dispatchEvent(e); return !e.defaultPrevented; }""")
+        assert started is False                                                  # no dragging on the sheet
+        sheet.locator(".chat-vault-close").click()
+        expect(sheet).to_be_hidden()
+        expect(phone.locator(".chat-main .chat-chip", has_text="plan.txt")).to_be_visible()
+        assert phone.locator(".chat-main .chat-input").input_value() == "draft kept"
+    finally:
+        ctx.close()
+    assert errors == []
+
+
+def test_a_file_added_with_the_keyboard_only(page: Page, pair, errors):
+    ada, bob = pair
+    ada_c, bob_c = _client(ada), _client(bob)
+    projects = _vault_with_a_folder(ada_c, "Projects")
+    cid = _direct(bob_c, ada)
+    page.set_viewport_size({"width": 1440, "height": 900})
+    _login(page, ada["_username"], ada["_password"])
+    _open_conversation(page, cid)
+    page.locator(".chat-main .chat-input").focus()
+    for _ in range(4):
+        page.keyboard.press("Tab")
+        if page.evaluate("() => document.activeElement.classList.contains('chat-vault-toggle')"):
+            break
+    assert page.evaluate("() => document.activeElement.classList.contains('chat-vault-toggle')")
+    page.keyboard.press("Enter")
+    panel = page.locator("#chat-vault-panel")
+    expect(panel).to_be_visible()
+    assert panel.get_attribute("role") == "complementary" and panel.get_attribute("aria-labelledby")
+
+    def tab_to(test, most=30):
+        for _ in range(most):
+            if page.evaluate(test):
+                return
+            page.keyboard.press("Tab")
+        raise AssertionError("never reached: " + test)
+
+    # The list as a keyboard user meets it: loaded, then reached with Tab from the panel's close button.
+    expect(panel.locator(".chat-picker-vault", has_text=projects["name"])).to_be_visible(timeout=15000)
+    assert page.evaluate("() => document.activeElement.matches('.chat-vault-close')")
+    tab_to("() => document.activeElement.matches('.chat-picker-vault') && "
+           f"document.activeElement.textContent.includes({projects['name']!r})")
+    page.keyboard.press("Enter")
+    expect(panel.locator(".chat-picker-folder", has_text="Docs")).to_be_visible(timeout=15000)
+    tab_to("() => document.activeElement.matches('.chat-picker-folder') && "
+           "document.activeElement.textContent.includes('Docs')")
+    page.keyboard.press("Enter")
+    expect(panel.locator(".chat-vault-file", has_text="plan.txt")).to_be_visible(timeout=15000)
+    tab_to("() => (document.activeElement.getAttribute('aria-label') || '') === 'Add plan.txt to your message'")
+    page.keyboard.press("Enter")
+    expect(page.locator(".chat-main .chat-chip", has_text="plan.txt")).to_be_visible()
+    expect(page.locator(".chat-main .chat-added")).to_have_text("Added plan.txt to your message")
+    assert page.locator(".chat-main .chat-added").get_attribute("aria-live") == "polite"
+    assert errors == []
+
+
+def test_a_dragged_row_carries_nothing_but_a_token_and_a_forged_one_adds_nothing(page: Page, pair, errors):
+    ada, bob = pair
+    ada_c, bob_c = _client(ada), _client(bob)
+    projects = _vault_with_a_folder(ada_c, "Projects")
+    cid = _direct(bob_c, ada)
+    page.set_viewport_size({"width": 1440, "height": 900})
+    _login(page, ada["_username"], ada["_password"])
+    _open_conversation(page, cid)
+    panel = _open_panel(page)
+    panel.locator(".chat-picker-vault", has_text=projects["name"]).click()
+    panel.locator(".chat-picker-folder", has_text="Docs").click()
+    expect(panel.locator(".chat-vault-file", has_text="plan.txt")).to_be_visible()
+    file_id = [i for i in ada_c.get(f"/vaults/{projects['id']}/files",
+                                    params={"folder_id": ada_c.get(f"/vaults/{projects['id']}/files").json()["items"][0]["id"]}
+                                    ).json()["items"] if i["name"] == "plan.txt"][0]["id"]
+
+    # What another page or program would be given by the drag: the two marks of this app's drags, nothing else.
+    carried = page.evaluate("""() => { const row = [...document.querySelectorAll('.chat-vault-file')]
+        .find((r) => r.textContent.includes('plan.txt'));
+        const dt = new DataTransfer();
+        row.dispatchEvent(new DragEvent('dragstart', {bubbles: true, cancelable: true, dataTransfer: dt}));
+        const out = {}; for (const t of dt.types) out[t] = dt.getData(t);
+        row.dispatchEvent(new DragEvent('dragend', {bubbles: true, dataTransfer: dt}));
+        return out; }""")
+    assert sorted(carried) == ["application/x-dockvault-file", "application/x-dockvault-page"], carried
+    token = carried["application/x-dockvault-file"]
+    assert re.fullmatch(r"[0-9a-f]{32}", token), token
+    for value in carried.values():
+        assert "plan" not in value and projects["id"] not in value and file_id not in value
+
+    # A token from elsewhere, made up or one whose drag has ended, adds nothing.
+    for forged in ("0" * 32, token):
+        page.evaluate("""(token) => { const dt = new DataTransfer(); dt.setData('application/x-dockvault-file', token);
+            const at = document.querySelector('.chat-main .chat-scroll');
+            at.dispatchEvent(new DragEvent('dragover', {bubbles: true, cancelable: true, dataTransfer: dt}));
+            at.dispatchEvent(new DragEvent('drop', {bubbles: true, cancelable: true, dataTransfer: dt})); }""", forged)
+    page.wait_for_timeout(500)
+    expect(page.locator(".chat-main .chat-chip")).to_have_count(0)
+    assert errors == []
+

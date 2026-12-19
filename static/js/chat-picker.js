@@ -1,23 +1,38 @@
 /*
- * The chat's file picker: a dialog that lists the person's Standard vaults, asks a vault's password when it has
- * one (or uses the one this browser remembers for it), lets the person move through its folders and tick files,
- * across folders and vaults, up to the most a message may carry. It keeps its own state: the vault open on the
- * page (app.js state.currentVault) is never touched.
+ * The chat's vault browser: it lists the person's Standard vaults, asks a vault's password when it has one (or uses
+ * the one this browser remembers for it), and moves through its folders. It keeps its own state: the vault open on
+ * the page (app.js state.currentVault) is never touched. One browser, in three shells:
  *
  *   ChatPicker.open({max, already, passwords}) -> Promise of {files: [{vault_id, file_id, name, size, mime}],
  *                                                 passwords: {vault id: password}} or null when cancelled.
+ *       A dialog: tick files, across folders and vaults, up to the most a message may carry (the paperclip's
+ *       "From your vaults").
+ *
+ *   ChatPicker.mount(el, {onAdd, onClose, title}) -> {open(), refresh(), forget()}
+ *       A panel beside the conversation: each file has an Add button, and its row can be dragged into the message.
+ *       ``onAdd({vault_id, file_id, name, size, mime, password})`` adds it. A dragged row carries only a random token
+ *       of type ChatPicker.TYPE; ChatPicker.dragged(token) gives the file back while the drag lasts, in this page
+ *       only. Nothing else (no name, no id) goes with the drag, so a row dropped on another page or program gives it
+ *       nothing, and a token from anywhere else is unknown here.
+ *
+ *   ChatPicker.chooseFolder({vault_id, vault_name, password, title, action}) -> Promise of {folder_id, name} or null
+ *       A dialog that lists one vault's folders only, to choose where a file goes.
  *
  * Zero-knowledge vaults are listed but cannot be opened here: their files are encrypted in the browser under keys
  * the recipients do not hold, so they cannot be sent in a chat yet. A file with a password of its own cannot be
- * sent either. The passwords typed here go only to the vault's own listing and with the message that sends the
- * files; they are never stored by the chat.
+ * sent either. The browser draws no pictures of files and opens no previews (a preview is a recorded access of the
+ * file, and a vault reached through a share counts them). The passwords typed here go only to the vault's own
+ * listing and with the message that sends the files; they are never stored by the chat.
  *
  * Built with createElement and textContent only. Uses app.js's helpers (apiRequest, showPrompt, showToast, state).
  */
 (function () {
     'use strict';
 
-    let P = null;
+    const TYPE = 'application/x-dockvault-file';
+
+    let P = null;                    // the dialog open now
+    const tokens = new Map();        // drag token -> the file a panel row carries, while its drag lasts
 
     function el(tag, cls, text) {
         const node = document.createElement(tag);
@@ -46,27 +61,273 @@
         return (i === 0 ? String(v) : v.toFixed(v < 10 ? 1 : 0)) + ' ' + units[i];
     }
 
-    function open(opts) {
-        if (P) return Promise.resolve(null);
-        const o = opts || {};
-        return new Promise((resolve) => {
-            P = {
-                resolve,
-                max: Math.max(1, o.max || 10),
-                picked: new Map((o.already || []).map((f) => [f.file_id, f])),
-                passwords: Object.assign({}, o.passwords || {}),
-                vaults: [],
-                vault: null,
-                path: [],
-                items: [],
-                seq: 0,
-            };
-            build();
-            showVaults();
-        });
+    function newToken() {
+        const a = new Uint8Array(16);
+        crypto.getRandomValues(a);
+        return Array.from(a, (x) => x.toString(16).padStart(2, '0')).join('');
     }
 
-    function build() {
+    // ------------------------------------------------------------------ the browser
+
+    // Draws into ``ui.list`` (and the path into ``ui.crumbs``). ``o.mode``: 'pick' (a checkbox per file), 'add' (an
+    // Add button per file, rows that can be dragged) or 'folder' (folders only). ``o.passwords``: the vault
+    // passwords typed so far ({vault id: password}), kept in that object. ``o.home === false``: one vault only, no
+    // way back to the list of vaults.
+    function browser(ui, o) {
+        const B = { vault: null, path: [], seq: 0, alive: true, passwords: o.passwords || {}, moved: false };
+
+        function live() { return B.alive && ui.list.isConnected; }
+
+        function placed() { if (o.onPlace) o.onPlace(); }
+
+        // After the person moved (into a vault or folder, or back along the path), the focus goes on with them:
+        // to the first thing in the new place, else to where they are in the path. Not when the list first loads.
+        function settle() {
+            if (!B.moved) return;
+            B.moved = false;
+            const next = ui.list.querySelector('button:not(:disabled), input:not(:disabled)')
+                || ui.crumbs.querySelector('.chat-crumb:last-of-type');
+            if (next) { try { next.focus({ preventScroll: false }); } catch (_) {} }
+        }
+
+        function go(fn) { return () => { B.moved = true; fn(); }; }
+
+        function message(text, sub) {
+            const box = el('div', 'chat-picker-empty');
+            box.appendChild(el('p', null, text));
+            if (sub) box.appendChild(el('p', 'text-secondary text-sm', sub));
+            ui.list.replaceChildren(box);
+        }
+
+        function crumbs() {
+            const nav = ui.crumbs;
+            nav.replaceChildren();
+            if (o.home !== false) {
+                const home = el('button', 'chat-crumb', 'Vaults');
+                home.type = 'button';
+                home.addEventListener('click', go(() => showVaults()));
+                nav.appendChild(home);
+            }
+            if (!B.vault) return;
+            if (o.home !== false) nav.appendChild(el('span', 'chat-crumb-sep', '/'));
+            const v = el('button', 'chat-crumb', B.vault.name || 'Vault');
+            v.type = 'button';
+            v.addEventListener('click', go(() => { B.path = []; showFolder(); }));
+            nav.appendChild(v);
+            B.path.forEach((f, i) => {
+                nav.appendChild(el('span', 'chat-crumb-sep', '/'));
+                const b = el('button', 'chat-crumb', f.name);
+                b.type = 'button';
+                b.addEventListener('click', go(() => { B.path = B.path.slice(0, i + 1); showFolder(); }));
+                nav.appendChild(b);
+            });
+        }
+
+        async function showVaults() {
+            B.vault = null;
+            B.path = [];
+            crumbs();
+            placed();
+            const mine = ++B.seq;
+            message('Loading your vaults…');
+            let vaults = [];
+            try {
+                vaults = await apiRequest('/vaults', { silent: true });
+            } catch (e) {
+                if (!live() || mine !== B.seq) return;
+                message('Your vaults could not be read.', e && e.message);
+                return;
+            }
+            if (!live() || mine !== B.seq) return;
+            vaults = (vaults || []).filter((v) => !v.is_receiver && v.is_active !== false);
+            vaults.sort((a, b) => (b.is_default ? 1 : 0) - (a.is_default ? 1 : 0) || String(a.name || '').localeCompare(String(b.name || '')));
+            if (!vaults.length) { message('You have no vaults to send files from.'); settle(); return; }
+            ui.list.replaceChildren();
+            vaults.forEach((v) => ui.list.appendChild(vaultRow(v)));
+            placed();
+            settle();
+        }
+
+        function vaultRow(v) {
+            const zk = v.type === 'zero_knowledge';
+            const row = el('button', 'chat-picker-row chat-picker-vault' + (zk ? ' is-blocked' : ''));
+            row.type = 'button';
+            row.setAttribute('role', 'listitem');
+            row.appendChild(icon(zk ? 'shield' : 'vault'));
+            const text = el('span', 'chat-picker-text');
+            text.appendChild(el('span', 'chat-picker-name', zk ? (v.name || 'Zero-knowledge vault') : (v.name || 'Vault')));
+            const bits = [];
+            if (v.is_default) bits.push('Your main vault');
+            if (zk) bits.push('Zero-knowledge vault: its files can be sent only after downloading them');
+            else if (v.has_password) bits.push('Asks for its password');
+            if (Number.isInteger(v.file_count) && !zk) bits.push(v.file_count === 1 ? '1 file' : `${v.file_count} files`);
+            text.appendChild(el('span', 'chat-picker-sub', bits.join(' · ')));
+            row.appendChild(text);
+            if (zk) row.disabled = true;
+            else {
+                if (v.has_password) row.appendChild(icon('lock', 'icon-sm chat-picker-lock'));
+                row.addEventListener('click', go(() => enterVault(v)));
+            }
+            return row;
+        }
+
+        async function enterVault(v) {
+            if (v.has_password && !B.passwords[v.id]) {
+                const remembered = (typeof state !== 'undefined' && state.getRememberedVaultPassword)
+                    ? state.getRememberedVaultPassword(v.id) : null;
+                const pw = remembered || await showPrompt('This vault is password-protected. Enter its password to pick files from it.',
+                    `Unlock "${v.name || 'vault'}"`, { password: true, placeholder: 'Vault password' });
+                if (!live()) return;
+                if (!pw) { settle(); return; }
+                B.passwords[v.id] = pw;
+            }
+            B.vault = v;
+            B.path = [];
+            await showFolder();
+        }
+
+        async function showFolder() {
+            const v = B.vault;
+            crumbs();
+            placed();
+            const folder = B.path.length ? B.path[B.path.length - 1].id : null;
+            const mine = ++B.seq;
+            message('Loading…');
+            const headers = {};
+            if (v.has_password && B.passwords[v.id]) headers['X-Vault-Password'] = B.passwords[v.id];
+            let out;
+            try {
+                out = await apiRequest(`/vaults/${encodeURIComponent(v.id)}/files` + (folder ? `?folder_id=${encodeURIComponent(folder)}` : ''),
+                    { headers, silent: true });
+            } catch (e) {
+                if (!live() || mine !== B.seq) return;
+                if (v.has_password && /password/i.test((e && e.message) || '')) {
+                    delete B.passwords[v.id];
+                    showToast('That password is not right.', 'error');
+                    if (o.home === false) { message('This vault could not be opened.', e && e.message); return; }
+                    return showVaults();
+                }
+                message('This folder could not be read.', e && e.message);
+                settle();
+                return;
+            }
+            if (!live() || mine !== B.seq) return;
+            let items = ((out && out.items) || []).filter((i) => !i.in_progress);
+            if (o.mode === 'folder') items = items.filter((i) => i.type === 'folder');
+            items.sort((a, b) => (a.type === 'folder' ? 0 : 1) - (b.type === 'folder' ? 0 : 1) || String(a.name).localeCompare(String(b.name)));
+            if (!items.length) {
+                message(o.mode === 'folder' ? 'No folders in here.' : 'This folder is empty.');
+                placed();
+                settle();
+                return;
+            }
+            ui.list.replaceChildren();
+            items.forEach((item) => ui.list.appendChild(item.type === 'folder' ? folderRow(item)
+                : (o.mode === 'add' ? addRow(v, item) : pickRow(v, item))));
+            placed();
+            settle();
+        }
+
+        function folderRow(item) {
+            const row = el('button', 'chat-picker-row chat-picker-folder');
+            row.type = 'button';
+            row.setAttribute('role', 'listitem');
+            row.appendChild(icon('folder'));
+            const text = el('span', 'chat-picker-text');
+            text.appendChild(el('span', 'chat-picker-name', item.name));
+            if (item.system_role) text.appendChild(el('span', 'chat-picker-sub', item.system_role === 'shared' ? 'Files people sent you' : 'Files you kept'));
+            row.appendChild(text);
+            row.appendChild(icon('chevron-right', 'icon-sm chat-picker-go'));
+            row.addEventListener('click', go(() => { B.path.push({ id: item.id, name: item.name }); showFolder(); }));
+            return row;
+        }
+
+        function fileOf(v, item) {
+            return { vault_id: v.id, file_id: item.id, name: item.name, size: item.size, mime: item.mime_type };
+        }
+
+        function fileText(item, blocked) {
+            const text = el('span', 'chat-picker-text');
+            text.appendChild(el('span', 'chat-picker-name', item.name));
+            const sub = [bytes(item.size)];
+            if (blocked) sub.push('Has a password of its own, so it cannot be sent');
+            if (item.shared_from && item.shared_from.sender_name) sub.push('Sent by ' + item.shared_from.sender_name);
+            text.appendChild(el('span', 'chat-picker-sub', sub.filter(Boolean).join(' · ')));
+            return text;
+        }
+
+        // The dialog's row: a checkbox.
+        function pickRow(v, item) {
+            const blocked = !!item.has_password;
+            const row = el('label', 'chat-picker-row chat-picker-file' + (blocked ? ' is-blocked' : ''));
+            row.setAttribute('role', 'listitem');
+            const box = el('input', 'chat-picker-check');
+            box.type = 'checkbox';
+            box.checked = o.picked.has(item.id);
+            if (blocked) { box.dataset.blocked = '1'; box.disabled = true; }
+            box.setAttribute('aria-label', `Pick ${item.name}`);
+            box.addEventListener('change', () => {
+                if (!o.onPick(fileOf(v, item), box.checked)) box.checked = false;
+                row.classList.toggle('is-picked', box.checked);
+            });
+            row.classList.toggle('is-picked', box.checked);
+            row.appendChild(box);
+            row.appendChild(icon('file'));
+            row.appendChild(fileText(item, blocked));
+            return row;
+        }
+
+        // The panel's row: an Add button, and the row itself dragged into the message (not on a phone's sheet).
+        function addRow(v, item) {
+            const blocked = !!item.has_password;
+            const row = el('div', 'chat-picker-row chat-picker-file chat-vault-file' + (blocked ? ' is-blocked' : ''));
+            row.setAttribute('role', 'listitem');
+            row.appendChild(icon('file'));
+            row.appendChild(fileText(item, blocked));
+            const add = el('button', 'btn btn-outline btn-sm chat-vault-add', 'Add');
+            add.type = 'button';
+            add.setAttribute('aria-label', blocked ? `${item.name} cannot be added` : `Add ${item.name} to your message`);
+            if (blocked) add.disabled = true;
+            else add.addEventListener('click', () => o.onAdd(withPassword(fileOf(v, item))));
+            row.appendChild(add);
+            if (!blocked) {
+                row.draggable = true;
+                row.addEventListener('dragstart', (e) => {
+                    if (!o.draggable() || !e.dataTransfer) { e.preventDefault(); return; }
+                    // One drag at a time: a token left by a drag that never ended goes now.
+                    tokens.clear();
+                    const token = newToken();
+                    tokens.set(token, withPassword(fileOf(v, item)));
+                    row.dataset.dragToken = token;
+                    e.dataTransfer.setData(TYPE, token);
+                    e.dataTransfer.effectAllowed = 'copy';
+                    row.classList.add('is-dragging');
+                });
+                row.addEventListener('dragend', () => {
+                    tokens.delete(row.dataset.dragToken);
+                    delete row.dataset.dragToken;
+                    row.classList.remove('is-dragging');
+                });
+            }
+            return row;
+        }
+
+        function withPassword(f) {
+            return Object.assign(f, { password: B.passwords[f.vault_id] || null });
+        }
+
+        return {
+            showVaults, enterVault, showFolder,
+            get vault() { return B.vault; },
+            get folder() { return B.path.length ? B.path[B.path.length - 1] : null; },
+            passwords: B.passwords,
+            stop() { B.alive = false; B.seq += 1; },
+        };
+    }
+
+    // ------------------------------------------------------------------ the dialogs
+
+    function build(titleText) {
         const modal = el('div', 'modal chat-picker');
         modal.id = 'chat-picker-modal';
         modal.setAttribute('role', 'dialog');
@@ -74,7 +335,7 @@
         modal.setAttribute('aria-labelledby', 'chat-picker-title');
         const box = el('div', 'modal-content modal-lg');
         const head = el('div', 'modal-header');
-        const title = el('h3', null, 'Attach files');
+        const title = el('h3', null, titleText);
         title.id = 'chat-picker-title';
         const x = el('button', 'modal-close');
         x.type = 'button';
@@ -94,9 +355,8 @@
         const cancel = el('button', 'btn btn-outline', 'Cancel');
         cancel.type = 'button';
         cancel.addEventListener('click', () => finish(null));
-        const ok = el('button', 'btn btn-primary', 'Attach');
+        const ok = el('button', 'btn btn-primary');
         ok.type = 'button';
-        ok.addEventListener('click', () => finish({ files: Array.from(P.picked.values()), passwords: usedPasswords() }));
         foot.append(count, cancel, ok);
         box.append(head, crumbs, body, foot);
         modal.appendChild(box);
@@ -108,26 +368,58 @@
         P.el = { modal, crumbs, list, count, ok, title };
         modal.classList.add('active');
         setTimeout(() => { try { x.focus(); } catch (_) {} }, 0);
-        updateCount();
-    }
-
-    function usedPasswords() {
-        const out = {};
-        P.picked.forEach((f) => { if (P.passwords[f.vault_id]) out[f.vault_id] = P.passwords[f.vault_id]; });
-        return out;
     }
 
     function finish(value) {
         if (!P) return;
         const done = P.resolve;
         const modal = P.el && P.el.modal;
+        if (P.browser) P.browser.stop();
         P = null;
         if (modal) { modal.classList.remove('active'); setTimeout(() => modal.remove(), 0); }
         done(value);
     }
 
+    // Tick files.
+    function open(opts) {
+        if (P) return Promise.resolve(null);
+        const o = opts || {};
+        return new Promise((resolve) => {
+            P = {
+                resolve,
+                max: Math.max(1, o.max || 10),
+                picked: new Map((o.already || []).map((f) => [f.file_id, f])),
+            };
+            build('Attach files');
+            P.el.ok.textContent = 'Attach';
+            P.browser = browser(P.el, {
+                mode: 'pick',
+                passwords: Object.assign({}, o.passwords || {}),
+                picked: P.picked,
+                onPlace: updateCount,
+                onPick: (f, on) => {
+                    if (!on) { P.picked.delete(f.file_id); updateCount(); return true; }
+                    if (P.picked.size >= P.max) return false;
+                    P.picked.set(f.file_id, f);
+                    updateCount();
+                    return true;
+                },
+            });
+            P.el.ok.addEventListener('click', () => finish({ files: Array.from(P.picked.values()), passwords: usedPasswords() }));
+            updateCount();
+            P.browser.showVaults();
+        });
+    }
+
+    function usedPasswords() {
+        const out = {};
+        const typed = P.browser.passwords;
+        P.picked.forEach((f) => { if (typed[f.vault_id]) out[f.vault_id] = typed[f.vault_id]; });
+        return out;
+    }
+
     function updateCount() {
-        if (!P) return;
+        if (!P || !P.picked) return;
         const n = P.picked.size;
         P.el.count.textContent = n ? `${n} of ${P.max} files picked` : `Pick up to ${P.max} files`;
         P.el.ok.disabled = !n;
@@ -136,172 +428,94 @@
         });
     }
 
-    function crumbs() {
-        const nav = P.el.crumbs;
-        nav.replaceChildren();
-        const home = el('button', 'chat-crumb', 'Vaults');
-        home.type = 'button';
-        home.addEventListener('click', () => showVaults());
-        nav.appendChild(home);
-        if (!P.vault) return;
-        nav.appendChild(el('span', 'chat-crumb-sep', '/'));
-        const v = el('button', 'chat-crumb', P.vault.name || 'Vault');
-        v.type = 'button';
-        v.addEventListener('click', () => { P.path = []; showFolder(); });
-        nav.appendChild(v);
-        P.path.forEach((f, i) => {
-            nav.appendChild(el('span', 'chat-crumb-sep', '/'));
-            const b = el('button', 'chat-crumb', f.name);
-            b.type = 'button';
-            b.addEventListener('click', () => { P.path = P.path.slice(0, i + 1); showFolder(); });
-            nav.appendChild(b);
+    // Choose a folder of one vault.
+    function chooseFolder(opts) {
+        if (P) return Promise.resolve(null);
+        const o = opts || {};
+        return new Promise((resolve) => {
+            P = { resolve };
+            build(o.title || 'Choose a folder');
+            P.el.ok.textContent = o.action || 'Move here';
+            const passwords = {};
+            if (o.password) passwords[o.vault_id] = o.password;
+            P.browser = browser(P.el, {
+                mode: 'folder', home: false, passwords,
+                onPlace: () => {
+                    if (!P || !P.browser) return;
+                    const at = P.browser.folder;
+                    P.el.count.textContent = at ? `Into ${at.name}` : `Into the top of ${o.vault_name || 'the vault'}`;
+                },
+            });
+            P.el.ok.addEventListener('click', () => {
+                const at = P.browser.folder;
+                finish({ folder_id: at ? at.id : null, name: at ? at.name : (o.vault_name || '') });
+            });
+            P.browser.enterVault({ id: o.vault_id, name: o.vault_name || 'Vault', has_password: !!o.password });
         });
     }
 
-    function message(text, sub) {
-        const box = el('div', 'chat-picker-empty');
-        box.appendChild(el('p', null, text));
-        if (sub) box.appendChild(el('p', 'text-secondary text-sm', sub));
-        P.el.list.replaceChildren(box);
+    // ------------------------------------------------------------------ the panel beside a conversation
+
+    function narrow() {
+        return !!(window.matchMedia && window.matchMedia('(max-width: 760px)').matches);
     }
 
-    async function showVaults() {
-        P.vault = null;
-        P.path = [];
-        crumbs();
-        P.el.title.textContent = 'Attach files';
-        const mine = ++P.seq;
-        message('Loading your vaults…');
-        let vaults = [];
-        try {
-            vaults = await apiRequest('/vaults', { silent: true });
-        } catch (e) {
-            if (!P || mine !== P.seq) return;
-            message('Your vaults could not be read.', e && e.message);
-            return;
-        }
-        if (!P || mine !== P.seq) return;
-        vaults = (vaults || []).filter((v) => !v.is_receiver && v.is_active !== false);
-        vaults.sort((a, b) => (b.is_default ? 1 : 0) - (a.is_default ? 1 : 0) || String(a.name || '').localeCompare(String(b.name || '')));
-        P.vaults = vaults;
-        if (!vaults.length) { message('You have no vaults to send files from.'); return; }
-        const list = P.el.list;
-        list.replaceChildren();
-        vaults.forEach((v) => {
-            const zk = v.type === 'zero_knowledge';
-            const row = el('button', 'chat-picker-row chat-picker-vault' + (zk ? ' is-blocked' : ''));
-            row.type = 'button';
-            row.setAttribute('role', 'listitem');
-            row.appendChild(icon(zk ? 'shield' : 'vault'));
-            const text = el('span', 'chat-picker-text');
-            text.appendChild(el('span', 'chat-picker-name', zk ? (v.name || 'Zero-knowledge vault') : (v.name || 'Vault')));
-            const bits = [];
-            if (v.is_default) bits.push('Your main vault');
-            if (zk) bits.push('Zero-knowledge vaults cannot send files in a chat yet');
-            else if (v.has_password) bits.push('Asks for its password');
-            if (Number.isInteger(v.file_count) && !zk) bits.push(v.file_count === 1 ? '1 file' : `${v.file_count} files`);
-            text.appendChild(el('span', 'chat-picker-sub', bits.join(' · ')));
-            row.appendChild(text);
-            if (zk) row.disabled = true;
-            else {
-                if (v.has_password) row.appendChild(icon('lock', 'icon-sm chat-picker-lock'));
-                row.addEventListener('click', () => enterVault(v));
+    function mount(host, opts) {
+        const o = opts || {};
+        host.replaceChildren();
+        host.classList.add('chat-vault-panel');
+        host.setAttribute('role', 'complementary');
+        host.tabIndex = -1;          // a click on a row keeps the focus in the panel, so Escape reaches it
+        const head = el('div', 'chat-vault-head');
+        const title = el('h3', 'chat-vault-title', o.title || 'Your vaults');
+        title.id = (host.id || 'chat-vault') + '-title';
+        host.setAttribute('aria-labelledby', title.id);
+        const close = el('button', 'chat-tool chat-vault-close');
+        close.type = 'button';
+        close.title = 'Close the vault';
+        close.setAttribute('aria-label', 'Close the vault');
+        close.appendChild(icon('x'));
+        close.addEventListener('click', () => { if (o.onClose) o.onClose(); });
+        head.append(title, close);
+        const crumbs = el('nav', 'chat-picker-crumbs chat-vault-crumbs');
+        crumbs.setAttribute('aria-label', 'Where you are in your vaults');
+        const body = el('div', 'chat-vault-body');
+        const list = el('div', 'chat-picker-list');
+        list.setAttribute('role', 'list');
+        list.setAttribute('aria-label', 'Files and folders');
+        body.appendChild(list);
+        const hint = el('p', 'chat-vault-hint', 'Drag a file into your message, or press Add.');
+        host.append(head, crumbs, body, hint);
+        host.addEventListener('keydown', (e) => {
+            // The overlay and the phone's sheet close with Escape; the docked panel stays where it is.
+            if (e.key === 'Escape' && window.matchMedia && window.matchMedia('(max-width: 1099px)').matches && o.onClose) {
+                e.stopPropagation();
+                o.onClose();
             }
-            list.appendChild(row);
         });
-        updateCount();
-    }
-
-    async function enterVault(v) {
-        if (v.has_password && !P.passwords[v.id]) {
-            const remembered = (typeof state !== 'undefined' && state.getRememberedVaultPassword)
-                ? state.getRememberedVaultPassword(v.id) : null;
-            const pw = remembered || await showPrompt('This vault is password-protected. Enter its password to pick files from it.',
-                `Unlock "${v.name || 'vault'}"`, { password: true, placeholder: 'Vault password' });
-            if (!P) return;
-            if (!pw) return;
-            P.passwords[v.id] = pw;
-        }
-        P.vault = v;
-        P.path = [];
-        await showFolder();
-    }
-
-    async function showFolder() {
-        const v = P.vault;
-        crumbs();
-        const folder = P.path.length ? P.path[P.path.length - 1].id : null;
-        const mine = ++P.seq;
-        message('Loading…');
-        const headers = {};
-        if (v.has_password && P.passwords[v.id]) headers['X-Vault-Password'] = P.passwords[v.id];
-        let out;
-        try {
-            out = await apiRequest(`/vaults/${encodeURIComponent(v.id)}/files` + (folder ? `?folder_id=${encodeURIComponent(folder)}` : ''),
-                { headers, silent: true });
-        } catch (e) {
-            if (!P || mine !== P.seq) return;
-            if (v.has_password && /password/i.test((e && e.message) || '')) {
-                delete P.passwords[v.id];
-                showToast('That password is not right.', 'error');
-                return showVaults();
-            }
-            message('This folder could not be read.', e && e.message);
-            return;
-        }
-        if (!P || mine !== P.seq) return;
-        const items = ((out && out.items) || []).filter((i) => !i.in_progress);
-        items.sort((a, b) => (a.type === 'folder' ? 0 : 1) - (b.type === 'folder' ? 0 : 1) || String(a.name).localeCompare(String(b.name)));
-        if (!items.length) { message('This folder is empty.'); return; }
-        const list = P.el.list;
-        list.replaceChildren();
-        items.forEach((item) => list.appendChild(item.type === 'folder' ? folderRow(item) : fileRow(v, item)));
-        updateCount();
-    }
-
-    function folderRow(item) {
-        const row = el('button', 'chat-picker-row chat-picker-folder');
-        row.type = 'button';
-        row.setAttribute('role', 'listitem');
-        row.appendChild(icon('folder'));
-        const text = el('span', 'chat-picker-text');
-        text.appendChild(el('span', 'chat-picker-name', item.name));
-        if (item.system_role) text.appendChild(el('span', 'chat-picker-sub', item.system_role === 'shared' ? 'Files people sent you' : 'Files you kept'));
-        row.appendChild(text);
-        row.appendChild(icon('chevron-right', 'icon-sm chat-picker-go'));
-        row.addEventListener('click', () => { P.path.push({ id: item.id, name: item.name }); showFolder(); });
-        return row;
-    }
-
-    function fileRow(v, item) {
-        const blocked = !!item.has_password;
-        const row = el('label', 'chat-picker-row chat-picker-file' + (blocked ? ' is-blocked' : ''));
-        row.setAttribute('role', 'listitem');
-        const box = el('input', 'chat-picker-check');
-        box.type = 'checkbox';
-        box.checked = P.picked.has(item.id);
-        if (blocked) { box.dataset.blocked = '1'; box.disabled = true; }
-        box.setAttribute('aria-label', `Pick ${item.name}`);
-        box.addEventListener('change', () => {
-            if (box.checked) {
-                if (P.picked.size >= P.max) { box.checked = false; return; }
-                P.picked.set(item.id, { vault_id: v.id, file_id: item.id, name: item.name, size: item.size, mime: item.mime_type });
-            } else P.picked.delete(item.id);
-            row.classList.toggle('is-picked', box.checked);
-            updateCount();
+        const b = browser({ list, crumbs }, {
+            mode: 'add',
+            passwords: {},
+            draggable: () => !narrow(),
+            onAdd: (f) => { if (o.onAdd) o.onAdd(f); },
         });
-        row.classList.toggle('is-picked', box.checked);
-        row.appendChild(box);
-        row.appendChild(icon('file'));
-        const text = el('span', 'chat-picker-text');
-        text.appendChild(el('span', 'chat-picker-name', item.name));
-        const sub = [bytes(item.size)];
-        if (blocked) sub.push('Has a password of its own, so it cannot be sent');
-        if (item.shared_from && item.shared_from.sender_name) sub.push('Sent by ' + item.shared_from.sender_name);
-        text.appendChild(el('span', 'chat-picker-sub', sub.filter(Boolean).join(' · ')));
-        row.appendChild(text);
-        return row;
+        let started = false;
+        return {
+            open() { if (!started) { started = true; b.showVaults(); } },
+            refresh() { started = true; if (b.vault) b.showFolder(); else b.showVaults(); },
+            forget() {
+                b.stop();
+                Object.keys(b.passwords).forEach((k) => { delete b.passwords[k]; });
+                tokens.clear();
+                host.replaceChildren();
+            },
+        };
     }
 
-    window.ChatPicker = { open, close: () => finish(null) };
+    // The file a panel row's drag carries, while the drag lasts; null for a token this page did not make.
+    function dragged(token) {
+        return (token && tokens.get(String(token))) || null;
+    }
+
+    window.ChatPicker = { open, close: () => finish(null), chooseFolder, mount, dragged, TYPE };
 })();
