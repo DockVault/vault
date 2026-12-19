@@ -623,10 +623,11 @@
         let out;
         const asked = Date.now();
         try {
-            // Whether this tab shows its screen: a stop lost on the way is said again here. Not while a begin is on its
-            // way: said after it, "none" would end the share the vault has just noted (and the page would ask again).
+            // Whether this tab shows its screen: a stop lost on the way is said again here. Not while Share or Stop is
+            // pressed (the browser asking which screen, then the begin on its way): said then and noted after the
+            // begin, "none" would end the share the vault has just noted (and the page would ask again).
             const body = { device: DEVICE };
-            if (!call.screenPending) body.sharing = !!call.sharing;
+            if (!call.screenBusy && !call.screenPending) body.sharing = !!call.sharing;
             out = await post(`/chat/group-calls/${encodeURIComponent(call.id)}/alive`, body);
         } catch (e) {
             if (e && (e.status === 404 || e.status === 403)) {

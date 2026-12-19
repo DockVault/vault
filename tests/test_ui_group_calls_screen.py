@@ -11,8 +11,9 @@ Real browsers, each with a fake microphone and camera, and the browser's fake sc
   * the sharer leaving ends their share for everyone, and frees it too, and their browser stops capturing it;
   * a page the browser keeps to go back to, while its person shows a screen, stops capturing it there and then;
   * showing a screen turned off during a share stops it, the capture with it, and the button goes;
-  * while a person's begin is on its way to the vault, their tab's word that it is there says nothing of their screen
-    (said "none" and noted after the begin, it would end the share the vault had just noted).
+  * while a person chooses which screen, and while their begin is on its way to the vault, their tab's word that it
+    is there says nothing of their screen (said "none" and noted after the begin, it would end the share the vault had
+    just noted).
   * a call begun with video and showing a screen both off has picture lines that only receive: showing a screen
     turned on later is refused there (leave and join again), before the browser asks which screen.
 """
@@ -217,7 +218,18 @@ def test_showing_a_screen_turned_off_during_a_share_stops_it(browsers, trio, adm
     assert errors == [], errors
 
 
-def test_while_a_begin_is_on_its_way_the_tab_does_not_say_it_shows_no_screen(browsers, trio):  # noqa: F811
+# The browser waits to be told which screen until the test says so (window.__choose(), which also lets the next ask
+# through at once).
+CHOOSING = """() => {
+    const md = navigator.mediaDevices;
+    const asked = md.getDisplayMedia;
+    md.getDisplayMedia = (c) => new Promise((res, rej) => {
+        window.__choose = () => { md.getDisplayMedia = asked; asked.call(md, c).then(res, rej); };
+    });
+}"""
+
+
+def test_while_a_screen_is_chosen_or_begun_the_tab_does_not_say_it_shows_none(browsers, trio):  # noqa: F811
     ada, bob, _ = trio
     title, _ = _team(trio)
     errors = []
@@ -231,10 +243,20 @@ def test_while_a_begin_is_on_its_way_the_tab_does_not_say_it_shows_no_screen(bro
     held, words = [], []
     a.route("**/chat/group-calls/*/screen", lambda route: held.append(route))
     a.on("request", lambda r: words.append(json.loads(r.post_data or "{}")) if r.url.endswith("/alive") else None)
+
+    # The browser asks which screen, and ada takes her time: the tab's next word that it is there (every 15 s) says
+    # nothing of her screen.
+    a.evaluate(CHOOSING)
     _share_button(a).click()
+    a.wait_for_function("() => typeof window.__choose === 'function'", timeout=5000)
+    said = len(words)
+    _wait_until(a, lambda: len(words) > said, "the tab said nothing while the screen was chosen", timeout=25)
+    assert "sharing" not in words[said], words[said]
+
+    # She chooses: the begin is held on its way, and the next word says nothing of it either.
+    a.evaluate("() => window.__choose()")
     _wait_until(a, lambda: held, "the begin was not sent")
     said = len(words)
-    # The tab's next word that it is there (every 15 s), sent while the begin is held on its way.
     _wait_until(a, lambda: len(words) > said, "the tab said nothing while the begin was on its way", timeout=25)
     assert "sharing" not in words[said], words[said]
     held[0].continue_()
