@@ -14,7 +14,8 @@ from test_ui_compliance import JUSTIFICATION, NOTE, _close, _compliance, _errors
 
 pytestmark = pytest.mark.ui
 
-NOTE_TEXT = "A hold keeps the files these channels point at, but the case can open them only with Its vaults."
+NOTE_TEXT = ("A hold keeps the files these channels point at, but the case can open them only if it also covers this "
+             "room's vaults.")
 
 
 def _ok(r, code=200):

@@ -1355,7 +1355,7 @@
             }
             if (rooms && r.vaults && r.channels) {
                 const note = el('p', 'cmp-pick-note text-secondary text-sm',
-                    'A hold keeps the files these channels point at, but the case can open them only with Its vaults.');
+                    'A hold keeps the files these channels point at, but the case can open them only if it also covers this room\'s vaults.');
                 note.dataset.roomNote = r.id;
                 const show = () => { note.hidden = !(also.has('room_chats:' + r.id) && !also.has('room:' + r.id)); };
                 show();
