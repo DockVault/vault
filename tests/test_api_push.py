@@ -178,7 +178,7 @@ def test_the_accounts_deletion_takes_its_devices(admin):
 def test_a_release_that_does_not_know_the_table_still_loses_the_devices_with_their_account_or_sign_in(person):
     """Going back to a release before notices: its deletion of an account or of a sign-in knows nothing of devices,
     and the database deletes them with it (the table's two references end with what they refer to)."""
-    rules = psql("SELECT confrelid::regclass::text || ':' || confdeltype FROM pg_constraint "
+    rules = psql("SELECT confrelid::regclass::text || ':' || confdeltype::text FROM pg_constraint "
                  "WHERE conrelid = 'push_subscriptions'::regclass AND contype = 'f' ORDER BY 1")
     assert rules.splitlines() == ["active_sessions:c", "users:c"]
     _two_devices(person)
