@@ -399,6 +399,15 @@ def _lock(db, conversation_id):
     return q.first()
 
 
+def _locked(db, conversation_id):
+    """The conversation's row, locked (_lock), for a change made in it: ChatError 404 when it is gone, deleted while
+    this request waited for its lock (a room's channel deleted, a group's last person leaving)."""
+    conv = _lock(db, conversation_id)
+    if conv is None:
+        raise ChatError(404, NOT_FOUND)
+    return conv
+
+
 def _direct_key(a, b) -> str:
     x, y = sorted([str(a), str(b)])
     return f"{x}:{y}"
@@ -522,7 +531,7 @@ def rename(db, me, conversation_id, title):
     title = clean_title(title)
     if not title:
         raise ChatError(400, "A group needs a name.")
-    conv = _lock(db, conv.id)
+    conv = _locked(db, conv.id)
     conv.enc_title = seal(conv.id, title, "title")
     _system(db, conv, me, "renamed", title=title)
     db.commit()
@@ -536,7 +545,7 @@ def add_members(db, me, conversation_id, people) -> list:
     _not_a_channel(conv)
     if conv.kind != GROUP:
         raise ChatError(400, "People can be added to a group only.")
-    conv = _lock(db, conv.id)
+    conv = _locked(db, conv.id)
     _require_owner(db, conv, me, "Only the group's owner can add people.")
     present = {str(i) for i in member_ids(db, conv.id)}
     wanted = [str(p) for p in dict.fromkeys(people or []) if str(p) not in present]
@@ -579,7 +588,7 @@ def remove_member(db, me, conversation_id, user_id) -> None:
         raise ChatError(400, "People can be removed from a group only.")
     if str(user_id) == str(me.id):
         return leave(db, me, conversation_id)
-    conv = _lock(db, conv.id)
+    conv = _locked(db, conv.id)
     _require_owner(db, conv, me, "Only the group's owner can remove people.")
     row = db.query(ChatMember).filter(ChatMember.conversation_id == conv.id, ChatMember.user_id == user_id).first()
     if row is None:
@@ -596,7 +605,7 @@ def leave(db, me, conversation_id) -> None:
     _not_a_channel(conv)
     if conv.kind != GROUP:
         raise ChatError(400, "You can leave a group only; delete the chat for yourself instead.")
-    conv = _lock(db, conv.id)
+    conv = _locked(db, conv.id)
     db.delete(member)
     db.flush()
     rest = (db.query(ChatMember).filter(ChatMember.conversation_id == conv.id)
@@ -960,7 +969,7 @@ def post(db, me, conversation_id, text, *, client_id=None, reply_to=None, files=
     if conv.kind == DIRECT:
         _still_reachable(db, me, conv.id)
     sources = _check_files(db, me, conv, files, passwords or {}) if files else []
-    conv = _lock(db, conv.id)
+    conv = _locked(db, conv.id)
     msg = ChatMessage(id=uuid.uuid4(), conversation_id=conv.id, sender_id=me.id, kind="text", client_id=client_id,
                       reply_to_id=reply_id)
     msg.enc_body = seal(msg.id, text, "body")

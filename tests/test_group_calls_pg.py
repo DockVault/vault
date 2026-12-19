@@ -14,7 +14,9 @@
     tab's place ends, or the new call is refused). Without the turn both went through;
   * a room's channel deleted while a group call is being started in it: the deletion waits for the channel's lock the
     start holds, then sees the call it deletes with the channel, so its people can be told it ended. Read before
-    that lock, the call was not there yet, went with the channel all the same, and nobody was told.
+    that lock, the call was not there yet, went with the channel all the same, and nobody was told;
+  * a post to a room's channel while the channel is being deleted: the post waits for the channel's lock the deletion
+    holds, then finds the channel gone and is answered that it is no such conversation, not with a server error.
 
 Each race fails the same way if the second request is never seen waiting: it is let through to take its place, and
 the counts show what it did. Run as processes of their own, as two web workers would.
@@ -190,8 +192,15 @@ _RUN = textwrap.dedent('''
             rooms.add_member(db, user, room.id, uuid.UUID(arg))
             conv = rooms.create_channel(db, user, room.id, "Plans", people=[arg])
             out = {{"room": str(room.id), "channel": str(conv.id)}}
-        elif action == "delete":
+        elif action == "post":
+            posted = chat.post(db, user, uuid.UUID(arg), "hello")
+            out = {{"posted": str(posted.message.id)}}
+        elif action in ("delete", "delete-holding"):
             room_id, channel_id = arg.split(":")
+            if action == "delete-holding":
+                # The deletion commits inside: it holds before that commit, its locks held and its rows deleted.
+                _commit = db.commit
+                db.commit = lambda: (hold(), _commit())[1]
             gone = rooms.delete_channel(db, user, room_id, channel_id)
             out = {{"call": str(gone.call[0].id) if gone.call else None,
                    "told": sorted(str(u) for u in gone.call[2]) if gone.call else []}}
@@ -395,4 +404,26 @@ def test_a_channel_deleted_while_a_group_call_starts_in_it_sees_the_call_it_dele
     assert b["call"] == a["call"]                                        # the call it deleted, seen
     assert str(bob) in b["told"] and str(ada) in b["told"]
     assert left == 0 and channel == 0                                    # gone with the channel
+    assert how == "waiting"                                              # the interleaving was forced
+
+
+@pytest.mark.docker
+def test_a_post_to_a_channel_being_deleted_is_told_it_is_gone(pg_url, tmp_path):
+    """ada, the room's admin, deletes a channel and holds, the channel's lock held and its row deleted; bob posts in
+    it meanwhile. The post waits for the channel's lock, and once the deletion commits finds no channel: answered
+    404, no such conversation. Mutation: the row read under the lock used as found: caught (a server error)."""
+    from app.core import chat
+    engine = create_engine(pg_url)
+    with engine.begin() as c:
+        ada, bob = _people(c, "ada", "bob")
+    made = _run(pg_url, tmp_path, "room", ada, bob)
+    delete = ("delete-holding", ada, made["room"] + ":" + made["channel"], "tab-ada-" + ada.hex[:6])
+    post = ("post", bob, made["channel"], "tab-bob-" + bob.hex[:6])
+    a, b, how = _race(pg_url, tmp_path, delete, post, _ROW_WAIT)
+    with engine.begin() as c:
+        written = c.execute(text("SELECT count(*) FROM chat_messages WHERE conversation_id = :c"),
+                            {"c": made["channel"]}).scalar()
+    engine.dispose()
+    assert a["call"] is None
+    assert b == {"status": 404, "detail": chat.NOT_FOUND} and written == 0
     assert how == "waiting"                                              # the interleaving was forced

@@ -1830,6 +1830,24 @@ def test_an_approval_the_plan_has_no_place_for_is_recorded_and_spends_no_confirm
         assert _me(db, uid).role == m.RoleEnum.ADMIN and host_accounts.places_taken(db)[0] == taken + 1
 
 
+def test_a_post_to_a_channel_deleted_while_it_waited_is_told_it_is_gone(deal, monkeypatch):
+    """A post that waited for a channel's lock while the channel was deleted finds no channel under the lock (what
+    PostgreSQL answers once the deletion commits; tests/test_group_calls_pg.py forces it there): answered 404, no such
+    conversation, and nothing written; not a server error. Mutation: the row read under the lock used as found:
+    caught."""
+    from app.core import chat
+    w = deal
+    cid = _channel(w, w.rid, w.ada, "Plans", people=[w.bob])
+    monkeypatch.setattr(chat, "_lock", lambda db, conversation_id: None)
+    with w.factory() as db:
+        with pytest.raises(chat.ChatError) as gone:
+            chat.post(db, _me(db, w.bob), cid, "hello")
+        assert (gone.value.status, gone.value.detail) == (404, chat.NOT_FOUND)
+        db.rollback()
+        assert db.query(m.ChatMessage).filter(m.ChatMessage.conversation_id == cid,
+                                              m.ChatMessage.kind == "text").count() == 0
+
+
 # --------------------------------------------------------------------------- the second factor
 
 def _signed(db, uid, mfa=True):
