@@ -670,6 +670,28 @@ def test_the_administrators_switch_off_takes_every_device_sends_nothing_and_refu
         assert pn.refusal(_me(db, w.sid)) == "This account is not active."
 
 
+def test_a_temporary_administrator_cannot_turn_notices_on(push):
+    """An account made for one run of the administration on demand signs in only there, for that run: it never
+    turns notices on, by the rule or through the route."""
+    from fastapi import HTTPException
+    from app.api import push_router
+    w = push
+    with w.engine.begin() as c:
+        t = w.md.tables["users"]
+        c.execute(t.update().where(t.c.id == w.dee).values(admin_run_id="run-of-the-test"))
+    with _db(w) as db:
+        dee = _me(db, w.dee)
+        assert pn.refusal(dee) == "A temporary administrator cannot turn on notices."
+        assert pn.refusal(_me(db, w.cy)) is None
+        browser = Browser("ok/temporary")
+        with pytest.raises(HTTPException) as refused:
+            push_router.push_subscribe(push_router.SubscriptionIn.model_construct(
+                endpoint=browser.endpoint, p256dh=browser.p256dh, auth=browser.auth), None, current_user=dee, db=db)
+        assert (refused.value.status_code, refused.value.detail) == (
+            403, "A temporary administrator cannot turn on notices.")
+    assert _devices(w, w.dee) == []
+
+
 def test_the_personal_profile_leaves_notices_to_its_administrator_and_has_only_chat_ones():
     from types import SimpleNamespace
     from app.core import deployment_profile as dp
