@@ -37,6 +37,7 @@ Waits are on state, never on time, but for the bound on the held save and the mo
 not happen.
 """
 import json
+import re
 import time
 
 import pytest
@@ -282,6 +283,10 @@ def test_a_tab_never_told_leaves_the_session_signed_in_since_its_uploads_and_the
     sign_in_on_the_tab(page, ana)
     token = page.evaluate("() => authToken")
     late = page.context.new_page()
+    # Its live socket opens and says nothing: the server never takes its token, so the socket is never open for the
+    # page, and the chat and the calls, which ask again a moment after it is (static/js/app.js appSocketSignedIn),
+    # send nothing of their own: a request of theirs after the sign-out would tell the tab before the test asks.
+    late.route_web_socket(re.compile(r"/ws/monitor$"), lambda ws: None)
     with tour_check_answered(late):
         late.goto("/")
         expect(late.locator("#dashboard-screen")).to_be_visible(timeout=15000)
