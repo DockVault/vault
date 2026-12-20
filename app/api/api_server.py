@@ -34594,8 +34594,9 @@ async def _prepare_sign_in_stand_ins() -> None:
 async def _on_demand_administration_lifespan(app: FastAPI):
     """The start and the end of the administration's own process on demand (app/api/admin_server.py).
 
-    It does none of the start's database work and runs no background loop: the web process does both, and this one
-    starts only once the schema is marked ready for its version (app/core/one_at_a_time.py). The owners' notices of a
+    It does none of the start's database work and, but for its heartbeat and the reading again of the audit log's
+    integrity chain (what the web process seals meanwhile, app/core/audit_integrity.py, keep_view_current), runs no
+    background loop: the web process does both, and this one starts only once the schema is marked ready for its version (app/core/one_at_a_time.py). The owners' notices of a
     step taken here are sent after its commit by one pass of their own (app/core/owner_notices.py, serve_wakes), not
     at the web process's next poll. It makes the checks every process makes for itself, and keeps the settings and the
     recording levels fresh as every process does. Then, before its port is bound, it opens its run's record in one
@@ -34650,6 +34651,7 @@ async def _on_demand_administration_lifespan(app: FastAPI):
     # starts first, so the switch-off below, however long it takes, never leaves the record without a beat long enough
     # for a cleanup to take it for a stopped run's and close it.
     beat_task = asyncio.create_task(admin_run.beat_forever(run))
+    chain_task = asyncio.create_task(audit_integrity.keep_view_current(_require_engine()))
     try:
         # After that commit, an earlier run's temporary administrators still active are switched off. Never raises.
         await asyncio.to_thread(_switch_off_temporary_administrators_left)
@@ -34658,10 +34660,12 @@ async def _on_demand_administration_lifespan(app: FastAPI):
         yield
     finally:
         beat_task.cancel()
-        try:
-            await beat_task
-        except asyncio.CancelledError:
-            pass
+        chain_task.cancel()
+        for task in (beat_task, chain_task):
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
         try:
             closed = await asyncio.to_thread(admin_run.close_now, run)
             print(f"[OK] The administration on demand closed ({admin_run.stop_reason(run)})" if closed else

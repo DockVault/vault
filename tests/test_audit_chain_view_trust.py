@@ -17,11 +17,14 @@ still_read and trusted), offline, on a throwaway SQLite database with a chain of
 - while sealing is stopped and the view is not read through, a change of a setting the chain records is refused
   saying so (never that it deletes records sooner), except turning the hold on, told by its spec: it is saved from
   the database's value and sealed from the database once a check reads the chain through; with sealing running, a
-  change is judged by the chain writer's own read of the chain.
+  change is judged by the chain writer's own read of the chain;
+- a process that does not run the pruner (the administration on demand) reads the chain again every half minute, so
+  its pages follow what the web process seals.
 
 test_activity_archive_unread.py covers the readers of the archived days; test_activity_archive_unread_live.py the same
 through a web process on Postgres.
 """
+import asyncio
 import threading
 import uuid
 from datetime import timedelta
@@ -29,6 +32,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from _async_run import run_coroutine
 from _audit_chain_env import Env, T0
 from app.core import audit_archive as arc
 from app.core import audit_integrity as ai
@@ -870,3 +874,65 @@ def test_the_erase_job_keeps_the_sealed_names_when_the_view_was_cleared_during_i
     env.monkeypatch.setattr(erase, "due", due)
     erase.run_job(retention.Pass(env.session, now=env.clock()))
     assert swept == []
+
+
+# --------------------------------------------------------------------------- a process that does not run the pruner
+
+def _kept_current(env, st, until):
+    """keep_view_current() at work on ``st`` until ``until()`` holds, at most ten seconds; then cancelled."""
+    async def run():
+        task = asyncio.create_task(ai.keep_view_current(env.engine, st, every=0.02))
+        try:
+            for _ in range(500):
+                if until():
+                    return True
+                await asyncio.sleep(0.02)
+            return False
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+    return run_coroutine(run())
+
+
+def test_a_process_open_before_the_chain_began_shows_the_settings_once_it_did(env):
+    """The administration on demand, opened in the first minute of a deployment: it reads a chain without a seal, and
+    the web process begins the chain after that. Mutation: ``again`` left out of the loop's read: caught."""
+    from app.api import managed_settings_router as routes
+    other = ai.ChainState(settings=env.settings, clock=env.clock)
+    assert ai.read_view(env.engine, other) is True and other.view.position == 0
+    _archived(env)
+    assert ai.read_view(env.engine, other) is True and routes.chain_read(other) is False, "read once, and not again"
+    assert _kept_current(env, other, lambda: routes.chain_read(other))
+    assert other.view.position == len(env.seals())
+    assert sorted(archive.archives(other)) == [ARCHIVED]
+
+
+def test_the_chains_reading_goes_on_past_a_read_that_fails(env, monkeypatch):
+    """Mutation: the loop's except taken out: caught."""
+    other = ai.ChainState(settings=env.settings, clock=env.clock)
+    reads = []
+    real = ai.read_view
+
+    def flaky(*a, **kw):
+        reads.append(1)
+        if len(reads) == 1:
+            raise RuntimeError("can't start new thread")
+        return real(*a, **kw)
+
+    monkeypatch.setattr(ai, "read_view", flaky)
+    _archived(env)
+    assert _kept_current(env, other, lambda: other.view.position == len(env.seals()) > 0)
+
+
+def test_reading_again_writes_nothing_when_no_seal_is_new_and_says_when_the_chain_stops_checking_out(env):
+    _archived(env)
+    assert ai.read_view(env.engine, env.st) is True
+    head = env.st.head_store().load()
+    assert ai.read_view(env.engine, env.st, again=True) is True
+    assert env.st.head_store().load() == head
+    _tamper_one_seal(env, env.st.view.position)
+    ai.read_view(env.engine, env.st)
+    assert env.st.read_stopped is None, "a view read through is not read again unless asked"
+    ai.read_view(env.engine, env.st, again=True)
+    assert env.st.read_stopped == "head-record-mismatch"

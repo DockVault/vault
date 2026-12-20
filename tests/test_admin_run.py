@@ -906,10 +906,10 @@ def test_the_holder_of_a_suspended_right_signs_in_on_the_administration_to_confi
     assert admin_run.may_sign_in(db, kim) is False, "a right not in force, and not suspended, is no way in"
 
 
-# --- the administration's start runs no loop but its heartbeat ---------------------------------------------------
+# --- the administration's start runs no loop but these two --------------------------------------------------------
 
-def test_the_only_task_the_administrations_start_runs_is_its_heartbeat():
-    """An allowlist, not a list of the loops known today: whatever else the start would run alongside the server
+def test_the_only_tasks_the_administrations_start_runs_are_its_heartbeat_and_the_chains_reading():
+    """The chain is read again because the process runs no pruner, which does it in the web process. An allowlist, not a list of the loops known today: whatever else the start would run alongside the server
     fails here."""
     from app.api import api_server
     tree = ast.parse(textwrap.dedent(inspect.getsource(api_server._on_demand_administration_lifespan)))
@@ -922,5 +922,10 @@ def test_the_only_task_the_administrations_start_runs_is_its_heartbeat():
             tasks.append(ast.unparse(node.args[0]) if node.args else "")
         if name.endswith(("Thread", "run_forever", "start_background", "call_soon", "call_later", "Timer")):
             forbidden.append(name)
-    assert tasks == ["admin_run.beat_forever(run)"], tasks
+    assert tasks == ["admin_run.beat_forever(run)", "audit_integrity.keep_view_current(_require_engine())"], tasks
     assert forbidden == [], forbidden
+    # Each is cancelled as the process stops, before it is waited for: one that is not would hold the stop for good.
+    (served,) = [n for n in ast.walk(tree) if isinstance(n, ast.Try) and any(isinstance(m, ast.Yield) for b in n.body
+                                                                             for m in ast.walk(b))]
+    assert [ast.unparse(s) for s in served.finalbody[:2]] == ["beat_task.cancel()", "chain_task.cancel()"]
+    assert ast.unparse(served.finalbody[2]).startswith("for task in (beat_task, chain_task):")

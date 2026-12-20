@@ -39,6 +39,7 @@ if __name__ == "__main__":
     from app.core.audit_chain_verify import main as _main
     raise SystemExit(_main())
 
+import asyncio
 import contextlib
 import secrets
 import threading
@@ -1058,15 +1059,16 @@ READ_WAIT_SECONDS = 10.0
 START_READ_SECONDS = 20.0
 
 
-def read_view(engine, st: Optional[ChainState] = None, *, wait: Optional[float] = None) -> bool:
+def read_view(engine, st: Optional[ChainState] = None, *, wait: Optional[float] = None, again: bool = False) -> bool:
     """Whether this process's view holds the chain read through (ChainState.view_read), reading it now when it does
     not: the check a writer makes before it extends the chain (ChainWriter.check, without its step on the current
     key), under the chain lock, writing no seal of its own (the head record is written as after any check: the seals
     another writer appended after it, once accepted). Never raises: a lock busy past ``wait``, a chain that does not
     check out (its kind in ``read_stopped``), a head record or a database that cannot be read leave it unread.
-    ``wait``: READ_WAIT_SECONDS when None."""
+    ``wait``: READ_WAIT_SECONDS when None. ``again``: read also when the view was read through, to take in what
+    another process sealed since."""
     st = st or state()
-    if st.view_read:
+    if st.view_read and not again:
         return True
     if engine is None:
         return False
@@ -1116,6 +1118,24 @@ def read_at_start(engine, st: Optional[ChainState] = None, *, timeout: float = S
         _say(f"Warning: the audit log's integrity chain could not be read at the start{why}; the pages that need it "
              "say so until it is")
     return st.view_read
+
+
+# How often a process that does not run the pruner reads the chain again.
+VIEW_AGAIN_SECONDS = 30.0
+
+
+async def keep_view_current(engine, st: Optional[ChainState] = None, *, every: float = VIEW_AGAIN_SECONDS) -> None:
+    """For the administration's own process on demand, which does not run the pruner: the chain read again every
+    ``every`` seconds (read_view, on a thread), until cancelled. The web process's pruner starts the chain a minute
+    after the first start and seals as it passes; without this the view would stay as the process's start found it,
+    and its pages would show settings as not read, or a change as waiting that already applies. Reading again writes
+    nothing when no seal is new."""
+    while True:
+        await asyncio.sleep(every)
+        try:
+            await asyncio.to_thread(read_view, engine, st, again=True)
+        except Exception as exc:  # noqa: BLE001 -- no thread to read on: the next turn reads
+            _say(f"Warning: the audit log's integrity chain was not read again ({type(exc).__name__})")
 
 
 def unread_reason(st: Optional[ChainState] = None, met: Optional[str] = None) -> str:
