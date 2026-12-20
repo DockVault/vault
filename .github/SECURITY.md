@@ -344,7 +344,17 @@ whatever version an install runs. It sends **no** instance identifier, account d
 or other telemetry — only the request's egress IP reaches GitHub (inherent to any outbound HTTP).
 It is fail-closed-silent (never blocks a request, never errors), the "update available" status is
 admin-only, and it is suppressed on centrally managed deployments. Leave `UPDATE_CHECK_ENABLED`
-at its default `false` to make no outbound calls at all; air-gapped installs are unaffected.
+at its default `false` and no such request is made; air-gapped installs are unaffected.
+
+## Notices through browser push services
+
+Where a person turns on notices for a device, the server sends each notice, encrypted, to the push service of that
+person's browser (Google, Mozilla, Apple or Microsoft). Nothing is sent before someone does. The service cannot read
+the notice; it learns that this deployment, by its address, sent one to that browser, when, and how urgent it was. An
+administrator turns this off for everyone with "Notices through browser push services" (Settings, Chats and rooms, on
+by default), and the server then contacts no push service. With it off, the update check off, and no mail server or
+sign-in provider configured, a vault makes no outbound request. The hosts, and what a send refuses, are in the
+[README](../README.md); the cryptography is under the post-quantum section above.
 
 ## Credentials and repository history
 

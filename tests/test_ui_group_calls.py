@@ -266,14 +266,17 @@ def test_the_card_keeps_its_title_on_one_line_beside_the_details(browsers, trio)
     card = b.locator(".group-call-card")
     expect(card).to_be_visible(timeout=15000)
     expect(card.locator(".group-call-card-title")).to_contain_text("A group call is going on")
-    sizes = card.evaluate("""(c) => {
+    # The page may draw the card again as the call's count changes: measured once it has a size.
+    sizes = b.wait_for_function("""() => {
+        const c = document.querySelector('.group-call-card');
         const box = (e) => e.getBoundingClientRect();
+        if (!c || !box(c).height || !c.querySelector('.group-call-preview')) return null;
         return { title: box(c.querySelector('.group-call-card-title')).height,
                  mark: box(c.querySelector('.group-call-preview')).height,
                  card: [box(c).left, box(c).right],
                  buttons: [...c.querySelectorAll('.group-call-card-actions > *')]
                      .map((e) => [box(e).left, box(e).right]) };
-    }""")
+    }""", timeout=15000).json_value()
     # One line: the title is about as tall as the Preview mark it holds (two lines would be twice that).
     assert sizes["title"] < 1.6 * sizes["mark"], sizes
     # Every button within the card.

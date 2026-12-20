@@ -58,7 +58,8 @@ SUMMARY = {
     "going-back-chats-and-encryption": (
         "Going back: 0.39.1 has no chats, so nobody reads or writes them there. Messages, the record of calls and what "
         "a legal hold kept of chats stay in the database, unread and not deleted by any retention period, until 0.40.0 "
-        "or later runs again; a compliance case that covers chats shows none there. Files people received stay in "
+        "or later runs again; a compliance case that covers chats shows none there, and devices that turned notices on "
+        "get none. Files people received stay in "
         "their main vault, which 0.39.1 takes for an ordinary vault: it counts toward its owner's vault limit and can be "
         "deleted. Where storage_counts_stored_bytes is on (DEPLOYMENT_PROFILE=personal turns it on) 0.39.1 also counts "
         "the main vault and the vaults of upload links toward the person's storage limit at their full size, so they "
@@ -81,7 +82,10 @@ SUMMARY = {
         "and at least 256 MB (none with less left), so a vault or an upload link still fits beside it. They can make "
         "it smaller. Where storage_counts_stored_bytes is on it sets nothing aside: its size is the storage limit, and "
         "what it stores counts toward it. Secure rooms are there too, but only administrators, and whoever "
-        "they give the permission to, can make one. Calls are off until an administrator turns them on. Under "
+        "they give the permission to, can make one. Calls are off until an administrator turns them on. "
+        "Where a person turns on notices for a device, the server sends them, encrypted, to that browser's push service "
+        "(Google, Mozilla, Apple or Microsoft): to prevent it, turn Notices through browser push services off on the "
+        "same page. Under "
         "DEPLOYMENT_PROFILE=personal there are no rooms and no calls, and the main vault is the person's one vault (a "
         "vault they already own alone becomes it) and sets nothing aside: its size is the person's storage limit, and "
         "what it stores counts toward it."),
