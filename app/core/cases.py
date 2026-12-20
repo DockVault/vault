@@ -755,7 +755,7 @@ def narrow(db, case, *, by, scope=None, chats=None, files_from=None, files_to=No
     out covers nothing from then on and, once the case is active, its owner is told; a hold on it stays. ``scope``
     None leaves the vaults as they are, and ``chats`` (the chat items that stay) None the chats: those given must all
     be the case's own, and whoever's chats are left out are told likewise. Raises CaseRefused."""
-    from app.core import case_chats, rollback_markers
+    from app.core import case_chats
     from app.core.models import ComplianceCaseScope
     now = now or utcnow()
     why = narrow_refusal(db, case, by, now)
@@ -807,7 +807,6 @@ def narrow(db, case, *, by, scope=None, chats=None, files_from=None, files_to=No
         if item not in staying:
             scopes.filter(ComplianceCaseScope.kind == item.kind,
                           ComplianceCaseScope.target_id == item.target_id).delete(synchronize_session=False)
-    rollback_markers.mark(db, rollback_markers.CASE_CHATS)   # the deletions above bypass the session's objects
     case.version = (case.version or 1) + 1
     case.updated_at = now
     db.flush()

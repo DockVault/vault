@@ -768,6 +768,21 @@ def test_the_start_and_the_daily_pass_cover_what_an_earlier_release_left(db, peo
     assert db.query(m.ComplianceCaseChat).filter_by(case_id=second.id).count() == 1
 
 
+def test_a_case_narrowed_to_leave_its_chats_out_lets_an_earlier_release_start_again(db, people):  # noqa: F811
+    """A case asking for chats keeps an earlier release, which knows none, from starting; narrowed to its vaults, the
+    row that does so goes in the same commit: the narrowing's own statements on the case's scope are heard."""
+    from sqlalchemy import text
+    from app.core import rollback_markers as rbm
+
+    def rows():
+        return {k for (k,) in db.execute(text("SELECT key FROM data_requirements"))}
+    case = _approve(db, _ask(db, people.uma, _chats(people.otto) + _vaults(people.v1)), people.carl)
+    assert rbm.CASE_CHATS in rows()
+    cases.narrow(db, case, by=people.uma, chats=[])
+    db.commit()
+    assert rbm.CASE_CHATS not in rows()
+
+
 def test_a_held_case_narrowed_to_its_vaults_still_shows_the_chats_its_hold_keeps(db, people):  # noqa: F811
     """Narrowing a held case to its vaults leaves the records of the chats it covered, and the hold goes on keeping
     them: the hold's view counts what it keeps there and names whose chats they are, and says the case no longer
