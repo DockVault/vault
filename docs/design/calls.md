@@ -367,7 +367,8 @@ its log-access copy, so its logs cannot show a share, nor when it began or ended
 as any refused request is, its status saying nothing of a screen. The route is named in one place,
 `app/core/log_redaction.py` (`unlogged_request`), which both writers ask; its limits apply to it as to any request.
 No audit row is written. A reverse proxy in front of the vault keeps a log of its own, from which someone may infer a
-begin from timing; an operator who cares leaves that one path out of it (the README's production checklist says how).
+begin from timing; an operator who cares leaves that one path out of it, and out of the proxy's compression, which
+would shrink the padding below (the README's production checklist says how).
 The shipped setup has no proxy: the vault ends TLS itself. Little else is there to infer from: each word comes 10 to
 15 s after the tab's last one, at a time drawn each time (so no fixed beat shows a word apart, and a Share is followed
 by words like any other's), every word carries the same fields at the same size (padded), whatever it says, and every

@@ -1095,7 +1095,8 @@ Chats and each person's main vault:
   for such a word it answers, on its output or in its log-access copy, so its logs cannot show a share (a word refused
   is written as any refused request). A reverse proxy in front of the vault keeps a log of its own, from which someone
   may infer a begin from timing (a Share is a word sent at once; a Stop sends none, and every word is one size); the
-  README's production checklist says how to leave that path out of it.
+  README's production checklist says how to leave that path out of it, and out of the proxy's compression, which would
+  shrink the padding that makes every answer one size.
   Between two people, showing a screen sends nothing to the
   server. The sharer's place keeps only, while it goes on, since when, cleared when it ends.
 - `rooms`, `room_members`, `room_allow_entries`, `room_invitations` (see [Access and
