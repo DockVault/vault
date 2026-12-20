@@ -1482,15 +1482,19 @@ def test_a_push_service_that_asks_to_wait_for_a_device_is_left_alone_that_long_f
 @pytest.fixture
 def lanes(push, monkeypatch):
     """The real hand-over (later) and lanes of their own, stopped at the end: what they hold is sent before the test's
-    stand-ins (the database, the switch, the sends) are put back, and no thread of theirs outlives the test."""
+    stand-ins (the database, the switch, the sends) are put back, and no thread of theirs outlives the test (the
+    lanes' nor the one that holds notices aside for their rings)."""
     monkeypatch.setattr(pn, "_lanes", {})
     monkeypatch.setattr(pn, "_lane_threads", {})
+    monkeypatch.setattr(pn, "_stopping", False)
     monkeypatch.setattr(pn, "later", _REAL_LATER)
     yield push
     threads = [t for mine in pn._lane_threads.values() for t in mine]
     lanes = list(pn._lanes.values())
+    holder = pn._held_thread
     pn.stop()
     assert not [t.name for t in threads if t.is_alive()], "a lane's thread outlived the test"
+    assert holder is None or not holder.is_alive(), "the thread that holds notices aside outlived the test"
     assert all(lane.empty() for lane in lanes), "a lane still held jobs"
 
 
@@ -1743,6 +1747,40 @@ def test_stopping_the_lanes_sends_what_they_hold_and_waits_for_their_threads(lan
     pn.stop()
     assert slow == ["message", "message"]
     assert not [t for t in threads if t.is_alive()]
+
+
+def test_stopping_the_lanes_sends_a_notice_put_aside_for_its_ring_and_puts_nothing_aside_from_then_on(lanes,
+                                                                                                         monkeypatch):
+    """stop() while a slow push service still takes an incoming call's notice and the missed call's waits aside for
+    it: the missed call goes before the calls lane's thread takes its stop mark, nothing is put aside once the lanes
+    are stopping (it would wait for a lane nobody reads), and the thread that held it ends with the lanes'."""
+    w = lanes
+    monkeypatch.setattr(pn, "_held", {})
+    monkeypatch.setattr(pn, "RING_WAIT_SECONDS", 60)
+    _device(w, w.bob)
+    order, ringing, gate = [], threading.Event(), threading.Event()
+    call = str(uuid.uuid4())
+    monkeypatch.setattr(wp, "send", _ring_held_by(gate, order, call, ringing, 60))
+    missed = pn.Job(pn.MISSED, str(w.cid), str(w.ada), (str(w.bob),), call_id=call)
+    stopping = threading.Thread(target=pn.stop, name="test-stop", daemon=True)
+    try:
+        pn.later(pn.Job(pn.RING, str(w.cid), str(w.ada), (str(w.bob),), call_id=call))
+        assert ringing.wait(20)
+        pn.later(missed)
+        _wait_for(lambda: call in pn._held, "the missed call was not put aside for its ring", seconds=20)
+        holder, lane = pn._held_thread, pn._lanes["calls"]
+        assert holder is not None and holder.is_alive()
+        stopping.start()
+        _wait_for(lambda: ("missed", f"call-{call}") in order, "stop() lost the missed call put aside", seconds=20)
+        assert ("ring", f"call-{call}") not in order          # the ring is still on its way
+        assert not pn._hold(lane, missed), "a notice was put aside while the lanes were stopping"
+        assert pn._held == {}
+    finally:
+        gate.set()
+    stopping.join(30)
+    assert not stopping.is_alive()
+    assert ("ring", f"call-{call}") in order
+    assert not holder.is_alive(), "the thread that held the notice outlived stop()"
 
 
 def test_a_worker_lives_on_after_a_job_that_failed(lanes, monkeypatch):

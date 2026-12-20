@@ -872,22 +872,23 @@ _rings_lock = threading.Condition()
 _rings_on_way: dict = {}         # call id -> how many of its incoming call's notices are on their way
 _held: dict = {}                 # call id -> [(lane, job)] put aside until its ring has been sent (_hold)
 _held_thread: Optional[threading.Thread] = None
+_stopping = False                # stop() under way: nothing more is put aside, and the push-held thread ends
 
 
 def _ring_on_way(call_id: Optional[str], by: int) -> None:
     if not call_id:
         return
-    released = []
     with _rings_lock:
         left = _rings_on_way.get(call_id, 0) + by
         if left > 0:
             _rings_on_way[call_id] = left
         else:
             _rings_on_way.pop(call_id, None)
-            released = _held.pop(call_id, [])
+            # Back on their lanes under the lock (the put never waits): stop() finds each either still aside or
+            # already on its lane ahead of the stop marks.
+            for lane, job in _held.pop(call_id, []):
+                _back_on(lane, job)
             _rings_lock.notify_all()
-    for lane, job in released:
-        _back_on(lane, job)
 
 
 def _hold(lane: queue.Queue, job: Job) -> bool:
@@ -897,6 +898,8 @@ def _hold(lane: queue.Queue, job: Job) -> bool:
     if job.kind not in (ANSWERED, DECLINED, MISSED) or not job.call_id:
         return False
     with _rings_lock:
+        if _stopping:
+            return False                   # the lanes are stopping: deliver waits for its ring, as long as is left
         now = time.monotonic()
         until = job.wait_until or now + RING_WAIT_SECONDS
         if not _rings_on_way.get(job.call_id) or until <= now:
@@ -910,11 +913,13 @@ def _hold(lane: queue.Queue, job: Job) -> bool:
 
 
 def _release_held() -> None:
-    """One thread for the process: puts back on its lane each notice whose wait for its ring has ended."""
-    while True:
-        due = []
-        with _rings_lock:
+    """One thread for the process: puts back on its lane each notice whose wait for its ring has ended. Ends when the
+    lanes stop (stop())."""
+    global _held_thread
+    with _rings_lock:
+        while not _stopping:
             now = time.monotonic()
+            due = []
             for call_id in list(_held):
                 waiting = [(lane, job) for lane, job in _held[call_id] if job.wait_until > now]
                 due += [(lane, job) for lane, job in _held[call_id] if job.wait_until <= now]
@@ -922,12 +927,12 @@ def _release_held() -> None:
                     _held[call_id] = waiting
                 else:
                     del _held[call_id]
+            for lane, job in due:
+                _back_on(lane, job)       # under the lock, as in _ring_on_way
             if not due:
                 ends = [job.wait_until for held in _held.values() for _lane, job in held]
                 _rings_lock.wait(max(0.0, min(ends) - now) if ends else None)
-                continue
-        for lane, job in due:
-            _back_on(lane, job)
+        _held_thread = None
 
 
 def _back_on(lane: queue.Queue, job: Job) -> None:
@@ -1098,6 +1103,7 @@ def _lane(name: str) -> queue.Queue:
     with _lanes_lock:
         lane = _lanes.get(name)
         if lane is None:
+            _started_again()
             size, workers = _lane_size(name)
             lane = queue.Queue(maxsize=size)
             threads = [threading.Thread(target=_worker, args=(lane, name), name=f"push-{name}-{n}", daemon=True)
@@ -1107,6 +1113,13 @@ def _lane(name: str) -> queue.Queue:
             _lanes[name] = lane
             _lane_threads[name] = threads
     return lane
+
+
+def _started_again() -> None:
+    """A lane made after stop(): notices may be put aside for their rings again."""
+    global _stopping
+    with _rings_lock:
+        _stopping = False
 
 
 def later(job: Job) -> None:
@@ -1131,18 +1144,24 @@ def later(job: Job) -> None:
 
 
 def stop() -> None:
-    """Stop this process's push workers (the tests' end): each lane's jobs are sent first, then each thread takes the
-    stop mark and returns; waits for them, at most STOP_WAIT_SECONDS."""
+    """Stop this process's push workers (the tests' end): each lane's jobs are sent first, what waits aside for a
+    ring among them, then each thread takes the stop mark and returns, and so does the push-held thread; waits for
+    them, at most STOP_WAIT_SECONDS."""
+    global _stopping
     with _lanes_lock:
         lanes = dict(_lanes)
         threads = dict(_lane_threads)
         _lanes.clear()
         _lane_threads.clear()
-    with _rings_lock:                      # what waits for a ring goes now, before each thread's stop mark
-        held = [pair for waiting in _held.values() for pair in waiting]
+    with _rings_lock:
+        # Nothing is put aside from now on; what waits for a ring goes now, before each thread's stop mark.
+        _stopping = True
+        for waiting in _held.values():
+            for lane, job in waiting:
+                _back_on(lane, job._replace(wait_until=time.monotonic()))
         _held.clear()
-    for lane, job in held:
-        _back_on(lane, job._replace(wait_until=time.monotonic()))
+        holder = _held_thread
+        _rings_lock.notify_all()
     end = time.monotonic() + STOP_WAIT_SECONDS
     for name, lane in lanes.items():
         for _ in threads.get(name, ()):
@@ -1153,6 +1172,8 @@ def stop() -> None:
     for mine in threads.values():
         for t in mine:
             t.join(max(0.0, end - time.monotonic()))
+    if holder is not None:
+        holder.join(max(0.0, end - time.monotonic()))
 
 
 # --------------------------------------------------------------------------- the events (called by the routes)
