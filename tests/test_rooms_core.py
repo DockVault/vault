@@ -627,15 +627,64 @@ def test_a_private_channel_holds_its_people_and_the_rooms_admins_and_overseers(d
         assert _chat_status(chat.page, db, _me(db, w.bob), cid) == (404, chat.NOT_FOUND)
         assert [c["id"] for c in R.channels(db, _me(db, w.bob), w.rid)] == [str(w.general)]
         R.set_role(db, _me(db, w.ada), w.rid, w.olga, role=R.MANAGER, overseer=True)
-    assert _seat(w, cid, w.olga) == (True, 0)                    # an overseer, from outside: by role
+    assert _seat(w, cid, w.olga) is None                         # an overseer from outside: not beside eve's side
+    staff = _channel(w, w.rid, w.ada, "Staff", people=[w.bob])
+    assert _seat(w, staff, w.olga) == (True, 0)                  # by role where nobody else from outside is
     with w.factory() as db:
         R.set_role(db, _me(db, w.ada), w.rid, w.olga, role=R.MEMBER)
-    assert _seat(w, cid, w.olga) is None                         # the role went, and the seat with it
+    assert _seat(w, staff, w.olga) is None                       # the role went, and the seat with it
     with w.factory() as db:
         R.add_to_channel(db, _me(db, w.eve), w.rid, cid, [w.bob])
         R.set_role(db, _me(db, w.ada), w.rid, w.bob, role=R.ADMIN)
         R.set_role(db, _me(db, w.ada), w.rid, w.bob, role=R.MEMBER)
     assert _seat(w, cid, w.bob) == (False, _seat(w, cid, w.bob)[1])   # added by someone: stays
+
+
+def test_an_overseer_from_outside_reads_only_where_everyone_from_outside_is_of_their_side(deal):
+    """An overseer from outside is in a channel by their role only where nobody else from outside is of another side:
+    seated where only their own side or the vault's own are, not where another side is, taken out when another side
+    is added and back when they go; while another side has an overseer too, neither reads a channel with nobody from
+    outside in it. A side that is not known matches none. The channel's page answers as for any channel they are not
+    in. Mutations: the other side not counted; another side's overseer not counted; the seat not followed when a
+    channel's people change: caught."""
+    w = deal
+    _add(w, w.rid, w.ada, w.erin)
+    _add(w, w.rid, w.ada, w.olga)
+    with w.factory() as db:
+        R.set_role(db, _me(db, w.ada), w.rid, w.eve, role=R.MANAGER, overseer=True)
+    acme = _channel(w, w.rid, w.ada, "Acme", people=[w.erin])
+    staff = _channel(w, w.rid, w.ada, "Staff", people=[w.bob])
+    other = _channel(w, w.rid, w.ada, "Other", people=[w.olga])
+    both = _channel(w, w.rid, w.ada, "Both", people=[w.erin, w.olga])
+    seats = lambda who: [_seat(w, c, who) for c in (acme, staff, other, both)]  # noqa: E731
+    assert seats(w.eve) == [(True, 0), (True, 0), None, None]
+    with w.factory() as db:
+        eve = _me(db, w.eve)
+        assert _chat_status(chat.page, db, eve, other) == (404, chat.NOT_FOUND)
+        assert _status(R.find_channel, db, eve, w.rid, both) == (404, R.CHANNEL_NOT_FOUND)
+        assert {c["id"] for c in R.channels(db, eve, w.rid)} == {str(w.general), str(acme), str(staff)}
+        R.add_to_channel(db, _me(db, w.ada), w.rid, acme, [w.olga])
+    assert _seat(w, acme, w.eve) is None                         # another side came in: the seat went
+    with w.factory() as db:
+        R.remove_from_channel(db, _me(db, w.ada), w.rid, acme, w.olga)
+    assert _seat(w, acme, w.eve) == (True, 0)                    # and came back, from its start
+    with w.factory() as db:
+        R.set_role(db, _me(db, w.ada), w.rid, w.olga, role=R.MANAGER, overseer=True)
+    assert seats(w.eve) == [(True, 0), None, None, None]         # two sides' overseers: neither in Staff
+    assert seats(w.olga) == [None, None, (False, 0), (False, 0)]  # olga's own seats, by hand, stay
+    with w.factory() as db:
+        R.set_role(db, _me(db, w.ada), w.rid, w.olga, role=R.MEMBER)
+    assert seats(w.eve) == [(True, 0), (True, 0), None, None]
+    with w.factory() as db:
+        R.remove_member(db, _me(db, w.ada), w.rid, w.olga)
+    assert seats(w.eve) == [(True, 0), (True, 0), (True, 0), (True, 0)]
+    # Someone from outside whose side is not known is of no side: eve does not read beside them.
+    mona = _person(w, "mona", email="mona@localhost")
+    _add(w, w.rid, w.ada, mona)
+    with w.factory() as db:
+        R.add_to_channel(db, _me(db, w.ada), w.rid, staff, [mona])
+    _made_external(w, mona)
+    assert _seat(w, staff, mona) is not None and _seat(w, staff, w.eve) is None
 
 
 def test_an_internal_only_channel_never_reaches_anyone_from_outside(deal):

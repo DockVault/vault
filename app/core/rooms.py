@@ -714,6 +714,7 @@ def account_changed(db, user, actor=None) -> None:
     db.flush()
     for member in rows:
         _sync(db, member.room_id, user.id, actor)
+        _sync_outside_overseers(db, member.room_id)
         _withdraw_invitations(db, member.room_id, user.id)
 
 
@@ -756,6 +757,7 @@ def set_role(db, me, room_id, user_id, *, role: Optional[str] = None, overseer: 
     member.overseer = new_overseer
     db.flush()
     _sync(db, room.id, target_id, me)
+    _sync_outside_overseers(db, room.id)
     withdrawn = _withdraw_invitations(db, room.id, target_id)
     db.commit()
     member.invitations_withdrawn = withdrawn       # not a column: for the caller's record
@@ -793,6 +795,7 @@ def remove_member(db, me, room_id, user_id) -> tuple:
     db.delete(member)
     db.flush()
     _sync(db, room.id, target_id, me)
+    _sync_outside_overseers(db, room.id)
     removed["invitations_withdrawn"] = _withdraw_invitations(db, room.id, target_id)
     _general_line(db, room.id, me, "left" if leaving else "removed", [] if leaving else [target_id])
     db.commit()
@@ -862,12 +865,57 @@ def _seat(db, conv_id, user_id):
     return db.get(ChatMember, (conv_id, user_id))
 
 
-def _by_role(member, user, conv) -> bool:
+def _by_role(db, member, user, conv) -> bool:
     """Whether a room role puts ``user`` in channel ``conv``: a room's admins are in every channel, its overseers in
-    every one not internal-only. An account from outside holds no admin seat, whatever its row says."""
+    every one not internal-only. An account from outside holds no admin seat, whatever its row says. An overseer from
+    outside reads only where nobody else from outside is of another side: a channel someone from outside of another
+    side is in by hand, or, with nobody from outside in it by hand, any channel while the room has an overseer from
+    outside of another side (each would read the other there), puts them in it by no role. A side that is not known
+    matches none."""
     if member.room_role == ADMIN:
         return not is_external(user)
-    return member.room_role == MANAGER and bool(member.overseer) and not conv.internal_only
+    if member.room_role != MANAGER or not member.overseer or conv.internal_only:
+        return False
+    if not is_external(user):
+        return True
+    others = _outside_sides_by_hand(db, conv, user.id) or _outside_overseer_sides(db, conv.room_id, user.id)
+    return all(_same_side(side, member.side) for side in others)
+
+
+def _outside_sides_by_hand(db, conv, but) -> list:
+    """The sides of the people from outside in channel ``conv`` by hand (not by their role), but ``but``: None for
+    one whose side is not known, or who is in no room's row any more."""
+    from sqlalchemy import and_, or_
+    from app.core.models import ChatMember, RoomMember, User
+    rows = (db.query(RoomMember.side).select_from(ChatMember)
+            .join(User, User.id == ChatMember.user_id)
+            .outerjoin(RoomMember, and_(RoomMember.room_id == conv.room_id, RoomMember.user_id == ChatMember.user_id))
+            .filter(ChatMember.conversation_id == conv.id, ChatMember.user_id != but, User.role == _external_role(),
+                    or_(ChatMember.by_role.is_(None), ChatMember.by_role.is_(False)))
+            .all())
+    return [side for (side,) in rows]
+
+
+def _outside_overseer_sides(db, room_id, but) -> list:
+    """The sides of the room's overseers from outside, but ``but``."""
+    from app.core.models import RoomMember, User
+    rows = (db.query(RoomMember.side).join(User, User.id == RoomMember.user_id)
+            .filter(RoomMember.room_id == room_id, RoomMember.user_id != but, RoomMember.room_role == MANAGER,
+                    RoomMember.overseer.is_(True), User.role == _external_role())
+            .all())
+    return [side for (side,) in rows]
+
+
+def _sync_outside_overseers(db, room_id) -> None:
+    """Bring every overseer from outside in the room in line (the caller holds the room's turn): which channels they
+    read follows who else from outside is in each, so a change to a channel's people or the room's overseers moves
+    them."""
+    from app.core.models import RoomMember, User
+    ids = [uid for (uid,) in db.query(RoomMember.user_id).join(User, User.id == RoomMember.user_id)
+           .filter(RoomMember.room_id == room_id, RoomMember.room_role == MANAGER, RoomMember.overseer.is_(True),
+                   User.role == _external_role()).all()]
+    for uid in ids:
+        _sync(db, room_id, uid)
 
 
 def _sync(db, room_id, user_id, actor=None) -> None:
@@ -893,7 +941,7 @@ def _sync(db, room_id, user_id, actor=None) -> None:
                                   joined_seq=conv.last_seq or 0))
             elif seat.by_role:
                 seat.by_role = None
-        elif _by_role(member, user, conv):
+        elif _by_role(db, member, user, conv):
             if seat is None:
                 db.add(ChatMember(conversation_id=conv.id, user_id=user_id, place="member", joined_seq=0,
                                   by_role=True))
@@ -1059,7 +1107,8 @@ def change_channel(db, me, room_id, channel_id, *, name=None, internal_only=None
                    .filter(ChatMember.conversation_id == conv.id, User.role == _external_role()).all())
         # Whom their room role holds in the channel is told by the rule removal uses (remove_from_channel), not by
         # what seated them: someone added by hand and made an overseer later is held by the role all the same.
-        held = [u for u in outside if (m := membership(db, room.id, u.id)) is not None and _by_role(m, u, conv)]
+        held = [u for u in outside
+                if (m := membership(db, room.id, u.id)) is not None and _by_role(db, m, u, conv)]
         if len(held) < len(outside):
             raise RoomError(409, OUTSIDE_IN_CHANNEL)
         if held:
@@ -1118,6 +1167,8 @@ def add_to_channel(db, me, room_id, channel_id, people) -> list:
         return []
     db.flush()
     chat._system(db, conv, me, "added", targets=sorted(added))
+    # Someone from outside of another side now in it takes an overseer from outside out of it (_by_role).
+    _sync_outside_overseers(db, room.id)
     db.commit()
     return sorted(added)
 
@@ -1145,7 +1196,7 @@ def remove_from_channel(db, me, room_id, channel_id, user_id) -> bool:
         raise RoomError(404, "That person is not in the channel.")
     target_member = membership(db, room.id, target_id)
     user = db.get(User, target_id)
-    if target_member is not None and user is not None and _by_role(target_member, user, conv):
+    if target_member is not None and user is not None and _by_role(db, target_member, user, conv):
         raise RoomError(409, "The room's admins and overseers are in every channel their role opens to them; "
                              "change their role in the room instead.")
     if not leaving and is_external(me):
@@ -1155,6 +1206,7 @@ def remove_from_channel(db, me, room_id, channel_id, user_id) -> bool:
     db.delete(seat)
     db.flush()
     chat._system(db, conv, me, "left" if leaving else "removed", targets=[] if leaving else [target_id])
+    _sync_outside_overseers(db, room.id)
     db.commit()
     return leaving
 

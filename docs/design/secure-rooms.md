@@ -26,7 +26,13 @@ vault only through its rooms: its side menu shows Rooms alone, and it lands ther
 | Files: delete | yes | yes | no |
 
 An **overseer** is a manager marked to read every channel except the internal-only ones (for example the senior
-person of a client's side).
+person of a client's side), from its start, by their role. An overseer from outside reads a channel by their role only
+where everyone else from outside in it is of their own side: not a channel someone from outside of another side is in
+(added by hand; adding such a person takes the overseer's seat away, and their leaving gives it back), and, while the
+room also has an overseer from outside of another side, not a channel nobody from outside is in by hand (each would
+read the other there). A side that is not known matches none. An overseer added to a channel by hand stays as anyone
+added by hand does. When an admin marks someone from outside as an overseer in a room whose list holds more than one
+domain, the page says first what that person will and will not read.
 
 Who may make a room is the administrators' choice (`rooms_creators`, Settings, Chats and rooms), since a room is a place
 to bring people from outside into:
@@ -170,11 +176,12 @@ known counts as one without.
 ## 5. Channels
 
 Every room has a **General** channel everyone in it is in. Other channels are private: their people, plus the room's
-admins and overseers. A channel may be **internal-only**: nobody from outside is ever in it, whatever added them. A channel becomes
+admins and overseers (an overseer from outside only where everyone else from outside is of their side, section 2). A
+channel may be **internal-only**: nobody from outside is ever in it, whatever added them. A channel becomes
 internal-only while nobody from outside is in it, and never stops being so: what was said and kept in it was for
 the vault's own people only. The page asks first, saying so. Someone from outside added to the channel is removed
-first; an overseer from outside is in it by their role, whatever seated them there first (added by hand and made an
-overseer later included), so their role in the room changes first. The vault's own overseers who are in it only by
+first; an overseer from outside whom their role puts in it is in it by their role, whatever seated them there first
+(added by hand and made an overseer later included), so their role in the room changes first. The vault's own overseers who are in it only by
 their role leave it too; its admins stay. The vault's own managers and admins may also make a channel internal-only
 from the start. An internal-only channel's files are not copied or moved to a vault people from outside open, except
 by the room's admins and managers who are not people from outside (section 6).
