@@ -1861,9 +1861,10 @@ def test_stopping_the_lanes_sends_a_notice_put_aside_for_its_ring_and_puts_nothi
         assert pn._held == {}
     finally:
         gate.set()
+    # stop() waits for the threads only until its own deadline: the ring's send is waited for here.
+    _wait_for(lambda: ("ring", f"call-{call}") in order, "the ring was lost", seconds=20)
     stopping.join(30)
     assert not stopping.is_alive()
-    assert ("ring", f"call-{call}") in order
     assert not holder.is_alive(), "the thread that held the notice outlived stop()"
 
 
