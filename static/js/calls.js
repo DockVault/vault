@@ -1416,6 +1416,9 @@
     window.Calls = {
         start,
         reset,
+        // Ends the call this tab is in, and nothing else (static/js/session-watch.js, just before a session whose
+        // renewal was refused ends); the end's request, or null with no call.
+        end: () => (C.call ? hangUp('ended') : null),
         available: () => !!(C.config && C.config.available),
         config: () => C.config,
         loadConfig,

@@ -282,7 +282,9 @@
 
     // A few seconds before a refused session ends, its call is ended while the token still works. Ended by the
     // sign-out itself, its end (or its leave) would go with a token that has run out and be refused, and the other
-    // side would be left on a call nobody is in until it went silent. The session itself still ends at its end.
+    // side would be left on a call nobody is in until it went silent. Only the call: what the page knows of calls
+    // (whether they are on, the calls going in its conversations) stays until the sign-out, which the server may
+    // put off by a few seconds when this device's clock runs ahead. The session itself still ends at its end.
     const HANG_UP_BEFORE_MS = 5000;
     function hangUpBeforeTheEnd(token) {
         hangUpTimer = null;
@@ -290,7 +292,7 @@
         hideCallNotice();
         for (const calls of [window.Calls, window.GroupCalls]) {
             try {
-                if (calls && typeof calls.reset === 'function') calls.reset();
+                if (calls && typeof calls.end === 'function') calls.end();
             } catch (_) { /* the sign-out ends it at the latest */ }
         }
     }

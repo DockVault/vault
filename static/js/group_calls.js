@@ -1709,6 +1709,9 @@
         attach,
         detach,
         reset,
+        // Leaves the call this tab has its place in, and nothing else (static/js/session-watch.js, just before a
+        // session whose renewal was refused ends); the leave's request, or null with no call.
+        end: () => (G.call ? leave() : null),
         inCall: () => !!G.call,
         // In a group call this tab has its place in, with someone else connected to it (linked).
         connected: linked,

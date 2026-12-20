@@ -25,7 +25,7 @@ const spy = (name, value) => new Proxy(value, {
     has(t, k) { reads.push(name + ' has ' + String(k)); return Reflect.has(t, k); },
 });
 const calls = (connected, inCall) => ({ connected: () => connected, inCall: () => inCall, reset: () => {},
-                                         start: () => {}, available: () => true,
+                                         end: () => {}, start: () => {}, available: () => true,
                                          _state: { call: inCall ? {} : null } });
 const timers = [];
 let timerIds = 0;
@@ -169,7 +169,8 @@ reads.length = 0;
 Date.now = () => realNow() + 56500;
 if (hangUp) hangUp.fn();
 await settle();
-const beforeTheEnd = {{ reset: reads.includes('Calls.reset'), logouts, held: authToken === mine,
+const beforeTheEnd = {{ ended: reads.includes('Calls.end'), reset: reads.includes('Calls.reset'), logouts,
+                        held: authToken === mine,
                         notice: !elementFor('session-call-notice').hidden }};
 // The session's own end: the server refuses the token that ran out.
 Date.now = () => realNow() + 61500;
@@ -184,7 +185,8 @@ out({{ atWarningPoint, beforeTheEnd, atEnd: {{ logouts, note: note(), notice: !e
     assert w["text"] == w["want"], w
     assert {k: w[k] for k in ("shown", "logouts", "held", "extends", "notice", "ends", "hangUps")} == {
         "shown": False, "logouts": 0, "held": True, "extends": 1, "notice": True, "ends": 1, "hangUps": 1}, w
-    assert out["beforeTheEnd"] == {"reset": True, "logouts": 0, "held": True, "notice": False}, out["beforeTheEnd"]
+    assert out["beforeTheEnd"] == {"ended": True, "reset": False, "logouts": 0, "held": True,
+                                   "notice": False}, out["beforeTheEnd"]
     assert out["atEnd"] == {"logouts": 1, "note": detail, "notice": False, "asked": 1}, out["atEnd"]
 
 
