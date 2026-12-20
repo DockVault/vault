@@ -399,9 +399,10 @@ ROWS = (
         "Compliance cases that are not closed ask for people's chats or a room's channels. A release before "
         "{introduced} knows no chats: a case approved or held there records none of them, so its auditor reads none "
         "and its hold keeps none, while the case says it covers them.",
-        "Close, withdraw or reject each such case, or narrow it to leave its chats out, and first download any export "
-        "of one still waiting (fetched from the earlier release, an export leaves its chats out); " + _THEN_START +
-        " Or accept "
+        "Narrow each such case to leave its chats out. A case under a legal hold is best narrowed, or waited for "
+        "until its hold ends: closing it releases the hold, and what the hold kept is purged after the delay. A case "
+        "with no hold may also be closed, withdrawn or rejected. First download any export of one still waiting "
+        "(fetched from the earlier release, an export leaves its chats out); " + _THEN_START + " Or accept "
         "that the earlier release reads and keeps none of their chats (this version covers them again at its next "
         "start): ALLOW_START_ON_NEWER_DATA=true starts it.",
         _case_chats, ("compliance_cases", "compliance_case_scopes"), "0.40.0"),

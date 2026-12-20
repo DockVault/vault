@@ -819,6 +819,16 @@ def _chat_case(db, status="pending", kind="person_chats"):
     return case
 
 
+def test_the_way_back_past_a_held_case_asking_for_chats_does_not_start_by_closing_it():
+    """Closing a case under a legal hold releases the hold, and what it kept is purged after the delay: the text that
+    says how to go back gives narrowing the case, or waiting for its hold to end, before closing, and says what
+    closing a held case does."""
+    undo = rbm.texts(rbm.CASE_CHATS)[1]
+    assert undo.startswith("Narrow each such case to leave its chats out.")
+    assert "waited for until its hold ends: closing it releases the hold" in undo
+    assert undo.index("releases the hold") < undo.index("A case with no hold may also be closed, withdrawn or rejected")
+
+
 def test_a_case_asking_for_chats_keeps_an_earlier_release_from_starting_until_it_is_closed(make, monkeypatch):
     """A case that asks for chats and is not closed holds its row: approved or held on 0.39.1, which knows no chats,
     it would record none of them, so nothing would read or keep them while the case says it covers them. Closed,
