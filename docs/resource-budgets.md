@@ -368,8 +368,9 @@ all got in (the vault's peak 460 and 651 MB, as that run reported it). The vault
 whatever its memory.
 
 **So password hashes take turns, as many at once as the memory the vault may use leaves room for.** The vault reads
-what it may use once, at its start, keeps 256 MiB for the vault at rest, and lets one hash run for each 64 MiB of the
-rest: at least one, at most eight. What it may use is its container's limit (cgroup v2 `memory.max`, or v1's
+what it may use as it starts, keeps 256 MiB for the vault at rest, and lets one hash run for each 64 MiB of the
+rest: at least one, at most eight. Each server reads it as it starts: the web server, the SFTP server and the
+administration on demand. What it may use is its container's limit (cgroup v2 `memory.max`, or v1's
 `memory.limit_in_bytes`) where that is at most the host's memory. With no limit, or one larger than the host's
 memory, the host's memory is shared with the database, the cache and the system, so it is what the host had free as
 the vault started (`MemAvailable` in `/proc/meminfo`) plus what the vault used then (its cgroup's memory less the
@@ -402,23 +403,33 @@ start. The web server and the SFTP server of one container share the turns (a lo
 temporary folder, made for the vault's user alone). In the split layout (`COMPOSE_PROFILES=split`) they run in
 containers of their own and would each count the same free memory of the host, so the SFTP server takes one turn at
 a time unless its container's own limit, at most the host's memory, counts more; in the one-container vault it then
-takes only the first of the web server's turns.
+takes only the first of the web server's turns, which the web server takes last.
 
 - A route that always hashes takes its turn before anything else of the request, before a database connection:
   waiting for one holds no connection, no transaction and no thread, at most 10 seconds. These are a sign-in, a
   device's credential, a temporary credential, the step-up, a change of one's own password, address or SFTP
   settings, the start of a verified address change, setting up an authenticator and its recovery codes, a first
-  passkey, a device's grant of a vault and a change of a vault's password. A sign-in gives its turn back when its
-  password's check ends: what follows is database work. A route that hashes again after it has spent something
-  keeps its turn to its end, so a spent code is never followed by a busy answer: the step-up after a recovery or
-  authenticator code, a password change after a step-up's receipt, the ten recovery codes after an authenticator's
-  code.
-- Every other check runs in a thread of the hashes' own (16 threads) and waits there at most 10 seconds for a turn:
-  opening a vault with its password or a temporary credential's passcode, a file's own password, setting or
-  checking a link's or receiver's password, a reset link, an administrator's edit of an account, signing up,
-  accepting an invitation, the second step of a sign-in, and a first sign-in through a provider, which makes the
-  account. No password hash runs on the event loop, so other requests are answered meanwhile.
-- With no turn within the wait the answer is `503` with `Retry-After: 5`, in the sign-in's words on a sign-in
+  passkey, a device's grant of a vault and a change of a vault's password. Those for signed-in people look at the
+  request's token first, so one the vault never signed takes no turn. A change of one's own settings that gives no
+  password takes none, and a route that finds it has nothing to hash (a first factor set up after a provider's
+  sign-in) gives its turn back at once. A sign-in gives its turn back when its password's check ends: what follows
+  is database work. A route that hashes again after it has spent something keeps its turn to its end: the step-up
+  after a recovery or authenticator code, a password change after a step-up's receipt, the ten recovery codes after
+  an authenticator's code.
+- What a sign-in or a step-up spends, it finishes in the thread that spent it: the check of a password, of a
+  temporary credential or of a code, and all that follows it (the session, the token, the step-up's receipt, the
+  audit row) run in one thread, where a database connection is waited for (see below). So a spent code or credential
+  is not followed by a busy answer for want of a turn, or of a connection on the event loop. It can still be when a
+  thread waits the pool's whole 30 seconds for a connection.
+- Every other check runs in a thread of the hashes' own (16 threads) and waits there at most 10 seconds for a turn.
+  At most 24 such checks run or wait at once; one more is answered busy at once, before anything is checked, because
+  each holds a database connection. A request that holds its turn already has threads of its own (8) and is not
+  counted among them. These are opening a vault with its password or a temporary credential's passcode, making a
+  vault with a password, a file's own password, setting or checking a link's or receiver's password, a reset link,
+  an administrator's edit of an account, signing up, accepting an invitation, the second step of a sign-in, and a
+  first sign-in through a provider, which makes the account. No password hash runs on the event loop, so other
+  requests are answered meanwhile.
+- With no turn within the wait, no place for a sign-in or no thread, the answer is `503` with `Retry-After: 5`, in the sign-in's words on a sign-in
   ("Signing in is busy right now. Try again in a moment.", which the sign-in page shows) and in the vault's
   elsewhere ("The vault is busy with this right now. Try again in a moment."). That answer also comes through a
   route that turns any error into a `500`: a `500` made of a wait that ran out is answered busy.
@@ -431,10 +442,12 @@ takes only the first of the web server's turns.
   the hash turn, and a sign-in waiting for its hash turn holds none. So sign-ins at one account at the same moment
   each hold a hash turn while they wait for the account's, and other sign-ins wait meanwhile; the limit on sign-ins
   from one address bounds how long one address can keep that up.
-- There is no queue: a waiting request looks for a free turn every 20 ms, so one that came later can take a turn
-  before one that has waited longer. The times in the table below are those of that run, not a promise. A turn
-  carries one hash at a time as the vault uses it; threads that copied one request's context at once would share it,
-  and nothing in the vault does that.
+- **Turns are given in the order they were asked for.** Those that wait in one server, requests and threads, stand in
+  one line, so a stream of vault passwords never keeps a sign-in behind those that came after it. Between the servers
+  of one container there is no such line: one that has taken the same turn four times running, others of its own
+  waiting, leaves it free for 25 ms, and another server that waits looks every 20 ms. The times in the table below are
+  those of that run, not a promise. A turn carries one hash at a time as the vault uses it; threads that copied one
+  request's context at once would share it, and nothing in the vault does that.
 
 Measured again on the same 336 MiB vault, with people signing in through the API at the same moment (each trying
 again after a busy answer's `Retry-After`, or two seconds after a refused connection, for up to four minutes), then
@@ -468,9 +481,8 @@ cause, with how many more were answered busy since the last.
 "On the event loop" is the web server's own, recorded as it begins to serve: a loop a thread runs for itself, and
 every thread, waits for a connection as before. Being busy at once has a cost: an asynchronous route that commits
 and then asks for a connection again can find none free and answer busy, with what it committed kept (as when a
-statement's wait for a lock runs out). A temporary credential's sign-in, whose check commits the credential's one
-session, finishes in the thread that checked it, where a connection is waited for, so it is never answered busy with
-its credential spent.
+statement's wait for a lock runs out). A sign-in, its second step and a step-up, whose checks commit what they
+spend, therefore finish in the thread that checked (see above), where a connection is waited for.
 
 Threads still wait for connections, bounded by the pool's timeout. Synchronous routes run on the event loop's shared
 threads (40), and one may wait there up to the pool's 30 seconds for a connection held by an asynchronous request

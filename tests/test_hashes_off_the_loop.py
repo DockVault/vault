@@ -9,7 +9,8 @@ _hash_off_the_loop (or, for a vault, _off_the_loop(service).get_vault), which ru
 pool with the request's context variables: the request's turn and the passcode the request carried among them.
 There a hash waits for its turn (at most THREAD_WAIT_SECONDS) where the route took none before its database session.
 
-A temporary credential's sign-in finishes in the thread that checked (and spent) it.
+What spends something (a code, a step-up's receipt, a temporary credential's one session) finishes in the thread
+that spent it.
 """
 import ast
 import threading
@@ -83,7 +84,7 @@ def test_signing_up_accepting_an_invitation_and_the_second_step_hash_off_the_loo
     assert not HASHING & set(on_the_loop), (route, HASHING & set(on_the_loop))
     offloaded = [ast.unparse(c.args[0]) for fn, c in _calls_on_the_loop(SERVER)
                  if fn == route and _name(c) == "_hash_off_the_loop"]
-    assert offloaded and offloaded[0] in ("hash_password", "sf.check_second_factor"), offloaded
+    assert offloaded and offloaded[0] in ("hash_password", "_check_and_finish"), offloaded
 
 
 def test_a_first_sign_in_through_a_provider_makes_its_account_off_the_loop():
@@ -103,8 +104,10 @@ def test_an_invitation_accepted_through_a_provider_makes_its_account_off_the_loo
 
 @pytest.mark.parametrize("module", ["api_server", "sso_router", "user_management_api"])
 def test_no_route_hashes_on_the_event_loop(module):
+    """Nor is a vault made there with a password, which its service hashes."""
     on_the_loop = sorted({f"{fn}: {_name(c)}" for fn, c in _calls_on_the_loop(ROOT / "app" / "api" / f"{module}.py")
-                          if _name(c) in HASHING})
+                          if _name(c) in HASHING or _name(c) == "create_vault" and any(
+                              k.arg == "password" for k in c.keywords)})
     assert on_the_loop == [], on_the_loop
 
 
@@ -113,22 +116,48 @@ def test_a_files_own_password_is_checked_off_the_loop():
     on_the_loop = [fn for fn, c in _calls_on_the_loop(SERVER) if _name(c) in ("open_download_stream", "download_file")
                    and any(k.arg == "file_password" for k in c.keywords)]
     assert on_the_loop == [], on_the_loop
-    handed = sorted(ast.unparse(c.args[1]) for fn, c in _calls_on_the_loop(SERVER) if _name(c) == "_off_the_loop_if")
-    assert handed == ["vault_service.download_file", "vault_service.open_download_stream"], handed
+    handed = sorted((ast.unparse(c.args[0]), ast.unparse(c.args[1])) for fn, c in _calls_on_the_loop(SERVER)
+                    if _name(c) == "_off_the_loop_if")
+    assert handed == [("file_password", "vault_service.download_file"),
+                      ("file_password", "vault_service.open_download_stream"),
+                      ("vault_create.password", "vault_service.create_vault")], handed
 
 
-def test_a_temporary_credentials_sign_in_finishes_in_the_thread_that_spends_it():
-    """The check commits the credential's one session. Finishing the sign-in on the event loop could then find no
-    database connection free and answer busy, with the credential spent: its retry is refused as "already has an
-    active session". The check and the finish run in one offloaded call, where a connection is waited for."""
+# What a route spends (commits) and what must then still happen: a busy answer between the two loses it.
+_SPENT_THEN = [
+    ("login", "run_offloaded", "_temporary_sign_in", {"authenticate_temporary_credential", "finish"}),
+    ("login", "run_offloaded", "_password_sign_in", {"authenticate_user", "finish"}),
+    ("second_factor_login_verify", "_hash_off_the_loop", "_check_and_finish",
+     {"check_second_factor", "finish", "_sf_recovery_remaining"}),
+    ("second_factor_step_up", "_hash_off_the_loop", "_prove_and_issue",
+     {"check_second_factor", "_passkey_step_up_factor", "verify_password", "take_reauth", "issue_step_up_receipt"}),
+    ("update_own_account", "_hash_off_the_loop", "_change",
+     {"verify_password", "_enforce_step_up", "hash_password", "commit", "refresh"}),
+]
+
+
+@pytest.mark.parametrize("route, by, function, calls", _SPENT_THEN, ids=[f"{r[0]}-{r[2]}" for r in _SPENT_THEN])
+def test_what_a_route_spends_it_finishes_in_the_thread_that_spent_it(route, by, function, calls):
+    """The check commits: a code gone, a credential's one session made. Finishing on the event loop could then find no
+    database connection free and answer busy, with the code or the credential spent: the retry is refused. The check
+    and all that follows it run in one offloaded call, where a connection is waited for, and nothing of it on the
+    loop."""
     tree = ast.parse(SERVER.read_text(encoding="utf-8"))
-    login = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "login")
-    inner = {n.name: n for n in ast.walk(login) if isinstance(n, ast.FunctionDef)}
-    handed = [c.args[0].id for c in ast.walk(login) if isinstance(c, ast.Call) and _name(c) == "run_offloaded"
-              and c.args and isinstance(c.args[0], ast.Name) and c.args[0].id in inner]
-    assert len(handed) == 1, handed
-    in_the_thread = {_name(c) for c in ast.walk(inner[handed[0]]) if isinstance(c, ast.Call)}
-    assert {"authenticate_temporary_credential", "finish"} <= in_the_thread, in_the_thread
+    body = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == route)
+    inner = {n.name: n for n in ast.walk(body) if isinstance(n, ast.FunctionDef)}
+    returned = [n.value.value for n in ast.walk(body) if isinstance(n, ast.Return) and isinstance(n.value, ast.Await)]
+    assert [c.args[0].id for c in returned if _name(c) == by and isinstance(c.args[0], ast.Name)
+            and c.args[0].id == function] == [function], "its answer is not made in that thread"
+
+    def named(node):
+        found = {_name(c) for c in ast.walk(node) if isinstance(c, ast.Call)}
+        for name in found & set(inner) - {getattr(node, "name", None)}:
+            found |= named(inner[name])
+        return found
+
+    assert calls <= named(inner[function]), calls - named(inner[function])
+    on_the_loop = {_name(c) for fn, c in _calls_on_the_loop(SERVER) if fn == route}
+    assert not calls & on_the_loop, calls & on_the_loop
 
 
 class _Service:

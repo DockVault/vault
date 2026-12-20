@@ -71,6 +71,12 @@ def check_if_none_match(request: Request, current_hash: str) -> bool:
 # Dependencies
 # =============================================================================
 
+async def a_token_of_this_vault(credentials: HTTPAuthorizationCredentials = Depends(security_scheme)) -> None:
+    """api_server's: no one this vault gave no token waits for a sign-in place or a hash turn. Lazy as below."""
+    from app.api.api_server import a_token_of_this_vault as _asked
+    await _asked(credentials)
+
+
 async def get_current_user(
     credentials: HTTPAuthorizationCredentials = Depends(security_scheme),
     db: Session = Depends(get_db)
@@ -1000,6 +1006,7 @@ async def create_temp_credential_for_user(
     # Declared BEFORE the admin resolver and get_db so the concurrency slot is held before any
     # database connection is checked out — this mint runs the same blocking credential generation as
     # its three sibling routes, so it takes a slot and runs off the loop too.
+    _a_token: None = Depends(a_token_of_this_vault),
     _offload_slot: None = Depends(auth_offload_slot),
     # The credential's hash takes 64 MiB: its turn is taken here, before any connection (app/core/hash_slots.py).
     _hash_turn: None = Depends(hash_slots.take_for_request),

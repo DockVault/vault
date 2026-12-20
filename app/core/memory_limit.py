@@ -89,7 +89,9 @@ def vault_in_use(root: str = "/") -> Optional[int]:
         if usage:
             stat = _fields(_read(root, stat_path))
             cache = next((stat[name] for name in cache_names if name in stat), 0)
-            return max(usage - cache, 0) or None
+            if usage > cache:
+                return usage - cache
+            # The two files are read one after the other, and the cache may have grown between: what the process says.
     pages = (_read(root, STATM) or "").split()
     if len(pages) >= 2 and pages[1].isdigit():
         try:

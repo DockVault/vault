@@ -146,6 +146,15 @@ def test_no_free_figure_is_the_hosts_memory(tmp_path):
     assert M.for_the_vault(root) == (2048 * MiB, "the host's memory", False)
 
 
+def test_a_cache_read_larger_than_the_usage_is_not_no_usage(tmp_path, monkeypatch):
+    """The usage and its cache are two files read one after the other; the cache can have grown between. Then it is
+    this process's own memory, not "nothing used", which would have counted the whole host."""
+    monkeypatch.setattr(os, "sysconf", lambda name: 4096, raising=False)
+    root = _system(tmp_path, meminfo=_meminfo(2048, 1000), current=f"{90 * MiB}\n", stat=f"file {91 * MiB}\n",
+                   statm=f"999999 {150 * MiB // 4096} 10 1 0 5 0\n")
+    assert M.for_the_vault(root).limit == 1150 * MiB
+
+
 def test_nothing_read_is_none(tmp_path):
     assert M.for_the_vault(str(tmp_path)) == (None, "nothing that could be read", False)
 
@@ -338,6 +347,137 @@ def test_a_thread_gets_the_turn_given_back_while_it_waits(one_turn):
             return "hashed"
 
     assert run_in_thread(body, wait=10) == "hashed"
+
+
+# ---- in the order asked ----------------------------------------------------------------------------------------------
+
+def _stream(hashing, threads):
+    """``threads`` threads that hash one after another until ``hashing`` is cleared; each then waits for its next."""
+    def body():
+        while hashing.is_set():
+            with H.turn():
+                time.sleep(0.01)
+    running = [threading.Thread(target=body, daemon=True) for _ in range(threads)]
+    for t in running:
+        t.start()
+    return running
+
+
+def test_a_sign_in_is_not_kept_waiting_by_a_stream_of_other_hashes(one_turn, monkeypatch):
+    """A person checking a vault's password again and again kept sign-ins from their turn: each thread took the next
+    turn the moment one was given back, and a request only looked every 20 ms. Now a request stands in the same line
+    and gets its turn after those that came before it."""
+    monkeypatch.setattr(H, "REQUEST_WAIT_SECONDS", 5)
+    hashing = threading.Event()
+    hashing.set()
+    running = _stream(hashing, 4)
+    waits = []
+
+    async def sign_ins():
+        for _ in range(20):
+            dependency = H.take_for_request()
+            started = time.monotonic()
+            await dependency.__anext__()
+            waits.append(time.monotonic() - started)
+            with pytest.raises(StopAsyncIteration):
+                await dependency.__anext__()
+
+    try:
+        run_coroutine(sign_ins(), timeout=60)
+    finally:
+        hashing.clear()
+        for t in running:
+            t.join(10)
+    assert len(waits) == 20
+    # At most the four threads' hashes of 10 ms before each; generous for a slow machine.
+    assert sorted(waits)[10] < 0.5 and max(waits) < 2, waits
+
+
+def test_the_turns_are_given_in_the_order_they_were_asked_for(one_turn):
+    index = one_turn.try_take()
+    order, waiting = [], []
+    for n in range(5):
+        def body(n=n):
+            taken = one_turn.take(30)
+            order.append(n)
+            one_turn.give_back(taken)
+        t = threading.Thread(target=body)
+        t.start()
+        waiting.append(t)
+        deadline = time.monotonic() + 10
+        while len(one_turn._line) <= n and time.monotonic() < deadline:
+            time.sleep(0.001)
+    assert one_turn.try_take() is None
+    one_turn.give_back(index)
+    for t in waiting:
+        t.join(30)
+    assert order == [0, 1, 2, 3, 4]
+
+
+def test_a_free_turn_goes_to_the_line_before_one_that_just_came(one_turn):
+    waiter = one_turn.join(lambda: None)
+    assert one_turn.try_take() is None, "a turn was taken past one that waits"
+    index = one_turn.look(waiter)
+    assert index == 0 and not one_turn._line
+    one_turn.give_back(index)
+
+
+def test_one_that_leaves_the_line_wakes_the_next(one_turn):
+    woken = []
+    first, second = one_turn.join(lambda: woken.append("first")), one_turn.join(lambda: woken.append("second"))
+    one_turn.leave(first)
+    assert woken == ["second"]
+    assert one_turn.look(second) == 0
+    one_turn.give_back(0)
+
+
+def test_a_waiter_on_a_loop_that_ended_does_not_break_giving_back(one_turn):
+    index = one_turn.try_take()
+
+    def its_loop_is_closed():
+        raise RuntimeError("Event loop is closed")
+
+    one_turn.join(its_loop_is_closed)
+    one_turn.give_back(index)
+    assert not one_turn._held
+
+
+def test_the_first_turn_is_taken_last():
+    """The SFTP server, where the web server has several turns, takes the first only: the web server looks at it last,
+    so it is free for SFTP while another is."""
+    turns = H._Turns(3, None)
+    assert [turns.try_take() for _ in range(4)] == [2, 1, 0, None]
+
+
+@_flock
+def test_another_process_gets_a_turn_this_one_takes_again_and_again(tmp_path, monkeypatch):
+    """Between processes there is no line: one that always has somebody waiting would take its turn back each time
+    before another process looks. It leaves it free for a moment now and then."""
+    directory = tmp_path / "turns"
+    directory.mkdir(mode=0o700)
+    mine = H._Turns(1, str(directory))
+    monkeypatch.setattr(H, "_turns", mine)
+    hashing = threading.Event()
+    hashing.set()
+    running = _stream(hashing, 3)
+    script = textwrap.dedent(f"""
+        import sys, time
+        sys.path.insert(0, {str(ROOT)!r})
+        from app.core import hash_slots as H
+        other = H._Turns(1, {str(directory)!r})
+        started = time.monotonic()
+        for _ in range(10):
+            other.give_back(other.take(10))
+        print("got ten in", time.monotonic() - started)
+    """)
+    try:
+        run = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=120)
+    finally:
+        hashing.clear()
+        for t in running:
+            t.join(10)
+    assert run.stdout.startswith("got ten in"), run.stderr[-2000:]
+    assert float(run.stdout.split()[-1]) < 10, run.stdout
 
 
 # ---- a request's turn ----------------------------------------------------------------------------------------------
@@ -721,6 +861,76 @@ def test_a_hash_handed_off_never_waits_behind_the_event_loops_shared_threads():
             await blocker
 
     assert run_coroutine(scene()).startswith("hash-hand-off")
+
+
+def _handing_off_until_told(gate):
+    """As many hand-offs as may run or wait at once, held at ``gate``."""
+    return [asyncio.create_task(H.off_the_loop(gate.wait, 30)) for _ in range(H.HAND_OFFS_AT_MOST)]
+
+
+def test_one_hand_off_too_many_is_refused_at_once_before_it_runs():
+    """Each request that hands a hash to a thread holds a database connection. They waited without end behind the 16
+    threads; now as many as may wait do, and one more is busy at once, with nothing checked and nothing spent."""
+    ran = []
+
+    async def scene():
+        gate = threading.Event()
+        held = _handing_off_until_told(gate)
+        await asyncio.sleep(0.05)
+        started = time.monotonic()
+        try:
+            with pytest.raises(H.Busy) as refused:
+                await H.off_the_loop(ran.append, "one more")
+            waited = time.monotonic() - started
+        finally:
+            gate.set()
+            await asyncio.gather(*held)
+        assert await H.off_the_loop(lambda: "again") == "again"
+        return waited, refused.value
+
+    waited, refused = run_coroutine(scene(), timeout=60)
+    assert ran == [] and waited < 1
+    assert refused.status_code == 503 and refused.short_of == "24 password hashes already ran or waited for a thread"
+    assert H._handed == 0
+
+
+def test_a_request_that_holds_its_turn_is_never_refused_a_thread_nor_waits_behind_those_without(monkeypatch):
+    """It would wait for threads that wait for the very turn it holds."""
+    monkeypatch.setattr(H, "_turns", H._Turns(1, None))
+
+    async def scene():
+        gate = threading.Event()
+        dependency = H.keep_for_request()
+        held = _handing_off_until_told(gate)
+        await asyncio.sleep(0.05)
+        await dependency.__anext__()
+        try:
+            return await asyncio.wait_for(H.off_the_loop(lambda: "hashed"), timeout=5)
+        finally:
+            gate.set()
+            await asyncio.gather(*held)
+            with pytest.raises(StopAsyncIteration):
+                await dependency.__anext__()
+
+    assert run_coroutine(scene(), timeout=60) == "hashed"
+
+
+def test_a_route_that_finds_nothing_to_hash_gives_its_turn_back_at_once(one_turn):
+    async def request():
+        dependency = H.take_for_request()
+        await dependency.__anext__()
+        taken = one_turn.try_take()
+        H.let_go()
+        free = one_turn.try_take()
+        one_turn.give_back(free)
+        with pytest.raises(StopAsyncIteration):
+            await dependency.__anext__()
+        return taken, free
+
+    assert run_coroutine(request()) == (None, 0)
+    assert one_turn.try_take() == 0
+    one_turn.give_back(0)
+    H.let_go()                                     # with no turn held: nothing to do
 
 
 # ---- the shipped setup on a small server ---------------------------------------------------------------------------

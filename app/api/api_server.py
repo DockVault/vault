@@ -8,6 +8,7 @@ Performance: Key endpoints support ETag-based conditional responses to reduce tr
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 import asyncio
+import contextlib
 import hashlib
 import hmac
 import uuid
@@ -287,6 +288,10 @@ async def _http_exception_handler(request: StarletteRequest, exc: StarletteHTTPE
     return await fastapi_http_exception_handler(request, exc)
 
 
+def _what_was_short(exc: hash_slots.Busy) -> str:
+    return exc.short_of or f"no turn for a password hash came within the wait; {hash_slots.as_said()}"
+
+
 def _what_ran_out_beneath(exc):
     """What a wait that ran out under ``exc`` was waiting for (its cause, its context, theirs, ten deep), said as the
     busy line says it; None where none ran out."""
@@ -295,7 +300,7 @@ def _what_ran_out_beneath(exc):
         if beneath is None:
             return None
         if isinstance(beneath, hash_slots.Busy):
-            return f"no turn for a password hash came within the wait; {hash_slots.as_said()}"
+            return _what_was_short(beneath)
         if isinstance(beneath, _PoolTimeoutError):
             return "no database connection was free"
         beneath = beneath.__cause__ or beneath.__context__
@@ -387,11 +392,11 @@ def _busy_answer(request, said: str) -> JSONResponse:
 
 
 async def _no_turn_handler(request: StarletteRequest, exc: hash_slots.Busy):
-    """A password hash that got no turn within its wait (app/core/hash_slots.py), or a sign-in that got no place
-    (app/core/auth_offload.py): busy, never a wrong password and never a 500. The log line says how many hashes run
-    at once and for how much memory, and when that is less than a vault needs to sign anyone in, so an operator sees
-    why."""
-    return _busy_answer(request, f"no turn for a password hash came within the wait; {hash_slots.as_said()}")
+    """A password hash that got no turn within its wait or no thread (app/core/hash_slots.py), or a sign-in that got
+    no place (app/core/auth_offload.py): busy, never a wrong password and never a 500. The log line says which. For a
+    turn it says how many hashes run at once and for how much memory, and when that is less than a vault needs to
+    sign anyone in, so an operator sees why."""
+    return _busy_answer(request, _what_was_short(exc))
 
 
 async def _no_connection_handler(request: StarletteRequest, exc: Exception):
@@ -2019,6 +2024,25 @@ async def get_current_device_principal(
     return DevicePrincipal(device, in_grace=in_grace)
 
 
+def _not_signed_in() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Invalid authentication credentials",
+        headers={
+            "WWW-Authenticate": "Bearer",
+            "Clear-Site-Data": CLEAR_SITE_DATA
+        },
+    )
+
+
+async def a_token_of_this_vault(credentials: HTTPAuthorizationCredentials = Depends(security)) -> None:
+    """For a signed-in route that takes a turn for a password hash before its database session: a request whose token
+    this vault did not sign, or that has ended, is refused before it waits for a turn, as get_current_user refuses it.
+    Reads no database: whether the session still stands is get_current_user's to say, after the turn."""
+    if not verify_access_token(credentials.credentials):
+        raise _not_signed_in()
+
+
 async def get_current_user(
     credentials: HTTPAuthorizationCredentials = Depends(security),
     db: Session = Depends(get_db)
@@ -2036,14 +2060,7 @@ def _user_for_token(token, db) -> User:
     second ask cannot drift from the first."""
     payload = verify_access_token(token)
     if not payload:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid authentication credentials",
-            headers={
-                "WWW-Authenticate": "Bearer",
-                "Clear-Site-Data": CLEAR_SITE_DATA
-            },
-        )
+        raise _not_signed_in()
     
     user_id = payload.get("sub")
     if not user_id:
@@ -2615,8 +2632,16 @@ def _fire_offloop(fn, *args, **kwargs) -> None:
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
-        # No running loop (a sync caller): just run it inline — there is no loop to protect.
-        fn(*args, **kwargs)
+        # A thread (a sign-in finishes in one): the server's loop queues it, so that a stalled publish never holds
+        # the sign-in either. With no server (a command, a test) it runs inline: there is nothing to protect.
+        loop = hash_slots.servers_loop()
+        if loop is None:
+            fn(*args, **kwargs)
+            return
+        try:
+            loop.call_soon_threadsafe(lambda: _fire_offloop(fn, *args, **kwargs))
+        except RuntimeError:                  # the loop has ended: the server is stopping, and nobody listens
+            pass
         return
     global _offloop_sem, _offloop_dropped, _offloop_last_shed_log
     if _offloop_sem is None:
@@ -10008,55 +10033,61 @@ async def second_factor_login_verify(
     # recovery) — defense in depth so only a genuine second factor is ever presented at login. The
     # account password is the FIRST factor and is never a login second factor.
     login_methods = set(_sf_login_methods(db, user))
-    # A recovery code is a password hash for each code left: checked off the event loop.
-    if (body.method or "").lower() not in login_methods or not await _hash_off_the_loop(
-            sf.check_second_factor, db, user=user, action="login", method=body.method, code=body.code):
-        sign_in.count_failed_attempt(db, pending)
-        # A wrong login second factor was previously invisible in both the audit log and the live
-        # monitor. Record it as a failed action and push it to the monitor as a security event.
+
+    # A recovery code is a password hash for each code left, and a right code is spent (committed) by its check: the
+    # check and all that follows it run in one thread, where a database connection is waited for. On the event loop
+    # the sign-in could then find none free and be answered busy with its code gone.
+    def _check_and_finish():
+        if (body.method or "").lower() not in login_methods or not sf.check_second_factor(
+                db, user=user, action="login", method=body.method, code=body.code):
+            sign_in.count_failed_attempt(db, pending)
+            # A wrong login second factor was previously invisible in both the audit log and the live
+            # monitor. Record it as a failed action and push it to the monitor as a security event.
+            try:
+                AuditLogger(db).log_second_factor_failure(user, ip_address=client_ip,
+                                                          details={"method": _sf_method_name(body.method)})
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                broadcast_event({"event": {
+                    "type": "security_incident",
+                    "title": "Failed second factor",
+                    "description": f"{user.username} entered an invalid login code",
+                    "user": user.username,
+                    "ip": client_ip,
+                    "is_temporary": False,
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                }})
+            except Exception:  # noqa: BLE001
+                pass
+            raise HTTPException(status_code=401, detail="That code is not valid.")
+        # The factor is right: the pipeline spends the pending row (single winner) and asks its table once
+        # more with this factor added. Normally that finishes the sign-in (the session, the token with amr =
+        # the proofs so far plus this factor, the records); it holds the sign-in again only when the table
+        # says a step still follows, such as the password for an account made an administrator meanwhile.
+        outcome = sign_in.finish(db, sign_in.SignInResult(
+            user, sign_in.methods_so_far(pending) + [(body.method or "").lower()], client_ip,
+            pending=pending, provider_id=sign_in.provider_of(pending),
+            provider_mfa_trusted=sign_in.provider_mfa_of(pending), sessions_ended=sign_in.ended_of(pending)))
+        if isinstance(outcome, sign_in.PendingStep):
+            return JSONResponse(status_code=200, content=outcome.body)
+        access_token = outcome.access_token
+        recovery_used = (body.method or "").lower() == "recovery"
         try:
-            AuditLogger(db).log_second_factor_failure(user, ip_address=client_ip,
-                                                      details={"method": _sf_method_name(body.method)})
+            if recovery_used:
+                AuditLogger(db).log_action(action="second_factor_recovery_used", status="success", user=user,
+                                           ip_address=client_ip, details={})
+                _notify_users([str(user.id)], "second_factor_recovery_used",
+                              title="A recovery code was used to sign in",
+                              body="A recovery code was used to sign in" + (f" from {client_ip}" if client_ip else ""),
+                              target="#profile")
         except Exception:  # noqa: BLE001
             pass
-        try:
-            broadcast_event({"event": {
-                "type": "security_incident",
-                "title": "Failed second factor",
-                "description": f"{user.username} entered an invalid login code",
-                "user": user.username,
-                "ip": client_ip,
-                "is_temporary": False,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-            }})
-        except Exception:  # noqa: BLE001
-            pass
-        raise HTTPException(status_code=401, detail="That code is not valid.")
-    # The factor is right: the pipeline spends the pending row (single winner) and asks its table once
-    # more with this factor added. Normally that finishes the sign-in (the session, the token with amr =
-    # the proofs so far plus this factor, the records); it holds the sign-in again only when the table
-    # says a step still follows, such as the password for an account made an administrator meanwhile.
-    outcome = sign_in.finish(db, sign_in.SignInResult(
-        user, sign_in.methods_so_far(pending) + [(body.method or "").lower()], client_ip,
-        pending=pending, provider_id=sign_in.provider_of(pending),
-        provider_mfa_trusted=sign_in.provider_mfa_of(pending), sessions_ended=sign_in.ended_of(pending)))
-    if isinstance(outcome, sign_in.PendingStep):
-        return JSONResponse(status_code=200, content=outcome.body)
-    access_token = outcome.access_token
-    recovery_used = (body.method or "").lower() == "recovery"
-    try:
-        if recovery_used:
-            AuditLogger(db).log_action(action="second_factor_recovery_used", status="success", user=user,
-                                       ip_address=client_ip, details={})
-            _notify_users([str(user.id)], "second_factor_recovery_used",
-                          title="A recovery code was used to sign in",
-                          body="A recovery code was used to sign in" + (f" from {client_ip}" if client_ip else ""),
-                          target="#profile")
-    except Exception:  # noqa: BLE001
-        pass
-    return {"access_token": access_token, "token_type": "bearer",
-            "recovery_code_used": recovery_used,
-            "recovery_codes_remaining": _sf_recovery_remaining(db, user.id)}
+        return {"access_token": access_token, "token_type": "bearer",
+                "recovery_code_used": recovery_used,
+                "recovery_codes_remaining": _sf_recovery_remaining(db, user.id)}
+
+    return await _hash_off_the_loop(_check_and_finish)
 
 
 @app.post("/auth/second-factor/cancel")
@@ -10213,6 +10244,7 @@ async def second_factor_challenge(
 async def second_factor_step_up(
     body: SecondFactorStepUpRequest,
     request: Request,
+    _a_token: None = Depends(a_token_of_this_vault),
     # A recovery code or an authenticator's code is spent before the password is checked: the request's turn is
     # taken first, holding nothing while it waits, and kept to the end, so the password's hash after a spent code
     # is never refused (app/core/hash_slots.py).
@@ -10246,60 +10278,67 @@ async def second_factor_step_up(
     if req["must_enroll"]:
         raise HTTPException(status_code=403, detail={
             "second_factor_required": True, "action": body.action, "reason": "enroll_required", "methods": []})
-    factor_marker = ""
-    if req["otp"]:
-        # Allowlist the method against the genuine factor methods this action offers (enrolled method +
-        # recovery, + email when allowed, + a passkey when the account holds one) — never the account
-        # password, which is the first factor. The separate `require_password` re-auth below is what
-        # reads body.password.
-        from app.core import step_up_methods as _sum
-        otp_methods = {m for m in _sf_step_up_methods(db, current_user, req, _has, body.action) if _sum.meets_factor(m)}
-        method = (body.method or "").lower()
-        if method == "passkey" and method in otp_methods:
-            # The assertion is the factor part; the compliance policy adds its own rules on the key.
-            factor_marker = _passkey_step_up_factor(db, current_user, request, body)
-        elif method not in otp_methods or not await _hash_off_the_loop(
-                sf.check_second_factor, db, user=current_user, action=body.action, method=body.method, code=body.code):
-            try:
-                AuditLogger(db).log_second_factor_failure(
-                    current_user, details={"method": _sf_method_name(body.method), "step_up": body.action})
-            except Exception as audit_err:  # noqa: BLE001 -- the refusal stands without its row
-                print(f"⚠ audit write skipped for second_factor_failed: {type(audit_err).__name__}")
-                db.rollback()
-            raise HTTPException(status_code=403, detail="That code is not valid.")
-        else:
-            factor_marker = method
-    session_hash = _current_session_hash(request)
-    if req["password"]:
-        by_provider = ((body.password_method or "").lower() == "idp_reauth"
-                       or ((body.method or "").lower() == "idp_reauth" and not req["otp"]))
-        if by_provider:
-            # A fresh sign-in at the linked provider, staged by this tab for this action: spent here, once, and only
-            # while a provider still offers it (a provider disabled meanwhile confirms nobody, and the proof keeps).
-            # Judged here again, whatever was offered or staged: only an account with no password of its own, never
-            # one with an administrator's or an auditor's standing, never for a compliance action.
-            from app.core import sso_state
-            from app.services import sso_sign_in
-            staged = False
-            if sso_sign_in.reauth_allowed(db, current_user, body.action):
+
+    # The factor is spent (committed) by its check, before the password is checked and the receipt is written: all of it
+    # runs in one thread, on the turn the request holds, where a database connection is waited for. On the event loop
+    # the receipt could then find none free, and the step-up be answered busy with its code gone.
+    def _prove_and_issue():
+        factor_marker = ""
+        if req["otp"]:
+            # Allowlist the method against the genuine factor methods this action offers (enrolled method +
+            # recovery, + email when allowed, + a passkey when the account holds one) — never the account
+            # password, which is the first factor. The separate `require_password` re-auth below is what
+            # reads body.password.
+            from app.core import step_up_methods as _sum
+            otp_methods = {m for m in _sf_step_up_methods(db, current_user, req, _has, body.action) if _sum.meets_factor(m)}
+            method = (body.method or "").lower()
+            if method == "passkey" and method in otp_methods:
+                # The assertion is the factor part; the compliance policy adds its own rules on the key.
+                factor_marker = _passkey_step_up_factor(db, current_user, request, body)
+            elif method not in otp_methods or not sf.check_second_factor(
+                    db, user=current_user, action=body.action, method=body.method, code=body.code):
                 try:
-                    staged = sso_sign_in.reauth_stands(
-                        db, current_user, *(sso_state.take_reauth(session_hash, body.action) or (None, None)))
-                except sso_state.Unavailable:
-                    staged = False
-            if not staged:
-                _audit_change(db, current_user, "step_up_password_failed", "user", current_user.id,
-                              {"step_up": body.action, "method": "idp_reauth"}, status="failed")
-                raise HTTPException(status_code=403, detail="Confirm with your organisation's sign-in first, then try again.")
-        else:
-            pw = body.password or (body.code if (body.method or "").lower() == "password" else None)
-            if not (pw and current_user.password_hash
-                    and await _hash_off_the_loop(verify_password, pw, current_user.password_hash)):
-                _audit_change(db, current_user, "step_up_password_failed", "user", current_user.id,
-                              {"step_up": body.action}, status="failed")
-                raise HTTPException(status_code=403, detail="Your account password is required and must be correct.")
-    return {"receipt": sf.issue_step_up_receipt(db, user_id=current_user.id, action=body.action,
-                                                session_hash=session_hash, method=factor_marker)}
+                    AuditLogger(db).log_second_factor_failure(
+                        current_user, details={"method": _sf_method_name(body.method), "step_up": body.action})
+                except Exception as audit_err:  # noqa: BLE001 -- the refusal stands without its row
+                    print(f"⚠ audit write skipped for second_factor_failed: {type(audit_err).__name__}")
+                    db.rollback()
+                raise HTTPException(status_code=403, detail="That code is not valid.")
+            else:
+                factor_marker = method
+        session_hash = _current_session_hash(request)
+        if req["password"]:
+            by_provider = ((body.password_method or "").lower() == "idp_reauth"
+                           or ((body.method or "").lower() == "idp_reauth" and not req["otp"]))
+            if by_provider:
+                # A fresh sign-in at the linked provider, staged by this tab for this action: spent here, once, and only
+                # while a provider still offers it (a provider disabled meanwhile confirms nobody, and the proof keeps).
+                # Judged here again, whatever was offered or staged: only an account with no password of its own, never
+                # one with an administrator's or an auditor's standing, never for a compliance action.
+                from app.core import sso_state
+                from app.services import sso_sign_in
+                staged = False
+                if sso_sign_in.reauth_allowed(db, current_user, body.action):
+                    try:
+                        staged = sso_sign_in.reauth_stands(
+                            db, current_user, *(sso_state.take_reauth(session_hash, body.action) or (None, None)))
+                    except sso_state.Unavailable:
+                        staged = False
+                if not staged:
+                    _audit_change(db, current_user, "step_up_password_failed", "user", current_user.id,
+                                  {"step_up": body.action, "method": "idp_reauth"}, status="failed")
+                    raise HTTPException(status_code=403, detail="Confirm with your organisation's sign-in first, then try again.")
+            else:
+                pw = body.password or (body.code if (body.method or "").lower() == "password" else None)
+                if not (pw and current_user.password_hash
+                        and verify_password(pw, current_user.password_hash)):
+                    _audit_change(db, current_user, "step_up_password_failed", "user", current_user.id,
+                                  {"step_up": body.action}, status="failed")
+                    raise HTTPException(status_code=403, detail="Your account password is required and must be correct.")
+        return {"receipt": sf.issue_step_up_receipt(db, user_id=current_user.id, action=body.action,
+                                                    session_hash=session_hash, method=factor_marker)}
+
+    return await _hash_off_the_loop(_prove_and_issue)
 
 
 _login_bearer = HTTPBearer(auto_error=False)
@@ -10347,7 +10386,26 @@ async def login(
     # account is named there only when the name could have signed in to it).
     login_identifier = "username"
     pending = None
-    outcome = None
+
+    def _finish(user, result):
+        """The answer to a sign-in whose password was right, in the thread that checked it. The pipeline decides
+        whether a step follows (the second factor, its enrollment) and holds the sign-in in a pending login with no
+        session if so; otherwise it makes the session, the token (amr, auth_time, mfa_at) and the records every
+        sign-in makes (the audit row, the live-monitor event, the sign-in alert, the owner's notice of a temporary
+        credential's sign-in). The account is read again for the answer, after those commits."""
+        outcome = sign_in.finish(db, result)
+        if isinstance(outcome, sign_in.PendingStep):
+            return JSONResponse(status_code=200, content=outcome.body)
+
+        from app.core.temp_scope import is_scoped as _is_scoped
+        answer = LoginResponse(
+            access_token=outcome.access_token,
+            user=UserResponse.model_validate(user),
+            is_temporary=outcome.is_temporary,
+            is_scoped_temp=_is_scoped(user),
+        )
+        # A temporary credential's sign-in leaves its owner's limits and extras out of the account it answers.
+        return _sign_in_answer(answer, temporary=outcome.is_temporary)
 
     try:
         pending = sign_in.read_password_stage(
@@ -10385,11 +10443,11 @@ async def login(
                     # wrong credential, and it is not spent) — it belongs at the SFTP door only.
                     allow_device_credential=False,
                 )
-                result = sign_in.SignInResult(user, [sign_in.PASSWORD], client_ip, session_token=session_token,
-                                              is_temporary=True, temp_username=login_request.username)
-                return user, result, sign_in.finish(db, result)
+                return _finish(user, sign_in.SignInResult(
+                    user, [sign_in.PASSWORD], client_ip, session_token=session_token,
+                    is_temporary=True, temp_username=login_request.username))
 
-            user, result, outcome = await run_offloaded(_temporary_sign_in)
+            return await run_offloaded(_temporary_sign_in)
         else:
             if pending is not None:
                 # The password stage: the account is the one the pending login names, by its exact
@@ -10413,55 +10471,42 @@ async def login(
                 # one's address, and every other name is resolved as the method says.
                 if _admin_run.signs_in_managers_only() and _run_admins.looks_like_one(login_request.username):
                     login_identifier = "username"
-            user, session_token = await run_offloaded(
-                auth_service.authenticate_user,
-                login_request.username,
-                login_request.password,
-                client_ip,
-                login_identifier=login_identifier,
-                # A password owed after a provider's sign-in is a step of that sign-in, not a way round it.
-                through_provider=bool(sign_in.provider_of(pending)),
-            )
-            result = sign_in.SignInResult(user, sign_in.methods_so_far(pending) + [sign_in.PASSWORD], client_ip,
-                                          session_token=session_token, pending=pending,
-                                          provider_id=sign_in.provider_of(pending),
-                                          provider_mfa_trusted=sign_in.provider_mfa_of(pending),
-                                          # What the first proof read: the held sign-in's, or this check's.
-                                          sessions_ended=(sign_in.ended_of(pending) if pending is not None
-                                                          else getattr(auth_service, "sessions_ended_as_read", None)))
+            # The check commits the new session and ends what it replaces, so the sign-in finishes in the same thread
+            # too.
+            def _password_sign_in():
+                user, session_token = auth_service.authenticate_user(
+                    login_request.username,
+                    login_request.password,
+                    client_ip,
+                    login_identifier=login_identifier,
+                    # A password owed after a provider's sign-in is a step of that sign-in, not a way round it.
+                    through_provider=bool(sign_in.provider_of(pending)),
+                )
+                return _finish(user, sign_in.SignInResult(
+                    user, sign_in.methods_so_far(pending) + [sign_in.PASSWORD], client_ip,
+                    session_token=session_token, pending=pending,
+                    provider_id=sign_in.provider_of(pending),
+                    provider_mfa_trusted=sign_in.provider_mfa_of(pending),
+                    # What the first proof read: the held sign-in's, or this check's.
+                    sessions_ended=(sign_in.ended_of(pending) if pending is not None
+                                    else getattr(auth_service, "sessions_ended_as_read", None))))
 
-        # The pipeline decides whether a step follows (the second factor, its enrollment) and holds the
-        # sign-in in a pending login with no session if so; otherwise it makes the session, the token
-        # (amr, auth_time, mfa_at) and the records every sign-in makes (the audit row, the live-monitor
-        # event, the sign-in alert, the owner's notice of a temporary credential's sign-in). A temporary
-        # credential's sign-in was finished in its thread, above.
-        if outcome is None:
-            outcome = sign_in.finish(db, result)
-        if isinstance(outcome, sign_in.PendingStep):
-            return JSONResponse(status_code=200, content=outcome.body)
-
-        from app.core.temp_scope import is_scoped as _is_scoped
-        answer = LoginResponse(
-            access_token=outcome.access_token,
-            user=UserResponse.model_validate(user),
-            is_temporary=outcome.is_temporary,
-            is_scoped_temp=_is_scoped(user),
-        )
-        # A temporary credential's sign-in leaves its owner's limits and extras out of the account it answers.
-        return _sign_in_answer(answer, temporary=outcome.is_temporary)
+            return await run_offloaded(_password_sign_in)
 
     except (InvalidCredentialsError, AccountLockedError, SessionLimitExceededError) as e:
         if pending is not None:
             # A wrong answer at the password stage counts against the pending login too (the lockouts
             # already counted it as a failed sign-in to the account, as at the form).
-            sign_in.count_failed_attempt(db, pending)
+            await run_offloaded(sign_in.count_failed_attempt, db, pending)
         # SessionLimitExceededError joins here so a temp credential that already has a live session
         # gets the SAME generic 401 as a wrong credential, never an uncaught 500 -- a 500 on the login
         # door is a "this credential is live and in use" oracle. Only AccountLockedError branches to a
         # 403 below; SessionLimitExceededError falls through to the uniform "Invalid username or
         # password" like InvalidCredentialsError, and is recorded as a failed login like it.
-        record_id = audit_logger.log_login_failure(login_request.username, client_ip, str(e),
-                                                   login_identifier=login_identifier)
+        # Its row too is written in the pool, where a database connection is waited for: a wrong password is answered as
+        # one, never as busy because its row found none free.
+        record_id = await run_offloaded(audit_logger.log_login_failure, login_request.username, client_ip, str(e),
+                                        login_identifier=login_identifier)
         
         # AWAITED in the offload pool: the brute-force counter must advance on every failed login
         # (never shed), so it is awaited — the record lands before the response — but OFF the loop.
@@ -10492,13 +10537,14 @@ async def login(
         # The password was right and the account signs in only through its identity provider until it has signed
         # in there again: not a failed guess (nothing is counted, against the account or a held sign-in), no
         # session, and the person is told what to use.
-        audit_logger.log_login_failure(login_request.username, client_ip, sign_in.PROVIDER_DUE_REASON,
-                                       account=due.account, login_identifier=login_identifier)
+        await run_offloaded(audit_logger.log_login_failure, login_request.username, client_ip,
+                            sign_in.PROVIDER_DUE_REASON, account=due.account, login_identifier=login_identifier)
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=due.message)
 
     except AuthRateLimitExceededError as e:
         # Log the rate limit event
-        record_id = audit_logger.log_login_failure(
+        record_id = await run_offloaded(
+            audit_logger.log_login_failure,
             login_request.username,
             client_ip,
             f"Rate limit exceeded: {str(e)}",
@@ -10636,6 +10682,7 @@ async def create_temp_credentials(
     # Declared BEFORE get_current_user and get_db so the concurrency slot is held before any database
     # connection is checked out — get_current_user queries the session/user rows, so a slot taken
     # later would already hold a connection while it queued, falsifying the pool bound.
+    _a_token: None = Depends(a_token_of_this_vault),
     _offload_slot: None = Depends(auth_offload_slot),
     # The credential's hash takes 64 MiB: its turn is taken here, before any connection (app/core/hash_slots.py).
     _hash_turn: None = Depends(hash_slots.take_for_request),
@@ -11704,6 +11751,7 @@ class DeviceGrantRequest(BaseModel):
 async def grant_device_vault_endpoint(
     device_id: uuid.UUID,
     body: DeviceGrantRequest,
+    _a_token: None = Depends(a_token_of_this_vault),
     # A vault's password is proven here: its turn is taken first, holding nothing while it waits.
     _hash_turn: None = Depends(hash_slots.take_for_request),
     current_user: User = Depends(require_interactive_user),
@@ -12633,13 +12681,23 @@ async def get_current_user_info(current_user: User = Depends(get_current_user)):
     return answer
 
 
+async def keep_a_turn_for_a_password(body: SelfUpdate):
+    """The turn of a change to one's own account that gives the current password, as a new password or address must:
+    taken first, holding nothing while it waits, and kept to the end, as the new password is hashed after a step-up's
+    receipt is spent. A change of other settings alone hashes nothing, and waits for no turn."""
+    if body.current_password is None:
+        yield
+        return
+    async with contextlib.asynccontextmanager(hash_slots.keep_for_request)():
+        yield
+
+
 @app.patch("/users/me", response_model=UserResponse)
 async def update_own_account(
     body: SelfUpdate,
     request: Request,
-    # A password or address change checks the current password, then may spend a step-up's receipt before
-    # the new password's hash: the turn is taken first, holding nothing while it waits, and kept to the end.
-    _hash_turn: None = Depends(hash_slots.keep_for_request),
+    _a_token: None = Depends(a_token_of_this_vault),
+    _hash_turn: None = Depends(keep_a_turn_for_a_password),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -12651,107 +12709,112 @@ async def update_own_account(
     if getattr(current_user, "_is_temp_session", False):
         raise HTTPException(status_code=403, detail="Temporary credentials cannot change account settings.")
 
-    user = db.query(User).filter(User.id == current_user.id).first()
-    if user is None:
-        raise HTTPException(status_code=404, detail="User not found")
+    # A step-up's receipt is spent (committed) before the new password is hashed and the change written: all of it runs
+    # in one thread, where a database connection is waited for, so a spent receipt is never followed by a busy answer.
+    def _change():
+        user = db.query(User).filter(User.id == current_user.id).first()
+        if user is None:
+            raise HTTPException(status_code=404, detail="User not found")
 
-    audit_logger = AuditLogger(db)
-    changes = []
-    # Omitting "email" and sending it explicitly as null are DIFFERENT requests: the first leaves
-    # the address alone, the second clears it. `Optional[EmailStr] = None` collapses both to None,
-    # so ask pydantic which fields the client actually sent. Without this a user could never remove
-    # their own address — the request would be indistinguishable from one that never mentioned it.
-    email_supplied = "email" in body.model_fields_set
-    new_email = normalize_email(body.email) if email_supplied else None
-    changing_email = email_supplied and new_email != user.email
-    if body.new_password is not None and getattr(user, "sso_only", False):
-        raise HTTPException(status_code=409, detail=(
-            "This account signs in only through its organisation's provider and has no password of its own to change."))
-    sensitive = body.new_password is not None or changing_email
-    if sensitive:
-        if not body.current_password or not user.password_hash or not await _hash_off_the_loop(
-                verify_password, body.current_password, user.password_hash):
-            raise HTTPException(status_code=400, detail="Your current password is required and must be correct.")
+        audit_logger = AuditLogger(db)
+        changes = []
+        # Omitting "email" and sending it explicitly as null are DIFFERENT requests: the first leaves
+        # the address alone, the second clears it. `Optional[EmailStr] = None` collapses both to None,
+        # so ask pydantic which fields the client actually sent. Without this a user could never remove
+        # their own address — the request would be indistinguishable from one that never mentioned it.
+        email_supplied = "email" in body.model_fields_set
+        new_email = normalize_email(body.email) if email_supplied else None
+        changing_email = email_supplied and new_email != user.email
+        if body.new_password is not None and getattr(user, "sso_only", False):
+            raise HTTPException(status_code=409, detail=(
+                "This account signs in only through its organisation's provider and has no password of its own to change."))
+        sensitive = body.new_password is not None or changing_email
+        if sensitive:
+            if not body.current_password or not user.password_hash or not verify_password(
+                    body.current_password, user.password_hash):
+                raise HTTPException(status_code=400, detail="Your current password is required and must be correct.")
 
-    # Conditional step-up: a self password change and a self email change are each independently
-    # gatable (account.change_password / account.change_email — both default require_otp OFF, so a
-    # no-op until an admin opts in). Enforced only when that field is actually changing, so an SFTP-
-    # toggle-only save is never gated.
-    if body.new_password is not None:
-        _enforce_step_up(db, current_user, request, "account.change_password")
-    if changing_email:
-        _enforce_step_up(db, current_user, request, "account.change_email")
+        # Conditional step-up: a self password change and a self email change are each independently
+        # gatable (account.change_password / account.change_email — both default require_otp OFF, so a
+        # no-op until an admin opts in). Enforced only when that field is actually changing, so an SFTP-
+        # toggle-only save is never gated.
+        if body.new_password is not None:
+            _enforce_step_up(db, current_user, request, "account.change_password")
+        if changing_email:
+            _enforce_step_up(db, current_user, request, "account.change_email")
 
-    if body.new_password is not None:
-        _validate_password_policy(db, body.new_password)
-        user.password_hash = await _hash_off_the_loop(hash_password, body.new_password)
-        changes.append("password")
-        # Now the person's own, unless it is the same password again: whoever set that one still knows it.
-        if body.new_password != body.current_password:
-            from app.core import password_origin
-            password_origin.set_by_self(user)
-    if changing_email:
-        # When the organization requires it, a self email CHANGE must be proved with a code sent to
-        # the new address (request-email-change / confirm-email-change below). A direct change here is
-        # refused so the verification can't be bypassed. Clearing the address (new_email is None) has
-        # nothing to verify and still goes direct.
-        if new_email is not None and _email_change_requires_verification(db):
-            raise HTTPException(
-                status_code=400,
-                detail="Changing your email requires verification. Request a code sent to the new "
-                       "address from account settings.")
-        # Case-insensitive, so a clash cannot be slipped through by changing only the case. The
-        # previous check compared against str(body.email), which would have matched the literal
-        # string "None" once an address could legitimately be absent.
-        if new_email is not None and email_in_use(db, new_email, exclude_user_id=user.id):
-            raise HTTPException(status_code=400, detail="That email address is already in use.")
-        # An address reserved by a live invitation belongs to whoever was invited — don't let a
-        # different account claim it via an email change (generic message: don't reveal it's invited).
-        if new_email is not None and _email_has_pending_invite(db, new_email):
-            raise HTTPException(status_code=400, detail="That email address is already in use.")
-        # Under email-only login the address IS the sign-in identifier. Clearing it used to be allowed
-        # unconditionally (a username still identified the account) — but that let an admin remove the
-        # last email-resolvable admin's address AFTER the policy switch, reaching the exact total
-        # lockout the switch-time guard prevents. Refuse the clear in that case.
-        if new_email is None and _clearing_email_locks_out_all_admins(db, user):
-            raise HTTPException(
-                status_code=400,
-                detail="Your email is the sign-in identifier for this deployment and can't be removed: "
-                       "it would lock every administrator out. Give another admin an email, or change "
-                       "the sign-in method first.")
-        user.email = new_email
-        changes.append("email")
-    if body.sftp_enabled is not None and body.sftp_enabled != user.sftp_enabled:
-        user.sftp_enabled = body.sftp_enabled
-        changes.append("sftp_enabled")
-    if body.sftp_password_auth is not None and body.sftp_password_auth != user.sftp_password_auth:
-        _refuse_sftp_password_for_sso_only(db, user, body.sftp_password_auth, for_owner=True)
-        user.sftp_password_auth = body.sftp_password_auth
-        changes.append("sftp_password_auth")
+        if body.new_password is not None:
+            _validate_password_policy(db, body.new_password)
+            user.password_hash = hash_password(body.new_password)
+            changes.append("password")
+            # Now the person's own, unless it is the same password again: whoever set that one still knows it.
+            if body.new_password != body.current_password:
+                from app.core import password_origin
+                password_origin.set_by_self(user)
+        if changing_email:
+            # When the organization requires it, a self email CHANGE must be proved with a code sent to
+            # the new address (request-email-change / confirm-email-change below). A direct change here is
+            # refused so the verification can't be bypassed. Clearing the address (new_email is None) has
+            # nothing to verify and still goes direct.
+            if new_email is not None and _email_change_requires_verification(db):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Changing your email requires verification. Request a code sent to the new "
+                           "address from account settings.")
+            # Case-insensitive, so a clash cannot be slipped through by changing only the case. The
+            # previous check compared against str(body.email), which would have matched the literal
+            # string "None" once an address could legitimately be absent.
+            if new_email is not None and email_in_use(db, new_email, exclude_user_id=user.id):
+                raise HTTPException(status_code=400, detail="That email address is already in use.")
+            # An address reserved by a live invitation belongs to whoever was invited — don't let a
+            # different account claim it via an email change (generic message: don't reveal it's invited).
+            if new_email is not None and _email_has_pending_invite(db, new_email):
+                raise HTTPException(status_code=400, detail="That email address is already in use.")
+            # Under email-only login the address IS the sign-in identifier. Clearing it used to be allowed
+            # unconditionally (a username still identified the account) — but that let an admin remove the
+            # last email-resolvable admin's address AFTER the policy switch, reaching the exact total
+            # lockout the switch-time guard prevents. Refuse the clear in that case.
+            if new_email is None and _clearing_email_locks_out_all_admins(db, user):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Your email is the sign-in identifier for this deployment and can't be removed: "
+                           "it would lock every administrator out. Give another admin an email, or change "
+                           "the sign-in method first.")
+            user.email = new_email
+            changes.append("email")
+        if body.sftp_enabled is not None and body.sftp_enabled != user.sftp_enabled:
+            user.sftp_enabled = body.sftp_enabled
+            changes.append("sftp_enabled")
+        if body.sftp_password_auth is not None and body.sftp_password_auth != user.sftp_password_auth:
+            _refuse_sftp_password_for_sso_only(db, user, body.sftp_password_auth, for_owner=True)
+            user.sftp_password_auth = body.sftp_password_auth
+            changes.append("sftp_password_auth")
 
-    if not changes:
-        raise HTTPException(status_code=400, detail="No changes were provided.")
-    # A password change must evict the account's sessions, matching the reset-token path -- a stolen
-    # JWT is indistinguishable from the legitimate one, so it must not outlive the password change
-    # that is the natural response to a suspected compromise. Durable so it holds through a Redis
-    # outage; the caller is forced to re-login, which is the safe default against a token they can't
-    # tell apart from an attacker's.
-    if "password" in changes:
-        _revoke_sessions(db, user_id=user.id, actor_username=user.username)
-        sign_in.spend_sign_ins_under_way(db, user.id)
-    elif sensitive:
-        # The current password was checked and stays: hashed again with the change when it was hashed at a lower
-        # cost than the hasher's, never failing the change (app/core/password_rehash.py).
-        from app.core import password_rehash
-        password_rehash.rehash_upward(db, user, body.current_password)
-    db.commit()
-    db.refresh(user)
-    try:
-        audit_logger.log_action(action="self_account_update", status="success", user=user,
-                                ip_address=get_client_ip(request), details={"fields": changes})
-    except Exception:  # noqa: BLE001
-        pass
-    return UserResponse.model_validate(user)
+        if not changes:
+            raise HTTPException(status_code=400, detail="No changes were provided.")
+        # A password change must evict the account's sessions, matching the reset-token path -- a stolen
+        # JWT is indistinguishable from the legitimate one, so it must not outlive the password change
+        # that is the natural response to a suspected compromise. Durable so it holds through a Redis
+        # outage; the caller is forced to re-login, which is the safe default against a token they can't
+        # tell apart from an attacker's.
+        if "password" in changes:
+            _revoke_sessions(db, user_id=user.id, actor_username=user.username)
+            sign_in.spend_sign_ins_under_way(db, user.id)
+        elif sensitive:
+            # The current password was checked and stays: hashed again with the change when it was hashed at a lower
+            # cost than the hasher's, never failing the change (app/core/password_rehash.py).
+            from app.core import password_rehash
+            password_rehash.rehash_upward(db, user, body.current_password)
+        db.commit()
+        db.refresh(user)
+        try:
+            audit_logger.log_action(action="self_account_update", status="success", user=user,
+                                    ip_address=get_client_ip(request), details={"fields": changes})
+        except Exception:  # noqa: BLE001
+            pass
+        return UserResponse.model_validate(user)
+
+    return await _hash_off_the_loop(_change)
 
 
 # -- Verified self-service email change (request a code, then confirm it) -------
@@ -12772,6 +12835,7 @@ class EmailChangeConfirm(BaseModel):
 async def request_email_change(
     body: EmailChangeRequest,
     request: Request,
+    _a_token: None = Depends(a_token_of_this_vault),
     # The current password's check takes a turn: taken first, holding nothing while it waits.
     _hash_turn: None = Depends(hash_slots.take_for_request),
     current_user: User = Depends(get_current_user),
@@ -13248,6 +13312,7 @@ def _factor_before_another_from_a_session(db, user, request, pending) -> None:
 async def enroll_totp(
     body: TotpEnrollRequest,
     request: Request,
+    _a_token: None = Depends(a_token_of_this_vault),
     # The current password's check takes a turn: taken first, holding nothing while it waits.
     _hash_turn: None = Depends(hash_slots.take_for_request),
     principal=Depends(get_enrolling_principal),
@@ -13280,6 +13345,7 @@ async def enroll_totp(
     # as at the passkey's enrollment on the same hold.
     sign_in.refuse_enrollment_before_the_accounts_factor(db, user, pending)
     if sign_in.provider_proves_an_enrollment(user, pending):
+        hash_slots.let_go()                        # no password is asked for
         sign_in.refuse_a_factor_the_sign_in_could_not_finish(db, user, pending, get_client_ip(request))
     elif pending is None and not sign_in.has_a_password_it_can_type(user):
         # Under Your account such an account is asked for nothing it cannot give: it is told where its
@@ -13316,6 +13382,7 @@ async def enroll_totp(
 async def confirm_totp(
     body: TotpConfirmRequest,
     request: Request,
+    _a_token: None = Depends(a_token_of_this_vault),
     # Ten recovery codes are hashed after the authenticator's code is taken: the turn is taken first,
     # holding nothing while it waits, and kept for all ten.
     _hash_turn: None = Depends(hash_slots.keep_for_request),
@@ -13484,6 +13551,7 @@ async def disable_second_factor(
 @require_step_up("account.second_factor")
 async def regenerate_recovery_codes(
     request: Request,
+    _a_token: None = Depends(a_token_of_this_vault),
     # Ten recovery codes are hashed: the turn is taken first, holding nothing while it waits, and kept for
     # all ten.
     _hash_turn: None = Depends(hash_slots.keep_for_request),
@@ -13920,6 +13988,7 @@ def _passkey_audit(db, user, request, action: str, details: dict, status: str = 
 async def passkey_register_options(
     body: PasskeyRegisterOptionsRequest,
     request: Request,
+    _a_token: None = Depends(a_token_of_this_vault),
     # A first passkey's proof checks the password: its turn is taken first, holding nothing while it waits.
     _hash_turn: None = Depends(hash_slots.take_for_request),
     principal=Depends(get_enrolling_principal),
@@ -13956,6 +14025,7 @@ async def passkey_register_options(
     if pending is None:
         await _hash_off_the_loop(_passkey_first_proof, db, user, request, body.current_password)
     else:
+        hash_slots.let_go()                        # the password was given at the form: none is asked for
         sign_in.refuse_a_factor_the_sign_in_could_not_finish(db, user, pending, get_client_ip(request))
         sign_in.refuse_enrollment_before_the_accounts_factor(db, user, pending)
     existing = _passkeys_of(db, user.id)
@@ -20494,7 +20564,7 @@ async def move_receiver_files_to_main_vault(
         # door's checks, as the file move route reads them.
         drop_password = _vault_credential_fingerprint(db, drop_id)
         main_password = _vault_credential_fingerprint(db, main_id)
-        _admitted(db, current_user)
+        await _hash_off_the_loop(_admitted, db, current_user)
         token = _bearer_credentials(request).credentials
         account = current_user.id
         client_ip = get_client_ip(request)
@@ -23795,7 +23865,9 @@ async def create_vault(
                                    body=raw_body, current_pem=None, new_pem=new_pem)
 
     try:
-        vault = vault_service.create_vault(
+        # A vault's password is hashed: in a thread, with all that makes the vault.
+        vault = await _off_the_loop_if(
+            vault_create.password, vault_service.create_vault,
             vault_id=vault_create.id,
             name=_name,
             owner=current_user,
@@ -24114,7 +24186,7 @@ def _off_the_loop(service) -> _VaultOffTheLoop:
 
 async def _off_the_loop_if(secret, fn, /, *args, **kwargs):
     """``fn(*args, **kwargs)`` in a hashes' thread (_hash_off_the_loop) where ``secret`` came with the request: a file's
-    own password, which is hashed to be checked. With none, nothing is hashed, and it runs here as before."""
+    own password, hashed to be checked, or a new vault's, hashed to be kept. With none, nothing is hashed, and it runs here as before."""
     if secret:
         return await _hash_off_the_loop(fn, *args, **kwargs)
     return fn(*args, **kwargs)
@@ -24706,6 +24778,7 @@ async def change_vault_password(
     vault_id: uuid.UUID,
     password_update: dict,
     request: Request,
+    _a_token: None = Depends(a_token_of_this_vault),
     # The current password is checked, then the new one hashed: the turn is taken first, holding nothing
     # while it waits, and kept for both.
     _hash_turn: None = Depends(hash_slots.keep_for_request),

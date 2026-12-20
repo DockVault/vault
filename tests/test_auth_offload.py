@@ -14,6 +14,7 @@ what bounds the pool; this test pins the cap the ordering relies on. run_offload
 import asyncio
 import contextvars
 import threading
+import time
 
 import pytest
 from fastapi import HTTPException
@@ -266,3 +267,44 @@ def test_fire_offloop_sheds_beyond_the_queue_cap():
     delta, fired = run_coroutine(run())
     assert delta == 1 and fired == 0, (
         f"side effect not shed at the queue cap: dropped_delta={delta}, fired={fired}")
+
+
+def test_a_side_effect_fired_from_a_thread_goes_to_the_servers_loop_not_inline(monkeypatch):
+    """A sign-in finishes in a thread, where _fire_offloop found no loop and published to the live feed itself: a
+    stalled publish held the sign-in. The server's loop queues it, in the same bounds as one fired on it."""
+    import app.api.api_server as S
+    from app.core import hash_slots
+    ran, held = [], threading.Event()
+    monkeypatch.setattr(hash_slots, "_server_loop", None)
+
+    def stalled(n):
+        held.wait(10)
+        ran.append((n, threading.get_ident()))
+
+    async def scene():
+        S._offloop_sem = None                      # bind a fresh semaphore on this loop
+        S._BG_TASKS.clear()
+        hash_slots.serving()
+        began = time.monotonic()
+        fired_in = await run_offloaded(lambda: S._fire_offloop(stalled, 1) or threading.get_ident())
+        took = time.monotonic() - began
+        assert ran == []
+        held.set()
+        for _ in range(1000):
+            if ran and not S._BG_TASKS:
+                break
+            await asyncio.sleep(0.01)
+        return fired_in, took
+
+    fired_in, took = run_coroutine(scene())
+    assert took < 5
+    assert [n for n, _ in ran] == [1] and ran[0][1] not in (fired_in, threading.get_ident())
+
+
+def test_a_side_effect_with_no_server_running_runs_inline(monkeypatch):
+    import app.api.api_server as S
+    from app.core import hash_slots
+    monkeypatch.setattr(hash_slots, "_server_loop", None)
+    ran = []
+    S._fire_offloop(ran.append, 1)
+    assert ran == [1]

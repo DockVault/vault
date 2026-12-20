@@ -10,6 +10,7 @@ right words (app/core/hash_slots.py, app/api/api_server.py).
   * the semaphore's refusal is that answer too, no longer its own sentence.
 """
 import json
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -114,6 +115,25 @@ def test_a_busy_not_answered_by_the_app_still_says_the_vaults_words():
     assert hash_slots.BUSY_WORDS == server.BUSY_TRY_AGAIN
 
 
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_what_was_not_a_turn_is_said_as_what_it_was(wrapped, capsys):
+    """A sign-in that got no place, a check that got no thread: the log said a hash got no turn, and an operator
+    looked at the memory."""
+    server = _server()
+    from fastapi import HTTPException
+    from app.core import hash_slots
+    busy = hash_slots.Busy("no place for a sign-in came within the wait; 8 at once")
+    if wrapped:
+        error = HTTPException(status_code=500, detail="Failed")
+        error.__cause__ = busy
+        assert server._what_ran_out_beneath(error) == busy.short_of
+        return
+    assert _answer(server._no_turn_handler, "/auth/login", busy)[0] == 503
+    said = capsys.readouterr().out
+    assert "busy: no place for a sign-in came within the wait; 8 at once (POST /auth/login)" in said
+    assert "password hash" not in said
+
+
 def test_a_burst_answered_busy_is_one_line_now_and_then_with_how_many_more(monkeypatch, capsys):
     """Thirty people answered busy about forty times a second: a line each filled the log. One line for each thing
     waited for, at most every _BUSY_LOG_SECONDS, and the next says how many more were answered so meanwhile."""
@@ -166,8 +186,9 @@ def test_a_sign_in_place_that_did_not_come_is_the_same_busy_answer(monkeypatch):
 
     async def run():
         monkeypatch.setattr(ao, "_auth_slots", asyncio.Semaphore(0))
-        with pytest.raises(hash_slots.Busy):
+        with pytest.raises(hash_slots.Busy) as refused:
             await ao.auth_offload_slot().__anext__()
+        assert refused.value.short_of == "no place for a sign-in came within the wait; 8 at once"
 
     run_coroutine(run())
 
@@ -177,7 +198,7 @@ def test_a_sign_in_place_that_did_not_come_is_the_same_busy_answer(monkeypatch):
 # A route that always hashes takes its turn before its database session; one that hashes again after it has spent
 # something (a code, a receipt) keeps it to the end. The routes that hash only sometimes hand the hash to a thread.
 _ALWAYS_HASHING = [
-    ("second_factor_step_up", "keep_for_request"), ("update_own_account", "keep_for_request"),
+    ("second_factor_step_up", "keep_for_request"), ("update_own_account", "keep_a_turn_for_a_password"),
     ("confirm_totp", "keep_for_request"), ("regenerate_recovery_codes", "keep_for_request"),
     ("change_vault_password", "keep_for_request"), ("request_email_change", "take_for_request"),
     ("enroll_totp", "take_for_request"), ("passkey_register_options", "take_for_request"),
@@ -196,6 +217,53 @@ def test_a_route_that_always_hashes_takes_its_turn_before_any_connection(endpoin
         assert dependency in names, (endpoint, names)
         querying = [n for n in names if n in _RESOLVERS_THAT_QUERY]
         assert querying and all(names.index(dependency) < names.index(n) for n in querying), (endpoint, names)
+        assert names.index("a_token_of_this_vault") < names.index(dependency), (endpoint, names)
+
+
+def test_a_request_with_no_token_of_this_vault_is_refused_before_it_waits_for_a_turn():
+    """One who is not signed in takes no turn from those who are."""
+    from fastapi import HTTPException
+    from app.core.security import create_access_token
+    server = _server()
+
+    def ask(token):
+        return run_coroutine(server.a_token_of_this_vault(SimpleNamespace(credentials=token)))
+
+    with pytest.raises(HTTPException) as refused:
+        ask("not a token")
+    assert (refused.value.status_code, refused.value.detail) == (401, "Invalid authentication credentials")
+    assert "WWW-Authenticate" in refused.value.headers and "Clear-Site-Data" in refused.value.headers
+    assert ask(create_access_token({"sub": "someone", "username": "alice"})) is None
+
+
+@pytest.mark.parametrize("change, takes", [
+    ({"sftp_enabled": False}, False), ({"email": None}, False),
+    ({"current_password": "the password", "new_password": "another password"}, True),
+])
+def test_a_change_of_ones_own_account_waits_for_a_turn_only_with_a_password_to_check(change, takes, monkeypatch):
+    server = _server()
+    from app.core import hash_slots as H
+    turns = H._Turns(1, None)
+    monkeypatch.setattr(H, "_turns", turns)
+
+    async def run():
+        dependency = server.keep_a_turn_for_a_password(server.SelfUpdate(**change))
+        await dependency.__anext__()
+        free = turns.try_take()
+        if free is not None:
+            turns.give_back(free)
+        hashed = (await H.off_the_loop(_hash_on_a_turn, H)) if takes else None
+        with pytest.raises(StopAsyncIteration):
+            await dependency.__anext__()
+        return free, hashed
+
+    assert run_coroutine(run()) == ((None, "hashed") if takes else (0, None))
+    assert turns.try_take() == 0
+
+
+def _hash_on_a_turn(H):
+    with H.turn(wait=0):
+        return "hashed"
 
 
 @pytest.fixture
@@ -223,8 +291,11 @@ def step_up(monkeypatch):
                         lambda db, u, action: ({"must_enroll": False, "otp": True, "password": True}, True))
     monkeypatch.setattr(server, "_sf_step_up_methods", lambda db, u, req, has, action=None: ["recovery"])
     monkeypatch.setattr(server, "_current_session_hash", lambda request: "the session")
-    monkeypatch.setattr(sf, "check_second_factor", lambda db, **kw: spent.append(kw["code"]) or True)
-    monkeypatch.setattr(sf, "issue_step_up_receipt", lambda db, **kw: "the receipt")
+    where = []
+    monkeypatch.setattr(sf, "check_second_factor",
+                        lambda db, **kw: where.append(threading.get_ident()) or spent.append(kw["code"]) or True)
+    monkeypatch.setattr(sf, "issue_step_up_receipt",
+                        lambda db, **kw: where.append((threading.get_ident(), H.on_the_servers_loop())) or "the receipt")
     monkeypatch.setattr(H, "_turns", H._Turns(1, None))
     monkeypatch.setattr(H, "_server_loop", None)
     token = create_access_token({"sub": str(user.id), "username": user.username})
@@ -251,17 +322,18 @@ def step_up(monkeypatch):
 
         return run_coroutine(go(), timeout=60)
 
-    return SimpleNamespace(H=H, post=post, spent=spent)
+    return SimpleNamespace(H=H, post=post, spent=spent, where=where)
 
 
 def test_a_step_up_waits_for_its_turn_and_then_never_answers_busy_after_its_code(step_up):
-    import threading
     turns = step_up.H.turns()
     index = turns.try_take()
     threading.Timer(0.5, turns.give_back, args=(index,)).start()
     status, body = step_up.post()
     assert (status, body) == (200, {"receipt": "the receipt"})
     assert step_up.spent == ["AAAA-BBBB"]
+    [checked, (issued, on_the_loop)] = step_up.where
+    assert checked == issued and not on_the_loop, "the receipt is written where no connection is waited for"
 
 
 def test_a_step_up_with_no_turn_within_its_wait_is_busy_before_it_spends_its_code(step_up, monkeypatch):

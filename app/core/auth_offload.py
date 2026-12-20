@@ -59,7 +59,7 @@ async def auth_offload_slot():
     except asyncio.TimeoutError:
         # 503 with Retry-After, in the vault's words, and in the sign-in's on a sign-in (the handler in
         # app/api/api_server.py), as a password hash that got no turn is answered.
-        raise hash_slots.Busy()
+        raise hash_slots.Busy(f"no place for a sign-in came within the wait; {AUTH_OFFLOAD_LIMIT} at once")
     try:
         yield
     finally:

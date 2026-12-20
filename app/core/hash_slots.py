@@ -10,16 +10,22 @@ may use leaves room for:
 The memory limit is the container's (cgroup v2 ``memory.max``, cgroup v1 ``memory.limit_in_bytes``) or, where it has
 none or one above the host's memory, what the host had free as the vault started plus what the vault used then
 (app/core/memory_limit.py). It is read once, at the first hash of the process (the start: the sign-in stand-ins are
-made then), and the log says it with the count. Measured on a vault limited to 336 MiB: two sign-ins at once took it
-to 331-335 MiB, and four got the web server ended by the system three times in three minutes; it rests at 198-202
-MiB with the SFTP server beside it. So a container that may use 336 MiB hashes one at a time, 512 MiB four at once,
-768 MiB and more eight. Below about LEAST_TO_SIGN_IN_BYTES (the vault at rest and one hash) even one hash may get the web server
-ended; the start's line and the busy line say so.
+made then; the web server, the SFTP server and the administration each read their own), and the log says it with the
+count. Measured on a vault limited to 336 MiB: two sign-ins at once took it to 331-335 MiB, and four got the web
+server ended by the system three times in three minutes; it rests at 198-202 MiB with the SFTP server beside it. So
+a container that may use 336 MiB hashes one at a time, 512 MiB four at once, 768 MiB and more eight. Below about
+LEAST_TO_SIGN_IN_BYTES (the vault at rest and one hash) even one hash may get the web server ended; the start's line
+and the busy line say so.
 
 The web server, the SFTP server and the administration's own process run in one container and share its memory, so
 they share the turns: each turn is an exclusive lock (flock) on a file of its own in a directory in the temporary
 directory, which a process holds while its hash runs and the system lets go of if the process ends. Where those
 files cannot be used (no fcntl, a directory another user owns), each process counts its own.
+
+Turns are given in the order they were asked for within a process, threads and requests in one line (_Turns), so a
+stream of vault passwords never keeps a sign-in waiting behind those that came after it. Between the processes there
+is no such line: a process that has taken the same turn IN_A_ROW times running leaves it free for a moment
+(LEFT_FREE_SECONDS), in which another one that waits finds it.
 
 Waiting is short and holds nothing:
 
@@ -29,7 +35,8 @@ Waiting is short and holds nothing:
     the request ends (a request that hashes again after it has spent something, a step-up's code, so that a later
     hash of it is never refused);
   * a route that hashes only sometimes (a link's password, an administrator's edit) hands its hash to a thread of
-    its own (off_the_loop), where it waits at most THREAD_WAIT_SECONDS;
+    its own (off_the_loop), where it waits at most THREAD_WAIT_SECONDS. So many run or wait at once at most
+    (HAND_OFFS_AT_MOST): such a request holds a database connection, and one more is refused at once;
   * a hash run on the server's event loop never waits for a turn once the server serves requests (the loop answers
     every one of them): with none free it is refused at once. No route hashes there now; a hash that ever does is
     refused, not waited for. Before then (a web server's start, which makes the first administrator on the loop) it
@@ -40,6 +47,7 @@ Waiting is short and holds nothing:
 and a hash that gets no turn raises Busy: a 503 with Retry-After, in the vault's words (the sign-in's on a sign-in).
 """
 import asyncio
+import collections
 import contextvars
 import os
 import stat
@@ -64,15 +72,21 @@ REQUEST_WAIT_SECONDS = 10.0
 THREAD_WAIT_SECONDS = 10.0
 RETRY_AFTER_SECONDS = 5
 _POLL_SECONDS = 0.02
+# A process that took the same turn this many times running, others of its own waiting behind each, leaves it free for
+# this long: longer than the pause between two looks of another process that waits for it.
+IN_A_ROW = 4
+LEFT_FREE_SECONDS = _POLL_SECONDS * 1.25
 
 BUSY_WORDS = "The vault is busy with this right now. Try again in a moment."
 
 
 class Busy(HTTPException):
     """No turn came within the wait: 503 with Retry-After. A sign-in route says it in the sign-in's words (the
-    handler in app/api/api_server.py)."""
+    handler in app/api/api_server.py). ``short_of`` says for the log what else it was that did not come, where it was
+    not a turn."""
 
-    def __init__(self):
+    def __init__(self, short_of: Optional[str] = None):
+        self.short_of = short_of
         super().__init__(status_code=503, detail=BUSY_WORDS, headers={"Retry-After": str(RETRY_AFTER_SECONDS)})
 
 
@@ -109,9 +123,20 @@ def _shared_directory() -> Optional[str]:
     return path
 
 
+class _Waiter:
+    """One that waits for a turn: a thread, or a request on an event loop. ``wake`` tells it to look again."""
+
+    __slots__ = ("wake",)
+
+    def __init__(self, wake):
+        self.wake = wake
+
+
 class _Turns:
     """The container's turns as this process takes them: an index is held by at most one thread of this process,
-    and, through its lock file, by at most one process of the container."""
+    and, through its lock file, by at most one process of the container. Those of this process that wait stand in one
+    line: only the first of it looks for a free turn, and is woken as this process gives one back; another process's
+    is seen at its next look."""
 
     def __init__(self, count: int, directory: Optional[str], limit: Optional[int] = None, own: bool = False):
         self.count = count
@@ -119,9 +144,10 @@ class _Turns:
         self.limit = limit                         # the memory the count was made for (None: not read)
         self.own = own                             # whether that is its container's own limit
         self._lock = threading.Lock()
-        self._given_back = threading.Condition(self._lock)
+        self._line = collections.deque()           # the _Waiters, the one that came first at its head
         self._held = set()
         self._files = {}
+        self._running = {}                         # index -> (times taken running, when last given back)
         self._pid = os.getpid()
 
     def _file(self, index: int) -> Optional[int]:
@@ -135,14 +161,26 @@ class _Turns:
             self._files[index] = fd
         return fd
 
+    def _this_process(self) -> None:
+        """A forked child: the parent's turns are not its own, nor those that wait in it. Under self._lock."""
+        if os.getpid() != self._pid:
+            self._held, self._files, self._running, self._pid = set(), {}, {}, os.getpid()
+            self._line.clear()
+
     def _try(self) -> Optional[int]:
-        """A free index, held from now on, or None. Under self._lock."""
-        if os.getpid() != self._pid:               # a forked child: the parent's turns are not its own
-            self._held, self._files, self._pid = set(), {}, os.getpid()
-        for index in range(self.count):
+        """A free index, held from now on, or None. Under self._lock. The first turn is looked at last: it is the only
+        one the SFTP server takes beside a web server that has several (at_most_one_unless_its_own_limit)."""
+        self._this_process()
+        now = time.monotonic()
+        for index in reversed(range(self.count)):
             if index in self._held:
                 continue
+            times, given = self._running.get(index, (0, 0.0))
+            if now - given >= LEFT_FREE_SECONDS:
+                times = 0                          # it stood free for a moment: anyone could take it
             if self.directory is not None:
+                if times >= IN_A_ROW:
+                    continue                       # left to another process for a moment
                 import fcntl
                 fd = self._file(index)
                 if fd is None:
@@ -152,26 +190,90 @@ class _Turns:
                 except OSError:
                     continue                       # another process holds it
             self._held.add(index)
+            self._running[index] = (times + 1, now)
             return index
         return None
 
+    def _wake_the_first(self) -> None:
+        """Under self._lock."""
+        if self._line:
+            try:
+                self._line[0].wake()
+            except RuntimeError:                   # its event loop has ended, and nothing waits there any more
+                pass
+
     def try_take(self) -> Optional[int]:
+        """One free at once, or None: also while others wait, whose turn it then is."""
         with self._lock:
-            return self._try()
+            self._this_process()
+            return None if self._line else self._try()
+
+    def join(self, wake) -> _Waiter:
+        """Stand at the end of the line. Leave it (``leave``) whatever happens."""
+        waiter = _Waiter(wake)
+        with self._lock:
+            self._this_process()
+            self._line.append(waiter)
+        return waiter
+
+    def look(self, waiter: _Waiter) -> Optional[int]:
+        """A free index for the first in the line, who then leaves it; None for everyone else, or with none free."""
+        with self._lock:
+            if not self._line or self._line[0] is not waiter:
+                return None
+            index = self._try()
+            if index is not None:
+                self._line.popleft()
+                self._wake_the_first()
+            return index
+
+    def leave(self, waiter: _Waiter) -> None:
+        with self._lock:
+            if waiter in self._line:
+                first = self._line[0] is waiter
+                self._line.remove(waiter)
+                if first:
+                    self._wake_the_first()
 
     def take(self, wait: Optional[float]) -> int:
-        """An index, waiting at most ``wait`` seconds (None: as long as it takes); Busy when none came."""
+        """An index for a thread, waiting at most ``wait`` seconds (None: as long as it takes); Busy when none came."""
         deadline = None if wait is None else time.monotonic() + wait
-        with self._lock:
+        woken = threading.Event()
+        waiter = self.join(woken.set)
+        try:
             while True:
-                index = self._try()
+                woken.clear()
+                index = self.look(waiter)
                 if index is not None:
                     return index
                 left = _POLL_SECONDS if deadline is None else min(_POLL_SECONDS, deadline - time.monotonic())
                 if left <= 0:
                     raise Busy()
-                # Woken at once when this process gives one back; another process's is seen at the next look.
-                self._given_back.wait(left)
+                woken.wait(left)
+        finally:
+            self.leave(waiter)
+
+    async def take_on_the_loop(self, wait: float) -> int:
+        """``take`` for a request on its event loop: it holds no thread while it waits."""
+        deadline = time.monotonic() + wait
+        loop = asyncio.get_running_loop()
+        woken = asyncio.Event()
+        waiter = self.join(lambda: loop.call_soon_threadsafe(woken.set))
+        try:
+            while True:
+                woken.clear()
+                index = self.look(waiter)
+                if index is not None:
+                    return index
+                left = min(_POLL_SECONDS, deadline - time.monotonic())
+                if left <= 0:
+                    raise Busy()
+                try:
+                    await asyncio.wait_for(woken.wait(), left)
+                except asyncio.TimeoutError:
+                    pass
+        finally:
+            self.leave(waiter)
 
     def give_back(self, index: int) -> None:
         with self._lock:
@@ -184,7 +286,8 @@ class _Turns:
                 except OSError:
                     pass
             self._held.discard(index)
-            self._given_back.notify()
+            self._running[index] = (self._running.get(index, (0, 0.0))[0], time.monotonic())
+            self._wake_the_first()
 
 
 _turns: Optional[_Turns] = None
@@ -235,6 +338,11 @@ class Turn:
         self._done = False
         self._once = once
 
+    def live(self) -> bool:
+        """Whether a hash that begins now would run on it."""
+        with self._lock:
+            return not self._closing
+
     def ride(self) -> bool:
         with self._lock:
             if self._closing:
@@ -284,6 +392,11 @@ def serving() -> None:
         _server_loop = None
 
 
+def servers_loop():
+    """The event loop of this process's server once it serves requests, or None."""
+    return _server_loop
+
+
 def on_the_servers_loop() -> bool:
     """Whether this runs on the event loop of a server that serves requests: the loop every request needs, which
     must never wait. Any other loop (a thread's own asyncio.run) and every thread wait as before."""
@@ -297,9 +410,9 @@ def on_the_servers_loop() -> bool:
 
 class turn:
     """``with hash_slots.turn():`` around a memory-hard hash. Rides the turn its context holds; else takes one: on
-    the event loop of a server that serves only if one is free now, elsewhere waiting at most ``wait`` seconds (THREAD_WAIT_SECONDS; None:
-    as long as it takes, for the stand-ins made at the start). Raises Busy when none came. A hash nested in it runs
-    on the same turn."""
+    the event loop of a server that serves only if one is free now, elsewhere waiting at most ``wait`` seconds
+    (THREAD_WAIT_SECONDS; None: as long as it takes, for the stand-ins made at the start; 0: only one free at once).
+    Raises Busy when none came. A hash nested in it runs on the same turn."""
 
     def __init__(self, wait=_THREAD_WAIT):
         self._wait = THREAD_WAIT_SECONDS if wait is _THREAD_WAIT else wait
@@ -337,15 +450,7 @@ class turn:
 
 async def _a_turn_for_the_request(once: bool) -> Turn:
     owner = turns()
-    deadline = time.monotonic() + REQUEST_WAIT_SECONDS
-    while True:
-        index = owner.try_take()
-        if index is not None:
-            break
-        if time.monotonic() >= deadline:
-            raise Busy()
-        await asyncio.sleep(_POLL_SECONDS)
-    held = Turn(owner, index, once=once)
+    held = Turn(owner, await owner.take_on_the_loop(REQUEST_WAIT_SECONDS), once=once)
     _held.set(held)
     return held
 
@@ -374,34 +479,73 @@ async def keep_for_request():
         held.release()
 
 
+def let_go() -> None:
+    """For a route that took its turn first and finds that it has nothing to hash: the turn is given back now, not at
+    the request's end. A hash that runs after all takes a turn of its own."""
+    held = _held.get()
+    if held is not None:
+        held.release()
+
+
 # ---- a hash handed to a thread -------------------------------------------------------------------------------------
 
 # Threads of their own, so that a hash handed off never waits behind the event loop's shared threads, where a
 # synchronous route may wait up to the pool's timeout for a database connection the handing request holds. A thread
-# here waits only for a turn (THREAD_WAIT_SECONDS) and runs the hash, with the request's session where it reads.
+# here waits only for a turn (THREAD_WAIT_SECONDS), or for a connection as any thread does, and runs the hash, with the
+# request's session where it reads. A request that holds its turn already has threads of its own, one for each turn
+# there can be: behind threads that wait for the very turn it holds it would wait for them, and they for it.
 HAND_OFF_THREADS = 2 * MOST
+# How many hand-offs without a turn of their own run or wait for a thread at once. Each holds a database connection
+# (its request read the account first), of the 38 the shipped setup's pool opens (app/core/database.py): past this,
+# one is refused at once, as busy, before it checks anything.
+HAND_OFFS_AT_MOST = HAND_OFF_THREADS + MOST
 _hand_offs = None
+_hand_offs_with_a_turn = None
+_handed = 0
 _hand_offs_lock = threading.Lock()
 
 
-def _hand_off_pool():
-    global _hand_offs
-    if _hand_offs is None:
+def _hand_off_pools():
+    global _hand_offs, _hand_offs_with_a_turn
+    if _hand_offs_with_a_turn is None:
         with _hand_offs_lock:
-            if _hand_offs is None:
+            if _hand_offs_with_a_turn is None:
                 from concurrent.futures import ThreadPoolExecutor
                 _hand_offs = ThreadPoolExecutor(max_workers=HAND_OFF_THREADS, thread_name_prefix="hash-hand-off")
-    return _hand_offs
+                _hand_offs_with_a_turn = ThreadPoolExecutor(max_workers=MOST, thread_name_prefix="hash-hand-off-turn")
+    return _hand_offs, _hand_offs_with_a_turn
+
+
+def _one_fewer(_done) -> None:
+    global _handed
+    with _hand_offs_lock:
+        _handed -= 1
 
 
 async def off_the_loop(fn, /, *args, **kwargs):
-    """``fn(*args, **kwargs)`` in a thread of the hand-off pool with the caller's context variables (the request's
+    """``fn(*args, **kwargs)`` in a thread of the hand-off pools with the caller's context variables (the request's
     turn, a vault's passcode): a hash in it waits for its turn there, at most THREAD_WAIT_SECONDS, never on the
-    event loop. Its errors are raised here."""
+    event loop. Its errors are raised here. Raises Busy at once, ``fn`` not run, when HAND_OFFS_AT_MOST others run or
+    wait; never for a request that holds its turn."""
     import functools
+    global _handed
     context = contextvars.copy_context()
-    return await asyncio.get_running_loop().run_in_executor(
-        _hand_off_pool(), functools.partial(context.run, fn, *args, **kwargs))
+    work = functools.partial(context.run, fn, *args, **kwargs)
+    without, with_a_turn = _hand_off_pools()
+    held = _held.get()
+    if held is not None and held.live():
+        return await asyncio.wrap_future(with_a_turn.submit(work))
+    with _hand_offs_lock:
+        if _handed >= HAND_OFFS_AT_MOST:
+            raise Busy(f"{HAND_OFFS_AT_MOST} password hashes already ran or waited for a thread")
+        _handed += 1
+    try:
+        running = without.submit(work)
+    except BaseException:
+        _one_fewer(None)
+        raise
+    running.add_done_callback(_one_fewer)      # also for one whose request ended before a thread took it
+    return await asyncio.wrap_future(running)
 
 
 # ---- a second server in the container ------------------------------------------------------------------------------
@@ -410,7 +554,7 @@ def at_most_one_unless_its_own_limit() -> None:
     """For the SFTP server, which runs beside the web server: at most one hash at once unless the memory was counted
     from its container's own limit. Counted from what the host had free, the web container's turns and the SFTP
     container's (the split layout) would each count the same free memory; in one container the SFTP server then
-    takes only the first turn, which the web server shares."""
+    takes only the first turn, which the web server shares and looks at last."""
     counted = turns()
     if not counted.own and counted.count > 1:
         counted.count = 1
