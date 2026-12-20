@@ -366,15 +366,27 @@ With no limit, 25 at once all got in (the vault's peak 460 and 651 MB). The vaul
 its memory.
 
 **So password hashes take turns, as many at once as the container's memory leaves room for.** The vault reads what
-its container may use (cgroup v2 `memory.max`, or v1's `memory.limit_in_bytes`; the host's memory when there is no
-limit, or when the limit is larger), keeps 256 MiB for the vault at rest, and lets one hash run for each 64 MiB of
-the rest: at least one, at most eight. There is no setting: give the container more memory and it takes more turns.
+it may use once, at its start, keeps 256 MiB for the vault at rest, and lets one hash run for each 64 MiB of the
+rest: at least one, at most eight. What it may use is its container's limit (cgroup v2 `memory.max`, or v1's
+`memory.limit_in_bytes`). With no limit, or one larger than the host's memory, the host's memory is shared with the
+database, the cache and the system, so it is what the host had free as the vault started (`MemAvailable` in
+`/proc/meminfo`) plus what the vault used then (its cgroup's memory less the file cache): on a 512 MiB server with no
+limits, about 400 MiB rather than 512. There is no setting: give the container more memory and it takes more turns.
+The start's log says the figure, how it was found and the turns, for example `Password hashes: 1 at once for the 336
+MiB this vault may use, counted from its container's limit`.
 
 | The container may use | Hashes at once |
 |---|---|
 | up to 383 MiB | 1 |
 | 512 MiB | 4 |
 | 768 MiB and more | 8 |
+
+**A vault needs about 270 MiB to sign anyone in**: about 200 MiB at rest (the web server and the SFTP server of the
+one-container vault) and one hash. Below that even one sign-in may get its web server ended: on a vault limited to
+240 MiB the administrator could not sign in, and the web server was ended 28 times in five minutes. Then the start's
+line ends `... 240 MiB this vault may use, less than the about 270 MiB a vault needs to sign anyone in, counted from
+its container's limit. A sign-in may get the web server ended by the system`, and each busy line for a hash says the
+same, so an operator sees why.
 
 Every place the vault hashes or checks a password takes a turn (`app/core/hash_slots.py`): sign-ins on the web and
 over SFTP, a device's credential, temporary credentials and their passcodes, vault passwords, new accounts and
@@ -388,12 +400,21 @@ share the turns (a lock file each, in the container's temporary folder, made for
   with this right now. Try again in a moment.").
 - A hash in a thread of its own waits at most 10 seconds for a turn, then answers the same `503`. A hash on the
   event loop never waits: with no turn free it is answered busy at once.
+- Signing in (the password, the second step, a first sign-in through a provider, which makes the account), signing
+  up, accepting an invitation, a temporary credential, and opening a vault with its password or a temporary
+  credential's passcode hash in a thread, never on the event loop, so they wait for a turn rather than being answered
+  busy at once, and other requests are answered meanwhile. Some routes still check a password on the event loop:
+  changing a vault's or one's own password or email, an administrator's edit of an account, a reset link, the second
+  factor's enrolment and its recovery codes, the step-up, creating and opening a protected note, file or upload link,
+  a device's grant, a passkey's first proof, and downloading or previewing a file with its own password. They are
+  rarer, and they move in a later release.
 - A password check that got no turn is busy, never a wrong password: nothing was checked, and nothing is counted
   against the account. An SFTP sign-in that got none is refused (SFTP has no busy answer) and the log says why.
 
 Measured again on the same 336 MiB vault, with people signing in through the API at the same moment (each trying
 again after a busy answer's `Retry-After`, or two seconds after a refused connection, for up to four minutes), then
-loading six of a dashboard's requests:
+loading six of a dashboard's requests. This is the only size measured, and only with API clients, not browsers: a
+browser also loads the web app's files, and the turns at 512 MiB and above follow the rule above, not a measurement.
 
 | At once | Before: signed in | Before: web server ended | After: signed in | After: all in within | After: peak |
 |---|---|---|---|---|---|
