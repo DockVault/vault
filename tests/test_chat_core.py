@@ -878,6 +878,24 @@ def test_a_main_vault_is_recorded_where_it_is_made_whoever_made_it(room):
                                             (w.ada, str(dv.find(_db(w), w.ada).vault_id), {})], key=str)
 
 
+def test_the_main_vault_route_records_a_vault_it_makes_once_and_nothing_after(room):
+    """GET /vaults/default: the vault it makes is recorded once, by the commit that makes it, and asking again
+    records nothing; the row has the address the request came from. Mutation: the route writing its own row as well,
+    or the row taken out of the commit: caught."""
+    from types import SimpleNamespace
+    from app.api import default_vault_router as dr
+    w = room
+    request = SimpleNamespace(headers={}, client=SimpleNamespace(host="192.0.2.10"), url=SimpleNamespace(path="/"),
+                              method="GET", state=SimpleNamespace())
+    for _ in range(2):
+        with _db(w) as db:
+            out = dr.get_default_vault(request=request, current_user=_me(db, w.cy), db=db)
+            assert out["available"]
+    rows = [(r["user_id"], r["resource_id"], r["details"], r["ip_address"])
+            for r in _rows(w, "audit_logs", action="default_vault_created")]
+    assert rows == [(w.cy, out["vault_id"], {}, "192.0.2.10")]
+
+
 def test_delivery_runs_in_workers_of_its_own(monkeypatch):
     import threading
     seen = []
