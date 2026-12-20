@@ -8,6 +8,10 @@ from playwright.sync_api import Page, expect
 from _settings_ui import close_drawer, is_phone, leave_settings, open_drawer, open_settings_page, settings_item
 from conftest import ApiClient, unique
 
+# The file each vault of these tests holds. Its row is looked for by name: where a person's one vault is their main
+# vault (the personal profile), it also lists its Shared folder.
+LONG_NAME = "a-rather-long-file-name-for-the-width-pass.txt"
+
 pytestmark = pytest.mark.ui
 
 WIDTHS = {"phone": (390, 844), "tablet": (768, 1024), "small-laptop": (1024, 768)}
@@ -80,7 +84,7 @@ def people(admin):
     u = admin.create_user(role="user")
     ca = ApiClient(); ca.login(a["_username"], a["_password"])
     v = ca.create_vault(name=unique("Wide"))
-    ca.post(f"/vaults/{v['id']}/files", files=[("files", ("a-rather-long-file-name-for-the-width-pass.txt", b"x", "text/plain"))])
+    ca.post(f"/vaults/{v['id']}/files", files=[("files", (LONG_NAME, b"x", "text/plain"))])
     try:
         yield a, u, v
     finally:
@@ -104,7 +108,7 @@ def test_an_administrators_sections_fit_the_screen(page: Page, people, skin, wid
     _go(page, "vaults")
     page.click(f'.open-vault-btn[data-vault-id="{v["id"]}"]')
     expect(page.locator("#vault-view-section")).to_be_visible(timeout=15000)
-    expect(page.locator("#vault-files-table-body tr")).to_have_count(1, timeout=15000)
+    expect(page.locator(f"#vault-files-table-body tr:has-text('{LONG_NAME}')")).to_have_count(1, timeout=15000)
     page.wait_for_timeout(500)
     for view in ("table", "grid"):
         page.click(f'[data-files-view="{view}"]')
@@ -229,7 +233,7 @@ def test_the_new_dialogs_stay_on_screen_at_every_width(page: Page, people, skin,
     _go(page, "vaults")
     page.click(f'.open-vault-btn[data-vault-id="{v["id"]}"]')
     expect(page.locator("#vault-view-section")).to_be_visible(timeout=15000)
-    expect(page.locator("#vault-files-table-body tr")).to_have_count(1, timeout=15000)
+    expect(page.locator(f"#vault-files-table-body tr:has-text('{LONG_NAME}')")).to_have_count(1, timeout=15000)
     page.evaluate("() => openMoveToVaultModal()")
     expect(page.locator("#move-to-vault-modal.active")).to_be_visible(timeout=10000)
     ok, box = _dialog_box_fits(page, "move-to-vault-modal", size[0])

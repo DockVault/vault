@@ -28,7 +28,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from _chat_settings_live import put_chat_setting
-from conftest import ApiClient, BASE_URL, unique
+from conftest import ApiClient, BASE_URL, personal, unique
 
 pytestmark = pytest.mark.ui
 
@@ -153,7 +153,8 @@ def test_the_keyboard_the_card_and_message(page: Page, people, errors):
     _login(page, ada_u["_username"], ada_u["_password"])
     box = page.locator(BOX)
     expect(box).to_be_visible(timeout=10000)
-    expect(box).to_have_attribute("placeholder", "Search people and channels")
+    # Under the personal profile there are no rooms, and so no channels to search.
+    expect(box).to_have_attribute("placeholder", "Search people" if personal() else "Search people and channels")
     expect(page.locator(".topsearch-key")).to_have_text("Ctrl+K")
     # Ctrl+K puts the cursor in the box.
     page.evaluate("() => document.activeElement && document.activeElement.blur()")

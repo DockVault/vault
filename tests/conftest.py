@@ -1297,7 +1297,10 @@ PERSONAL_SKIPS = {
         CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_room_channel_files.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_rooms.py": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_search.py::test_a_channel_found_opens_its_room_on_it": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_search.py::test_call_opens_the_conversation_and_rings": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_search.py::test_on_a_phone_the_box_opens_across_the_top_bar": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_search.py::test_someone_from_outside_is_offered_their_rooms_channels_only": CALLS_AND_ROOMS_PINNED,
     "tests/test_api_search.py::test_a_member_finds_the_channels_of_their_room_and_no_one_else_does":
         CALLS_AND_ROOMS_PINNED,
     "tests/test_api_search.py::test_a_person_from_outside_finds_their_rooms_channels_only": CALLS_AND_ROOMS_PINNED,
