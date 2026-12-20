@@ -11672,6 +11672,15 @@ async def grant_device_vault_endpoint(
     # row's write lock (last committer wins) and any credentials it killed stay killed — a
     # reactivated grant simply carries no live cred until the next mint, which is the intended
     # re-grant behaviour; no device-row lock is needed here (the mint reads a committed grant state).
+    # The vault's row first, FOR KEY SHARE and read fresh: the deletion of an ended upload link's emptied vault locks
+    # it FOR UPDATE, asks under that lock whether a grant of the owner's device keeps it, then deletes it with its
+    # grants (app/core/emptied_link_vaults.py). A grant made first is seen there and keeps the vault; one asked for
+    # after waits for the deletion and finds no vault. Without the lock a re-grant could reactivate the row of a grant
+    # the deletion had already asked about, and the vault went with the grant just answered as made.
+    vault = (db.query(Vault).populate_existing().with_for_update(read=True, key_share=True)
+             .filter(Vault.id == vault.id).first())
+    if vault is None or not vault.is_active:
+        raise HTTPException(status_code=404, detail="Vault not found or not accessible")
     grant = db.query(DeviceGrant).filter(
         DeviceGrant.device_id == device.id,
         DeviceGrant.vault_id == vault.id,

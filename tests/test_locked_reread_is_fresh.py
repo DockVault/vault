@@ -96,7 +96,9 @@ def test_every_locked_vault_reread_refreshes():
     Scanned across the whole application tree rather than one module. An earlier version of this
     rule looked only at the router, and a fourth site in a different file went on comparing a
     pre-lock epoch while its three siblings were being fixed -- the rule was narrower than the
-    problem, which is the least useful kind of guard.
+    problem, which is the least useful kind of guard. For the same reason a lock of any strength
+    counts, with arguments or none (FOR UPDATE, FOR KEY SHARE): a lock taken to see whether the row
+    is still there and active reads a stale row just the same.
     """
     offenders = []
     for path in sorted(APP_DIR.rglob("*.py")):
@@ -104,7 +106,7 @@ def test_every_locked_vault_reread_refreshes():
             continue
         # Collapse so a multi-line query still reads as one expression.
         flat = re.sub(r"\s+", " ", path.read_text(encoding="utf-8"))
-        for q in re.findall(r"db\.query\(Vault\)[^;]{0,160}?with_for_update\(\)", flat):
+        for q in re.findall(r"db\.query\(Vault\)[^;]{0,160}?with_for_update\([^)]*\)", flat):
             if "populate_existing()" not in q:
                 offenders.append(f"{path.relative_to(ROOT)}: {q}")
     assert not offenders, (
@@ -120,7 +122,7 @@ def test_the_rule_above_actually_finds_the_locked_reads():
         if "__pycache__" in str(path):
             continue
         flat = re.sub(r"\s+", " ", path.read_text(encoding="utf-8"))
-        found += len(re.findall(r"db\.query\(Vault\)[^;]{0,160}?with_for_update\(\)", flat))
+        found += len(re.findall(r"db\.query\(Vault\)[^;]{0,160}?with_for_update\([^)]*\)", flat))
     assert found >= 4, f"expected at least four locked vault reads, matched {found}"
 
 

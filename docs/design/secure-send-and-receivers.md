@@ -762,7 +762,12 @@ holds is counted under its row lock (`FOR UPDATE`, read fresh), so a file stored
 copy or a move into it, each of which takes that lock as its row is written) is either counted, keeping the vault,
 or refused, the vault gone (`tests/test_emptied_upload_link_vaults_pg.py`). The link's row is locked next, after
 the vault's (the order an upload's finish takes them in), and its end is checked under that lock, so an extension
-committed meanwhile keeps the link, and one that comes after finds no link. The same conditions are asked first
+committed meanwhile keeps the link, and one that comes after finds no link. A device's grant to the vault
+(`POST /devices/{device_id}/grants`) takes the vault's row `FOR KEY SHARE`, read fresh, before it reads the grant it
+reuses or makes, so a grant made first is seen under the deletion's lock and keeps the vault, and one asked for
+after waits for the deletion and is refused as for a missing vault, rather than reactivating a grant row the
+deletion has already asked about (`tests/test_device_grant_as_an_emptied_link_vault_goes_pg.py`). The weakest lock
+the deletion waits for, it leaves the row to its writers. The same conditions are asked first
 without a lock, so a link that is live, or whose vault holds something, takes none; after a delete or a move out of
 a vault the route asks that on the event loop and hands only a vault that goes to the deletion, off the loop
 (`app/core/off_loop.py`). Under the personal profile no link's

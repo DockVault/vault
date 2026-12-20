@@ -65,8 +65,12 @@ went with the vault (tests/test_emptied_upload_link_vaults_pg.py). The link's ro
 (the order an upload's finish takes them in), and its end is checked under that lock: an extension of the link
 committed before it is seen, and keeps the link; one made after it waits for the deletion and finds no link. Read
 unlocked, an extension committed between the check and the deletion was answered as made, and the link went with its
-vault all the same. Before either lock the same conditions are asked without one, so a link that is live, or whose
-vault holds something, takes no lock: the routes ask after every delete, in any vault."""
+vault all the same. A device's grant to the vault (the grant route, POST /devices/{device_id}/grants) takes the
+vault's row FOR KEY SHARE, read fresh, before it reads the grant it reuses or makes: a grant made first is seen under
+the lock and keeps the vault; one asked for after waits for the deletion and finds no vault, rather than reactivating
+a grant the check here has passed (tests/test_device_grant_as_an_emptied_link_vault_goes_pg.py). Before either lock
+the same conditions are asked without one, so a link that is live, or whose vault holds something, takes no lock:
+the routes ask after every delete, in any vault."""
 import threading
 from datetime import datetime
 from typing import Optional
