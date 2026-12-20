@@ -240,7 +240,7 @@ def test_chunked_session_row_holds_no_name_after_complete(admin, temp_vault):
     assert listed.status_code == 200 and sid not in listed.text, listed.text
     late = admin.delete(f"/vaults/{vid}/uploads/{sid}")
     assert (late.status_code, late.json()["detail"]["file_id"]) == (409, done.json()["id"]), late.text
-    assert admin.get(f"/vaults/{vid}/files/{done.json()['id']}").status_code == 200
+    assert admin.get(f"/vaults/{vid}/files/{done.json()['id']}/info").status_code == 200
 
 
 @pytest.mark.skipif(
