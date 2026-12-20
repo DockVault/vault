@@ -13,6 +13,8 @@ Three Chromium browsers, each with a fake microphone and camera, sign in as thre
   * as each leaves, the others' connections to it close; the last one ends the call, the card goes and the bar
     offers a call again; every microphone the pages opened is stopped;
   * a direct conversation shows no group-call bar;
+  * at 1280 px with the conversation's details open beside it, the card keeps its title on one line: its buttons go
+    under its words;
   * nothing of this writes an error to the console.
 """
 import pytest
@@ -230,4 +232,41 @@ def test_three_people_call_reload_and_leave(browsers, trio):
     expect(a.locator(".chat-head-title")).to_have_text(bob["_username"])
     expect(a.locator(".group-call-start-btn")).to_have_count(0)
 
+    assert errors == [], errors
+
+
+def test_the_card_keeps_its_title_on_one_line_beside_the_details(browsers, trio):
+    """A laptop's window, 1280 px wide, with the conversation's details open: the chat column is narrow, and the
+    card's buttons go under its words rather than squeezing its title into a narrow column."""
+    ada, bob, cyd = trio
+    c = ApiClient(BASE_URL)
+    c.login(ada["_username"], ada["_password"])
+    title = unique("Team")
+    r = c.post("/chat/conversations", json={"people": [bob["id"], cyd["id"]], "title": title})
+    assert r.status_code in (200, 201), r.text
+    errors = []
+    a, b = (_page(br, u, errors) for br, u in zip(browsers, (ada, bob)))
+    b.set_viewport_size({"width": 1280, "height": 800})
+    for p in (a, b):
+        _open(p, title)
+    if b.locator("#chats-section .chat-shell.detail-closed").count():
+        b.locator("#chat-main-head").get_by_role("button", name="Details").click()
+    expect(b.locator("#chats-section .chat-shell.detail-closed")).to_have_count(0)
+    a.locator(".group-call-start-btn", has_text="Start a group call").click()
+    card = b.locator(".group-call-card")
+    expect(card).to_be_visible(timeout=15000)
+    expect(card.locator(".group-call-card-title")).to_contain_text("A group call is going on")
+    sizes = card.evaluate("""(c) => {
+        const box = (e) => e.getBoundingClientRect();
+        return { title: box(c.querySelector('.group-call-card-title')).height,
+                 mark: box(c.querySelector('.group-call-preview')).height,
+                 card: [box(c).left, box(c).right],
+                 buttons: [...c.querySelectorAll('.group-call-card-actions > *')]
+                     .map((e) => [box(e).left, box(e).right]) };
+    }""")
+    # One line: the title is about as tall as the Preview mark it holds (two lines would be twice that).
+    assert sizes["title"] < 1.6 * sizes["mark"], sizes
+    # Every button within the card.
+    assert sizes["buttons"] and all(sizes["card"][0] <= left and right <= sizes["card"][1] + 0.5
+                                    for left, right in sizes["buttons"]), sizes
     assert errors == [], errors

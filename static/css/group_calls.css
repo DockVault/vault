@@ -11,8 +11,10 @@
 .group-call-start { display: flex; gap: .4rem; flex-wrap: wrap; }
 .group-call-start-btn .icon { width: 15px; height: 15px; }
 
+/* The card wraps by its own width, not the window's: in a narrow chat column (the details beside it) the buttons go
+   under the words rather than squeezing the title into a narrow column. */
 .group-call-card {
-    display: flex; align-items: center; gap: .75rem;
+    display: flex; flex-wrap: wrap; align-items: center; gap: .6rem .75rem;
     padding: .6rem .75rem; border-radius: 12px;
     background: color-mix(in srgb, var(--brand-secondary, #0f766e) 9%, var(--surface, #fff));
     border: 1px solid color-mix(in srgb, var(--brand-secondary, #0f766e) 30%, transparent);
@@ -22,7 +24,7 @@
     background: var(--brand-secondary, #0f766e); color: #fff;
 }
 .group-call-card-icon .icon { width: 17px; height: 17px; }
-.group-call-card-words { min-width: 0; flex: 1; }
+.group-call-card-words { min-width: 0; flex: 1 1 17rem; }
 .group-call-card-title { font-weight: 600; font-size: var(--text-sm, .875rem); }
 .group-call-preview {
     display: inline-block; margin-left: .5rem; padding: 0 .375rem; border-radius: 999px; vertical-align: middle;
@@ -33,7 +35,7 @@
     color: var(--text-secondary); font-size: var(--text-xs, .75rem);
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.group-call-card-actions { display: flex; align-items: center; gap: .35rem; flex-shrink: 0; }
+.group-call-card-actions { display: flex; align-items: center; gap: .35rem; flex-shrink: 0; margin-left: auto; }
 .group-call-card-actions .btn .icon { width: 14px; height: 14px; }
 .group-call-card-full { font-size: var(--text-xs, .75rem); color: var(--text-secondary); }
 .group-call-dismiss .icon { width: 15px; height: 15px; }
@@ -45,7 +47,6 @@
 .group-call-quiet .icon { width: 13px; height: 13px; }
 
 @media (max-width: 640px) {
-    .group-call-card { flex-wrap: wrap; }
     .group-call-card-actions { width: 100%; justify-content: flex-end; }
 }
 
