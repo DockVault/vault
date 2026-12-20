@@ -170,12 +170,13 @@ def kept_messages(db, case, *, holds=None) -> int:
     return int(q.scalar() or 0)
 
 
-def whose_names(db, case, viewer) -> dict:
+def whose_names(db, case, viewer, *, held: bool = False) -> dict:
     """The people and the secure rooms whose chats ``case`` covers, for who may read whom the case is about. A room's
-    name only for a ``viewer`` who is in it, or the case's auditor once the case is approved, who reads it there."""
+    name only for a ``viewer`` who is in it, or the case's auditor once the case is approved, who reads it there.
+    ``held`` adds those a narrowing left out, whose chats the case's records go on covering under its hold."""
     from app.core import chat, rooms
     from app.core.models import Room, RoomMember
-    whose = subjects(db, case)
+    whose = ever(db, case) if held else subjects(db, case)
     names = chat._usernames(db, whose[PERSON])
     q = db.query(Room).filter(Room.id.in_(whose[ROOM]))
     if not (str(case.auditor_id) == str(viewer.id) and case.status == rules.ACTIVE):

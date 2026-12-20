@@ -602,6 +602,25 @@ def test_a_hold_placed_on_its_own_covers_chats_with_the_vaults_and_tells_whose_t
     assert _refused_read(_read, db, case, people.carl, conv) == rules.NOT_ACTIVE
 
 
+def test_a_held_case_narrowed_to_its_vaults_still_shows_the_chats_its_hold_keeps(db, people):  # noqa: F811
+    """Narrowing a held case to its vaults leaves the records of the chats it covered, and the hold goes on keeping
+    them: the hold's view counts what it keeps there and names whose chats they are, and says the case no longer
+    reads them, so whoever decides on its release knows it keeps more than files."""
+    from app.api import compliance_router as cr
+    conv = _talk(db, people.otto, people.bob)
+    case = _approve(db, _ask(db, people.uma, _chats(people.otto) + _vaults(people.v1), hold=True), people.carl)
+    _kept(db, _say(db, conv, people.bob, "kept"))
+    view = cr._hold_view(db, case, people.ada, NOW)
+    assert view["kept"]["messages"] == 1 and view["chats_no_longer_read"] is False
+    cases.narrow(db, case, by=people.uma, chats=[])
+    db.commit()
+    assert cch.items(db, case) == [] and cch.recorded(db, case)
+    view = cr._hold_view(db, case, people.ada, NOW)
+    assert view["kept"]["messages"] == 1
+    assert view["chats_of"]["people"] == [{"user_id": str(people.otto.id), "username": "otto"}]
+    assert view["chats_no_longer_read"] is True
+
+
 def test_a_hold_on_chats_is_refused_to_whom_it_concerns_and_again_after_it_lapsed(db, people):  # noqa: F811
     from app.core import legal_holds as holds
 

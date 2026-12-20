@@ -1538,7 +1538,7 @@
             ['Vaults', plural((h.holds || []).length, 'vault') + (standing.length !== (h.holds || []).length ? ' (' + standing.length + ' standing)' : '')],
             ['Kept so far', plural(h.kept.files, 'file') + ', ' + sizeText(h.kept.bytes) + (h.kept.folders ? ', ' + plural(h.kept.folders, 'folder') : '')
                 + (h.kept.messages ? ', ' + plural(h.kept.messages, 'message') : '')],
-            ['Chats', h.chats_of ? chatsOfText(h.chats_of) : null],
+            ['Chats', h.chats_of ? chatsOfText(h.chats_of) + (h.chats_no_longer_read ? ' (held, no longer read by the case)' : '') : null],
             ['Confirm by', standing.filter((x) => x.confirm_by).map((x) => when(x.confirm_by))[0] || null],
             ['Confirmed', standing.filter((x) => x.confirmed_at).map((x) => when(x.confirmed_at) + ' by ' + (x.confirmed_by || '–'))[0] || null],
             ['Released', (h.holds || []).filter((x) => x.released_at).map((x) => when(x.released_at) + (x.purge_after ? ' · kept files deleted after ' + day(x.purge_after) : ''))[0] || null],

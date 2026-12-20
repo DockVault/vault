@@ -552,7 +552,10 @@ def _hold_view(db, case, viewer, now) -> dict:
     kept_folders = (db.query(func.count(HeldFolder.id)).filter(_kept_by(HeldFolder, rows, viewer)).scalar()
                     if rows else 0)
 
-    chats = case_chats.asked(db, case)
+    # A narrowing that left chats out leaves their records, and while the hold stands they keep those chats: the view
+    # counts and names them though the case no longer reads them.
+    asked = case_chats.asked(db, case)
+    chats = asked or case_chats.recorded(db, case)
 
     def may(refusal):
         why = refusal(db, case, viewer, now)
@@ -573,7 +576,8 @@ def _hold_view(db, case, viewer, now) -> dict:
         "kept": {"files": int(kept_files or 0), "bytes": int(kept_bytes or 0), "folders": int(kept_folders or 0),
                  **({"messages": case_chats.kept_messages(
                      db, case, holds=None if acts_as_admin(viewer) else rows)} if chats else {})},
-        "chats_of": case_chats.whose_names(db, case, viewer) if chats else None,
+        "chats_of": case_chats.whose_names(db, case, viewer, held=True) if chats else None,
+        "chats_no_longer_read": bool(chats and not asked),
         "you_may": {"confirm": may(_confirm_refusal), "review": may(_review_refusal),
                     "release": may(_release_refusal), "undo_release": may(_undo_refusal)},
     }
