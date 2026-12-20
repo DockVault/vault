@@ -999,7 +999,8 @@ def test_a_revocation_of_the_accounts_sessions_ends_their_devices(push, how):
     assert _devices(w, w.ada) == [adas.endpoint]
 
 
-OWN_FACTOR_CHANGES = ["authenticator set up", "authenticator turned off", "passkey added", "passkey removed"]
+OWN_FACTOR_CHANGES = ["authenticator set up", "authenticator turned off", "recovery codes made again",
+                      "passkey added", "passkey confirmed", "passkey removed"]
 
 
 def _own_factor_change(w, monkeypatch, how):
@@ -1041,6 +1042,30 @@ def _own_factor_change(w, monkeypatch, how):
             monkeypatch.setattr(auditor_rights, "after_own_factor_removed", lambda db, user: None)
             out = run_coroutine(inspect.unwrap(api.disable_second_factor)(request=request, current_user=bob, db=db))
             assert out == {"disabled": True}
+        elif how == "recovery codes made again":
+            db.add(m.SecondFactorEnrollment(user_id=w.bob, method="totp", secret_enc="x", status="active",
+                                            confirmed_at=now))
+            db.commit()
+            monkeypatch.setattr(api, "_audit_change", lambda *a, **k: None)
+            out = run_coroutine(inspect.unwrap(api.regenerate_recovery_codes)(request=request, current_user=bob,
+                                                                              db=db))
+            assert len(out["recovery_codes"]) == 10
+        elif how == "passkey confirmed":
+            from app.core import second_factor as sf
+            key = m.WebAuthnCredential(user_id=w.bob, credential_id=b"the laptop's", public_key_cose=b"cose",
+                                       cose_alg=-7, label="laptop", provisional_until=now + timedelta(days=1))
+            db.add(key)
+            db.commit()
+            monkeypatch.setattr(api, "_passkey_vouchers", lambda db, user_id, row, now: True)
+            monkeypatch.setattr(api, "_sf_requirement_for", lambda db, user, action: ({"must_enroll": False}, True))
+            monkeypatch.setattr(sf, "consume_step_up_receipt_detail", lambda db, **k: "totp")
+            monkeypatch.setattr(api, "_current_session_hash", lambda request: "the session")
+            monkeypatch.setattr(api, "_authenticator_app_older_than", lambda db, user_id, when: True)
+            monkeypatch.setattr(api, "_passkey_public", lambda db, row, now=None: {
+                "provisional": bool(row.provisional_until)})
+            out = run_coroutine(inspect.unwrap(api.confirm_my_passkey)(key.id, request=request, current_user=bob,
+                                                                       db=db))
+            assert out == {"provisional": False}
         elif how == "passkey removed":
             key = m.WebAuthnCredential(user_id=w.bob, credential_id=b"the phone's", public_key_cose=b"cose",
                                        cose_alg=-7, label="phone")
@@ -1071,8 +1096,8 @@ def _own_factor_change(w, monkeypatch, how):
 def test_the_persons_own_second_factor_change_stops_the_devices_whose_sign_in_had_ended(push, quiet_sign_out,
                                                                                         monkeypatch, how):
     """A lost phone whose sign-in had ended (its token ran out, or a sign-out nobody asked for) still gets nameless
-    notices until the renewal limit. The person adds or removes a passkey, or sets up, replaces or turns off an
-    authenticator app: in the same transaction those devices go. The devices of a sign-in that still lives (the
+    notices until the renewal limit. The person adds, confirms or removes a passkey, sets up, replaces or turns off
+    an authenticator app, or makes the recovery codes again: in the same transaction those devices go. The devices of a sign-in that still lives (the
     one that made the change among them) stay, and so do another person's."""
     w = push
     now = datetime.utcnow()

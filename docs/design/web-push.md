@@ -153,7 +153,8 @@ same way, 32 bytes under its own label ("dockvault web push call tag v1"), and n
 `/api/logout`); any revocation of the account's sessions (`_revoke_sessions`: sign-out everywhere by the person or an
 administrator, an administrator's lock, a deactivation, a password change or reset by the person or anyone else, a
 provider's logout), also of a session that had already ended; a second factor of the person's own changed (an
-authenticator app set up, replaced or turned off, a passkey added or removed: `push_notices.forget_ended`, in the
+authenticator app set up, replaced or turned off, a passkey added, confirmed or removed, the recovery codes made
+again: `push_notices.forget_ended`, in the
 change's transaction) ends the devices of the person's sign-ins that had ended (signed out, asked or not, or past
 their token's end) and keeps those of the sign-ins that still live; the account's deletion (the database cascade,
 which an earlier release also runs); the person turning notices off on the device; a 404 or 410; the sign-in's renewal limit

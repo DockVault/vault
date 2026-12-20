@@ -13591,6 +13591,10 @@ async def regenerate_recovery_codes(
     generated = await _hash_off_the_loop(sf.generate_recovery_codes)
     for _plain, prefix, code_hash in generated:
         db.add(SecondFactorRecoveryCode(user_id=current_user.id, code_prefix=prefix, code_hash=code_hash))
+    # A second factor of the person's own changed (codes a lost phone may hold no longer work): the devices of their
+    # sign-ins that have ended get no more notices (app/core/push_notices.py), in this transaction.
+    from app.core import push_notices
+    push_notices.forget_ended(db, current_user.id)
     db.commit()
     _audit_change(db, current_user, "second_factor_recovery_regenerated", "user", current_user.id)
     return {"recovery_codes": [sf.format_recovery_code(p) for p, _pr, _h in generated]}
@@ -14363,6 +14367,10 @@ async def confirm_my_passkey(
             "This passkey can be confirmed only with a factor older than it: your authenticator app, a recovery "
             "code, or a passkey you registered before it. Prove the step-up with one of those."))
     row.provisional_until = None
+    # A second factor of the person's own changed (the key now counts as one): the devices of their sign-ins that
+    # have ended get no more notices (app/core/push_notices.py), in this transaction.
+    from app.core import push_notices
+    push_notices.forget_ended(db, current_user.id)
     db.commit()
     _passkey_audit(db, current_user, request, "passkey_confirmed", {"passkey_id": str(row.id)})
     return _passkey_public(db, row, now)
