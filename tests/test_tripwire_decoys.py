@@ -483,13 +483,29 @@ def test_the_cleanup_of_upload_pieces_never_sees_the_file(tmp_path, monkeypatch)
     other.mkdir()
 
     class _Row:
-        status = filename = mime_type = error_message = None
+        filename = mime_type = error_message = None
+
+        def __init__(self, status):
+            self.status = status
 
     class _Db:
+        """The row is read again under its lock first, and one another finish ended meanwhile keeps its state."""
+        ended = []
+
+        def refresh(self, row, with_for_update=False):
+            assert with_for_update
+
         def commit(self):
-            pass
-    chunk_cleanup.fail_chunk_session(_Db(), _Row(), other, "failed")
-    assert not other.exists()
+            self.ended.append("commit")
+
+        def rollback(self):
+            self.ended.append("rollback")
+    row, done = _Row("active"), _Row("complete")
+    chunk_cleanup.fail_chunk_session(_Db(), row, other, "failed")
+    assert row.status == "failed" and not other.exists() and _Db.ended == ["commit"]
+    other.mkdir()
+    chunk_cleanup.fail_chunk_session(_Db(), done, other, "failed")
+    assert done.status == "complete" and other.exists() and _Db.ended == ["commit", "rollback"]   # its ender removes it
     assert decoy.read_bytes() == FROZEN_FILE and D.file_status(tmp_path) == D.IN_PLACE
 
 
