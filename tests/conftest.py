@@ -1691,6 +1691,8 @@ PERSONAL_SKIPS = {
         NO_TEMPORARY_CREDENTIALS,
     "tests/test_inflight_upload_markers_live.py::test_a_second_same_name_upload_is_refused_naming_the_member":
         NO_TEMPORARY_CREDENTIALS,
+    "tests/test_inflight_upload_markers_live.py::test_breaker_open_skips_the_marker_and_still_allows_the_upload":
+        NO_SFTP,
     "tests/test_inflight_upload_markers_live.py::test_a_sigkilled_client_removes_the_marker_before_the_ttl":
         NO_TEMPORARY_CREDENTIALS,
     "tests/test_invite_accept.py::test_accept_body_email_is_ascii_and_domain_gated": ADDRESS_FROM_THE_HOST,

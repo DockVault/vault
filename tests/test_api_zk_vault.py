@@ -191,8 +191,9 @@ def test_ecc_private_key_requires_auth(anon):
 
 # --- Zero-knowledge member sharing (client-wrapped DEK distribution) ----------
 
-def test_get_another_users_public_key(admin, temp_user, temp_user_client):
-    """An existing member can fetch another user's PUBLIC key to wrap the DEK to."""
+def test_get_another_users_public_key(admin, temp_vault, temp_user, temp_user_client):
+    """An existing member can fetch another user's PUBLIC key to wrap the DEK to. The caller has a vault: where the
+    administration is served on demand an administrator is a person at the web address, refused without one."""
     assert admin.get(f"/ecc/users/{temp_user['id']}/public-key").json()["has_keypair"] is False
     ensure_ecc_keypair(temp_user_client)
     body = admin.get(f"/ecc/users/{temp_user['id']}/public-key").json()
