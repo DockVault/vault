@@ -31543,7 +31543,9 @@ async def _sign_out_keeps_notices(request: Request) -> bool:
     """Whether a sign-out's body says the person did not ask for it: a JSON object whose ``notices`` is "keep", sent
     by the page (app/core/push_notices.py). Read leniently: anything else (no body, another word, a body that is not
     JSON or not an object, one that cannot be read) is a sign-out the person asked for, and it ends the session all
-    the same; nothing a caller sends here keeps a session from ending."""
+    the same; nothing a caller sends here within the body limit keeps a session from ending. (A body over the limit
+    of app/core/body_limit.py, 64 KiB here, is refused, 413, before this route runs, and a call over the sign-out's
+    rate limit, 429: neither ends the session. The page sends no such body, and sends a refused sign-out again.)"""
     try:
         raw = await request.body()
         said = json.loads(raw) if raw else None

@@ -73,8 +73,10 @@ server; the worker shows what arrives. After `kept_until` nothing is sent and th
 the page makes without being asked (its session ran out, or a request was refused) ends the session as any sign-out
 does, and says so in its body (`{"notices": "keep"}`): the device's `until` is cut to that moment and it is marked
 `ended_unasked`, so it keeps getting those notices until `kept_until`. Only that body does: anything else sent there
-(none, another word, a body that is not JSON or not an object) is a sign-out the person asked for, never a refusal
-that ends nothing. At most 10 per person (the oldest goes). An address held by another account is refused (409): one person
+within the body limit (64 KiB, app/core/body_limit.py: none, another word, a body that is not JSON or
+not an object) is a sign-out the person asked for, never a refusal that ends nothing. A larger body is refused (413)
+before the sign-out runs, and so is a call over its rate limit (429): neither ends the session, and the page sends
+neither (it sends that body or none, and sends again after a 429). At most 10 per person (the oldest goes). An address held by another account is refused (409): one person
 cannot take another's notices away, nor receive them. The page subscribes again at each sign-in, which moves the row
 to the session in force; a renewal of a session carries its rows to the new session row.
 
@@ -115,7 +117,8 @@ P-256: a name (or the vault's name, where the person hides names or the device's
 words, and, in every notice but a secure room's and one to a device whose sign-in has ended, the ids of the
 conversation and of the call (its tag and the address it opens), which link the notices of one conversation or one
 call across the browsers that got them; never what was written. A notice to a device whose sign-in has ended carries
-only its kind (`kind`, `ring`), the vault's name, the fewest words, the address `/` and a tag that names nothing:
+the format's version (`v`, the same in every notice), its kind (`kind`, `ring`), the vault's name, the fewest words,
+the address `/` and a tag that names nothing:
 one for every message's (`ended-chat`: they collapse into one "New message"), and for a call's `ended-call-` and 16
 hex characters of HMAC-SHA256 of the call's id under a key of that device (HMAC-SHA256 of the device's id under the
 tag key, below; the suite `dv-mac-push-call-tag-v1`). On that device a call's missed call, or an answer or a decline
