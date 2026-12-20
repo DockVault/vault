@@ -1107,11 +1107,14 @@ def delete_channel(db, me, room_id, channel_id) -> ChannelGone:
     if conv.channel == GENERAL:
         raise RoomError(409, "General stays while the room does.")
     asks = bool(room.require_second_factor)
+    from app.core.models import Vault
+    # A room a legal hold keeps keeps its channels too: asked under the room's turn, before the channel's lock, in
+    # the order the room's erasure and a hold's placement take them (the turn of holds, then a conversation).
+    _refuse_while_held(db, me, room, db.query(Vault).filter(Vault.channel_id == conv.id).all())
     # The channel's lock, after the room's turn (as adding people takes them): a group call starts under it, so one
     # started meanwhile is seen here, and none starts until the channel is gone.
     chat._lock(db, conv.id)
     gone = ChannelGone(asks, channel_member_ids(db, conv.id), group_calls.going_on(db, conv.id))
-    from app.core.models import Vault
     files = db.query(Vault).filter(Vault.channel_id == conv.id).all()
     # The channel's files go with it, in the same transaction, under the room's turn held to the commit: a vault
     # asked for meanwhile waits, and finds no channel. A legal hold refuses, as for any vault.
@@ -1409,6 +1412,20 @@ def _delete_vault_rows(db, me, vaults) -> list:
     return ids
 
 
+def _refuse_while_held(db, me, room, going) -> None:
+    """A room a legal hold keeps (_held) keeps each of its vaults and channels as well as itself: deleting one is
+    refused as erasing the room is, with the same answer, recorded the same way (_erase_refused). ``going``: the
+    vaults the deletion takes, whose own holds _delete_vault_rows then answers with their own sentence."""
+    from app.core.models import Vault
+    gone = {v.id for v in going}
+    others = [v for v in db.query(Vault).filter(Vault.room_id == room.id).order_by(Vault.id).all()
+              if v.id not in gone]
+    why = _held(db, room, others)
+    if why:
+        _erase_refused(db, me, room, others, deleting=min(gone, key=str) if gone else None)
+        raise RoomError(409, why)
+
+
 def _held_meanwhile(db, me, ids) -> str:
     """The database refused to delete one of the vaults ``ids`` (its trigger: a hold placed after the question): the
     refusal recorded under the case that keeps it, and its sentence. Never raises."""
@@ -1446,6 +1463,7 @@ def delete_vault(db, me, room_id, vault_id) -> None:
     _writable(room)
     if vault.channel_id is not None:
         raise RoomError(409, "A channel's files go with the channel.")
+    _refuse_while_held(db, me, room, [vault])
     gone = _delete_vault_rows(db, me, [vault])
     db.commit()
     _remove_vault_dirs(db, gone)
@@ -2008,25 +2026,31 @@ def close(db, me, room_id):
 
 def _held(db, room, vaults) -> Optional[str]:
     """Why a legal hold keeps ``room``, or None: one of its vaults kept (messages under a hold that point at a file of
-    one included, hold_refusals.vault_keeping), or someone in it a held custodian."""
+    one included, hold_refusals.vault_keeping), a case that asked for the room's vaults (hold_refusals.room_keeping:
+    tied to the room, so the vaults and channels made in it after the case are kept too), or someone in it a held
+    custodian. Takes the turn of holds and deletions shared (Postgres), held to the commit: no hold is placed
+    between this answer and the deletion it allows."""
     from app.core import hold_refusals
     from app.core.models import RoomMember
     for vault in vaults:
         if hold_refusals.vault_keeping(db, vault.id) is not None:
             return ROOM_HELD
+    if hold_refusals.room_keeping(db, room.id) is not None:
+        return ROOM_HELD
     for (user_id,) in db.query(RoomMember.user_id).filter(RoomMember.room_id == room.id).all():
         if hold_refusals.custodian_keeping(db, user_id) is not None:
             return ROOM_HELD
     return None
 
 
-def _erase_refused(db, actor, room, vaults) -> bool:
+def _erase_refused(db, actor, room, vaults, deleting=None) -> bool:
     """An erasure ``actor`` asked for, refused because a hold keeps ``room`` (_held, or the database's refusal of a
     hold placed after that question): recorded once under every case that keeps it, as a vault's deletion is. A case
     that keeps one of its vaults (a hold on it, what one kept of it, or messages under a hold that point at a file of
     it) is recorded with that vault, the first in id order; a case about someone in the room (its custodian), with
-    that person. Not for the pruner's erasure, which asks again every day. Whether a row was recorded; never
-    raises."""
+    that person; a case that asked for the room's vaults, with the vault the step deletes (``deleting``), else the
+    room's first in id order (or none). Not for the pruner's erasure, which asks again every day. Whether a row was
+    recorded; never raises."""
     from dataclasses import replace
     from app.core import hold_refusals
     from app.core.models import RoomMember, User
@@ -2036,6 +2060,10 @@ def _erase_refused(db, actor, room, vaults) -> bool:
             keeping = hold_refusals.vault_keeping(db, vault.id)
             if keeping is not None:
                 found.append((keeping, {"vault_id": vault.id}))
+        keeping = hold_refusals.room_keeping(db, room.id)
+        if keeping is not None:
+            first = deleting or min((v.id for v in vaults), key=str, default=None)
+            found.append((keeping, {"vault_id": first} if first is not None else {}))
         for (user_id,) in (db.query(RoomMember.user_id).filter(RoomMember.room_id == room.id)
                            .order_by(RoomMember.user_id).all()):
             keeping = hold_refusals.custodian_keeping(db, user_id)

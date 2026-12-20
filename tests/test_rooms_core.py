@@ -23,7 +23,7 @@ from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
 
-from test_host_accounts import _person, world  # noqa: E402,F401
+from test_host_accounts import _person, _rows, world  # noqa: E402,F401
 
 from app.core import email_confirmation  # noqa: E402
 from app.core import models as m  # noqa: E402
@@ -2492,6 +2492,85 @@ def test_a_legal_hold_keeps_a_whole_room(deal, monkeypatch):
     assert R.erase_due(_pass(w, later)).deleted == 0                # someone in it held: kept too
     monkeypatch.setattr(hold_refusals, "custodian_keeping", lambda db, user_id, now=None: None)
     assert R.erase_due(_pass(w, later)).deleted == 1
+
+
+def test_a_room_a_hold_keeps_keeps_each_of_its_vaults_and_channels_too(deal, monkeypatch):
+    """While a hold keeps the room (here: someone in it is a held custodian), its admin can no more empty it than
+    erase it: a room-wide vault and a channel with its files answer as the room's erasure does, and each refusal is
+    recorded under the case; once nothing keeps it, they go."""
+    from app.core import hold_refusals
+    w = deal
+    papers = _vault_of(w, w.rid, w.ada)
+    cid = _channel(w, w.rid, w.ada, "Plans", people=[w.bob])
+    files, _ = _channel_vault(w, w.rid, w.ada, cid)
+    held = hold_refusals.Keeping(standing=[(uuid.uuid4(), "2026-0001")])
+    recorded = []
+    monkeypatch.setattr(hold_refusals, "custodian_keeping",
+                        lambda db, user_id, now=None: held if user_id == w.eve else None)
+    monkeypatch.setattr(hold_refusals, "record", lambda db, actor, kind, keeping, **kw: recorded.append(
+        (kind, keeping.cases(), kw.get("target") and kw["target"].id)))
+    with w.factory() as db:
+        assert _status(R.delete_vault, db, _me(db, w.ada), w.rid, papers) == (409, R.ROOM_HELD)
+    with w.factory() as db:
+        assert _status(R.delete_channel, db, _me(db, w.ada), w.rid, cid) == (409, R.ROOM_HELD)
+    assert recorded == [(hold_refusals.VAULT, held.standing, w.eve)] * 2
+    with w.factory() as db:
+        assert all(db.get(m.Vault, v) is not None for v in (papers, files)) and db.get(m.ChatConversation, cid)
+    monkeypatch.setattr(hold_refusals, "custodian_keeping", lambda db, user_id, now=None: None)
+    with w.factory() as db:
+        R.delete_vault(db, _me(db, w.ada), w.rid, papers)
+    with w.factory() as db:
+        R.delete_channel(db, _me(db, w.ada), w.rid, cid)
+    with w.factory() as db:
+        assert db.get(m.Vault, papers) is None and db.get(m.Vault, files) is None
+        assert db.get(m.ChatConversation, cid) is None
+
+
+def _room_case(w, rid, held_vault, *, released=None):
+    """A case that asked for a room's vaults when the room had none, and for ``held_vault`` (elsewhere), its hold
+    standing there (or released at ``released``, its purge time passed)."""
+    with w.factory() as db:
+        case = m.ComplianceCase(id=uuid.uuid4(), status="active", purpose="internal_investigation", legal_basis="x",
+                                justification_enc="x", owner_note_enc="x", auditor_id=w.carl,
+                                auditor_username="carl", number="2026-0042")
+        db.add(case)
+        db.flush()
+        db.add(m.ComplianceCaseScope(case_id=case.id, kind="room", target_id=rid))
+        db.add(m.ComplianceCaseScope(case_id=case.id, kind="vault", target_id=held_vault))
+        db.add(m.LegalHoldVault(case_id=case.id, vault_id=held_vault, placed_by_username="carl",
+                                released_at=released, purge_after=released))
+        db.commit()
+        return case.id
+
+
+def test_a_case_that_asked_for_a_rooms_vaults_keeps_those_made_in_it_after_the_case(deal):
+    """The hold of a case that named the room is tied to the room, not to the vaults it had then: a room-wide vault
+    and a channel made after the case, while the case's hold stands, are kept from deletion as the room is, and the
+    refusals recorded under the case; a released hold whose purge time has passed keeps nothing."""
+    w = deal
+    w.carl = _person(w, "carl")
+    case_id = _room_case(w, w.rid, _own_vault(w, w.carl))
+    papers = _vault_of(w, w.rid, w.ada)
+    cid = _channel(w, w.rid, w.ada, "Plans", people=[w.bob])
+    files, _ = _channel_vault(w, w.rid, w.ada, cid)
+    with w.factory() as db:
+        assert _status(R.delete_vault, db, _me(db, w.ada), w.rid, papers) == (409, R.ROOM_HELD)
+    with w.factory() as db:
+        assert _status(R.delete_channel, db, _me(db, w.ada), w.rid, cid) == (409, R.ROOM_HELD)
+    rows = _rows(w, "audit_logs", action="hold_blocked_delete")
+    assert sorted((r["details"]["case_number"], r["details"].get("vault_id")) for r in rows) == sorted([
+        ("2026-0042", str(papers)), ("2026-0042", str(files))])
+    with w.factory() as db:
+        assert db.get(m.Vault, papers) is not None and db.get(m.Vault, files) is not None
+        db.query(m.LegalHoldVault).filter_by(case_id=case_id).update(
+            {"released_at": datetime.utcnow() - timedelta(days=2), "purge_after": datetime.utcnow() - timedelta(days=1)})
+        db.commit()
+    with w.factory() as db:
+        R.delete_channel(db, _me(db, w.ada), w.rid, cid)
+    with w.factory() as db:
+        R.delete_vault(db, _me(db, w.ada), w.rid, papers)
+    with w.factory() as db:
+        assert db.get(m.Vault, papers) is None and db.get(m.Vault, files) is None
 
 
 def test_the_erasure_pass_goes_past_a_room_it_cannot_erase_and_removes_the_vaults_folders(deal, monkeypatch):

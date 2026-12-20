@@ -187,16 +187,38 @@ def custodian_keeping(db, user_id, now: Optional[datetime] = None) -> Optional[K
     or a released hold whose purge time has not come on a vault whose kept rows still wait for their purge (with
     the latest of those purge times). Takes the turn of holds and deletions shared first (Postgres only); on
     Postgres a read that fails is raised, so the delete fails with nothing done."""
-    from app.core import kept_tables, legal_holds
-    from app.core.models import ComplianceCasePerson, ComplianceCaseScope, LegalHoldVault
+    from app.core import legal_holds
+    from app.core.models import ComplianceCasePerson, ComplianceCaseScope
     if _dialect(db) == "postgresql":
         legal_holds.take_turn(db, shared=True)
-    now = now or _now()
     uid = uuid.UUID(str(user_id))
     cases = {r[0] for r in db.query(ComplianceCasePerson.case_id)
              .filter(ComplianceCasePerson.user_id == uid, ComplianceCasePerson.why == "custodian").all()}
     cases |= {r[0] for r in db.query(ComplianceCaseScope.case_id)
               .filter(ComplianceCaseScope.kind.in_(("custodian", "person_chats")), ComplianceCaseScope.target_id == uid).all()}
+    return _cases_keeping(db, cases, now or _now())
+
+
+def room_keeping(db, room_id, now: Optional[datetime] = None) -> Optional[Keeping]:
+    """What keeps the secure room ``room_id`` as a whole, or None: a case that asked for the room's vaults (its scope
+    names the room, so a vault or a channel made in the room after the case is kept with it) with a hold that stands,
+    or a released hold whose purge time has not come on a vault whose kept rows still wait for their purge. Takes the
+    turn of holds and deletions shared first (Postgres only)."""
+    from app.core import legal_holds
+    from app.core.models import ComplianceCaseScope
+    if _dialect(db) == "postgresql":
+        legal_holds.take_turn(db, shared=True)
+    rid = uuid.UUID(str(room_id))
+    cases = {r[0] for r in db.query(ComplianceCaseScope.case_id)
+             .filter(ComplianceCaseScope.kind == "room", ComplianceCaseScope.target_id == rid).all()}
+    return _cases_keeping(db, cases, now or _now())
+
+
+def _cases_keeping(db, cases, now) -> Optional[Keeping]:
+    """What of ``cases`` keeps what they are about: those whose hold stands, and those released whose kept rows still
+    wait for their purge (with the latest of those purge times); None when none does."""
+    from app.core import kept_tables
+    from app.core.models import LegalHoldVault
     if not cases:
         return None
     rows = (db.query(LegalHoldVault.case_id, LegalHoldVault.vault_id, LegalHoldVault.released_at,

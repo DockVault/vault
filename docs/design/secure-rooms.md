@@ -244,8 +244,11 @@ requirement is about the vaults a person makes.
   and everyone but its admins are deleted. The room's row stays with its name, dates and admins. The accounts its
   invitations made stay, holding a guest place, until an administrator deactivates them: the same person may be a
   guest in another room, so erasing one room does not end their account.
-- **Legal holds**: a hold on any of the room's vaults, or on anyone in the room, keeps the whole room: it is neither
-  erased by the pruner nor deleted by its admin (who is told why).
+- **Legal holds**: a hold on any of the room's vaults, on anyone in the room, or of a case that asked for the room's
+  vaults, keeps the whole room: it is neither erased by the pruner nor deleted by its admin (who is told why), and
+  while it is kept none of its room-wide vaults or channels is deleted either, whenever it was made (the same answer,
+  recorded under the case). A case that names the room is tied to the room, not to the vaults it had when the case
+  was asked for; the files of a vault made after the case are kept from its deletion, not each from its own.
 - **Compliance cases**: a case or a hold over one of the room's vaults goes through the same recorded steps as for any
   vault: an auditor asks, an independent administrator approves, every file opened is recorded. The vault has no owner,
   so the room's admins stand where one does: none of them investigates, approves, places or confirms, each is told of
