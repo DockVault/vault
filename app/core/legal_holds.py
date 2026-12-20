@@ -580,6 +580,19 @@ def tie_rooms_of(db, case, *, now: Optional[datetime] = None) -> None:
                 tie_room(db, case, room_id, target, now=now)
 
 
+def _hold_rooms_again(db, case, now) -> None:
+    """Once ``case``'s released hold stands again (undo_release): what its rooms gained while no hold stood is held
+    too, as it would have been. A room someone the case is about joined meanwhile is tied now (rooms._tie_if_held
+    ties only for a hold that stands), and the vaults made meanwhile in each room the case is tied to are held
+    (hold_new_room_vault found no hold to follow)."""
+    from app.core.models import ComplianceCaseRoom, Vault
+    tie_rooms_of(db, case, now=now)
+    for (room_id,) in (db.query(ComplianceCaseRoom.room_id).filter(ComplianceCaseRoom.case_id == case.id)
+                       .distinct().order_by(ComplianceCaseRoom.room_id)):
+        _hold_through_room(db, case, [v for (v,) in db.query(Vault.id).filter(Vault.room_id == room_id)], room_id,
+                           now)
+
+
 def hold_new_room_vault(db, room_id, vault_id, *, now: Optional[datetime] = None) -> None:
     """A vault made in a room tied to a case whose hold stands is held for it as the room's other vaults are. Takes the
     turn of holds and deletions shared first (Postgres): no hold is released between the question and the row."""
@@ -1135,6 +1148,8 @@ def undo_release(db, case, *, by, now: Optional[datetime] = None) -> int:
         # stood.
         case_chats.cover(db, case)
     _set_kept_purge(db, [h.vault_id for h in holds], None)
+    if holds:
+        _hold_rooms_again(db, case, now)
     if holds and case.status == "closed" and case.closed_at is not None and case.hold_requested \
             and (case.access_days or 0) == 0:
         case.status = "hold_only"

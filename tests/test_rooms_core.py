@@ -2748,6 +2748,32 @@ def test_no_step_on_a_hold_kept_through_a_room_is_told_to_the_rooms_admins(deal)
         assert db.get(m.LegalHoldVault, (lapsing, papers)).lapsed_at is not None
 
 
+def test_undoing_a_release_holds_what_a_tied_room_gained_while_the_hold_was_released(deal):
+    """bob, in the room, is the custodian of a held case: the room is tied and its vault held. The hold is released by
+    mistake. Meanwhile a vault is made in the room, and bob is added to a second room, which has a vault: nothing of
+    them is held, as no hold stood. Undoing the release holds them as if it had never been: the room's new vault, and
+    the second room, tied now, with its vault."""
+    w = deal
+    w.carl = _person(w, "carl")
+    judge = _person(w, "judge", role=m.RoleEnum.ADMIN)
+    papers = _vault_of(w, w.rid, w.ada)
+    case_id = _custodian_case(w, w.bob, _own_vault(w, w.carl), "2026-0063")
+    with w.factory() as db:
+        assert legal_holds.release(db, db.get(m.ComplianceCase, case_id), by=_me(db, judge), reason="by mistake")
+        db.commit()
+    later = _vault_of(w, w.rid, w.ada, "Later papers")
+    second = _room(w, w.ada, "Second room")
+    _add(w, second, w.ada, w.bob)
+    theirs = _vault_of(w, second, w.ada, "Second papers")
+    assert not {later, theirs} & {r["vault_id"] for r in _rows(w, "legal_hold_vaults", case_id=case_id)}
+    with w.factory() as db:
+        assert legal_holds.undo_release(db, db.get(m.ComplianceCase, case_id), by=_me(db, judge))
+        db.commit()
+    with w.factory() as db:
+        assert {papers, later, theirs} <= {h.vault_id for h in legal_holds.standing(db, case_id)}
+    assert {r["room_id"] for r in _rows(w, "compliance_case_rooms", case_id=case_id)} == {w.rid, second}
+
+
 def _own_rows(w, who) -> list:
     """What ``who`` reads of their own audit rows: the dashboard's recent events, and their activity."""
     from _async_run import run_coroutine
