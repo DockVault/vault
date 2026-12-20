@@ -346,6 +346,9 @@
     function callFailed(said) {
         // Signed out meanwhile (the answer came late): nothing to say on the sign-in screen.
         if (!deadline) return;
+        // Refused meanwhile by a rule of the sign-in, in another tab of the session (refused): Stay would be refused the
+        // same way, so neither the dialog nor another try; the session runs to its end.
+        if (refusal && refusal.token === authToken) { armEnd(); return; }
         if (quietTries < QUIET_TRIES) {
             quietTries += 1;
             if (timer) clearTimeout(timer);

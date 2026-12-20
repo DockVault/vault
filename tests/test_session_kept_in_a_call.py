@@ -309,6 +309,32 @@ out({{ firstShown, tries, shown: shown(), extends: extends_(), renewed: authToke
     assert {k: out[k] for k in want} == want, out
 
 
+def test_a_last_try_that_fails_after_another_tab_was_refused_opens_no_dialog():
+    """Two tries in a call have failed (the vault busy); the third is on its way when another tab of the session tells
+    that its renewal was refused by a rule of the sign-in. That try then fails as well: Stay would be refused the same
+    way, and its 403 would sign the whole session out at once, cutting the other tab's call short. So no dialog opens
+    and nothing is said; the session runs to its end."""
+    out = _run(f"""
+window.Calls = spy('Calls', calls(true, true));
+route = () => Promise.resolve(answer(503, {{ detail: 'Busy' }}));
+await atWarning();
+const retry = () => {{ const r = timers.filter((t) => t.fn.name === 'warn'); timers.length = 0; r.forEach((t) => t.fn()); }};
+retry();
+await settle();
+let release;
+route = () => new Promise((r) => {{ release = () => r(answer(503, {{ detail: 'Busy' }})); }});
+retry();
+await settle();
+const told = SessionWatch.toldRefused({LIMIT!r});
+release();
+await settle();
+out({{ told, extends: extends_(), shown: shown(), toasts, logouts, held: authToken === mine,
+       ends: timers.filter((t) => t.fn.name === 'expire').length, tries: timers.filter((t) => t.fn.name === 'warn').length }});
+""")
+    assert out == {"told": True, "extends": 3, "shown": False, "toasts": [], "logouts": 0, "held": True, "ends": 1,
+                   "tries": 0}, out
+
+
 def test_a_call_left_between_tries_opens_the_dialog_with_no_more_requests():
     """Refused once in a call; the call is over by the next try: the dialog, as out of a call, with no request."""
     out = _run("""
