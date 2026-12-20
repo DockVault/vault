@@ -2686,8 +2686,8 @@ def test_a_room_kept_for_a_held_member_tells_its_admins_only_that_it_is_kept(dea
     case = _custodian_case(w, w.bob, _own_vault(w, w.bob), "2026-0011")
     with w.factory() as db:
         said = _status(R.delete_vault, db, _me(db, w.ada), w.rid, papers)
-    assert said == (409, "This room cannot be deleted yet. The vault's administrators can tell you why.")
-    assert "hold" not in said[1].lower()
+    assert said == (409, "This cannot be deleted yet. The vault's administrators can tell you why.")
+    assert "hold" not in said[1].lower() and "room" not in said[1].lower()
     _close(w)
     with w.factory() as db:
         assert _status(R.delete_room, db, _me(db, w.ada), w.rid) == (409, R.ROOM_KEPT)

@@ -2014,8 +2014,8 @@ def accept_signed_in(db, me, token, *, code=None):
 
 ERASED = "erased"
 CLOSE_FIRST = "Close the room before deleting it."
-ROOM_HELD = "A legal hold keeps what this room holds: it cannot be erased until the hold ends."
-ROOM_KEPT = "This room cannot be deleted yet. The vault's administrators can tell you why."
+ROOM_HELD = "A legal hold keeps what this room holds: nothing of it can be deleted until the hold ends."
+ROOM_KEPT = "This cannot be deleted yet. The vault's administrators can tell you why."
 
 
 def _kept_answer(actor) -> str:
