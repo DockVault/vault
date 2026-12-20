@@ -209,37 +209,23 @@ def test_the_command_refuses_an_sbom_it_cannot_read(tmp_path, capsys, sbom_text)
     assert capsys.readouterr().out.startswith("::error::")
 
 
-_BUSYBOX_FINDINGS = ("CVE-2026-38754", "CVE-2026-38753", "CVE-2026-38755", "CVE-2026-124747")
-_BUSYBOX_PINS = tuple(f"pkg:apk/alpine/{name}@1.37.0-r32?arch=aarch64"
-                      for name in ("busybox", "busybox-binsh", "ssl_client"))
-
-
 def _busybox_image(arch: str, release: str) -> dict:
     return _spdx(*(f"pkg:apk/alpine/{name}@1.37.0-{release}?arch={arch}&distro=alpine-3.24.4"
                    for name in ("busybox", "busybox-binsh", "ssl_client", "zlib")))
 
 
-def test_the_committed_template_pins_the_arm64_busybox_it_was_reviewed_for(tmp_path, capsys):
-    """The committed template holds four statements, all bound to BusyBox 1.37.0-r32 on aarch64 (busybox,
-    busybox-binsh and ssl_client): the check passes for the arm64 image that carries it, is not applied to
-    the amd64 image, which carries the fixed r35, and fails once the arm64 image has moved on, so the
-    statements are removed instead of being carried forward."""
+def test_the_committed_template_pins_nothing_and_passes_against_both_images(tmp_path, capsys):
+    """The committed template holds no statement, so it pins no package version: the check passes for either
+    platform's image, and still refuses an SBOM that lists no package (above). Its last four statements, bound
+    to BusyBox 1.37.0-r32 on aarch64, ended when Alpine built the fixed 1.37.0-r35 for arm64 as well."""
     committed = json.loads(_TEMPLATE.read_text(encoding="utf-8"))
-    assert [s["vulnerability"]["name"] for s in committed["statements"]] == list(_BUSYBOX_FINDINGS)
-    assert [(finding, pin) for finding, pin, _ in _CHECK.vex_pins(committed)] == [
-        (finding, pin) for finding in _BUSYBOX_FINDINGS for pin in _BUSYBOX_PINS]
+    assert committed["statements"] == []
+    assert _CHECK.vex_pins(committed) == []
     sbom = tmp_path / "sbom.json"
-    sbom.write_text(json.dumps(_busybox_image("aarch64", "r32")), encoding="utf-8")
-    assert _CHECK.main(["--vex", str(_TEMPLATE), "--sbom", str(sbom)]) == 0
-    assert "every package version the VEX names for this image is in it (12 checked)" in capsys.readouterr().out
-    sbom.write_text(json.dumps(_busybox_image("x86_64", "r35")), encoding="utf-8")
-    assert _CHECK.main(["--vex", str(_TEMPLATE), "--sbom", str(sbom)]) == 0
-    out = capsys.readouterr().out
-    assert out.count("is for another architecture's image; not checked against this one") == 12
-    assert "(0 checked)" in out
-    sbom.write_text(json.dumps(_busybox_image("aarch64", "r35")), encoding="utf-8")
-    assert _CHECK.main(["--vex", str(_TEMPLATE), "--sbom", str(sbom)]) == 1
-    assert "CVE-2026-38754" in capsys.readouterr().out
+    for arch in ("aarch64", "x86_64"):
+        sbom.write_text(json.dumps(_busybox_image(arch, "r35")), encoding="utf-8")
+        assert _CHECK.main(["--vex", str(_TEMPLATE), "--sbom", str(sbom)]) == 0
+        assert "(0 checked)" in capsys.readouterr().out
 
 
 def test_the_image_scan_checks_the_vex_against_the_image_before_scanning():

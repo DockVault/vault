@@ -177,11 +177,12 @@ module absent rather than broken, and every other extension module of the standa
 (but `_tkinter`, which the base ships without the Tk library it needs).
 
 The reviewed OpenVEX template, `security/vex.openvex.json`, holds the findings the maintainers have
-reviewed as not affecting the image, each with its justification. It holds four statements now, for
-BusyBox's findings `CVE-2026-38754`, `CVE-2026-38753`, `CVE-2026-38755` and `CVE-2026-124747` in
-Alpine's `busybox`, `busybox-binsh` and `ssl_client` 1.37.0-r32 on arm64 (their paragraph is below).
-Fifteen
-statements were removed once they were bound to package versions the image no longer contained: one for
+reviewed as not affecting the image, each with its justification. It holds no statements now. Nineteen
+statements were removed once they were bound to package versions the image no longer contained: the four of
+December 2026, for BusyBox's findings `CVE-2026-38754`, `CVE-2026-38753`, `CVE-2026-38755` and
+`CVE-2026-124747` in Alpine's `busybox`, `busybox-binsh` and `ssl_client` 1.37.0-r32 on arm64, which nothing in
+the image reached (no shell runs on input anyone else supplies, the vault runs no awk and nothing runs wget),
+removed when Alpine built the fixed 1.37.0-r35 for arm64 as well and published only with 0.39.1; one for
 `CVE-2026-119170`, a regression in Python 3.14.10 in how the `hashlib` module enforces the algorithms
 OpenSSL allows in FIPS mode, which could not run in the image (it ships no FIPS provider and nothing
 enables FIPS mode), removed when the base image moved to Python 3.14.11, which fixes it; three findings in
@@ -209,7 +210,7 @@ one statement. OpenVEX requires a document to hold at least one, so a release wi
 exception has no VEX to publish: the renderer writes no file and the release attaches none, and the
 release is refused before it is created if any file it does list is missing. The scans still apply
 the document they render for the image they scan; with no statement it suppresses nothing, and it is
-never published. While the template holds the statements below, a release attaches its VEX.
+never published.
 
 Each statement names the exact package versions it was reviewed for, so an image that has moved on
 (a newer base image, or a newer Alpine package from the build's `apk upgrade`) is no longer covered
@@ -229,33 +230,6 @@ platforms' SBOMs before it scans either image, and refuses besides a statement b
 neither image has. A practice run of it fails there, before the tag is made. The run of a tag prints the
 same as warnings and goes on: a statement the images have moved past hides nothing from the scans, and a
 tag that is made cannot be moved.
-
-The four statements of December 2026 are bound to one platform. BusyBox 1.37.0-r32 has four High
-findings. Its shell, ash, has a heap overflow in field splitting (`CVE-2026-38754`, fixed in r33)
-and one in command evaluation (`CVE-2026-38755`, fixed in r35). Its awk has a use-after-free in
-substitution (`CVE-2026-38753`, fixed in r34), and its wget a heap overflow when it resumes a
-download over FTP (`CVE-2026-124747`, fixed in r35). When they were reviewed, on 18 December 2026,
-Alpine's build servers for ARM had built no package since 15 December, so the arm64 image carried
-r32 while the amd64 image carried the fixed r35. Nothing in the image runs a shell on input anyone
-else supplies, the vault never runs awk, and nothing runs wget. The entrypoint, the image's health
-checks, the launcher of the web, SFTP and administration processes, the preview renderer and every
-command `dockvault.py` runs in the container start Python with a list of arguments, never through a
-shell; the application calls no shell, and no library it uses passes a shell anything anyone
-supplies. The SFTP server refuses SSH shell and exec requests. The application runs no shell script;
-the image's shell scripts are Alpine's and those of Python's own build tooling, and none of them
-calls awk or wget. Only a maintainer's benchmark, `scripts/measure_transfer_budget.py`, runs awk,
-from the host by `docker exec`, with fixed programs that read the kernel's cgroup files and use no
-`sub()` or `gsub()`, the only way to the flawed code. No file of the application, of Python or of
-the libraries it uses calls wget, which is in the image only as a link to BusyBox. A recording of
-every process the vault's Python started, across the tests of previews, uploads, SFTP, email, the
-host tools, sharing and the administration on this release's code, saw only the entrypoint handing
-over to Python and the preview renderer, itself Python. `CVE-2026-38754` and `CVE-2026-38755` are
-reviewed with the `vulnerable_code_cannot_be_controlled_by_adversary` justification, and
-`CVE-2026-38753` and `CVE-2026-124747` with `vulnerable_code_not_in_execute_path`. Each binds the
-`busybox`, `busybox-binsh` and `ssl_client` 1.37.0-r32 subcomponents with `?arch=aarch64`, so it
-covers the arm64 image's packages and no other platform's. The image scan of pull requests and
-release candidates builds amd64 only, so no check there sees the pins go stale: they are removed by
-hand once the arm64 image is built with a fixed BusyBox. The four are published from 0.39.1.
 
 ### Base-package patching: a deliberate reproducibility exception
 
