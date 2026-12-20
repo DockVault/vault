@@ -24,9 +24,11 @@ from typing import Optional
 SEARCH_OFF = "Search is not available to this account."
 TEMPORARY = "A temporary credential cannot search."
 
-# The most channels one answer names, and how many of the caller's seats are read at a time to find them.
+# The most channels one answer names, how many of the caller's seats are read at a time to find them, and the most
+# titles one search opens: past that it stops and asks for a longer text (channels_limited).
 LIMIT = 20
 PAGE = 200
+MOST_OPENED = 2000
 # The longest text searched; the rest is ignored, as the chat's people search ignores it.
 MAX_TEXT = 255
 
@@ -110,11 +112,17 @@ def _fold(text) -> str:
 def channels(db, me, text, *, limit: int = LIMIT) -> list:
     """The channels of ``me``'s rooms whose title holds ``text`` (any case): [{"id", "room_id", "title", "room",
     "internal_only", "closed"}], titles that start with it first. Empty while secure rooms do not serve ``me``."""
+    return find_channels(db, me, text, limit=limit)[0]
+
+
+def find_channels(db, me, text, *, limit: int = LIMIT) -> tuple:
+    """(channels, cut): channels() and whether the search stopped at MOST_OPENED titles with seats left unread, so
+    that a text matching nothing costs a bounded number of titles opened per request, whatever one holds."""
     if channels_refusal(me) is not None:
-        return []
+        return [], False
     needle = _fold((text or "")[:MAX_TEXT])
     if not needle:
-        return []
+        return [], False
     from sqlalchemy import and_, func, or_
     from app.core import chat, rooms
     from app.core.models import ChatConversation, ChatMember, Room, RoomMember
@@ -132,9 +140,11 @@ def channels(db, me, text, *, limit: int = LIMIT) -> list:
         q = q.filter(Room.require_second_factor.isnot(True))            # rooms.second_factor_refusal
     if outside:
         q = q.filter(ChatConversation.internal_only.isnot(True))
-    # Every seat the caller can hold: no room holds more than rooms.MAX_CHANNELS channels.
-    bound = (db.query(func.count(RoomMember.room_id)).filter(RoomMember.user_id == me.id).scalar() or 0) \
+    # Every seat the caller can hold: no room holds more than rooms.MAX_CHANNELS channels; and no more than
+    # MOST_OPENED in one search.
+    held = (db.query(func.count(RoomMember.room_id)).filter(RoomMember.user_id == me.id).scalar() or 0) \
         * rooms.MAX_CHANNELS
+    bound = min(held, MOST_OPENED)
     found = []
     room_names: dict = {}
     read = 0
@@ -163,5 +173,10 @@ def channels(db, me, text, *, limit: int = LIMIT) -> list:
                           "internal_only": bool(conv.internal_only), "closed": room.state == rooms.CLOSED})
             if len(found) >= limit:
                 break
+    cut = False
+    if len(found) < limit and read >= bound and held > bound and last is not None:
+        # Seats left behind the last one read: the text should be longer.
+        cut = q.filter(or_(newest < last[0], and_(newest == last[0], ChatConversation.id > last[1]))).first() \
+            is not None
     found.sort(key=lambda c: (not _fold(c["title"]).startswith(needle), _fold(c["title"]), _fold(c["room"])))
-    return found
+    return found, cut

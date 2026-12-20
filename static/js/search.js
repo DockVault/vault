@@ -215,6 +215,11 @@
                 box.appendChild(el('div', 'topsearch-empty topsearch-limited',
                     'Too many searches for people just now: try again in a minute.'));
             }
+            if (T.channels && out.channels_limited === true) {
+                // One search opens so many channel names at most: more of the name finds the others.
+                box.appendChild(el('div', 'topsearch-empty topsearch-cut',
+                    'Only your newest channels were searched: type more of the name to find others.'));
+            }
         }
         box.hidden = false;
         input().setAttribute('aria-expanded', 'true');

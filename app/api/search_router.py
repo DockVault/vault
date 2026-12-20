@@ -30,9 +30,11 @@ UNAVAILABLE = "Search is temporarily unavailable."
 async def search(request: Request, q: str = Query(""),
                  current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """What the caller may find for ``q``: ``{"people": [{"id", "username", "contact"}], "channels": [{"id",
-    "room_id", "title", "room", "internal_only", "closed"}], "people_limited": bool}``. People as the chat's people
-    search finds them, for someone the chat serves; channels of the caller's own secure rooms, for someone the rooms
-    serve. ``people_limited``: the lookup's limits left people out of this answer. An empty ``q`` finds nothing."""
+    "room_id", "title", "room", "internal_only", "closed"}], "people_limited": bool, "channels_limited": bool}``.
+    People as the chat's people search finds them, for someone the chat serves; channels of the caller's own secure
+    rooms, for someone the rooms serve. ``people_limited``: the lookup's limits left people out of this answer;
+    ``channels_limited``: the search opened as many channel titles as one search may (search_core.MOST_OPENED) with
+    more left, so a longer text may find more. An empty ``q`` finds nothing."""
     from app.api.chat_router import _charge
     from app.core import chat, contacts
     started = contacts.clock()
@@ -63,8 +65,8 @@ async def search(request: Request, q: str = Query(""),
                     limited = True
             if not limited:
                 people = await run_in_threadpool(chat.search_people, db, current_user, text)
-        channels = await run_in_threadpool(search_core.channels, db, current_user, text)
-        return {"people": people, "channels": channels, "people_limited": limited}
+        channels, cut = await run_in_threadpool(search_core.find_channels, db, current_user, text)
+        return {"people": people, "channels": channels, "people_limited": limited, "channels_limited": cut}
     finally:
         # Answered no sooner than the lookup's least time, found or not, refused or not.
         await contacts.answer_no_sooner(started)

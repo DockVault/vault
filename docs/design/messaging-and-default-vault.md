@@ -197,7 +197,8 @@ for someone from outside, and a room that asks for a second factor only to a sig
 conditions of the query, so a seat the caller may not open now is never read. Titles are sealed at rest and there is
 no index: the caller's own seats are read newest first, a page at a time, and their titles opened for that answer
 only, until 20 match or every seat the caller can hold has been read (their rooms times the 200 channels a room holds
-at most). A temporary credential and a temporary administrator are refused (403), and so is anyone neither the chat
+at most), and no more than 2,000 titles in one search: past that the answer says so (`channels_limited`) and the
+box asks for more of the name. A temporary credential and a temporary administrator are refused (403), and so is anyone neither the chat
 nor the rooms serve. Each search is charged on the chat's search limit (the same count as `GET /chat/people`): past
 it 429, and while the limiter cannot be reached 503. A name typed for people is charged on the lookup's limits too,
 per account and per address, when the chat's search would look anyone up for it (not for one character where it

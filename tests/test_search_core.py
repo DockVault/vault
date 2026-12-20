@@ -174,7 +174,7 @@ def test_people_are_what_the_chats_own_search_finds(box, limits):
 
 def test_an_empty_search_finds_nothing(box, limits):
     w = box
-    assert _route(w, w.ada, "   ") == {"people": [], "channels": [], "people_limited": False}
+    assert _route(w, w.ada, "   ") == {"people": [], "channels": [], "people_limited": False, "channels_limited": False}
     assert [c[0] for c in limits.calls] == [chat.SEARCH_LIMIT[2]]    # nobody looked up: no lookup charged
 
 
@@ -277,6 +277,34 @@ def test_every_seat_is_read_a_page_at_a_time_up_to_what_one_can_hold(box, monkey
     assert _titles(w, w.ada, "plans", mfa=True) == []
     monkeypatch.setattr(R, "MAX_CHANNELS", 200)
     assert _titles(w, w.ada, "plans", mfa=True) == ["Old plans"]
+
+
+def test_one_search_opens_so_many_titles_at_most_and_says_so(box, limits, monkeypatch):
+    """A text that matches nothing would open every title the caller holds, on each search: one search opens at most
+    MOST_OPENED, newest first, and says when seats were left unread (channels_limited), never when every one was
+    read. Mutations: no bound; the cut said whatever was left: caught."""
+    w = box
+    for n in range(5):
+        _channel(w, w.rid, w.ada, f"Team {n}")
+    # ada's seats in the deal's room: General and the five (six).
+    opened = []
+    real = chat.unseal
+    monkeypatch.setattr(chat, "unseal", lambda row_id, *a, **k: opened.append(row_id) or real(row_id, *a, **k))
+    monkeypatch.setattr(S, "PAGE", 2)
+    monkeypatch.setattr(S, "MOST_OPENED", 4)
+    with w.factory() as db:
+        assert S.find_channels(db, _signed(db, w.ada), "nothing like it") == ([], True)
+    assert len(opened) == 4
+    assert _route(w, w.ada, "nothing like it")["channels_limited"] is True
+    with w.factory() as db:                                            # found within the bound: what was found
+        found, _cut = S.find_channels(db, _signed(db, w.ada), "team")
+    assert len(found) == 4
+    opened.clear()
+    monkeypatch.setattr(S, "MOST_OPENED", 6)                           # every seat within it: nothing left unread
+    with w.factory() as db:
+        assert S.find_channels(db, _signed(db, w.ada), "nothing like it") == ([], False)
+    assert len(opened) == 6
+    assert _route(w, w.ada, "nothing like it")["channels_limited"] is False
 
 
 # --------------------------------------------------------------------------- the route
@@ -410,10 +438,11 @@ def test_while_the_limiter_cannot_be_reached_the_route_answers_503_in_its_own_wo
 def test_the_reading_runs_off_the_event_loop(box, limits, monkeypatch):
     w = box
     threads = []
-    real_people, real_channels = chat.search_people, S.channels
+    real_people, real_channels = chat.search_people, S.find_channels
     monkeypatch.setattr(chat, "search_people",
                         lambda *a, **k: threads.append(threading.get_ident()) or real_people(*a, **k))
-    monkeypatch.setattr(S, "channels", lambda *a, **k: threads.append(threading.get_ident()) or real_channels(*a, **k))
+    monkeypatch.setattr(S, "find_channels",
+                        lambda *a, **k: threads.append(threading.get_ident()) or real_channels(*a, **k))
     assert _route(w, w.ada, "bo")["people"]
     assert len(threads) == 2 and limits.loop_thread is not None
     assert limits.loop_thread not in threads
