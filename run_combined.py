@@ -402,6 +402,17 @@ def _terminate_all() -> None:
                 pass
 
 
+def exit_line(label: str, rc: int) -> str:
+    """What the log says of a child that exited. A web or SFTP server this launcher is still running ended by
+    signal 9 (SIGKILL; the launcher sends it only once it is stopping): the system ended it, most likely because
+    the container ran out of memory, and the line says how much the container may use. Docker's own out-of-memory
+    flag stays false then (the child is not the container's first process), so this line is the only trace."""
+    if rc == -getattr(signal, "SIGKILL", 9):
+        from app.core.memory_limit import as_said
+        return (f"{label} was stopped by the system (signal 9), most likely for lack of memory: {as_said()}")
+    return f"{label} exited with code {rc}"
+
+
 def _on_signal(signum, _frame):
     _terminate_all()
     sys.exit(128 + signum)
@@ -442,8 +453,7 @@ def main() -> None:
         for label, p in _PROCS:
             rc = p.poll()
             if rc is not None:
-                print(f"[run_combined] {label} exited with code {rc}; stopping the container",
-                      flush=True)
+                print(f"[run_combined] {exit_line(label, rc)}; stopping the container", flush=True)
                 _terminate_all()
                 sys.exit(rc if rc != 0 else 1)
         if admin is not None:

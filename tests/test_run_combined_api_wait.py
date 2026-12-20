@@ -212,3 +212,30 @@ def test_an_api_that_exits_while_sftp_waits_still_stops_the_container(launcher, 
     assert ("[run_combined] app.api.api_server exited with code 3; stopping the container"
             in capsys.readouterr().out)
     assert all(child.poll() is not None for _, _, child in main.spawned), "a child was left running"
+
+
+def test_a_web_server_the_system_ended_is_said_with_the_memory_the_container_may_use(launcher, main, capsys,
+                                                                                     monkeypatch):
+    """Ended by signal 9 (out of memory, as a container at its limit does): Docker's out-of-memory flag stays false,
+    because the web server is not the container's first process, so the launcher's line is the only trace. It says
+    the system stopped it, most likely for lack of memory, and how much the container may use."""
+    from app.core import memory_limit
+    monkeypatch.setattr(memory_limit, "container_limit", lambda *a: 336 * 1024 * 1024)
+    launcher.health(None)
+    code = main(lambda target: _Child(launcher.clock, target, exits_at=30.0, code=-9)
+                if target == "app.api.api_server" else _Child(launcher.clock, target))
+    out = capsys.readouterr().out
+    assert ("[run_combined] app.api.api_server was stopped by the system (signal 9), most likely for lack of memory: "
+            "this container may use 336 MiB; stopping the container") in out
+    assert "exited with code" not in out
+    assert code == -9
+
+
+def test_with_no_limit_of_its_own_the_line_says_the_hosts_memory(monkeypatch):
+    from app.core import memory_limit
+    monkeypatch.setattr(memory_limit, "container_limit", lambda *a: None)
+    monkeypatch.setattr(memory_limit, "_host_bytes", lambda: 2048 * 1024 * 1024)
+    assert run_combined.exit_line("app.sftp.sftp_server", -9) == (
+        "app.sftp.sftp_server was stopped by the system (signal 9), most likely for lack of memory: this container "
+        "has no memory limit of its own; the host has 2048 MiB")
+    assert run_combined.exit_line("app.sftp.sftp_server", 1) == "app.sftp.sftp_server exited with code 1"
