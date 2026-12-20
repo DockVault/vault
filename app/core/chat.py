@@ -2039,25 +2039,35 @@ def _open_reference(db, me, row) -> dict:
 
 # --------------------------------------------------------------------------- the live part
 
+def _facts(db, conversation_id) -> tuple:
+    """What a nudge about ``conversation_id`` must know of its room, in one statement: (whether its frames may reach
+    only sessions that signed in with a second factor, whether it is the channel of a secure room that is not open).
+    A conversation outside rooms: (False, False). A room that cannot be found: (True, True). No such conversation,
+    or nothing that can be read: (True, None), the second factor asked and whether the room is open not known."""
+    from app.core.models import ChatConversation, Room
+    try:
+        cid = conversation_id if isinstance(conversation_id, uuid.UUID) else uuid.UUID(str(conversation_id))
+        row = (db.query(ChatConversation.room_id, Room.id, Room.require_second_factor, Room.state)
+               .outerjoin(Room, Room.id == ChatConversation.room_id)
+               .filter(ChatConversation.id == cid).first())
+    except Exception:  # noqa: BLE001 -- not known: held from sessions without the second factor
+        return True, None
+    if row is None:
+        return True, None
+    room_id, found, required, state = row
+    if room_id is None:
+        return False, False
+    if found is None:
+        return True, True
+    return bool(required), state != "active"
+
+
 def asks_second_factor(db, conversation_id) -> bool:
     """Whether the frames about ``conversation_id`` may reach only sessions that signed in with a second factor: it
     is the channel of a secure room that asks for one, or that cannot be told (no such conversation, a room that
     cannot be read, the database not answering). A conversation outside rooms, or the channel of a room that does
     not ask, does not (socket_frames.frame_for)."""
-    from app.core.models import ChatConversation, Room
-    try:
-        cid = conversation_id if isinstance(conversation_id, uuid.UUID) else uuid.UUID(str(conversation_id))
-        row = (db.query(ChatConversation.room_id, Room.id, Room.require_second_factor)
-               .outerjoin(Room, Room.id == ChatConversation.room_id)
-               .filter(ChatConversation.id == cid).first())
-    except Exception:  # noqa: BLE001 -- not known: held from sessions without the second factor
-        return True
-    if row is None:
-        return True
-    room_id, found, required = row
-    if room_id is None:
-        return False
-    return found is None or bool(required)
+    return _facts(db, conversation_id)[0]
 
 
 def second_factor_of(db, conversation_id) -> bool:
@@ -2073,21 +2083,52 @@ def second_factor_of(db, conversation_id) -> bool:
         return True
 
 
+def _from_this_vault(db, user_ids) -> list:
+    """Those of ``user_ids`` who are not people from outside the vault (accounts that are gone go too); none when
+    that cannot be read."""
+    from app.core.models import RoleEnum, User
+    try:
+        ids = [u if isinstance(u, uuid.UUID) else uuid.UUID(str(u)) for u in user_ids]
+        inside = {str(r[0]) for r in db.query(User.id).filter(User.id.in_(ids), User.role != RoleEnum.EXTERNAL).all()}
+    except Exception:  # noqa: BLE001 -- not known: nobody is told, and the pages catch up by themselves
+        return []
+    return [u for u in user_ids if str(u) in inside]
+
+
+def _audience(db, user_ids, conversation_id, second_factor, tell_outside=False):
+    """Whom a nudge about ``conversation_id`` goes to, and whether it asks for a second factor (``second_factor``
+    when the caller read it, else read now). Nobody from outside the vault hears of a secure room that is not open:
+    it is closed to them (its channels, its files, and what goes on in them). ``tell_outside``: they are told even
+    so (the room's closing itself, once, so that their open pages read it again and let it go)."""
+    asks, not_open = _facts(db, conversation_id)
+    if not_open and not tell_outside:
+        user_ids = _from_this_vault(db, user_ids)
+    return user_ids, asks if second_factor is None else second_factor
+
+
 def nudge(user_ids, conversation_id, kind: str, *, seq: Optional[int] = None, actor=None,
-          message_id=None, db=None, second_factor: Optional[bool] = None) -> None:
+          message_id=None, db=None, second_factor: Optional[bool] = None, tell_outside: bool = False) -> None:
     """A chat nudge to each of ``user_ids``' own sessions: the conversation, the kind of change (``message``,
     ``update``, ``read``, ``typing``, ``members``), a sequence number, the acting account and a message id. No
     text. Each also says whether the conversation asks for a second factor (``second_factor``, read before the
     conversation was deleted; else read now with ``db``, or a session of its own), which the socket reads and does
-    not pass on. Best-effort: never raises."""
+    not pass on. People from outside the vault are left out of a nudge about a secure room that is not open, unless
+    ``tell_outside`` (_audience). Best-effort: never raises."""
     from app.core import socket_frames
     try:
         from app.api.api_server import _guarded_publish_many
         user_ids = list(user_ids)
         if not user_ids:
             return
-        if second_factor is None:
-            second_factor = second_factor_of(db, conversation_id)
+        if db is not None:
+            user_ids, second_factor = _audience(db, user_ids, conversation_id, second_factor, tell_outside)
+        else:
+            from app.core import database
+            try:
+                with database.get_db_context() as own:
+                    user_ids, second_factor = _audience(own, user_ids, conversation_id, second_factor, tell_outside)
+            except Exception:  # noqa: BLE001 -- not known: held from sessions without the second factor
+                second_factor = True if second_factor is None else second_factor
         frames = []
         for uid in user_ids:
             data = {"event": {"type": "chat", "chat_event": kind, "conversation_id": str(conversation_id),

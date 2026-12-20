@@ -2444,6 +2444,52 @@ def test_a_seat_lost_with_a_change_elsewhere_is_told_to_its_channel(deal, monkey
     assert sent == [] and _seat(w, tally, w.eve) == (True, 0)
 
 
+def test_people_from_outside_hear_nothing_of_a_room_that_is_not_open(deal, monkeypatch):
+    """Once a room is closed, nudges about its channels (a read receipt, a leaving, a line in General) go to the
+    vault's own people in it and to nobody from outside, through every kind of sender: with the caller's database,
+    with a session of its own, and the routes' own; only the closing itself reaches them, so their open pages let the
+    room go. While it is open both hear. Roles that cannot be read tell nobody; a conversation outside rooms is not a
+    room's. Mutations: the room's state not read; everyone kept when the roles cannot be read: caught."""
+    from types import SimpleNamespace
+    from app.api import rooms_router
+    w = deal
+    sent = _frames(monkeypatch)
+    cid = _channel(w, w.rid, w.ada, "Plans", people=[w.bob, w.eve])
+    with w.factory() as db:
+        direct = chat.open_direct(db, _me(db, w.ada), w.bob)[0].id
+        db.commit()
+    people = [w.ada, w.bob, w.eve]
+
+    def told(conv):
+        del sent[:]
+        with w.factory() as db:
+            chat.nudge(people, conv, "read", seq=1, db=db)
+        chat.nudge(people, conv, "read", seq=1)                         # a worker: a session of its own
+        return sorted(f["event"]["owner_user_id"] for f in sent)
+    assert told(cid) == sorted(str(u) for u in people * 2)
+    monkeypatch.setattr(rooms_router, "_charge", lambda *a, **k: None)
+    monkeypatch.setattr(rooms_router, "_audit", lambda *a, **k: None)
+    request = SimpleNamespace(headers={}, state=SimpleNamespace(), cookies={}, client=None)
+    del sent[:]
+    with w.factory() as db:                     # the closing itself reaches them, so their open pages let it go
+        rooms_router.close_room(str(w.rid), request, current_user=_signed(db, w.ada), db=db)
+    assert {f["event"]["owner_user_id"] for f in sent} == {str(w.ada), str(w.bob), str(w.eve)}
+    inside = sorted([str(w.ada), str(w.bob)] * 2)
+    assert told(cid) == inside and told(w.general) == inside
+    del sent[:]
+    with w.factory() as db:
+        rooms_router._nudge_room(db, w.rid)
+    assert {f["event"]["owner_user_id"] for f in sent} == {str(w.ada), str(w.bob)}
+
+    class Down:
+        def query(self, *a, **k):
+            raise RuntimeError("the database does not answer")
+    with w.factory() as db:
+        assert chat._facts(db, direct) == (False, False) and chat._facts(db, cid) == (False, True)
+        assert chat._facts(db, uuid.uuid4()) == (True, None) and chat._facts(Down(), cid) == (True, None)
+    assert chat._from_this_vault(Down(), [w.ada, w.eve]) == []
+
+
 def test_a_deleted_channel_of_such_a_room_is_told_only_to_sessions_with_the_second_factor(deal, monkeypatch):
     """The flag is read under the room's turn, before the channel is deleted: in a room that does not ask, its
     people's sessions are told it is gone; in one that asks, only sessions with a second factor. A group call deleted

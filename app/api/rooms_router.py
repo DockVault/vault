@@ -59,16 +59,17 @@ def _audit(db, request, user, action: str, *, resource_id=None, details=None) ->
         pass
 
 
-def _nudge_room(db, room_id, also=()) -> None:
+def _nudge_room(db, room_id, also=(), *, closing=False) -> None:
     """Tell everyone in the room (and ``also``: someone who just left it) that its people changed, through its
-    General channel, so open pages read the room again. Best-effort."""
+    General channel, so open pages read the room again. People from outside are told of a room that is not open
+    only as it closes (``closing``): their pages then let it go. Best-effort."""
     from app.core import chat
     try:
         general = rooms._general(db, rooms._uuid(room_id))
         if general is None:
             return
         people = {str(i) for i in chat.member_ids(db, general.id)} | {str(i) for i in also}
-        chat.nudge(sorted(people), general.id, "members", seq=general.last_seq, db=db)
+        chat.nudge(sorted(people), general.id, "members", seq=general.last_seq, db=db, tell_outside=closing)
     except Exception:  # noqa: BLE001 -- the pages catch up by themselves
         pass
 
@@ -312,7 +313,7 @@ def close_room(room_id: str, request: Request, current_user: User = Depends(get_
     except rooms.RoomError as exc:
         _raise(exc)
     _audit(db, request, current_user, "room_closed", resource_id=room.id)
-    _nudge_room(db, room.id)
+    _nudge_room(db, room.id, closing=True)
     return _view(db, current_user, room_id)
 
 

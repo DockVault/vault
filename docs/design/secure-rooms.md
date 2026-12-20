@@ -254,7 +254,8 @@ requirement is about the vaults a person makes.
 
 - **Closing**: an admin closes the room, or it closes by itself at the date its admins set. A closed room is read
   only; its open invitations are withdrawn; nobody from outside reaches it any more (not its channels, not its
-  files). The vault's own people in it still read it. It cannot be opened again.
+  files), nor are they told of what goes on in it (a read receipt, someone leaving, a line in General). The vault's
+  own people in it still read it. It cannot be opened again.
 - **Keeping**: its admins choose how many days a closed room is kept, within the deployment's longest
   (`rooms_retention_max_days`, no limit by default; a limit set later also shortens what rooms chose before). A room
   that chose nothing is kept the deployment's longest, or until deleted while that has no limit.
