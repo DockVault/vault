@@ -30,9 +30,12 @@ rings shows the card at once.
 
 **Signed in through a call.** During a call the vault keeps you signed in, up to the sign-in's limit. When the
 sign-in would end while a two-person call is going (answered and connected, not while it only rings) or while the tab
-has its place in a group call, the page renews it as "Stay signed in" does (`static/js/session-watch.js`, which asks
-each call script's `connected()`), with no question. A renewal the vault refuses for the sign-in (its limit, "Stay
-signed in for at most", reached; a second factor now required) does not cut the person out of the call a minute
+has its place in a group call with someone else connected to it, the page renews it as "Stay signed in" does
+(`static/js/session-watch.js`, which asks each call script's `connected()`), with no question. A group call counts for
+20 s more after its last connection with another person goes down (a connection set up again after a network change,
+someone reloading); alone in a call, or with nobody else reached, a tab gets the question like any other, so an
+unattended tab left in a call of one is signed out as usual. A renewal the vault refuses for the sign-in (its limit,
+"Stay signed in for at most", reached; a second factor now required) does not cut the person out of the call a minute
 early: a small notice over the call, not a dialog, says when the sign-in ends and the vault's reason ("Your sign-in
 ends at 14:05: ..."), the call carries on, and the session runs to its own end, where the person is signed out with
 that reason on the sign-in screen. Any other failure (too many requests, the vault busy, no answer) is tried again

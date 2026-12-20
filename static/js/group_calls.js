@@ -543,6 +543,8 @@
             screenEnded: null, vaultSharer: null,
             // The calls of this conversation told as ended while the answer was on its way.
             ended: new Set(),
+            // When the last connection with another person went down (linked).
+            lastLinked: 0,
             // Network addresses hidden when the call began, or since (the answers to the join and to each word that
             // the tab is there say so): every connection of this call made from then on goes through the relay,
             // whatever the settings read later say (or while they are read again).
@@ -901,6 +903,7 @@
         };
         pc.onconnectionstatechange = () => {
             const s = pc.connectionState;
+            if (peer.connected && s !== 'connected') call.lastLinked = Date.now();   // linked() counts from here
             peer.connected = s === 'connected';
             if (s === 'connected') {
                 peer.retries = 0;
@@ -957,6 +960,7 @@
     }
 
     function closePeer(peer) {
+        if (peer.connected && G.call) G.call.lastLinked = Date.now();   // a connection closed while it was up
         if (peer.flushTimer) { clearTimeout(peer.flushTimer); peer.flushTimer = null; }
         if (peer.connectTimer) { clearTimeout(peer.connectTimer); peer.connectTimer = null; }
         if (peer.giveUpTimer) { clearTimeout(peer.giveUpTimer); peer.giveUpTimer = null; }
@@ -1676,6 +1680,23 @@
     // Leaves a call at a sign-out. Returns the leave's request (null with no call), so the sign-out sends its own
     // once the vault has answered it: sent after, the leave would be refused with the session, and the others would
     // keep this tab until its place goes silent.
+    // How long a group call still links this tab to someone once its last connection with another person went down:
+    // a connection being set up again after a network change, someone reloading or joining again.
+    const LINK_GRACE_MS = 20000;
+
+    // Whether this tab's group call links it to someone now, read by static/js/session-watch.js, which keeps the
+    // person signed in meanwhile: the tab has its place in the call, and a connection with at least one other person
+    // is up now, or was until LINK_GRACE_MS ago. Alone in the call, or with nobody reached, it does not: an unattended
+    // tab left in a call of one is signed out as any other.
+    function linked() {
+        const call = G.call;
+        if (!call || !call.id) return false;
+        for (const peer of call.people.values()) {
+            if (peer.pc && peer.pc.connectionState === 'connected') return true;
+        }
+        return !!call.lastLinked && Date.now() - call.lastLinked < LINK_GRACE_MS;
+    }
+
     function reset() {
         const leaving = G.call ? leave() : null;
         G.cards.clear();
@@ -1689,9 +1710,8 @@
         detach,
         reset,
         inCall: () => !!G.call,
-        // In a group call this tab has its place in (the vault answered its start or join); read by
-        // static/js/session-watch.js, which keeps the person signed in meanwhile.
-        connected: () => !!(G.call && G.call.id),
+        // In a group call this tab has its place in, with someone else connected to it (linked).
+        connected: linked,
         // For the page tests only: script of this page's own origin can read them, as it can read everything else.
         _state: G,
         _device: DEVICE,

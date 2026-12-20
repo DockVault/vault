@@ -8,8 +8,9 @@ point comes at once; the renewal itself is the server's own.
     the new one stored), and the call carries on: the vault takes its end, sent with the new token; once the call is
     over the dialog opens again as before;
   * a call that only rings, on either side: the dialog opens;
-  * in a group call the tab has its place in: renewed the same way, and the tab's next word that it is still in the
-    call is taken with the new token;
+  * in a group call the tab has its place in, with someone else connected to it: renewed the same way, and the tab's
+    next word that it is still in the call is taken with the new token; once the others have left (and a short grace
+    for a connection set up again has passed), a call of one keeps nobody signed in: the dialog opens;
   * in a call, the renewal refused for the sign-in's limit: no sign-out at the warning point and no dialog; a notice
     over the call says when the sign-in ends and why, the call carries on, and at the session's own end the tab is
     signed out with that reason on its sign-in screen (the call ending with it, on the other side too).
@@ -179,7 +180,7 @@ def trio(admin):
             pass
 
 
-def test_a_group_call_the_tab_has_its_place_in_keeps_it_signed_in(media_browser, trio):
+def test_a_group_call_keeps_its_tab_signed_in_while_someone_else_is_connected(media_browser, trio):
     ada, bob, cyd = trio
     c = ApiClient(BASE_URL)
     c.login(ada["_username"], ada["_password"])
@@ -188,10 +189,18 @@ def test_a_group_call_the_tab_has_its_place_in_keeps_it_signed_in(media_browser,
     assert r.status_code in (200, 201), r.text
     errors = []
     a = _page(media_browser, ada, errors)
-    _open_conversation(a, title)
+    b = _page(media_browser, bob, errors)
+    for p in (a, b):
+        _open_conversation(p, title)
     a.locator(".group-call-start-btn", has_text="Start a group call").click()
     expect(a.locator(".group-call-stage")).to_be_visible(timeout=15000)
-    a.wait_for_function("() => window.GroupCalls.connected()", timeout=15000)
+    # Alone in it, the call keeps nobody signed in.
+    a.wait_for_function("() => window.GroupCalls._state.call && window.GroupCalls._state.call.id", timeout=15000)
+    assert a.evaluate("() => window.GroupCalls.connected()") is False
+    card = b.locator(".group-call-card")
+    expect(card).to_be_visible(timeout=15000)
+    card.get_by_role("button", name="Join", exact=True).click()
+    a.wait_for_function("() => window.GroupCalls.connected()", timeout=30000)
     call_id = a.evaluate("() => window.GroupCalls._state.call.id")
     old = _stored(a)
     a.evaluate(WATCH)
@@ -207,8 +216,14 @@ def test_a_group_call_the_tab_has_its_place_in_keeps_it_signed_in(media_browser,
         pass
     assert word.value.status == 200, word.value.status
     assert a.evaluate("() => window.GroupCalls.connected() && window.GroupCalls._state.call.id") == call_id
-    a.locator(".group-call-stage").get_by_role("button", name="Leave the call").click()
-    a.wait_for_function("() => !window.GroupCalls.inCall()", timeout=10000)
+    # bob leaves. For a short while the call still counts (a connection may be setting itself up again); then ada,
+    # alone in it, gets the dialog like anyone out of a call.
+    b.locator(".group-call-stage").get_by_role("button", name="Leave the call").click()
+    a.wait_for_function("() => window.GroupCalls._state.call.people.size === 0", timeout=15000)
+    assert a.evaluate("() => window.GroupCalls.connected()") is True
+    a.wait_for_function("() => !window.GroupCalls.connected()", timeout=30000, polling=500)
+    assert a.evaluate("() => window.GroupCalls._state.call.id") == call_id
     a.evaluate(WARN)
     expect(a.locator("#session-expiry-modal.active")).to_be_visible(timeout=10000)
+    assert a.evaluate("() => window.__extends") == 1
     assert _errors(errors) == [], errors

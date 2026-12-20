@@ -185,9 +185,10 @@
     }
 
     // During a call the vault keeps you signed in, up to the sign-in's limit: at the warning point, a page in a call
-    // that is going (a two-person call answered and connected, or a group call this tab has its place in: each script
-    // says so through its connected(), static/js/calls.js and static/js/group_calls.js) renews the session as "Stay
-    // signed in" does, with no dialog. Ringing alone does not count. A temporary credential's session is never
+    // that is going (a two-person call answered and connected, or a group call this tab has its place in with someone
+    // else connected to it: each script says so through its connected(), static/js/calls.js and
+    // static/js/group_calls.js) renews the session as "Stay signed in" does, with no dialog. Ringing alone, or a
+    // group call of one, does not count. A temporary credential's session is never
     // renewed. Out of a call the dialog opens as before. A renewal refused for the sign-in (its limit reached, a second
     // factor now needed) does not cut the person out of the call: a notice over the call says when the sign-in ends
     // and why, and the session runs to its own end (callRefused). Any other failure is tried again before the end,

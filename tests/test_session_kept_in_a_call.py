@@ -2,8 +2,9 @@
 Node with small stand-ins).
 
 At the warning point the page asks the call scripts one thing each, their connected() (a two-person call answered
-and connected, a group call the tab has its place in), and nothing else of them. In a call going it renews the session
-as "Stay signed in" does, with no dialog and no word; ringing alone, no call at all or a temporary credential's
+and connected, a group call the tab has its place in with someone else connected to it, or until 20 s ago), and
+nothing else of them. In a call going it renews the session as "Stay signed in" does, with no dialog and no word;
+ringing alone, a group call of one or one where nobody else is reached, no call at all or a temporary credential's
 session open the dialog as before. A renewal refused for the sign-in does not cut the person out of the call: a notice
 over it says when the sign-in ends and why, and the session runs to its own end, where the sign-in screen gives that
 reason. Any other failure is tried again twice before the dialog opens with the server's words. "Stay signed in"
@@ -75,6 +76,38 @@ out(seen);
                           "reads": ["Calls.connected"]}, out["two"]
     assert out["group"] == {"shown": False, "extends": 1, "renewed": True, "stored": True, "toasts": [],
                             "reads": both}, out["group"]
+
+
+def test_a_group_call_counts_only_while_someone_else_is_connected():
+    """The group call script itself (static/js/group_calls.js), with a call it holds a place in: alone, or with
+    nobody else reached, the dialog opens; with someone connected, or connected until a moment ago (a connection
+    being set up again), the session is renewed."""
+    out = _run("""
+delete window.Calls;
+globalThis.addEventListener = () => {};
+vm.runInThisContext(fs.readFileSync('static/js/group_calls.js', 'utf8'), { filename: 'group_calls.js' });
+const state = GroupCalls._state;
+const peer = (connectionState) => ({ pc: { connectionState } });
+const seen = {};
+for (const [name, people, ago] of [['alone', [], null], ['nobody reached', [peer('connecting'), peer('failed')], null],
+                                   ['someone connected', [peer('connecting'), peer('connected')], null],
+                                   ['down 10 s ago', [peer('disconnected')], 10000],
+                                   ['down 25 s ago', [peer('disconnected')], 25000],
+                                   ['the last one left 10 s ago', [], 10000]]) {
+    authToken = mine; store.set('authToken', mine); sent.length = 0;
+    SessionWatch.disarm();
+    state.call = { id: 'call-1', people: new Map(people.map((p, i) => [String(i + 2), p])),
+                   lastLinked: ago === null ? 0 : Date.now() - ago };
+    route = ok;
+    await atWarning();
+    seen[name] = { shown: shown(), extends: extends_() };
+}
+state.call = null;
+out(seen);
+""")
+    dialog, renewed = {"shown": True, "extends": 0}, {"shown": False, "extends": 1}
+    assert out == {"alone": dialog, "nobody reached": dialog, "someone connected": renewed, "down 10 s ago": renewed,
+                   "down 25 s ago": dialog, "the last one left 10 s ago": renewed}, out
 
 
 def test_with_no_call_script_or_a_temporary_credential_the_warning_opens():
