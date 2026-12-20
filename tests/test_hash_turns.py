@@ -2,7 +2,9 @@
 
   * the count follows the memory limit: one on a 336 MiB container (where two sign-ins at once reached 331-335 MiB
     and four got the web server ended), four on 512 MiB, eight from 768 MiB, eight when nothing can be read;
-  * the limit is the container's cgroup (v2 or v1) else the host's memory, the least of what can be read;
+  * the limit is the container's cgroup (v2 or v1); where it has none, or one above the host's memory, it is what
+    the host had free as the vault started plus what the vault used then (read once, and said with the count), and
+    the start says when it is less than a vault needs to sign anyone in;
   * one hash takes PER_HASH_BYTES, the hasher's own memory cost;
   * at most that many hashes run at once, across the threads of a process and across processes (a lock file
     each);
@@ -65,36 +67,110 @@ def test_one_hash_takes_the_hashers_memory_cost():
     assert H.PER_HASH_BYTES == password_hasher.memory_cost * 1024 == 64 * MiB
 
 
-def _write(tmp_path, name, text):
-    path = tmp_path / name
-    path.write_text(text, encoding="ascii")
-    return str(path)
+def _system(tmp_path, **files):
+    """A system's files laid out under tmp_path: the cgroup's and /proc's, by the names memory_limit reads."""
+    paths = {"max": M.CGROUP_V2, "current": M.CGROUP_V2_CURRENT, "stat": M.CGROUP_V2_STAT, "v1": M.CGROUP_V1,
+             "v1_usage": M.CGROUP_V1_USAGE, "v1_stat": M.CGROUP_V1_STAT, "meminfo": M.MEMINFO, "statm": M.STATM}
+    for name, text in files.items():
+        path = tmp_path / paths[name]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="ascii")
+    return str(tmp_path)
+
+
+def _meminfo(total_mib, available_mib):
+    return (f"MemTotal:       {total_mib * 1024} kB\nMemFree:          1000 kB\n"
+            f"MemAvailable:   {available_mib * 1024} kB\nBuffers:          100 kB\n")
 
 
 def test_the_limit_is_the_cgroup_v2_one(tmp_path):
-    v2 = _write(tmp_path, "max", f"{336 * MiB}\n")
-    assert M.memory_limit(v2, str(tmp_path / "none"), host=lambda: 32 * 1024 * MiB) == 336 * MiB
+    root = _system(tmp_path, max=f"{336 * MiB}\n", meminfo=_meminfo(32 * 1024, 30 * 1024))
+    assert M.for_the_vault(root) == (336 * MiB, "its container's limit")
 
 
 def test_the_limit_is_the_cgroup_v1_one(tmp_path):
-    v1 = _write(tmp_path, "v1", f"{512 * MiB}\n")
-    assert M.memory_limit(str(tmp_path / "none"), v1, host=lambda: 32 * 1024 * MiB) == 512 * MiB
+    root = _system(tmp_path, v1=f"{512 * MiB}\n", meminfo=_meminfo(32 * 1024, 30 * 1024))
+    assert M.for_the_vault(root) == (512 * MiB, "its container's limit")
 
 
-def test_no_cgroup_limit_is_the_hosts_memory(tmp_path):
-    v2 = _write(tmp_path, "max", "max\n")
-    v1 = _write(tmp_path, "v1", "9223372036854771712\n")
-    assert M.memory_limit(v2, v1, host=lambda: 2048 * MiB) == 2048 * MiB
-    assert M.container_limit(v2, v1) is None
+def test_with_no_cgroup_limit_it_is_what_the_host_had_free_and_what_the_vault_used(tmp_path):
+    """A 512 MiB server, the vault with no limit of its own: the database, the cache and the system use some of the
+    host's memory, so the vault may use what was free as it started and what it used then, not all 512 MiB. Its
+    file cache is not counted twice: MemAvailable counts it already."""
+    root = _system(tmp_path, max="max\n", v1="9223372036854771712\n", meminfo=_meminfo(512, 250),
+                   current=f"{180 * MiB}\n", stat=f"anon {140 * MiB}\nfile {30 * MiB}\nkernel 0\n")
+    reading = M.for_the_vault(root)
+    assert reading.limit == (250 + 150) * MiB
+    assert reading.how == ("what the host had free as the vault started, 250 MiB, and what the vault used then, "
+                           "150 MiB")
+    assert M.container_limit(root) is None
+    assert H.turns_for(reading.limit) == 2
 
 
-def test_a_limit_above_the_hosts_memory_is_the_hosts(tmp_path):
-    v2 = _write(tmp_path, "max", f"{8192 * MiB}\n")
-    assert M.memory_limit(v2, str(tmp_path / "none"), host=lambda: 1024 * MiB) == 1024 * MiB
+def test_a_limit_above_the_hosts_memory_counts_what_is_free(tmp_path):
+    root = _system(tmp_path, max=f"{4096 * MiB}\n", meminfo=_meminfo(512, 250),
+                   current=f"{150 * MiB}\n", stat="file 0\n")
+    assert M.for_the_vault(root).limit == 400 * MiB
+
+
+def test_a_limit_above_the_hosts_memory_yet_below_what_was_counted_is_the_limit(tmp_path):
+    """The host's figures do not add up exactly (the vault's memory and the free memory are read a moment apart): the
+    smaller of the container's limit and what was counted."""
+    root = _system(tmp_path, max=f"{520 * MiB}\n", meminfo=_meminfo(512, 400),
+                   current=f"{150 * MiB}\n", stat="file 0\n")
+    assert M.for_the_vault(root) == (520 * MiB, "its container's limit")
+
+
+def test_a_limit_below_what_is_free_is_the_limit(tmp_path):
+    root = _system(tmp_path, max=f"{336 * MiB}\n", meminfo=_meminfo(1024, 900),
+                   current=f"{150 * MiB}\n", stat="file 0\n")
+    assert M.for_the_vault(root).limit == 336 * MiB
+
+
+def test_cgroup_v1_usage_less_its_cache(tmp_path):
+    root = _system(tmp_path, v1="9223372036854771712\n", meminfo=_meminfo(2048, 1000),
+                   v1_usage=f"{300 * MiB}\n", v1_stat=f"cache {40 * MiB}\ntotal_cache {100 * MiB}\n")
+    assert M.for_the_vault(root).limit == (1000 + 200) * MiB
+
+
+def test_outside_a_container_its_own_resident_memory(tmp_path):
+    pages = 150 * MiB // os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else None
+    if pages is None:
+        pytest.skip("no page size on this system")
+    root = _system(tmp_path, meminfo=_meminfo(2048, 1000), statm=f"999999 {pages} 10 1 0 5 0\n")
+    assert M.for_the_vault(root).limit == 1150 * MiB
+
+
+def test_no_free_figure_is_the_hosts_memory(tmp_path):
+    root = _system(tmp_path, meminfo=f"MemTotal: {2048 * 1024} kB\n")
+    assert M.for_the_vault(root) == (2048 * MiB, "the host's memory")
 
 
 def test_nothing_read_is_none(tmp_path):
-    assert M.memory_limit(str(tmp_path / "a"), str(tmp_path / "b"), host=lambda: None) is None
+    assert M.for_the_vault(str(tmp_path)) == (None, "nothing that could be read")
+
+
+def test_the_count_is_read_once_and_said_with_the_memory(tmp_path, monkeypatch, capsys):
+    root = _system(tmp_path, max=f"{336 * MiB}\n", meminfo=_meminfo(32 * 1024, 30 * 1024))
+    reads = []
+    real = M.for_the_vault
+    monkeypatch.setattr(M, "for_the_vault", lambda: reads.append(1) or real(root))
+    monkeypatch.setattr(H, "_turns", None)
+    assert H.turns().count == 1 and H.turns().count == 1
+    assert reads == [1]
+    assert capsys.readouterr().out == ("Password hashes: 1 at once for the 336 MiB this vault may use, counted from "
+                                       "its container's limit\n")
+
+
+def test_below_what_a_sign_in_needs_the_start_says_so(tmp_path, monkeypatch, capsys):
+    root = _system(tmp_path, max=f"{240 * MiB}\n", meminfo=_meminfo(32 * 1024, 30 * 1024))
+    real = M.for_the_vault
+    monkeypatch.setattr(M, "for_the_vault", lambda: real(root))
+    monkeypatch.setattr(H, "_turns", None)
+    H.turns()
+    assert capsys.readouterr().out == (
+        "Password hashes: 1 at once for the 240 MiB this vault may use, less than the about 270 MiB a vault needs to "
+        "sign anyone in, counted from its container's limit. A sign-in may get the web server ended by the system\n")
 
 
 def test_the_limit_said_as_a_person_reads_it():

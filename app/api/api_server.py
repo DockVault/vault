@@ -367,8 +367,10 @@ def _busy_answer(request, said: str) -> JSONResponse:
 
 async def _no_turn_handler(request: StarletteRequest, exc: hash_slots.Busy):
     """A password hash that got no turn within its wait (app/core/hash_slots.py), or a sign-in that got no place
-    (app/core/auth_offload.py): busy, never a wrong password and never a 500."""
-    return _busy_answer(request, "no turn for a password hash came within the wait")
+    (app/core/auth_offload.py): busy, never a wrong password and never a 500. The log line says how many hashes run
+    at once and for how much memory, and when that is less than a vault needs to sign anyone in, so an operator sees
+    why."""
+    return _busy_answer(request, f"no turn for a password hash came within the wait; {hash_slots.as_said()}")
 
 
 async def _no_connection_handler(request: StarletteRequest, exc: Exception):

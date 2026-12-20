@@ -7,10 +7,14 @@ may use leaves room for:
 
     turns = (memory limit - RESTING_BYTES) // PER_HASH_BYTES, at least LEAST and at most MOST
 
-The memory limit is the container's (cgroup v2 ``memory.max``, cgroup v1 ``memory.limit_in_bytes``) or, with none,
-the host's. Measured on a vault limited to 336 MiB: two sign-ins at once took it to 331-335 MiB, and four got the
-web server ended by the system three times in three minutes; it rests at about 203 MB with the SFTP server beside
-it. So a 336 MiB container hashes one at a time, 512 MiB four at once, 768 MiB and more eight.
+The memory limit is the container's (cgroup v2 ``memory.max``, cgroup v1 ``memory.limit_in_bytes``) or, where it has
+none or one above the host's memory, what the host had free as the vault started plus what the vault used then
+(app/core/memory_limit.py). It is read once, at the first hash of the process (the start: the sign-in stand-ins are
+made then), and the log says it with the count. Measured on a vault limited to 336 MiB: two sign-ins at once took it
+to 331-335 MiB, and four got the web server ended by the system three times in three minutes; it rests at about 203
+MB with the SFTP server beside it. So a 336 MiB container hashes one at a time, 512 MiB four at once, 768 MiB and
+more eight. Below about LEAST_TO_SIGN_IN_BYTES (the vault at rest and one hash) even one hash may get the web server
+ended; the start's line and the busy line say so.
 
 The web server, the SFTP server and the administration's own process run in one container and share its memory, so
 they share the turns: each turn is an exclusive lock (flock) on a file of its own in a directory in the temporary
@@ -40,12 +44,15 @@ from typing import Optional
 
 from fastapi import HTTPException
 
-from app.core.memory_limit import memory_limit
+from app.core import memory_limit
 
 PER_HASH_BYTES = 64 * 1024 * 1024       # the hasher's memory_cost (65536 KiB); pinned against it by the tests
 RESTING_BYTES = 256 * 1024 * 1024       # the vault at rest, the SFTP server beside it, with room to spare
 LEAST = 1
 MOST = 8
+# The least a vault needs to sign anyone in: about 200 MiB at rest (measured: 198-202 MiB, the web and SFTP servers)
+# and one hash. At 240 MiB every sign-in got the web server ended.
+LEAST_TO_SIGN_IN_BYTES = 270 * 1024 * 1024
 
 REQUEST_WAIT_SECONDS = 10.0
 THREAD_WAIT_SECONDS = 10.0
@@ -100,9 +107,10 @@ class _Turns:
     """The container's turns as this process takes them: an index is held by at most one thread of this process,
     and, through its lock file, by at most one process of the container."""
 
-    def __init__(self, count: int, directory: Optional[str]):
+    def __init__(self, count: int, directory: Optional[str], limit: Optional[int] = None):
         self.count = count
         self.directory = directory
+        self.limit = limit                         # the memory the count was made for (None: not read)
         self._lock = threading.Lock()
         self._given_back = threading.Condition(self._lock)
         self._held = set()
@@ -181,8 +189,25 @@ def turns() -> _Turns:
     if _turns is None:
         with _turns_lock:
             if _turns is None:
-                _turns = _Turns(turns_for(memory_limit()), _shared_directory())
+                reading = memory_limit.for_the_vault()
+                _turns = _Turns(turns_for(reading.limit), _shared_directory(), reading.limit)
+                too_little = reading.limit is not None and reading.limit < LEAST_TO_SIGN_IN_BYTES
+                print(f"Password hashes: {as_said(_turns)}, counted from {reading.how}"
+                      f"{'. A sign-in may get the web server ended by the system' if too_little else ''}", flush=True)
     return _turns
+
+
+def as_said(counted: Optional[_Turns] = None) -> str:
+    """How many hashes run at once, and for how much memory: "1 at once for the 336 MiB this vault may use", with
+    the least a vault needs to sign anyone in where it has less (the busy line says it)."""
+    counted = counted or turns()
+    if counted.limit is None:
+        return f"{counted.count} at once"
+    said = f"{counted.count} at once for the {memory_limit.describe(counted.limit)} this vault may use"
+    if counted.limit < LEAST_TO_SIGN_IN_BYTES:
+        said += (f", less than the about {memory_limit.describe(LEAST_TO_SIGN_IN_BYTES)} a vault needs to sign "
+                 f"anyone in")
+    return said
 
 
 # ---- a turn held for a request -----------------------------------------------------------------------------------

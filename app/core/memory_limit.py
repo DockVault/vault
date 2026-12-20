@@ -1,30 +1,60 @@
-"""The memory this container may use, read from its cgroup, else the host's (standard library only: the launcher,
-run_combined.py, reads it too).
+"""The memory the vault may use, read from its container's cgroup and the host's /proc/meminfo (standard library only:
+the launcher, run_combined.py, reads it too).
 
-cgroup v2 says it in ``memory.max`` ("max": no limit), cgroup v1 in ``memory.limit_in_bytes`` (a number near the
-largest it can hold: no limit). Inside a container both name the container's own cgroup.
+cgroup v2 says the container's limit in ``memory.max`` ("max": no limit), cgroup v1 in ``memory.limit_in_bytes`` (a
+number near the largest it can hold: no limit). Inside a container both name the container's own cgroup.
+
+Where the container has a limit of its own, at most the host's memory, that limit is what the vault may use. Where it
+has none, or one above the host's memory, the host's memory is shared with what else runs there (the database, the
+cache, the system), so what the vault may use is what the host had free when the vault started (``MemAvailable``)
+plus what the vault itself used then (its cgroup's memory less the file cache, which ``MemAvailable`` counts already;
+outside a container, this process's resident memory). It is read once, at the start: see app/core/hash_slots.py.
+
+Every reading takes ``root``, the directory the system's files are read under ("/"), so a test can lay out files of
+its own.
 """
 import os
-from typing import Optional
+from typing import NamedTuple, Optional
 
-CGROUP_V2 = "/sys/fs/cgroup/memory.max"
-CGROUP_V1 = "/sys/fs/cgroup/memory/memory.limit_in_bytes"
+CGROUP_V2 = "sys/fs/cgroup/memory.max"
+CGROUP_V2_CURRENT = "sys/fs/cgroup/memory.current"
+CGROUP_V2_STAT = "sys/fs/cgroup/memory.stat"
+CGROUP_V1 = "sys/fs/cgroup/memory/memory.limit_in_bytes"
+CGROUP_V1_USAGE = "sys/fs/cgroup/memory/memory.usage_in_bytes"
+CGROUP_V1_STAT = "sys/fs/cgroup/memory/memory.stat"
+MEMINFO = "proc/meminfo"
+STATM = "proc/self/statm"
 _NO_LIMIT_FROM = 1 << 60
 
 
-def _limit_in(path: str) -> Optional[int]:
+def _read(root: str, path: str) -> Optional[str]:
     try:
-        with open(path, "r", encoding="ascii") as f:
-            raw = f.read().strip()
+        with open(os.path.join(root, path), "r", encoding="ascii") as f:
+            return f.read()
     except (OSError, ValueError):
         return None
+
+
+def _number_in(root: str, path: str) -> Optional[int]:
+    raw = (_read(root, path) or "").strip()
     if not raw.isdigit():
         return None
     value = int(raw)
     return value if 0 < value < _NO_LIMIT_FROM else None
 
 
+def _fields(text: Optional[str]) -> dict:
+    """``name value`` lines (memory.stat) or ``Name: value kB`` lines (meminfo), in bytes, by name."""
+    found = {}
+    for line in (text or "").splitlines():
+        parts = line.replace(":", " ").split()
+        if len(parts) >= 2 and parts[1].isdigit():
+            found[parts[0]] = int(parts[1]) * (1024 if parts[2:3] == ["kB"] else 1)
+    return found
+
+
 def _host_bytes() -> Optional[int]:
+    """The host's memory, as the system says it."""
     try:
         value = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
     except (AttributeError, ValueError, OSError):
@@ -32,17 +62,64 @@ def _host_bytes() -> Optional[int]:
     return value if value > 0 else None
 
 
-def container_limit(v2: str = CGROUP_V2, v1: str = CGROUP_V1) -> Optional[int]:
+def container_limit(root: str = "/") -> Optional[int]:
     """The container's own limit in bytes, None when it has none (or none could be read)."""
-    known = [value for value in (_limit_in(v2), _limit_in(v1)) if value]
+    known = [value for value in (_number_in(root, CGROUP_V2), _number_in(root, CGROUP_V1)) if value]
     return min(known) if known else None
 
 
-def memory_limit(v2: str = CGROUP_V2, v1: str = CGROUP_V1, host=_host_bytes) -> Optional[int]:
-    """The memory this container may use, in bytes: the least of its cgroup limit and the host's memory. None
-    when none could be read."""
-    known = [value for value in (container_limit(v2, v1), host()) if value]
-    return min(known) if known else None
+def host_total(root: str = "/") -> Optional[int]:
+    """The host's memory: ``MemTotal``, else (on this system) what the system says."""
+    total = _fields(_read(root, MEMINFO)).get("MemTotal")
+    if total:
+        return total
+    return _host_bytes() if root == "/" else None
+
+
+def host_available(root: str = "/") -> Optional[int]:
+    """What the host can give now without swapping: ``MemAvailable``."""
+    return _fields(_read(root, MEMINFO)).get("MemAvailable") or None
+
+
+def vault_in_use(root: str = "/") -> Optional[int]:
+    """What the vault uses now: its cgroup's memory less the file cache, else this process's resident memory."""
+    for usage_path, stat_path, cache_names in ((CGROUP_V2_CURRENT, CGROUP_V2_STAT, ("file",)),
+                                               (CGROUP_V1_USAGE, CGROUP_V1_STAT, ("total_cache", "cache"))):
+        usage = _number_in(root, usage_path)
+        if usage:
+            stat = _fields(_read(root, stat_path))
+            cache = next((stat[name] for name in cache_names if name in stat), 0)
+            return max(usage - cache, 0) or None
+    pages = (_read(root, STATM) or "").split()
+    if len(pages) >= 2 and pages[1].isdigit():
+        try:
+            return int(pages[1]) * os.sysconf("SC_PAGE_SIZE") or None
+        except (AttributeError, ValueError, OSError):
+            return None
+    return None
+
+
+class Reading(NamedTuple):
+    limit: Optional[int]     # the bytes the vault may use; None when nothing could be read
+    how: str                 # how it was found, said in a log line
+
+
+def for_the_vault(root: str = "/") -> Reading:
+    """What the vault may use, and how that was found; see the module."""
+    own = container_limit(root)
+    host = host_total(root)
+    if own is not None and (host is None or own <= host):
+        return Reading(own, "its container's limit")
+    free = host_available(root)
+    used = vault_in_use(root)
+    if free is not None and used is not None:
+        if own is not None and own < free + used:
+            return Reading(own, "its container's limit")
+        return Reading(free + used, f"what the host had free as the vault started, {describe(free)}, and what the "
+                                    f"vault used then, {describe(used)}")
+    if host is not None:
+        return Reading(host, "the host's memory")
+    return Reading(None, "nothing that could be read")
 
 
 def describe(limit: Optional[int]) -> str:

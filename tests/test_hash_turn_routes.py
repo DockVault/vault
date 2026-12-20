@@ -97,7 +97,8 @@ def test_a_sign_in_that_got_no_turn_is_told_in_the_sign_ins_words(path, capsys):
     status, body, retry = _answer(server._no_turn_handler, path, hash_slots.Busy())
     assert (status, body, retry) == (503, {"detail": sign_in.BUSY}, "5")
     assert body["detail"] == "Signing in is busy right now. Try again in a moment."
-    assert f"busy: no turn for a password hash came within the wait (POST {path})" in capsys.readouterr().out
+    assert (f"busy: no turn for a password hash came within the wait; {hash_slots.MOST} at once (POST {path})"
+            in capsys.readouterr().out)
 
 
 def test_elsewhere_no_turn_is_told_in_the_vaults_words():
@@ -129,8 +130,23 @@ def test_a_burst_answered_busy_is_one_line_now_and_then_with_how_many_more(monke
     now[0] += 1
     _answer(server._no_turn_handler, "/vaults/{vault_id}/password", hash_slots.Busy())
     lines = [ln for ln in capsys.readouterr().out.splitlines() if "busy:" in ln]
-    assert lines == ["⚠ busy: no turn for a password hash came within the wait (POST /vaults/{vault_id}/password); "
-                     "5 more answered busy for this since the last such line"], lines
+    assert lines == ["⚠ busy: no turn for a password hash came within the wait; 8 at once "
+                     "(POST /vaults/{vault_id}/password); 5 more answered busy for this since the last such line"], lines
+
+
+@pytest.mark.parametrize("mib, said", [
+    (336, "1 at once for the 336 MiB this vault may use (POST"),
+    (240, "1 at once for the 240 MiB this vault may use, less than the about 270 MiB a vault needs to sign anyone "
+          "in (POST"),
+])
+def test_the_busy_line_says_the_memory_and_when_it_is_less_than_a_sign_in_needs(mib, said, capsys):
+    """An operator who reads that sign-ins are answered busy sees why: how many hashes run at once, for how much
+    memory, and when that is less than the vault needs to sign anyone in."""
+    server = _server()
+    from app.core import hash_slots
+    hash_slots._turns = hash_slots._Turns(1, None, mib * 1024 * 1024)
+    _answer(server._no_turn_handler, "/auth/login", hash_slots.Busy())
+    assert f"busy: no turn for a password hash came within the wait; {said} /auth/login)" in capsys.readouterr().out
 
 
 def test_the_handler_is_the_apps():
