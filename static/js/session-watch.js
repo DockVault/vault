@@ -167,10 +167,12 @@
     }
 
     // Arm for a deadline on this device's clock. The kind of session (a temporary credential's, which is
-    // never renewed) is kept: only a sign-out, or a token of another kind, changes it.
-    function armAt(ms) {
+    // never renewed) is kept: only a sign-out, or a token of another kind, changes it. `opts.keepTries`: armed again
+    // by the warning's own check at the end (expire), the renewals in a call tried this warning still count
+    // (callFailed).
+    function armAt(ms, opts) {
         disarm({ keepKind: true });
-        quietTries = 0;
+        if (!(opts && opts.keepTries)) quietTries = 0;
         deadline = Number(ms);
         if (!Number.isFinite(deadline)) { deadline = null; return false; }
         schedule();
@@ -210,7 +212,8 @@
         // A renewal of this token was refused by a rule of the sign-in, in this tab or another (refused): "Stay
         // signed in" would be refused the same way, so the session runs to its end with no dialog.
         if (refusal && refusal.token === authToken) { armEnd(); return; }
-        if (!temporary && inCall()) stay({ quiet: true });
+        // Renewals in a call that failed this warning as often as they may (callFailed): the dialog, with no request.
+        if (!temporary && inCall() && quietTries <= QUIET_TRIES) stay({ quiet: true });
         else show();
     }
 
@@ -334,12 +337,17 @@
     const QUIET_TRIES = 2;
     const QUIET_RETRY_MS = 15000;
     function callFailed(said) {
-        if (deadline && quietTries < QUIET_TRIES) {
+        // Signed out meanwhile (the answer came late): nothing to say on the sign-in screen.
+        if (!deadline) return;
+        if (quietTries < QUIET_TRIES) {
             quietTries += 1;
             if (timer) clearTimeout(timer);
             timer = setTimeout(warn, QUIET_RETRY_MS);
             return;
         }
+        // Given up for this warning: a warning armed again by the check at the end (expire) opens the dialog with no
+        // request of its own (warn), rather than three more and the same words again.
+        quietTries = QUIET_TRIES + 1;
         if (typeof showError === 'function') {
             showError(said || 'Could not extend the session right now. Try again, or sign in again when it ends.');
         }
@@ -477,12 +485,12 @@
             if (res.ok && claims && claims.exp && Number.isFinite(serverNow)) {
                 // The token's end as the server counts it, carried onto this device's clock.
                 const left = claims.exp * 1000 - serverNow;
-                if (left > 0) { armAt(Date.now() + left); return; }
+                if (left > 0) { armAt(Date.now() + left, { keepTries: true }); return; }
             }
             // No answer to go by: asked again shortly; the server, not this clock, ends the session.
-            armAt(Date.now() + 30000);
+            armAt(Date.now() + 30000, { keepTries: true });
         } catch (_) {
-            armAt(Date.now() + 30000);
+            armAt(Date.now() + 30000, { keepTries: true });
         } finally {
             checking = false;
         }

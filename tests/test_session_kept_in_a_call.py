@@ -251,6 +251,72 @@ out({{ firstShown, tries, shown: shown(), extends: extends_(), renewed: authToke
     assert {k: out[k] for k in want} == want, out
 
 
+def test_a_call_left_between_tries_opens_the_dialog_with_no_more_requests():
+    """Refused once in a call; the call is over by the next try: the dialog, as out of a call, with no request."""
+    out = _run("""
+let going = true;
+window.Calls = spy('Calls', { ...calls(true, true), connected: () => going });
+route = () => Promise.resolve(answer(429, { detail: 'Too many requests.' }));
+await atWarning();
+const first = { shown: shown(), extends: extends_() };
+going = false;
+const again = timers.filter((t) => t.ms === 15000);
+timers.length = 0;
+again.forEach((t) => t.fn());
+await settle();
+out({ first, again: again.length, shown: shown(), extends: extends_(), toasts: toasts.slice() });
+""")
+    assert out == {"first": {"shown": False, "extends": 1}, "again": 1, "shown": True, "extends": 1, "toasts": []}, out
+
+
+def test_the_check_at_the_end_does_not_start_the_tries_in_a_call_again():
+    """Offline near the end, in a call: three tries, then the dialog and one word. The check at the end finds no
+    answer either and arms again 30 s on, so the warning point comes again at once: the dialog stays, with no more
+    renewals and no more words. A late answer to a renewal, after the tab has signed out, says nothing."""
+    out = _run("""
+window.Calls = spy('Calls', calls(true, true));
+route = () => Promise.reject(new Error('offline'));
+await atWarning();
+for (let i = 0; i < 2; i += 1) {
+    const again = timers.filter((t) => t.ms === 15000);
+    timers.length = 0;
+    again.forEach((t) => t.fn());
+    await settle();
+}
+const gaveUp = { shown: shown(), extends: extends_(), toasts: toasts.length };
+// The end: the check finds no answer (offline), and arms again 30 s on; its warning point is now.
+const realNow = Date.now;
+Date.now = () => realNow() + 61500;
+const end = timers.filter((t) => t.ms > 57000 && t.ms <= 61000);
+timers.length = 0;
+end.forEach((t) => t.fn());
+await settle();
+const asked = sent.filter((s) => s.url.endsWith('/users/me')).length;
+const now = timers.filter((t) => t.ms === 0);
+timers.length = 0;
+now.forEach((t) => t.fn());
+await settle();
+const afterEnd = { ends: end.length, asked, shown: shown(), extends: extends_(), toasts: toasts.length };
+// A renewal answered only after the tab signed out: no word on the sign-in screen.
+Date.now = realNow;
+SessionWatch.disarm(); sent.length = 0; toasts.length = 0;
+let answerIt;
+route = () => new Promise((resolve) => { answerIt = resolve; });
+SessionWatch.armAt(Date.now() + 61000);
+const warning = timers.filter((t) => t.ms > 500 && t.ms <= 1000);
+timers.length = 0;
+warning.forEach((t) => t.fn());
+await settle();
+SessionWatch.disarm();
+answerIt(answer(503, { detail: 'Busy.' }));
+await settle();
+out({ gaveUp, afterEnd, late: { extends: extends_(), toasts: toasts.slice(), shown: shown() } });
+""")
+    assert out["gaveUp"] == {"shown": True, "extends": 3, "toasts": 1}, out
+    assert out["afterEnd"] == {"ends": 1, "asked": 1, "shown": True, "extends": 3, "toasts": 1}, out
+    assert out["late"] == {"extends": 1, "toasts": [], "shown": False}, out
+
+
 def test_the_notice_goes_with_the_call_and_never_comes_for_a_call_already_over():
     """The notice over the call goes when the call ends; a call that ended while the renewal was on its way gets no
     notice and no dialog, and the session still runs to its end."""
