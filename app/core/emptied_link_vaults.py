@@ -38,13 +38,14 @@ ended, the vault goes at the sweep's next run, and the row with it.
 
 Nor, on every profile, the vault of a link never given the days: only a link marked as given them goes
 (receivers.keep_days_applied). A link made while they are set is marked at its making (the create route), and one
-made before they were set when it next receives a file, is revoked, used up or extended while they are set
-(upload_link_deadlines._expiry_on). The mark records that this happened; it is never inferred from the link's
-retention, which a link type's own default (7 or 30 days, say) can make equal to the days set later. So setting the
-days deletes no vault of a link that had ended while none were set, nor of one made before that then expires on its
-own without receiving a file: those vaults stay as their owners left them. A link once marked stays marked, whatever
-number of days is set later. A link that ended under 0.39 or earlier, which knew no such days, has no mark, and its
-vault never goes here.
+made before they were set when it next receives a file, is revoked (while it is live), used up or extended while
+they are set (upload_link_deadlines._expiry_on). The mark records that this happened; it is never inferred from the
+link's retention, which a link type's own default (7 or 30 days, say) can make equal to the days set later. So
+setting the days deletes no vault of a link that had ended while none were set, revoked afterwards or not, nor of
+one made before that then expires on its own without receiving a file: those vaults stay as their owners left them
+(a link revoked once it had ended is only marked revoked: api_server._revoke_locked). A link once marked stays
+marked, whatever number of days is set later. A link that ended under 0.39 or earlier, which knew no such days, has
+no mark, and its vault never goes here.
 
 On the standard profile, where an administrator sets the days (none are set there before 0.40), also never a vault
 its owner gave more than its link made: a folder, a member or a department. Under the personal profile the days are

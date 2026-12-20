@@ -10,7 +10,8 @@ stamped as it arrives; this module moves the stamps to the link's end:
   none), so nothing it received goes while it still receives (for_upload, as the file's row is written);
 * when the link ends early, revoked or used up, every file it holds is given that moment and the days after it
   (ended); a file whose upload finished after the end gets the same from its own finish, and the upload that uses
-  the link up gives it to every file (for_upload);
+  the link up gives it to every file (for_upload). A link revoked once it had ended, expired or used up, ended then:
+  its revocation asks none of these (api_server._revoke_locked);
 * an extension moves them with the expiry (extended).
 
 Each moves the deadline of a file still before its deadline only: a file past it is gone to every read and waits for
@@ -19,7 +20,8 @@ past their deadline are deleted once it is on again).
 
 The link's expiry passing needs nothing: the files have that deadline already. Links made before the setting keep
 what they had until their next upload, end, revocation or extension, which then gives their files the deadline above
-and turns their vault's expiry on at the number of days. Files of links that ended before keep the deadline they have.
+and turns their vault's expiry on at the number of days. Files of links that ended before keep the deadline they have,
+also when such a link is revoked afterwards.
 Each of these also marks the link as given the days (receivers.keep_days_applied, as a link made while they are set
 is marked at its making): only such a link's vault goes once it has ended and holds nothing
 (app/core/emptied_link_vaults.py).

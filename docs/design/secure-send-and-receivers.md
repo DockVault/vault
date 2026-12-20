@@ -695,7 +695,9 @@ open, its expiry and the days after it (none for a link that never expires, whic
 without `receiver_max_open_days` allows); revoked, by its owner or an administrator, or used up by its last upload,
 that moment and the days after it, for every file it holds, in the commit that ends it; extended, the new expiry and
 the days after it. A file already past its deadline keeps it: it is gone to every read, and the sweep deletes it.
-The link's expiry passing needs no write: its files already carry that deadline. A link made
+The link's expiry passing needs no write: its files already carry that deadline. A link revoked once it had ended,
+expired or used up, is only marked revoked: it ended then, so its files keep their deadlines, its vault its expiry,
+and a link that ended while no days were set is not marked as given them below (`_revoke_locked`). A link made
 before the setting keeps its files' deadlines until its next end, revocation or extension, which gives them the
 deadline above and turns its vault's expiry on at the number of days (the sweep deletes only from a vault whose
 expiry is on). An upload's deadline is decided as it counts itself on the link, in the transaction that writes its
@@ -741,11 +743,12 @@ at the sweep's next run; the favourites and last-viewed times people kept of it 
 shares, links, grants and scopes, as the audit row counts. And nothing is deleted without the setting (the
 standard profile's default: an ended link's vault stays until its owner deletes it). On every profile only the
 vault of a link given the days goes: `receivers.keep_days_applied`, set when the link is made under the setting, and
-for one made before when it next receives a file, is revoked, used up or extended under it
+for one made before when it next receives a file, is revoked while it is live, used up or extended under it
 (`upload_link_deadlines._expiry_on`), and never cleared, whatever number is set later. It records the fact, where
 comparing the link's retention with the days in force took a link type's own default (7 or 30 days, say) for it. So
-setting the days deletes no vault of a link that had ended while none were set, whatever its retention, nor of one
-made before that then expires on its own without receiving a file; a link that ended before 0.40.0 has none. On
+setting the days deletes no vault of a link that had ended while none were set, whatever its retention and whether
+or not it is revoked afterwards, nor of one made before that then expires on its own without receiving a file; a
+link that ended before 0.40.0 has none. On
 the standard profile, where an administrator sets it, a vault its owner gave a folder, a member or a department
 stays too. Under the personal profile, whose preset holds from a link's making, a link's folders go with its vault,
 and only a share, a public link, a device's grant or a temporary credential keeps it. The sweep's select and the check under the lock ask the same conditions,

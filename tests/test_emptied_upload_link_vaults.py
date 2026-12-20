@@ -10,8 +10,9 @@ does (its rows, its storage grant, its directory) with the link's row, recorded 
 a live link's vault, a paused one's, empty or not; a vault with an upload in progress; a vault a legal hold keeps
 anything of; a vault a share or a public link reaches; and any link's vault where nothing is kept after a link ends
 (the standard profile's default); the vault of a link never given the days (receivers.keep_days_applied), one that
-had ended before they were set among them, whatever its retention. Where an administrator sets the days on the
-standard profile, also a vault its owner gave a folder, a member or a department.
+had ended before they were set among them, whatever its retention, and also when it is revoked afterwards (which
+only marks it revoked: it had ended). Where an administrator sets the days on the standard profile, also a vault its
+owner gave a folder, a member or a department.
 
 Offline, on a real database (tests/test_account_limits_enforcement.py's people); tests/
 test_emptied_upload_link_vaults_pg.py runs the deletion against a file stored at the same moment on PostgreSQL. The
@@ -436,6 +437,53 @@ def test_on_the_standard_profile_days_equal_to_a_link_types_retention_delete_no_
     later, later_vault = _link(p)
     assert _revoke(p.w, p.id, later)["vault_deleted"] is True
     _went(p, later, later_vault, by=p.id)
+
+
+def _as_left(p, link_id, vault_id) -> dict:
+    """What a revocation could change of a link and its vault: the link's mark (receivers.keep_days_applied), its
+    files' deadlines and its vault's expiry."""
+    vault = _rows(p.w, "vaults", id=vault_id)[0]
+    return {"mark": _rows(p.w, "receivers", id=link_id)[0]["keep_days_applied"],
+            "deadlines": sorted(r["expires_at"] for r in _rows(p.w, "files", vault_id=vault_id)),
+            "vault expiry": (vault["expire_files_after_days"], vault["expire_files_unit"])}
+
+
+@pytest.mark.parametrize("holding", ["a file", "nothing"])
+@pytest.mark.parametrize("how", ["expired", "used up"])
+@pytest.mark.parametrize("by", ["owner", "administration"])
+def test_revoking_a_link_that_had_ended_while_no_days_were_set_changes_nothing_of_its_files_or_its_vault(
+        people, monkeypatch, by, how, holding):  # noqa: F811 -- the fixture imported above
+    """A link of a type that keeps what its links receive 30 days expires, or is used up, while no days kept after a
+    link ends are set, holding a file (kept 30 days from its upload) or nothing. Then an administrator sets 7 days,
+    and the link is revoked, by its owner or an administrator: it had ended already, so it is only marked revoked. It
+    is not marked as given the days, its file keeps its deadline and its vault its expiry, the answer and the audit
+    row are a revocation's, and its vault stays: at the revocation, once its last file is deleted, and at the sweep.
+    Mutation: the revocation giving an ended link the days as it gives a live one (upload_link_deadlines.ended): the
+    link marked, its file 7 days from now, its vault's expiry 7 days, and its emptied vault deleted, caught."""
+    p = _standard(people, monkeypatch, days=None)
+    _change(p.w, "receiver_tags", p.tag, retention_default_days=30)
+    link, vault = _link(p)
+    held = _store(p.w, vault, p.id, KIB) if holding == "a file" else None
+    _end_link(p.w, p.id, {"id": str(link)}, how)
+    before = _as_left(p, link, vault)
+    assert before["mark"] is None and before["vault expiry"][0] == 30, before
+    assert len(before["deadlines"]) == (0 if held is None else 1) and None not in before["deadlines"], before
+    _settings(p.w, public_receivers_enabled=True, receiver_keep_days_after_close=7)
+
+    if by == "owner":
+        answer, action = _revoke(p.w, p.id, link), "receiver_revoke"
+    else:
+        answer, action = _admin_revoke(SimpleNamespace(w=p.w, ada=people.ada), link), "receiver_admin_revoke"
+    assert answer == {"ok": True, "id": str(link), "revoked": True, "vault_deleted": False}, answer
+    assert _rows(p.w, "receivers", id=link)[0]["revoked"] is True
+    assert _as_left(p, link, vault) == before, "the revocation gave a link that had ended the days"
+    assert [r["resource_id"] for r in _rows(p.w, "audit_logs", action=action)] == [str(link)]
+    _kept(p, link, vault)
+    if held is not None:
+        answer = _delete_file(p, vault, held)
+        assert "vault_deleted" not in answer, answer
+    _sweep(p, monkeypatch)
+    _kept(p, link, vault)
 
 
 def _mark(p, link_id):
