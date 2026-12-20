@@ -246,10 +246,13 @@ requirement is about the vaults a person makes.
   guest in another room, so erasing one room does not end their account.
 - **Legal holds**: a hold on any of the room's vaults, on anyone in the room (and, for the case that held them while
   they were in it, after they leave or are removed: `compliance_case_rooms` records it as they go), or of a case that
-  asked for the room's vaults, keeps the whole room: it is neither erased by the pruner nor deleted by its admin (who is told why), and
+  asked for the room's vaults, keeps the whole room: it is neither erased by the pruner nor deleted by its admin, and
   while it is kept none of its room-wide vaults or channels is deleted either, whenever it was made (the same answer,
   recorded under the case). A case that names the room is tied to the room, not to the vaults it had when the case
-  was asked for; the files of a vault made after the case are kept from its deletion, not each from its own.
+  was asked for; the files of a vault made after the case are kept from its deletion, not each from its own. The
+  room's admins are told only that the room cannot be deleted yet and that the vault's administrators can tell them
+  why: a hold on someone in the room must not tell the others that the person is being investigated. The vault's
+  administrators are told it is a hold, and the refusal's record names the case.
 - **Compliance cases**: a case or a hold over one of the room's vaults goes through the same recorded steps as for any
   vault: an auditor asks, an independent administrator approves, every file opened is recorded. The vault has no owner,
   so the room's admins stand where one does: none of them investigates, approves, places or confirms, each is told of

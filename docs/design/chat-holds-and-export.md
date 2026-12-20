@@ -85,7 +85,11 @@ no date, since whoever deletes the vault was never told of a case, and the vault
 Erasing the room is refused as erasing any room a hold keeps. Each refusal an administrator meets is recorded once under
 every case that keeps the room: a case keeping one of its vaults with that vault, a case about someone in the room (its
 custodian) with that person. The daily erasure of rooms past their retention, which asks again the next day, is not
-recorded. Its older key versions are
+recorded. Someone held keeps every room they are in, and the rooms they leave while held, for their case, even when the
+case names none of the room: preservation comes first, and what the room holds may bear on the matter. The refusal
+does not say so to the room's admins: they are told only that the room cannot be deleted yet and that the vault's
+administrators can tell them why (section 6). The vault's administrators are told it is a hold, and see the case in their
+own views and in the refusal's record. Its older key versions are
 not retired meanwhile, so the file can still be opened. A file is known by the id it had when it was sent, which a
 message keeps even after the file goes. This keeps the file; it does not widen what the case reads (section 4). A file
 kept this way is purged as the conversation's kept messages are: not while a case that covers the conversation has a
@@ -166,7 +170,8 @@ with how many messages).
   else's.
 - The other people in the conversations are not told, by the app or by email: telling them would tell people who are not
   part of the matter that the person is being investigated. An organisation that must tell them does so itself; the
-  auditor's list of conversations names them.
+  auditor's list of conversations names them. For the same reason a room kept for someone held in it (section 3) tells
+  its admins only that it cannot be deleted yet and to ask the vault's administrators, never that a hold keeps it.
 
 ## 7. Limits
 

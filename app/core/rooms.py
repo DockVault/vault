@@ -1431,16 +1431,15 @@ def _delete_vault_rows(db, me, vaults) -> list:
 
 def _refuse_while_held(db, me, room, going) -> None:
     """A room a legal hold keeps (_held) keeps each of its vaults and channels as well as itself: deleting one is
-    refused as erasing the room is, with the same answer, recorded the same way (_erase_refused). ``going``: the
+    refused as erasing the room is, with the same answer (_kept_answer), recorded the same way (_erase_refused). ``going``: the
     vaults the deletion takes, whose own holds _delete_vault_rows then answers with their own sentence."""
     from app.core.models import Vault
     gone = {v.id for v in going}
     others = [v for v in db.query(Vault).filter(Vault.room_id == room.id).order_by(Vault.id).all()
               if v.id not in gone]
-    why = _held(db, room, others)
-    if why:
+    if _held(db, room, others):
         _erase_refused(db, me, room, others, deleting=min(gone, key=str) if gone else None)
-        raise RoomError(409, why)
+        raise RoomError(409, _kept_answer(me))
 
 
 def _held_meanwhile(db, me, ids) -> str:
@@ -1948,6 +1947,16 @@ def accept_signed_in(db, me, token, *, code=None):
 ERASED = "erased"
 CLOSE_FIRST = "Close the room before deleting it."
 ROOM_HELD = "A legal hold keeps what this room holds: it cannot be erased until the hold ends."
+ROOM_KEPT = "This room cannot be deleted yet. The vault's administrators can tell you why."
+
+
+def _kept_answer(actor) -> str:
+    """What a refusal by _held tells ``actor``. The vault's administrators are told a hold keeps the room, as their
+    own views and the audit show it. Anyone else, the room's admins among them, is told only that the room is kept:
+    a hold on someone in it must not tell the others in it that the person is being investigated. The refusal's
+    record, under each case that keeps the room, says why for everyone (_erase_refused)."""
+    from app.core.admin_power import acts_as_admin
+    return ROOM_HELD if actor is None or acts_as_admin(actor) else ROOM_KEPT
 LONGEST_CLOSING_DAYS = 36500
 
 
@@ -2116,11 +2125,10 @@ def _erase(db, room, actor) -> list:
     from app.services.vault_service import VaultService
     from app.core import hold_refusals
     vaults = db.query(Vault).filter(Vault.room_id == room.id).all()
-    why = _held(db, room, vaults)
-    if why:
+    if _held(db, room, vaults):
         if actor is not None:
             _erase_refused(db, actor, room, vaults)
-        raise RoomError(409, why)
+        raise RoomError(409, _kept_answer(actor))
     ids = [v.id for v in vaults]
     try:
         VaultService(db, PermissionService(db)).delete_vaults_rows_at_once(ids, actor)
@@ -2133,7 +2141,7 @@ def _erase(db, room, actor) -> list:
         if actor is not None and not _erase_refused(
                 db, actor, room, db.query(Vault).filter(Vault.room_id == room.id).all()):
             hold_refusals.record(db, actor, hold_refusals.VAULT, hold_refusals.Keeping())
-        raise RoomError(409, ROOM_HELD) from None
+        raise RoomError(409, _kept_answer(actor)) from None
     for conv in db.query(ChatConversation).filter(ChatConversation.room_id == room.id).all():
         db.delete(conv)
     db.query(RoomInvitation).filter(RoomInvitation.room_id == room.id).delete(synchronize_session=False)

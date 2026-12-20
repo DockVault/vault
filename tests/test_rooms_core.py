@@ -2484,7 +2484,7 @@ def test_a_legal_hold_keeps_a_whole_room(deal, monkeypatch):
     later = datetime.utcnow() + timedelta(days=2)
     assert R.erase_due(_pass(w, later)).deleted == 0
     with w.factory() as db:
-        assert _status(R.delete_room, db, _me(db, w.ada), w.rid) == (409, R.ROOM_HELD)
+        assert _status(R.delete_room, db, _me(db, w.ada), w.rid) == (409, R.ROOM_KEPT)
         assert db.get(m.Room, w.rid).state == R.CLOSED and db.get(m.Vault, vid) is not None
     monkeypatch.setattr(hold_refusals, "vault_keeping", lambda db, vault_id, now=None: None)
     monkeypatch.setattr(hold_refusals, "custodian_keeping",
@@ -2510,9 +2510,9 @@ def test_a_room_a_hold_keeps_keeps_each_of_its_vaults_and_channels_too(deal, mon
     monkeypatch.setattr(hold_refusals, "record", lambda db, actor, kind, keeping, **kw: recorded.append(
         (kind, keeping.cases(), kw.get("target") and kw["target"].id)))
     with w.factory() as db:
-        assert _status(R.delete_vault, db, _me(db, w.ada), w.rid, papers) == (409, R.ROOM_HELD)
+        assert _status(R.delete_vault, db, _me(db, w.ada), w.rid, papers) == (409, R.ROOM_KEPT)
     with w.factory() as db:
-        assert _status(R.delete_channel, db, _me(db, w.ada), w.rid, cid) == (409, R.ROOM_HELD)
+        assert _status(R.delete_channel, db, _me(db, w.ada), w.rid, cid) == (409, R.ROOM_KEPT)
     assert recorded == [(hold_refusals.VAULT, held.standing, w.eve)] * 2
     with w.factory() as db:
         assert all(db.get(m.Vault, v) is not None for v in (papers, files)) and db.get(m.ChatConversation, cid)
@@ -2554,9 +2554,9 @@ def test_a_case_that_asked_for_a_rooms_vaults_keeps_those_made_in_it_after_the_c
     cid = _channel(w, w.rid, w.ada, "Plans", people=[w.bob])
     files, _ = _channel_vault(w, w.rid, w.ada, cid)
     with w.factory() as db:
-        assert _status(R.delete_vault, db, _me(db, w.ada), w.rid, papers) == (409, R.ROOM_HELD)
+        assert _status(R.delete_vault, db, _me(db, w.ada), w.rid, papers) == (409, R.ROOM_KEPT)
     with w.factory() as db:
-        assert _status(R.delete_channel, db, _me(db, w.ada), w.rid, cid) == (409, R.ROOM_HELD)
+        assert _status(R.delete_channel, db, _me(db, w.ada), w.rid, cid) == (409, R.ROOM_KEPT)
     rows = _rows(w, "audit_logs", action="hold_blocked_delete")
     assert sorted((r["details"]["case_number"], r["details"].get("vault_id")) for r in rows) == sorted([
         ("2026-0042", str(papers)), ("2026-0042", str(files))])
@@ -2605,7 +2605,7 @@ def test_someone_held_while_in_a_room_keeps_it_for_that_case_after_they_go(deal)
     assert sorted((r["case_id"], r["user_id"]) for r in _rows(w, "compliance_case_rooms", room_id=w.rid)) == sorted(
         [(eves, w.eve), (bobs, w.bob)])
     with w.factory() as db:
-        assert _status(R.delete_vault, db, _me(db, w.ada), w.rid, papers) == (409, R.ROOM_HELD)
+        assert _status(R.delete_vault, db, _me(db, w.ada), w.rid, papers) == (409, R.ROOM_KEPT)
     with w.factory() as db:
         db.query(m.LegalHoldVault).update({"released_at": datetime.utcnow() - timedelta(days=2),
                                            "purge_after": datetime.utcnow() - timedelta(days=1)})
@@ -2615,6 +2615,29 @@ def test_someone_held_while_in_a_room_keeps_it_for_that_case_after_they_go(deal)
         R.delete_vault(db, _me(db, w.ada), w.rid, papers)
     with w.factory() as db:
         assert db.get(m.Vault, papers) is None
+
+
+def test_a_room_kept_for_a_held_member_tells_its_admins_only_that_it_is_kept(deal):
+    """bob, in the room, is the custodian of a held case about his own vaults only. The room is kept for the case all
+    the same, but its admin is told only that it cannot be deleted yet and to ask the vault's administrators: nothing
+    tells the others in it that someone among them is being investigated. The vault's administrators are told the
+    reason, and the refusal is recorded under the case for them."""
+    w = deal
+    w.carl = _person(w, "carl")
+    root = _person(w, "root", role=m.RoleEnum.ADMIN)
+    _add(w, w.rid, w.ada, root, R.ADMIN)                           # one of the vault's administrators among its admins
+    papers = _vault_of(w, w.rid, w.ada)
+    case = _custodian_case(w, w.bob, _own_vault(w, w.bob), "2026-0011")
+    with w.factory() as db:
+        said = _status(R.delete_vault, db, _me(db, w.ada), w.rid, papers)
+    assert said == (409, "This room cannot be deleted yet. The vault's administrators can tell you why.")
+    assert "hold" not in said[1].lower()
+    _close(w)
+    with w.factory() as db:
+        assert _status(R.delete_room, db, _me(db, w.ada), w.rid) == (409, R.ROOM_KEPT)
+    with w.factory() as db:
+        assert _status(R.delete_room, db, _me(db, root), w.rid) == (409, R.ROOM_HELD)
+    assert case and any("2026-0011" in str(r["details"]) for r in _rows(w, "audit_logs", action="hold_blocked_delete"))
 
 
 def test_the_erasure_pass_goes_past_a_room_it_cannot_erase_and_removes_the_vaults_folders(deal, monkeypatch):

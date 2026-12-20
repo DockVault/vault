@@ -651,7 +651,7 @@ def test_erasing_the_room_and_deleting_a_room_wide_vault_answer_409_and_delete_n
     with w.factory() as db:
         R.close(db, _me(db, w.ada), w.rid)
     with w.factory() as db:
-        assert _refused(R.delete_room, db, _me(db, w.ada), w.rid) == (409, R.ROOM_HELD)
+        assert _refused(R.delete_room, db, _me(db, w.ada), w.rid) == (409, R.ROOM_KEPT)
     with w.factory() as db:
         assert db.get(m.Room, w.rid).state == R.CLOSED
     assert (_vault_live(w, w.rvault), _vault_live(w, w.cvault), _live(w, terms)) == (1, 1, 1)
@@ -680,7 +680,7 @@ def test_a_refused_erasure_is_recorded_once_under_every_case_that_keeps_the_room
     if refused_by == "the_database":
         monkeypatch.setattr(R, "_held", lambda db, room, vaults: None)
     with w.factory() as db:
-        assert _refused(R.delete_room, db, _me(db, w.ada), w.rid) == (409, R.ROOM_HELD)
+        assert _refused(R.delete_room, db, _me(db, w.ada), w.rid) == (409, R.ROOM_KEPT)
     assert (_vault_live(w, w.rvault), _vault_live(w, w.cvault)) == (1, 1)
     with w.engine.begin() as c:
         rows = {r[0]: (r[1], r[2]) for r in c.execute(text(
@@ -765,7 +765,7 @@ def test_the_databases_refusal_after_the_question_gives_the_same_answers(held, m
         R.close(db, _me(db, w.ada), w.rid)
     monkeypatch.setattr(R, "_held", lambda db, room, vaults: None)
     with w.factory() as db:
-        assert _refused(R.delete_room, db, _me(db, w.ada), w.rid) == (409, R.ROOM_HELD)
+        assert _refused(R.delete_room, db, _me(db, w.ada), w.rid) == (409, R.ROOM_KEPT)
     with w.factory() as db:
         assert db.get(m.Room, w.rid).state == R.CLOSED
     assert (_vault_live(w, w.rvault), _vault_live(w, w.cvault), _live(w, terms)) == (1, 1, 1)

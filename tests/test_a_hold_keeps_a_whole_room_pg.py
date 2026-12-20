@@ -68,7 +68,7 @@ def test_a_hold_placed_first_is_waited_for_and_the_rooms_vault_or_channel_kept(h
         deleting = _deleting(w, step)
         _waits(deleting)
         db.commit()
-    assert _refused(deleting) == (409, R.ROOM_HELD)
+    assert _refused(deleting) == (409, R.ROOM_KEPT)
     assert _one(w, "SELECT count(*) FROM vaults WHERE id IN (:r, :c)", r=w.rvault, c=w.cvault) == 2
     assert _one(w, "SELECT count(*) FROM chat_conversations WHERE id = :c", c=w.cid) == 1
     assert _blocked(w) == 1
@@ -112,7 +112,7 @@ def test_a_hold_placed_first_is_waited_for_by_the_leaving_which_keeps_the_room_f
         db.commit()
     leaving.done()
     assert _stays(w) == 1
-    assert _refused(_deleting(w, "vault")) == (409, R.ROOM_HELD)
+    assert _refused(_deleting(w, "vault")) == (409, R.ROOM_KEPT)
     assert _one(w, "SELECT count(*) FROM vaults WHERE id = :r", r=w.rvault) == 1
 
 
