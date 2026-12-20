@@ -810,12 +810,14 @@ def _registry_with(*suites):
     return crypto_suites.parse_registry(data)
 
 
+# The made-up keyed hashes take ids at the end of their range, which the real ones, numbered from its start, do not
+# reach (a real suite given the id a made-up one had broke this test).
 DUMMY_MAC = {
-    "id": "0x0908", "name": "dv-mac-dummy-v9", "kind": "keyed-hash", "status": "allowed",
+    "id": "0x09f0", "name": "dv-mac-dummy-v9", "kind": "keyed-hash", "status": "allowed",
     "summary": "A keyed hash no build has, added only by a test.",
     "components": [{"role": "mac", "alg": "HMAC-SHA224"}], "source": ["app/core/security.py"],
 }
-DUMMY_KEYED = dict(DUMMY_MAC, id="0x0909", name="dv-mac-dummy-hkdf-v9",
+DUMMY_KEYED = dict(DUMMY_MAC, id="0x09f1", name="dv-mac-dummy-hkdf-v9",
                    components=[{"role": "kdf", "alg": "HKDF-SHA256"}, {"role": "mac", "alg": "HMAC-SHA256"}])
 DUMMY_WRAP = {
     "id": "0x0205", "name": "dv-wrap-direct-dummy-v9", "kind": "wrap-direct", "status": "allowed",
