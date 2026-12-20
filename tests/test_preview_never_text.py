@@ -65,6 +65,30 @@ def test_a_wasm_bundle_or_multipart_file_is_never_drawn_as_text_whatever_its_nam
     assert all(r["fetched"] == 0 for r in rows)
 
 
+def test_a_preview_answered_late_draws_nothing_over_the_next_one():
+    """The server busy, its answer comes after the window was closed, shows another file, or its person signed out.
+    Mutations: shown() always true: caught; the close not counted: caught."""
+    out = _walk(_texts() + """
+    const late = async (name, act) => {
+        state.currentFiles = [{ id: 'f', size: 8 }, { id: 'g', size: 8 }];
+        const waiting = [];
+        global.fetch = (u) => new Promise((res) => waiting.push((s) => res({ ok: true, status: 200,
+            blob: async () => new Blob([s], { type: 'text/plain' }) })));
+        const first = openFilePreview('f', name, 'text/plain');
+        const then = act(); bodyEl.mark = bodyEl.children.slice();
+        waiting[0]('FIRST'); await first;
+        const drawn = JSON.stringify(texts(bodyEl)).includes('FIRST'), kept = bodyEl.children[0] === bodyEl.mark[0];
+        if (then) { waiting[1]('SECOND'); await then; }
+        return [drawn, kept, JSON.stringify(texts(bodyEl)).includes('SECOND')];
+    };
+    const r = { alone: await late('a.log', () => null), closed: await late('a.log', () => { closeFilePreview(); }),
+                next: await late('a.log', () => openFilePreview('g', 'b.log', 'text/plain')),
+                signedOut: await late('a.log', () => { _sessionsEnded++; }) };
+    process.stdout.write(JSON.stringify(r));""")
+    assert out == {"alone": [True, False, False], "closed": [False, True, False], "next": [False, True, True],
+                   "signedOut": [False, True, False]}, out
+
+
 def test_text_stored_as_text_is_still_drawn_as_text_by_its_name():
     rows = _walk(
         f"const S = {json.dumps(STILL_TEXT)}, rows = [];\n"

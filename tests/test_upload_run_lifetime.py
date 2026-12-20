@@ -231,10 +231,10 @@ def test_the_gate_and_the_controller_are_the_only_way_the_manager_reaches_the_ne
         "every request the manager makes goes through _send; found %d fetch( in the manager"
         % manager.count("fetch(")
     )
-    assert "_fetchWhenFree(" in strip_comments(_method(js, "_send(it, url, opts, onBehalfOf) {"))
-    send = strip_comments(_method(js, "_send(it, url, opts, onBehalfOf) {"))
+    assert "_fetchWhenFree(" in strip_comments(_method(js, "_send(it, url, opts, onBehalfOf, wanted) {"))
+    send = strip_comments(_method(js, "_send(it, url, opts, onBehalfOf, wanted) {"))
     assert "const ask = () => { if (this._stale(run)) throw this._signedOutError(); };" in send
     assert send.index("        ask();") < send.index("return _fetchWhenFree(")
-    assert "(opts || {}), ask);" in send
+    assert "() => { ask(); return !wanted || wanted(); });" in send
     reset = strip_comments(_method(js, "reset() {"))
     assert reset.index("this._epoch = (this._epoch || 0) + 1;") < reset.index("ctl.abort()") < reset.index("this.items.clear()")

@@ -910,7 +910,8 @@ def test_a_cancelled_request_waits_for_the_thread_that_uses_its_session():
         assert run_coroutine(scene(hand_off)) == (False, [True]), hand_off
 
 
-def test_a_cancelled_requests_check_that_no_thread_took_is_not_run_and_leaves_its_place():
+def test_a_cancelled_requests_check_that_no_thread_took_is_not_run_and_leaves_its_place(monkeypatch):
+    monkeypatch.setattr(H, "HAND_OFFS_AT_MOST", H.HAND_OFF_THREADS + 1)
     ran = []
 
     async def scene():
@@ -983,7 +984,7 @@ def test_one_hand_off_too_many_waits_for_a_place_and_is_refused_when_none_comes(
     waited, refused = run_coroutine(scene(), timeout=60)
     assert ran == [] and 0.25 < waited < 5
     assert refused.status_code == 503 and refused.short_of == (
-        "24 checks handed to the password hashes' threads already ran or waited for one")
+        "8 checks handed to the password hashes' threads already ran or waited for one")
     assert H._handed == 0
 
 
@@ -1060,9 +1061,57 @@ def test_only_a_few_wait_for_a_place_while_they_hold_a_connection(monkeypatch):
     assert at_once and waiting == ["in"] * H.HOLDING_IN_LINE_AT_MOST and vault == "vault" and H._handed == 0
 
 
+def test_the_checks_hold_no_more_connections_than_the_pool_keeps_for_them():
+    """Those in a place and those in line that keep theirs; and a place for every turn there can be."""
+    from app.core import database
+    assert H.HAND_OFFS_AT_MOST + H.HOLDING_IN_LINE_AT_MOST <= database.LOOP_RESERVE
+    assert H.HAND_OFFS_AT_MOST == H.HAND_OFF_THREADS == H.MOST
+
+
+def test_a_place_given_just_as_the_wait_for_it_ends_is_used_and_not_lost(monkeypatch):
+    """Mutation: the end of the wait answered busy without a look at the place: caught (the place is lost)."""
+    monkeypatch.setattr(H, "HAND_OFFS_AT_MOST", 1)
+
+    async def ended_as_it_came(waiting, _most):
+        waiting.close()
+        H._one_fewer(None)                          # the place comes to it, and then its wait ends
+        raise asyncio.TimeoutError
+
+    async def scene():
+        gate = threading.Event()
+        held = asyncio.create_task(H.off_the_loop(gate.wait, 30))
+        await asyncio.sleep(0.05)
+        with monkeypatch.context() as at_the_end:
+            at_the_end.setattr(asyncio, "wait_for", ended_as_it_came)
+            got = asyncio.create_task(H.off_the_loop(lambda: "in"))
+            await asyncio.sleep(0.2)
+        with H._hand_offs_lock:
+            H._handed += 1                          # the place given above by hand
+        gate.set()
+        await held
+        return await got
+
+    assert run_coroutine(scene(), timeout=60) == "in"
+    assert H._handed == 0 and not H._place_line
+
+
+def test_a_place_passes_over_a_request_whose_event_loop_has_ended():
+    async def in_line():
+        return H._InLine(holds=True)
+    gone = run_coroutine(in_line())
+    gone.loop = asyncio.new_event_loop()
+    gone.loop.close()
+    with H._hand_offs_lock:
+        H._handed += 1
+        H._place_line.append(gone)
+    H._one_fewer(None)
+    assert not gone.given and H._handed == 0 and not H._place_line
+
+
 def test_a_request_cancelled_in_line_leaves_it_and_gives_a_place_it_was_given_to_the_next(monkeypatch):
     """Mutations: the place kept by the one that went; its spot in the line kept: caught."""
     monkeypatch.setattr(H, "HAND_OFFS_AT_MOST", 1)
+    monkeypatch.setattr(H, "HOLDING_IN_LINE_AT_MOST", 3)
 
     async def scene():
         gate = threading.Event()
@@ -1201,3 +1250,16 @@ def test_the_sftp_server_counts_so_before_it_serves():
     source = (ROOT / "app" / "sftp" / "sftp_server.py").read_text(encoding="utf-8")
     main = source[source.rindex("if __name__ == '__main__':"):]
     assert main.index("hash_slots.at_most_one_unless_its_own_limit()") < main.index("start_sftp_server()")
+
+
+def test_an_account_deleted_while_its_request_waited_for_a_place_is_told_so_and_not_a_server_error():
+    """Mutation: the error let through: caught."""
+    from fastapi import HTTPException
+    from sqlalchemy.orm.exc import ObjectDeletedError
+    from app.api import api_server
+
+    def gone():
+        raise ObjectDeletedError(None, "the account's row is gone")
+    with pytest.raises(HTTPException) as answer:
+        run_coroutine(api_server._admitted_off_the_loop(None, gone))
+    assert answer.value.status_code == 401 and answer.value.detail == "User not found"

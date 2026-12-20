@@ -506,17 +506,17 @@ def let_go() -> None:
 # here waits only for a turn (THREAD_WAIT_SECONDS), or for a connection as any thread does, and runs the hash, with the
 # request's session where it reads. A request that holds its turn already has threads of its own, one for each turn
 # there can be: behind threads that wait for the very turn it holds it would wait for them, and they for it.
-HAND_OFF_THREADS = 2 * MOST
-# How many hand-offs without a turn of their own run or wait for a thread at once. Each holds a database connection
-# (its request read the account first). The pool keeps none for them: they share with everything else what transfers
-# and sign-ins leave of it (LOOP_RESERVE, app/core/database.py). So a burst of them is bounded: alone they leave 14 of the 38
-# connections of the shipped setup. One more waits in line for a place, first come first served, on the event loop and
+HAND_OFF_THREADS = MOST
+# How many hand-offs without a turn of their own run at once: as many as there can be turns, as more would only wait for
+# one. Each holds a database connection (its request read the account first), out of the LOOP_RESERVE the pool keeps
+# for everything but transfers and sign-ins (app/core/database.py), so these and those in line that keep theirs are
+# together no more than that. One more waits in line for a place, first come first served, on the event loop and
 # with no thread, at most PLACE_WAIT_SECONDS; then it is refused as busy, before it checks anything. Every request into
 # a vault with a password checks it (a listing, a preview, each chunk of an upload), so a few people uploading into
 # such vaults meet this, and they give their database connection back before they wait (``off_the_loop_letting_go``).
 # The others in line hold theirs, so at most HOLDING_IN_LINE_AT_MOST of them wait and one more is refused at once.
-HAND_OFFS_AT_MOST = HAND_OFF_THREADS + MOST
-HOLDING_IN_LINE_AT_MOST = 6
+HAND_OFFS_AT_MOST = HAND_OFF_THREADS
+HOLDING_IN_LINE_AT_MOST = 2
 _hand_offs = None
 _hand_offs_with_a_turn = None
 _handed = 0

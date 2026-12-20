@@ -4,8 +4,9 @@ POST /vaults/{vault_id}/uploads/{session_id}/complete, _complete_chunked_upload 
 When the server stops, it cancels the requests it is answering. The finish writes the file and then its row off the
 event loop, each to its end (app/core/off_loop.py), and a cancellation comes after that work, past every handler the
 finish has for an error. A finish cancelled while its file was written left the file on the disk with no row pointing
-at it, and no sweep looks for such a file. It is removed now; a file whose row was written is kept. The session and
-its staged chunks stay either way: the finish asked again stores the file, once, and otherwise the sweep takes them.
+at it, and no sweep looks for such a file. It is removed now; a file whose row was written is kept. Without the row,
+the session and its staged chunks stay: the finish asked again stores the file, once, and otherwise the sweep takes
+them. With it, the session is gone in the same transaction: a finish asked again finds none and stores nothing twice.
 
 A finish refused for a permission (a 403) is not a corrupt upload either: its session and staged chunks stay, for the
 finish asked again or the sweep. The file it had assembled from them stayed on the disk with no row pointing at it; it
@@ -24,7 +25,7 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
 
 from _async_run import run_coroutine
 from _bare_api_env import set_bare_api_env
@@ -163,19 +164,18 @@ def test_a_finish_cancelled_keeps_no_file_without_its_row(signed_in, monkeypatch
     after = _state(w)
     # No file without its row, and no row without its file.
     assert after.blobs == after.paths, (after.blobs, after.paths)
-    # The session and its staged chunks stay.
-    assert after.sessions == {sid: "active"} and _staging(w, sid).exists(), after.sessions
+    assert _staging(w, sid).exists()
     if where == "while its file is written":
-        assert after.sizes == [], after.sizes
+        assert (after.sizes, after.sessions) == ([], {sid: "active"}), after
         # Asked again, the finish stores the file, once.
         assert _finish(w, sid)["size"] == 1000
         done = _state(w)
         assert (done.sizes, done.sessions) == ([1000], {}), done
     else:
-        assert after.sizes == [1000], after.sizes
-        with w.engine.begin() as c:
-            c.execute(text("UPDATE chunked_upload_sessions SET expires_at = :t WHERE id = :i"),
-                      {"t": datetime.utcnow() - timedelta(hours=1), "i": sid})
+        assert (after.sizes, after.sessions) == ([1000], {}), after
+        with pytest.raises(api.HTTPException) as answer:            # asked again: there is no upload to finish
+            _finish(w, sid)
+        assert answer.value.status_code == 404 and _state(w).sizes == [1000]
         db = _session(w)
         try:
             api._sweep_orphaned_upload_chunks(db, vault_id=w.vault)
@@ -185,6 +185,35 @@ def test_a_finish_cancelled_keeps_no_file_without_its_row(signed_in, monkeypatch
         assert (done.sizes, done.sessions) == ([1000], {}), done
         assert not _staging(w, sid).exists()
     assert done.blobs == done.paths, (done.blobs, done.paths)
+
+
+def test_a_stored_file_is_never_answered_busy_for_a_connection_on_the_event_loop(signed_in, monkeypatch):
+    """Once the file's row is committed the finish takes no database connection on the event loop, where one is not
+    waited for: with none free it was answered busy, and asked again it stored the file a second time. Mutation: the
+    audit written on the loop: caught."""
+    w = signed_in
+    sid, stored, taken = _open(w, 1000), threading.Event(), []
+    original = vs.VaultService.finalize_streaming_upload
+
+    def finalized(service, *args, **kwargs):
+        done = original(service, *args, **kwargs)
+        stored.set()
+        return done
+
+    def checked_out(*_args):
+        if stored.is_set():
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                return
+            taken.append("on the loop")
+    monkeypatch.setattr(vs.VaultService, "finalize_streaming_upload", finalized)
+    event.listen(w.engine, "checkout", checked_out)
+    try:
+        assert _finish(w, sid)["size"] == 1000
+    finally:
+        event.remove(w.engine, "checkout", checked_out)
+    assert stored.is_set() and taken == []
 
 
 def _denied(*args, **kwargs):

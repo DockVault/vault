@@ -1028,12 +1028,12 @@ function _mayResendWith(sentToken, sentEnded) {
 // A call made after the end (the sign-in screen's own) is answered as usual.
 let _sessionsEnded = 0;
 
-// A request sent again while the server answers busy (503 with Retry-After): after the wait it asks for, and up to a
-// second more so that many do not come back at once, at most BUSY_RETRIES times; then its answer is the caller's, as any
-// other. For requests into a vault that may be sent twice: an upload's, a listing, a preview. Every request into a vault
+// A request sent again while the server answers busy (503 with Retry-After): after the wait it asks for, and up to half
+// as long again so that many do not come back at once, at most BUSY_RETRIES times; then its answer is the caller's, as
+// any other. For requests into a vault that may be sent twice: an upload's, a listing, a preview. Every request into a vault
 // with a password has it checked, one at a time on a small server, so a few people uploading at once may meet it.
-// A sign-out (the request's signal) ends the wait; ``again``, when given, is asked before each further request and
-// throws where it may not be sent any more.
+// The request's signal ends the wait; ``again``, when given, is asked before each further request. Where it may not be
+// sent any more it throws, or returns false: the busy answer is then the caller's.
 const BUSY_RETRIES = 4;
 const BUSY_WAIT_MOST_MS = 15000;
 async function _fetchWhenFree(url, opts, again) {
@@ -1047,11 +1047,11 @@ async function _fetchWhenFree(url, opts, again) {
             const timer = setTimeout(() => {
                 if (signal) signal.removeEventListener('abort', gone);
                 resolve();
-            }, wait + Math.random() * 1000);
+            }, wait + Math.random() * Math.max(1000, wait / 2));
             if (signal && signal.aborted) gone();
             else if (signal) signal.addEventListener('abort', gone, { once: true });
         });
-        if (again) again();
+        if (again && again() === false) return resp;
     }
 }
 
@@ -1091,10 +1091,10 @@ async function _apiRequestNow(endpoint, options = {}) {
     try {
         // A read of a vault with a password waits while the server is busy (_fetchWhenFree).
         const reads = headers['X-Vault-Password'] && (options.method || 'GET') === 'GET';
-        const response = await (reads ? _fetchWhenFree : fetch)(`${API_BASE}${endpoint}`, {
-            ...options,
-            headers
-        });
+        const sent = { ...options, headers };
+        const response = await (reads
+            ? _fetchWhenFree(`${API_BASE}${endpoint}`, sent, () => sentEnded === _sessionsEnded)
+            : fetch(`${API_BASE}${endpoint}`, sent));
         
         if (!silent || response.ok) {
             console.log(`API Request: ${options.method || 'GET'} ${endpoint}`, response.status);
@@ -20203,6 +20203,7 @@ async function _downloadRefusal(response) {
 // the bytes from an in-memory blob URL that is revoked when the modal closes — so
 // nothing decrypted is ever written to disk.
 let _previewUrl = null;
+let _previewAsked = 0;      // counts the previews opened and closed: the window shows the last one alone
 
 // The type a preview's object URL is minted under. It keeps the stored type only when that type
 // is of the element's own kind and can never be a page: an image, video or audio type with no
@@ -20471,12 +20472,13 @@ function _renderPdfNotInline(bodyEl) {
 // Range request, read at most TEXT_WINDOW_FETCH_BYTES, then cancel the rest so nothing more is
 // buffered. Shows the window in a <pre> with a note that it is truncated. A trailing multi-byte UTF-8
 // character that the byte window split is dropped by the lenient decoder rather than shown as junk.
-async function _renderTextWindow(bodyEl, fileId, fileName, fsize, headers, vaultId) {
+async function _renderTextWindow(bodyEl, fileId, fileName, fsize, headers, vaultId, shown = () => true) {
     const win = TEXT_WINDOW_FETCH_BYTES;
     const h = { ...headers, 'Range': `bytes=0-${win - 1}` };
     // The preview route: served inline and never cached, recorded as a preview, and open to a view-only
     // share's recipient when the share lets view-only recipients view files; otherwise every gate is a download's.
-    const resp = await _fetchWhenFree(`${API_BASE}/vaults/${vaultId || state.currentVault.id}/files/${fileId}/preview`, { headers: h });
+    const resp = await _fetchWhenFree(`${API_BASE}/vaults/${vaultId || state.currentVault.id}/files/${fileId}/preview`, { headers: h }, shown);
+    if (!shown()) return;
     if (!resp.ok && resp.status !== 206) throw await _previewRefusal(resp);
     let got = 0;
     const chunks = [];
@@ -20502,17 +20504,17 @@ async function _renderTextWindow(bodyEl, fileId, fileName, fsize, headers, vault
     container.className = 'preview-render-container';
     const note = document.createElement('div');
     note.className = 'preview-window-note';
-    const shown = `Showing the first ${formatBytes ? formatBytes(got) : got + ' B'} of `
+    const told = `Showing the first ${formatBytes ? formatBytes(got) : got + ' B'} of `
         + `${formatBytes ? formatBytes(fsize) : fsize + ' B'}`;
     // Points at Download only where there is a Download button; otherwise says what is true instead.
     note.textContent = vaultCapAllowed('file.download')
-        ? `${shown} — download the file to view all of it.`
-        : `${shown}. ${_previewSaveHint('')}`;
+        ? `${told} — download the file to view all of it.`
+        : `${told}. ${_previewSaveHint('')}`;
     const pre = document.createElement('pre');
     pre.className = 'preview-text';
     pre.textContent = text;
     container.append(note, pre);
-    bodyEl.replaceChildren(container);
+    if (shown()) bodyEl.replaceChildren(container);
 }
 
 // Extensions offered a "Render" toggle in the preview (Markdown / HTML / source). Kept in step with
@@ -20592,6 +20594,10 @@ function _buildRenderablePreview(fileId, fileName, pre, headers, inVault) {
 async function openFilePreview(fileId, fileName, mime, src) {
     const modal = document.getElementById('file-preview-modal');
     if (!modal) return;
+    // Whether this preview is still the one the window shows, for the session it was opened in: what comes later (a
+    // busy server is waited for) is drawn over nothing.
+    const asked = ++_previewAsked, askedIn = _sessionsEnded;
+    const shown = () => asked === _previewAsked && askedIn === _sessionsEnded;
     const pv = (src && src.vault) || state.currentVault;
     const pvPassword = src ? src.password : state.vaultPassword;
     const mayDownload = src ? typeof src.download === 'function' : vaultCapAllowed('file.download');
@@ -20648,7 +20654,7 @@ async function openFilePreview(fileId, fileName, mime, src) {
         }
         const _isTextish = !_previewNeverText(_mt0) && (_mt0.startsWith('text/') || WINDOWABLE_TEXT_EXTS.has(_ext0));
         if (_isTextish && _fsize > TEXT_PREVIEW_WINDOW_BYTES && !isZkVault(pv)) {
-            await _renderTextWindow(bodyEl, fileId, fileName, _fsize, headers, pv.id);
+            await _renderTextWindow(bodyEl, fileId, fileName, _fsize, headers, pv.id, shown);
             return;
         }
         // A file the text window above did not take, of a type nothing would be shown of: say so without fetching
@@ -20666,7 +20672,8 @@ async function openFilePreview(fileId, fileName, mime, src) {
         // The preview route: served inline and never cached, recorded as a preview, and open to a view-only
         // share's recipient when the share lets view-only recipients view files; otherwise every gate is a
         // download's.
-        const resp = await _fetchWhenFree(`${API_BASE}/vaults/${pv.id}/files/${fileId}/preview`, { headers });
+        const resp = await _fetchWhenFree(`${API_BASE}/vaults/${pv.id}/files/${fileId}/preview`, { headers }, shown);
+        if (!shown()) return;
         if (!resp.ok) throw await _previewRefusal(resp);
         // Zero-knowledge vault: decrypt the ciphertext in-browser before rendering, reading from
         // the body rather than a materialised copy. Preview needs the whole plaintext in the end
@@ -20677,6 +20684,7 @@ async function openFilePreview(fileId, fileName, mime, src) {
             ? await zkMaybeDecryptResponse(resp, pv,
                 zkFileKeyVersion(fileId), fileId)
             : await resp.blob();
+        if (!shown()) return;
 
         if (_previewUrl) { URL.revokeObjectURL(_previewUrl); _previewUrl = null; }
         const type = (mime || blob.type || '').toLowerCase();
@@ -20754,6 +20762,7 @@ async function openFilePreview(fileId, fileName, mime, src) {
             _renderNoInlinePreview(bodyEl);
         }
     } catch (e) {
+        if (!shown()) return;
         // Built as DOM rather than assigned as markup, and the text is chosen from the contract's
         // fixed set rather than taken from the failure -- a crypto error's message is not a
         // sentence, and rendering one here would read to the user as advice.
@@ -20790,6 +20799,7 @@ function _previewGoButton(go) {
 }
 
 function closeFilePreview() {
+    _previewAsked++;
     _previewGoButton(null);
     if (_previewUrl) { URL.revokeObjectURL(_previewUrl); _previewUrl = null; }
     // Drop what the preview drew too: an SVG's data: address is a copy of the whole file, and a
@@ -21740,13 +21750,15 @@ const uploadManager = {
     // recognises as "signed out" and leaves quietly: no row, no toast, no record.
     //
     // `onBehalfOf` is the run this request serves when it is not the item's own -- the cancel of
-    // an earlier upload is made for the upload that replaces it.
-    _send(it, url, opts, onBehalfOf) {
+    // an earlier upload is made for the upload that replaces it. `wanted`, for a request the user can
+    // still take back while the server is busy: not sent again once it answers false.
+    _send(it, url, opts, onBehalfOf, wanted) {
         const run = onBehalfOf || it;
         const ask = () => { if (this._stale(run)) throw this._signedOutError(); };
         ask();
         const signal = run._abort ? run._abort.signal : undefined;
-        return _fetchWhenFree(url, signal ? { ...(opts || {}), signal } : (opts || {}), ask);
+        return _fetchWhenFree(url, signal ? { ...(opts || {}), signal } : (opts || {}),
+            () => { ask(); return !wanted || wanted(); });
     },
 
     // A request that belongs to no upload RUN -- the tray's own refresh -- still belongs to an
@@ -22436,13 +22448,19 @@ const uploadManager = {
                               + 'completed. Nothing was lost -- please add the file again.');
             }
             const zkComplete = it.isZk && it.clientFileId;
+            let takenBack = false;                         // cancelled or paused while the server was busy
+            const wanted = () => !(takenBack = !!(it.cancelled || it.paused));
             const c = await this._send(it, `${API_BASE}/vaults/${it.vaultId}/uploads/${it.sessionId}/complete`, {
                 method: 'POST',
                 headers: zkComplete
                     ? { ...this._vaultHeaders(it.vaultId), 'Content-Type': 'application/json' }
                     : this._vaultHeaders(it.vaultId),
                 body: zkComplete ? JSON.stringify({ file_id: it.clientFileId }) : undefined,
-            });
+            }, undefined, wanted);
+            if (takenBack) {                               // not committed, by the rule above
+                if (it.cancelled || it.status === 'error') return;
+                it.status = 'paused'; this.render(); return;
+            }
             if (!c.ok) {
                 const e = await c.json().catch(() => ({}));
                 // 409 incomplete: re-sync received list from the detail and retry.
@@ -22846,9 +22864,12 @@ const uploadManager = {
             let gone = false;
             try {
                 const d = await this._send(it, `${API_BASE}/vaults/${it.vaultId}/files/${r.deleteId}/delete`,
-                    { method: 'POST', headers: this._vaultHeaders(it.vaultId) });
+                    { method: 'POST', headers: this._vaultHeaders(it.vaultId) }, undefined,
+                    () => !it.cancelled && !it.paused);
                 gone = d.ok || d.status === 404;   // already gone is gone
             } catch (_) { gone = false; }
+            // Withdrawn or paused while the server was busy: the original was left alone.
+            if (!gone && (withdrawn() || held())) { sayCancelled(); return false; }
             if (!gone) {
                 sayCancelled();
                 await this._dropReplacement(it, `Could not replace "${name}": the existing file could `

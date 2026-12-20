@@ -46,7 +46,7 @@ def test_a_busy_answer_is_waited_out_as_long_as_it_asks_and_the_request_sent_aga
     """)
     # (mutation: the wait it asks for not read -> the waits are wrong.)
     assert out["status"] == 200 and out["sent"] == 3
-    assert 5000 <= out["waits"][0] <= 6000 and 2000 <= out["waits"][1] <= 3000
+    assert 5000 <= out["waits"][0] <= 7500 and 2000 <= out["waits"][1] <= 3000
 
 
 def test_it_gives_up_after_a_few_and_never_repeats_another_answer():
@@ -73,7 +73,10 @@ def test_a_sign_out_ends_the_wait_and_nothing_more_is_sent():
     log.length = 0; answers = [[503, '1'], [200]];
     out.asked = await _fetchWhenFree('/chunk', {}, () => { throw new Error('signed out'); }).catch((e) => e.message);
     out.after_asked = log.length;
+    log.length = 0; answers = [[503, '1'], [200]];
+    out.refused = (await _fetchWhenFree('/chunk', {}, () => false)).status; out.after_refused = log.length;
     """)
+    assert (out["refused"], out["after_refused"]) == (503, 1)      # the busy answer is the caller's
     assert (out["aborted"], out["after_abort"]) == ("AbortError", 1)
     assert (out["asked"], out["after_asked"]) == ("signed out", 1)
 
@@ -82,6 +85,8 @@ def test_the_uploads_the_listing_and_the_previews_go_through_it():
     js = strip_comments(APP_JS.read_text(encoding="utf-8"))
     assert "return _fetchWhenFree(url, signal" in js                        # every request of an upload (_send)
     assert re.search(r"const reads = headers\['X-Vault-Password'\] && \(options\.method \|\| 'GET'\) === 'GET';\s+"
-                     r"const response = await \(reads \? _fetchWhenFree : fetch\)\(", js)
+                     r"const sent = \{ \.\.\.options, headers \};\s+"
+                     r"const response = await \(reads\s+\? _fetchWhenFree\(`\$\{API_BASE\}\$\{endpoint\}`, sent, "
+                     r"\(\) => sentEnded === _sessionsEnded\)", js)          # a sign-out ends the wait
     previews = re.findall(r"(\w+)\(`[^`]*/files/\$\{\w+\}/preview`", js)
     assert len(previews) == 2 and set(previews) == {"_fetchWhenFree"}, previews

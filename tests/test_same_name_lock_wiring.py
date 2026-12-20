@@ -65,7 +65,7 @@ def test_the_commit_claims_the_name_and_drops_it_whenever_the_session_ends():
     release = "_release_web_upload_name(vault_id, _lock_folders, _lock_name, _lock_session)"
     # Dropped on success, on a lost replace race, and on both finalize failures ...
     assert body.count(release) == 4
-    after_success = body[body.index("db.delete(session)\n    db.commit()"):]
+    after_success = body[body.index("\n    shutil.rmtree(sdir, ignore_errors=True)\n"):]
     assert release in after_success
     # ... and NOT on a permission denial, which leaves the session open to be retried.
     denied = body[body.index("except PermissionDeniedError"):]

@@ -66,8 +66,8 @@ def test_six_people_upload_into_one_vault_with_a_password_at_once(admin, six):
     def upload(client, name):
         body = hashlib.sha256(name.encode()).digest() * (CHUNK * CHUNKS // 32)
         sent[name] = len(body)
-        begin.wait(60)
         try:
+            begin.wait(60)
             answer = _as_the_page(seen, client.post, f"{root}/uploads", headers=opened, json={
                 "file_name": name, "total_size": len(body), "total_chunks": CHUNKS, "chunk_size": CHUNK,
                 "mime_type": "application/octet-stream"})
@@ -93,6 +93,9 @@ def test_six_people_upload_into_one_vault_with_a_password_at_once(admin, six):
         thread.join()
     print("six people, %d files: %.1f s, answers %s" % (len(threads), time.monotonic() - started, dict(seen)))
     assert failed == []
+    # Nobody was even asked to wait: more requests at once than there are places for the checks stand in line for one,
+    # and the page's own waiting is for a longer line than this.
+    assert seen.get(503, 0) == 0, dict(seen)
     there = {i["name"]: i["size"] for i in admin.get(f"{root}/files", headers=opened).json()["items"]
              if not i.get("in_progress")}
     assert there == sent

@@ -137,6 +137,7 @@ LIFTED = "\n".join([
 
 STAGE = r"""
 const minted = [], srcs = [], fetched = []; let branch = null, _previewUrl = null;
+let _previewAsked = 0, _sessionsEnded = 0;
 let canDownload = true;
 const vaultCapAllowed = (cap) => cap !== 'file.download' || canDownload;
 class El {

@@ -2,7 +2,9 @@
 
 A request whose wait for a lock ran out is answered 503 with the server's sentence ("The vault is busy with this
 right now. Try again in a moment.") and Retry-After: 5. The wait is for the person: the page shows the sentence where
-it would have shown its own words, and sends nothing again by itself. Stay signed in says it too and keeps the
+it would have shown its own words, and sends nothing again by itself. An upload's requests and the reads of a vault
+with a password are the exception: those wait and are sent again a few times first (test_busy_answers_are_waited_for.py).
+Stay signed in says it too and keeps the
 token it has (a renewal mints a new token: it is never sent twice behind the person's back), and a page whose sign-in
 check at the load is answered so shows the sign-in screen with the sentence. Where no answer came at all (offline),
 or the error is the page's own, the page's words stay. A sentence apiRequest has shown already (a refusal of
@@ -314,9 +316,10 @@ def _enclosing(code: str, at: int):
 
 def test_no_script_waits_and_sends_again_on_a_busy_answer():
     """Every comparison of a status with 429 or 503 in the page's scripts, and the function it is in. The ones that
-    wait and send again by themselves are two: a paste, which waits for the person's own earlier copy or move on a 429
-    only, and the sign-out, which must reach the server and is owed until it does (it waits on a 429 or any server
-    error). No 503 leads to a wait, and nothing after one sends a request again unless the person asks for it."""
+    wait and send again by themselves are three: a paste, which waits for the person's own earlier copy or move on a
+    429 only; the sign-out, which must reach the server and is owed until it does (it waits on a 429 or any server
+    error); and _fetchWhenFree, for an upload's requests and the reads of a vault with a password alone. No other 503
+    leads to a wait, and nothing after one sends a request again unless the person asks for it."""
     seen, resends = [], set()
     for path in sorted((ROOT / "static" / "js").glob("*.js")):
         code = strip_comments(path.read_text(encoding="utf-8"))
@@ -326,17 +329,21 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
             seen.append((path.name, name, m.group(1)))
             if "setTimeout(" in body or "setInterval(" in body or "_signOutAgain(" in body:
                 resends.add((path.name, name))
-            if m.group(1) == "503":
+            if m.group(1) == "503" and name != "_fetchWhenFree":
                 assert "setTimeout(" not in body and "setInterval(" not in body, (path.name, name)
                 after = body[body.index(m.group(0)):]
                 sends = [s.start() for s in re.finditer(rf"\b(?:fetch|apiRequest|{re.escape(name)})\(", after)]
                 if sends:
                     assert "showConfirm(" in after[:min(sends)], (path.name, name, after[:400])
-    assert resends == {("app.js", "_pasteOne"), ("app.js", "_sendSignOut")}, resends
+    assert resends == {("app.js", "_pasteOne"), ("app.js", "_sendSignOut"), ("app.js", "_fetchWhenFree")}, resends
+    # Who asks through it: the two previews, the reads of apiRequest, and the uploads' one way out (_send).
+    users = [path.name for path in sorted((ROOT / "static" / "js").glob("*.js"))
+             for _ in re.finditer(r"(?<!function )\b_fetchWhenFree\(", strip_comments(path.read_text(encoding="utf-8")))]
+    assert users == ["app.js"] * 4, users
     assert [s for s in seen if s[1] == "_pasteOne"] == [("app.js", "_pasteOne", "429")]
     assert any(s[2] == "503" for s in seen)          # the scan reads what it is meant to
-    # The request code itself never sends again on a 503: it compares no status with it, and a busy answer leaves
-    # by the branch every other refusal takes.
+    # The request code itself compares no status with 503: a busy answer, once nothing waits for it any more, leaves by
+    # the branch every other refusal takes. What it sends through _fetchWhenFree is a read into a vault with a password.
     requests = strip_comments(_function("_apiRequestNow"))
     assert "503" not in requests and ">= 500" not in requests
 

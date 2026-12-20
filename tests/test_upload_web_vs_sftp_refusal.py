@@ -593,7 +593,7 @@ def test_a_dropped_replacement_names_the_file_and_says_what_did_not_happen():
     assert 'cancelled === 1 ? `The earlier upload of "${name}" was cancelled.`' in fire
     assert '`${cancelled} earlier uploads of "${name}" were cancelled.`' in fire
     # ... and ONLY the cancels: what was replaced is said after the commit, by the run, never here.
-    assert fire.count("sayCancelled();") == 8 and "replaced by this one" not in fire
+    assert fire.count("sayCancelled();") == 9 and "replaced by this one" not in fire
 
 
 def test_a_file_sealed_as_it_uploads_has_no_raw_file_to_send_and_one_session_per_transfer():

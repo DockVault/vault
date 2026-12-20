@@ -216,7 +216,7 @@ LIFTED = ("async _run(id) {", "async _serverHoldsAll(it) {", "async _fireReplace
           "async _abandonSession(it) {", "resume(id) {", "reset() {", "_canRepick(it) {", "_controlSig(it) {",
           "_start(it) {", "_rowForPick(was) {",
           # the run's account: every request and every toast on the run's path asks it
-          "_stale(it) {", "_send(it, url, opts, onBehalfOf) {", "_signedOutError() {", "_signedOut(err, it) {", "_say(it, fn) {",
+          "_stale(it) {", "_send(it, url, opts, onBehalfOf, wanted) {", "_signedOutError() {", "_signedOut(err, it) {", "_say(it, fn) {",
           "async _persistResume(it) {")
 
 DEL_OLD, DEL_NEW = "DELETE /vaults/V/uploads/old-sess", "DELETE /vaults/V/uploads/new-sess"
@@ -620,6 +620,37 @@ def test_a_cancel_clicked_during_the_last_destructive_request_is_not_answered_wi
     # and the commit is in this log. Either alone still holds it, so each has its source pin below.)
     f = out["duringFileDelete"]
     assert f["log"] == [DEL_FILE, DEL_NEW] and f["o"] is None, f
+
+
+def test_a_cancel_or_a_pause_while_the_server_is_busy_is_not_answered_with_a_commit_or_a_delete():
+    """A busy answer (503 with Retry-After) is waited out and the request sent again; not one the user took back
+    meanwhile: the commit, and the delete of the file the upload replaces. Mutations: either one's ``wanted`` left
+    out: caught (it is in the log twice)."""
+    out = _serve("""
+    const busy = () => ({ ok: false, status: 503, headers: { get: () => '1' }, json: async () => ({ detail: 'busy' }) });
+    const meanwhile = async (its, act) => {                    // act while the page waits for the busy server
+        fresh(...its); server.completes = [busy()];
+        const running = um._run('o'); for (let k = 0; k < 6; k++) await settle();
+        await act(); flush(); for (let k = 0; k < 6; k++) { await settle(); flush(); } await running; };
+    const pause = () => { Object.assign(um.items.get('o'), { paused: true, status: 'pausing' }); };
+    await meanwhile([ours({ replaces: null })], () => {}); out.waited = snap();
+    await meanwhile([ours({ replaces: null })], () => um.cancel('o')); out.cancelled = snap();
+    await meanwhile([ours({ replaces: null })], pause); out.paused = snap();
+    log.length = 0; um.resume('o'); await um.lastRun; out.resumed = snap();
+    const deleting = async (act) => { let n = 0;
+        fresh(ours({ replaces: chose('F') })); server.park.add('file');
+        const running = um._run('o'); for (let k = 0; k < 6; k++) await settle();
+        server.park.delete('file'); server.parked.get('file')(busy()); for (let k = 0; k < 6; k++) await settle();
+        await act(); flush(); for (let k = 0; k < 6; k++) { await settle(); flush(); } await running; };
+    await deleting(() => um.cancel('o')); out.deleteCancelled = snap();
+    await deleting(pause); out.deletePaused = snap();
+    """)
+    assert out["waited"]["log"] == [COMPLETE, COMPLETE] and out["waited"]["o"] is None, out["waited"]
+    assert out["cancelled"]["log"] == [COMPLETE, DEL_NEW] and out["cancelled"]["o"] is None, out["cancelled"]
+    assert out["paused"]["log"] == [COMPLETE] and out["paused"]["o"]["status"] == "paused", out["paused"]
+    assert out["resumed"]["log"][-1] == COMPLETE and out["resumed"]["o"]["status"] == "done", out["resumed"]
+    assert out["deleteCancelled"]["log"] == [DEL_FILE, DEL_NEW], out["deleteCancelled"]
+    assert out["deletePaused"]["log"] == [DEL_FILE] and out["deletePaused"]["o"]["status"] == "paused", out["deletePaused"]
 
 
 def test_the_fire_point_under_the_conditions_nothing_else_exercised():
@@ -1242,7 +1273,8 @@ def test_the_source_half_on_code_only():
     assert run.count(FIRED) == 1 and run.count("if (!fired) return;") == 1
     # ... and the claim is made only after the commit: past `/complete`, past the landing.
     assert run.index("/complete`") < run.index("this._noteLanded(it, epoch);") < run.index("replaced by this one.")
-    assert run.count("if (it.cancelled || it.status === 'error') return;") == 1
+    # Once after the last step, and once when the server was busy at the commit and the user took it back meanwhile.
+    assert run.count("if (it.cancelled || it.status === 'error') return;") == 2
     # Twice: at the run's entry (a row paused while it waited for a slot stays paused -- and the flag
     # is NOT cleared there, or Pause on a queued row would do nothing), and after the fire step.
     assert run.count("if (it.paused) { it.status = 'paused'; this.render(); return; }") == 2 and "it.paused = false" not in run

@@ -24221,11 +24221,17 @@ async def _admitted_off_the_loop(db, fn, /, *args, **kwargs):
     """``_hash_off_the_loop`` for the check of a vault's password or passcode, with which a request into a vault
     begins. When every place is taken, the request ends its read transaction before it waits for one, so it holds no
     database connection meanwhile (a request waiting for a transfer slot does the same:
-    _admitted_holding_no_connection). What the session loaded is read again when it is next used."""
+    _admitted_holding_no_connection). What the session loaded is read again when it is next used: an account deleted
+    meanwhile is answered as one that is gone when the request comes."""
+    from sqlalchemy.orm.exc import ObjectDeletedError
+
     def let_go():
         if not (db.new or db.dirty or db.deleted):      # nothing is, where a vault's check comes first
             db.rollback()
-    return await hash_slots.off_the_loop_letting_go(let_go, fn, *args, **kwargs)
+    try:
+        return await hash_slots.off_the_loop_letting_go(let_go, fn, *args, **kwargs)
+    except ObjectDeletedError:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found") from None
 
 
 class _VaultOffTheLoop:
@@ -28856,6 +28862,9 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
                 # Gated on the principal's real DELETE authority (cap + RBAC), not just the
                 # temp-cred cap — a write-but-no-delete member must not overwrite via upload.
                 replace_same_name=_principal_can_replace_file(db, current_user, vault_id),
+                # The upload ends with the file's row, in one transaction: a finish asked again after that (the
+                # answer lost, or refused busy) finds no upload, and never stores the file a second time.
+                under_lock=lambda: db.delete(session),
             )
         except StorageLimitExceeded as refused:
             raise _no_room(refused, "File would exceed the vault size limit") from None
@@ -28920,57 +28929,62 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
             await _remove_orphan_blob()
         raise
 
-    # Success: delete the upload session row entirely. It stored the plaintext
+    # Success: the upload session's row went with the file's (_record). It stored the plaintext
     # filename/MIME (working state during the transfer); keeping it as 'completed'
     # would leave those names at rest after the File's own name was sealed. The chunk
     # files are removed below; abandoned (failed/expired) sessions are pruned by
     # cleanup_expired_sessions.
-    db.delete(session)
-    db.commit()
-
     shutil.rmtree(sdir, ignore_errors=True)
     # Landed: the file list holds the name from here, not the lock.
     _release_web_upload_name(vault_id, _lock_folders, _lock_name, _lock_session)
 
+    # In a thread, where it waits for a database connection: the file is stored, and the event loop, with none free,
+    # would answer busy for an upload that is done.
+    client_ip = get_client_ip(request)
+
+    def _told():
+        answer = {'id': str(file.id), 'name': file.original_name, 'size': file.size_bytes, 'mime_type': file.mime_type}
+        who = current_user.username
+        audit_logger.log_action(
+            action='file_upload',
+            status='success',
+            user=current_user,
+            resource_type='file',
+            resource_id=answer['id'],
+            details={'vault_id': str(vault_id), 'file_name': answer['name'], 'chunked': True},
+            ip_address=client_ip,
+        )
+        try:
+            fields = _vault_activity_fields(vault, current_user)
+        except Exception:  # noqa: BLE001 -- for the live activity alone, as below
+            fields = None
+        return answer, who, fields
+
+    answer, uploader, activity_fields = await off_loop.run_to_end_on_session(db, _told)
     # For ZK files original_name is NULL by design (the name is client-encrypted). Use a
     # neutral label for the admin-facing audit/broadcast so nothing leaks and we don't
     # render "None". For Standard files original_name holds the (server-decrypted) name.
-    disp_name = file.original_name or '(encrypted file)'
-
-    audit_logger.log_action(
-        action='file_upload',
-        status='success',
-        user=current_user,
-        resource_type='file',
-        resource_id=str(file.id),
-        details={'vault_id': str(vault_id), 'file_name': file.original_name, 'chunked': True},
-        ip_address=get_client_ip(request),
-    )
+    disp_name = answer['name'] or '(encrypted file)'
     try:
         broadcast_event({
             "event": {
                 "type": "upload",
                 "title": "Upload completed",
-                "description": f"{disp_name} ({file.size_bytes:,} bytes) uploaded (resumable)",
-                "user": current_user.username,
-                "ip": get_client_ip(request),
+                "description": f"{disp_name} ({answer['size']:,} bytes) uploaded (resumable)",
+                "user": uploader,
+                "ip": client_ip,
                 "timestamp": datetime.now(timezone.utc).isoformat(),
                 "file_name": disp_name,
-                "bytes_uploaded": file.size_bytes,
+                "bytes_uploaded": answer['size'],
                 "completed": True,
-                **_vault_activity_fields(vault, current_user),
+                **activity_fields,
             },
-            "traffic": {"upload": file.size_bytes, "download": 0},
+            "traffic": {"upload": answer['size'], "download": 0},
         })
     except Exception:
         pass
 
-    return {
-        'id': str(file.id),
-        'name': file.original_name,
-        'size': file.size_bytes,
-        'mime_type': file.mime_type,
-    }
+    return answer
 
 
 @app.get("/vaults/{vault_id}/uploads")

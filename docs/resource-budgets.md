@@ -422,12 +422,12 @@ takes only the first of the web server's turns, which the web server takes last.
   is not followed by a busy answer for want of a turn, or of a connection on the event loop. It can still be when a
   thread waits the pool's whole 30 seconds for a connection, and after a step-up's receipt is spent on another route
   with Redis down and every connection taken.
-- Every other check runs in a thread of the hashes' own (16 threads) and waits there at most 10 seconds for a turn.
-  At most 24 such checks run or wait there at once, because each holds a database connection: they take theirs from
-  what transfers and sign-ins leave of the pool, which keeps none for them. One more waits in line for a place, first
+- Every other check runs in a thread of the hashes' own (8 threads) and waits there at most 10 seconds for a turn.
+  At most 8 such checks run or wait there at once, because each holds a database connection: they take theirs from the
+  ten the pool keeps for everything but transfers and sign-ins. One more waits in line for a place, first
   come first served, at most 5 seconds and with no thread, and is then answered busy, before anything is checked. The
   check with which a request into a vault begins (a listing, a preview, each chunk of an upload) gives its connection
-  back before it waits in line. The others keep theirs, so at most 6 of them wait there and one more is busy at once.
+  back before it waits in line. The others keep theirs, so at most 2 of them wait there and one more is busy at once.
   The web page sends an upload's requests and a vault's reads again after a busy answer, when it asks to, four times
   at most. A request that holds its turn already has threads of its own (8) and is not
   counted among them. These are opening a vault with its password or a temporary credential's passcode, making a

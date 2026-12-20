@@ -84,7 +84,7 @@ class _World:
 
         class _VaultService:
             def __init__(self, db, ps):
-                pass
+                self.db = db
 
             def get_vault(self, vault_id, user, password, require_password=False, allow_share=False):
                 if world.change_at_door and not world.waited:
