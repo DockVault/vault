@@ -20701,6 +20701,7 @@ async function openFilePreview(fileId, fileName, mime, src) {
             const pre = document.createElement('pre');
             pre.className = 'preview-text';
             pre.textContent = await blob.text();
+            if (!shown()) return;
             // A "Render" toggle for Markdown / HTML / source files on a Standard vault. Rendering is
             // done SERVER-side (sanitized by an nh3 allowlist and wrapped in a CSP-locked document)
             // and shown in a FULLY SANDBOXED iframe (sandbox="" => no scripts, opaque origin) -- so
@@ -20727,6 +20728,7 @@ async function openFilePreview(fileId, fileName, mime, src) {
             img.className = 'preview-media';
             if (_previewAsSvg(type, ext)) {
                 img.src = await _blobToDataUrl(new Blob([blob], { type: 'image/svg+xml' }));
+                if (!shown()) return;
             } else {
                 _previewUrl = URL.createObjectURL(new Blob([blob], { type: _previewBlobType('image', type, ext) }));
                 img.src = _previewUrl;
@@ -22292,6 +22294,12 @@ const uploadManager = {
                 try {
                     const s = await this._send(it, `${API_BASE}/vaults/${it.vaultId}/uploads/${it.sessionId}`, { headers: this._vaultHeaders(it.vaultId) });
                     if (s.ok) { detail = await s.json(); it.received = new Set(detail.received_chunks || []); }
+                    if (detail && detail.status === 'completed') {
+                        // Stored already, the finish's answer lost: nothing to send, and the finish is answered
+                        // with the file it stored.
+                        it.received = new Set(Array.from({ length: it.totalChunks }, (_, i) => i));
+                        detail = null;
+                    }
                 } catch (_) { /* fall back to re-sending all chunks (server is idempotent) */ }
                 it.needsServerSync = false;
 
@@ -22625,6 +22633,7 @@ const uploadManager = {
                     { headers: this._vaultHeaders(it.vaultId) });
                 if (!r.ok) return false;
                 const d = await r.json();
+                if (d.status === 'completed') return true;   // stored already, its answer lost on the way
                 s = { complete: (d.received_chunks || []).length >= it.totalChunks,
                       bytes_received: d.bytes_received };
             } catch (_) { return false; }

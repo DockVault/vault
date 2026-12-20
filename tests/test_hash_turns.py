@@ -22,6 +22,7 @@ import sys
 import textwrap
 import threading
 import time
+import uuid
 from pathlib import Path
 
 import pytest
@@ -1074,7 +1075,7 @@ def test_a_place_given_just_as_the_wait_for_it_ends_is_used_and_not_lost(monkeyp
 
     async def ended_as_it_came(waiting, _most):
         waiting.close()
-        H._one_fewer(None)                          # the place comes to it, and then its wait ends
+        H._one_fewer(True)                          # the place comes to it, and then its wait ends
         raise asyncio.TimeoutError
 
     async def scene():
@@ -1104,8 +1105,41 @@ def test_a_place_passes_over_a_request_whose_event_loop_has_ended():
     with H._hand_offs_lock:
         H._handed += 1
         H._place_line.append(gone)
-    H._one_fewer(None)
-    assert not gone.given and H._handed == 0 and not H._place_line
+    try:
+        H._one_fewer(True)
+        assert not gone.given and H._handed == 0 and not H._place_line
+    finally:
+        H._handed = 0
+        H._place_line.clear()
+
+
+def test_checks_into_vaults_never_take_the_places_kept_for_those_that_are_not_asked_again(monkeypatch):
+    """People uploading into vaults with a password fill their places and a line behind them; a stranger's check of an
+    upload link's password still has a place at once. Mutations: no place kept; a place given back to a vault's check
+    where only a kept one is free: caught."""
+    monkeypatch.setattr(H, "PLACE_WAIT_SECONDS", 20)
+
+    async def scene():
+        gate, ran = threading.Event(), []
+
+        def vaults():
+            return asyncio.create_task(H.off_the_loop_letting_go(lambda: None, gate.wait, 30))
+        uploads = [vaults() for _ in range(H.HAND_OFFS_AT_MOST + 4)]
+        await asyncio.sleep(0.05)
+        taken, in_line = H._handed, len(H._place_line)
+        try:
+            for n in range(3):                      # one after another, and the place it gives back stays kept
+                await asyncio.wait_for(H.off_the_loop(ran.append, n), 5)
+                await asyncio.sleep(0.05)
+                assert len(H._place_line) == in_line
+        finally:
+            gate.set()
+            await asyncio.gather(*uploads)
+        return taken, in_line, ran
+
+    taken, in_line, ran = run_coroutine(scene(), timeout=60)
+    assert taken == H.HAND_OFFS_AT_MOST - H.PLACES_KEPT and in_line == 4 + H.PLACES_KEPT and ran == [0, 1, 2]
+    assert (H._handed, H._handed_letting_go, len(H._place_line)) == (0, 0, 0)
 
 
 def test_a_request_cancelled_in_line_leaves_it_and_gives_a_place_it_was_given_to_the_next(monkeypatch):
@@ -1124,7 +1158,7 @@ def test_a_request_cancelled_in_line_leaves_it_and_gives_a_place_it_was_given_to
             await gone
         assert len(H._place_line) == 2
         given.cancel()                              # on its way out when the place comes to it
-        H._one_fewer(None)
+        H._one_fewer(True)
         with pytest.raises(asyncio.CancelledError):
             await given
         got = await asyncio.wait_for(after, 5)
@@ -1159,7 +1193,8 @@ def test_a_vaults_check_gives_its_connection_back_before_it_waits_in_line(monkey
     assert run_coroutine(opened)[0] == "vault" and Db.ended == 2
     with open(api_server.__file__, encoding="utf-8") as source:
         assert "_hash_off_the_loop(_admitted" not in source.read()      # the uploads' own checks of the vault
-    db.dirty = ("a change nothing has written yet",)
+    db.dirty = ("a change nothing has written yet",)            # kept: it waits as one that holds its connection
+    monkeypatch.setattr(H, "off_the_loop_letting_go", None)
     assert run_coroutine(api_server._admitted_off_the_loop(db, lambda a: a, "in")) == "in" and Db.ended == 2
 
 
@@ -1253,13 +1288,26 @@ def test_the_sftp_server_counts_so_before_it_serves():
 
 
 def test_an_account_deleted_while_its_request_waited_for_a_place_is_told_so_and_not_a_server_error():
-    """Mutation: the error let through: caught."""
+    """A row deleted under the request, read again after the wait. A vault deleted so is not a person signed out.
+    Mutations: the error let through; every row taken for the account: caught."""
     from fastapi import HTTPException
-    from sqlalchemy.orm.exc import ObjectDeletedError
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.orm import Session
+    from sqlalchemy.pool import StaticPool
     from app.api import api_server
-
-    def gone():
-        raise ObjectDeletedError(None, "the account's row is gone")
-    with pytest.raises(HTTPException) as answer:
-        run_coroutine(api_server._admitted_off_the_loop(None, gone))
-    assert answer.value.status_code == 401 and answer.value.detail == "User not found"
+    from app.core import models as m
+    engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
+    for kind, table, status, said in ((m.User, "users", 401, "User not found"),
+                                      (m.Vault, "vaults", 404, "Vault not found")):
+        kind.__table__.create(engine)
+        with Session(engine) as db:
+            row = kind(id=uuid.uuid4(), **({"username": "ada", "email": "ada@example.com", "password_hash": "x"}
+                                           if kind is m.User else {"name": "files", "owner_id": uuid.uuid4()}))
+            db.add(row)
+            db.commit()
+            row.id
+            db.execute(text(f"DELETE FROM {table}"))
+            db.commit()
+            with pytest.raises(HTTPException) as answer:
+                run_coroutine(api_server._admitted_off_the_loop(db, lambda: row.is_active))
+        assert (answer.value.status_code, answer.value.detail) == (status, said)

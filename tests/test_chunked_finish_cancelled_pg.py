@@ -6,7 +6,9 @@ event loop, each to its end (app/core/off_loop.py), and a cancellation comes aft
 finish has for an error. A finish cancelled while its file was written left the file on the disk with no row pointing
 at it, and no sweep looks for such a file. It is removed now; a file whose row was written is kept. Without the row,
 the session and its staged chunks stay: the finish asked again stores the file, once, and otherwise the sweep takes
-them. With it, the session is gone in the same transaction: a finish asked again finds none and stores nothing twice.
+them. With it, the session is completed in the same transaction, its names cleared, and kept an hour: a finish asked
+again, or one that overlaps the first, is answered with the file that was stored and stores nothing twice. A session
+cancelled before that transaction stores no file, and one it completed is no longer there to cancel.
 
 A finish refused for a permission (a 403) is not a corrupt upload either: its session and staged chunks stay, for the
 finish asked again or the sweep. The file it had assembled from them stayed on the disk with no row pointing at it; it
@@ -18,6 +20,7 @@ folder. What is not its subject is stood in for: the transfer slot and its secon
 lock (Redis), the live events.
 """
 import asyncio
+import inspect
 import secrets
 import threading
 import uuid
@@ -124,12 +127,136 @@ def _state(w):
 
 
 def test_a_finish_stores_the_file(signed_in):
-    """The finish as it runs uncancelled, through the same stand-ins: the file stored, its session gone."""
+    """The finish as it runs uncancelled, through the same stand-ins: the file stored, its session completed with none
+    of the names it held."""
     sid = _open(signed_in, 1000)
     assert _finish(signed_in, sid)["size"] == 1000
     after = _state(signed_in)
-    assert (after.sizes, after.sessions, after.blobs == after.paths) == ([1000], {}, True), after
+    assert (after.sizes, after.sessions, after.blobs == after.paths) == ([1000], {sid: "completed"}, True), after
     assert not _staging(signed_in, sid).exists()
+    with signed_in.engine.connect() as c:
+        held = c.execute(text("SELECT filename, mime_type, enc_name, enc_mime, name_bi, name_bi_candidates "
+                              "FROM chunked_upload_sessions WHERE id = :i"), {"i": sid}).one()
+    assert not any(held), held
+
+
+def test_the_row_of_a_finished_upload_is_removed_after_an_hour(signed_in):
+    w = signed_in
+    sid = _open(w, 1000)
+    _finish(w, sid)
+
+    def swept():
+        db = _session(w)
+        try:
+            api._sweep_orphaned_upload_chunks(db, vault_id=w.vault)
+        finally:
+            db.close()
+        return _state(w)
+    assert swept().sessions == {sid: "completed"}
+    with w.engine.begin() as c:
+        c.execute(text("UPDATE chunked_upload_sessions SET completed_at = completed_at - interval '61 minutes'"))
+    after = swept()
+    assert (after.sessions, after.sizes) == ({}, [1000]), after
+
+
+def _held_in(monkeypatch, method, reached, go):
+    original = getattr(vs.VaultService, method)
+
+    def held(service, *args, **kwargs):
+        reached.release()
+        assert go.wait(60), "never let go"
+        return original(service, *args, **kwargs)
+    monkeypatch.setattr(vs.VaultService, method, held)
+
+
+def _beside(w, sid, out):
+    def finish():
+        try:
+            out.append(_finish(w, sid))
+        except api.HTTPException as refused:
+            out.append(refused)
+    thread = threading.Thread(target=finish)
+    thread.start()
+    return thread
+
+
+def test_two_finishes_of_one_upload_at_once_store_one_file(signed_in, monkeypatch):
+    """Both have written their file before either writes its row: the second is answered with the first's file, and its
+    own is removed. Mutation: the session deleted unlocked, as it was: caught (the first file replaced by the second,
+    which has another id)."""
+    w = signed_in
+    sid, reached, go, out = _open(w, 1000), threading.Semaphore(0), threading.Event(), []
+    with monkeypatch.context() as hold:
+        _held_in(hold, "finalize_streaming_upload", reached, go)
+        both = [_beside(w, sid, out) for _ in range(2)]
+        assert reached.acquire(timeout=60) and reached.acquire(timeout=60)
+        go.set()
+        for thread in both:
+            thread.join(60)
+    after = _state(w)
+    assert len(out) == 2 and {a["id"] for a in out} == {str(_file_id(w))}, out
+    assert sorted(bool(a.get("already_completed")) for a in out) == [False, True], out
+    assert (after.sizes, after.sessions, after.blobs == after.paths) == ([1000], {sid: "completed"}, True), after
+
+
+def test_a_finish_whose_parts_went_with_another_finish_is_answered_with_its_file(signed_in, monkeypatch):
+    """The second comes to its staged chunks after the first stored the file and removed them. It marked the upload
+    failed and answered a server error. Mutation: no look at what became of the upload: caught."""
+    w = signed_in
+    sid, reached, go, out = _open(w, 1000), threading.Semaphore(0), threading.Event(), []
+    with monkeypatch.context() as hold:
+        _held_in(hold, "upload_file_streaming", reached, go)
+        late = _beside(w, sid, out)
+        assert reached.acquire(timeout=60)
+        hold.undo()
+        first = _finish(w, sid)
+        go.set()
+        late.join(60)
+    assert [a["id"] for a in out] == [first["id"]] and out[0]["already_completed"]
+    after = _state(w)
+    assert (after.sizes, after.sessions, after.blobs == after.paths) == ([1000], {sid: "completed"}, True), after
+
+
+def _file_id(w):
+    with w.engine.connect() as c:
+        return c.execute(text("SELECT id FROM files WHERE vault_id = :i"), {"i": w.vault}).scalar_one()
+
+
+def _cancel(w, sid):
+    route = inspect.unwrap(api.cancel_chunked_upload)
+    db = _session(w)
+    try:
+        return run_coroutine(route(w.vault, sid, REQUEST, current_user=db.get(m.User, w.owner), db=db,
+                                   x_vault_password=None))
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("method", ["upload_file_streaming", "finalize_streaming_upload"])
+def test_an_upload_cancelled_while_its_finish_runs_stores_no_file(signed_in, monkeypatch, method):
+    """Told "cancelled", the person found the file stored. Mutation: the session's row not looked at again: caught."""
+    w = signed_in
+    sid, reached, go, out = _open(w, 1000), threading.Semaphore(0), threading.Event(), []
+    with monkeypatch.context() as hold:
+        _held_in(hold, method, reached, go)
+        finishing = _beside(w, sid, out)
+        assert reached.acquire(timeout=60)
+        assert _cancel(w, sid)["message"] == "Upload cancelled"
+        go.set()
+        finishing.join(60)
+    assert [(a.status_code, a.detail) for a in out] == [(409, "Upload session is cancelled")], out
+    after = _state(w)
+    assert (after.sizes, after.sessions, after.blobs) == ([], {sid: "cancelled"}, set()), after
+
+
+def test_a_finished_upload_is_not_there_to_cancel_and_its_file_stays(signed_in):
+    w = signed_in
+    sid = _open(w, 1000)
+    _finish(w, sid)
+    with pytest.raises(api.HTTPException) as answer:
+        _cancel(w, sid)
+    after = _state(w)
+    assert answer.value.status_code == 404 and (after.sizes, after.sessions) == ([1000], {sid: "completed"})
 
 
 @pytest.mark.parametrize("where", ["while its file is written", "while its row is written"])
@@ -170,19 +297,19 @@ def test_a_finish_cancelled_keeps_no_file_without_its_row(signed_in, monkeypatch
         # Asked again, the finish stores the file, once.
         assert _finish(w, sid)["size"] == 1000
         done = _state(w)
-        assert (done.sizes, done.sessions) == ([1000], {}), done
+        assert (done.sizes, done.sessions) == ([1000], {sid: "completed"}), done
     else:
-        assert (after.sizes, after.sessions) == ([1000], {}), after
-        with pytest.raises(api.HTTPException) as answer:            # asked again: there is no upload to finish
-            _finish(w, sid)
-        assert answer.value.status_code == 404 and _state(w).sizes == [1000]
+        assert (after.sizes, after.sessions) == ([1000], {sid: "completed"}), after
+        again = _finish(w, sid)                                     # asked again: the file that is there
+        assert again["already_completed"] and again["size"] == 1000 and again["id"] == str(_file_id(w))
+        assert _state(w).sizes == [1000]
         db = _session(w)
         try:
             api._sweep_orphaned_upload_chunks(db, vault_id=w.vault)
         finally:
             db.close()
         done = _state(w)
-        assert (done.sizes, done.sessions) == ([1000], {}), done
+        assert (done.sizes, done.sessions) == ([1000], {sid: "completed"}), done
         assert not _staging(w, sid).exists()
     assert done.blobs == done.paths, (done.blobs, done.paths)
 
@@ -240,5 +367,5 @@ def test_a_finish_refused_for_a_permission_keeps_no_file_without_its_row(signed_
     # Asked again, the finish stores the file, once.
     assert _finish(w, sid)["size"] == 1000
     done = _state(w)
-    assert (done.sizes, done.sessions) == ([1000], {}), done
+    assert (done.sizes, done.sessions) == ([1000], {sid: "completed"}), done
     assert done.blobs == done.paths, (done.blobs, done.paths)

@@ -653,6 +653,24 @@ def test_a_cancel_or_a_pause_while_the_server_is_busy_is_not_answered_with_a_com
     assert out["deletePaused"]["log"] == [DEL_FILE] and out["deletePaused"]["o"]["status"] == "paused", out["deletePaused"]
 
 
+def test_an_upload_the_server_had_already_stored_is_finished_by_a_resume_and_sent_again_by_none():
+    """The finish stored the file and its answer was lost: Resume asks for the finish again, and the server answers
+    with the file it stored. Also for one that replaces another, and for one continued after a reload. Mutations: the
+    session's "completed" not read at the fire point, or after a reload (the chunk is sent again): caught."""
+    out = _serve("""
+    const stored = { status: 'completed', received_chunks: [], bytes_received: 10 };
+    fresh(ours({ lastPut: null, replaces: chose('F') })); server.held = stored;
+    await um._run('o'); out.replacing = snap();
+    fresh(ours({ received: new Set(), replaces: null, needsServerSync: true, chunkSize: 10,
+        file: { size: 10, slice: () => ({ arrayBuffer: async () => new ArrayBuffer(10) }) } })); server.held = stored;
+    await um._run('o'); out.reloaded = snap();
+    """)
+    assert out["replacing"]["log"][-2:] == [DEL_FILE, COMPLETE] and out["replacing"]["o"]["status"] == "done", out
+    log = out["reloaded"]["log"]
+    assert log[-1] == COMPLETE and not any(r.startswith("PUT") for r in log), log
+    assert out["reloaded"]["o"]["status"] == "done", out["reloaded"]
+
+
 def test_the_fire_point_under_the_conditions_nothing_else_exercised():
     out = _serve("""
     // A session the server had expired: restarted under a new one, and the step still fires whole.

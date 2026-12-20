@@ -21354,6 +21354,7 @@ async def receiver_complete_upload(
     if resolved is None:
         raise HTTPException(status_code=404, detail="This upload is not available.")
     receiver, session, vault, owner = resolved
+    declared = session.total_size       # kept apart from its row, which another finish of it may remove meanwhile
 
     permission_service = PermissionService(db)
     vault_service = VaultService(db, permission_service)
@@ -21443,6 +21444,9 @@ async def receiver_complete_upload(
             # link up gives every file the link holds its end. Written now: finalize reads the vault's expiry, which
             # this may turn on, from the database before it keeps the file's deadline.
             file_info['expires_at'] = upload_link_deadlines.for_upload(db, link, file_info['expires_at'], keep)
+            # The upload ends in this transaction too, its row after the link's, as an upload's start takes them: a
+            # finish asked again, or a second one beside this, stores nothing.
+            _end_upload_row(db, session_id)
             db.flush()
 
         def _record(final_checksum, final_size):
@@ -21482,7 +21486,7 @@ async def receiver_complete_upload(
         except HTTPException:
             await _remove_orphan_blob()
             await off_loop.run_to_end_on_session(db, _receiver_refund_upload, db, receiver.id, session_id,
-                                                 session.total_size)
+                                                 declared)
             try:
                 db.delete(session); db.commit()
             except Exception:
@@ -21492,7 +21496,7 @@ async def receiver_complete_upload(
         except (DuplicateNameError, DestinationGoneError) as e:
             await _remove_orphan_blob()
             await off_loop.run_to_end_on_session(db, _receiver_refund_upload, db, receiver.id, session_id,
-                                                 session.total_size)
+                                                 declared)
             try:
                 db.delete(session); db.commit()
             except Exception:
@@ -21502,7 +21506,11 @@ async def receiver_complete_upload(
         except Exception as e:
             await _remove_orphan_blob()
             await off_loop.run_to_end_on_session(db, _receiver_refund_upload, db, receiver.id, session_id,
-                                                 session.total_size)
+                                                 declared)
+            left = await off_loop.run_to_end_on_session(db, _upload_row, db, session_id)
+            if left is None or left.status != 'active':
+                # Another finish of this upload stored it meanwhile and removed its parts, or it was cancelled.
+                raise HTTPException(status_code=409, detail="This upload has already ended.") from None
             await off_loop.run_to_end_on_session(db, fail_chunk_session, db, session, sdir, e)
             raise HTTPException(status_code=500, detail="Failed to finalize the upload.")
         except BaseException:
@@ -21522,7 +21530,7 @@ async def receiver_complete_upload(
         # wait for it never holds the loop. A failure here keeps the file as it was stored; the session left
         # expires, and the sweep gives back what its binding still holds and removes it.
         def _after_the_commit():
-            _receiver_refund_upload(db, receiver.id, session_id, session.total_size)
+            _receiver_refund_upload(db, receiver.id, session_id, declared)
             db.delete(session)
             db.commit()
 
@@ -24225,12 +24233,13 @@ async def _admitted_off_the_loop(db, fn, /, *args, **kwargs):
     meanwhile is answered as one that is gone when the request comes."""
     from sqlalchemy.orm.exc import ObjectDeletedError
 
-    def let_go():
-        if not (db.new or db.dirty or db.deleted):      # nothing is, where a vault's check comes first
-            db.rollback()
+    if db.new or db.dirty or db.deleted:        # nothing is, where a vault's check comes first
+        return await _hash_off_the_loop(fn, *args, **kwargs)
     try:
-        return await hash_slots.off_the_loop_letting_go(let_go, fn, *args, **kwargs)
-    except ObjectDeletedError:
+        return await hash_slots.off_the_loop_letting_go(db.rollback, fn, *args, **kwargs)
+    except ObjectDeletedError as gone:
+        if '<User ' not in str(gone):
+            raise HTTPException(status_code=404, detail="Vault not found") from None
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found") from None
 
 
@@ -27573,6 +27582,30 @@ def _dir_size_bytes(path: Path) -> int:
     return total
 
 
+# How long the row of a finished upload stays, without the file's name: a finish asked again (its answer lost on the
+# way, or the page's second try) is answered with the file it stored.
+_FINISHED_UPLOAD_KEPT = timedelta(hours=1)
+
+
+def _upload_row(db, session_id, lock=False):
+    """An upload session's row as the database has it now, or None; locked until this transaction ends with ``lock``."""
+    row = db.query(ChunkedUploadSession).populate_existing().filter(ChunkedUploadSession.id == session_id)
+    return (row.with_for_update() if lock else row).first()
+
+
+def _end_upload_row(db, session_id):
+    """In the transaction that writes an upload's file: its row locked, and completed with the names it held cleared.
+    Refused (409) when it was cancelled, or ended by another finish, since it was read."""
+    row = _upload_row(db, session_id, lock=True)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Upload session not found")
+    if row.status != 'active':
+        raise HTTPException(status_code=409, detail=f"Upload session is {row.status}")
+    row.status, row.completed_at = 'completed', datetime.utcnow()
+    row.filename = row.mime_type = row.enc_name = row.enc_mime = row.name_bi = None
+    row.name_bi_candidates = sqlalchemy.null()
+
+
 def _sweep_orphaned_upload_chunks(db: Session, idle_minutes: Optional[int] = None,
                                   vault_id: Optional[uuid.UUID] = None) -> dict:
     """Reclaim disk + DB rows for chunked-upload sessions that no live upload still needs.
@@ -27609,6 +27642,9 @@ def _sweep_orphaned_upload_chunks(db: Session, idle_minutes: Optional[int] = Non
         sid = str(s.id)
         terminal = s.status in ('completed', 'failed', 'cancelled', 'expired')
         expired = bool(s.expires_at and s.expires_at < now)
+        if s.file_id and s.completed_at and s.completed_at > now - _FINISHED_UPLOAD_KEPT:
+            remove_sids.add(sid)        # its staged chunks, where they are left; its row stays (_FINISHED_UPLOAD_KEPT)
+            continue
         if s.status == 'active' and not terminal and not expired:
             if idle_minutes is not None:
                 last = s.last_chunk_at or s.created_at or now
@@ -28596,11 +28632,18 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
         require_folder_scope(db, user, vault_id, found.folder_id)
         return found
 
+    def _finished(found):
+        # The finish asked again (its answer lost, or a second one sent beside it): the file it stored, not a copy.
+        stored = db.get(File, found.file_id) if found.file_id else None
+        if stored is None or stored.vault_id != vault_id:
+            raise HTTPException(status_code=409, detail=(
+                "This upload was finished, and its file is no longer in this vault."))
+        return {'id': str(stored.id), 'name': stored.original_name, 'size': stored.size_bytes,
+                'mime_type': stored.mime_type, 'already_completed': True}
+
     session = _the_session(current_user)
-    # Unreachable: nothing writes `file_id` (see the column), and a session is deleted once it
-    # completes. Left in place rather than removed with an unrelated change.
-    if session.status == 'completed' and session.file_id:
-        return {'id': str(session.file_id), 'name': session.filename, 'already_completed': True}
+    if session.status == 'completed':
+        return _finished(session)
     if session.status != 'active':
         raise HTTPException(status_code=409, detail=f"Upload session is {session.status}")
     # Mirror upload_chunk's expiry guard. Without it an expired-but-still-'active' session
@@ -28613,7 +28656,7 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
         raise HTTPException(status_code=410, detail="Upload session expired")
     # Hold the session open for the (potentially long) assembly: push the TTL out so a
     # finalize that straddles the original expiry can't be classified 'expired' and swept
-    # out from under the chunk reads. The row is deleted on success regardless.
+    # out from under the chunk reads.
     session.expires_at = datetime.utcnow() + timedelta(hours=_chunk_session_ttl_hours())
     db.commit()
 
@@ -28628,6 +28671,8 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
     # vault's password changed while it waited. Then its upload session again, which may have been cancelled.
     current_user, vault = _admitted_again(db, token, vault_id, password_hash_before, "FILE_UPLOAD", "file.upload")
     session = _the_session(current_user)
+    if session.status == 'completed':
+        return _finished(session)
     if session.status != 'active':
         raise HTTPException(status_code=409, detail=f"Upload session is {session.status}")
 
@@ -28781,6 +28826,9 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
             # removed it): answered as a refusal at the finish is. The staged chunks stay, for a retry.
             raise _no_room(refused, "File would exceed the vault size limit") from None
 
+    def _end_the_upload():
+        _end_upload_row(db, _lock_session)
+
     def _record(final_checksum, final_size):
         # A short delivery must not commit. Every other size check in this path is a one-sided
         # upper bound, so a session that declared N bytes and delivered fewer was assembled and
@@ -28862,23 +28910,41 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
                 # Gated on the principal's real DELETE authority (cap + RBAC), not just the
                 # temp-cred cap — a write-but-no-delete member must not overwrite via upload.
                 replace_same_name=_principal_can_replace_file(db, current_user, vault_id),
-                # The upload ends with the file's row, in one transaction: a finish asked again after that (the
-                # answer lost, or refused busy) finds no upload, and never stores the file a second time.
-                under_lock=lambda: db.delete(session),
+                # The upload ends with the file's row, in one transaction, its row locked and looked at again: of
+                # two finishes of one upload the second stores nothing, and neither does one whose upload was
+                # cancelled before this.
+                under_lock=_end_the_upload, with_row=lambda row: setattr(session, 'file', row),
             )
         except StorageLimitExceeded as refused:
             raise _no_room(refused, "File would exceed the vault size limit") from None
         recorded.append(stored)
         return stored
 
+    def _finished_meanwhile():
+        # The finish failed: because another finish of this upload ended it first (its staged chunks are gone then)?
+        # That one's file is the answer. Or because it was cancelled: said as that, and left as it is.
+        db.rollback()
+        found = _upload_row(db, _lock_session)
+        if found is not None and found.status == 'completed':
+            return _finished(found)
+        if found is not None and found.status != 'active':
+            raise HTTPException(status_code=409, detail=f"Upload session is {found.status}")
+        return None
+
     try:
         final_checksum, final_size = await off_loop.run_to_end_on_session(db, _assemble)
         file = await off_loop.run_to_end_on_session(db, _record, final_checksum, final_size)
     except HTTPException:
         await _remove_orphan_blob()
+        done = _finished_meanwhile()
+        if done is not None:
+            return done
         raise
     except (DuplicateNameError, DestinationGoneError) as e:
         await _remove_orphan_blob()   # (finalize already removed it on this path; no-op safety net)
+        done = _finished_meanwhile()
+        if done is not None:
+            return done
         # Lost a same-name replace race against the name unique index, or the folder (or vault) was
         # deleted while the file was assembled — a clean 409 saying which. finalize
         # already rolled back, but the session ROW survives intact (status='active') and for a
@@ -28895,6 +28961,9 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except ValueError as e:
         await _remove_orphan_blob()
+        done = _finished_meanwhile()
+        if done is not None:
+            return done
         # A client-supplied file id that collided (a fresh-UUID race that slipped past the
         # pre-check) -> a clean 409, not a 500. Any other ValueError keeps the generic handling.
         if "id already in use" in str(e):
@@ -28914,6 +28983,9 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
     except Exception as e:
         await _remove_orphan_blob()
+        done = _finished_meanwhile()
+        if done is not None:
+            return done
         # Genuine finalize failure: fail the session and clear its plaintext name/MIME + staged
         # chunks now, rather than leaving the plaintext name + chunks on disk until the TTL sweep.
         fail_chunk_session(db, session, sdir, e)
@@ -28929,11 +29001,8 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
             await _remove_orphan_blob()
         raise
 
-    # Success: the upload session's row went with the file's (_record). It stored the plaintext
-    # filename/MIME (working state during the transfer); keeping it as 'completed'
-    # would leave those names at rest after the File's own name was sealed. The chunk
-    # files are removed below; abandoned (failed/expired) sessions are pruned by
-    # cleanup_expired_sessions.
+    # Success: the upload session's row ended with the file's (_record): completed, its names cleared, kept a
+    # short while for a finish asked again (_sweep_orphaned_upload_chunks). The chunk files are removed below.
     shutil.rmtree(sdir, ignore_errors=True)
     # Landed: the file list holds the name from here, not the lock.
     _release_web_upload_name(vault_id, _lock_folders, _lock_name, _lock_session)
@@ -28957,7 +29026,7 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
         try:
             fields = _vault_activity_fields(vault, current_user)
         except Exception:  # noqa: BLE001 -- for the live activity alone, as below
-            fields = None
+            fields = {}
         return answer, who, fields
 
     answer, uploader, activity_fields = await off_loop.run_to_end_on_session(db, _told)
@@ -29091,7 +29160,12 @@ async def cancel_chunked_upload(
     # A scoped credential may only cancel a session whose target folder is in scope.
     require_folder_scope(db, current_user, vault_id, session.folder_id)
 
-    shutil.rmtree(_upload_session_dir(vault_service, str(session.id)), ignore_errors=True)
+    # Its row as it is now, locked: a finish that stores the file ends the upload under the same lock, so the upload is
+    # cancelled or finished, never both. A finished one is no longer there to cancel, and its file stays.
+    session = _upload_row(db, session_id, lock=True)
+    if session is None or session.status == 'completed':
+        db.rollback()
+        raise HTTPException(status_code=404, detail="Upload session not found")
     if session.status == 'active':
         # 'cancelled', matching what revoking a credential records. Two words for one outcome
         # meant a query for cancelled uploads found half of them.
@@ -29118,7 +29192,10 @@ async def cancel_chunked_upload(
             )
         except Exception:  # noqa: BLE001 -- never fail the cancellation over its own record
             pass
-    return {'message': 'Upload cancelled', 'session_id': str(session.id)}
+    else:
+        db.rollback()
+    shutil.rmtree(_upload_session_dir(vault_service, str(session_id)), ignore_errors=True)
+    return {'message': 'Upload cancelled', 'session_id': str(session_id)}
 
 
 # ----------------------------------------------------------------------------

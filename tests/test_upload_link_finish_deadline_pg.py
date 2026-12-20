@@ -306,7 +306,7 @@ def test_a_failure_after_a_files_commit_leaves_it_on_the_links_deadline(kept):  
     assert _what_each_left(w, link).deadlines == [deadline], (_what_each_left(w, link).deadlines, deadline)
     after = _state(w, link)
     assert (after.sizes, after.count, after.reserved, after.bound) == ([1000], 1, 0, set()), after
-    assert after.sessions == {sid: "active"}, after.sessions
+    assert after.sessions == {sid: "completed"}, after.sessions       # it ended with the file's row
     _sweep(w, link, sid)
     swept = _state(w, link)
     assert (swept.sessions, swept.reserved) == ({}, 0), swept

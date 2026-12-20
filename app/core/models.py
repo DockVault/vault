@@ -3323,10 +3323,8 @@ class ChunkedUploadSession(Base):
     status = Column(String(20), default='active')  # active, completed, failed, expired
     error_message = Column(Text, nullable=True)
     
-    # Intended to hold the finished File's id, and nothing has ever written it -- the completion
-    # path returns the file rather than recording it here. Kept because its foreign key is the
-    # reason it cannot serve as the declared-id column above: it can only hold an id that
-    # already has a row.
+    # The finished upload's File, so that its finish asked again is answered with it. Its foreign key
+    # is why it cannot serve as the declared-id column above: it only holds an id that has a row.
     file_id = Column(UUID(as_uuid=True), ForeignKey('files.id', ondelete='SET NULL'), nullable=True)
     
     # Relationships

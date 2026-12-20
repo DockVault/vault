@@ -2082,7 +2082,7 @@ class VaultService:
                                   zk_name_bi_candidates: Optional[list] = None,
                                   replace_same_name: bool = False,
                                   rename_on_clash: bool = False,
-                                  under_lock=None,
+                                  under_lock=None, with_row=None,
                                   _name_retries: int = 2):
         """
         Finalize a streaming upload by creating the File database record.
@@ -2118,6 +2118,8 @@ class VaultService:
                 transaction, and again on each retry of the row. It may lock rows that come after the vault's
                 in that order (an upload link's row) and change them. When it raises, the transaction is
                 rolled back, the new file removed, and its error raised.
+            with_row: called with the new File row once it is in this transaction, for a row of the caller's that
+                points at it, and again on each retry.
 
         Raises StorageLimitExceeded, the new file removed, when the vault's size limit or the
         deployment's storage limit has no room for it (_claim_room).
@@ -2207,6 +2209,8 @@ class VaultService:
         if getattr(file, "id", None) is not None and self._id_is_spent(file.id):
             raise ValueError("file id already in use")
         self.db.add(file)
+        if with_row is not None:
+            with_row(file)
 
         # Encrypt the filename/MIME at rest (Standard vaults) before persisting. No-op for ZK.
         _seal_named_object(file_info['vault'], file, is_file=True)
@@ -2273,7 +2277,7 @@ class VaultService:
                     file_info, total_size, checksum, zk_key_version=zk_key_version,
                     zk_enc_name=zk_enc_name, zk_enc_mime=zk_enc_mime, zk_name_bi=zk_name_bi,
                     zk_name_bi_candidates=zk_name_bi_candidates, replace_same_name=replace_same_name,
-                    rename_on_clash=True, under_lock=under_lock, _name_retries=_name_retries - 1)
+                    rename_on_clash=True, under_lock=under_lock, with_row=with_row, _name_retries=_name_retries - 1)
             self._remove_blobs([file_info['storage_path']])
             if gone:
                 raise DestinationGoneError(_GONE[_gone_by(e)]) from None

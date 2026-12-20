@@ -39,6 +39,8 @@ class _Stop(Exception):
 
 
 class _Db:
+    new, dirty, deleted = (), (), ()
+
     def __init__(self, world):
         self.world = world
 

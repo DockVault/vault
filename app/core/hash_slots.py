@@ -515,11 +515,15 @@ HAND_OFF_THREADS = MOST
 # a vault with a password checks it (a listing, a preview, each chunk of an upload), so a few people uploading into
 # such vaults meet this, and they give their database connection back before they wait (``off_the_loop_letting_go``).
 # The others in line hold theirs, so at most HOLDING_IN_LINE_AT_MOST of them wait and one more is refused at once.
+# Many of these others are not asked again when refused (a stranger giving an upload link's password, say), so the
+# checks into vaults, of which one person's uploads send several at once, never take the last PLACES_KEPT places.
 HAND_OFFS_AT_MOST = HAND_OFF_THREADS
 HOLDING_IN_LINE_AT_MOST = 2
+PLACES_KEPT = 2
 _hand_offs = None
 _hand_offs_with_a_turn = None
-_handed = 0
+_handed = 0                             # the places taken
+_handed_letting_go = 0                  # and by requests that give their connection back before they wait
 _hand_offs_lock = threading.Lock()
 _place_line = collections.deque()       # the requests that wait for a place, first come first (_InLine)
 
@@ -535,6 +539,19 @@ class _InLine:
         self.holds = holds              # it keeps its database connection meanwhile
 
 
+def _take_one(holds: bool) -> bool:
+    """Takes a place if one is free for such a request (_hand_offs_lock held)."""
+    global _handed, _handed_letting_go
+    if _handed >= HAND_OFFS_AT_MOST:
+        return False
+    if not holds:
+        if _handed_letting_go >= max(1, HAND_OFFS_AT_MOST - PLACES_KEPT):
+            return False
+        _handed_letting_go += 1
+    _handed += 1
+    return True
+
+
 def _hand_off_pools():
     global _hand_offs, _hand_offs_with_a_turn
     if _hand_offs_with_a_turn is None:
@@ -546,19 +563,26 @@ def _hand_off_pools():
     return _hand_offs, _hand_offs_with_a_turn
 
 
-def _one_fewer(_done) -> None:
-    """A place is free: the first in line has it, or it is nobody's."""
-    global _handed
+def _one_fewer(holds: bool, _done=None) -> None:
+    """The place such a request took is free: the first in line that may have it has it, or it is nobody's."""
+    global _handed, _handed_letting_go
     with _hand_offs_lock:
-        while _place_line:
-            first = _place_line.popleft()
-            try:
-                first.loop.call_soon_threadsafe(first.woken.set)
-            except RuntimeError:        # its event loop has ended
-                continue
-            first.given = True
-            return
         _handed -= 1
+        if not holds:
+            _handed_letting_go -= 1
+        for waiting in list(_place_line):
+            if not _take_one(waiting.holds):
+                continue                # a place kept for the others, perhaps for one further back
+            _place_line.remove(waiting)
+            try:
+                waiting.loop.call_soon_threadsafe(waiting.woken.set)
+            except RuntimeError:        # its event loop has ended
+                _handed -= 1
+                if not waiting.holds:
+                    _handed_letting_go -= 1
+                continue
+            waiting.given = True
+            return
 
 
 def _busy_for_a_place() -> Busy:
@@ -568,14 +592,13 @@ def _busy_for_a_place() -> Busy:
 async def _take_a_place(let_go) -> None:
     """A place among the hand-offs, at once or after a wait in line (HAND_OFFS_AT_MOST, above), else Busy.
     ``let_go``: called before a wait, gives the request's database connection back; None: the request keeps it."""
-    global _handed
+    holds = let_go is None
     with _hand_offs_lock:
-        if _handed < HAND_OFFS_AT_MOST:         # nobody is in line then: a place given back goes to the line first
-            _handed += 1
+        if _take_one(holds):            # none in line could have had it: a place given back goes to the line first
             return
-        if let_go is None and sum(w.holds for w in _place_line) >= HOLDING_IN_LINE_AT_MOST:
+        if holds and sum(w.holds for w in _place_line) >= HOLDING_IN_LINE_AT_MOST:
             raise _busy_for_a_place()
-        mine = _InLine(holds=let_go is None)
+        mine = _InLine(holds=holds)
         _place_line.append(mine)
     try:
         if let_go is not None:
@@ -590,7 +613,7 @@ async def _take_a_place(let_go) -> None:
             if not given:
                 _place_line.remove(mine)
         if given:
-            _one_fewer(None)
+            _one_fewer(holds)
         raise
     with _hand_offs_lock:
         if mine.given:
@@ -613,7 +636,8 @@ async def off_the_loop(fn, /, *args, **kwargs):
 
 async def off_the_loop_letting_go(let_go, fn, /, *args, **kwargs):
     """``off_the_loop`` for a request that can give its database connection back (``let_go()``, called on the event
-    loop) before it waits for a place: any number of these may wait in line. Not called when a place is free."""
+    loop) before it waits for a place: any number of these may wait in line. Not called when a place is free.
+    They never take the last PLACES_KEPT places."""
     return await _handed_off(let_go, fn, *args, **kwargs)
 
 
@@ -623,6 +647,7 @@ async def _handed_off(let_go, fn, /, *args, **kwargs):
     context = contextvars.copy_context()
     work = functools.partial(context.run, fn, *args, **kwargs)
     without, with_a_turn = _hand_off_pools()
+    holds = let_go is None
     held = _held.get()
     if held is not None and held.live():
         return await its_end(with_a_turn.submit(work), drop_if_not_begun=True)
@@ -630,9 +655,10 @@ async def _handed_off(let_go, fn, /, *args, **kwargs):
     try:
         running = without.submit(work)
     except BaseException:
-        _one_fewer(None)
+        _one_fewer(holds)
         raise
-    running.add_done_callback(_one_fewer)      # also for one whose request ended before a thread took it
+    # Also for one whose request ended before a thread took it.
+    running.add_done_callback(functools.partial(_one_fewer, holds))
     return await its_end(running, drop_if_not_begun=True)
 
 

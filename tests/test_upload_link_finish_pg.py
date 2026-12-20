@@ -257,6 +257,57 @@ def test_a_finish_refused_gives_its_reservation_back_once(world):
     assert _state(world, link).reserved == 0
 
 
+def test_two_finishes_of_one_upload_at_once_store_one_file_and_count_one(world, monkeypatch):
+    """Both have written their file before either writes its row: one is stored, and counted once on the link.
+    Mutation: the upload not ended with the file's row: caught (two files)."""
+    link = _link(world)
+    a, b = _open(world, link, 1000), _open(world, link, 5000)
+    reached, go, out = threading.Semaphore(0), threading.Event(), []
+    original = vs.VaultService.finalize_streaming_upload
+
+    def held(service, *args, **kwargs):
+        reached.release()
+        assert go.wait(60), "never let go"
+        return original(service, *args, **kwargs)
+    with monkeypatch.context() as hold:
+        hold.setattr(vs.VaultService, "finalize_streaming_upload", held)
+        both = [threading.Thread(target=lambda: out.append(_finish(world, link, a)[0])) for _ in range(2)]
+        for thread in both:
+            thread.start()
+        assert reached.acquire(timeout=60) and reached.acquire(timeout=60)
+        go.set()
+        for thread in both:
+            thread.join(60)
+    after = _state(world, link)
+    assert len(out) == 2 and "ok" in out and set(out) <= {"ok", 404, 409}, out
+    assert out.count("ok") == 1 and (after.sizes, after.count, after.reserved, after.bound) == ([1000], 1, 5000, {b}), (
+        out, after)
+    assert after.blobs == after.paths, (after.blobs, after.paths)
+
+
+def test_a_finish_whose_parts_another_finish_removed_is_told_the_upload_has_ended(world, monkeypatch):
+    """The second finish is about to read the parts when the first stores the file and removes them. Mutation: that
+    case not told from a failure: caught (500)."""
+    link = _link(world)
+    a = _open(world, link, 1000)
+    original, calls, first = vs.VaultService.upload_file_streaming, [], []
+
+    def meanwhile(service, *args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            other = threading.Thread(target=lambda: first.append(_finish(world, link, a)[0]))
+            other.start()
+            other.join(60)
+        return original(service, *args, **kwargs)
+    with monkeypatch.context() as hold:
+        hold.setattr(vs.VaultService, "upload_file_streaming", meanwhile)
+        second = _finish(world, link, a)
+    after = _state(world, link)
+    assert first == ["ok"] and second == (409, "This upload has already ended."), (first, second)
+    assert (after.sizes, after.count, after.reserved, after.bound) == ([1000], 1, 0, set()), after
+    assert after.blobs == after.paths, (after.blobs, after.paths)
+
+
 def _expire(world, *sids):
     with world.engine.begin() as c:
         for sid in sids:
@@ -365,9 +416,10 @@ def test_a_finish_cancelled_keeps_no_file_without_its_row(world, monkeypatch, wh
     after = _state(world, link)
     # No file without its row, and no row without its file.
     assert after.blobs == after.paths, (after.blobs, after.paths)
-    # The session, its binding and its reservation stay.
-    assert (after.sessions, after.bound, after.reserved) == ({a: "active"}, {a}, 1000)
-    if where == "while its file is written":
+    # The session, its binding and its reservation stay; the session ended with the file's row, where it was written.
+    ended = where == "while its row is written"
+    assert (after.sessions, after.bound, after.reserved) == ({a: "completed" if ended else "active"}, {a}, 1000)
+    if not ended:
         assert (after.sizes, after.count, after.total) == ([], 0, 0)
         # Asked again, the finish stores the file, once.
         assert _finish(world, link, a)[0] == "ok"
@@ -375,6 +427,9 @@ def test_a_finish_cancelled_keeps_no_file_without_its_row(world, monkeypatch, wh
         assert (done.sizes, done.count, done.reserved, done.bound) == ([1000], 1, 0, set())
     else:
         assert (after.sizes, after.count, after.total) == ([1000], 1, 1000)
+        # Asked again, the finish stores nothing more.
+        assert _finish(world, link, a)[0] in (404, 409)
+        assert (_state(world, link).sizes, _state(world, link).count) == ([1000], 1)
         _sweep(world, link, a)
         done = _state(world, link)
         assert (done.sizes, done.reserved, done.bound) == ([1000], 0, set())

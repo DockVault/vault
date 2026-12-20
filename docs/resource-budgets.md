@@ -427,7 +427,9 @@ takes only the first of the web server's turns, which the web server takes last.
   ten the pool keeps for everything but transfers and sign-ins. One more waits in line for a place, first
   come first served, at most 5 seconds and with no thread, and is then answered busy, before anything is checked. The
   check with which a request into a vault begins (a listing, a preview, each chunk of an upload) gives its connection
-  back before it waits in line. The others keep theirs, so at most 2 of them wait there and one more is busy at once.
+  back before it waits in line. The others keep theirs, so at most 2 of them wait there and one more is busy at once;
+  and 2 of the 8 places are only for them, so that people uploading into vaults with a password do not fill the line
+  in front of, say, a stranger who gives an upload link's password.
   The web page sends an upload's requests and a vault's reads again after a busy answer, when it asks to, four times
   at most. A request that holds its turn already has threads of its own (8) and is not
   counted among them. These are opening a vault with its password or a temporary credential's passcode, making a

@@ -214,9 +214,9 @@ def test_audit_details_has_no_plaintext_filename(admin, temp_vault):
     assert hits == "0", f"plaintext filename leaked into audit_logs.details for {fid}"
 
 
-def test_chunked_session_row_removed_after_complete(admin, temp_vault):
-    """A completed resumable-upload session must be deleted (it held the plaintext
-    filename/MIME as working state); leaving it would persist the name at rest."""
+def test_chunked_session_row_holds_no_name_after_complete(admin, temp_vault):
+    """A completed resumable-upload session keeps its row a while, for a finish asked again,
+    and none of the names it held as working state."""
     vid = temp_vault["id"]
     data = b"z" * 4096
     r = admin.post(f"/vaults/{vid}/uploads", json={
@@ -226,9 +226,19 @@ def test_chunked_session_row_removed_after_complete(admin, temp_vault):
     sid = r.json()["session_id"]
     admin.put(f"/vaults/{vid}/uploads/{sid}/chunks/0", data=data,
               headers={"Content-Type": "application/octet-stream"})
-    assert admin.post(f"/vaults/{vid}/uploads/{sid}/complete").status_code == 200
-    cnt = _db_scalar(f"SELECT count(*) FROM chunked_upload_sessions WHERE id='{sid}'")
-    assert cnt == "0", f"completed chunked session row still present (plaintext name lingers): {sid}"
+    done = admin.post(f"/vaults/{vid}/uploads/{sid}/complete")
+    assert done.status_code == 200
+    held = _db_scalar(f"SELECT status, num_nonnulls(filename, mime_type, enc_name, enc_mime, name_bi, "
+                      f"name_bi_candidates) FROM chunked_upload_sessions WHERE id='{sid}'")
+    assert held.replace(" ", "") == "completed|0", held
+    # Asked again, as when the answer was lost: the file it stored, and no second one.
+    again = admin.post(f"/vaults/{vid}/uploads/{sid}/complete")
+    assert (again.status_code, again.json()["id"], again.json().get("already_completed")) == (
+        200, done.json()["id"], True), again.text
+    assert admin.get(f"/vaults/{vid}/uploads").json() is not None
+    # And it is no upload any more: nothing to cancel, nothing to continue.
+    assert admin.delete(f"/vaults/{vid}/uploads/{sid}").status_code == 404
+    assert admin.get(f"/vaults/{vid}/files/{done.json()['id']}").status_code == 200
 
 
 @pytest.mark.skipif(
