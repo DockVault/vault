@@ -14,6 +14,7 @@ that spent it.
 """
 import ast
 import threading
+import types
 from pathlib import Path
 
 import pytest
@@ -167,7 +168,8 @@ def test_what_a_route_spends_it_finishes_in_the_thread_that_spent_it(route, by, 
 
 
 class _Service:
-    db = None                                       # its connection is let go only before a wait for a place
+    # A session that holds nothing to write: its connection is let go before a wait for a place.
+    db = types.SimpleNamespace(new=(), dirty=(), deleted=(), rollback=lambda: None)
 
     def __init__(self):
         self.seen = []

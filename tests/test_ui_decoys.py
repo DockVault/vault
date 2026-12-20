@@ -19,6 +19,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from _settings_ui import show_advanced
+from _sf_helpers import confirm_with_the_password
 from conftest import ENV_FILE, REDIS_CONTAINER, _read_env_file, step_up_entries
 
 pytestmark = pytest.mark.ui
@@ -59,7 +60,7 @@ def _cells(page: Page):
     return row, epoch, armed
 
 
-def _rotate(page: Page, password):
+def _rotate(page: Page, username, password):
     """Rotate the database's decoy; ``password`` None: the server refuses before it asks for the password."""
     row = page.locator("#decoys-list tbody tr").filter(has_text=ROW)
     row.locator("button", has_text="Rotate").click()
@@ -71,8 +72,7 @@ def _rotate(page: Page, password):
     # The server asks for the password before it rotates anything.
     expect(page.locator("#stepup-modal.active")).to_be_visible(timeout=10000)
     expect(page.locator("#stepup-modal-body")).to_contain_text("assword")
-    page.fill("#stepup-password-input", password)
-    page.locator("#stepup-modal-body .btn-primary").click()
+    confirm_with_the_password(page, username, password)
     expect(page.locator("#stepup-modal.active")).to_have_count(0, timeout=15000)
 
 
@@ -122,7 +122,7 @@ def test_the_decoys_card_lists_rotates_after_the_password_and_refuses_a_fifth_ep
     _free_the_step_ups(admin_id)
     rotations = MOST - len(armed)
     for _ in range(rotations):
-        _rotate(page, password)
+        _rotate(page, admin_creds["username"], password)
         epoch += 1
         expect(page.locator("#toast-container .toast-success").filter(
             has_text=f"The decoy is now at epoch {epoch}")).to_have_count(1, timeout=15000)
@@ -135,7 +135,7 @@ def test_the_decoys_card_lists_rotates_after_the_password_and_refuses_a_fifth_ep
 
     # The next would make a fifth epoch looked for: refused before the password is asked for, saying when the
     # oldest ends.
-    _rotate(page, None)
+    _rotate(page, admin_creds["username"], None)
     refusal = page.locator("#toast-container .toast-error").filter(has_text=f"already looked for at {MOST} epochs")
     expect(refusal).to_have_count(1, timeout=15000)
     expect(page.locator("#stepup-modal.active")).to_have_count(0)

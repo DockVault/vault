@@ -19,6 +19,7 @@ import pytest
 from playwright.sync_api import Page, expect
 from _chain_read import wait_for_chain_read
 from _settings_ui import open_settings_page, show_advanced
+from _sf_helpers import confirm_with_the_password
 
 pytestmark = pytest.mark.ui
 
@@ -164,9 +165,7 @@ def test_a_change_waits_and_any_administrator_can_cancel_it(page: Page, admin_cr
         expect(page.locator("#confirm-modal")).to_have_class(re.compile(r"\bactive\b"), timeout=10000)
         expect(page.locator("#confirm-modal-message")).to_contain_text("deletes records sooner")
         page.click("#confirm-modal-confirm-btn")
-        expect(page.locator("#stepup-modal.active")).to_be_visible(timeout=10000)
-        page.fill("#stepup-password-input", admin_creds["password"])
-        page.locator("#stepup-modal-body .btn-primary").click()
+        confirm_with_the_password(page, admin_creds["username"], admin_creds["password"])
         waiting = page.locator("#retention-pending .retention-change")
         expect(waiting).to_have_count(1, timeout=15000)
         expect(waiting).to_contain_text("Keep failed sign-ins in full for")

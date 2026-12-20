@@ -9,6 +9,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from _settings_ui import show_advanced
+from _sf_helpers import confirm_with_the_password
 
 pytestmark = pytest.mark.ui
 
@@ -37,9 +38,7 @@ def _open_page(page: Page):
 
 def _save_with_the_password(page: Page, row, admin_creds):
     row.get_by_role("button", name="Save").click()
-    expect(page.locator("#stepup-modal.active")).to_be_visible(timeout=10000)
-    page.fill("#stepup-password-input", admin_creds["password"])
-    page.locator("#stepup-modal-body .btn-primary").click()
+    confirm_with_the_password(page, admin_creds["username"], admin_creds["password"])
     expect(page.locator("#stepup-modal.active")).to_be_hidden(timeout=10000)
 
 
@@ -88,9 +87,7 @@ def test_a_change_asks_for_the_password_and_holds_after_a_reload(page: Page, adm
         back = page.locator(VERIFY).get_by_role("button", name="Use the default")
         if back.count():
             back.click()
-            expect(page.locator("#stepup-modal.active")).to_be_visible(timeout=10000)
-            page.fill("#stepup-password-input", admin_creds["password"])
-            page.locator("#stepup-modal-body .btn-primary").click()
+            confirm_with_the_password(page, admin_creds["username"], admin_creds["password"])
             expect(page.locator(VERIFY + " input[type=checkbox]")).to_be_checked(timeout=10000)
     expect(page.locator(VERIFY).get_by_role("button", name="Use the default")).to_have_count(0)
 
@@ -231,9 +228,7 @@ def test_a_save_reads_the_page_again_and_draws_the_counts_it_changed(page: Page,
         back = page.locator(VERIFY).get_by_role("button", name="Use the default")
         if back.count():
             back.click()
-            expect(page.locator("#stepup-modal.active")).to_be_visible(timeout=10000)
-            page.fill("#stepup-password-input", admin_creds["password"])
-            page.locator("#stepup-modal-body .btn-primary").click()
+            confirm_with_the_password(page, admin_creds["username"], admin_creds["password"])
             expect(page.locator(VERIFY + " input[type=checkbox]")).to_be_checked(timeout=10000)
         page.unroute_all(behavior="ignoreErrors")
 

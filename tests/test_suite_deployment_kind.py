@@ -119,6 +119,7 @@ def stack(monkeypatch, kind):
     kind(PERSONAL)
     monkeypatch.setattr(conftest, "_INVITED", {})
     monkeypatch.setattr(conftest, "_PEOPLE", {})
+    monkeypatch.setattr(conftest, "_AUTHENTICATORS", {})
     monkeypatch.setattr(conftest, "_RUNNING", {"file": "tests/test_x.py"})
     seen = {"host": [], "web": [], "refused": set(), "admins": set(), "second_factor": set(), "asked": [],
             "ended": set(), "privacy": [],
@@ -942,8 +943,9 @@ def test_a_listed_browser_test_opens_the_administrations_address_there_and_nowhe
 class _Route:
     """A browser's sign-in on its way, and what it was answered with."""
 
-    def __init__(self, status, body):
-        self.request = type("Request", (), {"post_data_json": {"username": "ada", "password": "her password"}})()
+    def __init__(self, status, body, url="http://admin.test:8611/auth/login"):
+        self.request = type("Request", (), {"post_data_json": {"username": "ada", "password": "her password"},
+                                            "url": url})()
         self.answer = type("Answer", (), {"status": status, "json": lambda _self: body})()
         self.given = None
 
@@ -954,43 +956,99 @@ class _Route:
         self.given = kw
 
 
-def test_a_browsers_sign_in_at_the_administration_sets_the_authenticator_up_and_turns_it_off_again(monkeypatch):
-    """The page is given the finished sign-in; an answer that asks for no set-up reaches it as it came."""
-    steps, held = [], {"second_factor_required": True, "enrollment_required": True, "pre_auth_token": "t"}
-    done, ada = {"access_token": "signed-in"}, {"id": "1", "username": "ada", "role": "admin"}
-
-    def turned_off(self, *told):
-        self.user = ada
-        steps.append(("off", self.session.headers["Authorization"], told))
-    monkeypatch.setattr(conftest._AdministrationClient, "_set_up_at_the_held_sign_in",
-                        lambda self, password, asked: steps.append(("set up", password, asked)) or (done, ["c1", "c2"]))
-    monkeypatch.setattr(conftest._AdministrationClient, "_turn_the_set_up_off", turned_off)
-    route = _Route(200, held)
-    conftest._finish_the_sign_in(route)
-    assert route.given == {"status": 200, "json": {**done, "user": ada}}
-    assert steps == [("set up", "her password", held), ("off", "Bearer signed-in", ("ada", "her password", ["c1", "c2"]))]
-    for status, body in ((200, done), (401, {"detail": "no"}),
-                         (200, {"second_factor_required": True, "enrollment_required": False})):
-        route = _Route(status, body)
-        conftest._finish_the_sign_in(route)
-        assert route.given == {"response": route.answer}
-    assert len(steps) == 2
-
-
-def test_only_a_browser_that_opens_the_administration_finishes_its_sign_in_there(monkeypatch, kind):
-    from playwright.sync_api import Browser
-    monkeypatch.setattr(conftest, "ADMINISTRATION_PAGES", {"tests/test_ui_a.py": "Activity"})
+def test_a_browsers_sign_in_at_the_administration_sets_the_authenticator_up_and_then_gives_its_codes(monkeypatch):
+    """The page is given the finished sign-in, at the administration and at the web address alike; an answer that asks
+    for nothing the suite holds reaches it as it came."""
     monkeypatch.setattr(conftest, "ADMIN_SURFACE_URL", "http://admin.test:8611")
+    monkeypatch.setattr(conftest, "_AUTHENTICATORS", {})
+    kept_up = []
+    monkeypatch.setattr(ApiClient, "_keep_codes_up", lambda self, codes: kept_up.append(
+        (self.base_url, self.session.headers["Authorization"], list(codes))))
+    set_up = {"second_factor_required": True, "enrollment_required": True, "pre_auth_token": "t"}
+    code = {"second_factor_required": True, "enrollment_required": False, "pre_auth_token": "t"}
+    ada, sent = {"id": "1", "username": "ada", "role": "admin"}, []
+
+    def request(self, method, url, **kw):
+        path = url.split("/", 3)[3]
+        sent.append((url, (kw.get("json") or {}).get("code")))
+        answers = {"users/me/second-factor/totp/enroll": {"secret": "JBSWY3DPEHPK3PXP"},
+                   "users/me/second-factor/totp/confirm": {"recovery_codes": ["c1", "c2", "c3", "c4", "c5", "c6"]},
+                   "users/me/second-factor/recovery/acknowledge": {"access_token": "signed-in"},
+                   "auth/second-factor/verify": {"access_token": "signed-in"}, "users/me": ada}
+        return _Response(200, answers[path])
+    monkeypatch.setattr(requests.Session, "request", request)
+    finished = {"status": 200, "json": {"access_token": "signed-in", "user": ada}}
+    web = f"{conftest.BASE_URL}/auth/login"
+    for body, url in ((set_up, web), (code, web), (code, "http://admin.test:8611/auth/login"),
+                      ({"access_token": "signed-in"}, web)):
+        route = _Route(200, body, url)          # nothing of the suite's yet, and no set-up is made at the web address
+        conftest._finish_the_sign_in(route)
+        assert route.given == {"response": route.answer} and sent == []
+    route = _Route(200, set_up)
+    conftest._finish_the_sign_in(route)
+    assert route.given == finished
+    assert conftest.authenticator_of_the_suites("ada") == ("JBSWY3DPEHPK3PXP", ["c1", "c2", "c3", "c4", "c5", "c6"])
+    del sent[:]
+    for url in ("http://admin.test:8611", conftest.BASE_URL):
+        route = _Route(200, code, f"{url}/auth/login")
+        conftest._finish_the_sign_in(route)
+        assert route.given == finished
+    assert [s for s in sent if s[0].endswith("/verify")] == [
+        ("http://admin.test:8611/auth/second-factor/verify", "c1"), (f"{conftest.BASE_URL}/auth/second-factor/verify", "c2")]
+    assert kept_up == [(where, "Bearer signed-in", codes) for where, codes in (
+        ("http://admin.test:8611", ["c1", "c2", "c3", "c4", "c5", "c6"]),
+        ("http://admin.test:8611", ["c2", "c3", "c4", "c5", "c6"]), (conftest.BASE_URL, ["c3", "c4", "c5", "c6"]))]
+    route = _Route(401, {"detail": "no"})
+    conftest._finish_the_sign_in(route)
+    assert route.given == {"response": route.answer}
+    # One a test took over is the test's to give: the page shows the code's step.
+    assert conftest.take_over_the_authenticator("ada") == ("JBSWY3DPEHPK3PXP", ["c3", "c4", "c5", "c6"])
+    route = _Route(200, code)
+    conftest._finish_the_sign_in(route)
+    assert route.given == {"response": route.answer}
+
+
+def test_an_account_the_suite_set_an_authenticator_up_for_signs_in_and_steps_up_with_its_codes(stack, monkeypatch):
+    """At the web address as at the administration; another account's sign-in and step-up are sent as they are."""
+    stack["second_factor"].add("root")
+    stack["step_ups_answered"] = True
+    codes = ["c1", "c2", "c3", "c4"]
+    conftest._AUTHENTICATORS["root"] = ("JBSWY3DPEHPK3PXP", codes)
+    client = _signed_in()
+    client.get("/users")
+    assert codes == ["c2", "c3", "c4"], "the administration's sign-in takes one"
+    for body in ({"action": "vault.delete", "method": "password", "code": "secret"},
+                 {"action": "admin.settings.write", "password": "secret"}):
+        client.post("/auth/second-factor/step-up", json=dict(body))
+    own = {"action": "vault.delete", "method": "recovery", "code": "the test's", "password": "secret"}
+    client.post("/auth/second-factor/step-up", json=own)
+    steps = [(url.split("/auth/")[0], b) for m, url, b in stack["web"] if url.endswith("/step-up")]
+    assert steps == [
+        (WEB, {"action": "vault.delete", "method": "recovery", "code": "c2", "password": "secret"}),
+        (ADMINISTRATION, {"action": "admin.settings.write", "method": "recovery", "code": "c3", "password": "secret"}),
+        (WEB, own)]
+    plain = {"action": "vault.delete", "method": "password", "code": "secret"}
+    _signed_in("pat", ApiClient).post("/auth/second-factor/step-up", json=plain)
+    conftest.take_over_the_authenticator("root")
+    client.post("/auth/second-factor/step-up", json=plain)
+    assert [b for m, url, b in stack["web"] if url.endswith("/step-up")][-2:] == [plain, plain]
+
+
+def test_a_browser_finishes_its_sign_in_at_both_addresses_there_and_at_none_elsewhere(monkeypatch, kind):
+    from playwright.sync_api import Browser
+    monkeypatch.setattr(conftest, "ADMIN_SURFACE_URL", "http://admin.test:8611")
+    monkeypatch.setattr(conftest, "BASE_URL", "http://web.test")
     routes = []
     context = type("Context", (), {"route": lambda _self, url, answer: routes.append((url, answer))})()
     monkeypatch.setattr(Browser, "new_context", lambda self, **kw: context)
-    kind(PERSONAL)
-    for nodeid, expected in (("tests/test_ui_b.py::test_x[chromium]", []), ("tests/test_ui_a.py::test_x[chromium]", [
-            ("http://admin.test:8611/auth/login", conftest._finish_the_sign_in)])):
+    for value, expected in ((DEFAULT, []), (PERSONAL, [
+            ("http://admin.test:8611/auth/login", conftest._finish_the_sign_in),
+            ("http://web.test/auth/login", conftest._finish_the_sign_in)])):
+        kind(value)
         with monkeypatch.context() as patched:
-            conftest.finish_sign_ins_in_browsers(_Node(nodeid), patched)
+            conftest.finish_sign_ins_in_browsers(_Node("tests/test_ui_a.py::test_x[chromium]"), patched)
             assert Browser.new_context(None, locale="en") is context
-        assert routes == expected, nodeid
+        assert routes == expected, value
 
 
 def test_the_second_administrator_of_a_mail_step_up_signs_in_at_the_address_that_asked(monkeypatch):

@@ -16,7 +16,14 @@ def totp(secret, step_offset=0):
 
 
 def enroll_totp(user, client):
-    """Enroll `client` (logged in as `user`) in TOTP. Returns (secret, recovery_codes[list])."""
+    """Enroll `client` (logged in as `user`) in TOTP. Returns (secret, recovery_codes[list]). An account that set one
+    up at its sign-in to the administration holds that one, and the test takes it over
+    (conftest.take_over_the_authenticator)."""
+    from conftest import take_over_the_authenticator
+    held = take_over_the_authenticator(user["_username"])
+    if held is not None and client.get("/users/me/second-factor").json().get("enrolled"):
+        client.second_factor_held(user["_username"], user["_password"], held[1])
+        return held
     secret = client.post("/users/me/second-factor/totp/enroll",
                          json={"current_password": user["_password"]}).json()["secret"]
     codes = client.post("/users/me/second-factor/totp/confirm",
@@ -24,6 +31,19 @@ def enroll_totp(user, client):
     client.post("/users/me/second-factor/recovery/acknowledge").raise_for_status()
     client.second_factor_held(user["_username"], user["_password"], codes)
     return secret, codes
+
+
+def confirm_with_the_password(page, username, password):
+    """Answer the page's confirmation dialog with ``password``, and with a code beside it where the suite set an
+    authenticator up for ``username`` (conftest.authenticator_of_the_suites): the dialog then asks for both."""
+    from conftest import authenticator_of_the_suites
+    page.locator("#stepup-modal.active").wait_for(state="visible", timeout=10000)
+    held = authenticator_of_the_suites(username)
+    if held is not None:
+        page.locator("#stepup-modal").get_by_role("button", name="Use a recovery code instead").click()
+        page.fill("#stepup-code-input", held[1].pop(0))
+    page.fill("#stepup-password-input", password)
+    page.locator("#stepup-modal-body .btn-primary").click()
 
 
 def enrolled_admin(admin):

@@ -18,6 +18,7 @@ from playwright.sync_api import Page, expect
 
 from _account_change_helpers import psql
 from _settings_ui import open_settings_page
+from _sf_helpers import confirm_with_the_password
 from _ui_hand_over import SIGN_OUT_STANDS, sign_in_on_the_tab, sign_out_as, wait_replaced
 
 pytestmark = pytest.mark.ui
@@ -102,9 +103,7 @@ def test_an_erase_asked_for_is_listed_by_its_placeholder_and_any_administrator_c
     expect(page.locator("#confirm-modal")).to_have_class(re.compile(r"\bactive\b"), timeout=10000)
     page.fill("#confirm-modal-input", "erase")
     page.click("#confirm-modal-confirm-btn")
-    expect(page.locator("#stepup-modal.active")).to_be_visible(timeout=10000)
-    page.fill("#stepup-password-input", admin_creds["password"])
-    page.locator("#stepup-modal-body .btn-primary").click()
+    confirm_with_the_password(page, admin_creds["username"], admin_creds["password"])
     waiting = page.locator('#erase-list .erase-request[data-status="pending"]').first
     expect(waiting).to_be_visible(timeout=15000)
     expect(page.locator("#erase-name")).to_have_value("")

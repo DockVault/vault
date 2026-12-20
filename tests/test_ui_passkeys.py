@@ -9,6 +9,7 @@ import pytest
 import requests
 from playwright.sync_api import Page, expect
 
+from _sf_helpers import confirm_with_the_password
 from _ui_hand_over import expect_reason, mark_old, replaced, still_old, wait_new_page
 
 pytestmark = pytest.mark.ui
@@ -400,8 +401,7 @@ def test_an_administrator_removes_someones_passkey_from_the_users_page(page: Pag
     removed = table.locator(".user-passkeys-list", has_text="No passkeys.")
     expect(stepup.or_(removed)).to_be_visible(timeout=10000)
     if stepup.is_visible():
-        page.fill("#stepup-password-input", admin_creds["password"])
-        page.locator("#stepup-modal-body .btn-primary").click()
+        confirm_with_the_password(page, admin_creds["username"], admin_creds["password"])
     expect(removed).to_be_visible(timeout=10000)
     expect(row.locator("td.col-methods .badge")).to_have_text(["Password"])
 

@@ -392,10 +392,17 @@ class ApiClient:
         )
         r.raise_for_status()
         data = r.json()
+        held = authenticator_of_the_suites(username)
+        if held is not None and data.get("second_factor_required") and not data.get("enrollment_required"):
+            data = self._with_the_suites_code(username, data)
+            data["user"] = self.signed_in_with(data)
+            self._second_factor = (username, password, held[1])
         self.token = data["access_token"]
         self.user = data.get("user")
         self._credentials = (username, password)
         self.session.headers.update({"Authorization": f"Bearer {self.token}"})
+        if held is not None:
+            self._keep_codes_up(held[1])
         self._administration = None             # signed in anew: at the administration too, when next needed
         if (self.user or {}).get("role") == "admin" and self._serves_the_administration_elsewhere():
             # An administrator signs in at the administration at once, as it signs in here: an authenticator it
@@ -405,6 +412,44 @@ class ApiClient:
             except Exception:  # noqa: BLE001 -- tried again on the first request that needs it
                 self._administration = None
         return data
+
+    # -- the authenticator the suite set up for an account (_AdministrationClient.sign_in) ---------------------------
+    # An account the administration on demand admits cannot turn its authenticator off, so it keeps the one its first
+    # sign-in there set up, and is asked for it at the web address too: at its sign-in, and at each step-up that asks
+    # for the account's second factor. Given here, with one of its recovery codes, as the person would. Nothing
+    # changes for an account whose authenticator a test set up: that one is the test's to give.
+
+    def _with_the_suites_code(self, username, held):
+        """The finished sign-in of ``username``, held (``held``) for the code of the authenticator the suite set up."""
+        code = self.a_code_of_the_suites_own(authenticator_of_the_suites(username)[1])
+        assert code is not None, f"no recovery code is left for {username}"
+        r = self.session.post(f"{self.base_url}/auth/second-factor/verify", timeout=15,
+                              headers={"Authorization": f"Bearer {held['pre_auth_token']}"},
+                              json={"method": "recovery", "code": code})
+        r.raise_for_status()
+        return r.json()
+
+    def signed_in_with(self, body):
+        """The account of the finished sign-in ``body``, as the answer to a sign-in with a password names it."""
+        if body.get("user"):
+            return body["user"]
+        me = self.session.get(f"{self.base_url}/users/me", timeout=15,
+                              headers={"Authorization": f"Bearer {body['access_token']}"})
+        return me.json() if me.status_code == 200 else None
+
+    def _step_up_with_the_suites_code(self, path, body):
+        """``body`` of a step-up that gives the password alone, with a code of the authenticator the suite set up for
+        this client's account beside it: the account holds one, so the step-up asks for both."""
+        from urllib.parse import urlsplit
+        held = authenticator_of_the_suites((self._credentials or ("",))[0])
+        if held is None or urlsplit(path).path != "/auth/second-factor/step-up" or not isinstance(body, dict):
+            return body
+        password = body.get("password") or (body.get("code") if body.get("method") == "password" else None)
+        if body.get("method") not in (None, "password") or not password:
+            return body
+        self._keep_codes_up(held[1])
+        code = self.a_code_of_the_suites_own(held[1])
+        return {**body, "method": "recovery", "code": code, "password": password} if code else body
 
     def _token_claims(self) -> dict:
         """This token's claims, or {} if they cannot be read.
@@ -486,6 +531,8 @@ class ApiClient:
         if side is not None:
             return in_force_at_the_web_address(side.post(path, **kw), kw)
         self._renew_if_stale()
+        if "json" in kw:
+            kw["json"] = self._step_up_with_the_suites_code(path, kw["json"])
         return self._noted_step_up(path, kw, self._answered("post", path, 60, kw))
 
     def put(self, path, **kw):
@@ -687,8 +734,10 @@ class ApiClient:
         refused. A step-up is limited to ten an account in five minutes: when that limit answers, the request
         is made by a short-lived second administrator confirming with its own password, as
         _sf_helpers.put_settings_with_password does for a longer sign-in."""
-        step = self.session.post(self._url("/auth/second-factor/step-up"), timeout=30, json={
-            "action": MAIL_RELAY_STEP_UP, "method": "password", "code": self._credentials[1]})
+        step = self.session.post(self._url("/auth/second-factor/step-up"), timeout=30,
+                                 json=self._step_up_with_the_suites_code("/auth/second-factor/step-up", {
+                                     "action": MAIL_RELAY_STEP_UP, "method": "password",
+                                     "code": self._credentials[1]}))
         if step.status_code == 429:
             return self._as_a_second_administrator(verb, path, kw)
         if step.status_code != 200:
@@ -2267,10 +2316,9 @@ class _AdministrationClient(ApiClient):
         """Sign in here as ``username``; where a second factor is asked for, with the next of ``recovery_codes``
         (spent; replaced first when few are left: ApiClient.a_code_of_the_suites_own). An account that holds no
         authenticator is asked to set one up after its password: it does, as its owner would, and finishes the
-        sign-in with it; signed in, it turns that authenticator off again (_turn_the_set_up_off), so the account
-        holds none at the web address, as before, nor at its next sign-in here, which sets one up again. False
-        when the sign-in is refused (401 or 403), or a second factor is asked for and there is no code to give, or
-        a step of the set-up is refused."""
+        sign-in with it. It keeps it, as the app has it keep it, and the suite gives its codes from then on, here and
+        at the web address (authenticator_of_the_suites). False when the sign-in is refused (401 or 403), or a second
+        factor is asked for and there is no code to give, or a step of the set-up is refused."""
         def asked():
             return self.session.post(f"{self.base_url}/auth/login", json={"username": username, "password": password},
                                      timeout=15)
@@ -2286,12 +2334,13 @@ class _AdministrationClient(ApiClient):
             return False
         r.raise_for_status()
         body = r.json()
-        set_up = None
+        kept = authenticator_of_the_suites(username)
         if body.get("second_factor_required") and body.get("enrollment_required"):
-            set_up = self._set_up_at_the_held_sign_in(password, body)
-            if set_up is None:
+            body = self._set_up_at_the_held_sign_in(username, password, body)
+            if body is None:
                 return False
-            body, set_up = set_up
+        elif body.get("second_factor_required") and kept is not None:
+            body = self._with_the_suites_code(username, body)
         elif body.get("second_factor_required"):
             if not recovery_codes:
                 return False
@@ -2302,18 +2351,20 @@ class _AdministrationClient(ApiClient):
             r.raise_for_status()
             body = r.json()
         self.token = body["access_token"]
-        self.user = body.get("user")
+        self.user = self.signed_in_with(body)
         self._credentials = (username, password)
         self._run_signed_in = _ADMINISTRATION_RUNS["opened"]
         self.session.headers.update({"Authorization": f"Bearer {self.token}"})
-        if set_up is not None:
-            self._turn_the_set_up_off(username, password, set_up)
+        kept = authenticator_of_the_suites(username)
+        if kept is not None:
+            self.owner._second_factor = (username, password, kept[1])
+            self._keep_codes_up(kept[1])
         return True
 
-    def _set_up_at_the_held_sign_in(self, password, held):
+    def _set_up_at_the_held_sign_in(self, username, password, held):
         """The authenticator's set-up the administration asks of an account that holds none, at the sign-in
         ``held`` (its answer to the password): the set-up's three requests, as the page sends them. The answer that
-        finishes the sign-in and the set-up's recovery codes, or None when a step is refused."""
+        finishes the sign-in, or None when a step is refused. The authenticator is the suite's to give from then on."""
         from _sf_helpers import totp
         bearer = {"Authorization": f"Bearer {held['pre_auth_token']}"}
         started = self.session.post(f"{self.base_url}/users/me/second-factor/totp/enroll", headers=bearer,
@@ -2328,28 +2379,8 @@ class _AdministrationClient(ApiClient):
                                  timeout=15)
         if done.status_code != 200 or not done.json().get("access_token"):
             return None
-        return done.json(), list(confirmed.json().get("recovery_codes") or [])
-
-    def _turn_the_set_up_off(self, username, password, codes):
-        """Turn off the authenticator this sign-in set up (its step-up answered with one of its ``codes``), so the
-        account holds none again, as before the sign-in: the web address then signs it in with its password alone,
-        as the tests expect, and the next run finds it as this one did. The session made here stands: its sign-in
-        gave a code. Where it cannot be turned off, the account keeps it, and its owner holds its codes for its
-        next sign-in here."""
-        if self.user is None:
-            me = self.session.get(f"{self.base_url}/users/me", timeout=15)
-            self.user = me.json() if me.status_code == 200 else None
-        user_id = (self.user or {}).get("id")
-        before = step_up_entries(user_id)
-        step = self.session.post(f"{self.base_url}/auth/second-factor/step-up", timeout=15, json={
-            "action": "account.second_factor", "method": "recovery", "code": codes.pop(0)})
-        if step.status_code == 200:
-            give_back_a_step_up(user_id, before)
-            off = self.session.delete(f"{self.base_url}/users/me/second-factor", timeout=15,
-                                      headers={"X-Second-Factor": step.json().get("receipt") or ""})
-            if off.status_code == 200:
-                return
-        self.owner._second_factor = (username, password, codes)
+        _AUTHENTICATORS[username] = (started.json()["secret"], list(confirmed.json().get("recovery_codes") or []))
+        return done.json()
 
     def create_user(self, *args, **kwargs):
         return self.owner.create_user(*args, **kwargs)
@@ -2358,43 +2389,76 @@ class _AdministrationClient(ApiClient):
         return self.owner.delete_user(user_id)
 
 
+_AUTHENTICATORS = {}            # username -> (the seed, the recovery codes left) of what the suite set up for it
+
+
+def authenticator_of_the_suites(username):
+    """(the seed, the recovery codes left) of the authenticator the suite set up for ``username`` at its first sign-in
+    to the administration on demand, or None: for every account on every other deployment, and for one whose
+    authenticator a test took over."""
+    return _AUTHENTICATORS.get(username)
+
+
+def take_over_the_authenticator(username):
+    """authenticator_of_the_suites, from now on the test's own to give, as one it set up itself: a sign-in in a
+    browser shows its code's step again, and a step-up with the password alone is sent as the test sends it."""
+    return _AUTHENTICATORS.pop(username, None)
+
+
+def start_without_an_authenticator(username, password):
+    """The run's administrator as on a stack no run has used: an earlier run's authenticator, whose codes went with
+    that run, is taken off in the stack's database. Neither the app nor the host's tool takes one off such an
+    administrator."""
+    from _account_change_helpers import psql
+    r = requests.post(f"{BASE_URL}/auth/login", json={"username": username, "password": password}, timeout=15)
+    if r.status_code == 200 and r.json().get("second_factor_required") and not authenticator_of_the_suites(username):
+        assert re.fullmatch(r"[A-Za-z0-9_.@-]+", username), username
+        psql("DELETE FROM second_factor_enrollments WHERE user_id = "
+             f"(SELECT id FROM users WHERE username = '{username}')")
+
+
 _NOT_ADMITTED = object()        # ApiClient.administration: the administration refused this client's sign-in
 _ADMINISTRATION_RUNS = {"opened": 0}    # how often reopen_the_administration opened it during the run
 def _finish_the_sign_in(route):
-    """Answer a browser's sign-in at the administration, with the authenticator's set-up done where the administration
-    asks for one: of an account that holds none, at every sign-in there. The set-up is made by its own requests, as
-    the suite's clients make it, and turned off again in the session it opened, so the account signs in at the web
-    address as the tests expect (_AdministrationClient.sign_in). The page is given the finished sign-in's answer. Its
-    own steps are tested in tests/test_ui_mfa.py and its like; any other answer reaches the page as it came."""
+    """Answer a browser's sign-in with the authenticator the suite set up for the account, or at the administration set
+    one up where the account holds none (_AdministrationClient.sign_in). The steps are made by their own requests, as
+    the suite's clients make them, and the page is given the finished sign-in's answer. The page's own steps are tested
+    in tests/test_ui_mfa.py and its like, with authenticators those tests set up; any other answer reaches the page as
+    it came."""
     answer = route.fetch()
     held = answer.json() if answer.status == 200 else {}
-    if not (held.get("second_factor_required") and held.get("enrollment_required")):
+    asked = route.request.post_data_json or {}
+    username = asked.get("username")
+    there = route.request.url.startswith(f"{ADMIN_SURFACE_URL}/")
+    set_up = there and held.get("enrollment_required")
+    if not held.get("second_factor_required") or not (set_up or authenticator_of_the_suites(username)):
         route.fulfill(response=answer)
         return
-    asked = route.request.post_data_json
     administrator = _OPEN_UPLOADS["administrator"]
-    ours = administrator is not None and (administrator._credentials or ("",))[0] == asked["username"]
-    side = _AdministrationClient(administrator if ours else ApiClient())
-    finished = side._set_up_at_the_held_sign_in(asked["password"], held)
-    assert finished is not None, "the authenticator a browser's sign-in at the administration needs was not set up"
-    body, codes = finished
-    side.token, side.user = body["access_token"], body.get("user")
+    ours = administrator is not None and (administrator._credentials or ("",))[0] == username
+    side = _AdministrationClient(administrator if ours else ApiClient()) if there else ApiClient()
+    body = (side._set_up_at_the_held_sign_in(username, asked["password"], held) if set_up
+            else side._with_the_suites_code(username, held))
+    assert body is not None, "the second factor a browser's sign-in asks for was not given"
+    side.token, side.user = body["access_token"], side.signed_in_with(body)
     side.session.headers["Authorization"] = f"Bearer {side.token}"
-    side._turn_the_set_up_off(asked["username"], asked["password"], codes)
-    route.fulfill(status=200, json={**body, "user": side.user})     # the set-up's own answer names no account
+    side._keep_codes_up(authenticator_of_the_suites(username)[1])
+    route.fulfill(status=200, json={**body, "user": side.user})     # the finished sign-in's answer names no account
 
 
 def finish_sign_ins_in_browsers(item, monkeypatch):
-    """Every browser context of ``item`` finishes its sign-in at the administration (_finish_the_sign_in), when the
-    test opens there. A test that answers /auth/login for its page itself is asked first, as a page's route is."""
-    if not opens_at_the_administration(item):
+    """Every browser context of ``item`` finishes its sign-in (_finish_the_sign_in), at the administration and at the
+    web address, on a deployment whose administration asks every account for a code. A test that answers /auth/login
+    for its page itself is asked first, as a page's route is."""
+    if deployment_kind() != PERSONAL or not ADMIN_SURFACE_URL:
         return
     from playwright.sync_api import Browser
     made = Browser.new_context
 
     def new_context(browser, *args, **kwargs):
         context = made(browser, *args, **kwargs)
-        context.route(f"{ADMIN_SURFACE_URL}/auth/login", _finish_the_sign_in)
+        for address in (ADMIN_SURFACE_URL, BASE_URL):
+            context.route(f"{address}/auth/login", _finish_the_sign_in)
         return context
     monkeypatch.setattr(Browser, "new_context", new_context)
 
@@ -3973,6 +4037,8 @@ def admin(admin_creds):
     the confusion.
     """
     client = admin_client()
+    if isinstance(client, PersonalAdminClient):
+        start_without_an_authenticator(admin_creds["username"], admin_creds["password"])
     client.login(admin_creds["username"], admin_creds["password"])
     if isinstance(client, PersonalAdminClient):
         client.prepare(admin_creds["username"])

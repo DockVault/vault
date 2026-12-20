@@ -13,6 +13,7 @@ import re
 import pytest
 from playwright.sync_api import Page, expect
 
+from _sf_helpers import confirm_with_the_password
 from conftest import ApiClient, unique
 
 pytestmark = pytest.mark.ui
@@ -81,9 +82,7 @@ def _open(page: Page, boss):
 
 
 def _with_the_password(page: Page, boss):
-    expect(page.locator("#stepup-modal.active")).to_be_visible(timeout=10000)
-    page.fill("#stepup-password-input", boss["password"])
-    page.locator("#stepup-modal-body .btn-primary").click()
+    confirm_with_the_password(page, boss["username"], boss["password"])
     expect(page.locator("#stepup-modal.active")).to_be_hidden(timeout=10000)
 
 

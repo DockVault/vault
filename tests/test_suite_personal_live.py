@@ -4,7 +4,8 @@ sign-in there: none is refused, so none counts against the address every sign-in
 (conftest.ApiClient.administration). test_suite_deployment_kind.py pins the same offline.
 
 The administration asks every sign-in for the password and a code from an authenticator app: the suite's client
-signs in there with one it holds, or sets one up at the held sign-in and turns it off again once signed in."""
+signs in there with one it holds, or sets one up at the held sign-in, which the account then keeps
+(test_authenticator_change_live.py: the app has it keep it)."""
 import pytest
 
 from conftest import ApiClient, PersonalAdminClient, personal
@@ -52,13 +53,15 @@ def test_the_administration_signs_in_with_a_code(admin):
         assert side is not None, "an administrator who holds no authenticator sets one up there and is signed in"
         assert "totp" in (side._token_claims().get("amr") or []), side._token_claims()
         assert client.get("/users").status_code == 200, "a route of the administration answers it there"
-        # The suite turned the authenticator off again: the password alone is held there for a set-up once more,
-        # with no token, and signs the account in at the web address as before.
-        held = _held_answer(side, manager["_username"], manager["_password"])
-        assert held.get("access_token") is None and held.get("second_factor_required") is True, held
-        assert held.get("enrollment_required") is True and held.get("enrollment_methods") == ["totp"], held
+        # The account keeps it: the password alone is held for its code at both addresses, with no token, and the
+        # suite gives one at the next sign-in.
+        for at in (side, ApiClient()):
+            held = _held_answer(at, manager["_username"], manager["_password"])
+            assert held.get("access_token") is None and held.get("second_factor_required") is True, held
+            assert not held.get("enrollment_required"), held
         again = ApiClient()
         assert again.login(manager["_username"], manager["_password"]).get("access_token")
+        assert "recovery" in (again._token_claims().get("amr") or []), again._token_claims()
     finally:
         admin.delete_user(manager["id"])
 
