@@ -218,24 +218,52 @@ def test_an_ended_links_vault_is_set_to_what_it_holds_and_its_open_uploads_and_a
     assert _vault_size(people.w, main) == (2 * GIB - MIB - 1500) // 2
 
 
-def test_each_vault_the_fit_makes_smaller_is_recorded_as_a_system_act(people, monkeypatch):
-    """The ended link's vault and the main vault, made smaller: one audit row each, by no one (the system), naming
-    the vault, its owner, its size and the owner's grant before and after, and why (its name is kept or not as the
-    recording level for names says, which its own tests pin). The live link's vault, left as it is, has none.
-    Mutation: no row written, caught."""
+def test_each_vault_the_fit_makes_smaller_is_recorded_under_the_person_as_made_automatically(people, monkeypatch):
+    """The ended link's vault and the main vault, made smaller: one audit row each, naming the vault, its owner, its
+    size and the owner's grant before and after, and why (its name is kept or not as the recording level for names
+    says, which its own tests pin). The live link's vault, left as it is, has none."""
     main, (ended, live) = _made_while_counted(people, monkeypatch, links=2)
     ended_vault = uuid.UUID(ended["vault_id"])
     _update(people.w, "receivers", uuid.UUID(ended["id"]), revoked=True)
     _main(people.w, people.mia)
     rows = {r["resource_id"]: r for r in _rows(people.w, "audit_logs", action=default_vault.FITTED_ACTION)}
     assert set(rows) == {str(ended_vault), str(main)}
-    assert all(r["user_id"] is None and r["status"] == "success" and r["resource_type"] == "vault"
-               for r in rows.values())
+    assert all(r["status"] == "success" and r["resource_type"] == "vault" for r in rows.values())
     link_row, main_row = rows[str(ended_vault)]["details"], rows[str(main)]["details"]
     assert link_row["owner_id"] == str(people.mia) and link_row["reason"] == default_vault.FITTED_REASON
     assert (link_row["old"], link_row["new"], link_row["previous_bytes"], link_row["granted_bytes"]) == (MIB, 1, MIB, 1)
     assert (main_row["old"], main_row["previous_bytes"]) == (2 * GIB, 2 * GIB)
     assert main_row["new"] == main_row["granted_bytes"] == _vault_size(people.w, main) == (2 * GIB - MIB - 1) // 2
+
+
+def test_the_fits_row_is_the_persons_whose_read_set_it_off_and_an_erase_of_their_name_clears_its_address(
+        people, monkeypatch):
+    """The row carries the address and browser of the request that read the main vault, so it is recorded under that
+    person, by their id and username: an erase of their name (once their account is gone) finds it, by the same
+    match the pruner uses, and clears the address. Mutation: the row written by no one (no username, the address
+    still on it, which no erase could find), caught."""
+    import json
+    from app.core import net_utils, person_erase
+    from app.core.audit_chain_erase import erased_values
+    _main_vault, (ended,) = _made_while_counted(people, monkeypatch)
+    _update(people.w, "receivers", uuid.UUID(ended["id"]), revoked=True)
+    address = _request().client.host
+    token = net_utils._CLIENT_IP.set(address)
+    try:
+        _main(people.w, people.mia)
+    finally:
+        net_utils._CLIENT_IP.reset(token)
+    name = _rows(people.w, "users", id=people.mia)[0]["username"]
+    rows = _rows(people.w, "audit_logs", action=default_vault.FITTED_ACTION)
+    assert len(rows) == 2
+    for row in rows:
+        assert row["user_id"] == people.mia and row["username"] == name and row["ip_address"] == address
+        assert row["details"]["reason"] == default_vault.FITTED_REASON
+        assert person_erase.row_matches(row, name, None)
+        stored = {k: json.dumps(v) if k in ("details", "recorded") and v is not None else v for k, v in row.items()}
+        erased = erased_values(stored, name, "erased-0123abcd", frozenset())
+        assert erased["username"] == "erased-0123abcd" and erased["ip_address"] is None
+        assert erased["user_agent"] is None
 
 
 def test_a_switch_turned_on_while_the_fit_waits_for_its_turn_fits_nothing(people, monkeypatch):

@@ -503,7 +503,7 @@ def fit_storage(db, user) -> bool:
                                         not_(and_(*account_limits.live_link(now))))
                                 .order_by(Receiver.vault_id).all())]
     for vault_id in ended:
-        freed = _lower_own_grant(db, vault_id, user.id, now)
+        freed = _lower_own_grant(db, vault_id, user, now)
         allocated -= freed
         changed = changed or freed > 0
     if allocated <= limit:
@@ -519,12 +519,12 @@ def fit_storage(db, user) -> bool:
     left = max(0, limit - (allocated - int(own)))
     ceiling = storage_quota.quota_setting_bytes(api._settings_blob(db).get("max_vault_size"))
     standard = min(_half_of_what_is_left(left, ceiling), left)
-    freed = _lower_own_grant(db, main_id, user.id, now, at_least=standard)
+    freed = _lower_own_grant(db, main_id, user, now, at_least=standard)
     return changed or freed > 0
 
 
-# The audit row of a vault the fit made smaller (_lower_own_grant) and its reason: a system act, written with
-# the change.
+# The audit row of a vault the fit made smaller (_lower_own_grant) and its reason, which says it was made
+# automatically: written with the change, under the person whose read of their main vault set it off.
 FITTED_ACTION = "vault_size_fitted"
 FITTED_REASON = "storage_counts_stored_bytes_off"
 
@@ -553,14 +553,16 @@ def _open_upload_bytes(db, vault_id, now) -> int:
                        ChunkedUploadSession.expires_at > now).scalar() or 0)
 
 
-def _lower_own_grant(db, vault_id, owner_id, now, at_least: int = 0) -> int:
-    """Lower ``owner_id``'s own grant on the vault ``vault_id`` they own, in the caller's transaction, so the vault's
+def _lower_own_grant(db, vault_id, owner, now, at_least: int = 0) -> int:
+    """Lower ``owner``'s own grant on the vault ``vault_id`` they own, in the caller's transaction, so the vault's
     size is what it holds plus what its open resumable uploads will add (_open_upload_bytes), or ``at_least`` when that
     is more, and never above what it was. Its row is locked first (fit_storage). Each vault changed is recorded, in the
-    same transaction, as a system act (FITTED_ACTION) naming the vault, its owner, and its size and the owner's grant
-    before and after. Returns how many bytes the owner got back."""
+    same transaction (FITTED_ACTION), naming the vault, its owner, and its size and the owner's grant before and after,
+    with the reason that it was made automatically. The row is the owner's: their read of their main vault set the fit
+    off, and the address and browser it carries are theirs, so it names them (an erase of their name finds it)."""
     from sqlalchemy import func
     from app.core.models import Vault, VaultStorageGrant
+    owner_id = owner.id
     vault = (db.query(Vault).filter(Vault.id == vault_id)
              .populate_existing().with_for_update(key_share=True).first())
     if vault is None or not vault.is_active or vault.owner_id != owner_id:
@@ -582,7 +584,7 @@ def _lower_own_grant(db, vault_id, owner_id, now, at_least: int = 0) -> int:
     vault.size_limit = others + target
     from app.services.audit_logger import AuditLogger
     db.add(AuditLogger(db).build_row(
-        action=FITTED_ACTION, status="success", user=None, resource_type="vault", resource_id=str(vault_id),
+        action=FITTED_ACTION, status="success", user=owner, resource_type="vault", resource_id=str(vault_id),
         details={"vault_name": vault.name, "owner_id": str(owner_id), "reason": FITTED_REASON,
                  "old": before, "new": others + target, "previous_bytes": current, "granted_bytes": target}))
     return current - target
