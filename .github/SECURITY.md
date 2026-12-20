@@ -236,6 +236,11 @@ something selects it), and `reserved` holds a name that no code reads or writes.
 
 Both key exchanges are at the ML-KEM-768 level.
 
+- **Calls are not covered.** The two browsers of a call agree its keys between themselves (WebRTC, DTLS-SRTP); the
+  vault neither chooses the key exchange nor sees the keys. Take it as classical: whoever records a call's encrypted
+  packets today, on the network or at the call relay, may be able to open them with a large enough quantum computer.
+  What the vault passes between the browsers to set a call up travels over HTTPS, as above.
+
 ### Stored data: zero-knowledge keys are still wrapped classically
 
 A zero-knowledge vault's files and names are encrypted in the browser with AES-256-GCM under the vault's
@@ -279,6 +284,8 @@ What this means, and its limits:
 - **Standard vaults use no public-key cryptography at rest.** The server encrypts their files with
   AES-256-GCM and seals their keys with symmetric cryptography: what protects them is `ENCRYPTION_KEY`
   (and a vault's password, where it has one), not a key exchange. The server can read them by design.
+  Messages in chats and in rooms are the same: sealed with AES-256-GCM under keys derived from
+  `ENCRYPTION_KEY`, and readable by the server.
 
 ### Formats read before they are written
 
