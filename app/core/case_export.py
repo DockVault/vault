@@ -29,15 +29,16 @@ is told ("N files exported from your vaults"), in the app and through the email 
     SHA256SUMS                              for ``sha256sum -c``
 
 The stream reads with sessions of its own (the request's may be gone while it runs) and checks the case again
-before each file: an export stops when the case's access does. Each file is checked again too, as the fetch checked
-it: one moved out of the case's folders or time range, in a vault narrowed out of the case or made zero-knowledge,
-or in a vault that has a password the fetch did not open (a password changed since the fetch included), is left out
-and listed as having left the case, by its id and status alone. Files are decrypted piece by piece and written
-straight into the archive, so memory stays bounded whatever their size. The stored checksum is used only to compare
-and is never written out. When the stream ends, ``case_export_completed`` records the manifest's SHA-256, the
-number of files and conversations and the bytes; a stream that stops early (the client went away, the case's access ended, a file
-could not be read to its end) records ``case_export_aborted``, once, whether or not a byte was sent: a new export
-is then needed, and is recorded too.
+before each file, and every RECHECK_SECONDS while a long file streams: an export stops when the case's access does,
+also halfway through a file (which is then not counted as exported). Each file is checked again too, as the fetch
+checked it: one moved out of the case's folders or time range, in a vault narrowed out of the case or made
+zero-knowledge, or in a vault that has a password the fetch did not open (a password changed since the fetch
+included), is left out and listed as having left the case, by its id and status alone. Files are decrypted piece by
+piece and written straight into the archive, so memory stays bounded whatever their size. The stored checksum is
+used only to compare and is never written out. When the stream ends, ``case_export_completed`` records the
+manifest's SHA-256, the number of files and conversations and the bytes; a stream that stops early (the client went
+away, the case's access ended, a file could not be read to its end) records ``case_export_aborted``, once, whether
+or not a byte was sent: a new export is then needed, and is recorded too.
 """
 from __future__ import annotations
 
@@ -45,6 +46,7 @@ import csv
 import hashlib
 import io
 import json
+import time
 import unicodedata
 import uuid
 import zipfile
@@ -62,6 +64,9 @@ from app.core import compliance_settings as cs
 MAX_FILES = 10_000
 # The most conversations one export carries.
 MAX_CHATS = 2_000
+# While one file streams, the case is checked again once this many seconds have passed since the last check: a long
+# file stops soon after the case's access ends, not at its own end.
+RECHECK_SECONDS = 10
 
 CASE_NO_EXPORT = "case_no_export"
 EXPORT_OFF = rules.EXPORT_OFF
@@ -698,6 +703,15 @@ class ExportStream:
             raise Stopped(why)
         return case
 
+    def _still_open(self) -> None:
+        """Halfway through a file: the case still gives its auditor access, and export; else the export stops
+        (Stopped), as it does between files."""
+        db = self._db_factory()
+        try:
+            self._case(db, ca.utcnow())
+        finally:
+            db.close()
+
     def _chat_pages(self, chat: Chat, upto: Optional[int] = None) -> Iterator[List[dict]]:
         """The conversation's messages as the case reads them now, a page at a time, the case and what it covers
         checked before each; none when it is no longer one the case reads (listed LEFT_CASE, or MISSING when it is
@@ -859,8 +873,14 @@ class ExportStream:
                 size = 0
                 with download, archive.open(info, mode="w", force_zip64=True) as out:
                     # Every stored byte goes into the archive; the checksum is compared below and the manifest says
-                    # whether it matched (a download would cut the response short instead).
+                    # whether it matched (a download would cut the response short instead). A long file checks the
+                    # case again as it goes: when the access ends, the rest of it is not written, the stored file is
+                    # closed, and the export ends as it does between files.
+                    checked = time.monotonic()
                     for piece in download.pieces():
+                        if time.monotonic() - checked >= RECHECK_SECONDS:
+                            self._still_open()
+                            checked = time.monotonic()
                         out.write(piece)
                         hasher.update(piece)
                         size += len(piece)

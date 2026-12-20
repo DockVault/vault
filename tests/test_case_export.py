@@ -430,6 +430,26 @@ def test_an_export_stops_when_the_cases_access_ends(db, people, storage, codes):
     assert b"second" not in got
 
 
+def test_an_export_stops_halfway_through_a_long_file_when_the_cases_access_ends(db, people, storage, codes,
+                                                                                monkeypatch):
+    monkeypatch.setattr(ce, "RECHECK_SECONDS", 0)       # the case is checked again before each piece of a file
+    a = _file(db, storage, people.v1, name="a.txt", content=b"a" * 4000 + b"the end")
+    case = _case(db, people, _vaults(people.v1), can_export=True)
+    parts, _export_id = _stream(db, people, case, [a])
+    got = next(parts)                                   # the first piece of the file is out
+    assert b"a" * 100 in got and b"the end" not in got
+    case.access_ends_at = ca.utcnow() - timedelta(seconds=1)
+    db.commit()
+    with pytest.raises(ce.Stopped) as stopped:
+        while True:
+            got += next(parts)
+    parts.close()
+    assert stopped.value.reason == rules.ACCESS_ENDED and b"the end" not in got
+    (row,) = _rows(db, "case_export_aborted", "failure")
+    assert row.details["reason"] == rules.ACCESS_ENDED and row.details["file_count"] == 0
+    assert _rows(db, "case_export_completed") == []
+
+
 def test_a_file_no_longer_in_the_case_when_its_turn_comes_is_left_out_and_listed(db, people, storage, codes):
     """Each file is checked again as the fetch checked it: one moved out of the case's folder, one in a vault the
     case was narrowed away from, one in a vault given a password the fetch did not open, and one in a vault whose
