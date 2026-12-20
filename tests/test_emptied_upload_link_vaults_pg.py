@@ -31,6 +31,9 @@ A legal hold on the link's vault, a real one (its case and its hold row, the dat
 the link and the expiry sweep's run both keep the vault, raise nothing and log no failure; asked, the hold keeps the
 deletion from being tried at all, and where the question misses it the database refuses the deletion, which is rolled
 back and not taken for a failure.
+
+A live grant of the owner's device, or a live temporary credential of the owner's, keeps the vault under the locks;
+another person's (a former member's), or a credential whose connection has finished, keeps nothing.
 """
 import contextlib
 import secrets
@@ -400,11 +403,39 @@ def _raw(endpoint):
     return endpoint
 
 
+def _device_grant(c, person, vault, now, active=True) -> tuple:
+    """A device of ``person``'s, active, with a grant to sync ``vault``, live unless ``active`` is False: (the device's
+    id, the grant's)."""
+    device, grant = uuid.uuid4(), uuid.uuid4()
+    c.execute(text("INSERT INTO devices (id, user_id, label, secret_hash, epoch, is_active, suspended, "
+                   "created_at) VALUES (:d, :u, 'Laptop', :h, 1, true, false, :t)"),
+              {"d": device, "u": person, "h": secrets.token_hex(32), "t": now})
+    c.execute(text("INSERT INTO device_grants (id, device_id, vault_id, is_active, granted_at) "
+                   "VALUES (:g, :d, :v, :a, :t)"), {"g": grant, "d": device, "v": vault, "a": active, "t": now})
+    return device, grant
+
+
+def _credential(c, person, vault, now, released=None):
+    """A temporary credential of ``person``'s, active and valid for a day, named for ``vault``, its connection
+    finished at ``released`` (its slot released) or not yet: its id."""
+    credential = uuid.uuid4()
+    c.execute(text("INSERT INTO temporary_credentials (id, user_id, temp_username, credential_hash, created_at, "
+                   "expires_at, deactivate_at, is_used, is_active, can_create_temp_credentials, vault_access_mode, "
+                   "slot_released_at) VALUES (:c, :u, :n, 'x', :t, :e, :e, false, true, false, 'selected', :r)"),
+              {"c": credential, "u": person, "n": "t-" + secrets.token_hex(6), "t": now, "e": now + timedelta(days=1),
+               "r": released})
+    c.execute(text("INSERT INTO temp_credential_vault_access (id, temp_credential_id, vault_id, vault_caps, "
+                   "passcode_use_count) VALUES (:i, :c, :v, '[]', 0)"),
+              {"i": uuid.uuid4(), "c": credential, "v": vault})
+    return credential
+
+
 @pytest.mark.parametrize("what", ["device grant", "temporary credential"])
 def test_something_in_use_keeps_the_vault_and_once_it_has_ended_the_audit_row_counts_what_went(ended, what):
-    """A device's live grant to sync the vault, or a live temporary credential named for it, keeps it: under the
-    locks the deletion is not made. Once the grant is revoked, or the credential has expired, the vault goes, and its
-    vault_deleted audit row counts what went with it (here a favourite, a last-viewed time and that grant or scope).
+    """A live grant of a device of the vault's owner to sync it, or a live temporary credential of the owner's named
+    for it, keeps it: under the locks the deletion is not made. Once the grant is revoked, or the credential has
+    expired, the vault goes, and its vault_deleted audit row counts what went with it (here a favourite, a last-viewed
+    time and that grant or scope).
     The conditions and the count are SQL on PostgreSQL; tests/test_emptied_upload_link_vaults.py has the rest."""
     now = datetime.utcnow()
     with ended.engine.begin() as c:
@@ -413,25 +444,11 @@ def test_something_in_use_keeps_the_vault_and_once_it_has_ended_the_audit_row_co
         c.execute(text("INSERT INTO vault_views (user_id, vault_id, viewed_at) VALUES (:u, :v, :t)"),
                   {"u": ended.cy, "v": ended.drop, "t": now})
         if what == "device grant":
-            device, grant = uuid.uuid4(), uuid.uuid4()
-            c.execute(text("INSERT INTO devices (id, user_id, label, secret_hash, epoch, is_active, suspended, "
-                           "created_at) VALUES (:d, :u, 'Laptop', :h, 1, true, false, :t)"),
-                      {"d": device, "u": ended.cy, "h": secrets.token_hex(32), "t": now})
-            c.execute(text("INSERT INTO device_grants (id, device_id, vault_id, is_active, granted_at) "
-                           "VALUES (:g, :d, :v, true, :t)"), {"g": grant, "d": device, "v": ended.drop, "t": now})
-            end = ("UPDATE device_grants SET is_active = false WHERE id = :i", grant)
+            end = ("UPDATE device_grants SET is_active = false WHERE id = :i",
+                   _device_grant(c, ended.cy, ended.drop, now)[1])
         else:
-            credential = uuid.uuid4()
-            c.execute(text("INSERT INTO temporary_credentials (id, user_id, temp_username, credential_hash, "
-                           "created_at, expires_at, deactivate_at, is_used, is_active, can_create_temp_credentials, "
-                           "vault_access_mode) VALUES (:c, :u, :n, 'x', :t, :e, :e, false, true, false, 'selected')"),
-                      {"c": credential, "u": ended.cy, "n": "t-" + secrets.token_hex(6), "t": now,
-                       "e": now + timedelta(days=1)})
-            c.execute(text("INSERT INTO temp_credential_vault_access (id, temp_credential_id, vault_id, vault_caps, "
-                           "passcode_use_count) VALUES (:i, :c, :v, '[]', 0)"),
-                      {"i": uuid.uuid4(), "c": credential, "v": ended.drop})
             end = ("UPDATE temporary_credentials SET expires_at = now() at time zone 'utc' - interval '1 minute' "
-                   "WHERE id = :i", credential)
+                   "WHERE id = :i", _credential(c, ended.cy, ended.drop, now))
     factory = sessionmaker(bind=ended.engine, autocommit=False, autoflush=False)
     with factory() as db:
         assert emptied_link_vaults.link_whose_vault_goes(db, ended.drop) is None
@@ -450,3 +467,39 @@ def test_something_in_use_keeps_the_vault_and_once_it_has_ended_the_audit_row_co
     assert details["removed_with_vault"] == {
         "folders": 0, "members": 0, "departments": 0, "favourites": 1, "views": 1, "shares": 0, "public_links": 0,
         "device_grants": 0, "temporary_credential_scopes": 0, kind: 1}, details
+
+
+@pytest.mark.parametrize("what", ["another person's device grant", "another person's temporary credential",
+                                  "the owner's finished credential"])
+def test_only_what_is_the_owners_and_in_use_keeps_the_vault(ended, what):
+    """Another person's live device grant or temporary credential (a former member's, left when their membership
+    ended: nothing ends either with a membership), or a credential of the owner's whose connection has finished (its
+    slot released), keeps nothing: the vault goes under the locks, with the grant or the scope, which the audit row
+    counts; the device or the credential itself stays. The owner's own live grant or credential keeps it (the test
+    above). Mutations: anyone's grant or credential counted, or a finished one: the vault stays, caught."""
+    now = datetime.utcnow()
+    with ended.engine.begin() as c:
+        if what == "the owner's finished credential":
+            _credential(c, ended.cy, ended.drop, now, released=now)
+            person = ended.cy
+        else:
+            person = _person(c, "dy-" + secrets.token_hex(3))
+            if what == "another person's device grant":
+                _device_grant(c, person, ended.drop, now)
+            else:
+                _credential(c, person, ended.drop, now)
+    factory = sessionmaker(bind=ended.engine, autocommit=False, autoflush=False)
+    with factory() as db:
+        assert emptied_link_vaults.link_whose_vault_goes(db, ended.drop) == ended.id
+    with factory() as db:
+        assert emptied_link_vaults.remove_if_emptied(db, ended.id) is True
+    assert _state(ended) == {"vault": 0, "link": 0, "files": 0}
+    device = what == "another person's device grant"
+    with ended.engine.connect() as c:
+        details = c.execute(text("SELECT details FROM audit_logs WHERE action = 'vault_deleted' AND resource_id = :v"),
+                            {"v": str(ended.drop)}).scalar_one()
+        assert c.execute(text("SELECT count(*) FROM devices WHERE user_id = :u" if device else
+                              "SELECT count(*) FROM temporary_credentials WHERE user_id = :u"),
+                         {"u": person}).scalar() == 1
+    kind = "device_grants" if device else "temporary_credential_scopes"
+    assert details["removed_with_vault"][kind] == 1, details

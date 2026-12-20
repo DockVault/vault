@@ -737,11 +737,14 @@ refused as its link ended) goes at the next run. A run asks about at most 500 li
 from where the last run stopped, round again from the first, so vaults that stay each time they are asked (a hold)
 never keep the run from the others. With file expiry switched off the sweep deletes none. A vault a
 legal hold keeps anything of is never deleted (the database refuses it too), nor one a share (active, not expired)
-or a public link (neither revoked nor expired) still reaches, nor, on every profile, one something in use still
-reaches: a device's grant to sync it (the grant not revoked, its device neither revoked nor expired; a suspended
-device counts) or a temporary credential named for it (not revoked, not expired). Once these have ended the vault goes
-at the sweep's next run; the favourites and last-viewed times people kept of it go with it, and so do the ended
-shares, links, grants and scopes, as the audit row counts. And nothing is deleted without the setting (the
+or a public link (neither revoked nor expired) still reaches, nor, on every profile, one something of its owner's
+in use still reaches: a grant of one of the owner's devices to sync it (the grant not revoked, its device neither
+revoked nor expired; a suspended device counts) or a temporary credential of the owner's named for it (not revoked,
+not expired, its connection not finished: `slot_released_at` empty). Another person's grant or credential keeps
+nothing: a former member's, left when their membership ended, would keep the vault for good, since a device has no
+expiry unless one is set. Once the owner's have ended the vault goes at the sweep's next run; the favourites and
+last-viewed times people kept of it go with it, and so do the ended shares and links and every grant and scope still
+naming it, as the audit row counts. And nothing is deleted without the setting (the
 standard profile's default: an ended link's vault stays until its owner deletes it). On every profile only the
 vault of a link given the days goes: `receivers.keep_days_applied`, set when the link is made under the setting, and
 for one made before when it next receives a file, is revoked while it is live, used up or extended under it
@@ -752,7 +755,8 @@ or not it is revoked afterwards, nor of one made before that then expires on its
 link that ended before 0.40.0 has none. On
 the standard profile, where an administrator sets it, a vault its owner gave a folder, a member or a department
 stays too. Under the personal profile, whose preset holds from a link's making, a link's folders go with its vault,
-and only a share, a public link, a device's grant or a temporary credential keeps it. The sweep's select and the check under the lock ask the same conditions,
+and only a share, a public link, or a grant of the owner's device or a temporary credential of the owner's keeps
+it. The sweep's select and the check under the lock ask the same conditions,
 in SQL. What the vault
 holds is counted under its row lock (`FOR UPDATE`, read fresh), so a file stored into it meanwhile (an upload, a
 copy or a move into it, each of which takes that lock as its row is written) is either counted, keeping the vault,

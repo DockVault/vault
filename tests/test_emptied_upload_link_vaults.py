@@ -8,7 +8,9 @@ its owner deleting the last file or the folder that holds it, moving the last fi
 sweep deleting the last file past its deadline, which deletes the vault in the same run. The vault goes as every vault
 does (its rows, its storage grant, its directory) with the link's row, recorded in one vault_deleted audit row. Kept:
 a live link's vault, a paused one's, empty or not; a vault with an upload in progress; a vault a legal hold keeps
-anything of; a vault a share or a public link reaches; and any link's vault where nothing is kept after a link ends
+anything of; a vault a share or a public link reaches, or a device's grant or a temporary credential of its owner's
+still in use (another person's, left when their membership ended, keeps nothing); and any link's vault where nothing
+is kept after a link ends
 (the standard profile's default); the vault of a link never given the days (receivers.keep_days_applied), one that
 had ended before they were set among them, whatever its retention, and also when it is revoked afterwards (which
 only marks it revoked: it had ended). Where an administrator sets the days on the standard profile, also a vault its
@@ -44,7 +46,7 @@ GONE = emptied_link_vaults.REASON
 @pytest.fixture
 def mia(people, monkeypatch):  # noqa: F811 -- the fixture imported above
     """mia under the personal profile with upload links on and her main vault made, a bearer token read as her
-    account, no wait for a transfer slot, and ada, an administrator."""
+    account, no wait for a transfer slot, ada, an administrator, and owen, another person."""
     tag = _personal_links(people.w, monkeypatch, people.mia)
     monkeypatch.setattr(api, "_user_for_token", lambda token, db: db.get(m.User, uuid.UUID(token)))
 
@@ -56,7 +58,8 @@ def mia(people, monkeypatch):  # noqa: F811 -- the fixture imported above
     monkeypatch.setattr(api, "_admitted_holding_no_connection", _no_wait)
     main = _main(people.w, people.mia)
     assert main["available"] is True, main
-    return SimpleNamespace(w=people.w, id=people.mia, ada=people.ada, tag=tag, main=uuid.UUID(main["vault_id"]))
+    return SimpleNamespace(w=people.w, id=people.mia, ada=people.ada, owen=people.owen, tag=tag,
+                           main=uuid.UUID(main["vault_id"]))
 
 
 def _link(p):
@@ -600,19 +603,21 @@ def test_under_the_personal_profile_a_share_or_a_public_link_keeps_an_emptied_va
     _went(mia, link, vault, by=None)
 
 
-def _in_use(p, vault, what):
-    """Something in use that reaches the vault: ``what`` is "device grant" (a device of mia's with a live grant to sync
-    it) or "temporary credential" (a live one of mia's named for it). Returns the ways it ends, by name."""
+def _in_use(p, vault, what, whose=None):
+    """Something in use that reaches the vault: ``what`` is "device grant" (a device with a live grant to sync it) or
+    "temporary credential" (a live one named for it), of ``whose`` (mia, the vault's owner, unless another is named).
+    Returns the ways it ends, by name."""
     now = datetime.utcnow()
+    whose = whose or p.id
     if what == "device grant":
-        device = _insert(p.w, "devices", user_id=p.id, label="Laptop", secret_hash=uuid.uuid4().hex, epoch=1,
+        device = _insert(p.w, "devices", user_id=whose, label="Laptop", secret_hash=uuid.uuid4().hex, epoch=1,
                          is_active=True, suspended=False)
         grant = _insert(p.w, "device_grants", device_id=device, vault_id=vault, is_active=True)
         return {"grant revoked": lambda: _change(p.w, "device_grants", grant, is_active=False),
                 "device revoked": lambda: _change(p.w, "devices", device, is_active=False),
                 "device expired": lambda: _change(p.w, "devices", device, expires_at=now - timedelta(minutes=1))}
     assert what == "temporary credential"
-    credential = _insert(p.w, "temporary_credentials", user_id=p.id, temp_username=f"t-{uuid.uuid4().hex[:12]}",
+    credential = _insert(p.w, "temporary_credentials", user_id=whose, temp_username=f"t-{uuid.uuid4().hex[:12]}",
                          credential_hash="x", expires_at=now + timedelta(days=1),
                          deactivate_at=now + timedelta(minutes=20), is_active=True, vault_access_mode="selected",
                          can_create_temp_credentials=False)
@@ -620,11 +625,13 @@ def _in_use(p, vault, what):
             passcode_use_count=0)
     return {"credential revoked": lambda: _change(p.w, "temporary_credentials", credential, is_active=False),
             "credential expired": lambda: _change(p.w, "temporary_credentials", credential,
-                                                  expires_at=now - timedelta(minutes=1))}
+                                                  expires_at=now - timedelta(minutes=1)),
+            "credential finished": lambda: _change(p.w, "temporary_credentials", credential, slot_released_at=now)}
 
 
 _ENDINGS = [("device grant", "grant revoked"), ("device grant", "device revoked"), ("device grant", "device expired"),
-            ("temporary credential", "credential revoked"), ("temporary credential", "credential expired")]
+            ("temporary credential", "credential revoked"), ("temporary credential", "credential expired"),
+            ("temporary credential", "credential finished")]
 
 
 def _kept_while_in_use(p, monkeypatch, what, ending):
@@ -641,18 +648,64 @@ def _kept_while_in_use(p, monkeypatch, what, ending):
 @pytest.mark.parametrize("what, ending", _ENDINGS)
 def test_under_the_personal_profile_a_device_grant_or_a_temporary_credential_in_use_keeps_an_emptied_vault(
         mia, monkeypatch, what, ending):
-    """A device's live grant to sync the vault, or a live temporary credential named for it, keeps an ended link's
-    emptied vault, at the revoke and at the sweep; once it has ended (the grant or the device revoked, the device
-    expired; the credential revoked or expired), the vault goes at the sweep's next run. Mutation: neither asked: the
-    vault goes at the revoke, caught."""
+    """A live grant of a device of the vault's owner to sync it, or a live temporary credential of the owner's named
+    for it, keeps an ended link's emptied vault, at the revoke and at the sweep; once it has ended (the grant or the
+    device revoked, the device expired; the credential revoked, expired, or its connection finished: its slot
+    released), the vault goes at the sweep's next run. Mutations: neither asked: the vault goes at the revoke, caught;
+    a credential whose connection has finished still counted: the vault stays, caught."""
     _kept_while_in_use(mia, monkeypatch, what, ending)
 
 
 @pytest.mark.parametrize("what, ending", _ENDINGS)
 def test_on_the_standard_profile_a_device_grant_or_a_temporary_credential_in_use_keeps_an_emptied_vault(
         people, monkeypatch, what, ending):  # noqa: F811 -- the fixture imported above
-    """As under the personal profile. Mutation: neither asked: the vault goes at the revoke, caught."""
+    """As under the personal profile. Mutations: neither asked: the vault goes at the revoke, caught; a credential
+    whose connection has finished still counted: the vault stays, caught."""
     _kept_while_in_use(_standard(people, monkeypatch), monkeypatch, what, ending)
+
+
+def _left_by_another(p, vault, what):
+    """owen made a member of the vault and given ``what`` for it (a device's live grant to sync it, or a live temporary
+    credential named for it), then his membership ended: the grant or the credential is left, live, since nothing ends
+    it with a membership (a device has no expiry unless one is set). Returns the table of the row that names the
+    vault."""
+    _member(p.w, vault, p.owen, write=False)
+    _in_use(p, vault, what, whose=p.owen)
+    _drop(p.w, "vault_members", vault_id=vault, user_id=p.owen)
+    assert not _rows(p.w, "vault_members", vault_id=vault)
+    return "device_grants" if what == "device grant" else "temp_credential_vault_access"
+
+
+def _not_kept_by_another(p, what):
+    """The link revoked with owen's grant or credential left on its emptied vault: the vault goes at once, with the
+    grant or the credential's scope, which the audit row counts; owen's device or credential itself stays."""
+    link, vault = _link(p)
+    naming = _left_by_another(p, vault, what)
+    assert len(_rows(p.w, naming, vault_id=vault)) == 1
+    assert _revoke(p.w, p.id, link)["vault_deleted"] is True
+    _went(p, link, vault, by=p.id)
+    assert _rows(p.w, naming, vault_id=vault) == [], naming
+    (row,) = [r for r in _rows(p.w, "audit_logs", action="vault_deleted") if r["resource_id"] == str(vault)]
+    kind = "device_grants" if what == "device grant" else "temporary_credential_scopes"
+    assert row["details"]["removed_with_vault"][kind] == 1, row["details"]
+    assert _rows(p.w, "devices" if what == "device grant" else "temporary_credentials", user_id=p.owen)
+
+
+@pytest.mark.parametrize("what", ["device grant", "temporary credential"])
+def test_under_the_personal_profile_another_persons_grant_or_credential_keeps_no_emptied_vault(
+        mia, monkeypatch, what):
+    """A former member's device grant or temporary credential, left live after their membership ended, keeps nothing:
+    only what is the vault's owner's does (the tests above). Mutation: anyone's grant or credential counted: the
+    vault stays for as long as owen's lasts, which for a device is for good, caught."""
+    _not_kept_by_another(mia, what)
+
+
+@pytest.mark.parametrize("what", ["device grant", "temporary credential"])
+def test_on_the_standard_profile_another_persons_grant_or_credential_keeps_no_emptied_vault(
+        people, monkeypatch, what):  # noqa: F811 -- the fixture imported above
+    """As under the personal profile; there his membership kept the vault while it lasted. Mutation: anyone's grant
+    or credential counted: the vault stays, caught."""
+    _not_kept_by_another(_standard(people, monkeypatch), what)
 
 
 def test_a_suspended_device_still_keeps_an_emptied_vault(mia, monkeypatch):
