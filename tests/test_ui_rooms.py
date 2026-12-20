@@ -11,6 +11,8 @@
     out of the address bar, a wrong code refused in words;
   * the room's admin turning the second-factor rule on without having signed in with one is refused in words and
     the switch goes back;
+  * marking someone from outside as an overseer, where the room lets in more than one company, says first what they
+    will read and what they will not;
   * nothing of this writes an error to the console (but the browser's own line for a refused request).
 """
 import re
@@ -501,6 +503,67 @@ def test_a_manager_from_outside_is_offered_no_internal_only_channel(page: Page, 
     expect(page.locator(".rooms-channel-item.active")).to_contain_text("Ours by the quay")
     expect(page.locator(".rooms-channel-title")).to_have_text("Ours by the quay")
     expect(_channel_bar_button(page, "Make internal")).to_have_count(0)
+    assert errors == []
+
+
+def _overseer_of(client, rid, uid):
+    return next(p for p in _ok(client.get(f"/rooms/{rid}/members"))["members"] if p["id"] == uid)["overseer"]
+
+
+def test_marking_an_overseer_from_outside_says_first_what_they_will_read(page: Page, people, errors):
+    """Where the room's list lets in more than one company (an address counts by its domain), marking someone from
+    outside as an overseer says first what they will read and what they will not; Cancel changes nothing. With one
+    company let in, or to take the mark away, nothing is asked."""
+    ada, ada_u = people("ada")
+    dom, other = _domain(), _domain()
+    _eve, eve_u = people("eve", role="external", domain=dom)
+    room = _ok(ada.post("/rooms", json={"name": "Quay room"}))
+    rid = room["id"]
+    _ok(ada.post(f"/rooms/{rid}/allow", json={"kind": "domain", "value": dom}))
+    _ok(ada.post(f"/rooms/{rid}/members", json={"user_id": eve_u["id"], "role": "manager"}))
+
+    def people_read():
+        # The page has the room and its people again (after a change, or the People tab).
+        return page.expect_response(lambda r: r.request.method == "GET"
+                                    and urlparse(r.url).path.endswith(f"/rooms/{rid}/members"))
+    _login(page, ada_u["_username"], ada_u["_password"])
+    _open_rooms(page)
+    page.locator(".rooms-card", has_text="Quay room").click()
+    with people_read():
+        page.locator(".rooms-tabs .tab-btn", has_text="People").click()
+    row = page.locator(".rooms-people tr", has_text=eve_u["_username"])
+    mark = row.get_by_label("Overseer")
+    dialog = page.locator("#confirm-modal")
+    with people_read():
+        mark.click()
+    expect(mark).to_be_checked()
+    expect(dialog).to_be_hidden()
+    assert _overseer_of(ada, rid, eve_u["id"]) is True
+    with people_read():
+        mark.click()
+    expect(mark).not_to_be_checked()
+    expect(dialog).to_be_hidden()
+    assert _overseer_of(ada, rid, eve_u["id"]) is False
+    _ok(ada.post(f"/rooms/{rid}/allow", json={"kind": "address", "value": f"pat@{other}"}))
+    with people_read():
+        page.locator(".rooms-tabs .tab-btn", has_text="People").click()
+    mark.click()
+    expect(dialog).to_be_visible()
+    expect(dialog).to_contain_text("more than one company")
+    expect(dialog).to_contain_text("every channel that is not internal-only where everyone from outside is from their "
+                                   "own company")
+    expect(dialog).to_contain_text("They will not read internal-only channels, or a channel someone from another "
+                                   "company is in")
+    page.click("#confirm-modal-cancel-btn")
+    expect(dialog).to_be_hidden()
+    expect(mark).not_to_be_checked()
+    assert _overseer_of(ada, rid, eve_u["id"]) is False
+    mark.click()
+    expect(dialog).to_be_visible()
+    with people_read():
+        page.click("#confirm-modal-confirm-btn")
+    expect(mark).to_be_checked()
+    assert _overseer_of(ada, rid, eve_u["id"]) is True
     assert errors == []
 
 

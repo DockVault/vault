@@ -705,7 +705,15 @@
                 const cb = el('input');
                 cb.type = 'checkbox';
                 cb.checked = !!p.overseer;
-                cb.addEventListener('change', () => changeMember(p, { overseer: cb.checked }));
+                cb.addEventListener('change', async () => {
+                    // Someone from outside, where the room lets in more than one company: what they will read and
+                    // what they will not is said first. Cancel changes nothing.
+                    if (cb.checked && p.external && listDomains().size > 1) {
+                        const ok = await showConfirm(overseerFromOutside(p), 'Make an overseer', null, 'Make overseer');
+                        if (!ok) { cb.checked = false; return; }
+                    }
+                    await changeMember(p, { overseer: cb.checked });
+                });
                 label.append(cb, el('span', 'text-sm', 'Overseer'));
                 role.appendChild(label);
             }
@@ -721,6 +729,25 @@
         }
         tr.appendChild(act);
         return tr;
+    }
+
+    // The domains the room's list lets in (an address by its domain): the list is shown to the room's own admins.
+    function listDomains() {
+        const out = new Set();
+        (R.room.allow || []).forEach((entry) => {
+            const value = String(entry.value || '').toLowerCase();
+            out.add(entry.kind === 'domain' ? value : value.slice(value.lastIndexOf('@') + 1));
+        });
+        return out;
+    }
+
+    function overseerFromOutside(p) {
+        return `${p.name || p.username} is from outside this vault, and this room lets in more than one company. `
+            + 'As an overseer they will read, from its start, every channel that is not internal-only where everyone '
+            + 'from outside is from their own company. They will not read internal-only channels, or a channel '
+            + 'someone from another company is in: adding such a person to a channel takes the overseer out of it. '
+            + 'While another company also has an overseer in the room, neither reads a channel nobody from outside '
+            + 'is in.';
     }
 
     async function changeMember(p, change) {
