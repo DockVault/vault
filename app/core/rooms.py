@@ -1437,8 +1437,9 @@ def _delete_vault_rows(db, me, vaults) -> list:
     for vault_id in ids:
         keeping = hold_refusals.vault_keeping(db, vault_id)
         if keeping is not None:
+            answer = _vault_answer(db, me, vault_id, keeping)
             hold_refusals.record(db, me, hold_refusals.VAULT, keeping, vault_id=vault_id)
-            raise RoomError(409, hold_refusals.vault_text(keeping))
+            raise RoomError(409, answer)
     try:
         VaultService(db, PermissionService(db)).delete_vaults_rows_at_once(ids, me)
     except Exception as exc:
@@ -1451,8 +1452,8 @@ def _delete_vault_rows(db, me, vaults) -> list:
 
 def _refuse_while_held(db, me, room, going) -> None:
     """A room a legal hold keeps (_held) keeps each of its vaults and channels as well as itself: deleting one is
-    refused as erasing the room is, with the same answer (_kept_answer), recorded the same way (_erase_refused). ``going``: the
-    vaults the deletion takes, whose own holds _delete_vault_rows then answers with their own sentence."""
+    refused as erasing the room is, with the same answer (_kept_answer), recorded the same way (_erase_refused).
+    ``going``: the vaults the deletion takes, whose own holds _delete_vault_rows then answers (_vault_answer)."""
     from app.core.models import Vault
     gone = {v.id for v in going}
     others = [v for v in db.query(Vault).filter(Vault.room_id == room.id).order_by(Vault.id).all()
@@ -1464,8 +1465,9 @@ def _refuse_while_held(db, me, room, going) -> None:
 
 def _held_meanwhile(db, me, ids) -> str:
     """The database refused to delete one of the vaults ``ids`` (its trigger: a hold placed after the question): the
-    refusal recorded under the case that keeps it, and its sentence. Never raises."""
+    refusal recorded under the case that keeps it, and its sentence (_vault_answer). Never raises."""
     from app.core import hold_refusals
+    from app.core.admin_power import acts_as_admin
     held, keeping = None, None
     try:
         for vault_id in ids:
@@ -1476,8 +1478,28 @@ def _held_meanwhile(db, me, ids) -> str:
     except Exception:  # noqa: BLE001 -- the refusal stands without naming its case
         db.rollback()
         keeping = None
+    answer = _vault_answer(db, me, held, keeping) if keeping is not None else None
     hold_refusals.record(db, me, hold_refusals.VAULT, keeping or hold_refusals.Keeping(), vault_id=held)
-    return hold_refusals.vault_text(keeping) if keeping is not None else HELD_MEANWHILE
+    return answer or (HELD_MEANWHILE if acts_as_admin(me) else ROOM_KEPT)
+
+
+def _vault_answer(db, me, vault_id, keeping) -> str:
+    """What a refused deletion of a room vault tells ``me``. The vault's own sentence for a hold a case placed on this
+    vault by name (its scope names the vault: the room's admins are told of those, as a vault's owner is), or for the
+    vault's administrators. Any other hold, one through the room (a case naming the room, or someone held in it) or
+    one of messages that point at its files, is told only as the room being kept (_kept_answer): it must not tell the
+    others in the room that someone among them is being investigated."""
+    from app.core import hold_refusals
+    from app.core.admin_power import acts_as_admin
+    from app.core.models import ComplianceCaseScope as S
+    if acts_as_admin(me):
+        return hold_refusals.vault_text(keeping)
+    cases = {case_id for case_id, _number in keeping.standing + keeping.waiting}
+    named = {c for (c,) in db.query(S.case_id).filter(S.kind == "vault", S.target_id == vault_id,
+                                                         S.case_id.in_(cases))} if cases else set()
+    if cases and named == cases and not keeping.messages_point:
+        return hold_refusals.vault_text(keeping)
+    return _kept_answer(me)
 
 
 def _remove_vault_dirs(db, ids) -> None:

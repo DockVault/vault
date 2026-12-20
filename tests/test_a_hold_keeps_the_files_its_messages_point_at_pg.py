@@ -629,24 +629,22 @@ def _referenced(w):
 
 
 def test_deleting_the_channel_answers_409_with_the_holds_sentence_naming_no_case_and_deletes_nothing(held):
-    from app.core import hold_refusals
     from app.core import rooms as R
     w = held
     deck, _terms, case = _referenced(w)
     with w.factory() as db:
-        assert _refused(R.delete_channel, db, _me(db, w.ada), w.rid, w.cid) == (409, hold_refusals.MESSAGES_POINT)
+        assert _refused(R.delete_channel, db, _me(db, w.ada), w.rid, w.cid) == (409, R.ROOM_KEPT)
     assert (_vault_live(w, w.cvault), _live(w, deck), _kept(w, deck)) == (1, 1, None)
     assert _one(w, "SELECT count(*) FROM chat_conversations WHERE id = :c", c=w.cid) == 1
     assert _recorded(w) == [(case, str(w.cvault))]
 
 
 def test_erasing_the_room_and_deleting_a_room_wide_vault_answer_409_and_delete_nothing(held):
-    from app.core import hold_refusals
     from app.core import rooms as R
     w = held
     _deck, terms, case = _referenced(w)
     with w.factory() as db:
-        assert _refused(R.delete_vault, db, _me(db, w.ada), w.rid, w.rvault) == (409, hold_refusals.MESSAGES_POINT)
+        assert _refused(R.delete_vault, db, _me(db, w.ada), w.rid, w.rvault) == (409, R.ROOM_KEPT)
     assert (_vault_live(w, w.rvault), _live(w, terms)) == (1, 1)
     with w.factory() as db:
         R.close(db, _me(db, w.ada), w.rid)
@@ -694,14 +692,13 @@ def test_a_refused_erasure_is_recorded_once_under_every_case_that_keeps_the_room
 def test_a_vault_keeping_a_file_a_held_message_points_at_is_refused_with_the_messages_sentence_under_the_case(held):
     """The file deleted and kept: the vault is kept as long as the message is, the answer names no case and no date,
     and the refusal is recorded under the case whose hold keeps the message."""
-    from app.core import hold_refusals
     from app.core import rooms as R
     w = held
     _deck, terms, case = _referenced(w)
     _delete(w, w.ada, terms)
     assert _kept(w, terms) == "deleted"
     with w.factory() as db:
-        assert _refused(R.delete_vault, db, _me(db, w.ada), w.rid, w.rvault) == (409, hold_refusals.MESSAGES_POINT)
+        assert _refused(R.delete_vault, db, _me(db, w.ada), w.rid, w.rvault) == (409, R.ROOM_KEPT)
     assert _vault_live(w, w.rvault) == 1
     assert _recorded(w) == [(case, str(w.rvault))]
 
@@ -715,7 +712,6 @@ def test_a_vault_only_messages_keep_names_neither_an_old_hold_nor_its_date(held,
     or not, as it kept nothing of the vault; one that kept a file deleted while it stood
     (``old_release_kept_a_file``) waits for its purge, and is recorded too, with the latest purge time of the
     releases that wait (its own)."""
-    from app.core import hold_refusals
     from app.core import rooms as R
     w = held
     waits = terms_now in ("old_release_waits", "old_release_kept_a_file")
@@ -731,7 +727,7 @@ def test_a_vault_only_messages_keep_names_neither_an_old_hold_nor_its_date(held,
     if terms_now == "kept":
         _delete(w, w.ada, terms)
     with w.factory() as db:
-        assert _refused(R.delete_vault, db, _me(db, w.ada), w.rid, w.rvault) == (409, hold_refusals.MESSAGES_POINT)
+        assert _refused(R.delete_vault, db, _me(db, w.ada), w.rid, w.rvault) == (409, R.ROOM_KEPT)
     assert (_vault_live(w, w.rvault), _kept(w, terms), _live(w, terms)) == (
         1, "deleted" if terms_now == "kept" else None, 0 if terms_now == "kept" else 1)
     with w.engine.begin() as c:
@@ -758,7 +754,7 @@ def test_the_databases_refusal_after_the_question_gives_the_same_answers(held, m
         return None if len(asked) == 1 else real(db, vault_id, now)
     monkeypatch.setattr(hold_refusals, "vault_keeping", not_yet)
     with w.factory() as db:
-        assert _refused(R.delete_channel, db, _me(db, w.ada), w.rid, w.cid) == (409, hold_refusals.MESSAGES_POINT)
+        assert _refused(R.delete_channel, db, _me(db, w.ada), w.rid, w.cid) == (409, R.ROOM_KEPT)
     assert (_vault_live(w, w.cvault), _live(w, deck), _kept(w, deck)) == (1, 1, None)
     assert _recorded(w) == [(case, str(w.cvault))]
     with w.factory() as db:

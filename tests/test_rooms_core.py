@@ -2048,11 +2048,12 @@ def test_a_channel_and_its_files_go_in_one_commit_and_a_hold_keeps_both(deal, mo
     cid = _channel(w, w.rid, w.ada, "Plans", people=[w.bob])
     vid, _ = _channel_vault(w, w.rid, w.ada, cid)
     kept = []
-    monkeypatch.setattr(hold_refusals, "vault_keeping", lambda db, vault_id, now=None: "kept")
-    monkeypatch.setattr(hold_refusals, "vault_text", lambda keeping: "A legal hold keeps it.")
+    # A hold the room's admin is not told of by name (no case's scope names the vault): the room is kept.
+    keeping = hold_refusals.Keeping(standing=[(uuid.uuid4(), "2026-0001")])
+    monkeypatch.setattr(hold_refusals, "vault_keeping", lambda db, vault_id, now=None: keeping)
     monkeypatch.setattr(hold_refusals, "record", lambda db, actor, kind, keeping, **kw: kept.append(kw["vault_id"]))
     with w.factory() as db:
-        assert _status(R.delete_channel, db, _me(db, w.ada), w.rid, cid) == (409, "A legal hold keeps it.")
+        assert _status(R.delete_channel, db, _me(db, w.ada), w.rid, cid) == (409, R.ROOM_KEPT)
     assert kept == [vid]
     with w.factory() as db:
         assert db.get(m.Vault, vid) is not None and db.get(m.ChatConversation, cid) is not None
@@ -2574,6 +2575,29 @@ def test_a_case_that_asked_for_a_rooms_vaults_keeps_those_made_in_it_after_the_c
         R.delete_vault(db, _me(db, w.ada), w.rid, papers)
     with w.factory() as db:
         assert db.get(m.Vault, papers) is None and db.get(m.Vault, files) is None
+
+
+def test_a_room_admin_is_told_of_a_hold_only_when_a_case_placed_it_on_that_vault_by_name(deal):
+    """The room's admin deleting a room vault a case named and holds is told of the hold, as a vault's owner is; a
+    hold the vault has only through the room (someone held in it) is told only as the room being kept."""
+    w = deal
+    w.carl = _person(w, "carl")
+    papers = _vault_of(w, w.rid, w.ada)
+    with w.factory() as db:
+        case = m.ComplianceCase(id=uuid.uuid4(), status="active", purpose="internal_investigation", legal_basis="x",
+                                justification_enc="x", owner_note_enc="x", auditor_id=w.carl,
+                                auditor_username="carl", number="2026-0050")
+        db.add(case)
+        db.flush()
+        db.add(m.ComplianceCaseScope(case_id=case.id, kind="vault", target_id=papers))
+        db.add(m.LegalHoldVault(case_id=case.id, vault_id=papers, placed_by_username="carl"))
+        db.commit()
+    with w.factory() as db:
+        status, said = _status(R.delete_vault, db, _me(db, w.ada), w.rid, papers)
+    assert status == 409 and "2026-0050" in said and said != R.ROOM_KEPT
+    _custodian_case(w, w.bob, _own_vault(w, w.carl), "2026-0051")         # bob, in the room, is held: it is tied
+    with w.factory() as db:
+        assert _status(R.delete_vault, db, _me(db, w.ada), w.rid, papers) == (409, R.ROOM_KEPT)
 
 
 def _custodian_case(w, who, held_vault, number):

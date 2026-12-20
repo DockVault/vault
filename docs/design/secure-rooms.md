@@ -252,9 +252,9 @@ requirement is about the vaults a person makes.
   after the person leaves or is removed. Preservation comes first: while the tie stands the room's vaults are held
   with the case's other vaults, those made later too, so a file deleted from one, one by one, is kept with its bytes as
   a held vault's files are, and the hold's confirmation, lapse and release act on them as on the case's others. The
-  room's admins are told only that the room cannot be deleted yet and that the vault's
+  room's admins are told only that the room, or the vault or channel, cannot be deleted yet and that the vault's
   administrators can tell them why: a hold on someone in the room must not tell the others that the person is being
-  investigated. The
+  investigated. Only a hold a case placed on that vault by name is told to them as a hold, as to a vault's owner. The
   vault's administrators are told it is a hold, and the refusal's record names the case.
 - **Compliance cases**: a case or a hold over one of the room's vaults goes through the same recorded steps as for any
   vault: an auditor asks, an independent administrator approves, every file opened is recorded. The vault has no owner,

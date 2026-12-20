@@ -82,8 +82,9 @@ deletes, is not kept: the case shows its name, size, sender and date, and says t
 that file is the only one. While a channel is under a hold, every file a message of the channel points at is kept when
 it is deleted, by whatever path (deleted in its vault, its channel deleted, the room erased), as the files of a held
 vault are. A vault that holds such a file, or a kept file such a message points at, cannot be deleted. Deleting it or
-its channel is refused, and the answer says that messages under a legal hold point at files in it. It names no case and
-no date, since whoever deletes the vault was never told of a case, and the vault is kept as long as the messages are.
+its channel is refused. The vault's administrators are told that messages under a legal hold point at files in it; a
+room's admin is told only that it cannot be deleted yet (section 6). It names no case and no date, since whoever
+deletes the vault was never told of a case, and the vault is kept as long as the messages are.
 Erasing the room is refused as erasing any room a hold keeps. Each refusal an administrator meets is recorded once under
 every case that keeps the room: a case keeping one of its vaults with that vault, a case about someone in the room (its
 custodian) with that person. The daily erasure of rooms past their retention, which asks again the next day, is not
