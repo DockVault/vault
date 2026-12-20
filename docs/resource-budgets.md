@@ -285,7 +285,8 @@ within one vault copies no bytes and takes no slot. The API's connection pool is
 therefore sized from the ceiling: one connection for each transfer the two ceilings admit (this one
 and the upload links' quarter of it), 8 for sign-ins, and 10 more: 38 at the default ceiling, never
 fewer than 30. Before copies and moves were admitted, a burst of them could hold every connection,
-and every other request then waited for one, up to 30 seconds.
+and every other request then waited for one, up to 30 seconds. A request now waits for one only in
+a thread; on the event loop it is answered busy at once (see Signing in, below).
 
 Those 10 are for everything else together, which the pool does not count: the requests the server
 answers meanwhile, its 82 synchronous routes (run up to 40 at once, each holding a connection while
@@ -351,6 +352,77 @@ it once a few ran together (measured on two CPUs: of 16 previews of a 128 KiB fi
 answered; with one render per CPU, 14). A render beyond that waits for a place, at most 5 seconds, and
 then answers the same `400`; its time limit starts with its own process, so a preview request waits at
 most 10 seconds in all. A vault's previews also hold a transfer slot while they wait and render.
+
+## Signing in
+
+A password is checked with Argon2id (time cost 3, 64 MiB of memory, parallelism 4), and so is a new one hashed: each
+takes 64 MiB while it runs, a fraction of a second, on top of the vault at rest (about 203 MB for the one-container
+vault, measured).
+
+Measured on the one-container vault limited to 336 MiB (the database 128 MiB, Redis 24 MiB, no swap) before the rule
+below: two people signing in at the same moment took it to 331-335 MiB; four ended its web server three times in
+three minutes (the system ends a process that passes its container's limit) and nobody got in; 25 ended it six times.
+With no limit, 25 at once all got in (the vault's peak 460 and 651 MB). The vault ran up to 8 hashes at once whatever
+its memory.
+
+**So password hashes take turns, as many at once as the container's memory leaves room for.** The vault reads what
+its container may use (cgroup v2 `memory.max`, or v1's `memory.limit_in_bytes`; the host's memory when there is no
+limit, or when the limit is larger), keeps 256 MiB for the vault at rest, and lets one hash run for each 64 MiB of
+the rest: at least one, at most eight. There is no setting: give the container more memory and it takes more turns.
+
+| The container may use | Hashes at once |
+|---|---|
+| up to 383 MiB | 1 |
+| 512 MiB | 4 |
+| 768 MiB and more | 8 |
+
+Every place the vault hashes or checks a password takes a turn (`app/core/hash_slots.py`): sign-ins on the web and
+over SFTP, a device's credential, temporary credentials and their passcodes, vault passwords, new accounts and
+changed passwords, and the stand-in hashes made at the start. The web server and the SFTP server of one container
+share the turns (a lock file each, in the container's temporary folder, made for the vault's user alone).
+
+- A sign-in, a device's credential and a temporary credential take their turn before anything else of the request,
+  before a database connection: waiting for one holds no connection, no transaction and no thread, at most 10
+  seconds. Then the answer is `503` with `Retry-After: 5`, in the sign-in's words on a sign-in ("Signing in is busy
+  right now. Try again in a moment.", which the sign-in page shows) and in the vault's elsewhere ("The vault is busy
+  with this right now. Try again in a moment.").
+- A hash in a thread of its own waits at most 10 seconds for a turn, then answers the same `503`. A hash on the
+  event loop never waits: with no turn free it is answered busy at once.
+- A password check that got no turn is busy, never a wrong password: nothing was checked, and nothing is counted
+  against the account. An SFTP sign-in that got none is refused (SFTP has no busy answer) and the log says why.
+
+Measured again on the same 336 MiB vault, with people signing in through the API at the same moment (each trying
+again after a busy answer's `Retry-After`, or two seconds after a refused connection, for up to four minutes), then
+loading six of a dashboard's requests:
+
+| At once | Before: signed in | Before: web server ended | After: signed in | After: all in within | After: peak |
+|---|---|---|---|---|---|
+| 4 | none | 11 times | all | 0.5 s | 266 MiB |
+| 8 | none | 11 times | all | 1.2 s | 267 MiB |
+| 25 | none | 13 times | all | 3.5 s | 270 MiB |
+
+The vault rested at 198-202 MiB; after the rule nothing was ended and the container never restarted. One at a time,
+a sign-in took about 0.14 s on that host; on a slower one a burst waits longer, and a sign-in that waited 10 seconds
+is answered busy: the sign-in page says so, and the person tries again.
+
+**A request on the event loop never waits for a database connection.** Once, 25 people signing in at the same
+moment, their pages loading, kept a vault from answering for ten minutes: all of its 38 database connections were
+"idle in transaction" in PostgreSQL, the vault used no CPU, and it answered again only when PostgreSQL's
+`idle_in_transaction_session_timeout` (ten minutes) ended them. A connection goes back to the pool when the request
+holding it ends, on the event loop; a request that asked for one on the event loop waited for it there, up to the
+pool's 30 seconds, and held the loop meanwhile, so none of the requests holding a connection could end and give it
+back, and the next such request did the same. Reproduced with 30 people and a small thread pool (4): 39 of 43 health
+checks failed and a request waited up to 211 seconds. Now a request on the event loop that finds no connection free
+is answered `503` with `Retry-After` at once (`LoopSafeQueuePool` in `app/core/database.py`), and a thread still
+waits up to the pool's timeout. The same reproduction afterwards: no health check failed, the slowest request took
+2.5 seconds, and a fifth of the requests were answered busy. The log says so in one line every 10 seconds for each
+cause, with how many more were answered busy since the last.
+
+**When the system ends a server for lack of memory,** the one-container vault's log says so:
+`app.api.api_server was stopped by the system (signal 9), most likely for lack of memory: this container may use 336
+MiB; stopping the container`. Docker's out-of-memory flag stays false then (the web server is not the container's
+first process), so this line is the trace; Docker starts the container again (`restart: unless-stopped`) and its
+restart count shows how often.
 
 ## Request bodies
 
