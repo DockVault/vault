@@ -311,9 +311,10 @@ PAIR_STEP_IS = """(step) => {
 
 def test_in_a_group_call_only_the_struggling_connection_is_lowered_and_a_screen_only_slower(browsers, trio):  # noqa: F811
     """ada, bob and cyd in a video call. ada's connection with bob struggles (her upload to him holds the picture
-    back, much is lost); the one with cyd is good. Only what goes to bob is lowered; one poor connection among good
-    ones is bob's side, so ada is told nothing about her own. She then shows her screen: what goes to bob keeps the
-    screen's size and is only sent slower, what goes to cyd is as for anyone; good again, as for anyone."""
+    back, much is lost); the one with cyd is good, its picture held back only by the rate the page gives it (the
+    browser says bandwidth with room on the way out for more). Only what goes to bob is lowered; one poor connection
+    among good ones is bob's side, so ada is told nothing about her own. She then shows her screen: what goes to bob
+    keeps the screen's size and is only sent slower, what goes to cyd is as for anyone; good again, as for anyone."""
     ada, bob, cyd = trio
     title, _ = _team(trio)
     errors, sent, said = [], [], []
@@ -333,7 +334,7 @@ def test_in_a_group_call_only_the_struggling_connection_is_lowered_and_a_screen_
     expect(hint).to_have_text("")
     a.evaluate(WATCH_HINT, ".group-call-stage .call-hint")
 
-    a.evaluate("([id, s]) => { window.__statsBy = { [id]: s }; }", [bob["id"], POOR])
+    a.evaluate("([b, s, c, r]) => { window.__statsBy = { [b]: s, [c]: r }; }", [bob["id"], POOR, cyd["id"], ROOMY])
     a.wait_for_function(STEP_IS, arg=[bob["id"], 2], timeout=10000)
     a.wait_for_timeout(1500)                            # several readings more
     sent_to = a.evaluate(PICTURE_BY)
