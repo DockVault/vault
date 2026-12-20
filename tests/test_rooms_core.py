@@ -2799,6 +2799,21 @@ def test_someone_made_one_from_outside_is_said_removed_from_an_internal_channel_
         assert ("root removed bob" in text) if by else ("bob was taken out" in text), text
 
 
+def test_someone_held_who_is_added_to_a_room_ties_it_to_their_case_and_its_vaults_are_held(deal):
+    """erin, in no room, is the custodian of a held case. ada adds her to the room: the room is tied to the case for
+    her and its vault held, as for a room she was in when the hold was placed."""
+    w = deal
+    w.carl = _person(w, "carl")
+    papers = _vault_of(w, w.rid, w.ada)
+    case_id = _custodian_case(w, w.erin, _own_vault(w, w.carl), "2026-0064")
+    assert _rows(w, "compliance_case_rooms", case_id=case_id) == []
+    _add(w, w.rid, w.ada, w.erin)
+    assert [(r["room_id"], r["user_id"]) for r in _rows(w, "compliance_case_rooms", case_id=case_id)] == [
+        (w.rid, w.erin)]
+    with w.factory() as db:
+        assert papers in {h.vault_id for h in legal_holds.standing(db, case_id)}
+
+
 def _own_rows(w, who) -> list:
     """What ``who`` reads of their own audit rows: the dashboard's recent events, and their activity."""
     from _async_run import run_coroutine
