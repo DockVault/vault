@@ -4,7 +4,7 @@
  */
 
 .group-call-bar {
-    padding: .5rem .9rem 0;
+    padding: .5rem .9rem; border-bottom: 1px solid var(--chat-line, var(--border-color, currentColor));
 }
 .group-call-bar[hidden] { display: none; }
 

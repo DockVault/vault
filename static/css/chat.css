@@ -249,8 +249,10 @@ button.chat-head-sub:focus-visible { outline: none; box-shadow: var(--focus-ring
 
 .chat-scroll {
     flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
-    padding: 12px 24px 8px; background: var(--chat-canvas); scrollbar-width: thin;
+    padding: 0 24px 8px; background: var(--chat-canvas); scrollbar-width: thin;
 }
+/* The space above the first message. Not the list's padding: the day at the top (.chat-day) sticks to its very edge. */
+.chat-scroll::before { content: ''; display: block; height: 12px; }
 .chat-older { display: block; margin: 4px auto 12px; }
 .chat-messages { display: flex; flex-direction: column; max-width: 920px; margin: 0 auto; width: 100%; outline: none; }
 .chat-messages:focus-visible { box-shadow: var(--focus-ring); border-radius: var(--chat-r-sm); }
@@ -264,9 +266,12 @@ button.chat-head-sub:focus-visible { outline: none; box-shadow: var(--focus-ring
     background-size: 200% 100%; animation: chat-shimmer 1.3s ease-in-out infinite;
 }
 
+/* The day of the messages in view stays at the top, on a strip as wide as the list and as opaque as the canvas:
+   messages go under its edge, never half behind the day's name, and the next day's strip covers the one before it. */
 .chat-day {
     display: flex; align-items: center; justify-content: center;
-    margin: 20px 0 8px; position: sticky; top: -4px; z-index: 1; pointer-events: none;
+    margin: 12px -8px 2px; padding: 8px 0 6px; background: var(--chat-canvas);
+    position: sticky; top: 0; z-index: 1; pointer-events: none;
 }
 .chat-day span {
     padding: 3px 10px; border-radius: 999px;
@@ -282,7 +287,10 @@ button.chat-head-sub:focus-visible { outline: none; box-shadow: var(--focus-ring
 }
 
 /* A message: [gutter][column][actions], mirrored for one's own. */
-.chat-row { display: flex; align-items: flex-start; gap: 8px; margin-top: 14px; position: relative; border-radius: var(--chat-r-sm); }
+.chat-row {
+    display: flex; align-items: flex-start; gap: 8px; margin-top: 14px; position: relative; border-radius: var(--chat-r-sm);
+    scroll-margin-top: 48px;    /* reached with the keyboard: below the day at the top (.chat-day) */
+}
 .chat-row.is-grouped { margin-top: 2px; }
 .chat-row.is-mine { flex-direction: row-reverse; }
 .chat-row:focus { outline: none; }
@@ -609,7 +617,7 @@ button.chat-head-sub:focus-visible { outline: none; box-shadow: var(--focus-ring
 .chat-float-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .chat-float-tools { display: flex; }
 .chat-float-body { flex: 1; min-height: 0; display: flex; }
-.chat-float .chat-scroll { padding: 8px 12px 6px; }
+.chat-float .chat-scroll { padding: 0 12px 6px; }
 .chat-float .chat-col { max-width: 82%; }
 .chat-float .chat-file { min-width: 0; max-width: 100%; }
 .chat-float .chat-composer { padding: 4px 10px 10px; }
@@ -724,7 +732,7 @@ body:has(.upload-tray.open) .chat-float, body:has(#upload-tray[style*="block"]) 
         position: absolute; right: 0; top: 0; bottom: 0; width: 288px; z-index: 3;
         box-shadow: var(--shadow-lg);
     }
-    .chat-scroll { padding: 12px 16px 8px; }
+    .chat-scroll { padding: 0 16px 8px; }
     .chat-composer { padding: 4px 16px 12px; }
 }
 @media (max-width: 760px) {
@@ -740,7 +748,7 @@ body:has(.upload-tray.open) .chat-float, body:has(#upload-tray[style*="block"]) 
     .chat-detail { width: 100%; }
     .chat-main-head { padding: 8px 8px 8px 4px; gap: 8px; min-height: 56px; }
     .chat-head-sep, .chat-hint { display: none; }
-    .chat-scroll { padding: 8px 10px 6px; }
+    .chat-scroll { padding: 0 10px 6px; }
     .chat-composer { padding: 4px 8px 8px; }
     .chat-col { max-width: 84%; }
     .chat-avatar { width: 28px; }
