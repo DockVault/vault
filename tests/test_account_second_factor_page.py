@@ -213,12 +213,27 @@ out({ first, refused, last, sent, stepUps, before, codes });
         (CHANGE_URL + "/confirm", {"change": "sealed-1", "code": "222222"})]
     assert "X-Second-Factor" not in got["sent"][0]["headers"]
     assert got["sent"][1]["headers"]["X-Second-Factor"] == "receipt-1"
-    assert any("Until then the app you have keeps working" in t for t in got["first"]), got["first"]
+    assert any("Until then the app you have keeps working" in t and "signs you out everywhere else" in t
+               for t in got["first"]), got["first"]
     assert got["refused"] == 1
     assert got["last"]["buttons"] == ["Done", "Make new recovery codes"], got["last"]
     assert "Codes from the old one no longer work" in got["last"]["said"][0]
     assert got["before"] == ["GET /users/me/second-factor"], "new recovery codes were made without being asked for"
     assert got["codes"] is True
+
+
+@pytest.mark.parametrize("ends", [True, False])
+def test_the_holder_of_an_auditor_right_is_told_before_the_code_that_it_ends(ends):
+    got = page_node(r"""
+answers['GET /users/me/second-factor'] = STATE({ enrolled: true, method: 'totp', status: 'active',
+                                                 recovery_codes_remaining: 9, auditor_right_ends: %s });
+replies = [[200, Object.assign({ change: 'sealed-1' }, ENROLL)]];
+await renderAccount2FA();
+button('Change authenticator app').click(); await settle();
+const says = body.textContent.includes('It also ends your auditor right');
+out({ says, at: !!document.getElementById('sf-enroll-code') });
+""" % ("true" if ends else "false"))
+    assert got == {"says": ends, "at": True}, got
 
 
 def test_a_change_left_or_refused_goes_back_to_the_section_as_it_was():

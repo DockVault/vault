@@ -886,12 +886,23 @@ def after_lost_standing(db, user, *, actor, because: str) -> None:
         suspend(db, grant, because, by_id=by_id, by_name=by_name)
 
 
+def ends_with_the_factor(db, user_id) -> bool:
+    """Whether the account holds a right bound to its authenticator, which ends when that is removed or changed."""
+    if not _has_grants(db):
+        return False
+    return _bound(open_grant(db, user_id))
+
+
+def _bound(grant) -> bool:
+    return grant is not None and grant.status != "proposed"
+
+
 def after_own_factor_removed(db, user) -> None:
-    """The holder removed their own second factor, in the caller's transaction: the grant bound to it ends."""
+    """The holder removed or changed their own authenticator, in the caller's transaction: the grant bound to it ends."""
     if not _has_grants(db):
         return
     grant = open_grant(db, user.id, lock=True)
-    if grant is not None and grant.status != "proposed":
+    if _bound(grant):
         end(db, grant, FACTOR_REMOVED, by_id=user.id, by_name=user.username)
 
 

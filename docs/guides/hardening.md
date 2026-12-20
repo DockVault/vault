@@ -222,7 +222,8 @@ sets one up at that sign-in. While the administration would let the account in, 
 turned off, at either address: whoever knew the password alone could then set up one of their own there. **Change
 authenticator app**, under the account, replaces it: it asks for the password and the factor in use, and the old app
 stays in use until a code of the new one is entered. The account's recovery codes stay good. Someone who has lost
-the app and the recovery codes has another administrator reset the second factor. A passkey is not taken there, so
+the app and the recovery codes has another administrator reset the second factor, or resets it on the server
+(`python dockvault.py accounts`); nobody resets their own on the page. A passkey is not taken there, so
 an account whose only second factor is a passkey adds an authenticator app at the web address first. An account with
 no password of its own, or whose role must hold a passkey and whose time to make it is over, is refused there too,
 until that is put right at the web address.

@@ -267,6 +267,65 @@ def test_who_signs_in_to_the_administration_on_demand_keeps_their_authenticator(
     assert _call(h.S, "POST", CONFIRM, {"change": started["change"], "code": _code(started["secret"])}, {})[0] == 200
 
 
+@pytest.mark.parametrize("who", ["admin", "temporary administrator"])
+def test_an_administrator_does_not_reset_their_own_there(monkeypatch, who):
+    """The reset of the Users page, for one's own account: the same end as turning it off, so the same rule. Mutation:
+    the reset asked of its own policy alone: caught."""
+    from app.core import run_admins
+    monkeypatch.setattr(run_admins, "is_one", lambda u: who == "temporary administrator")
+    h = _h(monkeypatch, _user(role="admin"))
+    (held,) = _enrollments(h)
+    path = f"/users/{h.user.id}/second-factor/reset"
+    applied = []
+    monkeypatch.setattr(h.S, "_apply_credential_change",
+                        lambda db, kind, target, payload, **kw: applied.append((kind, target.id)) or {})
+    _deployment(monkeypatch, "on_demand", surface="admin")
+    status, out = _call(h.S, "POST", path, None, GIVEN)
+    assert status == 409 and out["detail"] == h.S.AUTHENTICATOR_RESET_IS_ANOTHERS, out
+    assert _enrollments(h) == [held] and applied == []
+    if who == "admin":
+        # Where one address serves everything it stays the administrator's own to reset.
+        _deployment(monkeypatch, "combined", surface="combined")
+        status, out = _call(h.S, "POST", path, None, GIVEN)
+        assert status == 200 and applied == [("second_factor", h.user.id)], out
+
+
+@pytest.mark.parametrize("who, mode, stays", [("admin", "on_demand", True), ("grant", "on_demand", True),
+                                              ("a person", "on_demand", False), ("admin", "combined", False)])
+def test_who_signs_in_there_keeps_a_passkey_that_is_their_last_factor(monkeypatch, who, mode, stays):
+    """With no factor left, that sign-in would set an authenticator up after the password alone. Mutation: the
+    administration left out of the passkey's rule: caught."""
+    from app.core import active_factors, webauthn_settings
+    h = Harness(monkeypatch, _user(role="admin") if who == "admin" else _user())
+    _deployment(monkeypatch, mode, admitted=who)
+    monkeypatch.setattr(webauthn_settings, "must_hold", lambda user: False)
+    kept = {"others": 0}
+    monkeypatch.setattr(webauthn_settings, "usable_passkeys",
+                        lambda db, uid, without=None: kept["others"] + (1 if without is None else 0))
+    code = {"held": False}
+    monkeypatch.setattr(active_factors, "active_factors",
+                        lambda db, uid: types.SimpleNamespace(code=code["held"], passkeys=1, any=True))
+    row = types.SimpleNamespace(id=uuid.uuid4())
+    said = h.S._passkey_last_factor_refusal(h.db, h.user, row)
+    assert (said is not None and "Set up an authenticator app first" in said) is stays, said
+    code["held"] = True
+    assert h.S._passkey_last_factor_refusal(h.db, h.user, row) is None          # an app is held: the passkey may go
+    code["held"], kept["others"] = False, 1
+    assert h.S._passkey_last_factor_refusal(h.db, h.user, row) is None          # and so it may with another passkey
+
+
+@pytest.mark.parametrize("status, ends", [("active", True), ("suspended", True), ("proposed", False), (None, False)])
+def test_the_state_says_whether_an_auditor_right_ends_with_the_app(monkeypatch, status, ends):
+    from app.core import auditor_rights
+    h = _h(monkeypatch)
+    monkeypatch.setattr(auditor_rights, "_has_grants", lambda db: True)
+    monkeypatch.setattr(auditor_rights, "open_grant", lambda db, uid, lock=False: (
+        types.SimpleNamespace(status=status) if status and uid == h.user.id else None))
+    assert _call(h.S, "GET", STATE, None, {})[1]["auditor_right_ends"] is ends
+    _enrollments(h).clear()
+    assert _call(h.S, "GET", STATE, None, {})[1]["auditor_right_ends"] is False
+
+
 @pytest.mark.parametrize("who, mode, method", [
     ("a person", "on_demand", "totp"), ("an administrator", "combined", "totp"),
     ("an administrator", "on_demand", "email")])

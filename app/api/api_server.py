@@ -13309,7 +13309,16 @@ async def get_my_second_factor(
         # Why an active factor may not be turned off, or None: the page then says so in place of the button.
         "stays_because": (_why_the_second_factor_stays(db, current_user)
                           if enr is not None and enr.status == "active" else None),
+        # Whether an auditor right is bound to the app in use: it ends with the app, and the page says so before the
+        # app is changed.
+        "auditor_right_ends": _an_auditor_right_ends_with_the_app(db, current_user, enr),
     }
+
+
+def _an_auditor_right_ends_with_the_app(db, user, enrollment) -> bool:
+    from app.core import auditor_rights
+    return (enrollment is not None and enrollment.status == "active"
+            and auditor_rights.ends_with_the_factor(db, user.id))
 
 
 def _factor_before_another_from_a_session(db, user, request, pending) -> None:
@@ -13536,6 +13545,9 @@ async def acknowledge_recovery_codes(
     return {"enrolled": True, "method": "totp"}
 
 
+AUTHENTICATOR_RESET_IS_ANOTHERS = (
+    "This vault's administration always asks you for a code, so you cannot reset your own second factor. Change your "
+    "authenticator app under Your account. If it is lost, another administrator resets it, or it is reset from the host.")
 AUTHENTICATOR_KEPT_FOR_THE_ADMINISTRATION = (
     "Your account signs in to the administration, which always asks for a code from your authenticator app, so it "
     "cannot be turned off. You can change it for another one.")
@@ -14108,8 +14120,8 @@ def _passkey_notice(db, user, title: str, change: str, *, removed: bool = False,
 
 def _passkey_last_factor_refusal(db, user, row) -> Optional[str]:
     """Why the account's owner may not remove ``row`` now, or None: it is the last passkey of an account whose
-    role must hold one; or it would leave an account whose policy requires a second factor with none, or the last
-    factor of an account that signs in only through a provider."""
+    role must hold one; or it would leave with no factor an account whose policy requires one, that signs in only
+    through a provider, or that the administration on demand admits."""
     from app.core import webauthn_settings
     from app.core.active_factors import active_factors
     factors = active_factors(db, user.id)
@@ -14134,6 +14146,11 @@ def _passkey_last_factor_refusal(db, user, row) -> Optional[str]:
     if getattr(user, "sso_only", False):
         return ("Your account signs in only through single sign-on and needs a passkey or an authenticator app for "
                 "the actions that ask for a second proof. Add another one first.")
+    from app.core import admin_run
+    if admin_run.must_keep_its_authenticator(db, user):
+        # With no factor left, the administration's sign-in would set an authenticator up after the password alone.
+        return ("This vault's administration asks you for a code at each sign-in, and this passkey is your last second "
+                "factor. Set up an authenticator app first.")
     return None
 
 
@@ -14416,7 +14433,7 @@ async def remove_my_passkey(
 ):
     """Remove one of the caller's passkeys, under the account.second_factor step-up. Refused (409) when it is the
     last passkey of an account whose role must hold one, or the last factor of an account whose policy requires
-    one or that signs in only through a provider. Sessions stay: a passkey is a way in, not a session."""
+    one, that signs in only through a provider, or that the administration on demand admits. Sessions stay: a passkey is a way in, not a session."""
     _passkey_refuse_temp(current_user)
     row = _passkey_of(db, current_user.id, passkey_id)
     refusal = _passkey_last_factor_refusal(db, current_user, row)
@@ -16169,7 +16186,8 @@ async def admin_reset_second_factor(
     user's sessions, and notify them. If MFA is in effect for that account they re-enroll at the next
     login via forced enrollment. Guard: an admin may not reset their OWN factor while mfa_mode is
     'required' and they are the only enrolled admin — that would strip the last enrolled admin's
-    factor through this route."""
+    factor through this route — nor at all where the administration is served on demand
+    (admin_run.must_keep_its_authenticator)."""
     from app.core import second_factor_policy as pol
     target = db.query(User).filter(User.id == user_id).first()
     if not target:
@@ -16193,6 +16211,11 @@ async def admin_reset_second_factor(
             raise HTTPException(status_code=409, detail=(
                 "Your role must hold a passkey, and a reset would retire yours. Ask another administrator to "
                 "reset your second factor, or add another passkey and remove this one."))
+        from app.core import admin_run
+        if admin_run.must_keep_its_authenticator(db, target):
+            # The same rule as turning it off under Your account: after a reset the password alone would set another
+            # authenticator up at the administration. Another administrator, or the host, resets a lost one.
+            raise HTTPException(status_code=409, detail=AUTHENTICATOR_RESET_IS_ANOTHERS)
     # Someone else's second factor: a credential change, so the second one within 14 days waits for
     # another administrator (app/core/credential_changes.py). The reset itself (enrollment and
     # recovery codes removed, sessions ended, set-up asked for at the next sign-in) is

@@ -74,7 +74,7 @@ An authenticator app's seed.
 - Row: the enrolment's `second_factor_enrollments.id`, which stays the same from enrolment to confirmation.
 - While the app is changed for another, the new seed is in no store: the browser holds it, sealed with what the
   change is bound to (the account, its session, the app replaced and the end), until a code of the new app is
-  confirmed. Row there: the account's `users.id`.
+  confirmed. The account is named inside it, and checked when it comes back.
 - Sealed by `enroll_totp`, `_sealed_authenticator_change` and `confirm_authenticator_change` in
   `app/api/api_server.py`.
 - Opened by `confirm_totp` and `_open_authenticator_change` in `app/api/api_server.py` and by `_verify_totp` in

@@ -375,7 +375,7 @@ whose right is in force, an auditor whose right is suspended, before its end, wh
 run's temporary administrators; anyone else is refused as a wrong password is, and so is a temporary credential.
 Sign in there with your password and a code from your authenticator app, or a recovery code, whatever the sign-in
 settings ask at the web address. An account with no authenticator app sets one up at that sign-in, and from then on
-cannot turn it off, at either address: **Change authenticator app**, under your account, replaces it. A passkey works
+cannot remove it, at either address: **Change authenticator app**, under your account, replaces it. A passkey works
 only at the address it was made at, and a sign-in through a provider returns to the web address, so neither is
 taken there. Put three kinds of account right at the web address first: one whose only second factor is a passkey
 (add an authenticator app), one with no password of its own, and one whose role must hold a passkey and whose time

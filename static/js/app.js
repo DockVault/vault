@@ -3411,7 +3411,7 @@ function renderEnrollmentWizard(box, opts) {
             if (!resp.ok) {
                 const e = await resp.json().catch(() => ({}));
                 status.className = 'alert alert-error mt-sm';
-                status.textContent = said(e, 'Could not start enrollment.');
+                status.textContent = said(e, changing ? 'Could not start the change.' : 'Could not start enrollment.');
                 // The way back: the sign-in form for a held sign-in, the two-factor block under Your account.
                 const back = _el('a', 'mt-md', preAuthToken ? '← Back to sign in' : '← Back'); back.href = '#';
                 back.setAttribute('role', 'button'); back.style.display = 'block';
@@ -3443,7 +3443,14 @@ function renderEnrollmentWizard(box, opts) {
         if (opts.why) box.appendChild(_el('p', 'text-secondary text-sm mb-md sf-set-up-again', opts.why));
         if (changing) {
             box.appendChild(_el('p', 'text-secondary text-sm mb-md',
-                'Scan it with the new app, then enter the code that app shows. Until then the app you have keeps working.'));
+                'Scan it with the new app, then enter the code that app shows. Until then the app you have keeps working. '
+                + 'Entering it signs you out everywhere else.'));
+            if (opts.endsAuditorRight) {
+                const ends = _el('div', 'alert alert-warning mb-md', 'It also ends your auditor right, which is bound to '
+                    + 'the app you have. An administrator has to give it to you again.');
+                ends.id = 'us-2fa-ends-right';
+                box.appendChild(ends);
+            }
         }
         if (d.qr_svg) {
             // Server-rendered SVG shown as a CSP-safe data: image (img-src allows data:). Drawn about 260 px wide on
@@ -9794,7 +9801,7 @@ async function renderAccount2FA() {
         if (st.method === 'totp') {
             const change = _el('button', 'btn btn-secondary btn-sm', 'Change authenticator app');
             row.appendChild(change);
-            change.addEventListener('click', () => account2FAChange(body));
+            change.addEventListener('click', () => account2FAChange(body, st));
         }
         body.appendChild(row);
         const msg = _el('div', 'mt-sm'); body.appendChild(msg);
@@ -9862,10 +9869,10 @@ function account2FASetup(body) {
     pw.focus();
 }
 
-function account2FAChange(body) {
+function account2FAChange(body, st) {
     const wiz = _el('div');
     body.replaceChildren(wiz);
-    renderEnrollmentWizard(wiz, { token: authToken, change: true, onComplete: renderAccount2FA });
+    renderEnrollmentWizard(wiz, { token: authToken, change: true, endsAuditorRight: !!(st && st.auditor_right_ends), onComplete: renderAccount2FA });
 }
 
 // How many usable passkeys the account holds, from GET /users/me/second-factor (0 while passkeys are turned off, and
