@@ -271,6 +271,37 @@ def test_files_of_one_name_sent_at_once_to_someone_new_all_arrive(people):
     assert got == {b"part 0", b"part 1", b"part 2"}
 
 
+def test_a_temporary_credential_lists_shared_without_learning_who_sent_the_files(people, admin):
+    """A temporary credential acts for its owner and reaches their main vault, but learns nothing of their chats:
+    the Shared listing gives it the files and not who sent them, when, or from which conversation."""
+    ada, ada_u = people("Ada")
+    me = _ok(admin.get("/users/me"))
+    cid = _start(ada, me["id"])["id"]
+    vault = ada.create_vault(name=unique("src"))
+    fid = _upload(ada, vault["id"], "terms.txt", b"the terms we agreed\n")
+    msg = _send(ada, cid, "the terms", files=[{"vault_id": vault["id"], "file_id": fid}])
+    seen = _wait_delivered(admin, cid, msg["id"])
+    where = _ok(admin.get(f"/chat/attachments/{seen['files'][0]['id']}"))["attachment"]
+    main = _ok(admin.get("/vaults/default"))
+    params = {"folder_id": main["shared_folder_id"]}
+    mine = _ok(admin.get(f"/vaults/{main['vault_id']}/files", params=params))
+    assert [i for i in mine["items"] if i["id"] == where["file_id"]][0]["shared_from"]["sender_id"] == ada_u["id"]
+
+    made = admin.post("/auth/temp-credentials", json={"validity_minutes": 30, "note": unique("shared")})
+    assert made.status_code == 200, made.text
+    cred = made.json()
+    sess = ApiClient(BASE_URL)
+    sess.login(cred["temp_username"], cred["credential"])
+    try:
+        listed = _ok(sess.get(f"/vaults/{main['vault_id']}/files", params=params))
+        row = [i for i in listed["items"] if i["id"] == where["file_id"]][0]
+        assert row["shared_from"] is None, row["shared_from"]
+        assert cid not in str(listed)
+    finally:
+        admin.post(f"/temp-creds/{cred['temp_username']}/delete")
+    ada.delete_vault(vault["id"])
+
+
 def test_a_vaults_password_is_asked_and_too_many_files_refused(people):
     ada, _ = people("Ada")
     bob, bob_u = people("Bob")

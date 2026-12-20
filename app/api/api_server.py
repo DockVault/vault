@@ -25525,9 +25525,11 @@ async def list_vault_files(
 
         # The fixed folder of a main vault (Shared), and who sent each file the caller received
         # into it (app/core/default_vault.py, app/core/chat.py): two queries over the listed rows alone.
+        # Who sent a file, and from which conversation, goes only to the person themselves: a temporary
+        # credential acts for its owner but learns nothing of their chats, as it learns no uploader's name.
         from app.core import default_vault as _default_vault
         _fixed = {} if is_zk else _default_vault.system_roles(db, [f.id for f in folders])
-        _received = {} if is_zk else _shared_from(db, current_user, [f.id for f in files])
+        _received = {} if is_zk or not _show_actor else _shared_from(db, current_user, [f.id for f in files])
 
         # Add folders
         for folder in folders:
