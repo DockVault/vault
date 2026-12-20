@@ -251,6 +251,47 @@ def test_a_group_someone_is_back_in_is_covered_for_the_earlier_time_too(db, peop
     assert rows == {(team.id, added.seq - 1, out.seq), (team.id, back.seq, None)}
 
 
+def test_a_line_that_names_someone_after_they_left_does_not_put_them_back(db, people):  # noqa: F811
+    """Olga starts a group call, leaves the group while it goes on, and the call's line, which says she started it, is
+    written once it ends. She comes back later and leaves again: a case on her chats covers her two times in the
+    group, not what was said before she first came or while she was out."""
+    from app.core import group_calls
+    team = _talk(db, people.otto)
+    chat._system(db, team, people.otto, "created", title="Deal team")
+    _say(db, team, people.otto, "before olga")
+    added = chat._system(db, team, people.otto, "added", targets=[people.olga.id])
+    gone = chat._system(db, team, people.olga, "left")
+    chat._system(db, team, people.olga, group_calls.LINE_EVENT, call={"kind": "audio", "seconds": 60, "people": 2})
+    _say(db, team, people.otto, "while she was out")
+    back = chat._system(db, team, people.otto, "added", targets=[people.olga.id])
+    out = chat._system(db, team, people.otto, "removed", targets=[people.olga.id])
+    db.commit()
+    case = _approve(db, _ask(db, people.uma, _chats(people.olga) + _vaults(people.v1)), people.carl)
+    rows = {(r.conversation_id, r.from_seq, r.to_seq) for r in db.query(m.ComplianceCaseChat).filter_by(case_id=case.id)}
+    assert rows == {(team.id, added.seq - 1, gone.seq), (team.id, back.seq - 1, out.seq)}
+
+
+def test_a_room_handed_over_puts_in_it_who_it_went_to_from_then_and_not_the_administrator(db, people):  # noqa: F811
+    """An administrator who is in no room hands one over to olga, who was not in it, and is added to it later
+    themselves. Each is covered in General from when they came, not from its start; the person who made the room, and
+    is handed it again, from its start."""
+    room = _room(db, [people.otto])
+    general = _talk(db, room=room, title="General")
+    general.created_by = people.otto.id
+    _say(db, general, people.otto, "before either of them")
+    handed = chat._system(db, general, people.uma, "room_handed_over", targets=[people.olga.id])
+    chat._system(db, general, people.uma, "room_handed_over", targets=[people.otto.id])
+    _say(db, general, people.otto, "before the administrator came")
+    added = chat._system(db, general, people.olga, "added", targets=[people.uma.id])
+    ends = {who.id: chat._system(db, general, who, "left").seq for who in (people.uma, people.olga, people.otto)}
+    db.commit()
+    found = cch._stints(db, [people.uma.id, people.olga.id, people.otto.id])
+    assert {who: parts[general.id] for who, parts in found.items()} == {
+        str(people.uma.id): [(added.seq - 1, ends[people.uma.id])],
+        str(people.olga.id): [(handed.seq - 1, ends[people.olga.id])],
+        str(people.otto.id): [(0, ends[people.otto.id])]}
+
+
 # --------------------------------------------------------------------------- reading
 
 @pytest.fixture

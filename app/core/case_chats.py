@@ -292,13 +292,16 @@ def _stints(db, people, *, conversations=None) -> dict:
     """{person id (str): {conversation: [(from, to), ...]}}: each time each of ``people`` was in a group (or a room's
     channel), read from the lines the server writes there (app/core/chat.py _system). A time in it starts at the line
     that added them (so the messages after it), or at the group's start for someone in it from when it was made (no
-    line adds them); it ends at the line saying they left or were removed. A person who only read is covered as one
-    who wrote. A time with no line ending it is the person's present place, which their membership gives (_places).
+    line adds them); it ends at the line saying they left or were removed. A line that only names someone who is not in
+    the group (a call they started before they left, a room an administrator handed over) begins none. A person who
+    only read is covered as one who wrote. A time with no line ending it is the person's present place, which their
+    membership gives (_places).
     Every group's lines are read once for all ``people``; with ``conversations``, only those groups'."""
     from app.core import chat
     from app.core.models import ChatConversation, ChatMessage
     wanted = {str(p) for p in people}
-    rows = (db.query(ChatMessage.id, ChatMessage.conversation_id, ChatMessage.seq, ChatMessage.enc_body)
+    rows = (db.query(ChatMessage.id, ChatMessage.conversation_id, ChatMessage.seq, ChatMessage.enc_body,
+                     ChatConversation.created_by)
             .join(ChatConversation, ChatConversation.id == ChatMessage.conversation_id)
             .filter(ChatConversation.kind == chat.GROUP, ChatMessage.kind == "system")
             .order_by(ChatMessage.conversation_id, ChatMessage.seq))
@@ -306,7 +309,7 @@ def _stints(db, people, *, conversations=None) -> dict:
         rows = rows.filter(ChatMessage.conversation_id.in_(list(conversations)))
     out: dict = {}
     since: dict = {}                       # (person, conversation) -> where their present time in it starts
-    for mid, conv, seq, enc in rows.yield_per(1000):
+    for mid, conv, seq, enc, maker in rows.yield_per(1000):
         raw = chat.unseal(mid, enc, "body")
         try:
             body = json.loads(raw) if raw else None
@@ -318,12 +321,20 @@ def _stints(db, people, *, conversations=None) -> dict:
         targets = {str(t.get("id") if isinstance(t, dict) else t) for t in body.get("targets") or []}
         for person in wanted & (targets | {actor}):
             key = (person, conv)
+            before = conv in out.get(person, {})       # they left it once already
             if event == "added" and person in targets:
                 since.setdefault(key, int(seq) - 1)
+            elif event == "room_handed_over":
+                # The administrator who hands a room over is not in it. Who it goes to is in it from this line, unless
+                # they were in it already: added by a line of its own (since has it), or its maker, whom no line adds.
+                if person in targets:
+                    since.setdefault(key, 0 if str(maker) == person and not before else int(seq) - 1)
             elif (event == "left" and person == actor) or (event == "removed" and person in targets):
                 out.setdefault(person, {}).setdefault(conv, []).append((since.pop(key, 0), int(seq)))
-            else:
+            elif not before:
                 since.setdefault(key, 0)   # they act in it, so they were in it from its start
+            # Else the line names someone who left (a group call they started, which ended after they went): being
+            # back in it takes a line that adds them.
     return out
 
 
