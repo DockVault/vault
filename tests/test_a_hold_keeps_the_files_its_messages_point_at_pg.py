@@ -747,16 +747,20 @@ def test_the_databases_refusal_after_the_question_gives_the_same_answers(held, m
     from app.core import rooms as R
     w = held
     deck, terms, case = _referenced(w)
-    real, asked = hold_refusals.vault_keeping, []
+    real, real_meanwhile, refused = hold_refusals.vault_keeping, R._held_meanwhile, []
 
-    def not_yet(db, vault_id, now=None):
-        asked.append(vault_id)
-        return None if len(asked) == 1 else real(db, vault_id, now)
+    def not_yet(db, vault_id, now=None):                # every question sees nothing, until the database refuses
+        return real(db, vault_id, now) if refused else None
+
+    def meanwhile(db, me, ids):
+        refused.append(ids)
+        return real_meanwhile(db, me, ids)
     monkeypatch.setattr(hold_refusals, "vault_keeping", not_yet)
+    monkeypatch.setattr(R, "_held_meanwhile", meanwhile)
     with w.factory() as db:
         assert _refused(R.delete_channel, db, _me(db, w.ada), w.rid, w.cid) == (409, R.ROOM_KEPT)
     assert (_vault_live(w, w.cvault), _live(w, deck), _kept(w, deck)) == (1, 1, None)
-    assert _recorded(w) == [(case, str(w.cvault))]
+    assert _recorded(w) == [(case, str(w.cvault))] and refused == [[w.cvault]]
     with w.factory() as db:
         R.close(db, _me(db, w.ada), w.rid)
     monkeypatch.setattr(R, "_held", lambda db, room, vaults: None)

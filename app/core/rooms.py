@@ -1453,8 +1453,16 @@ def _delete_vault_rows(db, me, vaults) -> list:
 def _refuse_while_held(db, me, room, going) -> None:
     """A room a legal hold keeps (_held) keeps each of its vaults and channels as well as itself: deleting one is
     refused as erasing the room is, with the same answer (_kept_answer), recorded the same way (_erase_refused).
-    ``going``: the vaults the deletion takes, whose own holds _delete_vault_rows then answers (_vault_answer)."""
+    ``going``: the vaults the deletion takes. One that a hold keeps itself is answered first, as its own (_vault_answer),
+    and recorded under the cases that keep that vault, with it; then the room."""
+    from app.core import hold_refusals
     from app.core.models import Vault
+    for vault in sorted(going, key=lambda v: str(v.id)):
+        keeping = hold_refusals.vault_keeping(db, vault.id)
+        if keeping is not None:
+            answer = _vault_answer(db, me, vault.id, keeping)
+            hold_refusals.record(db, me, hold_refusals.VAULT, keeping, vault_id=vault.id)
+            raise RoomError(409, answer)
     gone = {v.id for v in going}
     others = [v for v in db.query(Vault).filter(Vault.room_id == room.id).order_by(Vault.id).all()
               if v.id not in gone]
