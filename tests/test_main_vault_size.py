@@ -219,9 +219,10 @@ def test_an_ended_links_vault_is_set_to_what_it_holds_and_its_open_uploads_and_a
 
 
 def test_each_vault_the_fit_makes_smaller_is_recorded_under_the_person_as_made_automatically(people, monkeypatch):
-    """The ended link's vault and the main vault, made smaller: one audit row each, naming the vault, its owner, its
-    size and the owner's grant before and after, and why (its name is kept or not as the recording level for names
-    says, which its own tests pin). The live link's vault, left as it is, has none."""
+    """The ended link's vault and the main vault, made smaller: one audit row each, recorded under the person, naming
+    the vault, its owner, its size and the owner's grant before and after, and why (its name is kept or not as the
+    recording level for names says, which its own tests pin). The live link's vault, left as it is, has none.
+    Mutation: the rows written by no one, caught."""
     main, (ended, live) = _made_while_counted(people, monkeypatch, links=2)
     ended_vault = uuid.UUID(ended["vault_id"])
     _update(people.w, "receivers", uuid.UUID(ended["id"]), revoked=True)
@@ -229,6 +230,7 @@ def test_each_vault_the_fit_makes_smaller_is_recorded_under_the_person_as_made_a
     rows = {r["resource_id"]: r for r in _rows(people.w, "audit_logs", action=default_vault.FITTED_ACTION)}
     assert set(rows) == {str(ended_vault), str(main)}
     assert all(r["status"] == "success" and r["resource_type"] == "vault" for r in rows.values())
+    assert [r["user_id"] for r in rows.values()] == [people.mia, people.mia]
     link_row, main_row = rows[str(ended_vault)]["details"], rows[str(main)]["details"]
     assert link_row["owner_id"] == str(people.mia) and link_row["reason"] == default_vault.FITTED_REASON
     assert (link_row["old"], link_row["new"], link_row["previous_bytes"], link_row["granted_bytes"]) == (MIB, 1, MIB, 1)
