@@ -606,16 +606,18 @@ def test_under_the_personal_profile_a_share_or_a_public_link_keeps_an_emptied_va
 def _in_use(p, vault, what, whose=None):
     """Something in use that reaches the vault: ``what`` is "device grant" (a device with a live grant to sync it) or
     "temporary credential" (a live one named for it), of ``whose`` (mia, the vault's owner, unless another is named).
-    Returns the ways it ends, by name."""
+    Returns the ways it ends, by name: among them its owner's account deactivated, which signs it in nowhere."""
     now = datetime.utcnow()
     whose = whose or p.id
+    deactivated = {"owner deactivated": lambda: _change(p.w, "users", whose, is_active=False)}
     if what == "device grant":
         device = _insert(p.w, "devices", user_id=whose, label="Laptop", secret_hash=uuid.uuid4().hex, epoch=1,
                          is_active=True, suspended=False)
         grant = _insert(p.w, "device_grants", device_id=device, vault_id=vault, is_active=True)
         return {"grant revoked": lambda: _change(p.w, "device_grants", grant, is_active=False),
                 "device revoked": lambda: _change(p.w, "devices", device, is_active=False),
-                "device expired": lambda: _change(p.w, "devices", device, expires_at=now - timedelta(minutes=1))}
+                "device expired": lambda: _change(p.w, "devices", device, expires_at=now - timedelta(minutes=1)),
+                **deactivated}
     assert what == "temporary credential"
     credential = _insert(p.w, "temporary_credentials", user_id=whose, temp_username=f"t-{uuid.uuid4().hex[:12]}",
                          credential_hash="x", expires_at=now + timedelta(days=1),
@@ -626,12 +628,14 @@ def _in_use(p, vault, what, whose=None):
     return {"credential revoked": lambda: _change(p.w, "temporary_credentials", credential, is_active=False),
             "credential expired": lambda: _change(p.w, "temporary_credentials", credential,
                                                   expires_at=now - timedelta(minutes=1)),
-            "credential finished": lambda: _change(p.w, "temporary_credentials", credential, slot_released_at=now)}
+            "credential finished": lambda: _change(p.w, "temporary_credentials", credential, slot_released_at=now),
+            **deactivated}
 
 
 _ENDINGS = [("device grant", "grant revoked"), ("device grant", "device revoked"), ("device grant", "device expired"),
-            ("temporary credential", "credential revoked"), ("temporary credential", "credential expired"),
-            ("temporary credential", "credential finished")]
+            ("device grant", "owner deactivated"), ("temporary credential", "credential revoked"),
+            ("temporary credential", "credential expired"), ("temporary credential", "credential finished"),
+            ("temporary credential", "owner deactivated")]
 
 
 def _kept_while_in_use(p, monkeypatch, what, ending):
@@ -651,8 +655,9 @@ def test_under_the_personal_profile_a_device_grant_or_a_temporary_credential_in_
     """A live grant of a device of the vault's owner to sync it, or a live temporary credential of the owner's named
     for it, keeps an ended link's emptied vault, at the revoke and at the sweep; once it has ended (the grant or the
     device revoked, the device expired; the credential revoked, expired, or its connection finished: its slot
-    released), the vault goes at the sweep's next run. Mutations: neither asked: the vault goes at the revoke, caught;
-    a credential whose connection has finished still counted: the vault stays, caught."""
+    released; either's owner deactivated), the vault goes at the sweep's next run. Mutations: neither asked: the vault
+    goes at the revoke, caught; a credential whose connection has finished still counted: the vault stays, caught; the
+    owner's account not asked: the vault stays, caught."""
     _kept_while_in_use(mia, monkeypatch, what, ending)
 
 
@@ -660,7 +665,8 @@ def test_under_the_personal_profile_a_device_grant_or_a_temporary_credential_in_
 def test_on_the_standard_profile_a_device_grant_or_a_temporary_credential_in_use_keeps_an_emptied_vault(
         people, monkeypatch, what, ending):  # noqa: F811 -- the fixture imported above
     """As under the personal profile. Mutations: neither asked: the vault goes at the revoke, caught; a credential
-    whose connection has finished still counted: the vault stays, caught."""
+    whose connection has finished still counted: the vault stays, caught; the owner's account not asked: the vault
+    stays, caught."""
     _kept_while_in_use(_standard(people, monkeypatch), monkeypatch, what, ending)
 
 

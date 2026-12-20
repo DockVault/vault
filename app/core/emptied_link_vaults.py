@@ -34,7 +34,8 @@ share or a public link still reaches (one active and not expired, one neither re
 default_vault.adoptable reads them); a vault something of its owner's in use still reaches: a live grant of one of
 the owner's devices to sync it (the grant not revoked, its device neither revoked nor expired; a suspended one
 counts) or a live temporary credential of the owner's named for it (not revoked, not expired, its connection not
-finished); a vault a legal hold keeps anything of (kept_tables.vault_keeps, and the database refuses its deletion
+finished), while the owner's account is active (a deactivated account's device or credential signs in nowhere); a
+vault a legal hold keeps anything of (kept_tables.vault_keeps, and the database refuses its deletion
 too). These hold on every profile. Once that share, link, grant or credential has ended, the vault goes at the
 sweep's next run, and the row with it. Another person's grant or credential keeps nothing: a former member's, left
 when their membership ended, would otherwise keep the vault for good (a device has no expiry unless one is set); it
@@ -127,21 +128,25 @@ def _used_by_no_device_or_credential(vault_column, now: datetime) -> tuple:
     sync it that is live (the grant not revoked, its device neither revoked nor past its expiry; a suspended device,
     which its owner may restore, still counts), and no temporary credential of the owner's named for it that is live
     (not revoked and not expired, as default_vault.adoptable reads them, and its connection not finished:
-    slot_released_at, app/core/temp_cred_slot.py). Another person's grant or credential keeps nothing: a former
-    member's, left when their membership ended, would keep the vault for good, a device having no expiry unless one is
-    set. The owner is read from the vault's row, under an alias of its own, so a query that names ``vaults`` itself
-    is not correlated with it."""
+    slot_released_at, app/core/temp_cred_slot.py), while the owner's account is active: neither a device nor a
+    temporary credential of a deactivated account signs in (app/services/auth_service.py). Another person's grant or
+    credential keeps nothing: a former member's, left when their membership ended, would keep the vault for good, a
+    device having no expiry unless one is set. The owner is read from the vault's row, and their account from theirs,
+    each under an alias of its own, so a query that names ``vaults`` or ``users`` itself is not correlated with
+    them."""
     from sqlalchemy import exists, or_
     from sqlalchemy.orm import aliased
-    from app.core.models import Device, DeviceGrant, TemporaryCredential, TempCredentialVaultAccess, Vault
+    from app.core.models import Device, DeviceGrant, TemporaryCredential, TempCredentialVaultAccess, User, Vault
     kept = aliased(Vault)
+    holder = aliased(User)
+    owner_active = (kept.id == vault_column, holder.id == kept.owner_id, holder.is_active.is_(True))
     return (~exists().where(DeviceGrant.vault_id == vault_column, DeviceGrant.is_active.is_(True),
-                            Device.id == DeviceGrant.device_id, kept.id == vault_column,
+                            Device.id == DeviceGrant.device_id, *owner_active,
                             Device.user_id == kept.owner_id, Device.is_active.is_(True),
                             or_(Device.expires_at.is_(None), Device.expires_at > now)),
             ~exists().where(TempCredentialVaultAccess.vault_id == vault_column,
                             TemporaryCredential.id == TempCredentialVaultAccess.temp_credential_id,
-                            kept.id == vault_column, TemporaryCredential.user_id == kept.owner_id,
+                            *owner_active, TemporaryCredential.user_id == kept.owner_id,
                             TemporaryCredential.is_active.is_(True), TemporaryCredential.expires_at > now,
                             TemporaryCredential.slot_released_at.is_(None)))
 

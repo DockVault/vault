@@ -740,8 +740,8 @@ legal hold keeps anything of is never deleted (the database refuses it too), nor
 or a public link (neither revoked nor expired) still reaches, nor, on every profile, one something of its owner's
 in use still reaches: a grant of one of the owner's devices to sync it (the grant not revoked, its device neither
 revoked nor expired; a suspended device counts) or a temporary credential of the owner's named for it (not revoked,
-not expired, its connection not finished: `slot_released_at` empty). Another person's grant or credential keeps
-nothing: a former member's, left when their membership ended, would keep the vault for good, since a device has no
+not expired, its connection not finished: `slot_released_at` empty), while the owner's account is active: a
+deactivated account's device or credential signs in nowhere. Another person's grant or credential keeps nothing: a former member's, left when their membership ended, would keep the vault for good, since a device has no
 expiry unless one is set. Once the owner's have ended the vault goes at the sweep's next run; the favourites and
 last-viewed times people kept of it go with it, and so do the ended shares and links and every grant and scope still
 naming it, as the audit row counts. And nothing is deleted without the setting (the
