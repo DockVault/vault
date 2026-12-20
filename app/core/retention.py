@@ -313,12 +313,14 @@ class Pass:
         db.add(AuditLogger(db).build_row(action="retention_pruned", status="success", resource_type="table",
                                          resource_id=job, details=details))
 
-    def delete_in_batches(self, model, conditions, time_column, *, waits: Optional[Callable] = None) -> JobResult:
+    def delete_in_batches(self, model, conditions, time_column, *, waits: Optional[Callable] = None,
+                          reason: Optional[str] = None) -> JobResult:
         """Delete the rows of ``model`` meeting ``conditions``, oldest first, one batch per transaction,
         while the pass has time, each batch's record written in that batch's transaction. Rows another
         transaction holds are skipped, not waited for. ``waits(db, now)``, when given, is asked first in each
         batch's transaction: a reason it gives (a legal hold, an open case: person_erase.rule_waits) ends the
-        job with nothing more deleted."""
+        job with nothing more deleted. ``reason``, when given, is what a row a hold keeps records of why it went
+        (kept_tables.mark_deletes), in each batch's transaction."""
         result = JobResult()
         id_column = model.__mapper__.primary_key[0]
         while self.time_left():
@@ -333,6 +335,9 @@ class Pass:
                         .limit(self.batch_rows).with_for_update(skip_locked=True).all())
                 batch = JobResult()
                 if rows:
+                    if reason is not None:
+                        from app.core import kept_tables
+                        kept_tables.mark_deletes(db, reason)
                     db.query(model).filter(id_column.in_([r[0] for r in rows])).delete(
                         synchronize_session=False)
                     times = [r[1] for r in rows if r[1] is not None]

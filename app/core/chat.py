@@ -2110,7 +2110,7 @@ def nudge(user_ids, conversation_id, kind: str, *, seq: Optional[int] = None, ac
 
 def prune_messages(p, *, model=None):
     """Messages older than chat_retention_days; nothing while it is 0 (keep them), nor while the audit chain cannot
-    give it."""
+    give it. What a hold keeps of them records that they expired, not that someone deleted them."""
     from app.core import retention
     from app.core import settings_registry as registry
     from app.core.models import ChatMessage
@@ -2122,7 +2122,8 @@ def prune_messages(p, *, model=None):
     if not days:
         return retention.JobResult()
     cut = p.now - timedelta(days=days)
-    return p.delete_in_batches(model, retention.deletable(model, p.now, model.created_at < cut), model.created_at)
+    return p.delete_in_batches(model, retention.deletable(model, p.now, model.created_at < cut), model.created_at,
+                               reason="expired")
 
 
 def _iso(when) -> Optional[str]:

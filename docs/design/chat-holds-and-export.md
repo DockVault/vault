@@ -66,6 +66,9 @@ tables themselves, enabled always, which the start installs and checks:
 | a deleted conversation and its title | `held_chat_conversations` |
 | a person's place in a conversation (who was in it, from when until when) | `held_chat_members` |
 
+Every copy records why the row went: a message the retention setting removed is kept as expired, by the system, and one a
+person deleted as deleted, so the record tells a policy's expiry from a person's deletion.
+
 Every copy is made in the deleting transaction, before the row goes, so a cascade cannot empty a child first. The texts
 stay sealed exactly as they were: the key is derived from the message's own id, which the copy keeps. A hold being placed
 and a message being deleted at the same moment are put in order by the conversation's row: the approval locks it, and

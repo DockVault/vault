@@ -279,6 +279,27 @@ def test_a_group_call_leaves_a_line_the_hold_keeps_past_the_retention(engine, db
     assert line["removed_at"] is not None                                # read from what the hold kept
 
 
+def test_what_the_chats_retention_deletes_under_a_hold_is_kept_as_expired(engine, db, held, monkeypatch):
+    """A message the chat's retention deletes in a held conversation is kept as expired, by the system, and one a
+    person deletes as deleted: the record tells a policy's expiry from a person's deletion. Mutation: a retention
+    that does not say why it deletes: caught."""
+    from datetime import timedelta
+    from app.core import chat, chat_settings as cs, retention
+    olga, bob, conv, _case_ = held
+    old = _say(db, conv, bob, "old words")
+    gone = _say(db, conv, olga, "taken back")
+    db.execute(text("UPDATE chat_messages SET created_at = :t WHERE id = :m"),
+               {"t": datetime.utcnow() - timedelta(days=40), "m": old.id})
+    db.commit()
+    db.execute(text("DELETE FROM chat_messages WHERE id = :m"), {"m": gone.id})
+    db.commit()
+    monkeypatch.setattr(cs, "retention_days", lambda: 30)
+    chat.prune_messages(retention.Pass(sessionmaker(bind=engine, expire_on_commit=False), batch_rows=100))
+    assert db.execute(text("SELECT count(*) FROM chat_messages WHERE id = :m"), {"m": old.id}).scalar() == 0
+    kept = {r["id"]: (r["kept_reason"], r["kept_by"]) for r in _all(db, "held_chat_messages", conv)}
+    assert kept == {old.id: ("expired", "system"), gone.id: ("deleted", None)}, kept
+
+
 def _parts(db, case, conv):
     return sorted((r.from_seq, r.to_seq) for r in db.query(m.ComplianceCaseChat).filter_by(
         case_id=case.id, conversation_id=conv.id).populate_existing())
