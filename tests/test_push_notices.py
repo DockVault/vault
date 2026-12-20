@@ -172,6 +172,12 @@ def _device(w, who, *, session=None, second_factor=False, until=None, kept_until
     return browser, sid, token
 
 
+def _said(w) -> str:
+    """What the notices sent said, as one text; not the devices' addresses, which are random and may hold any letters
+    (a name looked for in them could be found by chance)."""
+    return json.dumps([sent[1] for sent in w.sent])
+
+
 def _devices(w, who=None):
     rows = _rows(w, "push_subscriptions", **({"user_id": who} if who is not None else {}))
     return sorted(r["endpoint"] for r in rows)
@@ -210,7 +216,7 @@ def test_a_message_notifies_the_other_members_never_the_writer_nor_who_muted_it_
     for who in (w.bob, w.dee):
         assert _to(w, devices[who]) == [{"v": 1, "kind": "message", "title": "ada", "body": "New message in a group",
                                          "tag": f"chat-{w.gid}", "url": f"/#chat={w.gid}", "ring": False}]
-    assert "secret" not in json.dumps(w.sent) and "Team" not in json.dumps(w.sent)
+    assert "secret" not in _said(w) and "Team" not in _said(w)
     assert {(t, u) for _e, _n, t, u in w.sent} == {(pn.TTL_MESSAGE, "normal")}
 
 
@@ -249,7 +255,7 @@ def test_names_hidden_leave_out_who_on_every_device_of_the_person(push):
     for browser in (one, two):
         (notice,) = _to(w, browser)
         assert (notice["title"], notice["body"]) == (BRAND, "New message")
-    assert "ada" not in json.dumps(w.sent)
+    assert "ada" not in _said(w)
 
 
 def test_hiding_names_is_the_persons_choice_with_or_without_devices(push):
@@ -313,7 +319,7 @@ def test_a_secure_rooms_notice_names_nothing_and_its_calls_ring_nobody(push):
         {"v": 1, "kind": "group_missed", "title": BRAND, "body": "Missed call in a secure room", "tag": "room-call",
          "url": "/", "ring": False},
     ]
-    assert str(w.gid) not in json.dumps(w.sent) and "ada" not in json.dumps(w.sent)
+    assert str(w.gid) not in _said(w) and "ada" not in _said(w)
 
 
 def test_a_room_that_asks_for_a_second_factor_notifies_only_devices_signed_in_with_one(push):
