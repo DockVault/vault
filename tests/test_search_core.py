@@ -431,6 +431,47 @@ def test_the_chats_people_search_reads_off_the_event_loop(box, limits, monkeypat
     assert limits.loop_thread not in threads
 
 
+def test_text_past_the_longest_searched_is_ignored_not_refused(box, monkeypatch):
+    """Through the whole app: a text longer than MAX_TEXT is searched for its first MAX_TEXT characters, as the
+    search says, not refused. Mutation: the query's length bounded again: caught (422)."""
+    from fastapi import Depends
+    from test_contacts import _asgi
+    from app.api import api_server as api
+    from app.api import user_management_api as um
+    w = box
+
+    async def at_once(started):
+        return None
+    monkeypatch.setattr(rl.rate_limiter, "check_rate_limit", lambda *a, **k: (True, 1, 0))   # the middleware's too
+    monkeypatch.setattr(C, "answer_no_sooner", at_once)
+    seen = []
+    real = chat.search_people
+    monkeypatch.setattr(chat, "search_people", lambda db, me, text, *a, **k: seen.append(text) or real(db, me, text))
+
+    def db_dep():
+        s = w.factory()
+        try:
+            yield s
+        finally:
+            s.close()
+
+    def user_dep(db=Depends(api.get_db)):
+        return db.get(m.User, w.ada)
+    deps = (api.get_current_user, um.get_current_user)
+    api.app.dependency_overrides[api.get_db] = db_dep
+    for dep in deps:
+        api.app.dependency_overrides[dep] = user_dep
+    try:
+        long = "bo" + "x" * (S.MAX_TEXT + 100)
+        status, _headers, body, _took = _asgi("GET", "/search", b"", b"q=" + long.encode())
+    finally:
+        api.app.dependency_overrides.pop(api.get_db, None)
+        for dep in deps:
+            api.app.dependency_overrides.pop(dep, None)
+    assert status == 200, body
+    assert seen == [long[:S.MAX_TEXT]]
+
+
 def test_a_search_writes_nothing_to_the_audit_log(box, limits):
     w = box
     _channel(w, w.rid, w.ada, "Plans", people=[w.bob])

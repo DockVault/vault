@@ -27,7 +27,7 @@ UNAVAILABLE = "Search is temporarily unavailable."
 
 
 @router.get("/search")
-async def search(request: Request, q: str = Query("", max_length=search_core.MAX_TEXT),
+async def search(request: Request, q: str = Query(""),
                  current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """What the caller may find for ``q``: ``{"people": [{"id", "username", "contact"}], "channels": [{"id",
     "room_id", "title", "room", "internal_only", "closed"}], "people_limited": bool}``. People as the chat's people
@@ -46,7 +46,8 @@ async def search(request: Request, q: str = Query("", max_length=search_core.MAX
             if exc.status_code != 503:
                 raise
             raise HTTPException(status_code=503, detail=UNAVAILABLE, headers=exc.headers) from None
-        text = (q or "").strip()
+        # The longest text searched is MAX_TEXT characters: the rest is ignored, not refused.
+        text = (q or "").strip()[:search_core.MAX_TEXT]
         people = []
         limited = False
         if search_core.people_refusal(current_user) is None and search_core.people_would_look(db, text):
