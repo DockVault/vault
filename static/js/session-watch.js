@@ -36,6 +36,7 @@
     let refusal = null;              // a renewal in a call refused: { token, sentence } (callRefused)
     let quietTries = 0;              // renewals in a call tried again after a failure, this warning (callFailed)
     let endTimer = null;             // the session's end, kept apart from the warning's timer (armEnd)
+    let hangUpTimer = null;          // after a refusal in a call: ends the call just before the session (callRefused)
     let closingOurselves = false;    // the dialog is being hidden by this module, not by the person
     let armedFor = null;             // the token whose own arming is in force (its tail); null once anything
                                      // else armed: a correction from the server applies only while it is
@@ -214,7 +215,8 @@
         if (timer) clearTimeout(timer);
         if (ticker) clearInterval(ticker);
         if (endTimer) clearTimeout(endTimer);
-        timer = ticker = endTimer = null;
+        if (hangUpTimer) clearTimeout(hangUpTimer);
+        timer = ticker = endTimer = hangUpTimer = null;
         deadline = null;
         armedFor = null;
         if (!(opts && opts.keepKind)) {
@@ -240,6 +242,24 @@
             } catch (_) {}
             showCallNotice(at ? `Your sign-in ends at ${at}: ${sentence}` : sentence);
             armEnd();
+            if (hangUpTimer) clearTimeout(hangUpTimer);
+            hangUpTimer = setTimeout(() => hangUpBeforeTheEnd(token),
+                                     Math.max(0, deadline - Date.now() - HANG_UP_BEFORE_MS));
+        }
+    }
+
+    // A few seconds before a refused session ends, its call is ended while the token still works. Ended by the
+    // sign-out itself, its end (or its leave) would go with a token that has run out and be refused, and the other
+    // side would be left on a call nobody is in until it went silent. The session itself still ends at its end.
+    const HANG_UP_BEFORE_MS = 5000;
+    function hangUpBeforeTheEnd(token) {
+        hangUpTimer = null;
+        if (!refusal || refusal.token !== token || authToken !== token) return;
+        hideCallNotice();
+        for (const calls of [window.Calls, window.GroupCalls]) {
+            try {
+                if (calls && typeof calls.reset === 'function') calls.reset();
+            } catch (_) { /* the sign-out ends it at the latest */ }
         }
     }
 

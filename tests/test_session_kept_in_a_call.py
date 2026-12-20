@@ -147,8 +147,9 @@ SECOND_FACTOR = "Signing in now needs your second factor; sign in again."
 @pytest.mark.parametrize("detail", [LIMIT, SECOND_FACTOR])
 def test_a_renewal_refused_in_a_call_lets_the_session_run_to_its_end_and_says_why(detail):
     """A 403 to the renewal in a call: no sign-out at the warning point, no dialog; a notice over the call says when
-    the sign-in ends and the server's reason; the session's own end is armed, and there the warning's check (the
-    server refusing the token that ran out) signs out with that reason, not as a session nobody chose to keep."""
+    the sign-in ends and the server's reason; the call is ended five seconds before the end, while the token still
+    works; the session's own end is armed, and there the warning's check (the server refusing the token that ran
+    out) signs out with that reason, not as a session nobody chose to keep."""
     out = _run(f"""
 window.Calls = spy('Calls', calls(true, true));
 route = () => Promise.resolve(answer(403, {{ detail: {detail!r} }}));
@@ -158,22 +159,32 @@ const atWarningPoint = {{ shown: shown(), logouts, held: authToken === mine, ext
                           notice: !elementFor('session-call-notice').hidden,
                           text: elementFor('session-call-notice-text').textContent,
                           want: 'Your sign-in ends at ' + end + ': ' + {detail!r},
-                          ends: timers.filter((t) => t.ms > 55000 && t.ms <= 61000).length }};
-// The session's own end: the server refuses the token that ran out.
+                          ends: timers.filter((t) => t.ms > 57000 && t.ms <= 61000).length,
+                          hangUps: timers.filter((t) => t.ms > 50000 && t.ms <= 57000).length }};
+// Five seconds before the end the call is ended, while the token still works; nothing else yet.
 const realNow = Date.now;
+const endTimer = timers.filter((t) => t.ms > 57000 && t.ms <= 61000)[0];
+const hangUp = timers.filter((t) => t.ms > 50000 && t.ms <= 57000)[0];
+reads.length = 0;
+Date.now = () => realNow() + 56500;
+if (hangUp) hangUp.fn();
+await settle();
+const beforeTheEnd = {{ reset: reads.includes('Calls.reset'), logouts, held: authToken === mine,
+                        notice: !elementFor('session-call-notice').hidden }};
+// The session's own end: the server refuses the token that ran out.
 Date.now = () => realNow() + 61500;
 route = () => Promise.resolve(answer(401, {{ detail: 'Invalid authentication credentials' }}));
-const endTimer = timers.filter((t) => t.ms > 55000 && t.ms <= 61000)[0];
 timers.length = 0;
 if (endTimer) endTimer.fn();
 await settle();
-out({{ atWarningPoint, atEnd: {{ logouts, note: note(), notice: !elementFor('session-call-notice').hidden,
+out({{ atWarningPoint, beforeTheEnd, atEnd: {{ logouts, note: note(), notice: !elementFor('session-call-notice').hidden,
        asked: sent.filter((s) => s.url.endsWith('/users/me')).length }} }});
 """)
     w = out["atWarningPoint"]
     assert w["text"] == w["want"], w
-    assert {k: w[k] for k in ("shown", "logouts", "held", "extends", "notice", "ends")} == {
-        "shown": False, "logouts": 0, "held": True, "extends": 1, "notice": True, "ends": 1}, w
+    assert {k: w[k] for k in ("shown", "logouts", "held", "extends", "notice", "ends", "hangUps")} == {
+        "shown": False, "logouts": 0, "held": True, "extends": 1, "notice": True, "ends": 1, "hangUps": 1}, w
+    assert out["beforeTheEnd"] == {"reset": True, "logouts": 0, "held": True, "notice": False}, out["beforeTheEnd"]
     assert out["atEnd"] == {"logouts": 1, "note": detail, "notice": False, "asked": 1}, out["atEnd"]
 
 

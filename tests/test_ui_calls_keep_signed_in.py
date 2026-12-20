@@ -12,10 +12,13 @@ point comes at once; the renewal itself is the server's own.
     next word that it is still in the call is taken with the new token; once the others have left (and a short grace
     for a connection set up again has passed), a call of one keeps nobody signed in: the dialog opens;
   * in a call, the renewal refused for the sign-in's limit: no sign-out at the warning point and no dialog; a notice
-    over the call says when the sign-in ends and why, the call carries on, and at the session's own end the tab is
-    signed out with that reason on its sign-in screen (the call ending with it, on the other side too).
+    over the call says when the sign-in ends and why, and the call carries on; a few seconds before the session's own
+    end the call is ended while the token still works (the vault takes the end, and the other side closes at once,
+    though every request of the session is refused from the end on); at the end the tab is signed out with that
+    reason on its sign-in screen.
 """
 import re
+import time
 
 import pytest
 import requests
@@ -155,18 +158,34 @@ def test_a_refusal_in_a_call_lets_the_call_carry_on_to_the_sessions_end(media_br
     assert still_old(a) and _stored(a) == old and _me(old) == 200
     assert a.evaluate("() => window.Calls.connected() && window.Calls._state.call.pc.connectionState") == "connected"
     assert b.evaluate("() => window.Calls._state.call.pc.connectionState") == "connected"
-    # The session runs to its own end. Just before it the call still goes on; at it, the vault refuses the token that
-    # ran out (said here, as the token itself lasts longer than a test).
-    a.wait_for_function("() => SessionWatch.remaining() <= 5", timeout=70000, polling=500)
+    # The session runs to its own end. From that moment the vault refuses every request of the session, the call's
+    # end too (said here, as the token itself lasts longer than a test). Eight seconds before it the call still goes on.
+    a.wait_for_function("() => SessionWatch.remaining() <= 8", timeout=70000, polling=250)
+    dead_at = time.monotonic() + a.evaluate("() => (SessionWatch.remaining() || 0)")
     assert still_old(a) and a.evaluate("() => window.Calls.connected()")
     expect(notice).to_be_visible()
-    a.route("**/users/me", lambda route: route.fulfill(
-        status=401, content_type="application/json", body='{"detail": "Invalid authentication credentials"}')
-        if route.request.method == "GET" else route.continue_())
+
+    def refused_from_the_end(route):
+        if time.monotonic() >= dead_at - 0.5:
+            route.fulfill(status=401, content_type="application/json",
+                          body='{"detail": "Invalid authentication credentials"}')
+        else:
+            route.continue_()
+
+    a.route("**/users/me", refused_from_the_end)
+    a.route("**/chat/calls/*/end", refused_from_the_end)
+    # The call is ended a few seconds before the end, while the token still works: the vault takes it, and bob's side
+    # closes at once rather than waiting for the call to go silent.
+    with a.expect_response(lambda r: "/chat/calls/" in r.url and r.url.endswith("/end"), timeout=20000) as ended:
+        pass
+    assert ended.value.status == 200, ended.value.status
+    assert time.monotonic() < dead_at
+    expect(b.locator(".call-stage")).to_have_count(0, timeout=5000)
+    expect(notice).to_be_hidden()
+    assert still_old(a)
     wait_replaced(a, timeout=20000)
-    # Signed out with the vault's reason, not as a session nobody chose to keep; the call ended with it.
+    # At the end, signed out with the vault's reason, not as a session nobody chose to keep.
     expect_reason(a, LIMIT)
-    expect(b.locator(".call-stage")).to_have_count(0, timeout=15000)
 
 
 @pytest.fixture
