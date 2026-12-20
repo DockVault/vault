@@ -70,17 +70,17 @@ global.apiRequest = async (path, options) => {
 };
 const out = (value) => console.log(JSON.stringify(value));
 const TAG = { id: 't1', name: 'Drop' };
-const owner = async (policy, main, status) => {
+const owner = async (policy, main, status, goes) => {
     state._receiverPolicy = undefined; _receiverPolicyAsking = null; _rcMainVault = main || null;
     confirmed.length = 0;
     answers = { 'GET /receiver-policy': policy, 'GET /receivers': { receivers: [] } };
-    await revokeReceiver('link-1', status);
+    await revokeReceiver('link-1', status, goes);
     return confirmed.slice();
 };
-const admin = async (settings, status) => {
+const admin = async (settings, status, goes) => {
     currentSettings = {}; confirmed.length = 0;
     answers = { 'GET /settings': settings };
-    await adminRevokeReceiver('link-1', status);
+    await adminRevokeReceiver('link-1', status, goes);
     return confirmed.slice();
 };
 const MAIN = { available: true, vault_id: 'main-1' };
@@ -150,22 +150,36 @@ def test_revoking_a_link_that_had_ended_already_says_it_changes_nothing_for_its_
     """A link that had expired or been used up ended then: revoking it leaves its files' deadlines and its vault as
     they are (the server's side: tests/test_emptied_upload_link_vaults.py). Where days are kept, both confirmations
     say so, and the owner's offers no Move to my vault to keep them; a live or paused link's still says the days.
-    Without the days, an ended link's says what it always said. Mutation: the status ignored, caught."""
+    Without the days, an ended link's says what it always said. An ended link given the days (the list's
+    vault_goes_when_empty) says too that its vault goes once nothing is left in it, as the server then does; one not
+    given them, or a list that does not say, says nothing of its vault. A live link's says it whatever the list says:
+    revoking it gives it the days. Mutations: the status ignored, caught; the list's mark ignored, caught."""
     got = page_node(r"""
 const seen = {};
 const policy = { enabled: true, tags: [TAG], keep_days_after_close: 10 };
 for (const status of ['expired', 'exhausted', 'active', 'paused', undefined]) {
     seen['owner_' + status] = await owner(policy, MAIN, status);
     seen['admin_' + status] = await admin({ receiver_keep_days_after_close: 10 }, status);
+    for (const goes of [true, false]) {
+        seen['owner_' + status + '_' + goes] = await owner(policy, MAIN, status, goes);
+        seen['admin_' + status + '_' + goes] = await admin({ receiver_keep_days_after_close: 10 }, status, goes);
+    }
 }
-seen.owner_not_kept = await owner({ enabled: true, tags: [TAG], keep_days_after_close: null }, MAIN, 'expired');
-seen.admin_not_kept = await admin({ receiver_keep_days_after_close: null }, 'exhausted');
+seen.owner_not_kept = await owner({ enabled: true, tags: [TAG], keep_days_after_close: null }, MAIN, 'expired', true);
+seen.admin_not_kept = await admin({ receiver_keep_days_after_close: null }, 'exhausted', true);
 out(seen);
 """)
     ended = ASKED + "It has ended already, so revoking it changes nothing for the files it received."
     for status in ("expired", "exhausted"):
-        assert got["owner_" + status] == [ended], status
-        assert got["admin_" + status] == [ended], status
+        for said in ("", "_false"):
+            assert got["owner_" + status + said] == [ended], status + said
+            assert got["admin_" + status + said] == [ended], status + said
+        assert got["owner_" + status + "_true"] == [ended + GOES], status
+        assert got["admin_" + status + "_true"] == [ended + GOES], status
+    for status in ("active", "paused", "undefined"):
+        for said in ("_true", "_false"):
+            assert got["owner_" + status + said] == got["owner_" + status], status + said
+            assert got["admin_" + status + said] == got["admin_" + status], status + said
     for status in ("active", "paused", "undefined"):
         assert got["owner_" + status] == [ASKED + "The files it received are kept 10 days from now, then deleted. "
                                           "You are reminded 3 days and 1 day before." + GOES
@@ -177,11 +191,15 @@ out(seen);
 
 def test_every_revoke_button_passes_the_links_status():
     """The list's Revoke (the owner's and the administration's) and the Move dialog's End the link each pass the
-    link's status, which the confirmation reads; one left out would say the days for a link that had ended."""
+    link's status and whether its vault goes once emptied (vault_goes_when_empty, said by both lists), which the
+    confirmation reads; one left out would say the days for a link that had ended, or leave out what its vault
+    does."""
     js = APP_JS.read_text(encoding="utf-8")
     calls = re.findall(r"\b(?:revokeReceiver|adminRevokeReceiver)\(([^)]*)\)", js)
-    sites = [c for c in calls if c.strip() not in ("id", "id, status")]
-    assert sorted(sites) == sorted(["r.id, r.status", "r.id, out.status", "r.id, r.status"]), sites
+    sites = [c for c in calls if c.strip() not in ("id", "id, status", "id, status, goes")]
+    goes = "r.vault_goes_when_empty"
+    assert sorted(sites) == sorted([f"r.id, r.status, {goes}", f"r.id, out.status, {goes}",
+                                    f"r.id, r.status, {goes}"]), sites
 
 
 @pytest.mark.parametrize("entitled", [True, False])

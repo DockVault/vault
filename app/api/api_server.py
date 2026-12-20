@@ -19704,11 +19704,17 @@ def _receiver_public_dict(r, tag=None, stored_bytes=None, files_in_vault=None, m
         # Where the deployment keeps what a link received a number of days after it ends
         # (receiver_keep_days_after_close): that number, which no link changes; None otherwise.
         "kept_days_after_close": keep_days,
+        # Whether, once the link has ended, its vault goes, and the link with it, as soon as nothing is left in it
+        # (app/core/emptied_link_vaults.py): where the days above are kept and the link was given them
+        # (receivers.keep_days_applied). Revoking a live link gives it them (upload_link_deadlines.ended); one that had
+        # ended already keeps what it had, so the revoke's confirmation says what this says. False when the caller
+        # did not say the days.
+        "vault_goes_when_empty": bool(keep_days) and r.keep_days_applied is True,
     }
 
 
-def _receiver_admin_dict(r, tag, owner) -> dict:
-    d = _receiver_public_dict(r, tag)
+def _receiver_admin_dict(r, tag, owner, keep_days=None) -> dict:
+    d = _receiver_public_dict(r, tag, keep_days=keep_days)
     d["owner_id"] = str(r.owner_id)
     d["owner"] = (getattr(owner, "username", None) or getattr(owner, "email", None)) if owner else None
     return d
@@ -20484,7 +20490,9 @@ async def admin_list_receivers(
     page: Optional[Page] = Depends(page_of),
 ):
     """List ALL receivers across every user (interactive-admin) so an admin can audit and revoke them.
-    Newest first, capped; each row carries owner/vault/tag/status/counters (NEVER a token).
+    Newest first, capped; each row carries owner/vault/tag/status/counters (NEVER a token), the days the deployment
+    keeps what a link received after it ends and whether the link's vault then goes once emptied
+    (_receiver_public_dict: kept_days_after_close, vault_goes_when_empty), which the revoke's confirmation says.
     With ``limit`` a page of them, newest first (app/core/paging.py): ``total`` is then how many there are in
     all, ``capped`` false, ``skip`` and ``limit`` added, and ``page_active_count`` (the active rows of the page) in
     place of ``active_count``."""
@@ -20497,7 +20505,8 @@ async def admin_list_receivers(
     tags = {t.id: t for t in db.query(ReceiverTag).filter(ReceiverTag.id.in_(tag_ids)).all()} if tag_ids else {}
     owners = {u.id: u for u in db.query(User).filter(User.id.in_(owner_ids)).all()} if owner_ids else {}
     active = sum(1 for r in rows if _receiver_status(r) == "active")
-    listed = [_receiver_admin_dict(r, tags.get(r.tag_id), owners.get(r.owner_id)) for r in rows]
+    keep_days = receiver_policy.keep_days_after_close(_global_settings_blob(db))
+    listed = [_receiver_admin_dict(r, tags.get(r.tag_id), owners.get(r.owner_id), keep_days) for r in rows]
     if page is not None:
         return paging.envelope("receivers", listed, total, page, page_active_count=active, capped=False)
     return {"receivers": listed, "active_count": active, "total": len(rows), "capped": len(rows) >= _CAP}

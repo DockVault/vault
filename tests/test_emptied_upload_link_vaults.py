@@ -338,6 +338,36 @@ def _change(w, table, row_id, **values):
         c.execute(t.update().where(t.c.id == row_id).values(**values))
 
 
+def _listed(p, link_id):
+    """The link's row in its owner's list (GET /receivers) and in the administration's (GET /admin/receivers), the real
+    routes."""
+    with p.w.factory() as db:
+        own = run_coroutine(_raw(api.list_receivers)(current_user=db.get(m.User, p.id), db=db))
+        every = run_coroutine(_raw(api.admin_list_receivers)(current_user=db.get(m.User, p.ada), db=db, page=None))
+    return ([r for r in own["receivers"] if r["id"] == str(link_id)][0],
+            [r for r in every["receivers"] if r["id"] == str(link_id)][0])
+
+
+def test_both_lists_say_whether_a_links_vault_goes_once_emptied(people, monkeypatch):  # noqa: F811
+    """vault_goes_when_empty, in the owner's list and the administration's: true for a link given the days kept after
+    it ends (receivers.keep_days_applied) where they are kept, false for one not given them, and false for every link
+    once no days are kept: what an ended link's emptied vault does (the tests above), which the revoke's confirmation
+    says (tests/test_revoking_an_upload_link_says_when_its_files_go.py). Mutation: the field left out of a list, or
+    the mark not asked, caught."""
+    p = _standard(people, monkeypatch)
+    p.ada = people.ada
+    given, _vault = _link(p)
+    not_given, _other = _link(p)
+    _change(p.w, "receivers", not_given, keep_days_applied=None)
+    for row in _listed(p, given):
+        assert (row["vault_goes_when_empty"], row["kept_days_after_close"]) == (True, 7), row
+    for row in _listed(p, not_given):
+        assert row["vault_goes_when_empty"] is False, row
+    _settings(p.w, receiver_keep_days_after_close=None)
+    for row in _listed(p, given):
+        assert (row["vault_goes_when_empty"], row["kept_days_after_close"]) == (False, None), row
+
+
 def _drop(w, table, **where):
     t = w.md.tables[table]
     with w.engine.begin() as c:
