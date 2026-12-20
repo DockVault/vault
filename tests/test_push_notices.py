@@ -1833,11 +1833,13 @@ def test_stopping_the_lanes_sends_what_they_hold_and_waits_for_their_threads(lan
     assert not [t for t in threads if t.is_alive()]
 
 
-def test_stopping_the_lanes_sends_a_notice_put_aside_for_its_ring_and_puts_nothing_aside_from_then_on(lanes,
-                                                                                                         monkeypatch):
+def test_stopping_the_lanes_sends_a_notice_put_aside_for_its_ring_after_it_and_puts_nothing_aside_from_then_on(
+        lanes, monkeypatch):
     """stop() while a slow push service still takes an incoming call's notice and the missed call's waits aside for
-    it: the missed call goes before the calls lane's thread takes its stop mark, nothing is put aside once the lanes
-    are stopping (it would wait for a lane nobody reads), and the thread that held it ends with the lanes'."""
+    it: the missed call goes back on its lane before the calls lane's thread takes its stop mark, and still goes
+    after its ring (deliver waits for it as long as the missed call's own wait has left, here a minute), nothing is
+    put aside once the lanes are stopping (it would wait for a lane nobody reads), and the thread that held it ends
+    with the lanes'."""
     w = lanes
     monkeypatch.setattr(pn, "_held", {})
     monkeypatch.setattr(pn, "RING_WAIT_SECONDS", 60)
@@ -1845,6 +1847,16 @@ def test_stopping_the_lanes_sends_a_notice_put_aside_for_its_ring_and_puts_nothi
     order, ringing, gate = [], threading.Event(), threading.Event()
     call = str(uuid.uuid4())
     monkeypatch.setattr(wp, "send", _ring_held_by(gate, order, call, ringing, 60))
+    waits, waiting = [], threading.Event()
+    after_rings = pn._after_rings
+
+    def watched(call_id, seconds=None):
+        if call_id == call:
+            waits.append(seconds)
+            waiting.set()
+        return after_rings(call_id, seconds)
+
+    monkeypatch.setattr(pn, "_after_rings", watched)
     missed = pn.Job(pn.MISSED, str(w.cid), str(w.ada), (str(w.bob),), call_id=call)
     stopping = threading.Thread(target=pn.stop, name="test-stop", daemon=True)
     try:
@@ -1855,14 +1867,15 @@ def test_stopping_the_lanes_sends_a_notice_put_aside_for_its_ring_and_puts_nothi
         holder, lane = pn._held_thread, pn._lanes["calls"]
         assert holder is not None and holder.is_alive()
         stopping.start()
-        _wait_for(lambda: ("missed", f"call-{call}") in order, "stop() lost the missed call put aside", seconds=20)
-        assert ("ring", f"call-{call}") not in order          # the ring is still on its way
+        assert waiting.wait(20), "stop() lost the missed call put aside"
+        assert waits[0] is not None and waits[0] > 30, waits          # its own wait, not none
+        assert ("missed", f"call-{call}") not in order                  # the ring is still on its way
         assert not pn._hold(lane, missed), "a notice was put aside while the lanes were stopping"
         assert pn._held == {}
     finally:
         gate.set()
-    # stop() waits for the threads only until its own deadline: the ring's send is waited for here.
-    _wait_for(lambda: ("ring", f"call-{call}") in order, "the ring was lost", seconds=20)
+    _wait_for(lambda: ("missed", f"call-{call}") in order, "stop() lost the missed call put aside", seconds=20)
+    assert order.index(("ring", f"call-{call}")) < order.index(("missed", f"call-{call}"))
     stopping.join(30)
     assert not stopping.is_alive()
     assert not holder.is_alive(), "the thread that held the notice outlived stop()"

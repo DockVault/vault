@@ -1204,8 +1204,9 @@ def later(job: Job) -> None:
 
 def stop() -> None:
     """Stop this process's push workers (the tests' end): each lane's jobs are sent first, what waits aside for a
-    ring among them, then each thread takes the stop mark and returns, and so does the push-held thread; waits for
-    them, at most STOP_WAIT_SECONDS."""
+    ring among them (still after its ring: deliver waits for it as long as the job's own wait has left), then each
+    thread takes the stop mark and returns, and so does the push-held thread; waits for them, at most
+    STOP_WAIT_SECONDS."""
     global _stopping
     with _lanes_lock:
         lanes = dict(_lanes)
@@ -1213,11 +1214,12 @@ def stop() -> None:
         _lanes.clear()
         _lane_threads.clear()
     with _rings_lock:
-        # Nothing is put aside from now on; what waits for a ring goes now, before each thread's stop mark.
+        # Nothing is put aside from now on; what waits for a ring goes back on its lane now, before each thread's
+        # stop mark, with its own wait: deliver sends it once its ring has gone, or at that wait's end.
         _stopping = True
         for waiting in _held.values():
             for lane, job in waiting:
-                _back_on(lane, job._replace(wait_until=time.monotonic()))
+                _back_on(lane, job)
         _held.clear()
         holder = _held_thread
         _rings_lock.notify_all()
