@@ -1734,11 +1734,18 @@ def _audit_delivered(db, sender, facts: dict) -> None:
 
 
 def _still_sending(db, msg, sender, recipient_id) -> bool:
-    """Whether a copy of ``msg``'s file still goes to ``recipient_id``: the sender's account active and still allowed
-    to send files, and the recipient still in the conversation."""
+    """Whether a copy of ``msg``'s file still goes to ``recipient_id``, asked before the copy is written and again
+    after: files in messages and sharing still on for the vault, the sender's account active and still allowed to send
+    files (to download them, and a share type that admits them, as at Send), and the recipient's account active and
+    still in the conversation. So an administrator who turns sharing off stops the copies still waiting."""
     from app.core.endpoint_permissions import endpoint_permission_denial
-    from app.core.models import ChatMember
-    if not sender.is_active or endpoint_permission_denial(db, sender, "FILE_DOWNLOAD") is not None:
+    from app.core.models import ChatMember, User
+    if not cs.value(cs.ATTACHMENTS) or not _sharing_on(db):
+        return False
+    if (not sender.is_active or endpoint_permission_denial(db, sender, "FILE_DOWNLOAD") is not None
+            or not _may_share(db, sender)):
+        return False
+    if db.query(User.id).filter(User.id == recipient_id, User.is_active == True).first() is None:  # noqa: E712
         return False
     return db.query(ChatMember.user_id).filter(ChatMember.conversation_id == msg.conversation_id,
                                                ChatMember.user_id == recipient_id).first() is not None

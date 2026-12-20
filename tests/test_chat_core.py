@@ -671,8 +671,10 @@ def test_a_message_asks_for_a_bounded_number_of_copies(room, monkeypatch):
     assert status == 400 and "at most 5 copies" in detail
 
 
-def test_a_copy_goes_only_while_the_send_stands(room):
+def test_a_copy_goes_only_while_the_send_stands(room, monkeypatch):
     w = room
+    _files_on(w, monkeypatch)
+    w.set(ATTACHMENTS=True)
     gid = _group(w, w.ada, "Files", [w.bob, w.cy])
     mid = _say(w, w.ada, gid, "x")
     with _db(w) as db:
@@ -804,6 +806,34 @@ def test_a_main_vault_takes_no_copies_once_its_owner_may_not_have_one(room, monk
         status, detail = _status(chat.post, db, _me(db, w.ada), gid, "for the team", files=[(vid, fid)])
     assert (status, detail) == (403, "Files cannot be sent to everyone in this conversation: someone here has no "
                                      "main vault to receive files in.")
+
+
+def test_a_copy_stops_once_files_or_sharing_are_turned_off_or_either_side_may_no_longer(room, monkeypatch):
+    """What Send asks is asked of each copy again, before it is written and after: an administrator who turns files in
+    messages or sharing off, or keeps the sender from sharing, stops the copies still waiting, and a recipient whose
+    account was deactivated meanwhile gets none."""
+    w = room
+    _files_on(w, monkeypatch)
+    w.set(ATTACHMENTS=True)
+    gid = _group(w, w.ada, "Files", [w.bob, w.cy])
+    mid = _say(w, w.ada, gid, "x")
+
+    def going(who):
+        with _db(w) as db:
+            msg = db.query(m.ChatMessage).filter(m.ChatMessage.id == mid).one()
+            return chat._still_sending(db, msg, _me(db, w.ada), who)
+    assert going(w.bob) and going(w.cy)
+    w.set(ATTACHMENTS=False)
+    assert not going(w.bob)
+    w.set(ATTACHMENTS=True)
+    monkeypatch.setattr(chat, "_sharing_on", lambda db: False)
+    assert not going(w.bob)
+    monkeypatch.setattr(chat, "_sharing_on", lambda db: True)
+    monkeypatch.setattr(chat, "_may_share", lambda db, me: False)
+    assert not going(w.bob)
+    monkeypatch.setattr(chat, "_may_share", lambda db, me: True)
+    _deactivate(w, w.cy)
+    assert going(w.bob) and not going(w.cy)
 
 
 def test_delivery_runs_in_workers_of_its_own(monkeypatch):

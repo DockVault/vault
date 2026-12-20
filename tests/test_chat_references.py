@@ -619,6 +619,7 @@ def test_a_file_sent_in_a_chat_keeps_the_id_it_pointed_at_on_every_row(place, mo
         self.db.flush()
         return made
     monkeypatch.setattr(default_vault, "ensure", lambda db, user: target)
+    monkeypatch.setattr(chat, "_still_sending", lambda *a, **k: True)       # what the copy asks is asked elsewhere
     monkeypatch.setattr(VaultService, "_refuse_a_copy_without_room", lambda self, *a, **k: None)
     monkeypatch.setattr(VaultService, "open_download_stream", lambda self, *a, **k: Reader())
     monkeypatch.setattr(VaultService, "upload_file_streaming", lambda self, *a, **k: (None, Upload()))
