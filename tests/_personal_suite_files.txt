@@ -463,6 +463,7 @@ tests/test_upgrade_health_honesty.py
 tests/test_upgrade_schema_divergence.py
 tests/test_upload_completion_answers_others_live.py
 tests/test_upload_link_dialog.py
+tests/test_upload_link_personal_live.py
 tests/test_upload_object_id.py
 tests/test_upload_session_principal.py
 tests/test_value_removal_live.py
