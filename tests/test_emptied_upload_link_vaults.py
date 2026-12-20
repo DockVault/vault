@@ -148,16 +148,21 @@ def _past_its_deadline(p, file_id):
 def test_revoking_a_link_whose_vault_holds_nothing_deletes_the_vault_and_the_link(mia, by):
     link, vault = _link(mia)
     answer = _revoke(mia.w, mia.id, link) if by == "owner" else _admin_revoke(mia, link)
-    assert answer == {"ok": True, "id": str(link), "revoked": True, "vault_deleted": True}, answer
+    assert answer == {"ok": True, "id": str(link), "revoked": True, "vault_deleted": True, "ended_now": True}, answer
     _went(mia, link, vault, by=mia.id if by == "owner" else mia.ada)
     revoked = "receiver_revoke" if by == "owner" else "receiver_admin_revoke"
     assert [r["resource_id"] for r in _rows(mia.w, "audit_logs", action=revoked)] == [str(link)]
 
 
 def test_revoking_a_link_whose_vault_holds_a_file_keeps_both_until_the_file_goes(mia):
+    """The answer says the revoke ended the link (ended_now); revoked again, by its owner or an administrator, it
+    says it was ended already. Mutation: the answer not saying which, caught."""
     link, vault = _link(mia)
     held = _store(mia.w, vault, mia.id, KIB)
-    assert _revoke(mia.w, mia.id, link)["vault_deleted"] is False
+    answer = _revoke(mia.w, mia.id, link)
+    assert (answer["vault_deleted"], answer["ended_now"]) == (False, True), answer
+    for again in (_revoke(mia.w, mia.id, link), _admin_revoke(mia, link)):
+        assert (again["vault_deleted"], again["ended_now"]) == (False, False), again
     _kept(mia, link, vault)
     answer = _delete_file(mia, vault, held)
     assert answer["vault_deleted"] is True and answer["message"].endswith("deleted successfully"), answer
@@ -507,7 +512,7 @@ def test_revoking_a_link_that_had_ended_while_no_days_were_set_changes_nothing_o
         answer, action = _revoke(p.w, p.id, link), "receiver_revoke"
     else:
         answer, action = _admin_revoke(SimpleNamespace(w=p.w, ada=people.ada), link), "receiver_admin_revoke"
-    assert answer == {"ok": True, "id": str(link), "revoked": True, "vault_deleted": False}, answer
+    assert answer == {"ok": True, "id": str(link), "revoked": True, "vault_deleted": False, "ended_now": False}, answer
     assert _rows(p.w, "receivers", id=link)[0]["revoked"] is True
     assert _as_left(p, link, vault) == before, "the revocation gave a link that had ended the days"
     assert [r["resource_id"] for r in _rows(p.w, "audit_logs", action=action)] == [str(link)]

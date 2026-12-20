@@ -718,7 +718,8 @@ with the reminders; the owner's adds that Move to my vault keeps them, where the
 setting, that they stay in the link's vault). For a link that had ended already (by the status its list gives it)
 it says instead that revoking changes nothing for its files, and, where the link was given the days, that its vault
 goes once nothing is left in it: both lists say so for each link (`vault_goes_when_empty`, with
-`kept_days_after_close`). The personal profile also holds a person to 5 active links (`public_receiver_user_cap`).
+`kept_days_after_close`). The revoke's answer says whether it ended the link (`ended_now`); where the link had
+changed since the list was drawn (expired, or extended), the page then says what the revoke did. The personal profile also holds a person to 5 active links (`public_receiver_user_cap`).
 
 **An ended link's vault goes once nothing is left in it (from 0.40.0).** With `receiver_keep_days_after_close` set,
 the vault of a link that has ended (revoked, expired or used up; a paused link is live) is deleted at once, with its

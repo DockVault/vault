@@ -34,7 +34,8 @@ pytestmark = pytest.mark.unit
 ROOT = Path(__file__).resolve().parent.parent
 APP_JS = ROOT / "static" / "js" / "app.js"
 _FUNCTIONS = ("refreshReceiverAvailability", "_askReceiverPolicy", "_showReceiverCreateControl",
-              "_linkHadEnded", "_revokedFilesWords", "revokeReceiver", "adminRevokeReceiver", "settingsKnown",
+              "_linkHadEnded", "_revokedFilesWords", "_revokedSaid", "revokeReceiver", "adminRevokeReceiver",
+              "settingsKnown",
               "limitsFromHost")
 ASKED = "Revoke this upload link? It stops accepting uploads. "
 OWNERS_KEPT = "The files already received stay in its vault."
@@ -244,3 +245,50 @@ out(seen);
             "deleted, and the link with it."]
     assert got["owner_gone"] == gone and got["admin_gone"] == gone
     assert got["owner_kept"] == ["Upload link revoked"] and got["admin_kept"] == ["Upload link revoked"]
+
+
+def test_once_revoked_the_page_says_what_the_server_did_when_the_link_had_changed_since_the_list():
+    """The confirmation goes by the status the list had when it was drawn; the server decides from the link as it is
+    (ended_now in the revoke's answer). Where the two differ, and the days are kept, the page says what the server did:
+    a link listed as open that had ended meanwhile changed nothing for its files; one listed as ended that was extended
+    meanwhile has them kept the days from now. Where they agree, or no days are kept, it says what it always said.
+    Mutation: the answer's ended_now ignored, caught."""
+    got = page_node(r"""
+confirming = true;
+const seen = {};
+const run = async (keep, status, ended_now) => {
+    const answer = { ok: true, revoked: true, vault_deleted: false, ended_now: ended_now };
+    succeeded.length = 0;
+    state._receiverPolicy = undefined; _receiverPolicyAsking = null;
+    answers = { 'GET /receiver-policy': { enabled: true, tags: [TAG], keep_days_after_close: keep },
+                'GET /receivers': { receivers: [] }, 'POST /receivers/link-1/revoke': answer };
+    await revokeReceiver('link-1', status);
+    const owners = succeeded.slice();
+    succeeded.length = 0; currentSettings = {};
+    answers = { 'GET /settings': { receiver_keep_days_after_close: keep },
+                'POST /admin/receivers/link-1/revoke': answer };
+    await adminRevokeReceiver('link-1', status);
+    return [owners, succeeded.slice()];
+};
+for (const keep of [10, null]) {
+    for (const status of ['active', 'expired']) {
+        for (const ended of [true, false]) {
+            seen[keep + '_' + status + '_' + ended] = await run(keep, status, ended);
+        }
+    }
+}
+seen.older_server = await run(10, 'active', undefined);
+out(seen);
+""")
+    plain = ["Upload link revoked"]
+    had_ended = ["Upload link revoked. It had ended already, so nothing changed for the files it received."]
+    still_open = ["Upload link revoked. It was still open, so the files it received are kept 10 days from now, then "
+                  "deleted."]
+    assert got["10_active_false"] == [had_ended, had_ended]
+    assert got["10_expired_true"] == [still_open, still_open]
+    for agreed in ("10_active_true", "10_expired_false"):
+        assert got[agreed] == [plain, plain], agreed
+    for status in ("active", "expired"):
+        for ended in ("true", "false"):
+            assert got[f"null_{status}_{ended}"] == [plain, plain], (status, ended)
+    assert got["older_server"] == [plain, plain]

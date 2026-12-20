@@ -26937,6 +26937,23 @@ function _linkHadEnded(status) {
     return status === 'expired' || status === 'exhausted';
 }
 
+// What the page says once an upload link is revoked, by the server's answer: that the vault went with it
+// (vault_deleted); else, where the days are kept (``keep``), what the revoke did to its files when the server found
+// the link otherwise than the list had it (ended_now against ``status``, which the confirmation went by: the link
+// expired, or was extended, since the list was drawn).
+function _revokedSaid(out, keep, status) {
+    if (out && out.vault_deleted) return 'Upload link revoked. ' + LINK_VAULT_DELETED;
+    const days = Number(keep);
+    if (out && typeof out.ended_now === 'boolean' && Number.isFinite(days) && days > 0
+        && out.ended_now === _linkHadEnded(status)) {
+        return out.ended_now
+            ? 'Upload link revoked. It was still open, so the files it received are kept ' + days
+                + (days === 1 ? ' day' : ' days') + ' from now, then deleted.'
+            : 'Upload link revoked. It had ended already, so nothing changed for the files it received.';
+    }
+    return 'Upload link revoked';
+}
+
 async function revokeReceiver(id, status, goes) {
     if (!state._receiverPolicy) { await refreshReceiverAvailability(); }
     const keep = (state._receiverPolicy || {}).keep_days_after_close;
@@ -26949,7 +26966,7 @@ async function revokeReceiver(id, status, goes) {
     if (!ok) return;
     try {
         const out = await apiRequest('/receivers/' + id + '/revoke', { method: 'POST' });
-        showSuccess(out && out.vault_deleted ? 'Upload link revoked. ' + LINK_VAULT_DELETED : 'Upload link revoked');
+        showSuccess(_revokedSaid(out, keep, status));
         await loadMyReceivers();
     }
     catch (e) { showError((e && e.message) || 'Could not revoke the upload link'); }
@@ -27496,7 +27513,7 @@ async function adminRevokeReceiver(id, status, goes) {
     if (!ok) return;
     try {
         const out = await apiRequest('/admin/receivers/' + id + '/revoke', { method: 'POST' });
-        showSuccess(out && out.vault_deleted ? 'Upload link revoked. ' + LINK_VAULT_DELETED : 'Upload link revoked');
+        showSuccess(_revokedSaid(out, keep, status));
         await loadAdminReceivers();
     }
     catch (e) { showError((e && e.message) || 'Could not revoke the upload link'); }

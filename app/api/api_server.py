@@ -20253,7 +20253,8 @@ async def revoke_receiver(
     (upload_link_deadlines.ended), and its owner is reminded before (app/core/expiry_reminders.py); the web app's
     confirmation says so. A link that had ended already, expired or used up, is only marked revoked (_revoke_locked).
     There a link whose vault holds nothing goes, with its vault, at once (app/core/emptied_link_vaults.py;
-    ``vault_deleted`` says so), and so does one revoked again once its vault holds nothing.
+    ``vault_deleted`` says so), and so does one revoked again once its vault holds nothing. ``ended_now`` says whether
+    this revoke ended the link, or found it ended already.
 
     The link's vault's row and then the link's are locked before the link changes (upload_link_deadlines.lock_link),
     the order an upload finishing into the link takes them, and the link is read again under them; in a worker
@@ -20267,13 +20268,13 @@ async def revoke_receiver(
                                       Receiver.owner_id == current_user.id).first()
         if not r:
             raise HTTPException(status_code=404, detail="Upload link not found")
-        _revoke_locked(db, receiver_id, current_user, client_ip, action="receiver_revoke")
+        ended_now = _revoke_locked(db, receiver_id, current_user, client_ip, action="receiver_revoke")
         gone = emptied_link_vaults.remove_if_emptied(db, receiver_id, actor=current_user, ip_address=client_ip)
-        return {"ok": True, "id": str(receiver_id), "revoked": True, "vault_deleted": gone}
+        return {"ok": True, "id": str(receiver_id), "revoked": True, "vault_deleted": gone, "ended_now": ended_now}
     return await _in_a_worker_thread(db, _revoke)
 
 
-def _revoke_locked(db, receiver_id, actor, client_ip, action, *, details=None) -> None:
+def _revoke_locked(db, receiver_id, actor, client_ip, action, *, details=None) -> bool:
     """Revoke the upload link ``receiver_id`` under its vault's row and its own (upload_link_deadlines.lock_link), read
     again under them, and commit; where what a link received is kept a number of days after it ends, its files count
     them from now (upload_link_deadlines.ended). Recorded as ``action``. A link revoked meanwhile is left as it is; one
@@ -20283,14 +20284,18 @@ def _revoke_locked(db, receiver_id, actor, client_ip, action, *, details=None) -
     deletion of an ended link's emptied vault asks too), is only marked revoked: it ended then, not now. Its files
     keep their deadlines and its vault its expiry, and it is not marked as given the days (receivers.keep_days_applied)
     by this: a link that ended while none were set keeps its vault, emptied or not (app/core/emptied_link_vaults.py),
-    as it would had it never been revoked."""
+    as it would had it never been revoked.
+
+    Returns whether this revoke ended the link: true for a live one, false for one that had ended or been revoked
+    already. The answer says it (``ended_now``), as the page's confirmation went by the status the list had when it
+    was drawn, which the link may have left meanwhile (expired, or extended by its owner)."""
     keep = receiver_policy.keep_days_after_close(_global_settings_blob(db))
     r = upload_link_deadlines.lock_link(db, receiver_id)
     if r is None:
         raise HTTPException(status_code=404, detail="Upload link not found")
     if r.revoked:
         db.rollback()
-        return
+        return False
     now = datetime.utcnow()
     live = db.query(Receiver.id).filter(Receiver.id == r.id, *account_limits.live_link(now)).first() is not None
     r.revoked = True
@@ -20303,6 +20308,7 @@ def _revoke_locked(db, receiver_id, actor, client_ip, action, *, details=None) -
             details=details, ip_address=client_ip)
     except Exception:
         pass
+    return live
 
 
 @app.post("/receivers/{receiver_id}/move-to-main-vault")
@@ -20524,7 +20530,8 @@ async def admin_revoke_receiver(
     revoking ends it now, its files are deleted that many days from now (upload_link_deadlines.ended), and its owner
     is reminded before; the web app's confirmation says so. A link that had ended already, expired or used up, is
     only marked revoked (_revoke_locked). There a link whose vault holds nothing goes, with its vault, at once
-    (app/core/emptied_link_vaults.py; ``vault_deleted`` says so).
+    (app/core/emptied_link_vaults.py; ``vault_deleted`` says so). ``ended_now`` says whether this revoke ended the
+    link, or found it ended already.
 
     The link's vault's row and then the link's are locked before the link changes, as the owner's revoke does
     (_revoke_locked); in a worker thread, so a wait for them never holds the event loop."""
@@ -20534,10 +20541,10 @@ async def admin_revoke_receiver(
         r = db.query(Receiver).filter(Receiver.id == receiver_id).first()
         if not r:
             raise HTTPException(status_code=404, detail="Upload link not found")
-        _revoke_locked(db, receiver_id, current_user, client_ip, action="receiver_admin_revoke",
-                       details={"owner_id": str(r.owner_id)})
+        ended_now = _revoke_locked(db, receiver_id, current_user, client_ip, action="receiver_admin_revoke",
+                                   details={"owner_id": str(r.owner_id)})
         gone = emptied_link_vaults.remove_if_emptied(db, receiver_id, actor=current_user, ip_address=client_ip)
-        return {"ok": True, "id": str(receiver_id), "revoked": True, "vault_deleted": gone}
+        return {"ok": True, "id": str(receiver_id), "revoked": True, "vault_deleted": gone, "ended_now": ended_now}
     return await _in_a_worker_thread(db, _revoke)
 
 
