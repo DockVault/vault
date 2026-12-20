@@ -579,15 +579,20 @@ def test_the_reading_runs_off_the_event_loop(box, limits, monkeypatch):
 
 
 def test_the_chats_people_search_reads_off_the_event_loop(box, limits, monkeypatch):
-    """GET /chat/people reads as the search box does: off the event loop. Mutation: read on the loop: caught."""
+    """GET /chat/people reads as the search box does: off the event loop, the rules that say whether the lookup is
+    charged too (the deployment's discovery policy, read from the database under the directory reach). Mutations:
+    the search read on the loop; the charge's rules read on the loop: caught."""
     w = box
-    threads = []
-    real_people = chat.search_people
+    threads, rules = [], []
+    real_people, real_policy = chat.search_people, C.policy
     monkeypatch.setattr(chat, "search_people",
                         lambda *a, **k: threads.append(threading.get_ident()) or real_people(*a, **k))
+    monkeypatch.setattr(C, "policy", lambda *a, **k: rules.append(threading.get_ident()) or real_policy(*a, **k))
+    w.chat[cs.REACH] = cs.REACH_DIRECTORY
     assert _people_route(w, w.ada, "bo")["people"]
     assert len(threads) == 1 and limits.loop_thread is not None
     assert limits.loop_thread not in threads
+    assert rules and limits.loop_thread not in rules
 
 
 def test_text_past_the_longest_searched_is_ignored_not_refused(box, monkeypatch):

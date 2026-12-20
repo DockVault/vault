@@ -173,12 +173,13 @@ async def chat_people(request: Request, q: str = Query("", max_length=255),
     try:
         _ready(current_user)
         _charge(current_user, chat.SEARCH_LIMIT)
-        if search_core.charges_lookup(db, current_user, q):
+        # The reading runs off the event loop, as the search box's does: a slow directory holds up no other request.
+        # So does the reading of the rules that say whether the lookup is charged.
+        if await run_in_threadpool(search_core.charges_lookup, db, current_user, q):
             # A name typed is a lookup of a person: where it may find a stranger, charged to the caller's address
             # too, as the search box charges it.
             from app.api.api_server import _charge_lookup
             _charge_lookup(current_user, request)
-        # The reading runs off the event loop, as the search box's does: a slow directory holds up no other request.
         return {"people": await run_in_threadpool(chat.search_people, db, current_user, q)}
     finally:
         # Answered no sooner than the lookup's least time, found or not.
