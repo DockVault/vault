@@ -972,6 +972,10 @@ def test_a_call_that_ends_leaves_one_line_saying_who_started_it_when_how_long_an
     (line,) = mine
     assert line["actor"] == str(w.ada) and line["actor_name"] == _username(w, w.ada)
     assert line["call"]["kind"] == "audio" and line["call"]["people"] == 3
+    with _db(w) as db:                                                  # named in the line, not its sender
+        assert {r.sender_id for r in db.query(m.ChatMessage).filter(m.ChatMessage.conversation_id == w.gid,
+                                                                    m.ChatMessage.kind == "system")
+                if chat._system_body(r).get("event") == gc.LINE_EVENT} == {None}
     assert line["call"]["started_at"] == chat._iso(began)
     with _db(w) as db:
         call = db.get(m.ChatGroupCall, call_id)

@@ -277,7 +277,9 @@ def _sweep_why(db, call, now, *, end_empty: bool = True) -> tuple:
 def _end(db, call, at) -> None:
     """End ``call`` (its conversation's lock held, then its own) at ``at``, and write its line in the conversation:
     who started it, when, how long it went on and how many people took part. The line is a message of the
-    conversation, so a legal hold on it keeps the line after the retention deletes the call's own record."""
+    conversation, so a legal hold on it keeps the line after the retention deletes the call's own record. The starter
+    is named in the line only, not as its sender: the request that ends a call is often someone else's, and a line
+    sent as the starter would wait for their account's row while a deletion of that account waits for the call's."""
     from sqlalchemy import distinct, func
     from app.core.models import ChatConversation, ChatGroupCallParticipant as P, User
     call.state = ENDED
@@ -288,7 +290,7 @@ def _end(db, call, at) -> None:
     db.flush()
     people = db.query(func.count(distinct(P.user_id))).filter(P.call_id == call.id).scalar() or 0
     starter = db.get(User, call.started_by) if call.started_by is not None else None
-    chat._system(db, conv, starter, LINE_EVENT,
+    chat._system(db, conv, starter, LINE_EVENT, sent_by_actor=False,
                  call=dict(summary(call), people=int(people), started_at=chat._iso(call.created_at)))
 
 
