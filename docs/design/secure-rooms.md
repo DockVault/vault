@@ -33,8 +33,12 @@ the exact username (byte for byte), as the room's People page adds them, it is a
 contact of theirs. The page's "Add someone from this vault" asks the room's own lookup (`GET /rooms/{id}/people`), not
 the chat's, so it works with the chat off; it lists only people the caller may add and words its question by the
 discovery rule: under `prefix` the start of a username or address, under `exact_username` the exact username (or the
-start of a contact's), under `off` a contact; nothing typed lists the caller's contacts. A typed name is a lookup of a
-person, charged as the users lookup is. Every account that may not
+start of a contact's), under `off` a contact; nothing typed lists the caller's contacts. A typed name, and an add by
+username, is a lookup of a person, charged on the lookup's limits per account and per address as the users lookup is,
+but only once the caller is known to be an admin or manager of the room from the vault's own (a guest or a plain member
+spends nothing of an address's lookups, and a manager from outside adding by username is answered as for nobody), and
+only where it may find a stranger: not under discovery `off`, nor while sharing is bound to contacts (for someone
+without administrator power), nor for text too short to look up. Every account that may not
 be added gets one answer, whoever asks: nobody by that id, one switched off, someone out of reach, someone from
 outside the list does not let in. The room's admins and managers of the vault's own read the guests' addresses, and an
 address of the vault's own only as a vault's member list would show it to them.

@@ -87,14 +87,21 @@ def strangers_looked_up(db, me) -> bool:
     directory's rules while discovery is on and sharing is not bound to contacts (or ``me`` acts with administrator
     power, whom that rule does not bind). Under the contacts reach and under discovery off it answers contacts only:
     nobody else is looked up, so a whole office behind one address does not spend that address's lookups on it."""
-    from app.core import chat
     from app.core import chat_settings as cs
-    from app.core import contacts
     reach = cs.value(cs.REACH)
     if reach == cs.REACH_CONTACTS:
         return False
     if reach == cs.REACH_EVERYONE:
         return True
+    return directory_finds_strangers(db, me)
+
+
+def directory_finds_strangers(db, me) -> bool:
+    """Whether the deployment's discovery rules let ``me`` find someone who is not their contact: discovery is not
+    off, and sharing is not bound to contacts or ``me`` acts with administrator power. The chat's directory reach and
+    a secure room's own lookup (rooms.charges_lookup) both look people up under these rules."""
+    from app.core import chat
+    from app.core import contacts
     pol = contacts.policy(db)
     return pol.discovery != contacts.OFF and (not pol.contacts_only or chat._acts_as_admin(me))
 

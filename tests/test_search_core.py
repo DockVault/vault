@@ -426,6 +426,66 @@ def test_a_lookup_is_charged_only_where_the_chats_search_may_find_a_stranger(box
                     assert out["people"] == found, case
 
 
+def _room_routes(w, limits, who, text, *, ip="203.0.113.9"):
+    """The room's own people search for ``text`` and an add by the username ``text``, as ``who``: each one's answer
+    (its body, or the HTTPException it raised) and the lookup's charges it made."""
+    from app.api import rooms_router
+    out = []
+    for path in ("people", "members"):
+        request = Request({"type": "http", "method": "GET" if path == "people" else "POST",
+                           "path": f"/rooms/{w.rid}/{path}", "headers": [], "query_string": b"", "client": (ip, 5000)})
+        before = len(limits.calls)
+        with w.factory() as db:
+            try:
+                if path == "people":
+                    got = run_coroutine(rooms_router.people_to_add(str(w.rid), request, text, _signed(db, who), db))
+                else:
+                    got = rooms_router.add_member(str(w.rid), rooms_router.NewMember(username=text), request,
+                                                  _signed(db, who), db)
+            except HTTPException as exc:
+                got = exc
+        out.append((got, [c[0] for c in limits.calls[before:] if c[0].startswith("contact_lookup")]))
+    return out
+
+
+LOOKED_UP = ["contact_lookup_ip", "contact_lookup"]
+# (the policy's discovery, share_with_contacts_only, the room's search charged for one letter, for two; an add by name)
+ROOM_CHARGED = [(C.PREFIX, False, False, True, True), (C.EXACT, False, True, True, True), (C.OFF, False, False, False,
+                False), (C.PREFIX, True, False, False, False), (C.EXACT, True, False, False, False)]
+
+
+def test_a_rooms_lookup_is_charged_for_its_managers_only_and_where_a_stranger_may_be_found(box, limits, monkeypatch):
+    """A room's own people search and an add by username spend the lookup's limits per address and per account only
+    once the caller's place is known (an admin or manager of the room from the vault's own: a guest, a plain member,
+    someone not in the room spends nothing; a manager from outside adding by username is answered as for nobody and
+    spends nothing), and only where the room's lookup may find a stranger: not under discovery off, nor while sharing
+    is bound to contacts, nor for one character where prefix discovery needs two; whatever the chat's reach. Mutations:
+    the routes charged before the caller's place; charged for any text as before: caught."""
+    w = box
+    w.chat[cs.REACH] = cs.REACH_CONTACTS                               # the chat's reach does not decide it
+    real = C.policy
+    pol = {"discovery": C.PREFIX, "contacts_only": False}
+    monkeypatch.setattr(C, "policy", lambda db=None, **k: real(db, **k)._replace(**pol))
+    for mode, bound, one_letter, two_letters, by_name in ROOM_CHARGED:
+        pol.update(discovery=mode, contacts_only=bound)
+        for text, charged in (("n", one_letter), ("nobody-here", two_letters)):
+            (people, looked), (added, looked_by_name) = _room_routes(w, limits, w.ada, text)
+            case = (mode, bound, text)
+            assert isinstance(people, dict), case
+            assert looked == (LOOKED_UP if charged else []), case
+            assert isinstance(added, HTTPException) and added.status_code == 404, case
+            assert looked_by_name == (LOOKED_UP if by_name else []), case
+    pol.update(discovery=C.EXACT, contacts_only=False)                 # where the vault's own are charged
+    (people, looked), (added, looked_by_name) = _room_routes(w, limits, w.ada, "nobody-here")
+    assert looked == LOOKED_UP and looked_by_name == LOOKED_UP
+    for who, people_status, add_status in ((w.bob, 403, 403), (w.eve, 403, 404), (w.cy, 404, 404)):
+        (people, looked), (added, looked_by_name) = _room_routes(w, limits, who, "nobody-here")
+        assert (people.status_code, added.status_code) == (people_status, add_status), who
+        assert looked == [] and looked_by_name == [], who               # nothing of the address's lookups spent
+    (_people, _l), (added, _ln) = _room_routes(w, limits, w.eve, "nobody-here")
+    assert added.detail == R.NOBODY_TO_ADD
+
+
 def test_while_the_limiter_cannot_be_reached_the_route_answers_503_in_its_own_words(box, limits):
     limits.down = True
     out = _route(box, box.ada, "bo")

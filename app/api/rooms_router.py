@@ -358,13 +358,14 @@ def add_member(room_id: str, body: NewMember, request: Request, current_user: Us
                db: Session = Depends(get_db)):
     """Add an account to the room (its admins and managers, within the allow list and the guest maximums), by its id
     or by the exact username of one of the vault's own. A username is a lookup of a person: charged to the caller's
-    address and account first, as the users lookup is."""
+    address and account first, as the users lookup is, where it may find a stranger and once the caller's place in
+    the room is known (rooms.charges_lookup)."""
     _ready(current_user)
     _charge(current_user, rooms.CHANGE_LIMIT)
-    if body.username is not None:
-        from app.api.api_server import _charge_lookup
-        _charge_lookup(current_user, request)
     try:
+        if body.username is not None and rooms.charges_lookup(db, current_user, room_id, by_name=True):
+            from app.api.api_server import _charge_lookup
+            _charge_lookup(current_user, request)
         member = rooms.add_member(db, current_user, room_id, body.user_id, role=body.role, username=body.username)
     except rooms.RoomError as exc:
         _raise(exc)
@@ -380,18 +381,19 @@ async def people_to_add(room_id: str, request: Request, q: str = Query("", max_l
     """The vault's own people the caller, an admin or manager of the room from the vault's own, may add to it, by what
     they typed, under the deployment's discovery rules, whether or not the chat is on: ``{"people": [{"id",
     "username"}], "discovery"}`` (app/core/rooms.py, people_to_add). Charged on the rooms' lookup limit, and a text
-    typed to the caller's address and account too, as the users lookup is; read off the event loop, and answered no
-    sooner than the lookup's least time, found or not."""
+    looked up to the caller's address and account too, as the users lookup is, where it may find a stranger and once
+    the caller's place in the room is known (rooms.charges_lookup); read off the event loop, and answered no sooner
+    than the lookup's least time, found or not."""
     from starlette.concurrency import run_in_threadpool
     from app.core import contacts
     started = contacts.clock()
     try:
         _ready(current_user)
         _charge(current_user, rooms.PEOPLE_LIMIT)
-        if q.strip():
-            from app.api.api_server import _charge_lookup
-            _charge_lookup(current_user, request)
         try:
+            if await run_in_threadpool(rooms.charges_lookup, db, current_user, room_id, q):
+                from app.api.api_server import _charge_lookup
+                _charge_lookup(current_user, request)
             return await run_in_threadpool(rooms.people_to_add, db, current_user, room_id, q)
         except rooms.RoomError as exc:
             _raise(exc)

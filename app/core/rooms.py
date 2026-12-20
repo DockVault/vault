@@ -688,6 +688,31 @@ PEOPLE_LISTED = 20
 NOT_FOR_OUTSIDE = "Someone from outside adds people from outside of their own side only."
 
 
+def charges_lookup(db, me, room_id, text: str = "", *, by_name: bool = False) -> bool:
+    """Whether a lookup of a person through the room, its own people search for ``text`` (people_to_add) or an add by
+    username (``by_name``, add_member), is charged on the lookup's limits per account and per address. The caller's
+    place is checked first, with the answers the lookup and the add give (the room found, an admin or manager; from
+    outside, the lookup's refusal), so that a guest or a plain member spends nothing of an address's lookups; an add
+    by username from outside, answered as for nobody, is charged nothing. Then charged only where the lookup may find
+    a stranger (search.directory_finds_strangers), and for the people search only for text it looks up: typed, and
+    under prefix discovery at least contacts.MIN_PREFIX characters."""
+    from app.core import contacts
+    from app.core import search
+    _room, mine = find(db, me, room_id)
+    _need_manager(mine)
+    if is_external(me):
+        if by_name:
+            return False
+        raise RoomError(403, NOT_FOR_OUTSIDE)
+    if not by_name:
+        text = (text or "").strip()[:255]
+        if not text:
+            return False
+        if contacts.policy(db).discovery == contacts.PREFIX and len(text) < contacts.MIN_PREFIX:
+            return False
+    return search.directory_finds_strangers(db, me)
+
+
 def people_to_add(db, me, room_id, text: str = "", *, limit: int = PEOPLE_LISTED) -> dict:
     """The vault's own people an admin or manager of the vault's own may add to the room, by what they typed, under
     the deployment's discovery rules and not the chat's: ``{"people": [{"id", "username"}], "discovery"}``. Under
