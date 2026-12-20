@@ -1298,6 +1298,11 @@ PERSONAL_SKIPS = {
     "tests/test_ui_room_channel_files.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_rooms.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_search.py::test_a_channel_found_opens_its_room_on_it": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_chat_files.py::test_signing_out_drops_what_the_panel_held": CALLS_AND_ROOMS_PINNED,
+    "tests/test_live_catch_up_live.py::test_a_redis_outage_ends_in_a_catch_up_on_every_open_page":
+        ADMINISTRATION_SCREENS,
+    "tests/test_live_catch_up_live.py::test_an_unplanned_close_ends_in_a_catch_up_on_every_open_page":
+        ADMINISTRATION_SCREENS,
     "tests/test_ui_search.py::test_call_opens_the_conversation_and_rings": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_search.py::test_on_a_phone_the_box_opens_across_the_top_bar": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_search.py::test_someone_from_outside_is_offered_their_rooms_channels_only": CALLS_AND_ROOMS_PINNED,

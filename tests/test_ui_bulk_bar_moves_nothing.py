@@ -17,6 +17,9 @@ from conftest import ApiClient, BASE_URL, unique
 pytestmark = pytest.mark.ui
 
 ROWS = "#vault-files-table-body tr"
+# The rows of files: where a person's one vault is their main vault (the personal profile), it lists its Shared
+# folder too, which has no box to tick and moves with the rest.
+FILE_ROWS = f"{ROWS}:has(.file-name[data-file-id])"
 
 
 def _login(page: Page, user):
@@ -90,12 +93,12 @@ def test_selecting_and_clearing_moves_no_row(page: Page, vault_with_files, skin,
         expect(page.locator('.sidebar-item[data-section="vaults"]')).to_be_visible()
     page.click('.sidebar-item[data-section="vaults"]')
     page.click(f'.vault-card[data-vault-id="{vault["id"]}"] .vault-open')
-    expect(page.locator(ROWS)).to_have_count(3, timeout=15000)
+    expect(page.locator(FILE_ROWS)).to_have_count(3, timeout=15000)
     expect(page.locator("#files-bulk-bar")).to_be_hidden()
     before = _settled_rows(page)
-    assert len(before) == 3 and before[0][0] < before[2][0]
+    assert len(before) == page.locator(ROWS).count() >= 3 and before[0][0] < before[-1][0]
 
-    page.locator(f"{ROWS} .files-check").first.check()
+    page.locator(f"{FILE_ROWS} .files-check").first.check()
     expect(page.locator("#files-bulk-bar")).to_be_visible()
     expect(page.locator("#files-bulk-count")).to_have_text("1")
     assert _same_place(_row_boxes(page), before), "a row moved when the first file was selected"

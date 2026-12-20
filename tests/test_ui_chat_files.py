@@ -262,7 +262,8 @@ def test_a_drag_that_starts_in_the_page_is_never_a_file(page: Page, pair, admin,
     page.evaluate(DROP, ["#vault-files-tab", "control.txt", None])           # a drop that counts, after it
     names, end = [], time.monotonic() + 20
     while time.monotonic() < end and "control.txt" not in names:
-        names = [i["name"] for i in ada_c.get(f"/vaults/{vault['id']}/files").json()["items"]]
+        names = [i["name"] for i in ada_c.get(f"/vaults/{vault['id']}/files").json()["items"]
+                 if not i.get("system_role")]                    # not a main vault's Shared folder
         time.sleep(0.5)
     assert sorted(names) == ["control.txt", "pixel.png"], names
     assert len(uploads) == 2, uploads                        # the two files from the computer only

@@ -17,6 +17,7 @@ from playwright.sync_api import Page, expect
 from _account_change_helpers import psql
 from _recording_levels import levels_restored, store  # noqa: F401 -- a fixture
 from _settings_ui import open_settings_page, show_advanced
+from _sf_helpers import confirm_with_the_password
 
 pytestmark = pytest.mark.ui
 
@@ -89,9 +90,7 @@ def test_a_removal_is_previewed_confirmed_asked_for_with_the_password_and_cancel
     expect(page.locator("#confirm-modal")).to_have_class(re.compile(r"\bactive\b"), timeout=10000)
     page.fill("#confirm-modal-input", "remove")
     page.click("#confirm-modal-confirm-btn")
-    expect(page.locator("#stepup-modal.active")).to_be_visible(timeout=10000)
-    page.fill("#stepup-password-input", admin_creds["password"])
-    page.locator("#stepup-modal-body .btn-primary").click()
+    confirm_with_the_password(page, admin_creds["username"], admin_creds["password"])
     waiting = page.locator('#removal-list .removal-request[data-status="pending"]').first
     expect(waiting).to_be_visible(timeout=15000)
     expect(waiting).to_contain_text("IP addresses: shortened")
@@ -227,9 +226,7 @@ def test_a_level_changed_since_the_preview_is_refused_and_the_preview_made_again
         expect(page.locator("#confirm-modal")).to_have_class(re.compile(r"\bactive\b"), timeout=10000)
         page.fill("#confirm-modal-input", "remove")
         page.click("#confirm-modal-confirm-btn")
-        expect(page.locator("#stepup-modal.active")).to_be_visible(timeout=10000)
-        page.fill("#stepup-password-input", admin_creds["password"])
-        page.locator("#stepup-modal-body .btn-primary").click()
+        confirm_with_the_password(page, admin_creds["username"], admin_creds["password"])
         expect(page.locator("body")).to_contain_text("changed since the preview", timeout=15000)
         expect(page.locator('#removal-preview li[data-kind="ip"]')).to_contain_text("IP addresses, not recorded",
                                                                                   timeout=15000)

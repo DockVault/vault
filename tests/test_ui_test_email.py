@@ -16,6 +16,8 @@ import pytest
 import requests
 from playwright.sync_api import Page, expect
 
+from _sf_helpers import confirm_with_the_password
+
 pytestmark = pytest.mark.ui
 
 MAILPIT_URL = os.environ.get("VAULT_MAILPIT_URL")
@@ -49,15 +51,14 @@ def boss(admin):
 @pytest.fixture
 def admin_page(page: Page, boss):
     _login(page, boss["username"], boss["password"])
-    page.boss_password = boss["password"]
+    page.boss_username, page.boss_password = boss["username"], boss["password"]
     return page
 
 
 def _with_the_password(page: Page):
-    """Answer the step-up prompt the save, delete or test send opened, with the administrator's password."""
-    expect(page.locator("#stepup-modal.active")).to_be_visible(timeout=10000)
-    page.fill("#stepup-password-input", page.boss_password)
-    page.locator("#stepup-modal-body .btn-primary").click()
+    """Answer the step-up prompt the save, delete or test send opened, with the administrator's password (and a code
+    beside it where the suite set an authenticator up for them)."""
+    confirm_with_the_password(page, page.boss_username, page.boss_password)
     expect(page.locator("#stepup-modal.active")).to_be_hidden(timeout=10000)
 
 

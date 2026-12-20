@@ -79,7 +79,13 @@ def test_settings_validation_rejects_bad_upload_policy(admin):
     try:
         assert admin.put("/settings", json={"allowed_file_types": "pdf"}).status_code == 400
         assert admin.put("/settings", json={"allowed_file_types": [1, 2]}).status_code == 400
-        assert admin.put("/settings", json={"max_file_size": -5}).status_code == 400
+        bad_size = admin.put("/settings", json={"max_file_size": -5})
+        if conftest.personal():
+            # Pinned by the profile (no limit): a locked per-person default is taken only where it leaves the value
+            # in force as it is, and then left out, and a size of 0 or below is no limit. Nothing is saved.
+            assert bad_size.status_code in (200, 204), bad_size.text
+        else:
+            assert bad_size.status_code == 400
         assert admin.put("/settings", json={"allowed_file_types": ["pdf", "png"]}).status_code in (200, 204)
     finally:
         _reset(admin)

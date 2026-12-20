@@ -90,9 +90,10 @@ def test_a_files_menu_takes_the_arrow_keys_and_its_name_takes_enter(page: Page, 
     _login(page, person)
     page.click('.sidebar-item[data-section="vaults"]')
     page.click(f'.open-vault-btn[data-vault-id="{vault_with_a_file["id"]}"]')
-    expect(page.locator("#vault-files-table-body tr")).to_have_count(2, timeout=15000)
+    files = page.locator("#vault-files-table-body tr:has(.file-name[data-file-id])")   # not a main vault's Shared folder
+    expect(files).to_have_count(2, timeout=15000)
     # The name is a button for the keyboard: Enter opens the preview.
-    name = page.locator("#vault-files-table-body tr").first.locator(".file-name[data-file-id]")
+    name = files.first.locator(".file-name[data-file-id]")
     expect(name).to_have_attribute("role", "button")
     expect(name).to_have_attribute("tabindex", "0")
     name.focus()
@@ -101,7 +102,7 @@ def test_a_files_menu_takes_the_arrow_keys_and_its_name_takes_enter(page: Page, 
     page.keyboard.press("Escape")
     expect(page.locator("#file-preview-modal.active")).to_be_hidden()
     # The row's menu: focus lands on its first item; the arrows move; End and Home jump; Escape closes.
-    page.locator("#vault-files-table-body tr").first.locator('button[data-action="more"]').click()
+    files.first.locator('button[data-action="more"]').click()
     menu = page.locator("#file-context-menu")
     expect(menu).to_be_visible()
     items = menu.locator(".context-menu-item:not([disabled])")

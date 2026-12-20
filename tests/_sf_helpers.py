@@ -40,6 +40,9 @@ def confirm_with_the_password(page, username, password):
     page.locator("#stepup-modal.active").wait_for(state="visible", timeout=10000)
     held = authenticator_of_the_suites(username)
     if held is not None:
+        if len(held[1]) <= 2:                       # the suite's own codes, replaced before they run out
+            from conftest import new_codes_from_the_host
+            held[1][:] = new_codes_from_the_host(username)
         page.locator("#stepup-modal").get_by_role("button", name="Use a recovery code instead").click()
         page.fill("#stepup-code-input", held[1].pop(0))
     page.fill("#stepup-password-input", password)
