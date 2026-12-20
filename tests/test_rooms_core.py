@@ -2600,6 +2600,33 @@ def test_a_room_admin_is_told_of_a_hold_only_when_a_case_placed_it_on_that_vault
         assert _status(R.delete_vault, db, _me(db, w.ada), w.rid, papers) == (409, R.ROOM_KEPT)
 
 
+def test_someone_taken_out_of_a_room_gets_a_line_in_each_channel_and_a_case_covers_them_there_to_it(deal):
+    """bob only reads a private channel, and is removed from the room; cy leaves the room herself. Each channel they
+    were in (other than General, which has its own line) says so, so a case on their chats covers the channel to that
+    line, not to its end."""
+    from app.core import case_chats
+    w = deal
+    w.cy = _person(w, "cy")
+    with w.factory() as db:
+        R.add_member(db, _me(db, w.ada), w.rid, w.cy)
+    cid = _channel(w, w.rid, w.ada, "Plans", people=[w.bob, w.cy])
+    _say(w, cid, w.ada, "for bob and cy")
+    with w.factory() as db:
+        R.remove_member(db, _me(db, w.ada), w.rid, w.bob)
+    with w.factory() as db:
+        R.remove_member(db, _me(db, w.cy), w.rid, w.cy)
+    _say(w, cid, w.ada, "after they went")
+    with w.factory() as db:
+        lines = [(msg.seq, chat._system_body(msg)) for msg in db.query(m.ChatMessage).filter_by(
+            conversation_id=cid, kind="system").order_by(m.ChatMessage.seq)]
+        said = [(body["event"], body["actor"], body["targets"]) for _seq, body in lines]
+        assert said[-2:] == [("removed", str(w.ada), [str(w.bob)]), ("left", str(w.cy), [])]
+        removed_at, left_at = lines[-2][0], lines[-1][0]
+        places = case_chats._places(db, {case_chats.PERSON: [w.bob, w.cy], case_chats.ROOM: []})
+        mine = {(through_id, frm, to) for conv, _through, through_id, frm, to in places if conv == cid}
+        assert {(w.bob, removed_at), (w.cy, left_at)} == {(who, to) for who, _frm, to in mine}
+
+
 def _custodian_case(w, who, held_vault, number):
     """A case about ``who`` (its custodian), its hold standing on ``held_vault``."""
     with w.factory() as db:

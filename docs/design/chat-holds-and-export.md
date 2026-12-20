@@ -38,9 +38,11 @@ they joined before, the same range goes on. A release that is undone adds what t
 
 A group the person had already left when the case is approved is covered for each time they were in it, read from the
 lines the server writes in the group: from the line that added them (or from the group's start, for someone in it from
-when it was made) to the line saying they left or were removed. Someone who only read is covered as one who wrote. A
-room's channel whose seat a person lost by a change of role has no such line; there the cover runs from their first
-message in it to their last, and a channel they never wrote in is covered through the room's channels only.
+when it was made) to the line saying they left or were removed. A group they are back in is covered for each earlier
+time as well as from their return. Someone who only read is covered as one who wrote. A room's channel they are taken
+out of because they left the room, were removed from it, or lost the role that put them in it gets such a line too
+(General gets its own). A channel whose seat went with no line (before this release wrote them) is covered from their
+first message in it to their last, and one they never wrote in through the room's channels only.
 
 Joining and leaving, and the step that writes the rows, take turns (an advisory lock, shared for a join or a leave): one
 that began first is waited for and read, one that comes after finds the case approved. The step gives way to other work

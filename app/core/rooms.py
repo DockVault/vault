@@ -742,7 +742,7 @@ def set_role(db, me, room_id, user_id, *, role: Optional[str] = None, overseer: 
     member.room_role = new_role
     member.overseer = new_overseer
     db.flush()
-    _sync(db, room.id, target_id)
+    _sync(db, room.id, target_id, me)
     db.commit()
     return member, before
 
@@ -776,7 +776,7 @@ def remove_member(db, me, room_id, user_id) -> tuple:
     _keep_for_their_cases(db, room.id, target_id)
     db.delete(member)
     db.flush()
-    _sync(db, room.id, target_id)
+    _sync(db, room.id, target_id, me)
     _general_line(db, room.id, me, "left" if leaving else "removed", [] if leaving else [target_id])
     db.commit()
     return removed, leaving
@@ -851,11 +851,13 @@ def _by_role(member, user, conv) -> bool:
     return member.room_role == MANAGER and bool(member.overseer) and not conv.internal_only
 
 
-def _sync(db, room_id, user_id) -> None:
+def _sync(db, room_id, user_id, actor=None) -> None:
     """Bring ``user_id``'s seats in the room's channels in line with their membership and role (the caller holds the
     room's turn): out of every channel when out of the room; in General while in it; in each channel their role puts
     them in, from its start; out of a channel their role no longer puts them in, unless someone added them to it. A
-    person from outside is taken out of an internal-only channel whatever put them there."""
+    person from outside is taken out of an internal-only channel whatever put them there. Each channel other than
+    General they are taken out of gets a line saying so (_seat_gone), as General gets one from the caller: what a case
+    on their chats covers there ends at it."""
     from app.core.models import ChatMember, User
     member = membership(db, room_id, user_id)
     user = db.get(User, user_id)
@@ -864,6 +866,7 @@ def _sync(db, room_id, user_id) -> None:
         if member is None or user is None or (conv.internal_only and is_external(user)):
             if seat is not None:
                 db.delete(seat)
+                _seat_gone(db, conv, user, actor)
             continue
         if conv.channel == GENERAL:
             if seat is None:
@@ -877,7 +880,21 @@ def _sync(db, room_id, user_id) -> None:
                                   by_role=True))
         elif seat is not None and seat.by_role:
             db.delete(seat)
+            _seat_gone(db, conv, user, actor)
     db.flush()
+
+
+def _seat_gone(db, conv, user, actor) -> None:
+    """The line in a channel (not General) saying ``user`` is out of it: removed by ``actor``, or left when they went
+    themselves (or nobody did it: a change of who is the vault's own). None for an account already gone."""
+    from app.core import chat
+    if conv.channel == GENERAL or user is None:
+        return
+    locked = chat._lock(db, conv.id)
+    if actor is not None and str(actor.id) != str(user.id):
+        chat._system(db, locked, actor, "removed", targets=[user.id])
+    else:
+        chat._system(db, locked, user, "left")
 
 
 def _sync_channel(db, room_id, conv) -> None:
