@@ -142,9 +142,36 @@ out({ bare, temp: { shown: shown(), extends: extends_(), held: authToken === tem
 
 LIMIT = "You have been signed in for as long as this vault allows at a stretch; sign in again."
 SECOND_FACTOR = "Signing in now needs your second factor; sign in again."
+# The sign-in's other rules, as the server words them (app/services/sign_in.py, refuse_renewal_by_the_sign_in_rules),
+# a provider's name and all: each is a rule of the sign-in, not of the account.
+_PASSKEY_AFTER = (" Your passkey confirms it is you after that sign-in. It signs you in by itself once your account has a"
+                  " password of its own: ask for a password reset link.")
+RULES = [
+    "This session cannot be extended here; sign in again.",
+    "Your account has no password of its own yet, and your passkey signs you in by itself only once it has one. Use"
+    " the password reset link you were given, or ask an administrator for one.",
+    "Your organisation signs this account in through Contoso. Use the \u201cContoso\u201d button on the sign-in"
+    " page." + _PASSKEY_AFTER,
+    "Your organisation signs this account in through Fabrikam. Use the sign-in link your organisation gave you."
+    + _PASSKEY_AFTER,
+    "Your organisation signs this account in through its own sign-in, which is not available on this vault right now."
+    " Ask your administrator." + _PASSKEY_AFTER,
+    "Sign in through Contoso: your account has not signed in there within the time your organisation allows, so its"
+    " password and passkeys do not sign it in until it does. Use the \u201cContoso\u201d button on the sign-in page.",
+    "Your account is held to a sign-in through Contoso: its password and passkeys do not sign it in until Contoso"
+    " admits it. Use the sign-in link your organisation gave you. If Contoso does not admit you, ask your"
+    " administrator.",
+    "Your account is held to a sign-in through Contoso: its password and passkeys do not sign it in until Contoso"
+    " admits it. You can sign in through Fabrikam instead: Use the \u201cFabrikam\u201d button on the sign-in page.",
+    "Your account signs in only through Contoso until it has signed in there again, and Contoso is not available on"
+    " this vault right now. Ask your administrator.",
+    "Your account signs in only through Contoso until it has signed in there again, and Contoso is not available on"
+    " this vault right now. You can sign in through Fabrikam instead: Use the sign-in link your organisation gave"
+    " you.",
+]
 
 
-@pytest.mark.parametrize("detail", [LIMIT, SECOND_FACTOR])
+@pytest.mark.parametrize("detail", [LIMIT, SECOND_FACTOR] + RULES)
 def test_a_renewal_refused_in_a_call_lets_the_session_run_to_its_end_and_says_why(detail):
     """A 403 to the renewal in a call: no sign-out at the warning point, no dialog; a notice over the call says when
     the sign-in ends and the server's reason; the call is ended five seconds before the end, while the token still

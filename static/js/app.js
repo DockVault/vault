@@ -4200,7 +4200,25 @@ const SIGNED_OUT_REASONS = {
     provider_only: 'Your organisation signs this account in through its own sign-in. Use its button on the sign-in page.',
     provider_only_link: 'Your organisation signs this account in through its own sign-in. Use the sign-in link your organisation gave you.',
     provider_only_unavailable: 'Your organisation signs this account in through its own sign-in, which is not available on this vault right now. Ask your administrator.',
+    // An account whose password nobody knows, in a session its passkey made alone (app/core/sso_only.py).
+    passkey_needs_password: 'Your account has no password of its own yet, and your passkey signs you in by itself only once it has one. Use the password reset link you were given, or ask an administrator for one.',
+    passkey_after_provider: 'Your organisation signs this account in through its own sign-in. Your passkey confirms it is you after that sign-in. It signs you in by itself once your account has a password of its own: ask for a password reset link.',
+    // An account held to its identity provider until it signs in there again (app/services/sso_freshness.py).
+    provider_due: 'Sign in through your identity provider: your account has not signed in there within the time your organisation allows, so its password and passkeys do not sign it in until it does.',
+    provider_held: 'Your account is held to a sign-in through your identity provider: its password and passkeys do not sign it in until your identity provider admits it.',
+    provider_due_unavailable: 'Your account signs in only through your identity provider until it has signed in there again, and your identity provider is not available on this vault right now.',
+    // An account the administration on demand no longer admits (app/core/admin_run.py).
+    not_extended_here: 'This session cannot be extended here; sign in again.',
 };
+
+// Patterns from parts: the parts in turn, either of them, and a whole sentence (nothing before or after it).
+function _join(...parts) { return new RegExp(parts.map((p) => p.source).join('')); }
+function _either(...parts) { return new RegExp('(?:' + parts.map((p) => p.source).join('|') + ')'); }
+function _shape(...parts) { return new RegExp('^' + _join(...parts).source + '$'); }
+// How the server says to reach a provider (app/services/sso_freshness.py, _how_to_reach), and another provider of
+// the account's that lets it in (another_way_in).
+const _REACH = _either(/Use the .{1,300} button on the sign-in page\./, /Use the sign-in link your organisation gave you\./);
+const _OTHER_WAY_IN = _join(/You can sign in through .{1,300} instead: /, _REACH);
 
 // The sentences the server words with a provider's name, told by their shape. The reason kept in the tab's storage
 // is the server's own sentence, name and all; the tab's name carries a code only, and the code's sentence above
@@ -4210,6 +4228,21 @@ const SIGNED_OUT_SHAPES = [
     ['provider_off', /^Signing in through .{1,300} is turned off\. Sign in again another way, or ask an administrator\.$/],
     ['provider_only', /^Your organisation signs this account in through .{1,300}\. Use the .{1,300} button on the sign-in page\.$/],
     ['provider_only_link', /^Your organisation signs this account in through .{1,300}\. Use the sign-in link your organisation gave you\.$/],
+    ['passkey_after_provider', _shape(/Your organisation signs this account in through .{1,300}\. /,
+                                      _either(_REACH, /Ask your administrator\./),
+                                      / Your passkey confirms it is you after that sign-in\. /,
+                                      /It signs you in by itself once your account has a password of its own: /,
+                                      /ask for a password reset link\./)],
+    ['provider_due', _shape(/Sign in through .{1,300}: your account has not signed in there within the time your /,
+                            /organisation allows, so its password and passkeys do not sign it in until it does\. /,
+                            _REACH)],
+    ['provider_held', _shape(/Your account is held to a sign-in through .{1,300}: its password and passkeys do not /,
+                             /sign it in until .{1,300} admits it\. /,
+                             _either(_OTHER_WAY_IN,
+                                     _join(_REACH, / If .{1,300} does not admit you, ask your administrator\./)))],
+    ['provider_due_unavailable', _shape(/Your account signs in only through .{1,300} until it has signed in there /,
+                                        /again, and .{1,300} is not available on this vault right now\. /,
+                                        _either(_OTHER_WAY_IN, /Ask your administrator\./))],
 ];
 
 // The app's own sentences with their codes: these, and the stay-or-sign-out warning's (static/js/session-watch.js:
@@ -4233,7 +4266,8 @@ function _reasonCode(reason) {
 const RENEWAL_RULE_REASONS = new Set([
     'administrator_password', 'passkey_alone', 'passkey_required', 'renewal_limit', 'second_factor_needed',
     'not_renewable', 'provider_unlinked', 'provider_again', 'provider_off', 'provider_only', 'provider_only_link',
-    'provider_only_unavailable',
+    'provider_only_unavailable', 'passkey_needs_password', 'passkey_after_provider', 'provider_due', 'provider_held',
+    'provider_due_unavailable', 'not_extended_here',
 ]);
 
 function _refusedByARenewalRule(sentence) {
