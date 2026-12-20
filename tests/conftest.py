@@ -1208,8 +1208,6 @@ PERSONAL_SKIPS = {
     "tests/test_ui_calls_phone_and_laptop.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_chat_layout.py::test_messages_go_under_a_line_below_the_group_call_buttons":
         CALLS_AND_ROOMS_PINNED,
-    "tests/test_ui_chat_layout.py::test_the_newest_message_stays_in_view_when_the_list_gets_shorter":
-        CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_group_calls.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_group_calls_connections.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_group_calls_screen.py": CALLS_AND_ROOMS_PINNED,
@@ -1219,6 +1217,11 @@ PERSONAL_SKIPS = {
     "tests/test_ui_room_channel_files.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_rooms.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_search.py::test_call_opens_the_conversation_and_rings": CALLS_AND_ROOMS_PINNED,
+    "tests/test_api_search.py::test_a_member_finds_the_channels_of_their_room_and_no_one_else_does":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_api_search.py::test_a_person_from_outside_finds_their_rooms_channels_only": CALLS_AND_ROOMS_PINNED,
+    "tests/test_api_search.py::test_every_answer_waits_and_the_chats_search_limit_holds": CALLS_AND_ROOMS_PINNED,
+    "tests/test_api_search.py::test_a_temporary_credential_and_no_session_are_refused": NO_TEMPORARY_CREDENTIALS,
     "tests/test_access_changes_are_audited.py::test_a_group_grant_records_the_level_written_and_refuses_one_it_"
     "cannot_grant": NO_DEPARTMENT_ACCESS,
     "tests/test_access_changes_are_audited.py::test_revoking_group_access_is_recorded_once_and_only_when_it_happened":

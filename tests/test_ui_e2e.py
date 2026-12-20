@@ -543,12 +543,16 @@ def test_empty_states_are_centered(page: Page, admin):
         page.click('.sidebar-item[data-section="vaults"]')
         page.click("#vault-filter-fav")
         page.wait_for_selector("#vaults-list .empty-state-center", timeout=10000)
-        vaults = page.evaluate(_CENTER_JS, ["#vaults-list", "#vaults-list .empty-state-center p"])
+        # Waited for, not read once: the list is drawn again when its next load comes in.
+        vaults = page.wait_for_function(
+            _CENTER_JS, arg=["#vaults-list", "#vaults-list .empty-state-center p"], timeout=10000).json_value()
         assert vaults and vaults["centered"], f"vaults empty state not centered: {vaults}"
 
         page.click('.sidebar-item[data-section="temp-creds"]')
         page.wait_for_selector("#active-temp-creds .empty-state-center", timeout=10000)
-        creds = page.evaluate(_CENTER_JS, ["#active-temp-creds", "#active-temp-creds .empty-state-center p"])
+        creds = page.wait_for_function(
+            _CENTER_JS, arg=["#active-temp-creds", "#active-temp-creds .empty-state-center p"],
+            timeout=10000).json_value()
         assert creds and creds["centered"], f"temp-creds empty state not centered: {creds}"
     finally:
         admin.delete_user(user["id"])

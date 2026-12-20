@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 import pytest
 from playwright.sync_api import Page, expect
 
-from conftest import BASE_URL, unique
+from conftest import BASE_URL, personal, unique
 from test_api_calls import calls_on  # noqa: F401 -- calls are off until an administrator turns them on
 from test_api_group_calls import group_calls_on  # noqa: F401 -- and group calls, besides
 from test_ui_chat import _client, _direct, _login, _open_chats, errors, pair  # noqa: F401
@@ -258,12 +258,15 @@ def test_the_newest_message_stays_in_view_when_the_list_gets_shorter(page: Page,
         page.wait_for_function(f"() => ({PLACE})().left < 2", timeout=10000)
         start = page.evaluate(PLACE)
 
-        call = bob_c.post(f"/chat/conversations/{cid}/group-call", json={"kind": "audio", "device": "groupTabBBBBBBBB"})
-        assert call.status_code == 200, call.text
-        page.wait_for_function(f"(h) => ({PLACE})().height < h - 40", arg=start["height"], timeout=15000)
-        page.wait_for_timeout(300)
-        card = page.evaluate(PLACE)
-        assert card["left"] < 2, f"the call's card moved the newest message {card['left']} pixels out of view"
+        card = start
+        if not personal():          # calls are pinned off there (conftest.CALLS_AND_ROOMS_PINNED)
+            call = bob_c.post(f"/chat/conversations/{cid}/group-call",
+                              json={"kind": "audio", "device": "groupTabBBBBBBBB"})
+            assert call.status_code == 200, call.text
+            page.wait_for_function(f"(h) => ({PLACE})().height < h - 40", arg=start["height"], timeout=15000)
+            page.wait_for_timeout(300)
+            card = page.evaluate(PLACE)
+            assert card["left"] < 2, f"the call's card moved the newest message {card['left']} pixels out of view"
 
         box = page.locator(".chat-main .chat-input")
         box.fill("one\ntwo\nthree\nfour\nfive\nsix")

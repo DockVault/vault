@@ -69,6 +69,8 @@ def test_calls_and_rooms_are_off_and_an_administrator_cannot_turn_them_on(admin)
         pytest.skip("elsewhere an administrator turns calls and rooms on and off")
     for key in ("chat_calls_enabled", "chat_group_calls_enabled", "rooms_enabled"):
         refused = put_chat_setting(admin, key, True)
+        if refused.status_code == 200:          # not left on for the tests after this one
+            put_chat_setting(admin, key, False)
         assert refused.status_code == 400 and "locked" in refused.text, (key, refused.status_code, refused.text)
     person = admin.create_user(role="user")
     try:

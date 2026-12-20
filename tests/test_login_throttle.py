@@ -117,9 +117,17 @@ def test_login_throttle_survives_redis_outage(base_url):
         codes = _hammer_until_429(client, username, max_attempts=max_attempts)
         if 429 not in codes and all(c == 401 for c in codes):
             # Same caveat as the always-on test: an absurdly high configured limit
-            # can't be hit in max_attempts on an arbitrary local deployment. The
-            # disposable same-commit job sets the shipped limit explicitly, so a
-            # clean run of 401s there proves the DB fallback failed open.
+            # can't be hit in max_attempts on an arbitrary local deployment. A deployment
+            # that says its limit is below them must have refused, and so must the disposable
+            # same-commit job's where it says nothing: a clean run of 401s there proves the
+            # DB fallback failed open.
+            configured = configured_int_setting("RATE_LIMIT_LOGIN_ATTEMPTS")
+            if configured is not None and configured > max_attempts:
+                pytest.skip(f"the configured limit ({configured}) is above {max_attempts} attempts. "
+                            "Lower rate_limit_login_attempts to exercise this test.")
+            assert configured is None, (
+                f"login throttle failed open during the Redis outage: only 401 in {max_attempts} attempts "
+                f"against a deployment configured to allow {configured}")
             if os.environ.get("VAULT_SAME_COMMIT_CI", "").lower() in {"1", "true", "yes"}:
                 pytest.fail(
                     "login throttle failed open during the Redis outage; "
