@@ -364,6 +364,33 @@ def test_deleting_an_account_takes_its_main_vault(admin):
     assert admin.get(f"/vaults/{main['vault_id']}").status_code == 404
 
 
+def test_an_account_is_not_deleted_over_what_others_keep_in_its_main_vault(admin):
+    """The main vault goes with its owner's account, but not over what other people keep in it: while it holds a
+    file someone else uploaded, or gives someone else access, the delete is refused as for any other vault, and the
+    answer says which."""
+    c, user = _person(admin, "Ida")
+    other, other_u = _person(admin, "Jon")
+    main = _ok(c.get("/vaults/default"))
+    vid = main["vault_id"]
+    try:
+        _ok(admin.post(f"/vaults/{vid}/permissions", json={"user_id": other_u["id"], "level": "delete"}))
+        fid = _upload(other, vid, "drafts.txt", b"my drafts\n")
+        answer = admin.delete_user(user["id"])
+        assert answer.status_code == 409, answer.text
+        detail = answer.json()["detail"]
+        assert "holds 1 file(s) other people uploaded" in detail and "gives 1 other person(s) access" in detail
+        assert other.get(f"/vaults/{vid}/files/{fid}/download").content == b"my drafts\n"     # nothing went
+        assert other.post(f"/vaults/{vid}/files/{fid}/delete").status_code in (200, 204)
+        answer = admin.delete_user(user["id"])
+        assert answer.status_code == 409 and "file(s)" not in answer.json()["detail"], answer.text
+        assert admin.delete(f"/vaults/{vid}/permissions/{other_u['id']}").status_code in (200, 204)
+        assert admin.delete_user(user["id"]).status_code == 200                # nothing of anyone else's left
+        assert admin.get(f"/vaults/{vid}").status_code == 404
+    finally:
+        admin.delete_user(user["id"])
+        admin.delete_user(other_u["id"])
+
+
 def test_an_account_with_other_vaults_is_still_refused_naming_only_those(admin):
     c, user = _person(admin, "Hal")
     _ok(c.get("/vaults/default"))

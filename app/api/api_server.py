@@ -16097,6 +16097,10 @@ async def delete_user(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"User owns {owned_vaults} vault(s); reassign or delete them before deleting the user.",
         )
+    if main_id is not None:
+        in_the_way = _main_vault_in_the_way(db, main_id, user.id)
+        if in_the_way:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=in_the_way)
 
     username = user.username
     # Their open requests are withdrawn first: deleting the account would leave them with no asker.
@@ -25421,6 +25425,33 @@ async def get_vault_key_history(
 
 
 # File Operation Endpoints
+
+def _main_vault_in_the_way(db, vault_id, owner_id) -> Optional[str]:
+    """Why a person's main vault stands in the way of deleting their account, or None. It goes with the account, with
+    what they keep in it and the copies they received in Shared, but not over what other people keep there: like any
+    other vault, it refuses while it holds files someone else uploaded (an uploader whose account is gone included)
+    or gives other people or groups access. The answer says which."""
+    from sqlalchemy import func, or_
+    from app.core.models import vault_group_access, vault_members
+    files = (db.query(func.count(File.id))
+             .filter(File.vault_id == vault_id, or_(File.uploaded_by.is_(None), File.uploaded_by != owner_id))
+             .scalar() or 0)
+    people = (db.query(func.count()).select_from(vault_members)
+              .filter(vault_members.c.vault_id == vault_id, vault_members.c.user_id != owner_id).scalar() or 0)
+    groups = (db.query(func.count()).select_from(vault_group_access)
+              .filter(vault_group_access.c.vault_id == vault_id).scalar() or 0)
+    parts = []
+    if files:
+        parts.append(f"holds {files} file(s) other people uploaded")
+    if people:
+        parts.append(f"gives {people} other person(s) access")
+    if groups:
+        parts.append(f"gives {groups} group(s) access")
+    if not parts:
+        return None
+    return ("User's main vault " + ", and ".join(parts) + "; move those files out of it or take that access away "
+            "before deleting the user.")
+
 
 def _shared_from(db, viewer, file_ids) -> dict:
     """{file id (str): {"sender_id", "sender_name", "shared_at", "conversation_id", "via"}} for the files among
