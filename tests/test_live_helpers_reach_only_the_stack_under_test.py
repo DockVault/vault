@@ -43,7 +43,7 @@ class _Docker:
         return [c for c in self.ran if c[1] == "exec" and c[2] == name and c[3:] != ["true"]]
 
 
-TWO_STACKS = {"leadtest-web": ("leadtest", [8261]), "leadtest-redis": ("leadtest", []),
+TWO_STACKS = {"stacktest-web": ("stacktest", [8261]), "stacktest-redis": ("stacktest", []),
               "vault-api": ("vault", [443]), "vault-redis": ("vault", [])}
 
 
@@ -59,8 +59,8 @@ def docker(monkeypatch):
 
 def test_a_container_of_the_stack_serving_the_address_is_the_stack_under_test(docker):
     docker(TWO_STACKS)
-    assert conftest.why_not_the_stack_under_test("leadtest-redis") is None
-    assert conftest.why_not_the_stack_under_test("leadtest-web") is None
+    assert conftest.why_not_the_stack_under_test("stacktest-redis") is None
+    assert conftest.why_not_the_stack_under_test("stacktest-web") is None
 
 
 def test_a_container_of_another_stack_a_missing_one_or_a_vault_elsewhere_is_not(docker):
@@ -69,7 +69,7 @@ def test_a_container_of_another_stack_a_missing_one_or_a_vault_elsewhere_is_not(
     assert "not part of the stack" in conftest.why_not_the_stack_under_test("vault-api")
     assert "no nothing-here container" in conftest.why_not_the_stack_under_test("nothing-here")
     docker(TWO_STACKS, base_url="https://vault.example.org")
-    assert "not on this computer" in conftest.why_not_the_stack_under_test("leadtest-redis")
+    assert "not on this computer" in conftest.why_not_the_stack_under_test("stacktest-redis")
 
 
 @pytest.mark.parametrize("forget", [live.forget_step_ups, live.forget_call_config_reads],
@@ -84,11 +84,11 @@ def test_the_resets_never_touch_a_cache_of_another_stack(docker, monkeypatch, fo
     assert fake.run_in("vault-redis") == []
     # The stack's own cache is reached as before (a skip here would hide that it is not: it fails the test).
     fake = docker(TWO_STACKS)
-    monkeypatch.setattr(live, "REDIS", "leadtest-redis")
-    monkeypatch.setattr(conftest, "REDIS_CONTAINER", "leadtest-redis")
+    monkeypatch.setattr(live, "REDIS", "stacktest-redis")
+    monkeypatch.setattr(conftest, "REDIS_CONTAINER", "stacktest-redis")
     try:
         reached = forget(admin)
     except pytest.skip.Exception as e:
         pytest.fail(f"the stack's own cache was taken for another stack's: {e}")
     assert reached is True
-    assert fake.run_in("leadtest-redis")
+    assert fake.run_in("stacktest-redis")
