@@ -131,11 +131,11 @@ def test_every_table_and_column_a_query_reads_is_in_the_models_and_was_in_0_39_1
 
 def test_the_rows_listed_are_those_0_40_0_introduced_and_they_stop_a_rollback():
     """The rows of data_requirements a release before 0.40.0 refuses to start on that 0.40.0 introduced: the first
-    condition lists both, and they stop the rollback. Mutation: a third row introduced in 0.40.0 and not listed, one
-    of the two taken out of the query, or BLOCKS_ROLLBACK emptied: caught."""
+    condition lists all three, and they stop the rollback. Mutation: another row introduced in 0.40.0 and not listed,
+    one of the three taken out of the query, or BLOCKS_ROLLBACK emptied: caught."""
     from app.core import rollback_markers as rbm
     assert rc.ROW_KEYS == tuple(key for key in rbm.KEYS if rbm.BY_KEY[key].introduced == rc.INTO)
-    assert rc.ROW_KEYS == (rbm.SECURE_ROOMS, rbm.FROM_OUTSIDE)
+    assert rc.ROW_KEYS == (rbm.SECURE_ROOMS, rbm.FROM_OUTSIDE, rbm.CASE_CHATS)
     cid = "older-releases-refuse-secure-rooms"
     assert re.search(r"key IN \(([^)]*)\)", rc.DETECT[cid]).group(1) == ", ".join(f"'{key}'" for key in rc.ROW_KEYS)
     assert rc.BLOCKS_ROLLBACK == {cid} and rc.condition(cid)["blocks_rollback"] is True
@@ -146,6 +146,9 @@ def test_the_rows_listed_are_those_0_40_0_introduced_and_they_stop_a_rollback():
     _reason, outside = rbm.texts(rbm.FROM_OUTSIDE)
     assert "Deactivate the accounts from outside, or set the three back in Settings, Chats and rooms" in outside
     assert "deactivate the accounts from outside or set the three settings back (Settings, Chats and rooms)" in text
+    _reason, chats = rbm.texts(rbm.CASE_CHATS)
+    assert chats.startswith("Narrow each such case to leave its chats out.")
+    assert "Narrow each such case to leave its chats out" in text and "closing it releases the hold" in text
     assert len(rbm.FROM_OUTSIDE_NARROWED) == 3
 
 

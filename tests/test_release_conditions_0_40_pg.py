@@ -124,9 +124,9 @@ def test_the_tables_are_0_39_1s(engine):
     assert "admin_run_id" in columns and "room_guest" not in columns
 
 
-def test_the_query_finds_the_two_rows_and_no_other(engine):
+def test_the_query_finds_the_three_rows_and_no_other(engine):
     """Nothing on a database just upgraded, nor for the rows of earlier releases; each of 0.40.0's rows by itself and
-    both together, in the order the query gives. Mutation: a key misspelt or left out of the query: caught."""
+    all together, in the order the query gives. Mutation: a key misspelt or left out of the query: caught."""
     (cid,) = rc.DETECT
     assert _found(engine) == {cid: []}
     _requirement(engine, "legal-holds", "0.34.0")
@@ -136,4 +136,7 @@ def test_the_query_finds_the_two_rows_and_no_other(engine):
     assert [(r["key"], r["requires_at_least"]) for r in _found(engine)[cid]] == [("secure-rooms", "0.40.0")]
     _requirement(engine, "people-from-outside-narrowed", "0.40.0")
     assert [r["key"] for r in _found(engine)[cid]] == ["people-from-outside-narrowed", "secure-rooms"]
+    _requirement(engine, "cases-asking-for-chats", "0.40.0")
+    assert [r["key"] for r in _found(engine)[cid]] == [
+        "cases-asking-for-chats", "people-from-outside-narrowed", "secure-rooms"]
     assert all(r["reason"] == "x" and r["since"] is not None for r in _found(engine)[cid])

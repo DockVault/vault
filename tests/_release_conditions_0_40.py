@@ -7,13 +7,13 @@ commit's matrix against this file (tests/test_release_conditions_0_40.py and tes
 
 The edge is direct and reversible, and asks for no backup: 0.40.0 adds tables, nullable columns on users, vaults and
 compliance_exports, and lets a vault have no owner, which only a secure room's vault does. 0.39.1 reads none of it. What
-0.39.1 would open again is kept as two rows of data_requirements (app/core/rollback_markers.py, secure-rooms and
-people-from-outside-narrowed): 0.39.1 refuses to start on either and dockvault.py update refuses the rollback, which
-the first condition says (blocks_rollback). The second is a note on going back: what waits in the database until a
-release that knows it runs again, and the encryption 0.39.1 does not speak. The other three are about going forward:
-the encrypted connections update turns on, the chats people have from the first start, and the host's own files, which
-an update by image leaves at 0.39.1. Only the first has a query: nothing in a database of 0.39.1's says more about the
-others. It reads what 0.39.1's tables have too.
+0.39.1 would open again, or would leave unkept, is kept as three rows of data_requirements
+(app/core/rollback_markers.py, secure-rooms, people-from-outside-narrowed and cases-asking-for-chats): 0.39.1 refuses to
+start on any of them and dockvault.py update refuses the rollback, which the first condition says (blocks_rollback). The
+second is a note on going back: what waits in the database until a release that knows it runs again, and the encryption
+0.39.1 does not speak. The other three are about going forward: the encrypted connections update turns on, the chats
+people have from the first start, and the host's own files, which an update by image leaves at 0.39.1. Only the first
+has a query: nothing in a database of 0.39.1's says more about the others. It reads what 0.39.1's tables have too.
 
 The release keeps the matrix's schema_version (SCHEMA_VERSION). The documentation site reads the file from main each
 time it is asked for it and refuses a schema_version it does not know, so a new one reaches the site first and never
@@ -33,12 +33,12 @@ SCHEMA_VERSION = 3
 
 # The rows a 0.40.0 database may hold that 0.39.1 refuses to start on and that 0.40.0 introduced
 # (app/core/rollback_markers.py, KEYS).
-ROW_KEYS = ("secure-rooms", "people-from-outside-narrowed")
+ROW_KEYS = ("secure-rooms", "people-from-outside-narrowed", "cases-asking-for-chats")
 
 DETECT = {
     "older-releases-refuse-secure-rooms": (
         "SELECT key, requires_at_least, reason, since FROM data_requirements WHERE key IN ('secure-rooms', "
-        "'people-from-outside-narrowed') ORDER BY key"),
+        "'people-from-outside-narrowed', 'cases-asking-for-chats') ORDER BY key"),
 }
 
 SUMMARY = {
@@ -50,7 +50,10 @@ SUMMARY = {
         "--force-downgrade is given. Take out what is to be kept, close and delete every room, and deactivate or delete "
         "the accounts their invitations made; for the second, deactivate the accounts from outside or set the three "
         "settings back (Settings, Chats and rooms). A room that a legal hold keeps cannot be deleted until the hold has "
-        "ended and what it kept is purged. The check lists the records."),
+        "ended and what it kept is purged. It also records compliance cases that are not closed and ask for people's "
+        "chats or a room's channels: 0.39.1 knows no chats, so such a case would read none and its hold keep none. "
+        "Narrow each such case to leave its chats out; one under a legal hold is best narrowed or waited for until its "
+        "hold ends, since closing it releases the hold. The check lists the records."),
     "going-back-chats-and-encryption": (
         "Going back: 0.39.1 has no chats, so nobody reads or writes them there. Messages, the record of calls and what "
         "a legal hold kept of chats stay in the database, unread and not deleted by any retention period, until 0.40.0 "
