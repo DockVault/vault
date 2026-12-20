@@ -282,18 +282,21 @@ def unlocked_vaults(db, user, session_hash: Optional[str], given: Mapping[str, s
 # --------------------------------------------------------------------------- members
 
 def member_review(db, vault_id, now: Optional[datetime] = None) -> Optional[dict]:
-    """The neutral banner of a vault an active case covers now, or None: until when, and whether a hold keeps
-    what is deleted there. No number, purpose, auditor or person concerned."""
-    from app.core import legal_holds
-    from app.core.models import ComplianceCase, ComplianceCaseVault
+    """The neutral banner of a vault an active case covers now, or None: until when, and whether a hold of one of
+    those cases keeps what is deleted there. No number, purpose, auditor or person concerned. A hold of another case
+    (one that keeps the vault through a room someone it is about is in, say) is not told to the vault's members."""
+    from app.core.models import ComplianceCase, ComplianceCaseVault, LegalHoldVault
     now = now or utcnow()
-    ends = [c.access_ends_at for row, c in (
+    covering = [(c.id, c.access_ends_at) for row, c in (
         db.query(ComplianceCaseVault, ComplianceCase).join(ComplianceCase, ComplianceCase.id == ComplianceCaseVault.case_id)
         .filter(ComplianceCaseVault.vault_id == vault_id, ComplianceCase.status == rules.ACTIVE).all())
         if row.folder_ids != [] and rules.access_open(c.access_starts_at, c.access_ends_at, now)]
-    if not ends:
+    if not covering:
         return None
-    return {"until": _iso(max(ends)), "hold": uuid.UUID(str(vault_id)) in legal_holds.held_vault_ids(db)}
+    held = db.query(LegalHoldVault.vault_id).filter(
+        LegalHoldVault.vault_id == uuid.UUID(str(vault_id)), LegalHoldVault.case_id.in_([c for c, _ in covering]),
+        LegalHoldVault.released_at.is_(None)).first() is not None
+    return {"until": _iso(max(ends for _, ends in covering)), "hold": held}
 
 
 def member_review_shown(db, vault_id) -> Optional[dict]:

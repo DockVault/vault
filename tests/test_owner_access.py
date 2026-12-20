@@ -283,6 +283,16 @@ def test_members_see_a_neutral_banner_while_an_active_case_covers_the_vault(db, 
     assert oa.member_review(db, people.v1.id, case.access_ends_at) is None, "not once access ended"
 
 
+def test_the_banner_tells_only_of_a_hold_of_a_case_that_covers_the_vault(db, people):
+    """A case covers the vault without a hold; another case keeps a hold on it without covering it (as through a room
+    someone it is about is in): the members' banner says no hold, so it tells them nothing of the other case."""
+    nohold = _case(db, people, [people.v2], hold=False)
+    other = _case(db, people, [_vault(db, people.otto)])
+    db.add(m.LegalHoldVault(case_id=other.id, vault_id=people.v2.id, placed_by_username="uma"))
+    db.commit()
+    assert oa.member_review(db, people.v2.id) == {"until": nohold.access_ends_at.isoformat() + "Z", "hold": False}
+
+
 def test_no_banner_before_the_approval_for_a_vault_narrowed_out_or_without_a_hold(db, people):
     pending = _case(db, people, [people.v1], approve=False)
     assert oa.member_review(db, people.v1.id) is None
