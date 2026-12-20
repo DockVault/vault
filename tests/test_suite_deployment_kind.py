@@ -218,6 +218,7 @@ def stack(monkeypatch, kind):
     monkeypatch.setattr(conftest, "forget_requests_made", lambda user_id, before=(): seen["forgotten"].append(user_id))
     seen["given_back"] = []
     monkeypatch.setattr(conftest, "step_up_entries", lambda user_id: set())
+    monkeypatch.setattr(conftest, "code_entries", lambda: set())
     monkeypatch.setattr(conftest, "give_back_a_step_up", lambda user_id, before: seen["given_back"].append(user_id))
     monkeypatch.setattr(requests.Session, "request", request)
     return seen
@@ -394,6 +395,18 @@ def test_the_suites_own_step_up_given_back_is_the_entry_it_added_and_no_other(mo
     ran.clear()
     conftest.give_back_a_step_up(None, before)
     assert conftest.step_up_entries(None) == set() and ran == []
+
+
+def test_the_place_of_a_code_of_the_suites_is_given_back_and_no_other(monkeypatch):
+    windows = {"sf_login_verify:10.0.0.1:u-1": ["test-1"], "sf_login_verify:10.0.0.1:u-2": ["other-1"],
+               "sf_step_up:web:u-1": ["test-2"]}
+    _windows(monkeypatch, windows)
+    before = conftest.code_entries()
+    assert before == {"sf_login_verify:10.0.0.1:u-1 test-1", "sf_login_verify:10.0.0.1:u-2 other-1"}
+    windows["sf_login_verify:10.0.0.1:u-1"].append("suite-1")
+    conftest._give_back_the_one_new(conftest.code_entries(), before)
+    assert windows == {"sf_login_verify:10.0.0.1:u-1": ["test-1"], "sf_login_verify:10.0.0.1:u-2": ["other-1"],
+                       "sf_step_up:web:u-1": ["test-2"]}
 
 
 def test_a_step_up_the_suite_did_not_add_is_never_given_back(monkeypatch):
@@ -961,7 +974,9 @@ def test_a_browsers_sign_in_at_the_administration_sets_the_authenticator_up_and_
     for nothing the suite holds reaches it as it came."""
     monkeypatch.setattr(conftest, "ADMIN_SURFACE_URL", "http://admin.test:8611")
     monkeypatch.setattr(conftest, "_AUTHENTICATORS", {})
-    kept_up = []
+    kept_up, given_back, windows = [], [], iter(range(99))
+    monkeypatch.setattr(conftest, "code_entries", lambda: next(windows))
+    monkeypatch.setattr(conftest, "_give_back_the_one_new", lambda now, before: given_back.append((before, now)))
     monkeypatch.setattr(ApiClient, "_keep_codes_up", lambda self, codes: kept_up.append(
         (self.base_url, self.session.headers["Authorization"], list(codes))))
     set_up = {"second_factor_required": True, "enrollment_required": True, "pre_auth_token": "t"}
@@ -995,6 +1010,8 @@ def test_a_browsers_sign_in_at_the_administration_sets_the_authenticator_up_and_
         assert route.given == finished
     assert [s for s in sent if s[0].endswith("/verify")] == [
         ("http://admin.test:8611/auth/second-factor/verify", "c1"), (f"{conftest.BASE_URL}/auth/second-factor/verify", "c2")]
+    # The place each of the suite's codes takes in the limit on codes is given back: read before the code and after.
+    assert given_back == [(0, 1), (2, 3)]
     assert kept_up == [(where, "Bearer signed-in", codes) for where, codes in (
         ("http://admin.test:8611", ["c1", "c2", "c3", "c4", "c5", "c6"]),
         ("http://admin.test:8611", ["c2", "c3", "c4", "c5", "c6"]), (conftest.BASE_URL, ["c3", "c4", "c5", "c6"]))]

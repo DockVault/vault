@@ -51,7 +51,8 @@ def test_the_administration_signs_in_with_a_code(admin):
         client.login(manager["_username"], manager["_password"])
         side = client.administration()
         assert side is not None, "an administrator who holds no authenticator sets one up there and is signed in"
-        assert "totp" in (side._token_claims().get("amr") or []), side._token_claims()
+        # The set-up's own sign-in, or a later one with a recovery code of it: never the password alone.
+        assert {"totp", "recovery"} & set(side._token_claims().get("amr") or []), side._token_claims()
         assert client.get("/users").status_code == 200, "a route of the administration answers it there"
         # The account keeps it: the password alone is held for its code at both addresses, with no token, and the
         # suite gives one at the next sign-in.

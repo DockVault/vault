@@ -14,7 +14,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from _sf_helpers import confirm_with_the_password
-from conftest import ApiClient, unique
+from conftest import BASE_URL, ApiClient, personal, unique
 
 pytestmark = pytest.mark.ui
 
@@ -110,7 +110,8 @@ def test_an_administrator_adds_a_provider_and_finds_its_addresses(page: Page, bo
     errors = []
     page.on("pageerror", lambda exc: errors.append(str(exc)))
     _open(page, boss)
-    origin = page.evaluate("() => location.origin")
+    # The vault's web address, where this page is opened but for an administration with an address of its own.
+    origin = BASE_URL if personal() else page.evaluate("() => location.origin")
     expect(page.locator("#signin-sso-address")).to_contain_text("Providers send people back to " + origin)
     # The kind names the provider until the administrator types a name of their own.
     page.click("#signin-sso-add")

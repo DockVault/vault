@@ -423,10 +423,14 @@ class ApiClient:
         """The finished sign-in of ``username``, held (``held``) for the code of the authenticator the suite set up."""
         code = self.a_code_of_the_suites_own(authenticator_of_the_suites(username)[1])
         assert code is not None, f"no recovery code is left for {username}"
+        before = code_entries()
         r = self.session.post(f"{self.base_url}/auth/second-factor/verify", timeout=15,
                               headers={"Authorization": f"Bearer {held['pre_auth_token']}"},
                               json={"method": "recovery", "code": code})
         r.raise_for_status()
+        # Its charge is given back: the test signed in with a password, and may do so more than ten times in five
+        # minutes. A test's own codes count as they would.
+        _give_back_the_one_new(code_entries(), before)
         return r.json()
 
     def signed_in_with(self, body):
@@ -1042,13 +1046,23 @@ def give_back_a_step_up(user_id, before):
     they would where one address serves both, and their limit (so many in five minutes) is reached as there."""
     if not user_id:
         return
-    new = step_up_entries(user_id) - set(before)
+    _give_back_the_one_new(step_up_entries(user_id), before)
+
+
+def _give_back_the_one_new(entries, before):
+    new = set(entries) - set(before)
     if len(new) != 1:
         return
     key, member = new.pop().split(" ", 1)
     done = subprocess.run(["docker", "exec", REDIS_CONTAINER, "redis-cli", "zrem", key, member],
                           capture_output=True, text=True, timeout=30)
-    assert done.returncode == 0, f"the suite's own step-up was not given back: {done.stderr[-300:]}"
+    assert done.returncode == 0, f"the suite's own charge was not given back: {done.stderr[-300:]}"
+
+
+def code_entries() -> set:
+    """The entries of every account's window of codes given at a held sign-in (POST /auth/second-factor/verify: ten in
+    five minutes an account and address), as "<key> <member>"."""
+    return _window_entries(["sf_login_verify:*"])
 
 
 def requests_made_keys(user_id) -> list:
@@ -1224,6 +1238,9 @@ NO_COMPLIANCE_AT_THE_WEB_ADDRESS = ("ADMIN_SURFACE=on_demand: the web address se
                                     "asks /compliance/me, the answer the test holds")
 NO_CREATE_USER_BUTTON = ("DEPLOYMENT_PROFILE=personal: accounts are made from the host, so the Users page shows "
                          "no Create user button (static/js/app.js accountsMadeHere), the button the test clicks")
+PROVIDER_TEST_COMES_BACK_TO_PEOPLE = ("ADMIN_SURFACE=on_demand: a provider sends the browser back to the vault's web "
+                                      "address, which serves no Settings there, so a test sign-in started at the "
+                                      "administration does not come back to its page, as that page says")
 SECTIONS_AT_TWO_ADDRESSES = ("ADMIN_SURFACE=on_demand: the test visits a person's sections (Vaults, Notes) and "
                              "the administration's (Users, Settings) in one page, and those are served at two "
                              "addresses there, neither of which shows both")
@@ -1947,6 +1964,8 @@ PERSONAL_SKIPS = {
     "loaded_again_without_its_form[chromium-invitation]": INVITATIONS_FROM_HOST,
     "tests/test_ui_signup.py": ACCOUNT_SWITCHES_PINNED,
     "tests/test_ui_ssh_key_provenance.py": NO_SSH_KEYS,
+    "tests/test_ui_sso_settings.py::test_a_test_sign_in_leaves_for_the_provider_and_comes_back_with_what_it_sent":
+        PROVIDER_TEST_COMES_BACK_TO_PEOPLE,
     "tests/test_ui_skin_switch.py::test_console_nav_sections_still_work": SECTIONS_AT_TWO_ADDRESSES,
     "tests/test_ui_temp_cred_modal.py::test_missing_vault_password_keeps_modal_open_with_inline_error":
         NO_TEMPORARY_CREDENTIALS,
@@ -2410,12 +2429,24 @@ def start_without_an_authenticator(username, password):
     """The run's administrator as on a stack no run has used: an earlier run's authenticator, whose codes went with
     that run, is taken off in the stack's database. Neither the app nor the host's tool takes one off such an
     administrator."""
-    from _account_change_helpers import psql
     r = requests.post(f"{BASE_URL}/auth/login", json={"username": username, "password": password}, timeout=15)
     if r.status_code == 200 and r.json().get("second_factor_required") and not authenticator_of_the_suites(username):
-        assert re.fullmatch(r"[A-Za-z0-9_.@-]+", username), username
-        psql("DELETE FROM second_factor_enrollments WHERE user_id = "
-             f"(SELECT id FROM users WHERE username = '{username}')")
+        _take_its_authenticator_off(username)
+
+
+def _take_its_authenticator_off(username):
+    from _account_change_helpers import psql
+    assert re.fullmatch(r"[A-Za-z0-9_.@-]+", username), username
+    for table in ("second_factor_recovery_codes", "second_factor_enrollments"):
+        psql(f"DELETE FROM {table} WHERE user_id = (SELECT id FROM users WHERE username = '{username}')")
+
+
+def as_one_that_never_set_one_up(username):
+    """The account ``username`` as it was before the suite set an authenticator up for it, for a test of an
+    administrator's first factor of another kind. The suite's sign-ins at the administration set one up, where its
+    owner cannot turn it off again (admin_run.must_keep_its_authenticator)."""
+    if take_over_the_authenticator(username) is not None:
+        _take_its_authenticator_off(username)
 
 
 _NOT_ADMITTED = object()        # ApiClient.administration: the administration refused this client's sign-in

@@ -10,6 +10,7 @@ import requests
 from playwright.sync_api import Page, expect
 
 from _sf_helpers import confirm_with_the_password
+from conftest import ADMIN_SURFACE_URL, as_one_that_never_set_one_up, personal
 from _ui_hand_over import expect_reason, mark_old, replaced, still_old, wait_new_page
 
 pytestmark = pytest.mark.ui
@@ -59,18 +60,25 @@ def fresh_user(admin):
 
 @pytest.fixture
 def fresh_admin(admin):
+    """An administrator with no second factor yet: the passkey a test adds is the first."""
     u = admin.create_user(role="admin")
+    as_one_that_never_set_one_up(u["_username"])
     yield u
     admin.delete_user(u["id"])
 
 
-def _login(page: Page, username: str, password: str):
-    page.goto("/")
+def _login(page: Page, username: str, password: str, at: str = ""):
+    page.goto(f"{at}/")
     expect(page.locator("#login-screen")).to_be_visible()
     page.fill("#username", username)
     page.fill("#password", password)
     page.click("#login-form button[type=submit]")
     expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
+
+
+def _users_page_at() -> str:
+    """Where the Users page is served: the administration's address where it has one of its own, else here ("")."""
+    return ADMIN_SURFACE_URL if personal() else ""
 
 
 def _open_account(page: Page):
@@ -357,7 +365,7 @@ def test_the_users_page_lists_how_each_account_signs_in(page: Page, no_offer, au
     _login(page, fresh_user["_username"], fresh_user["_password"])
     _add_first_passkey(page, fresh_user["_password"], "Laptop")
     _sign_out(page)
-    _login(page, admin_creds["username"], admin_creds["password"])
+    _login(page, admin_creds["username"], admin_creds["password"], at=_users_page_at())
     page.evaluate("() => document.querySelector('.sidebar-item[data-section=\"users\"]').click()")
     table = page.locator("#users-list table")
     expect(table).to_be_visible(timeout=10000)
@@ -382,7 +390,7 @@ def test_an_administrator_removes_someones_passkey_from_the_users_page(page: Pag
     _login(page, fresh_user["_username"], fresh_user["_password"])
     _add_first_passkey(page, fresh_user["_password"], "Laptop")
     _sign_out(page)
-    _login(page, admin_creds["username"], admin_creds["password"])
+    _login(page, admin_creds["username"], admin_creds["password"], at=_users_page_at())
     page.evaluate("() => document.querySelector('.sidebar-item[data-section=\"users\"]').click()")
     table = page.locator("#users-list table")
     expect(table).to_be_visible(timeout=10000)

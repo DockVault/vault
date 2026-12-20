@@ -20,7 +20,7 @@ from playwright.sync_api import Page, expect
 
 from _settings_ui import show_advanced
 from _sf_helpers import confirm_with_the_password
-from conftest import ENV_FILE, REDIS_CONTAINER, _read_env_file, step_up_entries
+from conftest import ADMIN_SURFACE_URL, ENV_FILE, REDIS_CONTAINER, _read_env_file, step_up_entries
 
 pytestmark = pytest.mark.ui
 
@@ -45,9 +45,13 @@ def _open(page: Page):
     show_advanced(page, "records")
     expect(page.locator("#decoys-card")).to_be_visible()
     expect(page.locator("#decoys-list tbody tr")).to_have_count(len(DECOY_IDS), timeout=15000)
-    # What the detector counted since the web server started, below the decoys: both groups, read at the web address.
+    # What the detector counted since the web server started, below the decoys: both groups, read at the web address;
+    # the administration's page says where they are read.
     counters = page.locator("#decoys-counters")
     expect(counters).to_contain_text("Since this server started")
+    if ADMIN_SURFACE_URL and page.url.startswith(ADMIN_SURFACE_URL):
+        expect(counters).to_contain_text("Not read here: these are the web server's counts.")
+        return
     expect(counters).to_contain_text("What went wrong")
     expect(counters).to_contain_text("Not read, by design")
 
