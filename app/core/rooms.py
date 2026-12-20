@@ -1954,8 +1954,10 @@ def _guest_elsewhere(db, user_id) -> bool:
 
 def invite(db, me, room_id, email, *, role: str = MEMBER):
     """Invite an address the room's list lets in (its admins and managers; managers invite members, admins also
-    managers). An open invitation to the same address in the room is replaced. While open it holds a guest place.
-    Returns ``(invitation, token)``: the token is the link's and is shown once."""
+    managers). A manager from outside invites only addresses at their own side's domain, as they add people, and any
+    other address is answered as nobody they may add (NOBODY_TO_ADD). An open invitation to the same address in the
+    room is replaced. While open it holds a guest place. Returns ``(invitation, token)``: the token is the link's and
+    is shown once."""
     from datetime import timedelta
     from app.core import invitations
     from app.core.models import RoomInvitation
@@ -1967,6 +1969,9 @@ def invite(db, me, room_id, email, *, role: str = MEMBER):
     if role != MEMBER and not _is_admin(mine, me):
         raise RoomError(403, "Only the room's admins may give a role.")
     address = clean_address(email)
+    if is_external(me) and (not _same_side(domain_of(address), mine.side) or not allowed_address(db, room.id, address)):
+        # A manager from outside learns nothing of an address they may not invite: one answer for all of them.
+        raise RoomError(404, NOBODY_TO_ADD)
     if not allowed_address(db, room.id, address):
         raise RoomError(403, "This room's list does not let that address in.")
     now = _now()

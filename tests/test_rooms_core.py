@@ -1466,6 +1466,25 @@ def _new(w, token, code, username="nina"):
         return user.id, room_id
 
 
+def test_a_manager_from_outside_invites_only_their_own_sides_addresses(deal):
+    """As they add people, a manager from outside invites only addresses at their own side's domain that the list
+    lets in; any other address, of another side on the list or off it, is answered as nobody they may add, and no
+    invitation is made. The vault's own invite any address the list lets in. Mutation: the side not asked: caught."""
+    from app.core.models import RoomInvitation
+    w = deal
+
+    def made():
+        with w.factory() as db:
+            return db.query(RoomInvitation).filter(RoomInvitation.room_id == w.rid).count()
+    with w.factory() as db:
+        for address in ("pat@other.example", "Pat@Other.Example", "x@elsewhere.example"):
+            assert _status(R.invite, db, _me(db, w.eve), w.rid, address) == (404, R.NOBODY_TO_ADD)
+    assert made() == 0
+    _invite(w, w.rid, w.eve, "nina@acme.example")                     # her own side
+    _invite(w, w.rid, w.ada, "pat@other.example")                     # the vault's own: any side the list lets in
+    assert made() == 2
+
+
 def test_an_invitation_goes_only_to_an_address_the_list_lets_in_by_its_admins_and_managers(deal):
     w = deal
     with w.factory() as db:

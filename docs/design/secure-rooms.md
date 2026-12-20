@@ -18,7 +18,7 @@ vault only through its rooms: its side menu shows Rooms alone, and it lands ther
 |---|---|---|---|
 | Who | The vault's own people only. The maker is the first. | Anyone in the room | Anyone in the room |
 | The list of who may come in, the guest maximum, the second-factor rule, closing, keeping, deleting | yes | no | no |
-| Invite | anyone the list lets in | the vault's own: anyone the list lets in; from outside: only addresses or domains already on the list | no |
+| Invite | anyone the list lets in | the vault's own: anyone the list lets in; from outside: only addresses at their own side's domain that the list lets in | no |
 | Add and remove people in the room | yes | yes (a manager from outside: only their own side's guests) | no |
 | Make channels, add and remove people in them | yes | yes (one from outside: not internal-only channels) | no |
 | Read every channel | yes | their channels | their channels |
