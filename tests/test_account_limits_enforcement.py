@@ -639,8 +639,9 @@ def test_both_creates_pass_the_recheck_into_the_service():
     tree = ast.parse(API.read_text(encoding="utf-8"))
     for route in ("create_vault", "create_receiver"):
         node = _function(tree, route)
-        (call,) = [n for n in ast.walk(node) if isinstance(n, ast.Call) and ast.unparse(n.func).endswith(
-            "vault_service.create_vault")]
+        # Called by the route, or handed to the thread that hashes the new vault's password.
+        (call,) = [n for n in ast.walk(node) if isinstance(n, ast.Call) and any(
+            ast.unparse(named).endswith("vault_service.create_vault") for named in (n.func, *n.args))]
         # A vault's create passes its type too: a zero-knowledge one is asked the creator's extra again in the turn.
         # An upload link's drop vault says whether it counts (under the personal profile not, live or ended, and the
         # link is refused only to a person past the count, early and in the turn).

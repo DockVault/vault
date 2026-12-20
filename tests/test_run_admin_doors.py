@@ -12,6 +12,7 @@ import uuid
 
 import pytest
 
+import _given_session
 from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
@@ -400,10 +401,11 @@ def _as(w, user_id):
         return db.get(m.User, user_id)
     for dep in (api.get_current_user, uma.get_current_user):
         api.app.dependency_overrides[dep] = user
+    api.app.dependency_overrides.update(_given_session.answers())
     try:
         yield
     finally:
-        for dep in (api.get_current_user, uma.get_current_user):
+        for dep in (api.get_current_user, uma.get_current_user, *_given_session.answers()):
             api.app.dependency_overrides.pop(dep, None)
 
 

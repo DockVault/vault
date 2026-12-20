@@ -10,6 +10,7 @@ from datetime import datetime
 
 import pytest
 
+import _given_session
 from test_oidc_client import ISSUER
 from test_sso_resolution import Resolving
 from test_sso_sign_in import _call, _h, _identity, _provider, _user
@@ -33,6 +34,7 @@ class Reauth(Resolving):
         monkeypatch.setattr(S, "_sf_requirement_for", lambda db, user, action: ({"otp": False, "password": True, "must_enroll": False}, False))
         monkeypatch.setattr(S, "_sf_login_methods", lambda db, user: [])
         monkeypatch.setitem(S.app.dependency_overrides, S.get_current_user, lambda: self.current_user)
+        _given_session.give(monkeypatch, S.app)
 
     def start_reauth(self, provider, action="admin.retention.write", verifier="reauth-tab"):
         return _call(self.S, "POST", f"/users/me/identities/{provider.id}/reauth",

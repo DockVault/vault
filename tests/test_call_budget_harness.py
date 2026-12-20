@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+from _async_run import run_coroutine
+
 pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -171,7 +173,7 @@ def _measure(h, session, last, path="direct"):
 
     h.page_stats = stats
     people = [argparse.Namespace(errors=[]), argparse.Namespace(errors=[])]
-    return asyncio.run(session._measure("r1", people, "two", 1, "audio", path, 1, connect, end))
+    return run_coroutine(session._measure("r1", people, "two", 1, "audio", path, 1, connect, end))
 
 
 def test_a_run_whose_calls_went_another_way_is_refused(monkeypatch):
@@ -216,7 +218,7 @@ def test_an_instrument_that_does_not_read_back_its_control_stops_everything(monk
 
     session.sampler.series = series
     with pytest.raises(SystemExit) as stopped:
-        asyncio.run(session.control(["control"]))
+        run_coroutine(session.control(["control"]))
     assert "does not read back" in str(stopped.value)
 
 
@@ -238,7 +240,7 @@ def test_under_a_memory_limit_the_control_allocates_what_fits(monkeypatch):
     monkeypatch.setattr(h, "_timed_lines", lines)
     session.sampler.series = lambda t0, t1, which="memory": [(t0, [100 * MB])] * 200   # nothing shows: refused
     with pytest.raises(SystemExit):
-        asyncio.run(session.control(["control"]))
+        run_coroutine(session.control(["control"]))
     assert asked == [16, 16, 48, 48, 16, 16, 48, 48]            # each missed once, measured again, missed again
 
 
@@ -278,7 +280,7 @@ def test_a_control_that_misses_once_is_measured_again_and_both_readings_are_kept
 
     session._control_holds = holds
     with pytest.raises(_Checked):
-        asyncio.run(session.control(["control"]))
+        run_coroutine(session.control(["control"]))
     readings = checked[0]
     assert asked == [16, 16, 48, 16, 48]
     assert [r["ratio"] for r in readings] == [0.5, 1.0, 1.0, 1.0, 1.0]

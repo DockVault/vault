@@ -166,6 +166,8 @@ def test_the_count_is_read_once_and_said_with_the_memory(tmp_path, monkeypatch, 
     monkeypatch.setattr(M, "for_the_vault", lambda: reads.append(1) or real(root))
     monkeypatch.setattr(H, "_turns", None)
     assert H.turns().count == 1 and H.turns().count == 1
+    assert capsys.readouterr().out == "", "counting says nothing: importing the application counts"
+    H.say_the_count()
     assert reads == [1]
     assert capsys.readouterr().out == ("Password hashes: 1 at once for the 336 MiB this vault may use, counted from "
                                        "its container's limit\n")
@@ -176,10 +178,23 @@ def test_below_what_a_sign_in_needs_the_start_says_so(tmp_path, monkeypatch, cap
     real = M.for_the_vault
     monkeypatch.setattr(M, "for_the_vault", lambda: real(root))
     monkeypatch.setattr(H, "_turns", None)
-    H.turns()
+    H.say_the_count()
     assert capsys.readouterr().out == (
         "Password hashes: 1 at once for the 240 MiB this vault may use, less than the about 270 MiB a vault needs to "
         "sign anyone in, counted from its container's limit. A sign-in may get the web server ended by the system\n")
+
+
+def test_a_server_says_the_count_as_it_starts(monkeypatch, capsys):
+    from _async_run import run_coroutine
+    from _bare_api_env import set_bare_api_env
+    set_bare_api_env()
+    from app.api import api_server
+    from app.core import stand_in_hashes
+    monkeypatch.setattr(stand_in_hashes, "prepare", lambda: True)
+    monkeypatch.setattr(H, "_turns", H._Turns(2, None, 512 * MiB, how="what the host had free"))
+    run_coroutine(api_server._prepare_sign_in_stand_ins())
+    assert capsys.readouterr().out.startswith(
+        "Password hashes: 2 at once for the 512 MiB this vault may use, counted from what the host had free\n")
 
 
 def test_the_limit_said_as_a_person_reads_it():

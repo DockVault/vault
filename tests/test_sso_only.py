@@ -9,6 +9,7 @@ from datetime import datetime
 
 import pytest
 
+import _given_session
 from _bare_api_env import set_bare_api_env
 from test_sso_resolution import Resolving, _sign_in
 from test_sso_sign_in import ONE_STEP, _call, _identity, _provider, _user
@@ -152,6 +153,7 @@ def test_no_reset_link_and_no_password_change_for_an_sso_only_account(monkeypatc
     S = h.S
     h.current_user = root
     monkeypatch.setitem(S.app.dependency_overrides, S.get_current_user, lambda: h.current_user)
+    _given_session.give(monkeypatch, S.app)
     minted = []
     monkeypatch.setattr(S, "_mint_reset_link", lambda db, user, base_url, **kw: minted.append(user.username) or "https://x/reset/t")
     # The administrator's two routes refuse before anything is minted.

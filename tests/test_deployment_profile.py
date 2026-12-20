@@ -23,6 +23,7 @@ from types import SimpleNamespace
 import paramiko
 import pytest
 
+import _given_session
 from _async_run import run_coroutine
 from _bare_api_env import set_bare_api_env
 
@@ -1847,7 +1848,7 @@ def walk(deployment, town, monkeypatch):
 
     def device_dep(db=Depends(api.get_db)):
         return api.DevicePrincipal(db.get(m.Device, device_id))
-    overrides = {api.get_current_device_principal: device_dep}
+    overrides = {api.get_current_device_principal: device_dep, **_given_session.answers()}
     for name in SIGN_IN_MODULES:
         overrides[importlib.import_module(name).get_current_user] = user_dep
     api.app.dependency_overrides.update(overrides)

@@ -34200,9 +34200,10 @@ async def _prepare_sign_in_stand_ins() -> None:
     """Before the first sign-in: the stand-in hashes a sign-in checks for a name that is no account, one for each
     parameter set the stored hashes hold, counted in one bounded query and made off the event loop
     (app/core/stand_in_hashes.py). Never stops the start: until it is done, or if the count fails, the hasher's own
-    stand-in is used, as before."""
+    stand-in is used, as before. Says first how many hashes run at once."""
     from app.core import stand_in_hashes
     try:
+        hash_slots.say_the_count()
         counted = await asyncio.to_thread(stand_in_hashes.prepare)
         print(f"Sign-in stand-in hashes: {stand_in_hashes.describe()}"
               + ("" if counted else " (the stored hashes were not counted)"))

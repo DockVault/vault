@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+import _given_session
 from _bare_api_env import set_bare_api_env
 from _webauthn_softauth import FLAG, SoftAuthenticator
 from test_passkey_sign_in import ORIGIN, Harness as SignInHarness, _call, _claims, _user
@@ -37,6 +38,7 @@ class Harness(SignInHarness):
         from app.core import second_factor as sf
         self.current_user = users[0]
         monkeypatch.setitem(S.app.dependency_overrides, S.get_current_user, lambda: self.current_user)
+        _given_session.give(monkeypatch, S.app)
         monkeypatch.setattr(S, "_current_session_hash", lambda request: "sess-1")
         # The session the caller acts from: a factor is written from it only while it stands.
         from app.core.models import ActiveSession

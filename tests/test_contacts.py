@@ -34,6 +34,7 @@ import pytest
 import sqlalchemy as sa
 
 from _async_run import run_coroutine
+import _given_session
 from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
@@ -480,11 +481,13 @@ def _signed_in(w, user_id):
         return db.get(m.User, user_id)
     api.app.dependency_overrides[api.get_db] = db_dep
     api.app.dependency_overrides[api.get_current_user] = user_dep
+    api.app.dependency_overrides.update(_given_session.answers())
     try:
         yield
     finally:
         api.app.dependency_overrides.pop(api.get_db, None)
-        api.app.dependency_overrides.pop(api.get_current_user, None)
+        for dep in (api.get_current_user, *_given_session.answers()):
+            api.app.dependency_overrides.pop(dep, None)
 
 
 def _asgi(method, path, body=b"", query=b""):

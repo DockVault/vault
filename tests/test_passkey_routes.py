@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
+import _given_session
 from _async_run import run_coroutine
 from _bare_api_env import set_bare_api_env
 from _memory_db import MemoryDB
@@ -120,6 +121,7 @@ class Harness:
                                    (S.get_enrolling_principal, lambda: (user, None)),
                                    (S.require_interactive_admin, lambda: user)):
             monkeypatch.setitem(S.app.dependency_overrides, dependency, answer)
+        _given_session.give(monkeypatch, S.app)
         monkeypatch.setattr(wc, "_redis", lambda redis: self.redis)
         monkeypatch.setattr(ws, "relying_party", lambda name: ws.RelyingParty(rp_id=RP_ID, origin=ORIGIN, name=name))
         self.receipts = []

@@ -81,7 +81,7 @@ def test_a_zero_knowledge_create_checks_everything_before_the_vault_is_built():
     consume = _once(fn, "_ecc._consume_key_proof_challenge(", "create_vault")
     assert 'op="create"' in fn[consume:consume + 200]
     verify = _once(fn, "_ecc._verify_key_proof(", "create_vault")
-    build = _once(fn, "vault_service.create_vault(", "create_vault")
+    build = _once(fn, "vault_service.create_vault,", "create_vault")    # handed to the thread that hashes a password
     keypair = _once(fn, "Set up your encryption key before creating a zero-knowledge vault.", "create_vault")
     assert keypair < header < material < consume < verify < build
     # Nothing is created and then deleted again.

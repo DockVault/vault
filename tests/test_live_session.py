@@ -549,7 +549,7 @@ def test_the_cases_cover_every_refusal_get_current_user_makes():
     import inspect
     assert "return _user_for_token(credentials.credentials, db)" in inspect.getsource(S.get_current_user)
     source = inspect.getsource(S._user_for_token)
-    raised = source.count("raise HTTPException(")
+    raised = source.count("raise HTTPException(") + source.count("raise _not_signed_in()")
     # Refusals: invalid token, no sub, no session_token (session_claims), denylisted, regular row
     # revoked or gone, temp on a personal deployment, temp row gone, temp idle, temp cred gone, temp cred off,
     # temp cred finished, temp cred past a limit, user gone, user inactive, admin lock.

@@ -138,11 +138,13 @@ class _Turns:
     line: only the first of it looks for a free turn, and is woken as this process gives one back; another process's
     is seen at its next look."""
 
-    def __init__(self, count: int, directory: Optional[str], limit: Optional[int] = None, own: bool = False):
+    def __init__(self, count: int, directory: Optional[str], limit: Optional[int] = None, own: bool = False,
+                 how: str = "nothing that could be read"):
         self.count = count
         self.directory = directory
         self.limit = limit                         # the memory the count was made for (None: not read)
         self.own = own                             # whether that is its container's own limit
+        self.how = how                             # what the memory was read from, for the log
         self._lock = threading.Lock()
         self._line = collections.deque()           # the _Waiters, the one that came first at its head
         self._held = set()
@@ -300,11 +302,19 @@ def turns() -> _Turns:
         with _turns_lock:
             if _turns is None:
                 reading = memory_limit.for_the_vault()
-                _turns = _Turns(turns_for(reading.limit), _shared_directory(), reading.limit, reading.own)
-                too_little = reading.limit is not None and reading.limit < LEAST_TO_SIGN_IN_BYTES
-                print(f"Password hashes: {as_said(_turns)}, counted from {reading.how}"
-                      f"{'. A sign-in may get the web server ended by the system' if too_little else ''}", flush=True)
+                _turns = _Turns(turns_for(reading.limit), _shared_directory(), reading.limit, reading.own,
+                                reading.how)
     return _turns
+
+
+def say_the_count() -> None:
+    """The line each server's log gets as it starts: how many hashes run at once, for how much memory, and what that
+    was counted from. Said by the servers and not as the turns are counted, which importing the application does (its
+    stand-in hash is made then): a command that only imports it prints nothing of its own."""
+    counted = turns()
+    too_little = counted.limit is not None and counted.limit < LEAST_TO_SIGN_IN_BYTES
+    print(f"Password hashes: {as_said(counted)}, counted from {counted.how}"
+          f"{'. A sign-in may get the web server ended by the system' if too_little else ''}", flush=True)
 
 
 def as_said(counted: Optional[_Turns] = None) -> str:
@@ -555,6 +565,7 @@ def at_most_one_unless_its_own_limit() -> None:
     from its container's own limit. Counted from what the host had free, the web container's turns and the SFTP
     container's (the split layout) would each count the same free memory; in one container the SFTP server then
     takes only the first turn, which the web server shares and looks at last."""
+    say_the_count()
     counted = turns()
     if not counted.own and counted.count > 1:
         counted.count = 1
