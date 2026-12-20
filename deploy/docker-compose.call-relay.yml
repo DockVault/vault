@@ -114,6 +114,10 @@ services:
           if [ -n "$$ext" ]; then echo "external-ip=$$ext"; fi
           echo "fingerprint"
           echo "no-tls"
+          # No DTLS on the relay's port either (there is no certificate for it), and no management console: coturn
+          # opens one on 127.0.0.1:5766 when it is given a password, and on the host's network that is the host's own.
+          echo "no-dtls"
+          echo "no-cli"
           echo "no-tcp-relay"
           echo "no-multicast-peers"
           echo "no-rfc5780"

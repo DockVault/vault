@@ -194,10 +194,28 @@ IPV4_REFUSED = ("0.0.0.0", "10.0.0.4", "172.16.0.1", "192.168.1.1", "100.64.0.1"
 IPV6_REFUSED = ("::", "::1", "fd00::1", "fe80::1", "2001:db8::1", "64:ff9b::808:808")
 
 
+def _tcp_ports_listening(container) -> set:
+    """The TCP ports the relay's container listens on, read from the kernel's tables inside it, less Docker's own
+    resolver of the test's network (127.0.0.11, on a port of its choosing, in every container of such a network)."""
+    ports = set()
+    for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+        out = run(["docker", "exec", container, "cat", table], timeout=60)
+        for row in out.stdout.splitlines()[1:]:
+            fields = row.split()
+            if len(fields) > 3 and fields[3] == "0A" and not fields[1].startswith("0B00007F:"):   # LISTEN
+                ports.add(int(fields[1].rsplit(":", 1)[1], 16))
+    return ports
+
+
 def test_the_relay_relays_to_a_public_peer_of_either_family_and_refuses_private_ones(network):
     print("the test network has IPv6:", bool(network["v6"]))
     with relay(network) as (secret, logs):
         assert _delivered(network, secret, network["gateway"]), logs()[-1500:]
+        # Its own port and nothing else (no console on 5766), and no database file: the shared secret is all it
+        # authenticates with, so it opens none.
+        assert _tcp_ports_listening(logs.container) == {PORT}
+        kept = run(["docker", "exec", logs.container, "ls", "-A", "/var/lib/coturn"], timeout=60)
+        assert kept.returncode == 0 and kept.stdout.strip() == "", kept.stdout + kept.stderr
         for peer in (*IPV4_REFUSED, network["relay"]):
             assert _refused(network, secret, peer), peer
         if network["v6"]:

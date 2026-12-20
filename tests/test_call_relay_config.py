@@ -545,6 +545,14 @@ needs_sh = pytest.mark.skipif(os.name != "posix" or shutil.which("sh") is None, 
 
 
 @needs_sh
+def test_the_relay_takes_no_tls_or_dtls_and_opens_no_console(tmp_path):
+    lines, _ = _relay_conf(tmp_path)
+    for line in ("no-tls", "no-dtls", "no-cli"):
+        assert lines.count(line) == 1, (line, lines)
+    assert not [line for line in lines if line.startswith(("cli-", "cert=", "pkey=", "cipher-list="))], lines
+
+
+@needs_sh
 def test_the_relay_grants_two_minutes_and_takes_its_quota_and_range_from_the_settings(tmp_path):
     lines, warned = _relay_conf(tmp_path)
     assert {"min-port=49160", "max-port=49359", "user-quota=30", "total-quota=200",
