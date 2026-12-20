@@ -783,13 +783,20 @@ def test_a_private_channel_holds_its_people_and_the_rooms_admins_and_overseers(d
     assert _seat(w, cid, w.bob) == (False, _seat(w, cid, w.bob)[1])   # added by someone: stays
 
 
+def _last(w, conv_id):
+    with w.factory() as db:
+        return int(db.get(m.ChatConversation, conv_id).last_seq or 0)
+
+
 def test_an_overseer_from_outside_reads_only_where_everyone_from_outside_is_of_their_side(deal):
     """An overseer from outside is in a channel by their role only where nobody else from outside is of another side:
     seated where only their own side or the vault's own are, not where another side is, taken out when another side
     is added and back when they go; while another side has an overseer too, neither reads a channel with nobody from
     outside in it. A side that is not known matches none. The channel's page answers as for any channel they are not
-    in. Mutations: the other side not counted; another side's overseer not counted; the seat not followed when a
-    channel's people change: caught."""
+    in. Seated from its start only in a channel made while their role put them in it: seated in any other (back
+    after another side went), from its newest message, with its files closed. Mutations: the other side not counted;
+    another side's overseer not counted; the seat not followed when a channel's people change; a late seat from the
+    channel's start; its files open: caught."""
     w = deal
     _add(w, w.rid, w.ada, w.erin)
     _add(w, w.rid, w.ada, w.olga)
@@ -808,19 +815,37 @@ def test_an_overseer_from_outside_reads_only_where_everyone_from_outside_is_of_t
         assert {c["id"] for c in R.channels(db, eve, w.rid)} == {str(w.general), str(acme), str(staff)}
         R.add_to_channel(db, _me(db, w.ada), w.rid, acme, [w.olga])
     assert _seat(w, acme, w.eve) is None                         # another side came in: the seat went
+    _say(w, acme, w.olga, "olga in acme")
     with w.factory() as db:
         R.remove_from_channel(db, _me(db, w.ada), w.rid, acme, w.olga)
-    assert _seat(w, acme, w.eve) == (True, 0)                    # and came back, from its start
+    back = _last(w, acme)
+    assert _seat(w, acme, w.eve) == (True, back)                 # and came back, from its newest message on
     with w.factory() as db:
         R.set_role(db, _me(db, w.ada), w.rid, w.olga, role=R.MANAGER, overseer=True)
-    assert seats(w.eve) == [(True, 0), None, None, None]         # two sides' overseers: neither in Staff
+    assert seats(w.eve) == [(True, back), None, None, None]      # two sides' overseers: neither in Staff
     assert seats(w.olga) == [None, None, (False, 0), (False, 0)]  # olga's own seats, by hand, stay
+    _say(w, staff, w.bob, "while olga oversaw")
     with w.factory() as db:
         R.set_role(db, _me(db, w.ada), w.rid, w.olga, role=R.MEMBER)
-    assert seats(w.eve) == [(True, 0), (True, 0), None, None]
+    assert seats(w.eve) == [(True, back), (True, _last(w, staff)), None, None]
+    # What the other side said and shared stays theirs when they go.
+    _say(w, other, w.olga, "olga in other")
+    files, _ = _channel_vault(w, w.rid, w.ada, other)
     with w.factory() as db:
         R.remove_member(db, _me(db, w.ada), w.rid, w.olga)
-    assert seats(w.eve) == [(True, 0), (True, 0), (True, 0), (True, 0)]
+    assert seats(w.eve) == [(True, back), (True, _last(w, staff)), (True, _last(w, other)), (True, _last(w, both))]
+    _say(w, other, w.ada, "after olga")
+    with w.factory() as db:
+        eve = _me(db, w.eve)
+        for cid in (acme, staff, other, both):
+            texts = [msg.get("text") for msg in chat.page(db, eve, cid)["messages"] if msg["kind"] == "text"]
+            assert not any(t and t.startswith(("olga", "while")) for t in texts), (cid, texts)
+        assert [msg["text"] for msg in chat.page(db, eve, other)["messages"] if msg["kind"] == "text"] == \
+            ["after olga"]                                           # what is said now, she reads
+        assert R.vault_powers(db, eve, db.get(m.Vault, files)) is None
+        assert str(files) not in {v["id"] for v in R.vaults(db, eve, w.rid)}
+        assert _status(R.channel_vault, db, eve, w.rid, other) == (403, R.CHANNEL_FILES_CLOSED)
+        assert R.vault_powers(db, _me(db, w.ada), db.get(m.Vault, files))["read"] is True
     # Someone from outside whose side is not known is of no side: eve does not read beside them.
     mona = _person(w, "mona", email="mona@localhost")
     _add(w, w.rid, w.ada, mona)
@@ -2571,7 +2596,7 @@ def test_a_seat_lost_with_a_change_elsewhere_is_told_to_its_channel(deal, monkey
     board = _channel(w, w.rid, w.ada, "Board", people=[w.bob], internal_only=True)
     with w.factory() as db:
         R.set_role(db, _me(db, w.ada), w.rid, w.eve, role=R.MANAGER, overseer=True)
-    assert _seat(w, cid, w.eve) == (True, 0)
+    assert _seat(w, cid, w.eve) == (True, _last(w, cid))         # made before her mark: from its newest message
     sent = _frames(monkeypatch)
     with w.factory() as db:
         R.add_to_channel(db, _me(db, w.ada), w.rid, cid, [w.olga])        # another side beside eve
@@ -2580,7 +2605,7 @@ def test_a_seat_lost_with_a_change_elsewhere_is_told_to_its_channel(deal, monkey
     del sent[:]
     with w.factory() as db:
         R.remove_member(db, _me(db, w.ada), w.rid, w.olga)
-    assert str(w.olga) in _members_told(sent, cid) and _seat(w, cid, w.eve) == (True, 0)
+    assert str(w.olga) in _members_told(sent, cid) and _seat(w, cid, w.eve) == (True, _last(w, cid))
     del sent[:]
     with w.factory() as db:
         R.set_role(db, _me(db, w.ada), w.rid, w.eve, role=R.MANAGER, overseer=False)
@@ -2594,14 +2619,15 @@ def test_a_seat_lost_with_a_change_elsewhere_is_told_to_its_channel(deal, monkey
     tally = _channel(w, w.rid, w.ada, "Tally")
     with w.factory() as db:
         R.set_role(db, _me(db, w.ada), w.rid, w.eve, role=R.MANAGER, overseer=True)
-    assert _seat(w, tally, w.eve) == (True, 0)
+    start = _last(w, tally)
+    assert _seat(w, tally, w.eve) == (True, start)
     del sent[:]
     with w.factory() as db:
         R.membership(db, w.rid, w.eve).overseer = False
         db.flush()
         R._sync(db, w.rid, w.eve)
         db.rollback()
-    assert sent == [] and _seat(w, tally, w.eve) == (True, 0)
+    assert sent == [] and _seat(w, tally, w.eve) == (True, start)
 
 
 def test_people_from_outside_hear_nothing_of_a_room_that_is_not_open(deal, monkeypatch):

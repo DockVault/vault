@@ -1052,13 +1052,17 @@ def _sync_outside_overseers(db, room_id) -> None:
         _sync(db, room_id, uid)
 
 
-def _sync(db, room_id, user_id, actor=None) -> None:
+def _sync(db, room_id, user_id, actor=None, new_channel=None) -> None:
     """Bring ``user_id``'s seats in the room's channels in line with their membership and role (the caller holds the
     room's turn): out of every channel when out of the room; in General while in it; in each channel their role puts
     them in, from its start; out of a channel their role no longer puts them in, unless someone added them to it. A
     person from outside is taken out of an internal-only channel whatever put them there. Each channel other than
     General they are taken out of gets a line saying so (_seat_gone), as General gets one from the caller: what a case
-    on their chats covers there ends at it."""
+    on their chats covers there ends at it.
+
+    An overseer from outside reads from its start only a channel made while their role put them in it
+    (``new_channel``, the one being made): seated in any other, they read from its newest message on, and its files
+    stay closed to them (_late_outside_seat), since another side may have been in it before."""
     from app.core.models import ChatMember, User
     member = membership(db, room_id, user_id)
     user = db.get(User, user_id)
@@ -1076,8 +1080,9 @@ def _sync(db, room_id, user_id, actor=None) -> None:
                 seat.by_role = None
         elif _by_role(db, member, user, conv):
             if seat is None:
-                db.add(ChatMember(conversation_id=conv.id, user_id=user_id, place="member", joined_seq=0,
-                                  by_role=True))
+                late = is_external(user) and conv.id != new_channel
+                db.add(ChatMember(conversation_id=conv.id, user_id=user_id, place="member",
+                                  joined_seq=(conv.last_seq or 0) if late else 0, by_role=True))
         elif seat is not None and seat.by_role:
             _lose_seat(db, conv, seat, user, actor)
     db.flush()
@@ -1136,11 +1141,18 @@ def _tell_seats_lost(items) -> None:
 after_commit.handler(_SEATS_LOST, _tell_seats_lost)
 
 
-def _sync_channel(db, room_id, conv) -> None:
-    """Every member of the room whom their role puts in the new channel ``conv``."""
+def _sync_channel(db, room_id, conv, *, made: bool = False) -> None:
+    """Every member of the room whom their role puts in channel ``conv``: ``made``, the channel is being made (so
+    nothing was said or shared in it yet)."""
     from app.core.models import RoomMember
     for member in db.query(RoomMember).filter(RoomMember.room_id == room_id).all():
-        _sync(db, room_id, member.user_id)
+        _sync(db, room_id, member.user_id, new_channel=conv.id if made else None)
+
+
+def _late_outside_seat(user, seat) -> bool:
+    """Whether ``seat`` is an overseer from outside's seat by role in a channel made before it (_sync): the channel's
+    files are closed to it, as what was said before it is."""
+    return seat is not None and bool(seat.by_role) and is_external(user) and int(seat.joined_seq or 0) != 0
 
 
 def _general_line(db, room_id, actor, event: str, targets) -> None:
@@ -1241,7 +1253,7 @@ def create_channel(db, me, room_id, name, *, people=(), internal_only: bool = Fa
             db.add(ChatMember(conversation_id=conv.id, user_id=user.id, place="member"))
     db.flush()
     chat._system(db, conv, me, "created", title=name)
-    _sync_channel(db, room.id, conv)
+    _sync_channel(db, room.id, conv, made=True)
     db.commit()
     return conv
 
@@ -1474,7 +1486,8 @@ def vault_powers(db, user, vault) -> Optional[dict]:
         conv = db.get(ChatConversation, vault.channel_id)
         if conv is None or conv.room_id != room.id or (conv.internal_only and outside):
             return None
-        if _seat(db, conv.id, user.id) is None:
+        seat = _seat(db, conv.id, user.id)
+        if seat is None or _late_outside_seat(user, seat):
             return None
     preview_only = bool(vault.room_read_only) and outside
     writable = room.state == ACTIVE and not preview_only
@@ -1645,12 +1658,18 @@ def create_vault(db, me, room_id, name=None):
     return _make_vault(db, room, name=title)
 
 
+CHANNEL_FILES_CLOSED = "This channel's files were shared before you could read it."
+
+
 def channel_vault(db, me, room_id, channel_id):
     """``(vault, made)``: the channel's vault, made the first time someone in the channel asks for it (an open
     room only). One the organization requires to make zero-knowledge vaults does not make it, as they make no other
-    standard vault; made by another, they use it as the room allows."""
+    standard vault; made by another, they use it as the room allows. An overseer from outside seated after the channel
+    was made gets none (_late_outside_seat)."""
     from app.core.models import Vault
     room, _mine, conv = _hold_channel(db, me, room_id, channel_id)
+    if _late_outside_seat(me, _seat(db, conv.id, me.id)):
+        raise RoomError(403, CHANNEL_FILES_CLOSED)
     existing = db.query(Vault).filter(Vault.channel_id == conv.id).first()
     if existing is not None:
         return existing, False

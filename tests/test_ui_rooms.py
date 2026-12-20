@@ -555,6 +555,7 @@ def test_marking_an_overseer_from_outside_says_first_what_they_will_read(page: P
                                    "own company")
     expect(dialog).to_contain_text("They will not read internal-only channels, or a channel someone from another "
                                    "company is in")
+    expect(dialog).to_contain_text("never what was said or shared before")
     page.click("#confirm-modal-cancel-btn")
     expect(dialog).to_be_hidden()
     expect(mark).not_to_be_checked()

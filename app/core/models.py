@@ -2073,7 +2073,8 @@ class ChatMember(Base):
     muted = Column(Boolean, nullable=False, default=False, server_default='false')
     # In a secure room's channel: the person is in it because of their room role (a room's admins are in every
     # channel, its overseers in every one not internal-only), not because someone added them. Such a membership
-    # follows the role and sees the channel from its start. NULL: false. Nullable and added by the boot DDL.
+    # follows the role and sees the channel from its start (an overseer from outside seated after the channel was
+    # made: from the newest message then, app/core/rooms.py _sync). NULL: false. Nullable and added by the boot DDL.
     by_role = Column(Boolean, nullable=True)
 
     __table_args__ = (

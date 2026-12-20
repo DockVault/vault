@@ -743,9 +743,11 @@
 
     function overseerFromOutside(p) {
         return `${p.name || p.username} is from outside this vault, and this room lets in more than one company. `
-            + 'As an overseer they will read, from its start, every channel that is not internal-only where everyone '
-            + 'from outside is from their own company. They will not read internal-only channels, or a channel '
-            + 'someone from another company is in: adding such a person to a channel takes the overseer out of it. '
+            + 'As an overseer they will read every channel that is not internal-only where everyone '
+            + 'from outside is from their own company: from now on in the channels already here, and from its start '
+            + 'in a channel made later. They will not read internal-only channels, or a channel '
+            + 'someone from another company is in: adding such a person to a channel takes the overseer out of it, '
+            + 'and when that person goes they read on from then, never what was said or shared before. '
             + 'While another company also has an overseer in the room, neither reads a channel nobody from outside '
             + 'is in.';
     }

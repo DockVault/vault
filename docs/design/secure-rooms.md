@@ -44,8 +44,12 @@ person of a client's side), from its start, by their role. An overseer from outs
 where everyone else from outside in it is of their own side: not a channel someone from outside of another side is in
 (added by hand; adding such a person takes the overseer's seat away, and their leaving gives it back), and, while the
 room also has an overseer from outside of another side, not a channel nobody from outside is in by hand (each would
-read the other there). A side that is not known matches none. An overseer added to a channel by hand stays as anyone
-added by hand does. When an admin marks someone from outside as an overseer in a room whose list holds more than one
+read the other there). A side that is not known matches none. An overseer from outside never reads what was said or
+shared in a channel while someone of another side was in it, so they read a channel from its start only when it was
+made while their role put them in it. Seated in any other channel (back after another side left it, or marked an
+overseer once the channel was made), they read it from its newest message on, and its files stay closed to them
+(they get no channel vault, and the vault's access check answers nothing). An overseer added to a channel by hand
+stays as anyone added by hand does. When an admin marks someone from outside as an overseer in a room whose list holds more than one
 domain, the page says first what that person will and will not read.
 
 Who may make a room is the administrators' choice (`rooms_creators`, Settings, Chats and rooms), since a room is a place
