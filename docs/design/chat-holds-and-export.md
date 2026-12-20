@@ -90,7 +90,8 @@ custodian) with that person. The daily erasure of rooms past their retention, wh
 recorded. Someone held keeps every room they are in, and the rooms they leave while held, for their case, even when the
 case names none of the room: preservation comes first, and what the room holds may bear on the matter. The room is tied
 to the case when the hold is placed or the person joins (`compliance_case_rooms`), and the tie lasts as long as the
-case, whatever a narrowing leaves of its scope. The refusal
+case, whatever a narrowing leaves of its scope; while it stands the room's vaults, those made later too, are held with
+the case's other vaults, so a file deleted from one, one by one, is kept with its bytes. The refusal
 does not say so to the room's admins: they are told only that the room cannot be deleted yet and that the vault's
 administrators can tell them why (section 6). The vault's administrators are told it is a hold, and see the case in their
 own views and in the refusal's record. Its older key versions are

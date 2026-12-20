@@ -21,10 +21,10 @@ from _bare_api_env import set_bare_api_env
 set_bare_api_env()
 
 from test_a_hold_keeps_the_files_its_messages_point_at_pg import (  # noqa: E402,F401
-    _Run, _approve, _held_commit, _place, _waits, held, server, world)
+    _Run, _approve, _delete, _held_commit, _kept, _live, _place, _store, _waits, held, server, world)
 from test_chat_references import channel  # noqa: E402,F401
 from test_chat_references_pg import _one  # noqa: E402
-from test_rooms_core import _me, deal, place  # noqa: E402,F401
+from test_rooms_core import _me, _vault_of, deal, place  # noqa: E402,F401
 
 from app.core import rooms as R  # noqa: E402
 
@@ -85,7 +85,9 @@ def test_a_deletion_that_asked_first_is_waited_for_and_the_hold_then_stands(held
     deleting.done()
     approving.done()
     assert _one(w, "SELECT count(*) FROM vaults WHERE id = :r", r=w.rvault) == 0
-    assert _one(w, "SELECT count(*) FROM legal_hold_vaults WHERE released_at IS NULL") == 1
+    # The hold stands on the vault it named and, eve being in the room, on the room's vault that is left.
+    assert {r for (r,) in _rows(w, "SELECT vault_id FROM legal_hold_vaults WHERE released_at IS NULL")} == {
+        w.outside, w.cvault}
     assert _blocked(w) == 0
 
 
@@ -130,3 +132,27 @@ def test_a_leaving_that_went_first_is_waited_for_and_the_room_is_not_kept_for_a_
     assert _one(w, "SELECT count(*) FROM legal_hold_vaults WHERE released_at IS NULL") == 1
     _deleting(w, "vault").done()
     assert _one(w, "SELECT count(*) FROM vaults WHERE id = :r", r=w.rvault) == 0
+
+
+def test_files_someone_held_deletes_one_by_one_from_the_rooms_vaults_are_kept_with_their_bytes(held):
+    """While a room is kept for a case (here eve's chats are held, and eve is in the room), the room's vaults are held
+    with the case's, those made later too: the files eve deletes one by one, from the channel's vault and from a
+    room-wide vault made after the hold, are kept with their bytes as a held vault's are, not only the whole vaults.
+    A vault made in a room no hold keeps is not held."""
+    w = held
+    case = _approve(w, _eves_chats(w))
+    later = _vault_of(w, w.rid, w.ada)
+    held_vaults = {r for (r,) in _rows(w, "SELECT vault_id FROM legal_hold_vaults WHERE case_id = :c", c=case)}
+    assert {w.rvault, w.cvault, later} <= held_vaults
+    for who, vault, name in [(w.eve, w.cvault, "notes-1.pdf"), (w.eve, w.cvault, "notes-2.pdf"),
+                             (w.ada, later, "late.pdf")]:
+        fid, stored = _store(w, vault, who, name)
+        _delete(w, who, fid)
+        assert _live(w, fid) == 0 and _kept(w, fid) is not None, name
+        assert stored.exists(), name                                 # the bytes too
+
+
+def _rows(w, sql, **params):
+    from sqlalchemy import text
+    with w.engine.connect() as c:
+        return list(c.execute(text(sql), params))

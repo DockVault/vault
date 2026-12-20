@@ -4260,8 +4260,8 @@ class ComplianceCaseRoom(Base):
     None), written when its hold is placed; or a room someone the case is about (a case about the person, or about
     their chats) was in while its hold kept them, written when the hold is placed or they join, with ``left_at`` once
     they leave or are removed. The tie lasts while the case does, whatever a narrowing leaves of its scope, or
-    someone's going: the room stays kept for the case (hold_refusals.room_keeping). No foreign key to the room or the
-    person: the record outlives both."""
+    someone's going: the room stays kept for the case (hold_refusals.room_keeping), and its vaults are held with the
+    case's other vaults. No foreign key to the room or the person: the record outlives both."""
     __tablename__ = 'compliance_case_rooms'
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)

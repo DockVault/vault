@@ -1325,8 +1325,11 @@ def _make_vault(db, room, *, channel_id=None, name):
         raise RoomError(403, why)
     from app.core.authorization import PermissionService
     from app.services.vault_service import VaultService
+    from app.core import legal_holds
+    # A room a hold keeps: its new vault is held with it, in the transaction that makes it.
     return VaultService(db, PermissionService(db)).create_vault(
-        name, None, room_id=room.id, channel_id=channel_id)
+        name, None, room_id=room.id, channel_id=channel_id,
+        with_vault=lambda vault: legal_holds.hold_new_room_vault(db, room.id, vault.id))
 
 
 def _vault_dict(db, vault, powers) -> dict:

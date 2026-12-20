@@ -249,7 +249,9 @@ requirement is about the vaults a person makes.
   of its room-wide vaults or channels is deleted either, whenever it was made (the same answer, recorded under the
   case). The room is tied to the case when the hold is placed, and when someone held joins it
   (`compliance_case_rooms`); the tie lasts as long as the case, whatever a narrowing leaves of the case's scope, and
-  after the person leaves or is removed. The files of a vault made in the room after the case are kept from its deletion, not each from its own. The
+  after the person leaves or is removed. Preservation comes first: while the tie stands the room's vaults are held
+  with the case's other vaults, those made later too, so a file deleted from one, one by one, is kept with its bytes as
+  a held vault's files are, and the hold's confirmation, lapse and release act on them as on the case's others. The
   room's admins are told only that the room cannot be deleted yet and that the vault's
   administrators can tell them why: a hold on someone in the room must not tell the others that the person is being
   investigated. The

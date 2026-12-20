@@ -807,7 +807,10 @@ def _undo(db, w, case):
 
 
 def _standing(w, case):
-    return _one(w, "SELECT count(*) FROM legal_hold_vaults WHERE case_id = :c AND released_at IS NULL", c=case)
+    """The case's holds that stand on the vaults it named, outside the room. While the room is tied to the case (someone
+    held is in it), the room's vaults are held with them; tests/test_a_hold_keeps_a_whole_room_pg.py checks those."""
+    return _one(w, "SELECT count(*) FROM legal_hold_vaults WHERE case_id = :c AND released_at IS NULL "
+                   "AND vault_id NOT IN (SELECT id FROM vaults WHERE room_id = :r)", c=case, r=w.rid)
 
 
 def test_the_purge_leaves_the_file_while_the_hold_stands_and_through_the_delay_and_takes_it_after(held):
@@ -1100,12 +1103,14 @@ def test_an_undo_that_read_its_time_before_the_purge_keeps_what_a_channel_left_o
 
 
 @pytest.mark.parametrize("how", ["deleted", "left", "narrowed"])
-@pytest.mark.parametrize("which", ["files", "messages"])
+@pytest.mark.parametrize("which", ["messages"])
 def test_a_purge_that_took_what_a_channel_left_or_deleted_kept_first_leaves_the_undo_too_late(held, monkeypatch,
                                                                                                how, which):
-    """The undo starts before the purge time and has the vaults; the purge, once the time has come, takes what the
-    channel kept and holds the conversation or its records; the undo waits for them, reads the time after, and is
-    refused as too late: no hold is restored over what was purged."""
+    """The undo starts before the purge time and has the vaults; the purge, once the time has come, takes the kept
+    messages and holds the conversation or its records; the undo waits for them, reads the time after, and is refused
+    as too late: no hold is restored over what was purged. A file the channel kept cannot go first: it is in one of the
+    room's vaults, held with the case while the room is tied to it (bob is in it), so the undo has its vault before the
+    purge (the test above)."""
     w = held
     terms, blob, case = _out_of_reach(w, how)
     after = _release(w, case, purge_in=timedelta(seconds=3))

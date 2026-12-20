@@ -511,12 +511,45 @@ def _audit(db, action: str, case, *, actor=None, actor_name: Optional[str] = Non
 
 # --------------------------------------------------------------------------- rooms a hold keeps
 
+def _template(db, case_id):
+    """The case's first hold that stands: a vault held through a room is held as it is (who placed and confirmed it,
+    and by when it must be confirmed), so that each step on the case's holds acts on it too."""
+    from app.core.models import LegalHoldVault
+    return (db.query(LegalHoldVault).filter(LegalHoldVault.case_id == case_id, LegalHoldVault.released_at.is_(None),
+                                            LegalHoldVault.lapsed_at.is_(None))
+            .order_by(LegalHoldVault.placed_at, LegalHoldVault.vault_id).first())
+
+
+def _hold_through_room(db, case, vault_ids, room_id, now) -> list:
+    """Hold each of ``vault_ids`` (a tied room's vaults) for ``case`` as its standing holds are held. Returns the
+    vaults held now (those already held are left as they are)."""
+    from app.core.models import LegalHoldVault
+    like = _template(db, case.id)
+    if like is None:
+        return []
+    added = []
+    for vault_id in vault_ids:
+        if db.get(LegalHoldVault, (case.id, vault_id)) is not None:
+            continue
+        db.add(LegalHoldVault(case_id=case.id, vault_id=vault_id, placed_by=like.placed_by,
+                              placed_by_username=like.placed_by_username, placed_at=now,
+                              confirm_by_deadline=like.confirm_by_deadline, confirmed_by=like.confirmed_by,
+                              confirmed_by_username=like.confirmed_by_username, confirmed_at=like.confirmed_at))
+        _audit(db, "hold_placed", case, actor_name=like.placed_by_username, vault_id=vault_id,
+               details={"through_room": str(room_id)})
+        added.append(vault_id)
+    if added:
+        clear_kept_dates(db, added)
+        db.flush()
+    return added
+
+
 def tie_room(db, case, room_id, user_id=None, *, now: Optional[datetime] = None) -> None:
     """Tie the secure room ``room_id`` to ``case``, whose hold keeps it: as a room the case names (``user_id`` None),
     or as one someone it is about is in (``user_id``). The tie lasts while the case does (compliance_case_rooms),
-    whatever a narrowing leaves of its scope: hold_refusals.room_keeping reads it. In the caller's transaction, under
-    the turn of holds."""
-    from app.core.models import ComplianceCaseRoom
+    and the room's vaults are held with the case's, those made later too (hold_new_room_vault): preservation first, a
+    file deleted from one is kept as from any held vault. In the caller's transaction, under the turn of holds."""
+    from app.core.models import ComplianceCaseRoom, Vault
     now = now or utcnow()
     rid = uuid.UUID(str(room_id))
     uid = uuid.UUID(str(user_id)) if user_id is not None else None
@@ -527,6 +560,7 @@ def tie_room(db, case, room_id, user_id=None, *, now: Optional[datetime] = None)
         db.add(ComplianceCaseRoom(case_id=case.id, room_id=rid, user_id=uid, tied_at=now))
     elif row.left_at is not None:
         row.left_at = None                          # back in the room: the tie is as while they were in it
+    _hold_through_room(db, case, [v for (v,) in db.query(Vault.id).filter(Vault.room_id == rid)], rid, now)
 
 
 def tie_rooms_of(db, case, *, now: Optional[datetime] = None) -> None:
@@ -541,6 +575,21 @@ def tie_rooms_of(db, case, *, now: Optional[datetime] = None) -> None:
             for (room_id,) in db.query(RoomMember.room_id).filter(RoomMember.user_id == target).order_by(
                     RoomMember.room_id):
                 tie_room(db, case, room_id, target, now=now)
+
+
+def hold_new_room_vault(db, room_id, vault_id, *, now: Optional[datetime] = None) -> None:
+    """A vault made in a room tied to a case whose hold stands is held for it as the room's other vaults are. Takes the
+    turn of holds and deletions shared first (Postgres): no hold is released between the question and the row."""
+    from app.core import hold_refusals
+    from app.core.models import ComplianceCase, ComplianceCaseRoom
+    if hold_refusals._dialect(db) == "postgresql":
+        take_turn(db, shared=True)
+    now = now or utcnow()
+    for (case_id,) in db.query(ComplianceCaseRoom.case_id).filter(
+            ComplianceCaseRoom.room_id == uuid.UUID(str(room_id))).distinct().order_by(ComplianceCaseRoom.case_id):
+        case = db.get(ComplianceCase, case_id)
+        if case is not None:
+            _hold_through_room(db, case, [vault_id], room_id, now)
 
 
 def record_refusal(db, action: str, case, *, actor, reason: str) -> None:
