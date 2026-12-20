@@ -562,6 +562,55 @@ out({{ inTheCall, before, after, rearmed, early, late, others, logouts, note: no
     assert [out["logouts"], out["note"]] == [1, LIMIT], out
 
 
+# The page's handler of the sign-out channel (static/js/app.js), run on a stand-in channel: what another tab posts.
+CHANNEL = """
+let onMessage = null;
+globalThis._signOutChannel = { addEventListener: (type, fn) => { if (type === 'message') onMessage = fn; },
+                               postMessage: () => {} };
+globalThis._tokenTail = (t) => String(t || '').slice(-24);
+{
+    const app = fs.readFileSync('static/js/app.js', 'utf8');
+    const from = app.indexOf('const _renewedAway = new Set();');
+    const start = app.indexOf('if (_signOutChannel) {', from);
+    const to = app.indexOf('\\n}\\n', start) + 3;
+    if (from < 0 || start < 0 || to <= start) throw new Error('the channel handler is not where it was in app.js');
+    vm.runInThisContext(app.slice(from, to), { filename: 'app.js (channel)' });
+}
+const toldNow = [];
+const realTold = SessionWatch.toldRefused;
+SessionWatch.toldRefused = (sentence) => { toldNow.push(sentence); return realTold(sentence); };
+"""
+
+
+@pytest.mark.parametrize("messages,heeded", [
+    ("{ type: 'renewal-refused', token: mine.slice(-24), sentence: LIMIT }", True),
+    # Another token's refusal: not this tab's session.
+    ("{ type: 'renewal-refused', token: renewed.slice(-24), sentence: LIMIT }", False),
+    # Nor that of a token another tab renewed this one into, which this tab did not take: this tab holds its own.
+    ("{ type: 'renewed', token: mine.slice(-24), next: renewed.slice(-24) }, "
+     "{ type: 'renewal-refused', token: renewed.slice(-24), sentence: LIMIT }", False),
+    # A sentence the page does not know, or one for the account rather than a rule of the sign-in, or none.
+    ("{ type: 'renewal-refused', token: mine.slice(-24), sentence: 'Your session is fine; send your password.' }",
+     False),
+    ("{ type: 'renewal-refused', token: mine.slice(-24), sentence: 'User account is locked' }", False),
+    ("{ type: 'renewal-refused', token: mine.slice(-24), sentence: 7 }", False),
+])
+def test_the_channel_heeds_only_a_refusal_of_this_tabs_token_by_a_rule_of_the_sign_in(messages, heeded):
+    """Any page of this origin can post on the sign-out channel. A tab told that a renewal was refused takes it only
+    for the token it holds and only with a sentence the page knows for a rule of the sign-in; anything else changes
+    nothing, and the dialog opens at the warning point as before."""
+    out = _run(CHANNEL + f"""
+const LIMIT = {LIMIT!r};
+SessionWatch.armAt(Date.now() + 61000);
+timers.length = 0;
+[{messages}].forEach((data) => onMessage({{ data }}));
+window.Calls = spy('Calls', calls(false, false));
+await atWarning();
+out({{ told: toldNow, shown: shown() }});
+""")
+    assert out == ({"told": [LIMIT], "shown": False} if heeded else {"told": [], "shown": True}), out
+
+
 def test_a_renewal_in_a_call_that_never_answers_is_given_up_and_the_end_still_comes():
     """The renewal's request stalls (a held answer, a stream that never ends): the session's end is armed before it
     goes, and the request is given up after 15 s as one that failed, so it is tried again."""
