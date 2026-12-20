@@ -2774,6 +2774,31 @@ def test_undoing_a_release_holds_what_a_tied_room_gained_while_the_hold_was_rele
     assert {r["room_id"] for r in _rows(w, "compliance_case_rooms", case_id=case_id)} == {w.rid, second}
 
 
+def test_someone_made_one_from_outside_is_said_removed_from_an_internal_channel_never_to_have_left(deal):
+    """bob, in an internal-only channel, is made one from outside. By an administrator: the channel's line says the
+    administrator removed him. By nobody (single sign-on): it says he was taken out, naming no one. Never that he left,
+    as the page, the case reader's export and a case on his chats read it."""
+    from app.api import api_server as api
+    from app.core import case_export, chat
+    w = deal
+    root = _person(w, "root", role=m.RoleEnum.ADMIN)
+    for by in (root, None):
+        cid = _channel(w, w.rid, w.ada, f"Internal {by is None}", people=[w.bob], internal_only=True)
+        with w.factory() as db:
+            api._set_role(db, db.get(m.User, w.bob), m.RoleEnum.EXTERNAL, actor=_me(db, by) if by else None)
+            db.commit()
+        with w.factory() as db:
+            row = (db.query(m.ChatMessage).filter(m.ChatMessage.conversation_id == cid, m.ChatMessage.kind == "system")
+                   .order_by(m.ChatMessage.seq.desc()).first())
+            line = chat._system_out(chat._system_body(row), chat._names_for(db, [row]))
+            api._set_role(db, db.get(m.User, w.bob), m.RoleEnum.USER, actor=None)
+            db.commit()
+        assert (line["event"], [t["id"] for t in line["targets"]], line["actor"]) == (
+            "removed", [str(w.bob)], str(by) if by else None), line
+        text = case_export.message_text({"kind": "system", "at": "2026-12-20T10:00:00Z", "system": line})
+        assert ("root removed bob" in text) if by else ("bob was taken out" in text), text
+
+
 def _own_rows(w, who) -> list:
     """What ``who`` reads of their own audit rows: the dashboard's recent events, and their activity."""
     from _async_run import run_coroutine

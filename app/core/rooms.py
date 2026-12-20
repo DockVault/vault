@@ -679,7 +679,7 @@ def left_without_admin(db, user) -> list:
     return out
 
 
-def account_changed(db, user) -> None:
+def account_changed(db, user, actor=None) -> None:
     """``user``'s account changed under the rooms (an administrator, or single sign-on, set its role): in the
     caller's transaction, before its commit. An account now from outside keeps no admin role or overseer mark in any
     room, and its seats follow (out of every internal-only channel at once); one of the vault's own again keeps the
@@ -703,7 +703,7 @@ def account_changed(db, user) -> None:
         user.room_guest = False
     db.flush()
     for member in rows:
-        _sync(db, member.room_id, user.id)
+        _sync(db, member.room_id, user.id, actor)
 
 
 def _uuid_or_400(value):
@@ -887,13 +887,14 @@ def _sync(db, room_id, user_id, actor=None) -> None:
 
 
 def _seat_gone(db, conv, user, actor) -> None:
-    """The line in a channel (not General) saying ``user`` is out of it: removed by ``actor``, or left when they went
-    themselves (or nobody did it: a change of who is the vault's own). None for an account already gone."""
+    """The line in a channel (not General) saying ``user`` is out of it: removed by ``actor``, removed with no one
+    named when nobody did it (an account made one from outside by single sign-on, say), or left when they went
+    themselves. None for an account already gone."""
     from app.core import chat
     if conv.channel == GENERAL or user is None:
         return
     locked = chat._lock(db, conv.id)
-    if actor is not None and str(actor.id) != str(user.id):
+    if actor is None or str(actor.id) != str(user.id):
         chat._system(db, locked, actor, "removed", targets=[user.id])
     else:
         chat._system(db, locked, user, "left")

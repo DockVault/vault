@@ -8216,7 +8216,7 @@ def _set_role(db, user, new_role, *, actor, keep_room_admins: bool = True) -> li
     # The secure rooms the account is in follow its role at once when it leaves or joins the people from outside:
     # an account made external keeps no room admin role and no seat in an internal-only channel (app/core/rooms.py).
     if RoleEnum.EXTERNAL.value in (old_role, getattr(new_role, "value", new_role)):
-        rooms_core.account_changed(db, user)
+        rooms_core.account_changed(db, user, actor)
     # A passkey requirement the server's operator lifted for the account was its old role's: it ends with the
     # role (a user made an administrator is not exempt from what administrators must hold).
     from app.core import webauthn_settings

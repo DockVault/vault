@@ -2201,7 +2201,8 @@
 
     const CHAT_SAYS = {
         created: (w, n, t) => w + ' started the group “' + t + '”', renamed: (w, n, t) => w + ' named the group “' + t + '”',
-        added: (w, n) => w + ' added ' + n, removed: (w, n) => w + ' removed ' + n, left: (w) => w + ' left',
+        added: (w, n) => w + ' added ' + n, left: (w) => w + ' left',
+        removed: (w, n, t, c, s) => (s.actor ? w + ' removed ' + n : n + ' was taken out'),
         room_closed: (w) => w + ' closed the room', call: (w) => w + ' called',
         group_call: (w, n, t, c) => w + ' started a group ' + (c.kind === 'video' ? 'video ' : '') + 'call, '
             + (c.started_at ? 'from ' + when(c.started_at) + ', ' : '') + Math.round((c.seconds || 0) / 60) + ' min, '
@@ -2303,7 +2304,8 @@
             const says = Object.prototype.hasOwnProperty.call(CHAT_SAYS, s.event) ? CHAT_SAYS[s.event] : null;
             row.classList.add('is-system');
             row.textContent = when(m.at) + ' · ' + (says
-                ? says(s.actor_name || 'Someone', (s.targets || []).map(name).join(', '), s.title || '', s.call || {})
+                ? says(s.actor_name || 'Someone', (s.targets || []).map(name).join(', '), s.title || '', s.call || {},
+                    s)
                 : 'The conversation changed');
             return row;
         }

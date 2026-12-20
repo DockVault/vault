@@ -1272,7 +1272,7 @@
                 created: `${who} started the group “${s.title || ''}”`,
                 renamed: `${who} named the group “${s.title || ''}”`,
                 added: `${who} added ${names}`,
-                removed: `${who} removed ${names}`,
+                removed: s.actor ? `${who} removed ${names}` : `${names} was taken out`,
                 left: `${who} left`,
                 room_closed: `${who} closed the room. Nothing more can be added to it.`,
                 room_taken_over: `${who}, an administrator of this vault, made themselves an admin of the room`,

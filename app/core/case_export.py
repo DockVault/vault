@@ -510,6 +510,8 @@ def _system_text(system: Optional[dict]) -> str:
     if not system:
         return "(a line that does not open)"
     people = ", ".join(t["username"] or "someone who has gone" for t in system.get("targets") or [])
+    if system.get("event") == "removed" and not system.get("actor"):
+        return f"{people} was taken out"                    # nobody did it (rooms._seat_gone)
     who = system.get("actor_name") or "someone"
     call = system.get("call") or {}
     # A group call that ended: when it began, how long it went on and how many people took part.
