@@ -279,7 +279,7 @@
 
     function presenceWords(p) {
         const state = window.Chat && typeof window.Chat.presenceOf === 'function' ? window.Chat.presenceOf(p.id) : null;
-        return state === 'online' ? 'Online' : (state === 'offline' ? 'Offline' : '');
+        return state === 'online' ? 'Online' : '';
     }
 
     function move(index) {

@@ -386,6 +386,28 @@ def test_a_channel_found_opens_its_room_on_it(page: Page, people, errors):
     assert errors == []
 
 
+def test_a_partner_not_known_to_be_online_is_shown_nothing_not_offline(page: Page, people, errors):
+    """The chat knows only who is online and shows it: a partner away, one who hides it and one out of reach look
+    alike, so the result and the card say nothing of them rather than "Offline"."""
+    word = _word()
+    _, ada_u = people("ada")
+    bob, bob_u = people(word)
+    _ok(bob.post("/chat/conversations", json={"people": [ada_u["id"]]}))      # a partner, never online here
+    _login(page, ada_u["_username"], ada_u["_password"])
+    expect(page.locator("#nav-chats")).to_be_visible(timeout=10000)
+    page.click("#nav-chats")                                                  # the chat has its conversations
+    expect(page.locator(".chat-item", has_text=bob_u["_username"])).to_be_visible(timeout=10000)
+    page.locator(BOX).fill(bob_u["_username"])
+    row = page.locator(f'{RESULTS} .topsearch-item[data-kind="person"]', has_text=bob_u["_username"])
+    expect(row).to_be_visible(timeout=10000)
+    assert "Offline" not in row.inner_text()
+    row.click()
+    card = page.locator(CARD)
+    expect(card.locator(".topsearch-card-name")).to_have_text(bob_u["_username"])
+    assert "Offline" not in card.inner_text()
+    assert errors == []
+
+
 def test_on_a_phone_the_box_opens_across_the_top_bar(page: Page, people, errors):
     word = _word()
     _, ada_u = people("ada")

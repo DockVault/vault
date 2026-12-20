@@ -3602,13 +3602,12 @@
         return c;
     }
 
-    // What the chat shows of whether ``id`` is online: 'online' or 'offline' for someone the caller shares a
-    // conversation with while presence is shown (the chat shows nobody else's), else null.
+    // What the chat shows of whether ``id`` is online: 'online' for someone it knows is (a partner online who shows
+    // it, while presence is shown), else null. Nothing is known of anyone else: someone away, someone who hides it
+    // and someone the caller may no longer message all look alike, so nothing is said of them.
     function presenceOf(id) {
         if (!S.ready || S.roomsOnly || !presenceShown()) return null;
-        const key = String(id);
-        if (S.online.has(key)) return 'online';
-        return S.conversations.some((c) => (c.members || []).some((p) => p.id === key)) ? 'offline' : null;
+        return S.online.has(String(id)) ? 'online' : null;
     }
 
     Object.assign(window.Chat, { config, messagePerson, callsOffered, callPerson, presenceOf });
