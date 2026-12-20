@@ -226,7 +226,8 @@ def cases_telling(db, user_id) -> list:
 
 def _places(db, whose: dict) -> list:
     """(conversation, through, through id, from, to) of every part of a conversation ``whose`` chats are, now. A group
-    a person left is covered for each time they were in it, from when they joined to when they left (_stints)."""
+    a person left is covered for each time they were in it, from when they joined to when they left (_stints); one
+    they are back in, for each earlier time as well as from their present joining."""
     from sqlalchemy import func
     from app.core.models import ChatConversation, ChatMember, ChatMessage
     out = []
@@ -236,11 +237,16 @@ def _places(db, whose: dict) -> list:
         mine = [(conv, joined) for conv, joined in db.query(ChatMember.conversation_id, ChatMember.joined_seq)
                 .filter(ChatMember.user_id == person)]
         out += [(conv, PERSON, person, int(joined or 0), None) for conv, joined in mine]
-        still = {conv for conv, _joined in mine}
-        found = {conv: parts for conv, parts in stints.get(str(person), {}).items() if conv not in still}
+        still = {conv: int(joined or 0) for conv, joined in mine}
+        found = {}
+        for conv, parts in stints.get(str(person), {}).items():
+            if conv in still:                           # back in it: the times before the present one
+                parts = [(first, last) for first, last in parts if last <= still[conv]]
+            if parts:
+                found[conv] = parts
         out += [(conv, PERSON, person, first, last) for conv, parts in found.items() for first, last in parts]
-        # A room's channel a person lost their seat in by a change of role has no line saying so: there, as before,
-        # from their first message in it to their last.
+        # A room's channel a person lost their seat in with no line saying so (an older release wrote none): there,
+        # as before, from their first message in it to their last.
         left = (db.query(ChatMessage.conversation_id, func.min(ChatMessage.seq), func.max(ChatMessage.seq))
                 .filter(ChatMessage.sender_id == person, ChatMessage.kind == "text")
                 .group_by(ChatMessage.conversation_id))

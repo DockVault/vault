@@ -233,6 +233,24 @@ def test_a_group_left_is_covered_from_each_join_to_each_leave_whether_they_wrote
     assert rows == {(team.id, added.seq - 1, gone.seq), (team.id, back.seq - 1, out.seq), (kickoff.id, 0, ended.seq)}
 
 
+def test_a_group_someone_is_back_in_is_covered_for_the_earlier_time_too(db, people):  # noqa: F811
+    """Olga was in a group, was removed, and was added back: a case on her chats covers the time she was in it before
+    as well as from her return, not what was said while she was out."""
+    team = _talk(db, people.otto)
+    chat._system(db, team, people.otto, "created", title="Deal team")
+    added = chat._system(db, team, people.otto, "added", targets=[people.olga.id])
+    _say(db, team, people.olga, "first time")
+    out = chat._system(db, team, people.otto, "removed", targets=[people.olga.id])
+    _say(db, team, people.otto, "while she was out")
+    back = chat._system(db, team, people.otto, "added", targets=[people.olga.id])
+    db.add(m.ChatMember(conversation_id=team.id, user_id=people.olga.id, joined_seq=back.seq))
+    db.commit()
+    _say(db, team, people.olga, "back again")
+    case = _approve(db, _ask(db, people.uma, _chats(people.olga) + _vaults(people.v1)), people.carl)
+    rows = {(r.conversation_id, r.from_seq, r.to_seq) for r in db.query(m.ComplianceCaseChat).filter_by(case_id=case.id)}
+    assert rows == {(team.id, added.seq - 1, out.seq), (team.id, back.seq, None)}
+
+
 # --------------------------------------------------------------------------- reading
 
 @pytest.fixture
