@@ -308,10 +308,10 @@ def test_a_person_from_outside_joins_only_through_the_list_and_never_as_admin(pl
     w = place
     rid = _room(w)
     with w.factory() as db:
-        assert _status(R.add_member, db, _me(db, w.ada), rid, w.eve)[0] == 403
+        assert _status(R.add_member, db, _me(db, w.ada), rid, w.eve) == (404, R.NOBODY_TO_ADD)
     _allow(w, rid, "domain", "acme.example")
     with w.factory() as db:
-        assert _status(R.add_member, db, _me(db, w.ada), rid, w.una)[0] == 403
+        assert _status(R.add_member, db, _me(db, w.ada), rid, w.una) == (404, R.NOBODY_TO_ADD)
         assert _status(R.add_member, db, _me(db, w.ada), rid, w.eve, role=R.ADMIN) == (
             403, "A room's admins are people of this vault.")
         assert _status(R.add_member, db, _me(db, w.ada), rid, w.sid)[0] == 404
@@ -320,6 +320,73 @@ def test_a_person_from_outside_joins_only_through_the_list_and_never_as_admin(pl
     with w.factory() as db:
         assert _status(R.add_member, db, _me(db, w.ada), rid, w.eve)[0] == 409
         assert _status(R.set_role, db, _me(db, w.ada), rid, w.eve, role=R.ADMIN)[0] == 403
+
+
+def _discovery(w, **values):
+    """Set these keys of the deployment's general settings (discovery, the department scope), the others kept."""
+    import sqlalchemy as sa
+    t = w.md.tables["system_settings"]
+    with w.engine.begin() as c:
+        row = c.execute(sa.select(t.c.value).where(t.c.key == "global")).first()
+        blob = dict(row[0] or {}) if row is not None else {}
+        blob.update(values)
+        c.execute(t.delete().where(t.c.key == "global"))
+        c.execute(t.insert().values(key="global", value=blob))
+
+
+def _addresses(w, rid, viewer):
+    """The addresses ``viewer`` reads in the room's list, by username."""
+    with w.factory() as db:
+        return {p["username"]: p.get("email") for p in R.members(db, _me(db, viewer), rid)}
+
+
+def test_one_of_the_vaults_own_is_added_only_by_someone_who_may_reach_and_find_them(place):
+    """Putting someone in a room shows everyone in it their name, so an admin or a manager of the vault's own adds one
+    of the vault's own only as a vault's access is given and the search would find them: under exact_username a
+    contact (a stranger's id is nobody), with share_with_contacts_only a contact, under the department scope someone
+    of their departments. No account, one switched off, someone from outside the list does not let in, and one out of
+    reach are answered alike, and the list shows an address of the vault's own only as a vault's member list would.
+    Mutations: the reach or the names rule not asked; a refusal answered apart; every address shown: caught."""
+    from test_host_accounts import _insert
+    from app.core import contacts
+    w = place
+    rid = _room(w)
+    stan = _person(w, "stan", email="stan@vault.example")             # nobody's contact
+    cora = _person(w, "cora", email="cora@vault.example")             # ada's contact
+    first, second = contacts.ordered(w.ada, cora)
+    _insert(w, "contacts", user_a_id=first, user_b_id=second, created_at=datetime.utcnow())
+    _add(w, rid, w.ada, w.bob, R.MANAGER)
+
+    def refused(by, who):
+        with w.factory() as db:
+            return _status(R.add_member, db, _me(db, by), rid, who)
+
+    _discovery(w, directory_discovery="exact_username")
+    for by in (w.ada, w.bob):
+        assert refused(by, stan) == (404, R.NOBODY_TO_ADD)
+    for nobody in (uuid.uuid4(), w.sid, w.eve):                       # none, switched off, not on the list
+        assert refused(w.bob, nobody) == (404, R.NOBODY_TO_ADD)
+    assert _role(w, rid, stan) is None
+    assert _add(w, rid, w.ada, cora) is None                          # a contact
+    assert _addresses(w, rid, w.ada) == {"ada": "ada@vault.example", "bob": None, "cora": "cora@vault.example"}
+    assert _addresses(w, rid, w.bob) == {"ada": None, "bob": "bob@vault.example", "cora": None}
+
+    _discovery(w, directory_discovery="prefix", share_with_contacts_only=True)
+    assert refused(w.ada, stan) == (404, R.NOBODY_TO_ADD)
+    assert _addresses(w, rid, w.ada)["bob"] is None
+
+    _discovery(w, share_with_contacts_only=False, directory_search_scope="same_department")
+    mine, other = _insert(w, "groups", name="Mine"), _insert(w, "groups", name="Other")
+    _insert(w, "user_groups", user_id=w.ada, group_id=mine, group_role="member")
+    _insert(w, "user_groups", user_id=stan, group_id=other, group_role="member")
+    assert refused(w.ada, stan) == (404, R.NOBODY_TO_ADD)
+    _insert(w, "user_groups", user_id=stan, group_id=mine, group_role="member")
+    _add(w, rid, w.ada, stan)
+    assert _addresses(w, rid, w.ada) == {"ada": "ada@vault.example", "bob": None, "cora": "cora@vault.example",
+                                         "stan": "stan@vault.example"}
+    _discovery(w, directory_search_scope="deployment")                # the control: as before, everyone's
+    assert set(_addresses(w, rid, w.bob).values()) == {"ada@vault.example", "bob@vault.example",
+                                                       "cora@vault.example", "stan@vault.example"}
 
 
 def test_only_admins_give_roles_and_managers_add_members(place):
@@ -4201,7 +4268,7 @@ def test_a_temporary_administrator_sees_the_record_of_rooms_and_enters_none(plac
                      lambda me: R.hand_over_people(db, me, rid), lambda me: R.my_rooms(db, me)):
             assert _status(step, _me(db, temporary)) == (403, run_admins.NO_ROOMS)
         assert [r["name"] for r in R.overview(db, _me(db, temporary))] == ["Deal room"]
-        assert _status(R.add_member, db, _me(db, w.ada), rid, temporary) == (404, "No such active account.")
+        assert _status(R.add_member, db, _me(db, w.ada), rid, temporary) == (404, R.NOBODY_TO_ADD)
         assert _status(R.hand_over, db, _me(db, sam), rid, temporary) == (400, R.HAND_OVER_TO_WHOM)
         assert temporary not in [uuid.UUID(p["id"]) for p in R.hand_over_people(db, _me(db, sam), rid)["people"]]
         assert R.membership(db, rid, temporary) is None

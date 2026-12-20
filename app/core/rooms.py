@@ -596,12 +596,20 @@ def _unread(db, room_id, user_id) -> int:
 
 def members(db, me, room_id) -> list:
     """The room's people as a member sees them. A person from outside sees the deployment's people by name, and the
-    people from outside of other sides too: everyone in a room knows who else is in it."""
+    people from outside of other sides too: everyone in a room knows who else is in it. Addresses go to the room's
+    admins and managers: a guest's (the room's list let it in) to those of the vault's own, and a manager from
+    outside their own side's; an address of one of the vault's own only as a vault's member list would show it
+    (contacts.emails_shown: under exact_username or off, or with share_with_contacts_only, a contact's)."""
     from app.core.models import RoomMember, User
     room, mine = find(db, me, room_id)
     outside_me = is_external(me)
     rows = (db.query(RoomMember, User).join(User, User.id == RoomMember.user_id)
             .filter(RoomMember.room_id == room.id).order_by(User.username).all())
+    shown = set()
+    if mine.room_role in (ADMIN, MANAGER) and not outside_me:
+        from app.core import contacts
+        pol, scope = _discovery(db)
+        shown = contacts.emails_shown(db, me, [u.id for _m, u in rows if not is_external(u)], pol, scope=scope)
     out = []
     for member, user in rows:
         item = {
@@ -616,21 +624,54 @@ def members(db, me, room_id) -> list:
             "side": member.side if (not outside_me or _same_side(member.side, mine.side)) else None,
             "active": bool(user.is_active),
         }
-        # Addresses: the vault's own admins and managers see everyone's; a manager from outside their own side's.
-        if mine.room_role in (ADMIN, MANAGER) and (
-                not outside_me or (is_external(user) and _same_side(member.side, mine.side))):
-            item["email"] = user.email
+        # Addresses: the vault's own admins and managers see the guests' and those of their own people the member
+        # lists would show them; a manager from outside their own side's.
+        if mine.room_role in (ADMIN, MANAGER):
+            if outside_me:
+                show = is_external(user) and _same_side(member.side, mine.side)
+            else:
+                show = is_external(user) or shown is None or str(user.id) in shown
+            if show:
+                item["email"] = user.email
         out.append(item)
     return out
 
 
 # --------------------------------------------------------------------------- people
 
+# The one answer to an account that may not be added, whoever asks: nobody by that id, one switched off, a temporary
+# administrator, one of the vault's own the adder may not reach or would not find, someone from outside the room's
+# list does not let in (or, for a manager from outside, of another side). Else the id would tell which.
+NOBODY_TO_ADD = "No one you may add has that account."
+
+
+def _discovery(db) -> tuple:
+    """The discovery policy in force and the directory_search_scope, from one read of the settings."""
+    from app.core import contacts, policy_settings
+    blob = contacts.stored_settings(db)
+    return contacts.policy(blob=blob), policy_settings.search_scope(blob)
+
+
+def _may_add_own(db, me, target) -> bool:
+    """Whether ``me`` may put ``target``, one of the vault's own, in a room, which shows everyone in it the others'
+    names: someone they may reach as a vault's access is given (contacts.reach_conditions: active and not external,
+    under directory_search_scope same_department in a department of theirs, and as the discovery policy and the
+    person's own choices let them), and whose name the search would not keep from them (contacts.names_shown: under
+    exact_username, someone who is not their contact). An administrator acting with administrator power, everyone."""
+    from app.core import contacts
+    pol, scope = _discovery(db)
+    if contacts.reachable_account(db, me, target.id, pol, standing=True, scope=scope) is None:
+        return False
+    named = contacts.names_shown(db, me, [target.id], pol, scope=scope)
+    return named is None or str(target.id) in named
+
+
 def add_member(db, me, room_id, user_id, *, role: str = MEMBER):
     """Add an account to a room. Admins add anyone the room lets in, as any role (people from outside never as
-    admin); managers add members. A manager from outside adds only people from outside of their own side (an address
-    at the domain the manager's side is) whom the allow list lets in. A person from outside counts against the room's
-    guest maximum and PLAN_MAX_GUESTS_TOTAL."""
+    admin); managers add members. One of the vault's own is added only by someone who may reach them and would find
+    them (_may_add_own). A manager from outside adds only people from outside of their own side (an address at the
+    domain the manager's side is) whom the allow list lets in. Every account that may not be added is answered alike
+    (NOBODY_TO_ADD). A person from outside counts against the room's guest maximum and PLAN_MAX_GUESTS_TOTAL."""
     from app.core import run_admins
     from app.core.models import RoomMember, User
     room, mine = _hold(db, me, room_id, GUESTS_KEY)
@@ -641,18 +682,21 @@ def add_member(db, me, room_id, user_id, *, role: str = MEMBER):
     if role != MEMBER and not _is_admin(mine, me):
         raise RoomError(403, "Only the room's admins may give a role.")
     target = db.get(User, _uuid_or_400(user_id))
-    if is_external(me) and (target is None or not target.is_active or not is_external(target)
-                            or not _same_side(domain_of(target.email), mine.side)
-                            or not qualifies(db, room.id, target)):
-        # A manager from outside learns nothing of an account they may not add: one answer for all of them.
-        raise RoomError(404, "No one you may add has that account.")
     if target is None or not target.is_active or run_admins.is_one(target):
-        raise RoomError(404, "No such active account.")
+        addable = False
+    elif is_external(me):
+        addable = (is_external(target) and _same_side(domain_of(target.email), mine.side)
+                   and qualifies(db, room.id, target))
+    elif is_external(target):
+        addable = qualifies(db, room.id, target)
+    else:
+        addable = _may_add_own(db, me, target)
+    if not addable:
+        # Whoever adds learns nothing of an account they may not add: one answer for all of them.
+        raise RoomError(404, NOBODY_TO_ADD)
     outside = is_external(target)
     if outside and role == ADMIN:
         raise RoomError(403, "A room's admins are people of this vault.")
-    if outside and not qualifies(db, room.id, target):
-        raise RoomError(403, "This room's list does not let that person in. An address counts once it is confirmed.")
     if membership(db, room.id, target.id) is not None:
         raise RoomError(409, "That person is already in the room.")
     if outside:

@@ -95,7 +95,8 @@ def test_people_from_outside_join_only_through_the_list(room_of, people):
     eve, eve_u = people("eve", role="external", domain=dom)
     erin, erin_u = people("erin", role="external", domain=dom)
     olga, olga_u = people("olga", role="external", domain=_domain())
-    assert _add(ada, rid, eve_u["id"]).status_code == 403
+    r = _add(ada, rid, eve_u["id"])
+    assert r.status_code == 404 and r.json()["detail"] == "No one you may add has that account.", r.text
     r = ada.post(f"/rooms/{rid}/allow", json={"kind": "domain", "value": "gmail.com"})
     assert r.status_code == 409 and "lets anyone in" in r.json()["detail"]
     entry = _ok(ada.post(f"/rooms/{rid}/allow", json={"kind": "domain", "value": dom.upper()}))["allow"][0]

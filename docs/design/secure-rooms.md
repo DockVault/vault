@@ -25,6 +25,15 @@ vault only through its rooms: its side menu shows Rooms alone, and it lands ther
 | Files: add | yes | yes | yes, while the room is open |
 | Files: delete | yes | yes | no |
 
+Adding one of the vault's own people to a room shows everyone in it that person's name, so an admin or manager adds
+only someone they may reach and would find, as a vault's access is given and as the search finds people: under the
+deployment's discovery rules, `share_with_contacts_only`, the department scope and the person's own choices. By an
+account id that is someone whose name a vault's member list would show them (under `exact_username`, a contact).
+Every account that may not
+be added gets one answer, whoever asks: nobody by that id, one switched off, someone out of reach, someone from
+outside the list does not let in. The room's admins and managers of the vault's own read the guests' addresses, and an
+address of the vault's own only as a vault's member list would show it to them.
+
 An **overseer** is a manager marked to read every channel except the internal-only ones (for example the senior
 person of a client's side), from its start, by their role. An overseer from outside reads a channel by their role only
 where everyone else from outside in it is of their own side: not a channel someone from outside of another side is in
