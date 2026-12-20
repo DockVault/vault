@@ -22,6 +22,7 @@ from app.api.user_management_api import get_current_user
 from app.core import chat
 from app.core import chat_settings as cs
 from app.core import rooms as rooms_core
+from app.core import search as search_core
 from app.core.database import get_db
 from app.core.models import User
 
@@ -170,8 +171,9 @@ async def chat_people(request: Request, q: str = Query("", max_length=255),
     try:
         _ready(current_user)
         _charge(current_user, chat.SEARCH_LIMIT)
-        if q.strip():
-            # A name typed is a lookup of a person: charged to the caller's address too, as the users lookup is.
+        if search_core.charges_lookup(db, current_user, q):
+            # A name typed is a lookup of a person: where it may find a stranger, charged to the caller's address
+            # too, as the search box charges it.
             from app.api.api_server import _charge_lookup
             _charge_lookup(current_user, request)
         return {"people": chat.search_people(db, current_user, q)}
@@ -198,9 +200,10 @@ class People(BaseModel):
     usernames: List[str] = Field(default_factory=list, max_length=chat.MAX_USERNAMES)
 
 
-def _charge_names(current_user, request, usernames) -> None:
-    """People given by their exact username are looked up as the search looks them up: charged so too."""
-    if usernames:
+def _charge_names(db, current_user, request, usernames) -> None:
+    """People given by their exact username are looked up as the search looks them up: charged so too, where a
+    stranger may be found (search_core.strangers_looked_up)."""
+    if usernames and search_core.strangers_looked_up(db, current_user):
         from app.api.api_server import _charge_lookup
         _charge_lookup(current_user, request)
 
@@ -222,7 +225,7 @@ def start_conversation(body: NewConversation, request: Request, current_user: Us
     answered as nobody by that name (404)."""
     _ready(current_user)
     _charge(current_user, chat.CREATE_LIMIT)
-    _charge_names(current_user, request, body.usernames)
+    _charge_names(db, current_user, request, body.usernames)
     try:
         if len(body.people) + len(body.usernames) == 1 and not (body.title or "").strip():
             conv, made = chat.open_direct(db, current_user, (body.people or [None])[0],
@@ -276,7 +279,7 @@ def add_people(conversation_id: uuid.UUID, body: People, request: Request,
     the caller owns."""
     _ready_in(current_user)
     _charge(current_user, chat.CREATE_LIMIT)
-    _charge_names(current_user, request, body.usernames)
+    _charge_names(db, current_user, request, body.usernames)
     try:
         added = chat.add_members(db, current_user, conversation_id, body.people, body.usernames)
         conv, member = chat.membership(db, conversation_id, current_user.id)

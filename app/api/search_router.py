@@ -50,15 +50,17 @@ async def search(request: Request, q: str = Query("", max_length=search_core.MAX
         people = []
         limited = False
         if search_core.people_refusal(current_user) is None and search_core.people_would_look(db, text):
-            # A name typed is a lookup of a person: charged to the caller's address too, as the chat's search is.
-            from app.api.api_server import _charge_lookup
-            try:
-                _charge_lookup(current_user, request)
-            except HTTPException as exc:
-                if exc.status_code not in (429, 503):
-                    raise
-                limited = True
-            else:
+            # A name typed is a lookup of a person: where it may find a stranger, charged to the caller's address
+            # too, as the chat's own search is (search_core.charges_lookup).
+            if search_core.strangers_looked_up(db, current_user):
+                from app.api.api_server import _charge_lookup
+                try:
+                    _charge_lookup(current_user, request)
+                except HTTPException as exc:
+                    if exc.status_code not in (429, 503):
+                        raise
+                    limited = True
+            if not limited:
                 people = await run_in_threadpool(chat.search_people, db, current_user, text)
         channels = await run_in_threadpool(search_core.channels, db, current_user, text)
         return {"people": people, "channels": channels, "people_limited": limited}

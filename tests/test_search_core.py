@@ -10,8 +10,9 @@
   * every seat is read, a page at a time, up to what the caller can hold; a seat the caller may not open now is not
     read at all;
   * the route: refused (403) as the core says; charged on the chat's own search limit (429 past it, 503 while the
-    limiter cannot be reached, in the search's own words) and, for a name the chat's search would look up, on the
-    lookup's limits per account and per address, past which people are left out (people_limited) and the channels
+    limiter cannot be reached, in the search's own words) and, for a name the chat's search would look up where it
+    may find a stranger, on the lookup's limits per account and per address (as GET /chat/people is), past which
+    people are left out (people_limited) and the channels
     still answered; every answer (a refusal too) no sooner than the lookup's least time; the reading off the event
     loop; nothing in the audit log.
 
@@ -19,6 +20,7 @@ tests/test_api_search.py exercises the route on the running app; tests/test_ui_s
 """
 import threading
 import uuid
+from datetime import datetime
 
 import pytest
 from fastapi import HTTPException
@@ -29,7 +31,7 @@ from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
 
-from test_host_accounts import _person, _rows  # noqa: E402
+from test_host_accounts import _insert, _person, _rows  # noqa: E402
 from test_rooms_core import _channel, _me, _room, _say, deal, place, world  # noqa: E402,F401
 
 from app.api import search_router  # noqa: E402
@@ -344,33 +346,56 @@ def test_past_a_lookup_limit_people_are_left_out_and_the_channels_still_answered
     assert out["people_limited"] is False and len(looked) == 1
 
 
-def test_a_lookup_is_charged_only_when_the_chats_search_would_look_anyone_up(box, limits, monkeypatch):
-    """The chat's people search finds nobody for one character under prefix discovery or the everyone reach: such a
-    search is not charged on the lookup's limits. Under the contacts reach and exact or no discovery any text is.
-    The everyone reach's rule holds whatever the discovery mode, so it is tried under each: under prefix discovery
-    alone it could not be told from the directory's own rule."""
+def _people_route(w, who, q, *, ip="203.0.113.9"):
+    """GET /chat/people's answer for ``who`` (its body, or the HTTPException it raised)."""
+    from app.api import chat_router
+    request = Request({"type": "http", "method": "GET", "path": "/chat/people", "headers": [], "query_string": b"",
+                       "client": (ip, 5000)})
+    with w.factory() as db:
+        try:
+            return run_coroutine(chat_router.chat_people(request, q, _signed(db, who), db))
+        except HTTPException as exc:
+            return exc
+
+
+# (reach, the policy's discovery, share_with_contacts_only, charged for one letter, charged for two)
+CHARGED = [(cs.REACH_DIRECTORY, C.PREFIX, False, False, True), (cs.REACH_DIRECTORY, C.EXACT, False, True, True),
+           (cs.REACH_DIRECTORY, C.OFF, False, False, False), (cs.REACH_DIRECTORY, C.PREFIX, True, False, False),
+           (cs.REACH_DIRECTORY, C.EXACT, True, False, False), (cs.REACH_EVERYONE, C.PREFIX, False, False, True),
+           (cs.REACH_EVERYONE, C.EXACT, False, False, True), (cs.REACH_EVERYONE, C.OFF, True, False, True),
+           (cs.REACH_CONTACTS, C.PREFIX, False, False, False), (cs.REACH_CONTACTS, C.EXACT, False, False, False)]
+
+
+def test_a_lookup_is_charged_only_where_the_chats_search_may_find_a_stranger(box, limits, monkeypatch):
+    """The lookup's limits, per address and per account, are spent only where a person's name typed may find someone
+    who is not the caller's contact: never under the contacts reach, nor under the directory's rules with discovery
+    off or sharing bound to contacts (contacts only are found there, so a whole office behind one address does not
+    spend that address's lookups on them); and not for one character where the search needs two. The search box and
+    the chat's own people search are charged alike; uncharged, either still finds the caller's contacts. Mutations:
+    either route charged for any text as before; the contacts reach charged: caught."""
     w = box
     _person(w, "bobby", email="bobby@vault.example")
+    first, second = C.ordered(w.ada, w.bob)
+    _insert(w, "contacts", user_a_id=first, user_b_id=second, created_at=datetime.utcnow())
     real = C.policy
-    discovery = {"value": C.PREFIX}
-    monkeypatch.setattr(C, "policy", lambda db=None, **k: real(db, **k)._replace(discovery=discovery["value"]))
-    cases = [(cs.REACH_DIRECTORY, C.PREFIX, False), (cs.REACH_DIRECTORY, C.EXACT, True),
-             (cs.REACH_DIRECTORY, C.OFF, True), (cs.REACH_EVERYONE, C.PREFIX, False),
-             (cs.REACH_EVERYONE, C.EXACT, False), (cs.REACH_EVERYONE, C.OFF, False),
-             (cs.REACH_CONTACTS, C.PREFIX, True)]
-    for reach, mode, one_letter in cases:
+    pol = {"discovery": C.PREFIX, "contacts_only": False}
+    monkeypatch.setattr(C, "policy", lambda db=None, **k: real(db, **k)._replace(**pol))
+    for reach, mode, bound, one_letter, two_letters in CHARGED:
         w.chat[cs.REACH] = reach
-        discovery["value"] = mode
-        for text, charged in (("b", one_letter), ("bo", True)):
-            limits.calls.clear()
-            _route(w, w.ada, text)
-            lookups = [c[0] for c in limits.calls if c[0] != chat.SEARCH_LIMIT[2]]
-            assert lookups == (["contact_lookup_ip", "contact_lookup"] if charged else []), (reach, mode, text)
-            # Never skipped where the chat's own search would find someone.
-            with w.factory() as db:
-                me = _me(db, w.ada)
-                if not S.people_would_look(db, text):
-                    assert chat.search_people(db, me, text) == [], (reach, mode, text)
+        pol.update(discovery=mode, contacts_only=bound)
+        for text, charged in (("b", one_letter), ("bo", two_letters)):
+            for route in (_route, _people_route):
+                limits.calls.clear()
+                out = route(w, w.ada, text)
+                lookups = [c[0] for c in limits.calls if c[0] != chat.SEARCH_LIMIT[2]]
+                case = (route.__name__, reach, mode, bound, text)
+                assert lookups == (["contact_lookup_ip", "contact_lookup"] if charged else []), case
+                if not charged:
+                    with w.factory() as db:
+                        me = _me(db, w.ada)
+                        found = chat.search_people(db, me, text)
+                        assert all(p["contact"] for p in found), case      # nobody but contacts unspent
+                    assert out["people"] == found, case
 
 
 def test_while_the_limiter_cannot_be_reached_the_route_answers_503_in_its_own_words(box, limits):

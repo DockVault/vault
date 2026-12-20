@@ -62,7 +62,8 @@ def refusal(user) -> Optional[str]:
 def people_would_look(db, text) -> bool:
     """Whether the chat's people search (chat.search_people) looks anyone up for ``text``, branch for branch: any text
     under the contacts reach and under exact or no discovery; under the everyone reach and prefix discovery only text
-    of at least contacts.MIN_PREFIX characters (shorter, it finds nobody). A lookup is charged only when it does."""
+    of at least contacts.MIN_PREFIX characters (shorter, it finds nobody). A lookup is charged only when it does,
+    and then only where it may find a stranger (charges_lookup)."""
     from app.core import chat_settings as cs
     from app.core import contacts
     text = (text or "").strip()[:MAX_TEXT]
@@ -76,6 +77,30 @@ def people_would_look(db, text) -> bool:
     if contacts.policy(db).discovery in (contacts.OFF, contacts.EXACT):
         return True
     return len(text) >= contacts.MIN_PREFIX
+
+
+def strangers_looked_up(db, me) -> bool:
+    """Whether the chat's people search may answer ``me`` with someone who is not their contact, so that a lookup of
+    a person is charged on the lookup's limits per account and per address: under the everyone reach, and under the
+    directory's rules while discovery is on and sharing is not bound to contacts (or ``me`` acts with administrator
+    power, whom that rule does not bind). Under the contacts reach and under discovery off it answers contacts only:
+    nobody else is looked up, so a whole office behind one address does not spend that address's lookups on it."""
+    from app.core import chat
+    from app.core import chat_settings as cs
+    from app.core import contacts
+    reach = cs.value(cs.REACH)
+    if reach == cs.REACH_CONTACTS:
+        return False
+    if reach == cs.REACH_EVERYONE:
+        return True
+    pol = contacts.policy(db)
+    return pol.discovery != contacts.OFF and (not pol.contacts_only or chat._acts_as_admin(me))
+
+
+def charges_lookup(db, me, text) -> bool:
+    """Whether a people search for ``text`` is charged on the lookup's limits: it looks anyone up (people_would_look)
+    and may find a stranger (strangers_looked_up). The search box and the chat's own people search ask this alike."""
+    return people_would_look(db, text) and strangers_looked_up(db, me)
 
 
 def _fold(text) -> str:

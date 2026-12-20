@@ -142,6 +142,26 @@ def test_a_conversation_live_with_typing_editing_and_deleting(page: Page, pair, 
     assert errors == []
 
 
+def test_the_chats_search_says_when_the_lookups_limits_left_people_out(page: Page, pair, errors):
+    """Past the lookup's limits the people search answers 429: the Chats list says so, not "Nobody found.", and the
+    next answer within the limits lists people again."""
+    ada, bob = pair
+    _login(page, ada["_username"], ada["_password"])
+    _open_chats(page)
+    people = re.compile(r"/chat/people\?q=")
+    page.route(people, lambda route: route.fulfill(status=429, json={"detail": "Too many lookups; please slow down."},
+                                                   headers={"Retry-After": "60"}))
+    page.fill(".chat-search", bob["_username"][:6])
+    limited = page.locator(".chat-people-limited")
+    expect(limited).to_have_text("Too many searches for people just now: try again in a minute.", timeout=10000)
+    expect(page.locator(".chat-list-empty", has_text="Nobody found.")).to_have_count(0)
+    page.unroute(people)
+    page.fill(".chat-search", bob["_username"][:7])
+    expect(page.locator(".chat-person", has_text=bob["_username"])).to_be_visible(timeout=10000)
+    expect(limited).to_have_count(0)
+    assert [e for e in errors if "429" not in e] == []
+
+
 def test_new_messages_are_announced_once_and_sign_out_leaves_nothing_behind(page: Page, pair, errors):
     ada, bob = pair
     bob_c = _client(bob)

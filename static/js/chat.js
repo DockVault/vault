@@ -42,6 +42,7 @@
         search: '',
         searchSeq: 0,
         people: [],
+        peopleLimited: false,    // the lookup's limits left people out of the last search
         float: null,             // {id, minimized}
         floatView: null,
         online: new Set(),       // the people one talks with who are online now (chat_presence)
@@ -93,6 +94,15 @@
         if (label) b.appendChild(el('span', null, label));
         if (title) { b.title = title; b.setAttribute('aria-label', title); }
         return b;
+    }
+
+    // What the people search says when the lookup's limits left people out of its answer.
+    const PEOPLE_LIMITED = 'Too many searches for people just now: try again in a minute.';
+
+    // Whether a refused people search was refused by the lookup's limits: the search says so and waits for the
+    // person's next keystroke; nothing is sent again by itself.
+    function lookupLimited(error) {
+        return !!(error && error.status === 429);
     }
 
     function api(path, options) {
@@ -2555,6 +2565,12 @@
             list.appendChild(el('div', 'chat-list-label', 'People'));
             people.forEach((p) => list.appendChild(personItem(p)));
         }
+        if (S.search.trim() && S.peopleLimited) {
+            // The lookup's limits, not "nobody": people may well be there.
+            const note = el('div', 'chat-list-empty chat-people-limited');
+            note.appendChild(el('p', null, PEOPLE_LIMITED));
+            list.appendChild(note);
+        }
         if (!list.children.length) {
             const none = el('div', 'chat-list-empty');
             if (S.search.trim()) {
@@ -2693,16 +2709,18 @@
     function findPeople() {
         clearTimeout(peopleTimer);
         const q = S.search.trim();
-        if (!q) { S.people = []; renderList(); return; }
+        if (!q) { S.people = []; S.peopleLimited = false; renderList(); return; }
         peopleTimer = setTimeout(async () => {
             const seq = ++S.searchSeq;
             try {
                 const out = await api('/chat/people?q=' + encodeURIComponent(q));
                 if (seq !== S.searchSeq) return;
                 S.people = out.people || [];
-            } catch (_) {
+                S.peopleLimited = false;
+            } catch (e) {
                 if (seq !== S.searchSeq) return;
                 S.people = [];
+                S.peopleLimited = lookupLimited(e);
             }
             renderList();
         }, 250);
@@ -2809,7 +2827,10 @@
                 timer = setTimeout(async () => {
                     const mine = ++seq;
                     let found = [];
-                    try { found = (await api('/chat/people?q=' + encodeURIComponent(q.value.trim()))).people || []; } catch (_) { found = []; }
+                    let limited = false;
+                    try {
+                        found = (await api('/chat/people?q=' + encodeURIComponent(q.value.trim()))).people || [];
+                    } catch (e) { found = []; limited = lookupLimited(e); }
                     if (mine !== seq) return;
                     results.replaceChildren();
                     found.filter((p) => !exclude.has(p.id)).forEach((p) => {
@@ -2826,7 +2847,9 @@
                         });
                         results.appendChild(r);
                     });
-                    if (!results.children.length && q.value.trim()) results.appendChild(el('p', 'text-secondary text-sm', 'Nobody found.'));
+                    if (!results.children.length && q.value.trim()) {
+                        results.appendChild(el('p', 'text-secondary text-sm', limited ? PEOPLE_LIMITED : 'Nobody found.'));
+                    }
                 }, 250);
             });
             if (nameInput) nameInput.addEventListener('input', refresh);
@@ -3461,6 +3484,7 @@
         S.activeId = null;
         S.search = '';
         S.people = [];
+        S.peopleLimited = false;
         S.channels = new Map();
         if (S.channelView) { S.channelView.destroy(); S.channelView = null; }
         forgetChannelPanel();               // a channel's files beside it, and their keys, go with the session
