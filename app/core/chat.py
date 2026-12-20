@@ -152,18 +152,40 @@ def may_message(db, me, target_ids, *, files: bool = False) -> set:
         rows = db.query(User.id).filter(User.id.in_(ids), _active_internal(),
                                         contacts.contact_exists(me.id, User.id)).all()
         return {str(r[0]) for r in rows}
-    # Files give the recipient a copy in their own vault: under the everyone reach too they ask what the person
-    # chose ("who may share with me") and the deployment's rules, as a share does (may_reach, below).
-    if reach == cs.REACH_EVERYONE and not files:
+    if reach == cs.REACH_EVERYONE:
         conditions = [User.id.in_(ids), _active_internal()]
-        scope = None if _acts_as_admin(me) else _department_scope(db, me.id)
-        if scope is not None:
+        stranger = _everyone_lets_in(db, me, pol, files=files)
+        if stranger is not None:
             from sqlalchemy import or_
-            conditions.append(or_(scope, contacts.contact_exists(me.id, User.id)))
+            conditions.append(or_(contacts.contact_exists(me.id, User.id), stranger))
         return {str(r[0]) for r in db.query(User.id).filter(*conditions).all()}
     scope = None if _acts_as_admin(me) else ("same_department" if _department_scope(db, me.id) is not None
                                              else None)
     return contacts.may_reach(db, me, ids, pol, scope=scope)
+
+
+def _everyone_lets_in(db, me, pol, *, files: bool):
+    """Under the everyone reach, the condition on ``users`` a person who is not ``me``'s contact must meet (None:
+    none): the department scope, and with ``files`` that they let anyone share with them (their own "who may share
+    with me" in force: contacts while share_with_contacts_only holds), since a file gives the recipient a copy in
+    their own vault, as a share does. Not who may find them, nor the discovery mode: under everyone the chat finds
+    everyone. Someone acting with administrator power, whom neither rule binds for a share, meets none."""
+    from sqlalchemy import and_, func
+    from app.core import contacts
+    from app.core.models import User
+    if _acts_as_admin(me):
+        return None
+    wanted = []
+    scope = _department_scope(db, me.id)
+    if scope is not None:
+        wanted.append(scope)
+    if files:
+        if pol.contacts_only:
+            from sqlalchemy import false
+            wanted.append(false())
+        else:
+            wanted.append(func.coalesce(User.reachable_by, pol.reachable) == contacts.ANYONE)
+    return and_(*wanted) if wanted else None
 
 
 def _named(db, me, ids) -> set:
@@ -1390,13 +1412,19 @@ def _refuse_too_many_copies(sources, others) -> None:
                              "send them to fewer people.")
 
 
+# The answer when someone in the conversation may not be sent files: under the everyone reach because they take files
+# only from their contacts or the department scope leaves them out; under the directory's rules also because they do
+# not let strangers find them.
+FILES_REFUSED = ("Files cannot be sent to everyone in this conversation: the choices of someone here, or the vault's "
+                 "rules, do not let you share files with them.")
+
+
 def _refuse_strangers_for_files(db, me, others) -> None:
     if not others:
         return
     allowed = may_message(db, me, others, files=True)
     if any(str(o) not in allowed for o in others):
-        raise ChatError(403, "Files cannot be sent to everyone in this conversation: someone here does not "
-                             "accept files from you.")
+        raise ChatError(403, FILES_REFUSED)
 
 
 def _refuse_who_cannot_receive(db, others) -> None:

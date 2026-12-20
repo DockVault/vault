@@ -1258,20 +1258,39 @@ def test_reach_everyone_finds_hidden_people_by_username_never_by_their_email(roo
 
 def test_reach_everyone_sends_files_only_to_whom_the_person_lets_share_with_them(room):
     """Under the everyone reach anyone may be found and messaged, but a file gives the recipient a copy in their own
-    vault: it asks what the person chose ("who may share with me": only contacts) and the deployment's rules, as a
-    share does. The person's privacy page is told the chat finds them whatever they chose. Mutations: files asked as
-    messages under everyone; the fact not given: caught."""
+    vault: it asks what the person chose ("who may share with me": only contacts) and share_with_contacts_only, not
+    who may find them nor the discovery mode (the chat finds everyone). The person's privacy page is told the chat
+    finds them whatever they chose. Mutations: files asked as messages under everyone; files asking who may find
+    them, or discovery; share_with_contacts_only or the department scope not asked; the fact not given: caught."""
     w = room
     w.set(REACH=cs.REACH_EVERYONE)
     with w.engine.begin() as c:
         t = w.md.tables["users"]
         c.execute(t.update().where(t.c.id == w.cy).values(reachable_by="contacts"))
+        c.execute(t.update().where(t.c.id == w.bob).values(findable_by="contacts", reachable_by="anyone"))
     with _db(w) as db:
         ada = _me(db, w.ada)
         assert chat.may_message(db, ada, [w.bob, w.cy]) == {str(w.bob), str(w.cy)}         # messages: everyone
         assert chat.may_message(db, ada, [w.bob, w.cy], files=True) == {str(w.bob)}         # files: her choice
         assert chat.who_finds(db, _me(db, w.cy)) == "everyone"
         assert chat.who_finds(db, _me(db, w.eve)) is None                                     # the chat is not hers
+    for discovery in ("off", "exact_username"):          # bob hides, but lets anyone share with him
+        _settings(w, directory_discovery=discovery)
+        with _db(w) as db:
+            assert chat.may_message(db, _me(db, w.ada), [w.bob, w.cy], files=True) == {str(w.bob)}, discovery
+    _settings(w, share_with_contacts_only=True)
+    with _db(w) as db:
+        assert chat.may_message(db, _me(db, w.ada), [w.bob, w.cy]) == {str(w.bob), str(w.cy)}
+        assert chat.may_message(db, _me(db, w.ada), [w.bob, w.cy], files=True) == set()
+    # The department scope holds for files as for messages: bob of another department gets neither.
+    _settings(w, directory_search_scope="same_department")
+    mine, other = _insert(w, "groups", name="Mine"), _insert(w, "groups", name="Other")
+    for who, group in ((w.ada, mine), (w.cy, mine), (w.bob, other)):
+        _insert(w, "user_groups", user_id=who, group_id=group, group_role="member")
+    with _db(w) as db:
+        assert chat.may_message(db, _me(db, w.ada), [w.bob, w.cy]) == {str(w.cy)}
+        assert chat.may_message(db, _me(db, w.ada), [w.bob, w.cy], files=True) == set()
+    _settings(w)
     _befriend(w, w.ada, w.cy)
     with _db(w) as db:
         assert chat.may_message(db, _me(db, w.ada), [w.cy], files=True) == {str(w.cy)}       # a contact: she lets in
