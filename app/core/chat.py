@@ -1663,7 +1663,7 @@ def _deliver_one(db, aid):
     if why is not None:
         return _fail(db, aid, why)
     try:
-        target = default_vault.ensure(db, recipient)
+        target = default_vault.ensure(db, recipient, via="chat")
     except default_vault.Unavailable as why:
         return _fail(db, aid, why.reason)
     service = VaultService(db, PermissionService(db))

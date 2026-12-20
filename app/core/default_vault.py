@@ -188,15 +188,17 @@ def refusal_to_receive(db, user) -> Optional[str]:
     return None if vault_type == "standard" else ZK_REQUIRED
 
 
-def ensure(db, user) -> Default:
+def ensure(db, user, *, ip_address=None, via=None) -> Default:
     """The person's default vault, made now when they have none. Raises Unavailable (with the reason) when they may
     not have one; GONE when their account was deleted meanwhile (a deletion takes the person's turn at their vaults,
     so it comes wholly before the vault is added, or wholly after and takes the vault with it), whatever the step
-    after it met."""
+    after it met. A vault made here is recorded in the commit that makes it (``default_vault_created``, the person's
+    own row), whoever's step made it: their own page (GET /vaults/default, with ``ip_address``) or a copy sent to
+    them in a chat (``via="chat"``)."""
     from sqlalchemy import inspect
     user_id = inspect(user).identity[0]     # not user.id: reading an expired account that is gone raises
     try:
-        return _ensured(db, user)
+        return _ensured(db, user, ip_address=ip_address, via=via)
     except Unavailable:
         raise
     except Exception:
@@ -206,7 +208,7 @@ def ensure(db, user) -> Default:
         raise
 
 
-def _ensured(db, user) -> Default:
+def _ensured(db, user, *, ip_address=None, via=None) -> Default:
     found = find(db, user.id)
     if found is not None and found.shared_folder_id:
         return found
@@ -214,6 +216,7 @@ def _ensured(db, user) -> Default:
     from app.api import api_server as api
     from app.core import account_limits
     from app.core.models import DefaultVault
+    from app.services.audit_logger import AuditLogger
     from app.services.vault_service import VaultService
     from app.core.authorization import PermissionService
 
@@ -253,6 +256,9 @@ def _ensured(db, user) -> Default:
             api._write_vault_grant(db, vault, user.id, size)
             db.add(DefaultVault(user_id=user.id, vault_id=vault.id))
             _add_fixed_folders(db, service, vault, user)
+            db.add(AuditLogger(db).build_row(action="default_vault_created", status="success", user=user,
+                                             ip_address=ip_address, resource_type="vault", resource_id=str(vault.id),
+                                             details={"via": via} if via else {}))
 
         try:
             service.create_vault(name=vault_name(db, user), owner=user, vault_type="standard", size_limit=size,
@@ -312,10 +318,10 @@ def _root_folder_named(db, vault_id, name):
                                     Folder.name_bi == bi).first())
 
 
-def answer(db, user) -> dict:
+def answer(db, user, *, ip_address=None) -> dict:
     """GET /vaults/default: the default vault and its folders, made when missing; or why there is none."""
     try:
-        found = ensure(db, user)
+        found = ensure(db, user, ip_address=ip_address)
     except Unavailable as why:
         return {"available": False, "reason": why.reason, "detail": str(why)}
     return {"available": True, "vault_id": str(found.vault_id),

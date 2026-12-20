@@ -864,6 +864,20 @@ def test_a_senders_card_offers_nothing_once_they_can_no_longer_open_its_vault(ro
     assert set(asked) == {vid}
 
 
+def test_a_main_vault_is_recorded_where_it_is_made_whoever_made_it(room):
+    """A main vault made by a copy sent in a chat is recorded as one the person's own page made: once, on their own
+    row, saying how."""
+    from app.core import default_vault as dv
+    w = room
+    with _db(w) as db:
+        made = dv.ensure(db, _me(db, w.bob), via="chat")
+        assert dv.ensure(db, _me(db, w.bob), via="chat").vault_id == made.vault_id        # there: nothing again
+        assert dv.answer(db, _me(db, w.ada))["available"]
+    rows = [(r["user_id"], r["resource_id"], r["details"]) for r in _rows(w, "audit_logs", action="default_vault_created")]
+    assert sorted(rows, key=str) == sorted([(w.bob, str(made.vault_id), {"via": "chat"}),
+                                            (w.ada, str(dv.find(_db(w), w.ada).vault_id), {})], key=str)
+
+
 def test_delivery_runs_in_workers_of_its_own(monkeypatch):
     import threading
     seen = []
