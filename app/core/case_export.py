@@ -782,10 +782,9 @@ class ExportStream:
 
     def _read_out(self, chat: Chat) -> None:
         """Record how much of the conversation went out, whole or not: whoever's chats they are see it on Access to my
-        vaults. Never raises: that the export began, and for which conversations, is recorded before its first byte."""
+        vaults. One with no message in the case's range is recorded too, with none: its title and people went out.
+        Never raises: that the export began, and for which conversations, is recorded before its first byte."""
         from app.core.models import ComplianceCase, User
-        if not chat.messages:
-            return
         db = self._db_factory()
         try:
             ca._row(db, db.get(ComplianceCase, self.case_id), db.get(User, self.user_id), case_chats.EXPORTED,

@@ -202,10 +202,7 @@ def test_a_message_written_between_its_two_files_is_in_neither_and_the_counts_ag
 
 def test_whoevers_chats_were_exported_sees_it_on_their_page_whole_or_not(db, people, talk, codes, monkeypatch):
     from app.core import owner_access as oa
-    quiet = _talk(db, people.olga, people.otto)                     # nothing in it: nothing to say went out
-    cch.cover(db, talk.case)
-    db.commit()
-    _export(db, people, talk.case, chats=[talk.conv, quiet])
+    _export(db, people, talk.case, chats=[talk.conv])
     (read,) = oa.page(db, people.olga)["cases"][0]["chats_read"]
     assert read["messages"] == 3 and read["exported"] and read["with"] == ["otto"]
     (row,) = _rows(db, "case_chat_exported")
@@ -216,6 +213,21 @@ def test_whoevers_chats_were_exported_sees_it_on_their_page_whole_or_not(db, peo
     next(iter(stream))
     stream.close()
     assert [r["messages"] for r in oa.page(db, people.olga)["cases"][0]["chats_read"]] == [2, 3]
+
+
+def test_a_conversation_with_no_message_in_the_case_is_recorded_as_exported_with_none(db, people, talk, codes):
+    from app.core import owner_access as oa
+    quiet = _talk(db, people.olga, people.otto, title="Quiet")      # nothing said: its title and people still go out
+    cch.cover(db, talk.case)
+    db.commit()
+    _prepared, archive = _export(db, people, talk.case, chats=[quiet])
+    (listed,) = _manifest(archive)["chats"]
+    assert listed["messages"] == 0 and listed["title"] == "Quiet" and len(listed["entries"]) == 2
+    assert json.loads(archive.read(listed["entries"][0]["entry"]))["messages"] == []
+    (row,) = _rows(db, "case_chat_exported")
+    assert row.resource_id == str(quiet.id) and row.details["messages"] == 0
+    (read,) = oa.page(db, people.olga)["cases"][0]["chats_read"]
+    assert read["exported"] and read["messages"] == 0 and read["with"] == ["otto"]
 
 
 def _whole(stream, ending):
