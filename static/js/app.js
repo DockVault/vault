@@ -4202,6 +4202,19 @@ function _reasonCode(reason) {
     return '';
 }
 
+// The refusals of a renewal by a rule of the sign-in or of renewing it (its limit, a second factor now needed, a
+// passkey now required, the identity provider), not by the account itself (locked, made inactive) nor for a session
+// that has ended. In a call, only such a refusal lets the session run to its own end (static/js/session-watch.js).
+const RENEWAL_RULE_REASONS = new Set([
+    'administrator_password', 'passkey_alone', 'passkey_required', 'renewal_limit', 'second_factor_needed',
+    'not_renewable', 'provider_unlinked', 'provider_again', 'provider_off', 'provider_only', 'provider_only_link',
+    'provider_only_unavailable',
+]);
+
+function _refusedByARenewalRule(sentence) {
+    return RENEWAL_RULE_REASONS.has(_reasonCode(sentence));
+}
+
 // The reason the tab's name carries, as the app's own sentence; null when it carries none.
 function _nameNoteReason() {
     const known = _knownReasons();

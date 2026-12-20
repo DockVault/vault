@@ -38,8 +38,11 @@ unattended tab left in a call of one is signed out as usual. A renewal the vault
 "Stay signed in for at most", reached; a second factor now required) does not cut the person out of the call a minute
 early: a small notice over the call, not a dialog, says when the sign-in ends and the vault's reason ("Your sign-in
 ends at 14:05: ..."), the call carries on, and the session runs to its own end, where the person is signed out with
-that reason on the sign-in screen. Any other failure (too many requests, the vault busy, no answer) is tried again
-twice, 15 s apart; then the question opens with the vault's words. A temporary credential's sign-in is never
+that reason on the sign-in screen. Only a refusal by a rule of the sign-in or of renewing it does that (the sentences
+the page knows for them, `static/js/app.js`); a refusal of the account itself (locked or made inactive by an
+administrator, an answer that clears the site's data) signs out at once, in a call or not. Any other failure (too many
+requests, the vault busy, no answer) is tried again twice, 15 s apart; then the question opens with the vault's
+words. A temporary credential's sign-in is never
 renewed, in a call or not. Once the call is over, the question comes back as before; "Stay signed in" pressed outside
 a call and refused signs out at once, as it always has.
 

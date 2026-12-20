@@ -7,8 +7,9 @@ nothing else of them. In a call going it renews the session as "Stay signed in" 
 ringing alone, a group call of one or one where nobody else is reached, no call at all or a temporary credential's
 session open the dialog as before. A renewal refused for the sign-in does not cut the person out of the call: a notice
 over it says when the sign-in ends and why, and the session runs to its own end, where the sign-in screen gives that
-reason. Any other failure is tried again twice before the dialog opens with the server's words. "Stay signed in"
-pressed outside a call and refused signs out at once, as before.
+reason; a refusal of the account itself (locked, made inactive) signs out at once, as outside a call. Any other
+failure is tried again twice before the dialog opens with the server's words. "Stay signed in" pressed outside a
+call and refused signs out at once, as before.
 """
 import pytest
 
@@ -30,6 +31,14 @@ const timers = [];
 globalThis.setTimeout = (fn, ms) => { timers.push({ fn, ms }); return timers.length; };
 // The notice over a call starts hidden, as on the page.
 elementFor('session-call-notice').hidden = true;
+// The page's own sign-out reasons, and how it tells a refusal by a rule of the sign-in, from its source (app.js).
+{
+    const app = fs.readFileSync('static/js/app.js', 'utf8');
+    const from = app.indexOf('const SIGNED_OUT_REASONS = {');
+    const to = app.indexOf('\\n}\\n', app.indexOf('function _refusedByARenewalRule(')) + 3;
+    if (from < 0 || to <= from) throw new Error('the reasons are not where they were in app.js');
+    vm.runInThisContext(app.slice(from, to), { filename: 'app.js (reasons)' });
+}
 // The session's end a minute and a second away: the warning's timer is the one armed for about a second.
 const atWarning = async () => {
     SessionWatch.armAt(Date.now() + 61000);
@@ -164,6 +173,30 @@ out({{ atWarningPoint, atEnd: {{ logouts, note: note(), notice: !elementFor('ses
     assert {k: w[k] for k in ("shown", "logouts", "held", "extends", "notice", "ends")} == {
         "shown": False, "logouts": 0, "held": True, "extends": 1, "notice": True, "ends": 1}, w
     assert out["atEnd"] == {"logouts": 1, "note": detail, "notice": False, "asked": 1}, out["atEnd"]
+
+
+@pytest.mark.parametrize("detail,clears", [
+    ("User account is locked", False),
+    ("User account is inactive", False),
+    # Refused for the sign-in's limit, but the answer clears the site's data, as a refusal of the account does.
+    (LIMIT, True),
+])
+def test_a_refusal_of_the_account_in_a_call_signs_out_at_once(detail, clears):
+    """In a call, a 403 that refuses the account itself (locked or made inactive by an administrator) is no renewal
+    rule: signed out at the warning point with the server's sentence, as outside a call, with no notice."""
+    out = _run(f"""
+window.Calls = spy('Calls', calls(true, true));
+const clears = {'true' if clears else 'false'};
+route = () => {{
+    const a = answer(403, {{ detail: {detail!r} }});
+    if (clears) a.headers = {{ get: (k) => (/^clear-site-data$/i.test(k) ? '"cache", "storage"' : null) }};
+    return Promise.resolve(a);
+}};
+await atWarning();
+out({{ shown: shown(), logouts, note: note(), held: authToken === mine,
+       notice: !elementFor('session-call-notice').hidden }});
+""")
+    assert out == {"shown": False, "logouts": 1, "note": detail, "held": False, "notice": False}, out
 
 
 @pytest.mark.parametrize("answers,want", [

@@ -223,11 +223,12 @@
         hide();
     }
 
-    // The renewal in a call was refused for the sign-in (a 403: its limit reached, a second factor now needed), and
-    // the token sent is not spent. Being cut out of the call a minute early is worse than the dialog: a notice over
-    // the call says when the sign-in ends and the server's reason, and the session runs to its own end, where the
-    // warning's own check signs out with that reason on the sign-in screen (sentenceFor401), not as one that nobody
-    // chose to keep. A refusal of the account itself refuses the call's own requests too, which sign out at once.
+    // The renewal in a call was refused by a rule of the sign-in (a 403: its limit reached, a second factor now
+    // needed; byARenewalRule), and the token sent is not spent. Being cut out of the call a minute early is worse than
+    // the dialog: a notice over the call says when the sign-in ends and the server's reason, and the session runs to
+    // its own end, where the warning's own check signs out with that reason on the sign-in screen (sentenceFor401),
+    // not as one that nobody chose to keep. A refusal of the account itself (locked, made inactive) signs out at once,
+    // in a call or not.
     function callRefused(token, sentence) {
         refusal = { token, sentence };
         if (deadline) {
@@ -239,6 +240,15 @@
             if (timer) clearTimeout(timer);
             timer = setTimeout(expire, Math.max(0, deadline - Date.now()));
         }
+    }
+
+    // Whether a renewal's 403 refuses it by a rule of the sign-in or of renewing it (static/js/app.js,
+    // _refusedByARenewalRule: the limit, a second factor now needed, the sign-in's other rules), not the account
+    // itself. An answer that clears the site's data, as a refusal of the account does, never is.
+    function byARenewalRule(sentence, res) {
+        let clears = false;
+        try { clears = !!(res && res.headers && res.headers.get('Clear-Site-Data')); } catch (_) {}
+        return !clears && typeof _refusedByARenewalRule === 'function' && _refusedByARenewalRule(sentence) === true;
     }
 
     // The renewal in a call failed otherwise (the vault busy, a limit on requests, no answer): no token was
@@ -495,8 +505,11 @@
                 if (res.status === 401 && takeRenewedToken(sent)) return;
                 const detail = body && typeof body.detail === 'string' ? body.detail : '';
                 const refused = detail || 'This session could not be renewed. Sign in again.';
-                // In a call, a 403 lets the session run to its end (callRefused).
-                if (res.status === 403 && quiet && authToken === sent) { callRefused(sent, refused); return; }
+                // In a call, a 403 by a rule of the sign-in lets the session run to its end (callRefused).
+                if (res.status === 403 && quiet && authToken === sent && byARenewalRule(refused, res)) {
+                    callRefused(sent, refused);
+                    return;
+                }
                 signOutWithNote(res.status === 403 ? refused : ENDED, sent);
                 return;
             }
