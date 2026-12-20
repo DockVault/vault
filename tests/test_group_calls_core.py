@@ -923,6 +923,77 @@ def test_the_pruner_ends_an_abandoned_call_whatever_the_retention_and_while_the_
             assert db.get(m.ChatGroupCall, call_id).state == gc.ENDED, (days, chain, hold)
 
 
+def _lines(w, cid):
+    """The lines ended group calls left in the conversation ``cid``, as a page and the case reader read them."""
+    with _db(w) as db:
+        rows = (db.query(m.ChatMessage).filter(m.ChatMessage.conversation_id == cid, m.ChatMessage.kind == "system")
+                .order_by(m.ChatMessage.seq).all())
+        names = chat._names_for(db, rows)
+        return [s for s in (chat._system_out(chat._system_body(r), names) for r in rows)
+                if s and s["event"] == gc.LINE_EVENT]
+
+
+@pytest.mark.parametrize("how", ["left", "start", "pruner"])
+def test_a_call_that_ends_leaves_one_line_saying_who_started_it_when_how_long_and_how_many(team, how):
+    """However a group call ends (its last person leaving, a new start finding everyone in it silent, the pruner
+    finding it abandoned), its conversation gets one line: who started it, when it began, how long it went on and how
+    many people took part. The line outlives the call's own record, which the retention deletes, and the export's
+    text says it. Mutation: an end that writes no line, or one way of ending left out: caught."""
+    from app.core import case_export, retention
+    w = team
+    call_id, _, _ = _start(w, w.ada, w.gid)
+    _join(w, w.bob, call_id)
+    _join(w, w.cy, call_id)
+    _leave(w, w.cy, call_id)
+    began = datetime.utcnow() - timedelta(minutes=30)
+    with w.engine.begin() as c:
+        t = w.md.tables["chat_group_calls"]
+        c.execute(t.update().where(t.c.id == call_id).values(created_at=began))
+    assert _lines(w, w.gid) == []                                         # nothing while it goes on
+    if how == "left":
+        _leave(w, w.bob, call_id)
+        assert _lines(w, w.gid) == []                                     # ada is still in it
+        _leave(w, w.ada, call_id)
+    elif how == "start":
+        _age_places(w, call_id)
+        with _db(w) as db:
+            out = gc.start(db, _me(db, w.dee), w.gid, "audio", tab("deee"))
+            assert out.swept is not None and out.swept.id == call_id
+            new_call = out.call.id
+            db.commit()
+        _leave(w, w.dee, new_call)
+    else:
+        _age_places(w, call_id, seconds=gc.ABANDONED_SECONDS + 5)
+        with _db(w) as db:
+            assert gc.end_abandoned(db, datetime.utcnow()) == 1
+    lines = _lines(w, w.gid)
+    mine = [s for s in lines if s["call"]["id"] == str(call_id)]
+    assert len(mine) == 1, (how, lines)
+    (line,) = mine
+    assert line["actor"] == str(w.ada) and line["actor_name"] == _username(w, w.ada)
+    assert line["call"]["kind"] == "audio" and line["call"]["people"] == 3
+    assert line["call"]["started_at"] == chat._iso(began)
+    with _db(w) as db:
+        call = db.get(m.ChatGroupCall, call_id)
+        assert call.state == gc.ENDED and line["call"]["seconds"] == gc.summary(call)["seconds"]
+    if how == "left":
+        assert 1795 <= line["call"]["seconds"] <= 1805
+    text = case_export.message_text({"kind": "system", "at": "2026-12-20T10:00:00Z", "system": line})
+    assert "group call" in text and "3 people" in text and f"{line['call']['seconds']} s" in text, text
+    # The retention deletes the call's record; the line stays.
+    with w.engine.begin() as c:
+        t = w.md.tables["chat_group_calls"]
+        c.execute(t.update().values(created_at=datetime.utcnow() - timedelta(days=40)))
+    w.set(RETENTION_DAYS=30)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(cs, "_chain_days", lambda: 30)
+        job = [j for j in retention.JOBS if j.name == "chat_group_calls"][0]
+        job.run(retention.Pass(w.factory, batch_rows=100))
+    with _db(w) as db:
+        assert db.get(m.ChatGroupCall, call_id) is None
+    assert [s["call"]["id"] for s in _lines(w, w.gid)].count(str(call_id)) == 1
+
+
 def test_a_call_swept_days_later_is_recorded_with_the_length_people_were_in_it(team):
     """A call everyone left without a word on Monday, found by a new start on Friday (or by the pruner): its length
     is the ten minutes people were in it, not four days, and each silent place left when its tab was last heard."""

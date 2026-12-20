@@ -19,7 +19,10 @@
     holds, then finds the channel gone and is answered that it is no such conversation, not with a server error;
   * two people press to show their screen at once (each press is the tab's word that it is there): one shows it, the
     other is told who does. The first marks its place and holds until the second is seen waiting for a row lock; the
-    second then finds the first's share and is refused. Without the locks both found none and both showed a screen.
+    second then finds the first's share and is refused. Without the locks both found none and both showed a screen;
+  * the pruner ending a call everyone left, while someone holds its conversation: it passes over the call without
+    waiting, and ends it at the next pass with its line. Locking the call first, it waited for the conversation to
+    write the line, while a request holding the conversation could wait for the call.
 
 Each race fails the same way if the second request is never seen waiting: it is let through to take its place, and
 the counts show what it did. Run as processes of their own, as two web workers would.
@@ -453,3 +456,53 @@ def test_a_post_to_a_channel_being_deleted_is_told_it_is_gone(pg_url, tmp_path):
     assert a["call"] is None
     assert b == {"status": 404, "detail": chat.NOT_FOUND} and written == 0
     assert how == "waiting"                                              # the interleaving was forced
+
+
+@pytest.mark.docker
+def test_the_pruner_passes_over_a_call_whose_conversation_someone_holds_and_ends_it_at_the_next_pass(pg_url,
+                                                                                                     monkeypatch):
+    """The pruner ends a call everyone left without a word and writes its line in the conversation, so it takes the
+    conversation's lock before the call's, as every request does. A conversation someone holds (a post, a tab in the
+    call) is passed over without waiting, and the call is ended at the next pass, with its one line. Mutation: the
+    call locked first and the conversation waited for when the line is written: caught (the pass waits past its lock
+    timeout)."""
+    from sqlalchemy.orm import sessionmaker
+    monkeypatch.setattr(group_calls, "_STARTED", datetime(2000, 1, 1), raising=False)
+    monkeypatch.setattr(group_calls, "_LAST_HEARD", None, raising=False)
+    monkeypatch.setattr(group_calls, "_RESUMED", None, raising=False)
+    engine = create_engine(pg_url)
+    old = datetime.utcnow() - timedelta(seconds=group_calls.ABANDONED_SECONDS + 60)
+    with engine.begin() as c:
+        ada, bob = _people(c, "ada", "bob")
+        conv = _group(c, ada, bob)
+        call = _call_with(c, conv, ada, [ada, bob], silent=True)
+        c.execute(text("UPDATE chat_group_calls SET created_at = :t WHERE id = :c"),
+                  {"t": old - timedelta(minutes=5), "c": call})
+        c.execute(text("UPDATE chat_group_call_participants SET seen_at = :t WHERE call_id = :c"), {"t": old, "c": call})
+    session = sessionmaker(bind=engine, expire_on_commit=False)
+    holder = engine.connect()
+    held = holder.begin()
+    try:
+        holder.execute(text("SELECT id FROM chat_conversations WHERE id = :c FOR UPDATE"), {"c": conv})
+        db = session()
+        try:
+            db.execute(text("SET LOCAL lock_timeout = '3s'"))
+            assert group_calls.abandoned(db, datetime.utcnow()) == []
+            db.commit()
+        finally:
+            db.close()
+    finally:
+        held.commit()
+        holder.close()
+    db = session()
+    try:
+        db.execute(text("SET LOCAL lock_timeout = '3s'"))
+        assert [c.id for c in group_calls.abandoned(db, datetime.utcnow())] == [call]
+        db.commit()
+    finally:
+        db.close()
+    with engine.begin() as c:
+        assert c.execute(text("SELECT state FROM chat_group_calls WHERE id = :c"), {"c": call}).scalar() == "ended"
+        assert c.execute(text("SELECT count(*) FROM chat_messages WHERE conversation_id = :c AND kind = 'system'"),
+                         {"c": conv}).scalar() == 1
+    engine.dispose()

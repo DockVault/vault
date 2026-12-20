@@ -827,6 +827,7 @@ def _group_told(db, request, user, call, *, joined=None, left=(), ended=False, o
         else:
             group_calls.audit(db, group_calls.ENDED_ACTION, call, user=user, ip=_ip(request), seconds=seconds)
         group_calls.nudge(members, call, "ended", actor=getattr(user, "id", None), count=0, second_factor=guarded)
+        chat.nudge(members, call.conversation_id, "message", db=db, second_factor=guarded)    # its line
 
 
 def group_calls_lost_standing(db, user_id, places, *, request=None) -> None:

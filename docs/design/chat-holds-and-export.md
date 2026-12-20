@@ -105,7 +105,10 @@ hold that stands, nor while a released one waits for its purge. A file moved wit
 reachable; one moved to another vault is a new file, and the message no longer reaches it (the original is kept if a
 hold covers it).
 
-Calls leave one line in the conversation (who called, when, for how long). What was said is never recorded.
+Calls leave one line in the conversation (who called, when, for how long). A group call leaves one when it ends: who
+started it, when it began, how long it went on and how many people took part. The record of the group call itself, and
+of who joined and left it, is deleted with the chat's retention and no hold keeps it; the line is a message, so a hold
+on the conversation keeps it, and the case reader and the export show it. What was said is never recorded.
 
 **The order of the locks.** A file deleted in a room's vault waits, in the database's rule, for the rows of the vaults
 first and then for the rows of the conversations whose messages point at it (both FOR KEY SHARE, in id order), and only

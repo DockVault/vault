@@ -511,8 +511,12 @@ def _system_text(system: Optional[dict]) -> str:
         return "(a line that does not open)"
     people = ", ".join(t["username"] or "someone who has gone" for t in system.get("targets") or [])
     who = system.get("actor_name") or "someone"
+    call = system.get("call") or {}
+    # A group call that ended: when it began, how long it went on and how many people took part.
+    held = (f"({call.get('kind')}, from {_line(call.get('started_at'))}, {int(call.get('seconds') or 0)} s, "
+            f"{int(call.get('people') or 0)} people)") if "people" in call else None
     return " ".join(x for x in (who, str(system.get("event") or "").replace("_", " "), people,
-                                system.get("title") and f'"{_one_line(system["title"])}"') if x)
+                                system.get("title") and f'"{_one_line(system["title"])}"', held) if x)
 
 
 def message_text(row: dict) -> str:

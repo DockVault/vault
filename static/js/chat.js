@@ -1262,6 +1262,8 @@
             const s = m.system || {};
             if (s.event === 'call') return callLine(Object.assign({ conversation_id: this.id }, m));
             const who = s.actor_name || 'Someone';
+            const gc = s.call || {};
+            const took = gc.people === 1 ? '1 person' : `${gc.people || 0} people`;
             const names = (s.targets || []).map((x) => x.username || 'someone').join(', ');
             const text = {
                 created: `${who} started the group “${s.title || ''}”`,
@@ -1272,6 +1274,7 @@
                 room_closed: `${who} closed the room. Nothing more can be added to it.`,
                 room_taken_over: `${who}, an administrator of this vault, made themselves an admin of the room`,
                 room_handed_over: `${who}, an administrator of this vault, handed the room over to ${names}, now one of its admins`,
+                group_call: `${who} started a group ${gc.kind === 'video' ? 'video ' : ''}call · ${callLength(gc.seconds || 0)} · ${took}`,
             }[s.event] || 'The conversation changed';
             const line = el('div', 'chat-system', text);
             line.dataset.seq = String(m.seq || '');
@@ -2654,6 +2657,7 @@
             if (theirs && ['missed', 'busy', 'cancelled'].includes(k.outcome)) return k.kind === 'video' ? 'Missed video call' : 'Missed call';
             return 'Call not connected';
         }
+        if (m.kind === 'system' && m.system && m.system.event === 'group_call') return 'Group call';
         if (m.kind === 'system') return 'Group updated';
         if (m.deleted) return who + 'Message deleted';
         if (m.text) return who + m.text.replace(/\s+/g, ' ');
@@ -2955,15 +2959,18 @@
         return out;
     }
 
+    function callLength(len) {
+        // Whole minutes past the first, so an hour never reads "1 h 60 min".
+        const mins = Math.round(len / 60);
+        return len < 60 ? `${len} s` : (mins < 60 ? `${mins} min` : `${Math.floor(mins / 60)} h ${mins % 60} min`);
+    }
+
     function callLine(m) {
         const s = m.system || {};
         const call = s.call || {};
         const mine = String(s.actor) === String(S.me);
         const video = call.kind === 'video';
-        const len = call.seconds || 0;
-        // Whole minutes past the first, so an hour never reads "1 h 60 min".
-        const mins = Math.round(len / 60);
-        const human = len < 60 ? `${len} s` : (mins < 60 ? `${mins} min` : `${Math.floor(mins / 60)} h ${mins % 60} min`);
+        const human = callLength(call.seconds || 0);
         let text;
         let tone = '';
         if (call.outcome === 'answered') text = `${video ? 'Video call' : 'Call'} · ${human}`;

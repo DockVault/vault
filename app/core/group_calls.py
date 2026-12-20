@@ -122,6 +122,8 @@ NOT_FOUND = calls.NOT_FOUND
 BUSY_TWO = "You are in a call already, maybe in another window. Hang up there first."
 BUSY_GROUP = "You are in another group call. Leave it first."
 ENDED_TEXT = "This call has ended."
+# The event of the line an ended call leaves in its conversation (chat._system).
+LINE_EVENT = "group_call"
 NOT_IN_CALL = "You are not in this call."
 NOT_FROM_HERE = "You are not in this call from this window."
 SHARING_OFF = "Showing a screen is turned off on this vault."
@@ -268,9 +270,26 @@ def _sweep_why(db, call, now, *, end_empty: bool = True) -> tuple:
             gone.append((place.user_id, place.device))
             taken = taken or not silent
     if end_empty and call.state == ACTIVE and not _live_places(db, call.id):
-        call.state = ENDED
-        call.ended_at = _last_left(db, call, now)
+        _end(db, call, _last_left(db, call, now))
     return gone, taken
+
+
+def _end(db, call, at) -> None:
+    """End ``call`` (its conversation's lock held, then its own) at ``at``, and write its line in the conversation:
+    who started it, when, how long it went on and how many people took part. The line is a message of the
+    conversation, so a legal hold on it keeps the line after the retention deletes the call's own record."""
+    from sqlalchemy import distinct, func
+    from app.core.models import ChatConversation, ChatGroupCallParticipant as P, User
+    call.state = ENDED
+    call.ended_at = at
+    conv = chat._lock(db, call.conversation_id) or db.get(ChatConversation, call.conversation_id)
+    if conv is None:
+        return
+    db.flush()
+    people = db.query(func.count(distinct(P.user_id))).filter(P.call_id == call.id).scalar() or 0
+    starter = db.get(User, call.started_by) if call.started_by is not None else None
+    chat._system(db, conv, starter, LINE_EVENT,
+                 call=dict(summary(call), people=int(people), started_at=chat._iso(call.created_at)))
 
 
 def closed_outcome(taken: bool) -> str:
@@ -548,8 +567,7 @@ def _leave_locked(db, me, call, device, now, *, sweep: bool = True) -> Left:
             place.sharing_at = None
             left = True
     if call.state == ACTIVE and not _live_places(db, call.id):
-        call.state = ENDED
-        call.ended_at = now
+        _end(db, call, now)
     return Left(call, left, was == ACTIVE and call.state == ENDED, tuple(gone), taken=taken)
 
 
@@ -888,6 +906,7 @@ def end_abandoned_job(p):
                     told(db, c.conversation_id)) for c in abandoned(db, p.now)]
     for call, members in told_of:
         nudge(members, call, "ended", count=0)
+        chat.nudge(members, call.conversation_id, "message")         # its line, for the pages open on it
     return retention.JobResult()
 
 
@@ -902,16 +921,29 @@ def abandoned(db, now) -> list:
     """End the calls everyone left without a word (every tab closed or lost): every place silent for
     ABANDONED_SECONDS, so the call is ended (and later pruned) even when nobody comes back to it. Each place ended and
     each call ended gets its audit row in the same transaction (the server's: no one acted). Returns the calls
-    ended."""
+    ended.
+
+    Each call's conversation is locked before the call, as every other change to a call takes them, since its end
+    writes a line there; a conversation or a call someone is busy with is left to the next pass, so the pruner never
+    waits for a lock."""
     from sqlalchemy import and_, exists
-    from app.core.models import ChatGroupCall, ChatGroupCallParticipant as P
+    from app.core.models import ChatConversation, ChatGroupCall, ChatGroupCallParticipant as P
     ended = []
     old = now - timedelta(seconds=ABANDONED_SECONDS)
     if _since() > old:
         return ended
     heard = exists().where(and_(P.call_id == ChatGroupCall.id, P.left_at.is_(None), P.seen_at >= old))
-    for call in (db.query(ChatGroupCall).filter(ChatGroupCall.state == ACTIVE, ChatGroupCall.created_at < old, ~heard)
-                 .with_for_update(skip_locked=True).all()):
+    found = (db.query(ChatGroupCall.id, ChatGroupCall.conversation_id)
+             .filter(ChatGroupCall.state == ACTIVE, ChatGroupCall.created_at < old, ~heard).all())
+    for call_id, conversation_id in found:
+        if (db.query(ChatConversation.id).filter(ChatConversation.id == conversation_id)
+                .with_for_update(skip_locked=True).first()) is None:
+            continue
+        call = (db.query(ChatGroupCall)
+                .filter(ChatGroupCall.id == call_id, ChatGroupCall.state == ACTIVE, ~heard).populate_existing()
+                .with_for_update(skip_locked=True).first())
+        if call is None:
+            continue
         gone = _sweep(db, call, now)
         audit_gone(db, call, gone, add_only=True)
         if call.state == ENDED:

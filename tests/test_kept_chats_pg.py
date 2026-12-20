@@ -233,6 +233,52 @@ def test_a_conversation_no_hold_covers_keeps_nothing(db, held):
     assert _all(db, "held_chat_messages", held[2]) == []
 
 
+def test_a_group_call_leaves_a_line_the_hold_keeps_past_the_retention(engine, db, held, monkeypatch):
+    """A group call in a held conversation leaves one line when it ends. The retention then deletes the call's own
+    record, which no hold keeps, and once the chat's window is past, the line too: the hold keeps the line, and the
+    case reads who started the call, when it began, how long it went on and how many took part. Mutation: an end
+    that writes no line: caught."""
+    from datetime import timedelta
+    from app.core import case_chat_access as cca, chat, chat_settings as cs, group_calls as gc, retention
+    olga, bob, conv, case = held
+    monkeypatch.setattr(gc, "_STARTED", datetime(2000, 1, 1), raising=False)
+    monkeypatch.setattr(gc, "_LAST_HEARD", None, raising=False)
+    monkeypatch.setattr(gc, "_RESUMED", None, raising=False)
+    now = datetime.utcnow()
+    began = now - timedelta(minutes=10)
+    call = m.ChatGroupCall(id=uuid.uuid4(), conversation_id=conv.id, started_by=olga.id, kind="video",
+                           state=gc.ACTIVE, created_at=began)
+    db.add(call)
+    db.flush()
+    db.add(m.ChatGroupCallParticipant(call_id=call.id, user_id=bob.id, device="tabbob", joined_at=began,
+                                      seen_at=began + timedelta(minutes=5), left_at=began + timedelta(minutes=5)))
+    db.add(m.ChatGroupCallParticipant(call_id=call.id, user_id=olga.id, device="tabolga", joined_at=began,
+                                      seen_at=now))
+    db.commit()
+    assert gc.leave(db, olga, call.id, "tabolga").ended_now
+    db.commit()
+    old = now - timedelta(days=40)
+    db.execute(text("UPDATE chat_group_calls SET created_at = :t WHERE id = :c"), {"t": old, "c": call.id})
+    db.execute(text("UPDATE chat_messages SET created_at = :t WHERE conversation_id = :c"), {"t": old, "c": conv.id})
+    db.commit()
+    monkeypatch.setattr(cs, "retention_days", lambda: 30)
+    p = retention.Pass(sessionmaker(bind=engine, expire_on_commit=False), batch_rows=100)
+    gc.prune_group_calls(p)
+    chat.prune_messages(p)
+    assert db.execute(text("SELECT count(*) FROM chat_group_calls WHERE id = :c"), {"c": call.id}).scalar() == 0
+    assert db.execute(text("SELECT count(*) FROM chat_messages WHERE conversation_id = :c"),
+                      {"c": conv.id}).scalar() == 0
+    (kept,) = _all(db, "held_chat_messages", conv)
+    assert kept["kind"] == "system" and kept["kept_at"] is not None
+    spans = cca.parts(db, case)[conv.id]
+    (line,) = cca.shown(db, case, cca.read_rows(db, case, conv.id, spans, datetime.utcnow()), datetime.utcnow())
+    said = line["system"]
+    assert said["event"] == gc.LINE_EVENT and said["actor"] == str(olga.id) and said["actor_name"] == olga.username
+    assert said["call"]["kind"] == "video" and said["call"]["people"] == 2
+    assert said["call"]["started_at"] == chat._iso(began) and 595 <= said["call"]["seconds"] <= 605
+    assert line["removed_at"] is not None                                # read from what the hold kept
+
+
 def _parts(db, case, conv):
     return sorted((r.from_seq, r.to_seq) for r in db.query(m.ComplianceCaseChat).filter_by(
         case_id=case.id, conversation_id=conv.id).populate_existing())
