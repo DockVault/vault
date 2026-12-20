@@ -691,8 +691,9 @@ def left_without_admin(db, user) -> list:
 def account_changed(db, user, actor=None) -> None:
     """``user``'s account changed under the rooms (an administrator, or single sign-on, set its role): in the
     caller's transaction, before its commit. An account now from outside keeps no admin role or overseer mark in any
-    room, and its seats follow (out of every internal-only channel at once); one of the vault's own again keeps the
-    room's role it has, and no side. The room's record of who changed what is the account's own audit row. A closed
+    room, and its seats follow (out of every internal-only channel at once), and so do the open invitations it made
+    (_withdraw_invitations); one of the vault's own again keeps the room's role it has, and no side. The room's record
+    of who changed what is the account's own audit row. A closed
     or erased room keeps its admins as they were, for the record: nobody from outside reaches a closed room, and its
     channels give an admin from outside no seat."""
     from app.core.models import Room, RoomMember
@@ -713,6 +714,7 @@ def account_changed(db, user, actor=None) -> None:
     db.flush()
     for member in rows:
         _sync(db, member.room_id, user.id, actor)
+        _withdraw_invitations(db, member.room_id, user.id)
 
 
 def _uuid_or_400(value):
@@ -724,7 +726,9 @@ def _uuid_or_400(value):
 
 def set_role(db, me, room_id, user_id, *, role: Optional[str] = None, overseer: Optional[bool] = None):
     """Change a member's role or overseer mark (the room's admins). People from outside are never admins; an
-    overseer is a manager; the last active admin of the deployment's own keeps the role."""
+    overseer is a manager; the last active admin of the deployment's own keeps the role. The open invitations the
+    member made that their new role may not give are withdrawn with the change (``invitations_withdrawn`` on the
+    membership returned says how many)."""
     from app.core.models import User
     room, mine = _hold(db, me, room_id)
     _need_admin(mine, me)
@@ -752,14 +756,17 @@ def set_role(db, me, room_id, user_id, *, role: Optional[str] = None, overseer: 
     member.overseer = new_overseer
     db.flush()
     _sync(db, room.id, target_id, me)
+    withdrawn = _withdraw_invitations(db, room.id, target_id)
     db.commit()
+    member.invitations_withdrawn = withdrawn       # not a column: for the caller's record
     return member, before
 
 
 def remove_member(db, me, room_id, user_id) -> tuple:
     """Take someone out of a room, or leave it (``user_id`` is ``me``). Admins remove anyone; a manager of the
     deployment's own removes members; a manager from outside removes members from outside of their own side. The
-    last active admin of the deployment's own cannot leave or be removed."""
+    last active admin of the deployment's own cannot leave or be removed. The open invitations the person made in
+    the room are withdrawn with them (``invitations_withdrawn`` in the answer says how many)."""
     from app.core.models import User
     target_id = _uuid_or_400(user_id)
     leaving = str(target_id) == str(me.id)
@@ -786,6 +793,7 @@ def remove_member(db, me, room_id, user_id) -> tuple:
     db.delete(member)
     db.flush()
     _sync(db, room.id, target_id, me)
+    removed["invitations_withdrawn"] = _withdraw_invitations(db, room.id, target_id)
     _general_line(db, room.id, me, "left" if leaving else "removed", [] if leaving else [target_id])
     db.commit()
     return removed, leaving
@@ -1646,6 +1654,39 @@ def _open_query(db, now):
                                            RoomInvitation.expires_at > now)
 
 
+def _may_invite_as(member, user) -> frozenset:
+    """The roles ``user``, whose place in a room is ``member`` (None: not in it), may give an invitation into it now,
+    as invite() asks: a member's, the room's admins and managers; a manager's, its admins. None once they are out of
+    the room, or their account is gone or no longer active."""
+    if member is None or user is None or not getattr(user, "is_active", False):
+        return frozenset()
+    roles = set()
+    if member.room_role in (ADMIN, MANAGER):
+        roles.add(MEMBER)
+    if _is_admin(member, user):
+        roles.add(MANAGER)
+    return frozenset(roles)
+
+
+def _withdraw_invitations(db, room_id, user_id) -> int:
+    """Withdraw the open invitations ``user_id`` made in ``room_id`` that their place there no longer lets them give
+    (_may_invite_as): every one once they are out of the room or no admin or manager of it, a manager's once they are
+    no admin. In the caller's transaction (which holds the room's turn), so an invitation never outlives the place it
+    was made from. How many were withdrawn."""
+    from app.core.models import RoomInvitation, User
+    may = _may_invite_as(membership(db, room_id, user_id), db.get(User, user_id))
+    now = _now()
+    q = _open_query(db, now).filter(RoomInvitation.room_id == room_id, RoomInvitation.created_by == user_id)
+    if may:
+        q = q.filter(RoomInvitation.room_role.notin_(sorted(may)))
+    gone = q.all()
+    for inv in gone:
+        inv.revoked_at = now
+    if gone:
+        db.flush()
+    return len(gone)
+
+
 def allowed_address(db, room_id, address) -> bool:
     """Whether the room's allow list names ``address``, or its domain. (Confirming the address is acceptance's.)"""
     from app.core.models import RoomAllowEntry
@@ -1868,6 +1909,12 @@ def _join(db, inv, user, *, new_account: bool = False) -> None:
     from app.core.models import Room, RoomMember, User
     room = db.get(Room, inv.room_id)
     _writable(room)
+    inviter = db.get(User, inv.created_by) if inv.created_by else None
+    # An invitation goes with its maker's place: one whose maker is out of the room, or no longer holds a role that
+    # gives its role, answers as a withdrawn one does (removal and a change of role withdraw them; this holds too for
+    # what those missed, an account deleted or deactivated among them).
+    if inv.room_role not in _may_invite_as(membership(db, room.id, inv.created_by) if inviter else None, inviter):
+        raise RoomError(404, INVITATION_NOT_FOUND)
     if membership(db, room.id, user.id) is not None:
         raise RoomError(409, "You are in this room already.")
     if not is_external(user):
@@ -1877,7 +1924,6 @@ def _join(db, inv, user, *, new_account: bool = False) -> None:
     why = _seats_left(db, room, but=inv, already_guest=new_account or _guest_elsewhere(db, user.id))
     if why:
         raise RoomError(409, why)
-    inviter = db.get(User, inv.created_by) if inv.created_by else None
     db.add(RoomMember(room_id=room.id, user_id=user.id, room_role=inv.room_role, invited_by=inv.created_by,
                       side=domain_of(user.email)))
     db.flush()

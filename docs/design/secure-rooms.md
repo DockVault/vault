@@ -152,6 +152,13 @@ Limits: 200 open invitations in a room, 50 made in a room an hour, 5 to one addr
 5 wrong codes per code, a code every 60 seconds at most. An invitation to an address that has one open already replaces
 it only when its maker may withdraw the old one (an admin, or whoever made it). Tokens and codes are kept as digests.
 
+An invitation goes with its maker's place. When its maker leaves the room or is taken out of it, or is given a role
+that no longer gives the invitation's role (a manager made a member, an admin made a manager or member, an admin made
+an account from outside), the open invitations they made that the new place does not give are withdrawn in the same
+change, and the audit row of that change says how many. Joining checks it again: an invitation whose maker is no longer
+in the room with a role that gives its role, or whose maker's account is deleted or deactivated, is answered as a
+withdrawn one.
+
 **Sign-in for guests is a username and a password**. A room's admin may require that only a sign-in that used a
 **second factor** reaches the room; turning it on needs the admin's own sign-in to have used one. A member shut out by
 the rule may still leave the room. Such a member's live sessions also get none of the room's chat or group-call
@@ -296,7 +303,8 @@ Rooms page to one of the vault's own people they could not sign in as (section 2
 
 Every change to a room writes an audit row naming the room by id, never by name, and never what was written: rooms
 made, renamed, closed, erased, handed over; people added, removed, leaving, their roles; the list; the guest maximum
-and second-factor rule; channels and room vaults; invitations made, withdrawn, sent a code and used; the closing date
+and second-factor rule; channels and room vaults; invitations made, withdrawn (by hand, or with their maker's place),
+sent a code and used; the closing date
 and keeping time. A room's name is sealed at rest, as a chat's title is. `docs/data-inventory.md` lists every table
 and column.
 

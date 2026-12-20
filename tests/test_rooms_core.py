@@ -432,7 +432,7 @@ def test_anyone_may_leave_and_an_internal_manager_removes_members_only(place):
     with w.factory() as db:
         assert _status(R.remove_member, db, _me(db, w.bob), rid, w.eve)[0] == 403
         removed, leaving = R.remove_member(db, _me(db, w.bob), rid, w.erin)
-        assert removed == {"role": R.MEMBER, "external": True} and not leaving
+        assert removed == {"role": R.MEMBER, "external": True, "invitations_withdrawn": 0} and not leaving
         removed, leaving = R.remove_member(db, _me(db, w.eve), rid, w.eve)
         assert leaving
     assert _role(w, rid, w.eve) is None and _role(w, rid, w.erin) is None
@@ -1295,6 +1295,104 @@ def test_an_invitation_goes_only_to_an_address_the_list_lets_in_by_its_admins_an
     assert _inv(w, inv_id).revoked_at is not None
     with w.factory() as db:
         assert R.resolve(db, token) is None and R.resolve(db, again).id == again_id
+
+
+def test_an_invitation_goes_with_its_makers_place(deal):
+    """Taken out of the room, leaving it, or given a role that no longer gives an invitation's role: the open
+    invitations their place no longer gives are withdrawn in that change, the others stay, and the answer says how
+    many went. Mutations: no withdrawal on removal, on leaving, or on a change of role; every invitation withdrawn on
+    any change of role: caught."""
+    import importlib
+    api = importlib.import_module("app.api.api_server")
+    w = deal
+
+    def _role_of(uid, role):
+        return lambda db: R.set_role(db, _me(db, w.ada), w.rid, uid, role=role)
+    by_eve, eve_token = _invite(w, w.rid, w.eve, "nina@acme.example")
+    with w.factory() as db:
+        R.set_role(db, _me(db, w.ada), w.rid, w.bob, role=R.ADMIN)
+    bob_member, _ = _invite(w, w.rid, w.bob, "otto@acme.example")
+    bob_manager, _ = _invite(w, w.rid, w.bob, "pam@acme.example", role=R.MANAGER)
+    ada_own, _ = _invite(w, w.rid, w.ada, "quin@acme.example")
+    with w.factory() as db:
+        removed, leaving = R.remove_member(db, _me(db, w.ada), w.rid, w.eve)
+    assert removed["invitations_withdrawn"] == 1 and leaving is False
+    assert _inv(w, by_eve).revoked_at is not None
+    with w.factory() as db:
+        assert R.resolve(db, eve_token) is None
+        member, before = _role_of(w.bob, R.MANAGER)(db)
+    assert before == (R.ADMIN, False) and member.invitations_withdrawn == 1
+    assert _inv(w, bob_manager).revoked_at is not None and _inv(w, bob_member).revoked_at is None
+    with w.factory() as db:
+        assert _role_of(w.bob, R.MANAGER)(db)[0].invitations_withdrawn == 0       # the same role again: nothing goes
+        assert _role_of(w.bob, R.MEMBER)(db)[0].invitations_withdrawn == 1
+    assert _inv(w, bob_member).revoked_at is not None and _inv(w, ada_own).revoked_at is None
+    # Leaving takes them too, and an administrator making an admin one from outside.
+    _add(w, w.rid, w.ada, w.erin, R.MANAGER)
+    by_erin, _ = _invite(w, w.rid, w.erin, "rita@acme.example")
+    with w.factory() as db:
+        removed, leaving = R.remove_member(db, _me(db, w.erin), w.rid, w.erin)
+    assert leaving is True and removed["invitations_withdrawn"] == 1 and _inv(w, by_erin).revoked_at is not None
+    with w.factory() as db:
+        R.set_role(db, _me(db, w.ada), w.rid, w.bob, role=R.ADMIN)
+    bob_again, _ = _invite(w, w.rid, w.bob, "sam@acme.example")
+    with w.factory() as db:
+        api._set_role(db, _me(db, w.bob), m.RoleEnum.EXTERNAL, actor=_me(db, w.ada))
+        db.commit()
+    assert _role(w, w.rid, w.bob) == (R.MEMBER, False) and _inv(w, bob_again).revoked_at is not None
+    assert _inv(w, ada_own).revoked_at is None
+
+
+def test_an_invitation_whose_maker_lost_their_place_is_answered_as_withdrawn(deal):
+    """Joining asks again that the invitation's maker is in the room with a role that gives its role, their account
+    active: a place changed straight on its row (no withdrawal ran), a maker deactivated, and one deleted, are each
+    answered as a withdrawn invitation is, by both ways in, and nobody joins. The invitation of a maker who keeps their
+    place still works. Mutation: the maker's place not read at joining: caught."""
+    w = deal
+    gone = (404, R.INVITATION_NOT_FOUND)
+    by_eve, eve_token = _invite(w, w.rid, w.eve, "nina@acme.example")
+    eve_code = _code(w, eve_token)
+    with w.factory() as db:
+        R.membership(db, w.rid, w.eve).room_role = R.MEMBER                    # straight on the row
+        db.commit()
+    with w.factory() as db:
+        assert _status(R.accept_as_new, db, eve_token, code=eve_code, username="nina", password_hash="h" * 60) == gone
+    with w.factory() as db:
+        assert db.query(m.User).filter(m.User.username == "nina").first() is None
+    with w.factory() as db:
+        R.set_role(db, _me(db, w.ada), w.rid, w.bob, role=R.ADMIN)
+    _, manager_token = _invite(w, w.rid, w.bob, "erin@acme.example", role=R.MANAGER)
+    with w.factory() as db:
+        R.membership(db, w.rid, w.bob).room_role = R.MANAGER                   # a manager gives no manager's role
+        db.commit()
+    with w.factory() as db:
+        assert _status(R.accept_signed_in, db, _me(db, w.erin), manager_token) == gone
+    assert _role(w, w.rid, w.erin) is None
+    with w.factory() as db:
+        R.membership(db, w.rid, w.bob).room_role = R.ADMIN
+        db.commit()
+    _, olga_token = _invite(w, w.rid, w.bob, "olga@other.example")
+    with w.factory() as db:
+        _me(db, w.bob).is_active = False
+        db.commit()
+    with w.factory() as db:
+        assert _status(R.accept_signed_in, db, _me(db, w.olga), olga_token) == gone
+    assert _role(w, w.rid, w.olga) is None
+    with w.factory() as db:
+        _me(db, w.bob).is_active = True
+        db.commit()
+    with w.factory() as db:
+        R.accept_signed_in(db, _me(db, w.olga), olga_token)                    # the maker has their place again
+    assert _role(w, w.rid, w.olga) == (R.MEMBER, False)
+    _, una_token = _invite(w, w.rid, w.ada, "una@acme.example")
+    una_code = _code(w, una_token)
+    with w.factory() as db:
+        db.query(m.RoomInvitation).filter(m.RoomInvitation.email == "una@acme.example",
+                                          m.RoomInvitation.revoked_at.is_(None)).update({"created_by": None})
+        db.commit()                                                            # its maker's account deleted
+    with w.factory() as db:
+        assert _status(R.accept_signed_in, db, _me(db, w.una), una_token, code=una_code) == gone
+    assert _role(w, w.rid, w.una) is None
 
 
 def test_open_invitations_hold_guest_places(deal):

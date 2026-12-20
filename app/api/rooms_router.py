@@ -381,7 +381,8 @@ def change_member(room_id: str, user_id: str, body: MemberChange, request: Reque
         _raise(exc)
     _audit(db, request, current_user, "room_role_changed", resource_id=member.room_id,
            details={"target_user_id": str(member.user_id), "from_role": before[0], "to_role": member.room_role,
-                    "overseer": bool(member.overseer)})
+                    "overseer": bool(member.overseer),
+                    "invitations_withdrawn": getattr(member, "invitations_withdrawn", 0)})
     _nudge_room(db, room_id)
     # A role that no longer opens a channel ends their place in its group call now, not at the next look.
     from app.api import chat_router
@@ -405,10 +406,12 @@ def remove_member(room_id: str, user_id: str, request: Request, current_user: Us
     chat_router.group_calls_member_gone(db, current_user.id if leaving else rooms._uuid_or_400(user_id),
                                         room_id=rooms._uuid(room_id), request=request)
     if leaving:
-        _audit(db, request, current_user, "room_left", resource_id=room_id)
+        _audit(db, request, current_user, "room_left", resource_id=room_id,
+               details={"invitations_withdrawn": removed["invitations_withdrawn"]})
         return {"left": True}
     _audit(db, request, current_user, "room_member_removed", resource_id=room_id,
-           details={"target_user_id": str(user_id), "role": removed["role"], "external": removed["external"]})
+           details={"target_user_id": str(user_id), "role": removed["role"], "external": removed["external"],
+                    "invitations_withdrawn": removed["invitations_withdrawn"]})
     return {"members": rooms.members(db, current_user, room_id)}
 
 
