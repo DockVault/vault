@@ -1249,3 +1249,35 @@ def test_the_start_installs_the_files_rule_checks_it_and_a_second_start_changes_
     assert "chat_" not in functions["dv_keep_folders"]
     start()
     assert _catalog(w) == first
+
+
+def test_the_groups_lines_are_read_before_the_turn_and_only_those_written_in_meanwhile_under_it(held, monkeypatch):
+    """A case's lock reads every group's lines before it takes the turn of who is in which conversation, which holds
+    every join and leave while it is held; under the turn it reads again only the groups written in meanwhile. bob is
+    taken out of the channel between the two reads: the channel is read again, his time in it ends at the line saying
+    so, and no other group is read twice."""
+    from app.core import rooms as R
+    w = held
+    case = _approve(w, [{"kind": "person_chats", "target_id": str(w.bob)}])
+    calls, real = [], case_chats._stints
+
+    def removing():
+        with w.factory() as other:
+            R.remove_from_channel(other, _me(other, w.ada), w.rid, w.cid, w.bob)
+
+    def stints(db, people, *, conversations=None):
+        calls.append(None if conversations is None else set(conversations))
+        out = real(db, people, conversations=conversations)
+        if len(calls) == 1:                            # between the read before the turn and the turn
+            run = _Run(removing)
+            run.done(timeout=15)
+        return out
+    monkeypatch.setattr(case_chats, "_stints", stints)
+    with w.factory() as db:
+        k = db.get(m.ComplianceCase, case)
+        case_chats.lock(db, k)
+        places = case_chats._places_now(db, k)
+        db.rollback()
+    line = _one(w, "SELECT max(seq) FROM chat_messages WHERE conversation_id = :c AND kind = 'system'", c=w.cid)
+    assert calls == [None, {w.cid}]
+    assert [(frm, to) for conv, _through, who, frm, to in places if conv == w.cid and who == w.bob][-1][1] == line

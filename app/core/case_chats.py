@@ -224,7 +224,7 @@ def cases_telling(db, user_id) -> list:
 
 # --------------------------------------------------------------------------- the approval
 
-def _places(db, whose: dict) -> list:
+def _places(db, whose: dict, *, stints: Optional[dict] = None) -> list:
     """(conversation, through, through id, from, to) of every part of a conversation ``whose`` chats are, now. A group
     a person left is covered for each time they were in it, from when they joined to when they left (_stints); one
     they are back in, for each earlier time as well as from their present joining."""
@@ -232,7 +232,8 @@ def _places(db, whose: dict) -> list:
     from app.core.models import ChatConversation, ChatMember, ChatMessage
     out = []
     people = list(whose[PERSON])
-    stints = _stints(db, people) if people else {}
+    if stints is None:
+        stints = _stints(db, people) if people else {}
     for person in people:
         mine = [(conv, joined) for conv, joined in db.query(ChatMember.conversation_id, ChatMember.joined_seq)
                 .filter(ChatMember.user_id == person)]
@@ -258,13 +259,34 @@ def _places(db, whose: dict) -> list:
     return out
 
 
-def _stints(db, people) -> dict:
+def _group_seqs(db) -> dict:
+    """{group: its newest message's number}: a line written in a group since raises it (chat._stamp)."""
+    from app.core import chat
+    from app.core.models import ChatConversation
+    return dict(db.query(ChatConversation.id, ChatConversation.last_seq).filter(ChatConversation.kind == chat.GROUP))
+
+
+def _stints_again(db, people, early: dict, seen: dict) -> dict:
+    """``early`` (_stints read before the turn, when the groups' numbers were ``seen``) brought up to now: the groups
+    whose number moved since, or that are new, are read again, the others kept as read. Under the turn, so the groups
+    read again are the few written in meanwhile, not every group of the deployment."""
+    now = _group_seqs(db)
+    changed = {conv for conv, seq in now.items() if seen.get(conv) != seq}
+    fresh = _stints(db, people, conversations=changed) if changed else {}
+    out = {person: {conv: parts for conv, parts in convs.items() if conv not in changed}
+           for person, convs in early.items()}
+    for person, convs in fresh.items():
+        out.setdefault(person, {}).update(convs)
+    return out
+
+
+def _stints(db, people, *, conversations=None) -> dict:
     """{person id (str): {conversation: [(from, to), ...]}}: each time each of ``people`` was in a group (or a room's
     channel), read from the lines the server writes there (app/core/chat.py _system). A time in it starts at the line
     that added them (so the messages after it), or at the group's start for someone in it from when it was made (no
     line adds them); it ends at the line saying they left or were removed. A person who only read is covered as one
     who wrote. A time with no line ending it is the person's present place, which their membership gives (_places).
-    Every group's lines are read once for all ``people``."""
+    Every group's lines are read once for all ``people``; with ``conversations``, only those groups'."""
     from app.core import chat
     from app.core.models import ChatConversation, ChatMessage
     wanted = {str(p) for p in people}
@@ -272,6 +294,8 @@ def _stints(db, people) -> dict:
             .join(ChatConversation, ChatConversation.id == ChatMessage.conversation_id)
             .filter(ChatConversation.kind == chat.GROUP, ChatMessage.kind == "system")
             .order_by(ChatMessage.conversation_id, ChatMessage.seq))
+    if conversations is not None:
+        rows = rows.filter(ChatMessage.conversation_id.in_(list(conversations)))
     out: dict = {}
     since: dict = {}                       # (person, conversation) -> where their present time in it starts
     for mid, conv, seq, enc in rows.yield_per(1000):
@@ -306,7 +330,11 @@ def lock(db, case, *, conversations: bool = True, records: bool = False) -> None
     those the case recorded (compliance_case_chats), which a person it follows may have left since, and the case's
     records themselves are then locked FOR UPDATE: they stand for a conversation deleted since, which has no row to
     lock, and the purges take them FOR KEY SHARE (kept_chats.covers_in_use). Raises Busy, the transaction as it was,
-    when they are not to be had. Nothing outside PostgreSQL."""
+    when they are not to be had. Nothing outside PostgreSQL.
+
+    The groups' lines are read before the turn, which would otherwise hold every join and leave of the deployment
+    while they are; under it only the groups written in meanwhile are read again (_stints_again), and what the case
+    covers is kept for its cover in this transaction (cover), which does not read them a third time."""
     from sqlalchemy import text
     from sqlalchemy.exc import DBAPIError
     from app.core import kept_chats, settings_store
@@ -315,6 +343,9 @@ def lock(db, case, *, conversations: bool = True, records: bool = False) -> None
     if bind is None or bind.dialect.name != "postgresql":
         return
     whose = subjects(db, case)
+    people = list(whose[PERSON])
+    seen = _group_seqs(db) if people else {}
+    early = _stints(db, people) if people else {}
     own = db.execute(text("SELECT current_setting('lock_timeout')")).scalar()
     limit = text("SELECT set_config('lock_timeout', :wait, true)")
     for _ in range(LOCK_TRIES):
@@ -323,7 +354,8 @@ def lock(db, case, *, conversations: bool = True, records: bool = False) -> None
             db.execute(limit, {"wait": f"{LOCK_WAIT_MS}ms"})
             db.execute(text("SELECT pg_advisory_xact_lock(:c, :k)"), dict(zip("ck", kept_chats.TURN)))
             settings_store.forget(db)
-            wanted = {p[0] for p in _places(db, whose)} if conversations else set()
+            places = _places(db, whose, stints=_stints_again(db, people, early, seen) if people else {})
+            wanted = {p[0] for p in places} if conversations else set()
             if records:
                 wanted |= {r[0] for r in db.query(C.conversation_id).filter(C.case_id == case.id)}
             if wanted:
@@ -340,8 +372,20 @@ def lock(db, case, *, conversations: bool = True, records: bool = False) -> None
             time.sleep(random.uniform(0.05, 0.2))
             continue
         point.commit()
+        db.info[_PLACES] = (db.get_transaction(), case.id, places)
         return
     raise Busy()
+
+
+_PLACES = "case_chats.places"         # what lock read under the turn, for cover in the same transaction
+
+
+def _places_now(db, case) -> list:
+    """What ``case`` covers, as lock read it under the turn in this transaction, or read now."""
+    kept = db.info.pop(_PLACES, None)
+    if kept is not None and kept[0] is db.get_transaction() and kept[1] == case.id:
+        return kept[2]
+    return _places(db, subjects(db, case))
 
 
 def cover_unrecorded(db) -> list:
@@ -373,7 +417,7 @@ def cover(db, case) -> int:
     from app.core.models import ComplianceCaseChat as C
     have = {(r.conversation_id, r.through_id, int(r.from_seq)): r for r in db.query(C).filter(C.case_id == case.id)}
     open_ = {(conv, who) for (conv, who, _first), r in have.items() if r.to_seq is None}
-    places = _places(db, subjects(db, case))
+    places = _places_now(db, case)
     for conv, through, who, first, last in places:
         if (conv, who) in open_:
             continue
