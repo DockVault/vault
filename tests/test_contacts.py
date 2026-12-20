@@ -341,6 +341,19 @@ def test_the_prefix_search_is_as_before_for_a_deployment_that_sets_nothing(town)
     assert ("user_search", str(w.bob)) in w.charged and not any(p.startswith("contact_") for p, _ in w.charged)
 
 
+def test_an_account_from_outside_that_manages_a_vault_searches_nobody_by_prefix(town):
+    """An account from outside sees no people search, as under exact_username, even where it was given a vault to
+    manage before the vault kept such accounts to rooms; refused before anything is charged or read. Mutation: the
+    refusal dropped: caught."""
+    w = town
+    _vault(w, w.eve, "Eve's")
+    _vault(w, w.bob, "Bob's")
+    assert _refused(lambda: _search(w, w.eve, "ad")) == (403, C.NOT_FOR_EXTERNAL)
+    assert _refused(lambda: _search(w, w.eve, "a")) == (403, C.NOT_FOR_EXTERNAL)
+    assert w.charged == []
+    assert _names(_search(w, w.bob, "ad")) == ["Ada", "ada"]          # the control: one of the vault's own
+
+
 def test_under_prefix_each_persons_findable_by_holds(town):
     w = town
     _vault(w, w.bob, "Bob's")

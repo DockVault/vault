@@ -15174,6 +15174,12 @@ async def search_users(
     if pol.discovery != contacts.PREFIX:
         return await _search_exact_username(request, q, group_id, current_user, db, pol)
 
+    # An account from outside sees no people search, whatever vault it was given to manage before the vault kept such
+    # accounts to rooms (app/core/contacts.py, may_use). A temporary credential keeps the prefix search it always had,
+    # through nobody's contacts (below).
+    if contacts.may_use(current_user) == contacts.NOT_FOR_EXTERNAL:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=contacts.NOT_FOR_EXTERNAL)
+
     q = (q or "").strip()
     if len(q) < 2:
         return []  # require a real prefix — don't let 1 char / empty enumerate the directory
