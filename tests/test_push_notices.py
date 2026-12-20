@@ -365,19 +365,27 @@ def test_a_notice_that_reached_none_of_the_persons_devices_holds_back_no_other(p
     assert w.sent == []
 
 
-@pytest.mark.parametrize("fails", ["reading the names", "deriving the key"])
+@pytest.mark.parametrize("fails", ["reading the names", "deriving the key", "closing the plan's session"])
 def test_a_notice_lost_to_a_failure_after_its_allowance_was_taken_holds_back_no_other(push, monkeypatch, fails):
-    """The database fails while a notice's words are read, or the sending key cannot be derived, after the person's
-    minute (or a group call's five minutes) was taken: that notice is lost, and the next message, or the group's next
-    call, is told all the same."""
+    """The database fails while a notice's words are read, or as the session they were read in ends (its commit),
+    or the sending key cannot be derived, after the person's minute (or a group call's five minutes) was taken: that
+    notice is lost, and the next message, or the group's next call, is told all the same."""
+    from app.core import database
     w = push
     phone, _, _ = _device(w, w.bob)
-    real = pn.hiding_names if fails == "reading the names" else wp.derive_private_key
-    target = (pn, "hiding_names") if fails == "reading the names" else (wp, "derive_private_key")
+    target = {"reading the names": (pn, "hiding_names"), "deriving the key": (wp, "derive_private_key"),
+              "closing the plan's session": (database, "get_db_context")}[fails]
+    real = getattr(*target)
 
     def broken(*a, **k):
         raise RuntimeError("the database went away")
-    monkeypatch.setattr(*target, broken)
+
+    @contextlib.contextmanager
+    def ends_broken():
+        with real() as db:
+            yield db
+        raise RuntimeError("the database went away")
+    monkeypatch.setattr(*target, ends_broken if fails == "closing the plan's session" else broken)
     for job in (pn.Job(pn.MESSAGE, str(w.cid), str(w.ada), (str(w.bob),)),
                 pn.Job(pn.GROUP_STARTED, str(w.gid), str(w.ada), (str(w.bob),), call_id=str(uuid.uuid4()))):
         with pytest.raises(RuntimeError):

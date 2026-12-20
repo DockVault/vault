@@ -984,8 +984,15 @@ def _deliver(job: Job, *, now: Optional[datetime] = None, send=None) -> dict:
     # first send.
     now, t0 = now or datetime.utcnow(), _monotonic()
     counts = {web_push.SENT: 0, web_push.GONE: 0, web_push.REFUSED: 0, web_push.FAILED: 0, web_push.BUSY: 0}
-    with database.get_db_context() as db:
-        plan = _plan(db, job, now)
+    plan = None
+    try:
+        with database.get_db_context() as db:
+            plan = _plan(db, job, now)
+    except BaseException:
+        # The session's end failed (its commit) once the plan had taken what it allows: given back, as below.
+        for allowance in (plan.allowances.values() if plan is not None else ()):
+            _give_back(allowance)
+        raise
     if plan is None:
         return counts
     gone = []
