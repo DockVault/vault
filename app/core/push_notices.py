@@ -931,10 +931,13 @@ def _release_held() -> None:
 
 
 def _back_on(lane: queue.Queue, job: Job) -> None:
-    try:
-        lane.put_nowait(job)
-    except queue.Full:
-        print(f"⚠ push: the notice queue is full; a notice of kind {job.kind} was dropped")
+    """``job``, put aside for its ring (_hold), back on ``lane``. It was let in once (later): it is not refused for
+    the lane's size now, so a lane that filled up meanwhile never costs it, and the put never waits (it runs on a
+    rings lane's thread, from _ring_on_way, and on the push-held thread)."""
+    with lane.mutex:
+        lane._put(job)
+        lane.unfinished_tasks += 1
+        lane.not_empty.notify()
 
 
 def _after_rings(call_id: Optional[str], seconds: Optional[float] = None) -> bool:

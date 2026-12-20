@@ -1622,6 +1622,53 @@ def test_a_notice_waiting_for_its_ring_holds_no_lane_thread_and_goes_at_the_wait
     assert pn._held == {}
 
 
+def test_a_notice_put_aside_for_its_ring_goes_back_on_its_lane_even_when_the_lane_has_filled_up(lanes, monkeypatch,
+                                                                                                  capsys):
+    """A missed call waits aside for its incoming call's notice. Meanwhile its lane fills up (its one thread busy,
+    one job waiting). Once the ring has been sent the missed call goes back on the lane all the same: it was let in
+    once, and it is sent after the jobs before it."""
+    w = lanes
+    monkeypatch.setattr(pn, "_held", {})
+    monkeypatch.setattr(pn, "CALL_QUEUE_SIZE", 1)
+    monkeypatch.setattr(pn, "CALL_WORKERS", 1)
+    monkeypatch.setattr(pn, "RING_WAIT_SECONDS", 60)
+    _device(w, w.bob)
+    order = []
+    ringing, busy, ring_gate, busy_gate = (threading.Event() for _ in range(4))
+    held, first, next_ = (str(uuid.uuid4()) for _ in range(3))
+
+    def send(sub, body, **kw):
+        notice = json.loads(body.decode("utf-8"))
+        if notice["kind"] == "ring":
+            ringing.set()
+            ring_gate.wait(30)
+        elif notice["tag"] == f"call-{first}":
+            busy.set()
+            busy_gate.wait(30)
+        order.append((notice["kind"], notice["tag"]))
+        return wp.SENT
+
+    monkeypatch.setattr(wp, "send", send)
+    try:
+        pn.later(pn.Job(pn.RING, str(w.cid), str(w.ada), (str(w.bob),), call_id=held))
+        assert ringing.wait(20)
+        pn.later(pn.Job(pn.MISSED, str(w.cid), str(w.ada), (str(w.bob),), call_id=held))
+        _wait_for(lambda: held in pn._held, "the missed call was not put aside for its ring", seconds=20)
+        pn.later(pn.Job(pn.MISSED, str(w.cid), str(w.ada), (str(w.bob),), call_id=first))
+        assert busy.wait(20)
+        pn.later(pn.Job(pn.MISSED, str(w.cid), str(w.ada), (str(w.bob),), call_id=next_))
+        assert pn._lanes["calls"].full()
+        ring_gate.set()
+        _wait_for(lambda: ("ring", f"call-{held}") in order and held not in pn._held,
+                  "the ring was not sent", seconds=20)
+    finally:
+        ring_gate.set()
+        busy_gate.set()
+    _wait_for(lambda: ("missed", f"call-{held}") in order, "the missed call put aside was dropped", seconds=20)
+    assert order.index(("missed", f"call-{next_}")) < order.index(("missed", f"call-{held}"))
+    assert "was dropped" not in capsys.readouterr().out
+
+
 def _wait_for(check, what, seconds=5):
     end = time.monotonic() + seconds
     while time.monotonic() < end:
