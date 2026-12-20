@@ -237,7 +237,8 @@
     // not as one that nobody chose to keep. A refusal of the account itself (locked, made inactive) signs out at once,
     // in a call or not.
     function callRefused(token, sentence) {
-        refused(token, sentence, true);
+        // A call that ended while the renewal was on its way gets no notice: the session runs to its end all the same.
+        refused(token, sentence, inACall());
         // The other tabs of this session are told (static/js/app.js, the sign-out channel), with the sentence.
         if (typeof _tellOtherTabsRefused === 'function') _tellOtherTabsRefused(token, sentence);
     }
@@ -248,8 +249,20 @@
     // warning's own check signs out with the vault's sentence, as in the tab that was refused.
     function toldRefused(sentence) {
         if (!authToken || !deadline || temporary || typeof sentence !== 'string' || !sentence) return false;
-        refused(authToken, sentence, inCall());
+        refused(authToken, sentence, inACall());
         return true;
+    }
+
+    // Whether this tab is in a call at all (ringing, alone in a group call, or connected), for the notice over it.
+    function inACall() {
+        const there = (calls) => {
+            try {
+                return !!(calls && typeof calls.inCall === 'function' && calls.inCall());
+            } catch (_) {
+                return false;
+            }
+        };
+        return there(window.Calls) || there(window.GroupCalls);
     }
 
     // The renewal of `token` refused by a rule of the sign-in: no warning or dialog any more, the session's end armed,
@@ -333,8 +346,10 @@
         show();
     }
 
-    // The notice over a call (static/index.html, #session-call-notice): a line, never a dialog; its x hides it.
+    // The notice over a call (static/index.html, #session-call-notice): a line, never a dialog; its x hides it, and
+    // so does the call's end (checked each second while it shows).
     let noticeWired = false;
+    let noticeWatch = null;
     function showCallNotice(text) {
         const box = el('session-call-notice');
         const line = el('session-call-notice-text');
@@ -346,9 +361,13 @@
             close.addEventListener('click', hideCallNotice);
         }
         box.hidden = false;
+        if (noticeWatch) clearInterval(noticeWatch);
+        noticeWatch = setInterval(() => { if (!inACall()) hideCallNotice(); }, 1000);
     }
 
     function hideCallNotice() {
+        if (noticeWatch) clearInterval(noticeWatch);
+        noticeWatch = null;
         const box = el('session-call-notice');
         if (box) box.hidden = true;
     }

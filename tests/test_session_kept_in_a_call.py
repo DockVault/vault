@@ -251,6 +251,33 @@ out({{ firstShown, tries, shown: shown(), extends: extends_(), renewed: authToke
     assert {k: out[k] for k in want} == want, out
 
 
+def test_the_notice_goes_with_the_call_and_never_comes_for_a_call_already_over():
+    """The notice over the call goes when the call ends; a call that ended while the renewal was on its way gets no
+    notice and no dialog, and the session still runs to its end."""
+    out = _run(f"""
+let inIt = true;
+window.Calls = spy('Calls', {{ ...calls(true, true), inCall: () => inIt }});
+route = () => Promise.resolve(answer(403, {{ detail: {LIMIT!r} }}));
+const notice = () => !elementFor('session-call-notice').hidden;
+await atWarning();
+const during = notice();
+intervals.forEach((fn) => fn());
+const stillIn = notice();
+inIt = false;
+intervals.forEach((fn) => fn());
+const over = notice();
+// Again, the call ending while the renewal is on its way.
+SessionWatch.disarm(); intervals.length = 0;
+inIt = true;
+route = () => {{ inIt = false; return Promise.resolve(answer(403, {{ detail: {LIMIT!r} }})); }};
+await atWarning();
+out({{ during, stillIn, over, endedOnTheWay: {{ notice: notice(), shown: shown(), logouts, held: authToken === mine,
+       ends: timers.filter((t) => t.ms > 57000 && t.ms <= 61000).length }} }});
+""")
+    assert [out["during"], out["stillIn"], out["over"]] == [True, True, False], out
+    assert out["endedOnTheWay"] == {"notice": False, "shown": False, "logouts": 0, "held": True, "ends": 1}, out
+
+
 def test_a_refusal_in_a_call_is_told_to_the_other_tabs_which_then_offer_no_stay():
     """The tab in the call tells the other tabs of the session (the vault's sentence with it). Another tab, not in a
     call, its dialog open at the same warning point: told, the dialog closes and does not open again; the session's

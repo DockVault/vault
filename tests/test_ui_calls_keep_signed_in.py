@@ -165,6 +165,13 @@ def test_a_refusal_in_a_call_lets_the_call_carry_on_to_the_sessions_end(media_br
     expect(a.locator("#session-call-notice-text")).to_have_text(
         re.compile(r"^Your sign-in ends at \d{1,2}[:.]\d{2}[^:]*: " + re.escape(LIMIT) + "$"))
     expect(notice).to_have_attribute("role", "status")
+    # Seen over the call's stage, not under it: the notice is what lies at its own centre.
+    assert a.evaluate("""() => {
+        const n = document.getElementById('session-call-notice');
+        const r = n.getBoundingClientRect();
+        const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return !!document.querySelector('.call-stage') && !!top && n.contains(top);
+    }""") is True
     # The second tab is told: its dialog closes, with no renewal of its own (it would be refused the same way).
     expect(a2.locator("#session-expiry-modal.active")).to_have_count(0, timeout=10000)
     # No sign-out at the warning point: the call carries on, on both sides, with the token it had.
