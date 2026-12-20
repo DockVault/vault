@@ -132,11 +132,12 @@ deleted, or is in a vault the reader can no longer open, keeps its card with its
   does; a read mark tells the others only when it moves.
 - **Search**: under the company-directory reach, an address is matched only where it would be shown (an
   administrator, a contact, or someone findable by anyone), so a prefix of an email cannot be guessed letter by letter.
-- **Presence**: whether someone is online is never stored in the database. The web app sends a heartbeat every
-  55 seconds; the server keeps a mark in the cache that expires 75 seconds later and is removed at sign-out. The
-  answer to a heartbeat names only people who share a conversation with the caller, whom the caller may message
-  now, who are active, and who show their presence, and only when the caller shows theirs; at most 2000 are looked up. Heartbeats are rate-limited (6 a
-  minute). A cache failure answers "nobody online" rather than an error. Changing the choice is recorded
+- **Presence**: whether someone is online is never stored in the database. The web app sends a heartbeat every 55
+  seconds; the server keeps a mark in the cache that expires 75 seconds later and is removed at sign-out. The answer to
+  a heartbeat names only people who share a conversation with the caller, whom the caller may message now, who are
+  active, and who show their presence, and only when the caller shows theirs; at most 2000 are looked up. Heartbeats are
+  rate-limited (30 a minute: a page sends one as it opens and one about every minute, so many open tabs and reloads stay
+  within it). A cache failure answers "nobody online" rather than an error. Changing the choice is recorded
   (`privacy_changed`, old and new value only).
 - **Links and menus**: a conversation link carries only its id (checked to be a UUID before use); the page never
   opens a conversation the person is not a member of. Menus, the emoji panel and thumbnails are built with DOM calls

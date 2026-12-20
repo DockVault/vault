@@ -141,3 +141,12 @@ def test_many_tabs_and_reloads_stay_within_the_heartbeats_limit():
     are refused nothing (a refusal is an error in the browser's console, and stops the marks of every tab)."""
     count, window, _prefix = chat_presence.LIMIT
     assert window == 60 and count >= 20
+
+
+def test_the_design_states_the_heartbeats_limit_the_code_applies():
+    from pathlib import Path
+    count, window, _prefix = chat_presence.LIMIT
+    assert window == 60
+    text = " ".join((Path(__file__).resolve().parents[1] / "docs" / "design" / "messaging-and-default-vault.md")
+                    .read_text(encoding="utf-8").split())
+    assert f"Heartbeats are rate-limited ({count} a minute" in text
