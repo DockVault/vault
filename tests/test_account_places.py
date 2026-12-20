@@ -981,9 +981,9 @@ def _the_function(functions, module, name):
 
 
 def _hands_to_a_thread(call, name) -> bool:
-    """``call`` runs ``name`` in a worker thread (``run_in_threadpool(..., name, ...)``), off the event loop: the same
-    work, called from the same place."""
-    return _called(call) in ("run_in_threadpool", "_hash_off_the_loop") and any(
+    """``call`` runs ``name`` in a worker thread (``hash_slots.off_the_loop(name, ...)``), off the event loop: the
+    same work, called from the same place."""
+    return _called(call) in ("run_in_threadpool", "_hash_off_the_loop", "off_the_loop") and any(
         (isinstance(a, ast.Attribute) and a.attr == name) or (isinstance(a, ast.Name) and a.id == name)
         for a in call.args)
 

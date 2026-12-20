@@ -170,3 +170,109 @@ def test_a_sign_in_place_that_did_not_come_is_the_same_busy_answer(monkeypatch):
             await ao.auth_offload_slot().__anext__()
 
     run_coroutine(run())
+
+
+# ---- the routes that always hash -----------------------------------------------------------------------------------
+
+# A route that always hashes takes its turn before its database session; one that hashes again after it has spent
+# something (a code, a receipt) keeps it to the end. The routes that hash only sometimes hand the hash to a thread.
+_ALWAYS_HASHING = [
+    ("second_factor_step_up", "keep_for_request"), ("update_own_account", "keep_for_request"),
+    ("confirm_totp", "keep_for_request"), ("regenerate_recovery_codes", "keep_for_request"),
+    ("change_vault_password", "keep_for_request"), ("request_email_change", "take_for_request"),
+    ("enroll_totp", "take_for_request"), ("passkey_register_options", "take_for_request"),
+    ("grant_device_vault_endpoint", "take_for_request"),
+]
+_RESOLVERS_THAT_QUERY = {"get_db", "get_current_user", "require_interactive_user", "get_enrolling_principal"}
+
+
+@pytest.mark.parametrize("endpoint,dependency", _ALWAYS_HASHING)
+def test_a_route_that_always_hashes_takes_its_turn_before_any_connection(endpoint, dependency):
+    server = _server()
+    found = [r for r in server.app.routes if getattr(getattr(r, "endpoint", None), "__name__", None) == endpoint]
+    assert found, endpoint
+    for route in found:
+        names = [d.call.__name__ if d.call else d.name for d in route.dependant.dependencies]
+        assert dependency in names, (endpoint, names)
+        querying = [n for n in names if n in _RESOLVERS_THAT_QUERY]
+        assert querying and all(names.index(dependency) < names.index(n) for n in querying), (endpoint, names)
+
+
+@pytest.fixture
+def step_up(monkeypatch):
+    """POST /auth/second-factor/step-up through the app with a recovery code and the password, as the server runs it:
+    one turn, held by another process meanwhile, and refused at once on the server's own loop (no override of the
+    rule). The code is spent (recorded) where the step-up checks it; the password is a real hash."""
+    import uuid
+    from app.core import hash_slots as H, second_factor as sf, second_factor_actions as acts
+    from app.core.database import get_db
+    from app.core.rate_limiter import rate_limiter as _rl
+    from app.core.security import create_access_token, hash_password
+    server = _server()
+    user = SimpleNamespace(id=uuid.uuid4(), username="alice", password_hash=hash_password("the password"),
+                           _is_temp_session=False)
+    spent = []
+
+    def no_session():
+        yield SimpleNamespace(rollback=lambda: None)
+
+    monkeypatch.setitem(server.app.dependency_overrides, get_db, no_session)
+    monkeypatch.setitem(server.app.dependency_overrides, server.get_current_user, lambda: user)
+    monkeypatch.setattr(_rl, "check_rate_limit", lambda *a, **kw: (True, 0, 0))
+    monkeypatch.setattr(server, "_sf_requirement_for",
+                        lambda db, u, action: ({"must_enroll": False, "otp": True, "password": True}, True))
+    monkeypatch.setattr(server, "_sf_step_up_methods", lambda db, u, req, has, action=None: ["recovery"])
+    monkeypatch.setattr(server, "_current_session_hash", lambda request: "the session")
+    monkeypatch.setattr(sf, "check_second_factor", lambda db, **kw: spent.append(kw["code"]) or True)
+    monkeypatch.setattr(sf, "issue_step_up_receipt", lambda db, **kw: "the receipt")
+    monkeypatch.setattr(H, "_turns", H._Turns(1, None))
+    monkeypatch.setattr(H, "_server_loop", None)
+    token = create_access_token({"sub": str(user.id), "username": user.username})
+    body = json.dumps({"action": sorted(acts.ACTION_KEYS)[0], "method": "recovery", "code": "AAAA-BBBB",
+                       "password": "the password"}).encode()
+
+    def post():
+        sent = []
+        scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
+                 "scheme": "http", "path": "/auth/second-factor/step-up", "raw_path": b"/auth/second-factor/step-up",
+                 "query_string": b"", "root_path": "", "client": ("127.0.0.1", 1), "server": ("test", 80),
+                 "headers": [(b"content-type", b"application/json"), (b"authorization", b"Bearer " + token.encode())]}
+
+        async def receive():
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        async def send(message):
+            sent.append(message)
+
+        async def go():
+            H.serving()
+            await server.app(scope, receive, send)
+            return sent[0]["status"], json.loads(b"".join(m.get("body", b"") for m in sent[1:]) or b"null")
+
+        return run_coroutine(go(), timeout=60)
+
+    return SimpleNamespace(H=H, post=post, spent=spent)
+
+
+def test_a_step_up_waits_for_its_turn_and_then_never_answers_busy_after_its_code(step_up):
+    import threading
+    turns = step_up.H.turns()
+    index = turns.try_take()
+    threading.Timer(0.5, turns.give_back, args=(index,)).start()
+    status, body = step_up.post()
+    assert (status, body) == (200, {"receipt": "the receipt"})
+    assert step_up.spent == ["AAAA-BBBB"]
+
+
+def test_a_step_up_with_no_turn_within_its_wait_is_busy_before_it_spends_its_code(step_up, monkeypatch):
+    """No turn came within the wait: busy, and the recovery code is not spent; the person tries again with it."""
+    monkeypatch.setattr(step_up.H, "REQUEST_WAIT_SECONDS", 0.3)
+    monkeypatch.setattr(step_up.H, "THREAD_WAIT_SECONDS", 0.3)
+    turns = step_up.H.turns()
+    index = turns.try_take()
+    try:
+        status, body = step_up.post()
+    finally:
+        turns.give_back(index)
+    assert status == 503
+    assert step_up.spent == [], "a recovery code was spent and the step-up then answered busy"

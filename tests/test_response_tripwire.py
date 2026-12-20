@@ -270,7 +270,7 @@ def test_every_exemption_names_a_served_route_that_answers_with_a_stored_files_b
             assert route.endpoint.__name__ == name
             assert marker in inspect.getsource(inspect.unwrap(route.endpoint)), entry.template
     from app.api import api_server
-    assert "vault_service.open_download_stream(" in inspect.getsource(api_server._serve_file)
+    assert "vault_service.open_download_stream" in inspect.getsource(api_server._serve_file)
     # The export opens each file as the case file's content does: decrypted with its own key, or not at all.
     from app.core import case_export
     assert "._open_stored_file(" in inspect.getsource(case_export._open_stored)

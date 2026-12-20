@@ -8989,7 +8989,7 @@ async def do_reset(token: str, body: ResetPasswordRequest, request: Request, db:
     if not claimed:
         db.rollback()
         raise HTTPException(status_code=404, detail="This reset link is invalid or has expired.")
-    user.password_hash = hash_password(body.new_password)
+    user.password_hash = await _hash_off_the_loop(hash_password, body.new_password)
     # Whose password it now is: a link another account made could have been used by its maker, so the
     # password counts as theirs; one the person asked for (or the host operator made) is the person's own.
     from app.core import legal_holds, password_origin
@@ -10192,6 +10192,10 @@ async def second_factor_challenge(
 async def second_factor_step_up(
     body: SecondFactorStepUpRequest,
     request: Request,
+    # A recovery code or an authenticator's code is spent before the password is checked: the request's turn is
+    # taken first, holding nothing while it waits, and kept to the end, so the password's hash after a spent code
+    # is never refused (app/core/hash_slots.py).
+    _hash_turn: None = Depends(hash_slots.keep_for_request),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -10233,8 +10237,8 @@ async def second_factor_step_up(
         if method == "passkey" and method in otp_methods:
             # The assertion is the factor part; the compliance policy adds its own rules on the key.
             factor_marker = _passkey_step_up_factor(db, current_user, request, body)
-        elif method not in otp_methods or not sf.check_second_factor(
-                db, user=current_user, action=body.action, method=body.method, code=body.code):
+        elif method not in otp_methods or not await _hash_off_the_loop(
+                sf.check_second_factor, db, user=current_user, action=body.action, method=body.method, code=body.code):
             try:
                 AuditLogger(db).log_second_factor_failure(
                     current_user, details={"method": _sf_method_name(body.method), "step_up": body.action})
@@ -10268,7 +10272,8 @@ async def second_factor_step_up(
                 raise HTTPException(status_code=403, detail="Confirm with your organisation's sign-in first, then try again.")
         else:
             pw = body.password or (body.code if (body.method or "").lower() == "password" else None)
-            if not (pw and current_user.password_hash and verify_password(pw, current_user.password_hash)):
+            if not (pw and current_user.password_hash
+                    and await _hash_off_the_loop(verify_password, pw, current_user.password_hash)):
                 _audit_change(db, current_user, "step_up_password_failed", "user", current_user.id,
                               {"step_up": body.action}, status="failed")
                 raise HTTPException(status_code=403, detail="Your account password is required and must be correct.")
@@ -10321,6 +10326,7 @@ async def login(
     # account is named there only when the name could have signed in to it).
     login_identifier = "username"
     pending = None
+    outcome = None
 
     try:
         pending = sign_in.read_password_stage(
@@ -10346,18 +10352,23 @@ async def login(
             from app.core import deployment_profile as _profile_now
             if not _profile_now.temporary_credentials_offered():
                 raise InvalidCredentialsError("Invalid username or password")
-            # Authenticate as temporary credential
-            user, session_token = await run_offloaded(
-                auth_service.authenticate_temporary_credential,
-                temp_username=login_request.username,
-                credential=login_request.password,
-                ip_address=client_ip,
-                # A device-minted sync credential is refused at the web door (same generic 401 as a
-                # wrong credential, and it is not spent) — it belongs at the SFTP door only.
-                allow_device_credential=False,
-            )
-            result = sign_in.SignInResult(user, [sign_in.PASSWORD], client_ip, session_token=session_token,
-                                          is_temporary=True, temp_username=login_request.username)
+            # Authenticate as temporary credential, and finish the sign-in in the same thread: the check commits the
+            # credential's one session, so what follows must wait for a database connection as a thread does, never
+            # be answered busy on the event loop with the credential already spent.
+            def _temporary_sign_in():
+                user, session_token = auth_service.authenticate_temporary_credential(
+                    temp_username=login_request.username,
+                    credential=login_request.password,
+                    ip_address=client_ip,
+                    # A device-minted sync credential is refused at the web door (same generic 401 as a
+                    # wrong credential, and it is not spent) — it belongs at the SFTP door only.
+                    allow_device_credential=False,
+                )
+                result = sign_in.SignInResult(user, [sign_in.PASSWORD], client_ip, session_token=session_token,
+                                              is_temporary=True, temp_username=login_request.username)
+                return user, result, sign_in.finish(db, result)
+
+            user, result, outcome = await run_offloaded(_temporary_sign_in)
         else:
             if pending is not None:
                 # The password stage: the account is the one the pending login names, by its exact
@@ -10401,8 +10412,10 @@ async def login(
         # The pipeline decides whether a step follows (the second factor, its enrollment) and holds the
         # sign-in in a pending login with no session if so; otherwise it makes the session, the token
         # (amr, auth_time, mfa_at) and the records every sign-in makes (the audit row, the live-monitor
-        # event, the sign-in alert, the owner's notice of a temporary credential's sign-in).
-        outcome = sign_in.finish(db, result)
+        # event, the sign-in alert, the owner's notice of a temporary credential's sign-in). A temporary
+        # credential's sign-in was finished in its thread, above.
+        if outcome is None:
+            outcome = sign_in.finish(db, result)
         if isinstance(outcome, sign_in.PendingStep):
             return JSONResponse(status_code=200, content=outcome.body)
 
@@ -11670,6 +11683,8 @@ class DeviceGrantRequest(BaseModel):
 async def grant_device_vault_endpoint(
     device_id: uuid.UUID,
     body: DeviceGrantRequest,
+    # A vault's password is proven here: its turn is taken first, holding nothing while it waits.
+    _hash_turn: None = Depends(hash_slots.take_for_request),
     current_user: User = Depends(require_interactive_user),
     db: Session = Depends(get_db)
 ):
@@ -11723,7 +11738,8 @@ async def grant_device_vault_endpoint(
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 detail="Too many vault password attempts. Please try again later.")
-        if not body.vault_password or not verify_password(body.vault_password, vault.password_hash):
+        if not body.vault_password or not await _hash_off_the_loop(
+                verify_password, body.vault_password, vault.password_hash):
             vault_attempt_throttle.burn(_rl_key, _rl_window)
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -12600,6 +12616,9 @@ async def get_current_user_info(current_user: User = Depends(get_current_user)):
 async def update_own_account(
     body: SelfUpdate,
     request: Request,
+    # A password or address change checks the current password, then may spend a step-up's receipt before
+    # the new password's hash: the turn is taken first, holding nothing while it waits, and kept to the end.
+    _hash_turn: None = Depends(hash_slots.keep_for_request),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -12629,7 +12648,8 @@ async def update_own_account(
             "This account signs in only through its organisation's provider and has no password of its own to change."))
     sensitive = body.new_password is not None or changing_email
     if sensitive:
-        if not body.current_password or not user.password_hash or not verify_password(body.current_password, user.password_hash):
+        if not body.current_password or not user.password_hash or not await _hash_off_the_loop(
+                verify_password, body.current_password, user.password_hash):
             raise HTTPException(status_code=400, detail="Your current password is required and must be correct.")
 
     # Conditional step-up: a self password change and a self email change are each independently
@@ -12643,7 +12663,7 @@ async def update_own_account(
 
     if body.new_password is not None:
         _validate_password_policy(db, body.new_password)
-        user.password_hash = hash_password(body.new_password)
+        user.password_hash = await _hash_off_the_loop(hash_password, body.new_password)
         changes.append("password")
         # Now the person's own, unless it is the same password again: whoever set that one still knows it.
         if body.new_password != body.current_password:
@@ -12731,6 +12751,8 @@ class EmailChangeConfirm(BaseModel):
 async def request_email_change(
     body: EmailChangeRequest,
     request: Request,
+    # The current password's check takes a turn: taken first, holding nothing while it waits.
+    _hash_turn: None = Depends(hash_slots.take_for_request),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -12752,7 +12774,8 @@ async def request_email_change(
         raise HTTPException(status_code=400, detail="Email is not configured, so a verification code cannot be sent.")
     # Re-prove the current password before starting the flow (a hijacked live session must not be
     # able to move the account to an attacker's address).
-    if not user.password_hash or not verify_password(body.current_password, user.password_hash):
+    if not user.password_hash or not await _hash_off_the_loop(
+            verify_password, body.current_password, user.password_hash):
         raise HTTPException(status_code=400, detail="Your current password is required and must be correct.")
     # Cap the outbound-email request per user — the code lands in a requester-chosen inbox.
     allowed, _, reset = _rl.check_rate_limit(identifier=str(user.id), limit=3, window=300,
@@ -13204,6 +13227,8 @@ def _factor_before_another_from_a_session(db, user, request, pending) -> None:
 async def enroll_totp(
     body: TotpEnrollRequest,
     request: Request,
+    # The current password's check takes a turn: taken first, holding nothing while it waits.
+    _hash_turn: None = Depends(hash_slots.take_for_request),
     principal=Depends(get_enrolling_principal),
     db: Session = Depends(get_db),
 ):
@@ -13245,7 +13270,8 @@ async def enroll_totp(
     else:
         # From a session, an account that holds a factor gives it before the password is looked at.
         _factor_before_another_from_a_session(db, user, request, pending)
-        if not user.password_hash or not verify_password(body.current_password, user.password_hash):
+        if not user.password_hash or not await _hash_off_the_loop(
+                verify_password, body.current_password, user.password_hash):
             raise HTTPException(status_code=400, detail="Your current password is required and must be correct.")
 
     seed = sf.generate_totp_secret()
@@ -13269,6 +13295,9 @@ async def enroll_totp(
 async def confirm_totp(
     body: TotpConfirmRequest,
     request: Request,
+    # Ten recovery codes are hashed after the authenticator's code is taken: the turn is taken first,
+    # holding nothing while it waits, and kept for all ten.
+    _hash_turn: None = Depends(hash_slots.keep_for_request),
     principal=Depends(get_enrolling_principal),
     db: Session = Depends(get_db),
 ):
@@ -13303,7 +13332,7 @@ async def confirm_totp(
     # (Re)issue the mandatory recovery codes: drop any prior set, store (prefix, argon2) for the new ten.
     db.query(SecondFactorRecoveryCode).filter(
         SecondFactorRecoveryCode.user_id == current_user.id).delete(synchronize_session=False)
-    generated = sf.generate_recovery_codes()
+    generated = await _hash_off_the_loop(sf.generate_recovery_codes)
     for _plain, prefix, code_hash in generated:
         db.add(SecondFactorRecoveryCode(user_id=current_user.id, code_prefix=prefix, code_hash=code_hash))
     db.commit()
@@ -13434,6 +13463,9 @@ async def disable_second_factor(
 @require_step_up("account.second_factor")
 async def regenerate_recovery_codes(
     request: Request,
+    # Ten recovery codes are hashed: the turn is taken first, holding nothing while it waits, and kept for
+    # all ten.
+    _hash_turn: None = Depends(hash_slots.keep_for_request),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -13446,7 +13478,7 @@ async def regenerate_recovery_codes(
         raise HTTPException(status_code=400, detail="No active second factor to regenerate codes for.")
     db.query(SecondFactorRecoveryCode).filter(
         SecondFactorRecoveryCode.user_id == current_user.id).delete(synchronize_session=False)
-    generated = sf.generate_recovery_codes()
+    generated = await _hash_off_the_loop(sf.generate_recovery_codes)
     for _plain, prefix, code_hash in generated:
         db.add(SecondFactorRecoveryCode(user_id=current_user.id, code_prefix=prefix, code_hash=code_hash))
     db.commit()
@@ -13867,6 +13899,8 @@ def _passkey_audit(db, user, request, action: str, details: dict, status: str = 
 async def passkey_register_options(
     body: PasskeyRegisterOptionsRequest,
     request: Request,
+    # A first passkey's proof checks the password: its turn is taken first, holding nothing while it waits.
+    _hash_turn: None = Depends(hash_slots.take_for_request),
     principal=Depends(get_enrolling_principal),
     db: Session = Depends(get_db),
 ):
@@ -13899,7 +13933,7 @@ async def passkey_register_options(
         raise HTTPException(status_code=429, detail="Too many registration attempts. Try again later.",
                             headers={"Retry-After": str(retry_after_seconds(reset, PASSKEY_OPTIONS_WINDOW))})
     if pending is None:
-        _passkey_first_proof(db, user, request, body.current_password)
+        await _hash_off_the_loop(_passkey_first_proof, db, user, request, body.current_password)
     else:
         sign_in.refuse_a_factor_the_sign_in_could_not_finish(db, user, pending, get_client_ip(request))
         sign_in.refuse_enrollment_before_the_accounts_factor(db, user, pending)
@@ -15481,7 +15515,7 @@ async def update_user(
                 "password sign-in on the provider first."))
         outcome = _credential_change(
             db, current_user, user, "password", summary=_request_summary("password"),
-            payload={"password_hash": hash_password(user_update.password)}, request=request)
+            payload={"password_hash": await _hash_off_the_loop(hash_password, user_update.password)}, request=request)
         if outcome.held:
             held.append(outcome)
         else:
@@ -17767,7 +17801,8 @@ async def create_note_link(
     except note_link_policy.PolicyViolation as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-    password_hash = hash_password(pol["secret_value"]) if pol["secret_value"] is not None else None
+    password_hash = (await _hash_off_the_loop(hash_password, pol["secret_value"])
+                     if pol["secret_value"] is not None else None)
     expires_at = (now + timedelta(hours=pol["ttl_hours"])) if pol["ttl_hours"] else None
 
     # Allocate a unique token (high entropy; the unique index is the real backstop).
@@ -18160,7 +18195,7 @@ async def redeem_note_link(
         # secret is simply treated as wrong (never hashed).
         secret = raw.strip() if link.secret_kind == "pin" else raw
         if len(secret) > _NOTELINK_SECRET_MAX or not link.password_hash \
-                or not verify_password(secret, link.password_hash):
+                or not await _hash_off_the_loop(verify_password, secret, link.password_hash):
             n = _notelink_record_fail(token)
             _audit("failure", reason="wrong_secret", link_id=link.id)
             if n >= _NOTELINK_FAIL_MAX:
@@ -18748,7 +18783,8 @@ async def create_public_link(
     except note_link_policy.PolicyViolation as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-    password_hash = hash_password(pol["secret_value"]) if pol["secret_value"] is not None else None
+    password_hash = (await _hash_off_the_loop(hash_password, pol["secret_value"])
+                     if pol["secret_value"] is not None else None)
     now = datetime.utcnow()
     expires_at = (now + timedelta(hours=pol["ttl_hours"])) if pol["ttl_hours"] else None
 
@@ -19218,7 +19254,7 @@ async def redeem_public_link(
                                 detail={"error": "secret_required", "secret_kind": link.secret_kind})
         secret = raw.strip() if link.secret_kind == "pin" else raw
         if len(secret) > _PUBLINK_SECRET_MAX or not link.password_hash \
-                or not verify_password(secret, link.password_hash):
+                or not await _hash_off_the_loop(verify_password, secret, link.password_hash):
             n = _publiclink_record_fail(token_hash)
             _audit("failure", reason="wrong_secret", link_id=link.id)
             if n >= _PUBLINK_FAIL_MAX:
@@ -19995,7 +20031,8 @@ async def create_receiver(
     # link's row are written together below.
     message = _link_message(payload.message)
 
-    password_hash = hash_password(pol["secret_value"]) if pol["secret_value"] is not None else None
+    password_hash = (await _hash_off_the_loop(hash_password, pol["secret_value"])
+                     if pol["secret_value"] is not None else None)
     now = datetime.utcnow()
     expires_at = (now + timedelta(hours=pol["ttl_hours"])) if pol["ttl_hours"] else None
 
@@ -20893,7 +20930,7 @@ async def open_receiver_upload_session(
                                 detail={"error": "secret_required", "secret_kind": receiver.secret_kind})
         secret = raw.strip() if receiver.secret_kind == "pin" else raw
         if len(secret) > _PUBLINK_SECRET_MAX or not receiver.password_hash \
-                or not verify_password(secret, receiver.password_hash):
+                or not await _hash_off_the_loop(verify_password, secret, receiver.password_hash):
             n = _receiver_record_fail(token_hash)
             _audit("failure", reason="wrong_secret", rid=receiver.id)
             if n >= _RECV_FAIL_MAX:
@@ -24027,12 +24064,12 @@ async def list_vaults(
 
 
 async def _hash_off_the_loop(fn, /, *args, **kwargs):
-    """``fn(*args, **kwargs)`` in a worker thread, with this request's context variables, for work that checks or makes
-    a password hash: a hash takes 64 MiB and a turn (app/core/hash_slots.py) and runs for a good part of a second,
-    and on the event loop it held every other request meanwhile (and, with no turn free, was refused at once)."""
-    import contextvars as _contextvars
-    from starlette.concurrency import run_in_threadpool
-    return await run_in_threadpool(_contextvars.copy_context().run, fn, *args, **kwargs)
+    """``fn(*args, **kwargs)`` in a thread of the hashes' own (app/core/hash_slots.py, off_the_loop), with this
+    request's context variables, for work that checks or makes a password hash: a hash takes 64 MiB and a turn and
+    runs for a good part of a second, and on the event loop it held every other request meanwhile (and, with no
+    turn free, was refused at once). In the thread it runs on the request's turn where the request holds one, else
+    it waits for one at most THREAD_WAIT_SECONDS."""
+    return await hash_slots.off_the_loop(fn, *args, **kwargs)
 
 
 class _VaultOffTheLoop:
@@ -24052,6 +24089,14 @@ class _VaultOffTheLoop:
 
 def _off_the_loop(service) -> _VaultOffTheLoop:
     return _VaultOffTheLoop(service)
+
+
+async def _off_the_loop_if(secret, fn, /, *args, **kwargs):
+    """``fn(*args, **kwargs)`` in a hashes' thread (_hash_off_the_loop) where ``secret`` came with the request: a file's
+    own password, which is hashed to be checked. With none, nothing is hashed, and it runs here as before."""
+    if secret:
+        return await _hash_off_the_loop(fn, *args, **kwargs)
+    return fn(*args, **kwargs)
 
 
 @app.get("/vaults/{vault_id}", response_model=VaultResponse)
@@ -24640,6 +24685,9 @@ async def change_vault_password(
     vault_id: uuid.UUID,
     password_update: dict,
     request: Request,
+    # The current password is checked, then the new one hashed: the turn is taken first, holding nothing
+    # while it waits, and kept for both.
+    _hash_turn: None = Depends(hash_slots.keep_for_request),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -24670,7 +24718,7 @@ async def change_vault_password(
         # Update password
         if new_password:
             from app.core.security import hash_password
-            vault.password_hash = hash_password(new_password)
+            vault.password_hash = await _hash_off_the_loop(hash_password, new_password)
         else:
             vault.password_hash = None
         
@@ -29148,7 +29196,9 @@ async def _serve_file(vault_id, file_id, request, file_password, current_user, d
         # Opened, not read. The walk inside this authenticates the terminal and settles
         # truncation, a missing terminal, trailing bytes, a dropped record and a substituted blob
         # -- so those now fail HERE, with no response body yet, instead of part-way through one.
-        download = vault_service.open_download_stream(
+        download = await _off_the_loop_if(
+            file_password,
+            vault_service.open_download_stream,
             file_id=file_id,
             user=current_user,
             file_password=file_password,
@@ -30055,8 +30105,9 @@ async def preview_render_file(
         file_record = _the_file()
 
         # Bounded by the size gate above. download_file re-checks the same access/scope internally.
-        content, name, _mime = vault_service.download_file(
-            file_id, current_user, file_password=file_password, allow_share=False)
+        content, name, _mime = await _off_the_loop_if(
+            file_password, vault_service.download_file, file_id, current_user, file_password=file_password,
+            allow_share=False)
         text = content.decode("utf-8", errors="replace")
 
         if kind not in ("markdown", "html", "code", "text", None):

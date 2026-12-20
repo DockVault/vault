@@ -624,8 +624,8 @@ async def sign_in_callback(
             else:
                 # Off the event loop: a first sign-in makes the account, with a password nobody knows, a 64 MiB hash
                 # (app/core/hash_slots.py) that on the loop held every other request meanwhile.
-                from starlette.concurrency import run_in_threadpool
-                found = await run_in_threadpool(contextvars.copy_context().run, sso.resolve_account, db, row, answer)
+                from app.core import hash_slots
+                found = await hash_slots.off_the_loop(sso.resolve_account, db, row, answer)
         except sso.Refusal as exc:
             return kept_out(exc)
         from app.core import sign_in_codes

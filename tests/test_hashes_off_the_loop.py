@@ -1,14 +1,15 @@
-"""The password hashes of signing in, signing up, accepting an invitation, and opening a vault with its password or a
-temporary credential's passcode run in a worker thread, never on the event loop.
+"""No password hash runs on the event loop: signing in, signing up, accepting an invitation, opening a vault with its
+password or a temporary credential's passcode, a password change, a reset, an address change, an administrator's
+edit of an account, the second factor's codes, links' and receivers' passwords, a device's grant, a passkey's first
+proof and the step-up all hash in a thread of the hashes' own.
 
 A hash takes 64 MiB and a turn (app/core/hash_slots.py) and runs for a good part of a second. On the event loop it
-held every other request meanwhile, and with no turn free it was refused at once. Each of these checks is now made
-through _hash_off_the_loop (or, for a vault, _off_the_loop(service).get_vault), which runs it in a worker thread with
-the request's context variables: the passcode the request carried among them.
+held every other request meanwhile, and with no turn free it was refused at once. Each check is made through
+_hash_off_the_loop (or, for a vault, _off_the_loop(service).get_vault), which runs it in a thread of the hand-off
+pool with the request's context variables: the request's turn and the passcode the request carried among them.
+There a hash waits for its turn (at most THREAD_WAIT_SECONDS) where the route took none before its database session.
 
-LATER names the async routes that still hash on the loop (a password change, a reset, an email change, an
-administrator's edit of an account, the second factor's codes, links' passwords, a device's grant, a passkey's first
-proof, the step-up): they may only become fewer.
+A temporary credential's sign-in finishes in the thread that checked (and spent) it.
 """
 import ast
 import threading
@@ -28,10 +29,6 @@ ROOT = Path(__file__).resolve().parent.parent
 SERVER = ROOT / "app" / "api" / "api_server.py"
 HASHING = {"hash_password", "verify_password", "check_second_factor", "generate_recovery_codes",
            "_passkey_first_proof"}
-LATER = {"change_vault_password", "confirm_totp", "create_note_link", "create_public_link", "create_receiver",
-         "do_reset", "enroll_totp", "grant_device_vault_endpoint", "open_receiver_upload_session",
-         "passkey_register_options", "redeem_note_link", "redeem_public_link", "regenerate_recovery_codes",
-         "request_email_change", "second_factor_step_up", "update_own_account", "update_user"}
 
 
 def _calls_on_the_loop(path):
@@ -92,7 +89,7 @@ def test_a_first_sign_in_through_a_provider_makes_its_account_off_the_loop():
     calls = _calls_on_the_loop(ROOT / "app" / "api" / "sso_router.py")
     names = [_name(c) for fn, c in calls if fn == "sign_in_callback"]
     assert "resolve_account" not in names
-    assert any(_name(c) == "run_in_threadpool" and "sso.resolve_account" in ast.unparse(c)
+    assert any(_name(c) == "off_the_loop" and "sso.resolve_account" in ast.unparse(c)
                for fn, c in calls if fn == "sign_in_callback")
 
 
@@ -103,10 +100,34 @@ def test_an_invitation_accepted_through_a_provider_makes_its_account_off_the_loo
                for c in calls)
 
 
-def test_the_routes_that_still_hash_on_the_loop_are_only_fewer():
-    still = {fn for fn, c in _calls_on_the_loop(SERVER) if _name(c) in HASHING}
-    assert still <= LATER, still - LATER
-    assert not still & {"login", "_self_signup", "_accept_invite", "second_factor_login_verify"}
+@pytest.mark.parametrize("module", ["api_server", "sso_router", "user_management_api"])
+def test_no_route_hashes_on_the_event_loop(module):
+    on_the_loop = sorted({f"{fn}: {_name(c)}" for fn, c in _calls_on_the_loop(ROOT / "app" / "api" / f"{module}.py")
+                          if _name(c) in HASHING})
+    assert on_the_loop == [], on_the_loop
+
+
+def test_a_files_own_password_is_checked_off_the_loop():
+    """A download, a preview or a render of a file with its own password checks it, a hash, in a thread."""
+    on_the_loop = [fn for fn, c in _calls_on_the_loop(SERVER) if _name(c) in ("open_download_stream", "download_file")
+                   and any(k.arg == "file_password" for k in c.keywords)]
+    assert on_the_loop == [], on_the_loop
+    handed = sorted(ast.unparse(c.args[1]) for fn, c in _calls_on_the_loop(SERVER) if _name(c) == "_off_the_loop_if")
+    assert handed == ["vault_service.download_file", "vault_service.open_download_stream"], handed
+
+
+def test_a_temporary_credentials_sign_in_finishes_in_the_thread_that_spends_it():
+    """The check commits the credential's one session. Finishing the sign-in on the event loop could then find no
+    database connection free and answer busy, with the credential spent: its retry is refused as "already has an
+    active session". The check and the finish run in one offloaded call, where a connection is waited for."""
+    tree = ast.parse(SERVER.read_text(encoding="utf-8"))
+    login = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "login")
+    inner = {n.name: n for n in ast.walk(login) if isinstance(n, ast.FunctionDef)}
+    handed = [c.args[0].id for c in ast.walk(login) if isinstance(c, ast.Call) and _name(c) == "run_offloaded"
+              and c.args and isinstance(c.args[0], ast.Name) and c.args[0].id in inner]
+    assert len(handed) == 1, handed
+    in_the_thread = {_name(c) for c in ast.walk(inner[handed[0]]) if isinstance(c, ast.Call)}
+    assert {"authenticate_temporary_credential", "finish"} <= in_the_thread, in_the_thread
 
 
 class _Service:
