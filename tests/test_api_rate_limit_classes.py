@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 import requests
 
-from conftest import ApiClient, put_back_or_stop, wait_out_breaker_cooldown
+from conftest import ApiClient, personal, put_back_or_stop, wait_out_breaker_cooldown
 
 
 pytestmark = pytest.mark.integration
@@ -94,6 +94,12 @@ def test_live_class_budgets_are_independent_and_update_without_restart(admin):
         # Zero is a live reset to the deployment contract, not a literal zero-request
         # budget. The editor's second low-budget request applies the reset immediately.
         reset = editor.put("/settings", json={key: 0 for key in RATE_KEYS})
+        if personal():
+            # There the editor signs in at the administration with the first save, and the authenticator that sign-in
+            # sets up and turns off again takes the editor's requests of this minute: the limit holds for the save
+            # too, and the reset is made once it lets it.
+            assert reset.status_code == 429, reset.text
+            reset = put_back_or_stop(editor, {key: 0 for key in RATE_KEYS}, "The API rate-limit policy")
         assert reset.status_code == 200, reset.text
         fallback = traffic.get("/users/me")
         assert fallback.status_code != 429, fallback.text

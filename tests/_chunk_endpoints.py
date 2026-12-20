@@ -21,6 +21,8 @@ ENDPOINTS = ("signed in", "upload link")
 
 
 class _Db:
+    new = dirty = deleted = ()          # nothing pending at a vault's password check
+
     def __init__(self, world):
         self.world = world
 
@@ -76,7 +78,7 @@ class ChunkWorld:
             storage_path = staging
 
             def __init__(self, db, ps):
-                pass
+                self.db = db
 
             def get_vault(self, vault_id, user, password, require_password=False, allow_share=False):
                 world.doors += 1

@@ -40,8 +40,8 @@ NOTE = "Your vault is part of an internal review; nothing in it is changed."
 ERRORS, SKINS = {}, {}
 
 
-def _page(browser: Browser, skin: str, viewport=DESK) -> Page:
-    context = browser.new_context(base_url=BASE_URL, viewport=viewport, accept_downloads=True)
+def _page(browser: Browser, skin: str, viewport=DESK, at=None) -> Page:
+    context = browser.new_context(base_url=at or BASE_URL, viewport=viewport, accept_downloads=True)
     context.add_init_script(f"try {{ localStorage.setItem('ui', '{skin}'); }} catch (e) {{}}")
     page = context.new_page()
     ERRORS[id(page)], SKINS[id(page)] = [], skin

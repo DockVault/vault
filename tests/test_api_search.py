@@ -125,7 +125,11 @@ def test_a_person_from_outside_finds_their_rooms_channels_only(deal):
     assert d.general in _ids(_search(d.eve, "general"))
 
 
-def test_a_temporary_credential_and_no_session_are_refused(admin):
+def test_no_session_is_refused():
+    assert ApiClient(BASE_URL).get("/search", params={"q": "ad"}).status_code == 401
+
+
+def test_a_temporary_credential_is_refused(admin):
     body = admin.post("/auth/temp-credentials", json={
         "validity_minutes": 30,
         "scope": {"v": 1, "pages": ["vaults"], "caps": [], "vault_caps_default": [], "temp": {}},
@@ -133,14 +137,26 @@ def test_a_temporary_credential_and_no_session_are_refused(admin):
     temp = ApiClient(BASE_URL)
     temp.login(body["temp_username"], body["credential"])
     assert temp.get("/search", params={"q": "ad"}).status_code == 403
-    assert ApiClient(BASE_URL).get("/search", params={"q": "ad"}).status_code == 401
 
 
-def test_every_answer_waits_and_the_chats_search_limit_holds(deal):
-    d = deal
+def test_every_answer_waits(people):
+    ada, _ = people("ada")
     started = time.monotonic()
-    _search(d.ada, "zz-nobody-" + uuid.uuid4().hex[:6])
+    _search(ada, "zz-nobody-" + uuid.uuid4().hex[:6])
     assert time.monotonic() - started >= 0.1                             # the lookup's least time, found or not
+
+
+def test_the_chats_search_limit_holds(people):
+    # A search for nothing looks nobody up: only the chat's search count is charged, on their account alone.
+    ada, _ = people("ada")
+    answers = [ada.get("/search", params={"q": " "}).status_code for _ in range(61)]
+    assert answers[:60] == [200] * 60 and answers[60] == 429, answers
+    r = ada.get("/search", params={"q": " "})
+    assert r.status_code == 429 and int(r.headers["Retry-After"]) > 0
+
+
+def test_the_chats_search_limit_holds_for_someone_from_outside(deal):
+    d = deal
     # Someone from outside looks nobody up: only the chat's search count is charged, on their account alone.
     answers = [d.eve.get("/search", params={"q": d.word}).status_code for _ in range(61)]
     assert answers[:60] == [200] * 60 and answers[60] == 429, answers

@@ -37,6 +37,8 @@ class _Session:
     """What the request's session does with its connection: the first query of a transaction checks one out,
     commit and rollback give it back."""
 
+    new = dirty = deleted = ()          # nothing pending at a vault's password check
+
     def __init__(self):
         self.held = 0
         self.log = []
@@ -75,7 +77,7 @@ class _World:
 
         class _VaultService:
             def __init__(self, db, ps):
-                pass
+                self.db = db
 
             def get_vault(self, *a, **k):
                 if refuse_access:

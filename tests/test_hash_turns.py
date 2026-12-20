@@ -1099,9 +1099,8 @@ def test_a_place_given_just_as_the_wait_for_it_ends_is_used_and_not_lost(monkeyp
 def test_a_place_passes_over_a_request_whose_event_loop_has_ended():
     async def in_line():
         return H._InLine(holds=True)
-    gone = run_coroutine(in_line())
-    gone.loop = asyncio.new_event_loop()
-    gone.loop.close()
+    gone = run_coroutine(in_line())         # its loop ended with the coroutine
+    assert gone.loop.is_closed()
     with H._hand_offs_lock:
         H._handed += 1
         H._place_line.append(gone)

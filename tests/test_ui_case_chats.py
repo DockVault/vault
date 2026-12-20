@@ -14,11 +14,16 @@ from playwright.sync_api import Browser, expect
 
 from _auditor_helpers import forget_grants, grant_right, new_auditor_account, two_admins
 from _owner_notice_helpers import approved_case, forget_cases, owner_with_vault, signed_in
+from conftest import BASE_URL
 from test_api_chat import _ok, _send, _start, _upload, _wait_delivered
 from test_ui_compliance import (
     JUSTIFICATION, NOTE, PHONE, _close, _compliance, _confirm_dialog, _errors, _fits, _login, _page, _step_up, _tab)
 
 pytestmark = pytest.mark.ui
+
+# The auditor and the administrators open BASE_URL, which names the administration's address where that is another
+# one (conftest.place_the_browser); the person whose chats are read opens the web address.
+WEB_ADDRESS = BASE_URL
 
 
 @pytest.fixture(scope="module")
@@ -56,7 +61,8 @@ def _read_first(page, world):
 def test_chats_are_asked_for_approved_read_and_exported(browser: Browser, world):
     uma, codes, olga = world["uma"], world["codes"], world["olga"]
     bob, _bob_c, bob_codes = world["admins"]["bob"]
-    u, b, o = (_page(browser, "v2") for _ in range(3))
+    u, b = (_page(browser, "v2", at=BASE_URL) for _ in range(2))
+    o = _page(browser, "v2", at=WEB_ADDRESS)
     try:
         # Asked for: olga's vault and her chats, found by her name; the hold and the preview say chats.
         _login(u, uma, codes)
@@ -155,7 +161,7 @@ def test_a_case_of_chats_alone_on_a_phone(browser: Browser, world, ui):
     case = approved_case(world["admins"], (world["uma"], world["uma_c"], world["codes"]), [], hold=False,
                          scope=[{"kind": "person_chats", "target_id": world["olga"]["id"]}])
     world["cases"].append(case["id"])
-    page = _page(browser, ui, PHONE)
+    page = _page(browser, ui, PHONE, at=BASE_URL)
     try:
         _login(page, world["uma"], world["codes"])
         _compliance(page, drawer=True)
@@ -179,7 +185,7 @@ def test_a_case_of_chats_alone_on_a_phone(browser: Browser, world, ui):
 
 def test_a_hold_placed_on_its_own_can_keep_chats(browser: Browser, world):
     ada, _ada_c, codes = world["admins"]["ada"]
-    page = _page(browser, "v2")
+    page = _page(browser, "v2", at=BASE_URL)
     try:
         _login(page, ada, codes)
         _compliance(page)

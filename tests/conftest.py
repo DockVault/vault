@@ -1220,8 +1220,8 @@ PERSONAL_SKIPS = {
     "tests/test_api_search.py::test_a_member_finds_the_channels_of_their_room_and_no_one_else_does":
         CALLS_AND_ROOMS_PINNED,
     "tests/test_api_search.py::test_a_person_from_outside_finds_their_rooms_channels_only": CALLS_AND_ROOMS_PINNED,
-    "tests/test_api_search.py::test_every_answer_waits_and_the_chats_search_limit_holds": CALLS_AND_ROOMS_PINNED,
-    "tests/test_api_search.py::test_a_temporary_credential_and_no_session_are_refused": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_search.py::test_the_chats_search_limit_holds_for_someone_from_outside": CALLS_AND_ROOMS_PINNED,
+    "tests/test_api_search.py::test_a_temporary_credential_is_refused": NO_TEMPORARY_CREDENTIALS,
     "tests/test_access_changes_are_audited.py::test_a_group_grant_records_the_level_written_and_refuses_one_it_"
     "cannot_grant": NO_DEPARTMENT_ACCESS,
     "tests/test_access_changes_are_audited.py::test_revoking_group_access_is_recorded_once_and_only_when_it_happened":
@@ -2025,6 +2025,7 @@ ADMINISTRATION_PAGES = {
     "tests/test_ui_activity_states.py": "Activity",
     "tests/test_ui_activity_unlock.py": "Activity",
     "tests/test_ui_admin_nav_role_switch.py": "the administrators' sidebar items",
+    "tests/test_ui_case_chats.py": "Compliance, a case of chats",
     "tests/test_ui_case_export_download.py": "Compliance, a case export",
     "tests/test_ui_compliance.py": "Compliance",
     "tests/test_ui_compliance_sign_out.py": "Compliance",
@@ -2185,8 +2186,9 @@ def put_back_settings(item, administrator, on_teardown):
 
 # Files of ADMINISTRATION_PAGES whose tests make their browser context themselves, from the BASE_URL they import:
 # there it names the administration's address while such a test runs (they use it for nothing else).
-OWN_BROWSER_CONTEXT = {"tests/test_ui_activity_case_unlock.py", "tests/test_ui_case_export_download.py",
-                       "tests/test_ui_compliance.py", "tests/test_ui_zk_rekey_notice.py"}
+OWN_BROWSER_CONTEXT = {"tests/test_ui_activity_case_unlock.py", "tests/test_ui_case_chats.py",
+                       "tests/test_ui_case_export_download.py", "tests/test_ui_compliance.py",
+                       "tests/test_ui_zk_rekey_notice.py"}
 
 
 def place_the_browser(item, on_teardown=None):
@@ -3545,7 +3547,8 @@ def _upload_links_are_ended(request):
 
 
 @pytest.fixture(autouse=True)
-def _browsers_finish_sign_ins_there(request, monkeypatch):
+def _browsers_finish_sign_ins_there(_settings_as_the_run_started, request, monkeypatch):
+    # The settings are asked for first, as every fixture that brings `monkeypatch` into a test does (see there).
     if request.node.get_closest_marker("unit") is None and _uses_the_stack_under_test(request.node):
         finish_sign_ins_in_browsers(request.node, monkeypatch)
     yield

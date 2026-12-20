@@ -78,6 +78,8 @@ class _Session:
         self.held = 0
         self.world.log.append("rollback")
 
+    new = dirty = deleted = ()          # nothing pending at a vault's password check
+
 
 class _World:
     """The checks a transfer passes, each recording when it is asked, with which principal and on which thread.
@@ -108,7 +110,7 @@ class _World:
 
         class _VaultService:
             def __init__(self, db, ps):
-                pass
+                self.db = db
 
             def get_vault(self, vault_id, user, password, require_password=False, allow_share=False):
                 world.db.checked_out()
