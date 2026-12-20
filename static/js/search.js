@@ -428,8 +428,8 @@
         input().value = '';
         leaveBox();
         try {
-            if (what === 'call') await window.Chat.callPerson(p.id);
-            else await window.Chat.messagePerson(p.id);
+            if (what === 'call') await window.Chat.callPerson(p.id, p.username);
+            else await window.Chat.messagePerson(p.id, p.username);
         } catch (e) {
             if (generation === T.generation) toast((e && e.message) || 'The conversation could not be opened.');
         }

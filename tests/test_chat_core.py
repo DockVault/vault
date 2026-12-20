@@ -162,6 +162,65 @@ def test_someone_out_of_reach_is_answered_as_nobody(room):
             assert _status(chat.open_direct, db, _me(db, w.ada), who)[0] == 404
 
 
+def _settings(w, **values):
+    """The deployment's general settings (discovery, the department scope), as an administrator saves them."""
+    t = w.md.tables["system_settings"]
+    with w.engine.begin() as c:
+        c.execute(t.delete().where(t.c.key == "global"))
+        c.execute(t.insert().values(key="global", value=values))
+
+
+def _members_of(w, cid):
+    with _db(w) as db:
+        return chat.member_ids(db, cid)
+
+
+def test_an_id_whose_name_the_caller_could_not_find_starts_nothing(room):
+    """Starting a conversation or adding to a group answers with the people's usernames, so under exact_username,
+    and under the department scope, an account id counts only for someone whose name the caller could find (a
+    contact; under the scope someone of their departments): anyone else given by id is nobody, alone or among many,
+    and is named by their exact username, as the search finds them. A conversation already there takes new messages
+    as before. Mutations: the names rule not asked; asked of every reach; asked of the username too: caught."""
+    w = room
+    _befriend(w, w.ada, w.cy)
+    _settings(w, directory_discovery="exact_username")
+    with _db(w) as db:
+        ada = _me(db, w.ada)
+        assert _status(chat.open_direct, db, ada, w.bob) == (404, "Nobody you may message has that name.")
+        assert _status(chat.create_group, db, ada, "Plans", [w.bob, w.dee]) == (
+            400, "Add at least one person you may message.")
+    gid = _group(w, w.ada, "Plans", [w.bob, w.cy, w.dee])                    # many: only the contact is let in
+    with _db(w) as db:
+        assert set(chat.member_ids(db, gid)) == {w.ada, w.cy}
+        assert _status(chat.add_members, db, _me(db, w.ada), gid, [w.bob, w.dee])[0] == 400
+        assert chat.add_members(db, _me(db, w.ada), gid, [], ["bob", "nobody-here"]) == [str(w.bob)]
+        conv, made = chat.open_direct(db, _me(db, w.ada), username="dee")      # her exact username: found
+        cid = conv.id
+        assert made and set(chat.member_ids(db, cid)) == {w.ada, w.dee}
+        assert _status(chat.open_direct, db, _me(db, w.ada), username="de")[0] == 404
+        assert chat.open_direct(db, _me(db, w.ada), w.cy)[1] is True          # a contact, by id
+    _say(w, w.dee, cid, "hello")                                               # and back, by the conversation
+    _say(w, w.ada, cid, "hi")
+
+    # The department scope: under exact_username a stranger of ada's department is given by username only, and
+    # someone of another department not at all.
+    _settings(w, directory_discovery="exact_username", directory_search_scope="same_department")
+    mine, other = _insert(w, "groups", name="Mine"), _insert(w, "groups", name="Other")
+    for who, group in ((w.ada, mine), (w.bob, mine), (w.dee, other)):
+        _insert(w, "user_groups", user_id=who, group_id=group, group_role="member")
+    with _db(w) as db:
+        assert _status(chat.create_group, db, _me(db, w.ada), "Team", [w.bob, w.dee])[0] == 400
+        team = chat.create_group(db, _me(db, w.ada), "Team", [], ["bob", "dee"]).id
+    assert set(_members_of(w, team)) == {w.ada, w.bob}
+    # The controls: under prefix discovery the scope's own rule, and under the other reaches every id, as before.
+    _settings(w, directory_discovery="prefix", directory_search_scope="same_department")
+    with _db(w) as db:
+        assert chat.open_direct(db, _me(db, w.ada), w.bob)[1] is True
+    _settings(w, directory_discovery="exact_username")
+    w.set(REACH=cs.REACH_EVERYONE)
+    assert set(_members_of(w, _group(w, w.ada, "All", [w.bob, w.dee]))) == {w.ada, w.bob, w.dee}
+
+
 def test_a_conversation_between_two_takes_nothing_new_once_the_other_is_out_of_reach(room):
     w = room
     cid, _ = _direct(w, w.ada, w.bob)

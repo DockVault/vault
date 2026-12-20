@@ -2683,7 +2683,7 @@
         l2.appendChild(el('span', 'chat-item-preview', p.contact ? 'Contact · start a conversation' : 'Start a conversation'));
         text.append(l1, l2);
         item.append(av, text);
-        const go = () => startDirect(p.id);
+        const go = () => startDirect(p);
         item.addEventListener('click', go);
         item.addEventListener('keydown', (e) => listItemKeys(e, go));
         return item;
@@ -2708,9 +2708,15 @@
         }, 250);
     }
 
-    async function startDirect(userId) {
+    // Someone the people search found, by their username, as it found them: under the directory's rules the server
+    // takes an account id only from someone whose name the caller could find anyway.
+    function naming(person) {
+        return person && person.username ? { usernames: [person.username] } : { people: [String(person.id)] };
+    }
+
+    async function startDirect(person) {
         try {
-            const out = await api('/chat/conversations', { method: 'POST', body: JSON.stringify({ people: [userId] }) });
+            const out = await api('/chat/conversations', { method: 'POST', body: JSON.stringify(naming(person)) });
             putConversation(out.conversation);
             const search = document.querySelector('#chats-section .chat-search');
             if (search) search.value = '';
@@ -2728,7 +2734,7 @@
         if (!chosen) return;
         try {
             const out = await api('/chat/conversations', {
-                method: 'POST', body: JSON.stringify({ title: chosen.name, people: chosen.people.map((p) => p.id) }),
+                method: 'POST', body: JSON.stringify({ title: chosen.name, usernames: chosen.people.map((p) => p.username) }),
             });
             putConversation(out.conversation);
             openConversation(out.conversation.id);
@@ -3025,7 +3031,7 @@
         if (!chosen) return;
         try {
             const out = await api(`/chat/conversations/${encodeURIComponent(c.id)}/members`, {
-                method: 'POST', body: JSON.stringify({ people: chosen.people.map((p) => p.id) }),
+                method: 'POST', body: JSON.stringify({ usernames: chosen.people.map((p) => p.username) }),
             });
             putConversation(out.conversation);
             renderDetail();
@@ -3547,12 +3553,12 @@
     // (``available``) and whether its secure rooms' channels do (``channels``). Null until then.
     function config() { return S.config; }
 
-    // A person the search box found: their conversation with the caller, the one there is or a new one (as the side
-    // search's result opens it), shown on the Chats page. Rejects with the server's words.
-    async function messagePerson(userId) {
+    // A person the search box found (their id and username): their conversation with the caller, the one there is or
+    // a new one (as the side search's result opens it), shown on the Chats page. Rejects with the server's words.
+    async function messagePerson(userId, username) {
         await start();
         if (!S.ready || S.roomsOnly) throw new Error('Chats are not available to this account.');
-        const out = await api('/chat/conversations', { method: 'POST', body: JSON.stringify({ people: [String(userId)] }) });
+        const out = await api('/chat/conversations', { method: 'POST', body: JSON.stringify(naming({ id: userId, username })) });
         putConversation(out.conversation);
         want(out.conversation.id);
         if (typeof navigateToSection === 'function') navigateToSection('chats');
@@ -3566,8 +3572,8 @@
     }
 
     // An audio call to a person the search box found, from their conversation, as its head's call button starts one.
-    async function callPerson(userId) {
-        const c = await messagePerson(userId);
+    async function callPerson(userId, username) {
+        const c = await messagePerson(userId, username);
         if (window.Calls) window.Calls.start(c.id, 'audio');
         return c;
     }

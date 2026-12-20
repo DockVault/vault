@@ -167,6 +167,22 @@ def test_a_group_with_an_owner(people):
     assert events == ["created", "added", "renamed", "removed", "left"]
 
 
+def test_people_are_named_by_their_exact_username_too(people):
+    """As the web app names them: a conversation between two and a group are started, and people added, by their
+    exact usernames; a name that names nobody is nobody."""
+    ada, _ = people("Ada")
+    _, bob_u = people("Bob")
+    _, cy_u = people("Cy")
+    direct = _ok(ada.post("/chat/conversations", json={"usernames": [bob_u["_username"]]}))["conversation"]
+    assert direct["kind"] == "direct" and {p["id"] for p in direct["members"]} >= {bob_u["id"]}
+    r = ada.post("/chat/conversations", json={"usernames": [bob_u["_username"].upper() + "-not"]})
+    assert r.status_code == 404 and r.json()["detail"] == "Nobody you may message has that name.", r.text
+    group = _ok(ada.post("/chat/conversations", json={"title": "Names", "usernames": [bob_u["_username"]]}))
+    gid = group["conversation"]["id"]
+    added = _ok(ada.post(f"/chat/conversations/{gid}/members", json={"usernames": [cy_u["_username"], "nobody"]}))
+    assert added["added"] == [cy_u["id"]]
+
+
 # --------------------------------------------------------------------------- the main vault
 
 def test_the_main_vault_is_made_once_with_its_two_fixed_folders(people):

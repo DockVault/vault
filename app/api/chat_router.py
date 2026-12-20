@@ -184,6 +184,7 @@ async def chat_people(request: Request, q: str = Query("", max_length=255),
 
 class NewConversation(BaseModel):
     people: List[str] = Field(default_factory=list, max_length=500)
+    usernames: List[str] = Field(default_factory=list, max_length=chat.MAX_USERNAMES)
     title: Optional[str] = Field(default=None, max_length=400)
 
 
@@ -194,6 +195,14 @@ class ConversationChange(BaseModel):
 
 class People(BaseModel):
     people: List[str] = Field(default_factory=list, max_length=500)
+    usernames: List[str] = Field(default_factory=list, max_length=chat.MAX_USERNAMES)
+
+
+def _charge_names(current_user, request, usernames) -> None:
+    """People given by their exact username are looked up as the search looks them up: charged so too."""
+    if usernames:
+        from app.api.api_server import _charge_lookup
+        _charge_lookup(current_user, request)
 
 
 @router.get("/chat/conversations")
@@ -207,15 +216,19 @@ def list_conversations(current_user: User = Depends(get_current_user), db: Sessi
 def start_conversation(body: NewConversation, request: Request, current_user: User = Depends(get_current_user),
                        db: Session = Depends(get_db)):
     """One person and no title: the direct conversation with them (the one already there, or a new one). A title,
-    or more than one person: a new group. Only people the caller may message are added; a direct conversation with
-    one they may not is answered as nobody by that name (404)."""
+    or more than one person: a new group. People are given by account id (``people``) or by their exact username
+    (``usernames``); under the directory's rules an id whose name the caller could not find counts as nobody
+    (chat._given). Only people the caller may message are added; a direct conversation with one they may not is
+    answered as nobody by that name (404)."""
     _ready(current_user)
     _charge(current_user, chat.CREATE_LIMIT)
+    _charge_names(current_user, request, body.usernames)
     try:
-        if len(body.people) == 1 and not (body.title or "").strip():
-            conv, made = chat.open_direct(db, current_user, body.people[0])
+        if len(body.people) + len(body.usernames) == 1 and not (body.title or "").strip():
+            conv, made = chat.open_direct(db, current_user, (body.people or [None])[0],
+                                          username=(body.usernames or [None])[0])
         else:
-            conv, made = chat.create_group(db, current_user, body.title, body.people), True
+            conv, made = chat.create_group(db, current_user, body.title, body.people, body.usernames), True
     except chat.ChatError as exc:
         _raise(exc)
     if made:
@@ -259,11 +272,13 @@ def change_conversation(conversation_id: uuid.UUID, body: ConversationChange, re
 @router.post("/chat/conversations/{conversation_id}/members")
 def add_people(conversation_id: uuid.UUID, body: People, request: Request,
                current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """Add people the caller may message to a group the caller owns."""
+    """Add people the caller may message, given by account id or by their exact username (chat._given), to a group
+    the caller owns."""
     _ready_in(current_user)
     _charge(current_user, chat.CREATE_LIMIT)
+    _charge_names(current_user, request, body.usernames)
     try:
-        added = chat.add_members(db, current_user, conversation_id, body.people)
+        added = chat.add_members(db, current_user, conversation_id, body.people, body.usernames)
         conv, member = chat.membership(db, conversation_id, current_user.id)
     except chat.ChatError as exc:
         _raise(exc)

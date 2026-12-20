@@ -138,6 +138,11 @@ deleted, or is in a vault the reader can no longer open, keeps its card with its
   active, and who show their presence, and only when the caller shows theirs; at most 2000 are looked up. Heartbeats are
   rate-limited (30 a minute: a page sends one as it opens and one about every minute, so many open tabs and reloads stay
   within it). A cache failure answers "nobody online" rather than an error. Changing the choice is recorded
+- **Names by id**: starting a conversation or adding to a group answers with the people's usernames. Under the
+  directory's rules an account id therefore counts only for someone whose name the caller could find anyway (as a
+  vault's member list shows names: under exact_username a contact, under the department scope someone of their
+  departments); anyone else given by id is nobody, alone or among many. People are named by their exact username
+  instead (`usernames`), as the search finds them, and the web app always names them so.
   (`privacy_changed`, old and new value only).
 - **Links and menus**: a conversation link carries only its id (checked to be a UUID before use); the page never
   opens a conversation the person is not a member of. Menus, the emoji panel and thumbnails are built with DOM calls

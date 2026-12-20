@@ -164,6 +164,58 @@ def may_message(db, me, target_ids, *, files: bool = False) -> set:
     return contacts.may_reach(db, me, ids, pol, scope=scope)
 
 
+def _named(db, me, ids) -> set:
+    """The ids (as strings) among ``ids`` that ``me`` may name by account id when starting a conversation or adding
+    to a group, whose answer then spells their usernames out: under the directory reach those whose names ``me``
+    could find (contacts.names_shown: under exact_username a contact, under the department scope someone of ``me``'s
+    departments), every one under the others (under everyone, whoever may be messaged is found by the start of their
+    name; under contacts, they are ``me``'s contacts). Anyone else is given by their exact username (_by_username),
+    as the search finds them."""
+    from app.core import contacts
+    ids = {str(i) for i in ids}
+    if not ids or cs.value(cs.REACH) != cs.REACH_DIRECTORY:
+        return ids
+    scope = None if _acts_as_admin(me) else ("same_department" if _department_scope(db, me.id) is not None
+                                             else None)
+    shown = contacts.names_shown(db, me, ids, contacts.policy(db), scope=scope)
+    return ids if shown is None else ids & shown
+
+
+# Usernames one request names at most, and the longest one read.
+MAX_USERNAMES = 500
+
+
+def _by_username(db, usernames) -> list:
+    """The ids (as strings) of the active people of this vault named exactly (byte for byte, as find_exact compares)
+    by ``usernames``, in their order: a name that names nobody is left out. Whether ``me`` may message them is
+    may_message's to say."""
+    from app.core.models import User
+    names = [u for u in dict.fromkeys(usernames or []) if isinstance(u, str) and 0 < len(u) <= 255]
+    names = names[:MAX_USERNAMES]
+    if not names:
+        return []
+    found = {r[1]: str(r[0]) for r in db.query(User.id, User.username).filter(User.username.in_(names),
+                                                                              _active_internal()).all()}
+    return [found[n] for n in names if n in found]
+
+
+def _id_text(value) -> str:
+    """An account id as its canonical text (so one id written two ways is one), anything else as it came."""
+    try:
+        return str(uuid.UUID(str(value)))
+    except (TypeError, ValueError, AttributeError):
+        return str(value)
+
+
+def _given(db, me, people=(), usernames=()) -> list:
+    """The ids (as strings) ``me`` names to start a conversation with or to add to a group: those given by account id
+    that ``me`` may name so (_named), and those given by their exact username (_by_username), once each. One given by
+    id whose name ``me`` could not find is left out as one who does not exist is."""
+    by_id = list(dict.fromkeys(_id_text(p) for p in (people or [])))
+    named = _named(db, me, by_id)
+    return list(dict.fromkeys([p for p in by_id if p in named] + _by_username(db, usernames)))
+
+
 def search_people(db, me, text: str, limit: int = 20) -> list:
     """The people ``me`` may find to message, for the text typed: [{"id", "username", "contact"}]. Under ``directory``
     the deployment's discovery mode (prefix, exact username, off: contacts only); under ``contacts`` the caller's
@@ -445,12 +497,14 @@ def _others_now(db, conversation_id, me) -> list:
     return [i for i in others if str(i) in live]
 
 
-def open_direct(db, me, other_id):
-    """The direct conversation between ``me`` and ``other_id``, made now when there is none. A person ``me`` may not
-    message is answered as one who does not exist (404). Returns (conversation, made)."""
+def open_direct(db, me, other_id=None, *, username=None):
+    """The direct conversation between ``me`` and the person given by account id ``other_id`` or by their exact
+    ``username`` (_given), made now when there is none. A person ``me`` may not message, or names by an id whose name
+    ``me`` could not find, is answered as one who does not exist (404). Returns (conversation, made)."""
     from sqlalchemy.exc import IntegrityError
     from app.core.models import ChatConversation, ChatMember
-    allowed = may_message(db, me, [other_id])
+    allowed = may_message(db, me, _given(db, me, [] if other_id is None else [other_id],
+                                         [] if username is None else [username]))
     if not allowed:
         raise ChatError(404, "Nobody you may message has that name.")
     other = uuid.UUID(next(iter(allowed)))
@@ -483,16 +537,16 @@ def _ensure_member(db, conversation_id, user_id) -> None:
         db.add(ChatMember(conversation_id=conversation_id, user_id=user_id, place="member"))
 
 
-def create_group(db, me, title, people) -> object:
-    """A new group named ``title`` with ``me`` (its owner) and the people ``me`` may message among ``people``."""
+def create_group(db, me, title, people, usernames=()) -> object:
+    """A new group named ``title`` with ``me`` (its owner) and the people ``me`` may message among those given by
+    account id (``people``) or by their exact username (``usernames``): _given."""
     from app.core.models import ChatConversation, ChatMember
     if not cs.value(cs.GROUPS):
         raise ChatError(403, "Group chats are turned off on this vault.")
     title = clean_title(title)
     if not title:
         raise ChatError(400, "A group needs a name.")
-    wanted = list(dict.fromkeys(str(p) for p in (people or [])))
-    allowed = may_message(db, me, wanted)
+    allowed = may_message(db, me, _given(db, me, people, usernames))
     if not allowed:
         raise ChatError(400, "Add at least one person you may message.")
     if len(allowed) + 1 > int(cs.value(cs.MAX_GROUP)):
@@ -570,8 +624,9 @@ def rename(db, me, conversation_id, title):
     return conv
 
 
-def add_members(db, me, conversation_id, people) -> list:
-    """Add the people ``me`` may message among ``people`` to a group ``me`` owns; returns the ids added."""
+def add_members(db, me, conversation_id, people, usernames=()) -> list:
+    """Add the people ``me`` may message among those given by account id (``people``) or by their exact username
+    (``usernames``, _given) to a group ``me`` owns; returns the ids added."""
     from app.core.models import ChatMember
     conv, member = membership(db, conversation_id, me.id)
     _not_a_channel(conv)
@@ -580,7 +635,7 @@ def add_members(db, me, conversation_id, people) -> list:
     conv = _locked(db, conv.id)
     _require_owner(db, conv, me, "Only the group's owner can add people.")
     present = {str(i) for i in member_ids(db, conv.id)}
-    wanted = [str(p) for p in dict.fromkeys(people or []) if str(p) not in present]
+    wanted = [p for p in _given(db, me, people, usernames) if p not in present]
     allowed = may_message(db, me, wanted)
     if not allowed:
         raise ChatError(400, "Nobody to add: add people you may message who are not in the group.")
