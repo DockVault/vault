@@ -1007,12 +1007,13 @@ def test_an_undo_that_holds_the_conversations_first_leaves_the_file_to_the_hold_
 
 
 def _out_of_reach(w, how):
-    """A channel out of the undo's sight, keeping a file of the room-wide vault: a message of the channel pointed at
-    it, the message was deleted and kept under a hold on bob's chats, the file was deleted and kept (a kept reference
-    points at it); then the channel was deleted (``deleted``: its conversation gone, no row to lock), or bob, who
-    never wrote in it, was taken out of it (``left``: the channel is no longer among his chats, only on the case's
-    record), or the case, made active, was narrowed by its auditor to its vault alone (``narrowed``: it asks for no
-    chats now, and its record of the channel stays, and keeps it). The file, its stored bytes, the case."""
+    """A channel keeping a file of the room-wide vault: a message of the channel pointed at it, the message was deleted
+    and kept under a hold on bob's chats, the file was deleted and kept (a kept reference points at it); then bob, who
+    never wrote in it, was taken out of it (``left``: the channel stays in the case's sight for his earlier stay), or
+    the case, made active, was narrowed by its auditor to its vault alone (``narrowed``: it asks for no chats now, and
+    its record of the channel stays, and keeps it). The channel itself cannot be deleted meanwhile: the room is kept for
+    the case while someone it holds was in it (tests/test_a_hold_keeps_a_whole_room_pg.py). The file, its stored
+    bytes, the case."""
     from app.core import cases
     from app.core import rooms as R
     terms, blob = _store(w, w.rvault, w.ada, "terms.pdf")
@@ -1022,9 +1023,7 @@ def _out_of_reach(w, how):
         chat.delete(db, _me(db, w.ada), mid, "everyone")
     _delete(w, w.ada, terms)
     with w.factory() as db:
-        if how == "deleted":
-            R.delete_channel(db, _me(db, w.ada), w.rid, w.cid)
-        elif how == "left":
+        if how == "left":
             R.remove_from_channel(db, _me(db, w.ada), w.rid, w.cid, w.bob)
     if how == "narrowed":
         with w.engine.begin() as c:
@@ -1036,8 +1035,9 @@ def _out_of_reach(w, how):
             assert not case_chats.asked(db, k)
     with w.factory() as db:
         whose = case_chats.subjects(db, db.get(m.ComplianceCase, case))
-        assert w.cid not in {p[0] for p in case_chats._places(db, whose)}
-    assert _one(w, "SELECT count(*) FROM chat_conversations WHERE id = :c", c=w.cid) == (how != "deleted")
+        # Taken out of it, bob is still followed there for his earlier stay; narrowed, the case follows no chats.
+        assert (w.cid in {p[0] for p in case_chats._places(db, whose)}) == (how == "left")
+    assert _one(w, "SELECT count(*) FROM chat_conversations WHERE id = :c", c=w.cid) == 1
     assert _one(w, "SELECT count(*) FROM compliance_case_chats WHERE case_id = :k AND conversation_id = :c",
                 k=case, c=w.cid) == 1
     assert (_kept(w, terms), blob.exists(), _kept_messages(w) >= 1) == ("deleted", True, True)
@@ -1050,7 +1050,7 @@ def _kept_messages(w):
                for t in ("held_chat_messages", "held_chat_texts", "held_chat_attachments"))
 
 
-@pytest.mark.parametrize("how", ["deleted", "left", "narrowed"])
+@pytest.mark.parametrize("how", ["left", "narrowed"])
 def test_an_undo_that_read_its_time_before_the_purge_keeps_what_a_channel_left_or_deleted_kept(held, monkeypatch,
                                                                                                 how):
     """The channel is not among the chats the case follows now. The undo reads its time before the purge time and
@@ -1102,7 +1102,7 @@ def test_an_undo_that_read_its_time_before_the_purge_keeps_what_a_channel_left_o
     assert (_kept(w, terms), blob.exists(), _kept_messages(w)) == ("deleted", True, messages)
 
 
-@pytest.mark.parametrize("how", ["deleted", "left", "narrowed"])
+@pytest.mark.parametrize("how", ["left", "narrowed"])
 @pytest.mark.parametrize("which", ["messages"])
 def test_a_purge_that_took_what_a_channel_left_or_deleted_kept_first_leaves_the_undo_too_late(held, monkeypatch,
                                                                                                how, which):
