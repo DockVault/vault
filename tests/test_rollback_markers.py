@@ -769,6 +769,14 @@ def _narrow(db, key, value):
     db.flush()
 
 
+def test_the_way_back_past_rooms_says_a_room_a_hold_keeps_waits_for_the_hold():
+    """A room a legal hold keeps can be neither deleted nor erased while the hold stands: the text that says how to go
+    back past rooms says so, so an operator does not wait for an erasure that cannot come."""
+    undo = rbm.texts(rbm.SECURE_ROOMS)[1]
+    assert "A room a legal hold keeps can be neither deleted nor erased until its hold ends" in undo
+    assert "going back waits for the hold" in undo
+
+
 def test_a_room_keeps_an_earlier_release_from_starting_until_it_is_erased(make, monkeypatch):
     """A room holds its row while it is open or closed, and an account a room's invitation made while it is active:
     0.39.0 would let that account loose and show nobody the room's files. Erased, and the account switched off or made

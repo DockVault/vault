@@ -48,10 +48,13 @@ The rows (ROWS), each with the question that says whether its state holds now (h
 - ``people-from-outside-narrowed``: the saved settings keep accounts from outside to rooms, or take temporary
   credentials or SFTP from them (app/core/room_settings.py), and an active account from outside exists. An earlier
   release knows none of the three settings. A saved value the lock sets aside counts too, the safe side.
+- ``cases-asking-for-chats``: a compliance case that is not closed (pending, active, suspended, or keeping only its
+  hold) asks for a person's chats or a room's channels. A release before 0.40.0 knows no chats: a case approved or
+  held there records none of them, so its auditor reads none and its hold keeps none.
 
 Each row asks for the release that introduced it (Row.introduced): 0.37.0 for the first rows, 0.39.0 for
-``run-administrators``, 0.40.0 for the two of the rooms. A build made before that release asks for its own version instead, so it starts on its own
-data (required_version).
+``run-administrators``, 0.40.0 for the two of the rooms and ``cases-asking-for-chats``. A build made before that
+release asks for its own version instead, so it starts on its own data (required_version).
 
 How a row keeps in step with its state. sync(db, key) answers the question in the caller's transaction and writes
 the row (recording_marker.write_row, the shared upsert) or removes it. It first takes a lock of its own for the row
@@ -382,8 +385,9 @@ ROWS = (
         "Have each room's admins take out what is to be kept, then close and delete every room (a closed room no "
         "admin can delete any more is erased by the pruner once it has been kept as long as Settings, Chats and "
         "rooms, Keep a closed room at most allows: set that to a number of days and wait for the next erasure pass), "
-        "and deactivate or delete the accounts their invitations made; " + _THEN_START + " Or accept that the rooms "
-        "cannot be reached "
+        "and deactivate or delete the accounts their invitations made; " + _THEN_START + " A room a legal hold keeps "
+        "can be neither deleted nor erased until its hold ends, so going back waits for the hold. Or accept that the "
+        "rooms cannot be reached "
         "until a release that knows them runs again: deactivate those accounts, and ALLOW_START_ON_NEWER_DATA=true "
         "starts this version.",
         _rooms, ("users",), "0.40.0"),
