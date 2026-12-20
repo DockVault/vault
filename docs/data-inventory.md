@@ -486,7 +486,9 @@ link.
 The web app keeps the sign-in token and the signed-in account's basic details in the browser's local
 storage (session storage in a private window), the tab's vault unlock state in session storage, and
 display choices (theme, skin, layout; and a copy of the table sorts and the density the account keeps, see
-`user_preferences`). Signing out removes the token, the account details
+`user_preferences`). While a renewal the vault refused during a call runs the session to its end, it also
+keeps the vault's sentence for that refusal and the token's last 24 characters, so that a tab opened in those
+seconds does not offer to stay signed in. Signing out removes the token, the account details, that refusal
 and the unlock state. **New in 0.34.0:** it also ends the session on the server at once (its row in
 `active_sessions` is marked ended, and its token is refused everywhere from then on), and signs out the
 other tabs of the same browser that hold the same token; before, a session signed out of in the web app
