@@ -6,9 +6,10 @@ event loop, each to its end (app/core/off_loop.py), and a cancellation comes aft
 finish has for an error. A finish cancelled while its file was written left the file on the disk with no row pointing
 at it, and no sweep looks for such a file. It is removed now; a file whose row was written is kept. Without the row,
 the session and its staged chunks stay: the finish asked again stores the file, once, and otherwise the sweep takes
-them. With it, the session is completed in the same transaction, its names cleared, and kept an hour: a finish asked
-again, or one that overlaps the first, is answered with the file that was stored and stores nothing twice. A session
-cancelled before that transaction stores no file, and one it completed is no longer there to cancel.
+them. With it, the session is completed in the same transaction, its names cleared, and kept as long as an upload can be
+resumed: a finish asked again, or one that overlaps the first, is answered with the file that was stored and stores
+nothing twice. A session cancelled before that transaction stores no file, and a cancel of one it completed is told of
+its file.
 
 A finish refused for a permission (a 403) is not a corrupt upload either: its session and staged chunks stay, for the
 finish asked again or the sweep. The file it had assembled from them stayed on the disk with no row pointing at it; it
@@ -101,14 +102,15 @@ async def _admit():
     return None
 
 
-def _finishing(w, sid, db):
-    return api._complete_chunked_upload(w.vault, sid, REQUEST, db.get(m.User, w.owner), db, None, _admit)
+def _finishing(w, sid, db, finish=api._complete_chunked_upload, user=None):
+    return finish(w.vault, sid, REQUEST, user or db.get(m.User, w.owner), db, None,
+                  *([_admit] if finish is api._complete_chunked_upload else []))
 
 
-def _finish(w, sid):
+def _finish(w, sid, **how):
     db = _session(w)
     try:
-        return run_coroutine(_finishing(w, sid, db))
+        return run_coroutine(_finishing(w, sid, db, **how))
     finally:
         db.close()
 
@@ -140,8 +142,11 @@ def test_a_finish_stores_the_file(signed_in):
     assert not any(held), held
 
 
-def test_the_row_of_a_finished_upload_is_removed_after_an_hour(signed_in):
-    w = signed_in
+def test_the_row_of_a_finished_upload_stays_as_long_as_an_upload_can_be_resumed(signed_in):
+    """The finish's answer lost and the computer asleep until the next day: Resume is answered with the file. It stayed
+    an hour, and the upload then showed as failed for good though its file was there. Mutation: an hour: caught."""
+    w, kept = signed_in, api._chunk_session_ttl_hours()
+    assert kept > 2
     sid = _open(w, 1000)
     _finish(w, sid)
 
@@ -153,8 +158,14 @@ def test_the_row_of_a_finished_upload_is_removed_after_an_hour(signed_in):
             db.close()
         return _state(w)
     assert swept().sessions == {sid: "completed"}
-    with w.engine.begin() as c:
-        c.execute(text("UPDATE chunked_upload_sessions SET completed_at = completed_at - interval '61 minutes'"))
+
+    def older_by(minutes):
+        with w.engine.begin() as c:
+            c.execute(text("UPDATE chunked_upload_sessions SET completed_at = completed_at - :m * interval '1 minute'"),
+                      {"m": minutes})
+    older_by(kept * 60 - 5)
+    assert swept().sessions == {sid: "completed"} and _finish(w, sid)["already_completed"]
+    older_by(10)
     after = swept()
     assert (after.sessions, after.sizes) == ({}, [1000]), after
 
@@ -217,6 +228,120 @@ def test_a_finish_whose_parts_went_with_another_finish_is_answered_with_its_file
     assert (after.sizes, after.sessions, after.blobs == after.paths) == ([1000], {sid: "completed"}, True), after
 
 
+@pytest.mark.parametrize("refusal", [(409, "A file of this name already exists"), (413, "No room left")])
+def test_a_finish_refused_for_what_another_finish_of_its_upload_stored_is_answered_with_that_file(
+        signed_in, monkeypatch, refusal):
+    """The other finish commits after this one looked at the upload and before it looks at the name, the id and the
+    room: what is in its way is the upload's own file. Refused for anything else, it stays refused. Mutation: the
+    refusal passed on: caught."""
+    w, route = signed_in, inspect.unwrap(api.complete_chunked_upload)
+    sid, stored = _open(w, 1000), []
+    look = api._reject_unreplaceable_upload
+
+    def refused(*args, **kwargs):
+        monkeypatch.setattr(api, "_reject_unreplaceable_upload", look)
+        stored.append(_finish(w, sid))
+        raise api.HTTPException(*refusal)
+    monkeypatch.setattr(api, "_reject_unreplaceable_upload", refused)
+    again = _finish(w, sid, finish=route)
+    assert again["already_completed"] and again["id"] == stored[0]["id"]
+    after = _state(w)
+    assert (after.sizes, after.sessions, after.blobs == after.paths) == ([1000], {sid: "completed"}, True), after
+
+    def in_the_way(*args, **kwargs):
+        raise api.HTTPException(*refusal)
+    monkeypatch.setattr(api, "_reject_unreplaceable_upload", in_the_way)
+    other = _open(w, 1000)
+    with pytest.raises(api.HTTPException) as answer:
+        _finish(w, other, finish=route)
+    assert (answer.value.status_code, answer.value.detail) == refusal and _state(w).sessions[other] == "active"
+
+
+def test_a_temporary_credential_is_not_told_what_its_file_is_called_now(signed_in):
+    """Its finish asked again, after the file was given another name where the credential may not look."""
+    w = signed_in
+    sid, cred = _open(w, 1000), uuid.uuid4()
+    first = _finish(w, sid)
+    with w.engine.begin() as c:
+        c.execute(text("UPDATE chunked_upload_sessions SET temp_credential_id = :c"), {"c": cred})
+    db = _session(w)
+    try:
+        row = db.get(m.ChunkedUploadSession, sid)
+        person, credential = db.get(m.User, w.owner), SimpleNamespace(_temp_cred_id=cred)
+        assert api._finished_upload(db, w.vault, person, row)["name"] == first["name"] is not None
+        assert api._finished_upload(db, w.vault, credential, row) == {
+            "id": first["id"], "name": None, "size": 1000, "mime_type": None, "already_completed": True}
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("ending", ["a failure", "the credential's end"])
+def test_no_other_ending_is_written_over_a_finished_upload(signed_in, ending):
+    """Each read the upload as active before the finish committed. Mutations: the row marked failed without being read
+    again, and the credential's uploads cancelled as they were read: caught (the finish asked again is refused)."""
+    w = signed_in
+    sid, cred = _open(w, 1000), uuid.uuid4()
+    late = _session(w)
+    try:
+        read = late.get(m.ChunkedUploadSession, sid)
+        assert read.status == "active"
+        first = _finish(w, sid)
+        with w.engine.begin() as c:
+            c.execute(text("UPDATE chunked_upload_sessions SET temp_credential_id = :c"), {"c": cred})
+        if ending == "a failure":
+            api.fail_chunk_session(late, read, _staging(w, sid), ValueError("its parts are gone"))
+        else:
+            api._cancel_the_credentials_uploads(late, cred)
+            late.commit()
+    finally:
+        late.close()
+    assert _state(w).sessions == {sid: "completed"}
+    with w.engine.begin() as c:
+        c.execute(text("UPDATE chunked_upload_sessions SET temp_credential_id = NULL"))
+    assert _finish(w, sid)["id"] == first["id"]
+
+
+def test_the_end_of_a_credential_cancels_the_uploads_it_has_open(signed_in):
+    w, cred = signed_in, uuid.uuid4()
+    its, others = _open(w, 1000), _open(w, 1000)
+    with w.engine.begin() as c:
+        c.execute(text("UPDATE chunked_upload_sessions SET temp_credential_id = :c WHERE id = :i"), {"c": cred, "i": its})
+    db = _session(w)
+    try:
+        api._cancel_the_credentials_uploads(db, cred)
+        db.commit()
+    finally:
+        db.close()
+    assert _state(w).sessions == {its: "cancelled", others: "active"}
+
+
+def test_a_sweep_that_read_an_upload_before_it_was_finished_keeps_its_row(signed_in):
+    """An operator clears idle uploads while one of them is finished. Mutation: the row deleted whatever it is by then:
+    caught."""
+    w = signed_in
+    sid = _open(w, 1000)
+    first = []
+
+    class Late:
+        """The session of the sweep, which finishes the upload between the sweep's look at it and its deletion."""
+        def __init__(self, db):
+            self._db = db
+
+        def __getattr__(self, name):
+            return getattr(self._db, name)
+
+        def query(self, what):
+            if what is m.ReceiverUploadSession and not first:
+                first.append(_finish(w, sid))
+            return self._db.query(what)
+    db = _session(w)
+    try:
+        api._sweep_orphaned_upload_chunks(Late(db), idle_minutes=0, vault_id=w.vault)
+    finally:
+        db.close()
+    assert first and _state(w).sessions == {sid: "completed"}
+
+
 def _file_id(w):
     with w.engine.connect() as c:
         return c.execute(text("SELECT id FROM files WHERE vault_id = :i"), {"i": w.vault}).scalar_one()
@@ -249,14 +374,22 @@ def test_an_upload_cancelled_while_its_finish_runs_stores_no_file(signed_in, mon
     assert (after.sizes, after.sessions, after.blobs) == ([], {sid: "cancelled"}, set()), after
 
 
-def test_a_finished_upload_is_not_there_to_cancel_and_its_file_stays(signed_in):
+def test_a_cancel_of_a_finished_upload_is_told_of_its_file_which_stays(signed_in):
+    """It was told the upload is not there, which the page shows as cancelled. Once the file is deleted there is nothing
+    to tell of."""
     w = signed_in
     sid = _open(w, 1000)
-    _finish(w, sid)
+    first = _finish(w, sid)
     with pytest.raises(api.HTTPException) as answer:
         _cancel(w, sid)
     after = _state(w)
-    assert answer.value.status_code == 404 and (after.sizes, after.sessions) == ([1000], {sid: "completed"})
+    assert answer.value.status_code == 409 and (after.sizes, after.sessions) == ([1000], {sid: "completed"})
+    assert (answer.value.detail["code"], answer.value.detail["file_id"]) == ("already_stored", first["id"])
+    with w.engine.begin() as c:
+        c.execute(text("DELETE FROM files WHERE id = :i"), {"i": first["id"]})
+    with pytest.raises(api.HTTPException) as answer:
+        _cancel(w, sid)
+    assert answer.value.status_code == 404
 
 
 @pytest.mark.parametrize("where", ["while its file is written", "while its row is written"])

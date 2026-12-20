@@ -235,9 +235,11 @@ def test_chunked_session_row_holds_no_name_after_complete(admin, temp_vault):
     again = admin.post(f"/vaults/{vid}/uploads/{sid}/complete")
     assert (again.status_code, again.json()["id"], again.json().get("already_completed")) == (
         200, done.json()["id"], True), again.text
-    assert admin.get(f"/vaults/{vid}/uploads").json() is not None
-    # And it is no upload any more: nothing to cancel, nothing to continue.
-    assert admin.delete(f"/vaults/{vid}/uploads/{sid}").status_code == 404
+    # And it is no upload any more: nothing to continue, and a cancel is told of the file.
+    listed = admin.get(f"/vaults/{vid}/uploads")
+    assert listed.status_code == 200 and sid not in listed.text, listed.text
+    late = admin.delete(f"/vaults/{vid}/uploads/{sid}")
+    assert (late.status_code, late.json()["detail"]["file_id"]) == (409, done.json()["id"]), late.text
     assert admin.get(f"/vaults/{vid}/files/{done.json()['id']}").status_code == 200
 
 

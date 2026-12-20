@@ -124,7 +124,7 @@ const API_BASE = '';
 const ZK_RESUME_MAX_FRAMES = 16384;
 const state = { currentVault: null };
 const log = [];                                  // requests AND toasts, in the order they happened
-const server = { refuse: new Set(), unreachable: new Set(), stalled: new Set(), onGet: null,
+const server = { refuse: new Set(), stored: new Set(), conflict: new Set(), unreachable: new Set(), stalled: new Set(), onGet: null,
     park: new Set(), parked: new Map(), puts: [], held: null, onInit: null, completes: [] };
 const calls = () => log.filter(e => !e.startsWith('toast'));
 const toasts = () => log.filter(e => e.startsWith('toast'));
@@ -146,6 +146,9 @@ const _fetch = async (url, opts) => {
         if (server.unreachable.has(sess)) throw new Error('network');
         if (server.stalled.has(sess)) return new Promise(() => {});      // never answers
         if (server.park.has(sess)) return new Promise(res => server.parked.set(sess, res));  // answered by hand
+        if (server.stored.has(sess)) return { ok: false, status: 409,
+            json: async () => ({ detail: { code: 'already_stored', file_id: 'F' } }) };
+        if (server.conflict.has(sess)) return { ok: false, status: 409, json: async () => ({ detail: 'busy' }) };
         return server.refuse.has(sess) ? { ok: false, status: 500 } : { ok: true, status: 204 };
     }
     if (method === 'GET') {
@@ -192,7 +195,7 @@ const SHOWN = { sessions: ['old-sess', 'a-sess', 'w-sess', 's1', 's2', 's3'], it
 const chose = (deleteId) => ({ deleteId: deleteId || null, known: SHOWN });
 const ours = (extra) => sent('o', 'new-sess', { order: 2, replaces: chose(), ...extra });
 const fresh = (...its) => { log.length = 0; records.length = 0; timers.length = 0; um._landed = []; um._aborts = new Set(); um.seq = 100;
-    server.refuse = new Set(); server.unreachable = new Set(); server.stalled = new Set(); server.onGet = null;
+    server.refuse = new Set(); server.stored = new Set(); server.conflict = new Set(); server.unreachable = new Set(); server.stalled = new Set(); server.onGet = null;
     server.park = new Set(); server.parked = new Map(); server.puts = []; server.held = null;
     server.onInit = null; server.completes = []; server.onRequest = null; signals.length = 0; server.getFails = false;
     um.items = new Map(its.map(it => [it.id, it])); };
@@ -208,7 +211,7 @@ const out = {};
 """
 
 LIFTED = ("async _run(id) {", "async _serverHoldsAll(it) {", "async _fireReplacement(it) {",
-          "async _dropReplacement(it, message) {", "async cancel(id, forReplacement) {",
+          "async _dropReplacement(it, message) {", "async _endedBy(r) {", "async cancel(id, forReplacement) {",
           "_nameKeys(it) {", "_sameName(a, b) {", "_samePlace(a, b) {", "_holdsName(o) {",
           "_sameNameRows(probe) {", "_earlier(o, it) {", "_liveRivals(it) {",
           "_noteLanded(it, epoch) {", "_landedSince(it) {",
@@ -1228,6 +1231,30 @@ def test_a_refused_cancel_leaves_a_row_that_is_waiting_for_its_file_as_it_was():
         assert r["records"] == []
 
 
+def test_a_cancel_that_comes_after_the_finish_shows_the_upload_as_stored():
+    # The server answered "not there" and the row went as cancelled while its file was in the vault.
+    out = _serve("""
+    const asked = async (key, set, it, by) => {
+        fresh(it); server[set].add(it.sessionId);
+        out[key] = { answer: await um.cancel(it.id, by), row: row(it.id), log: log.slice(), records: records.slice(), landed: um._landed.length };
+        flush(); out[key].after = row(it.id);
+    };
+    await asked('mine', 'stored', sent('w', 'w-sess', { isZk: true }));
+    await asked('bySibling', 'stored', sent('w', 'w-sess', {}), true);
+    await asked('otherConflict', 'conflict', sent('w', 'w-sess', {}));
+    """)
+    mine, sibling, other = out["mine"], out["bySibling"], out["otherConflict"]
+    # (mutation: 'stored' taken for cancelled -> red.)
+    assert mine["answer"] is True and mine["row"]["status"] == "done" and mine["after"] is None, mine
+    assert mine["log"] == ["DELETE /vaults/V/uploads/w-sess",
+                           'toast info "X" had already finished uploading. Its file is in the vault.'], mine
+    assert mine["records"] == ["w-sess"] and mine["landed"] == 1, mine
+    # For a newer upload of its name: the same row, without a message about a cancel nobody made.
+    assert sibling["answer"] is True and sibling["row"]["status"] == "done" and len(sibling["log"]) == 1, sibling
+    # (mutation: any 409 taken for stored -> red.)
+    assert other["answer"] is False and other["row"]["status"] == "error" and other["landed"] == 0, other
+
+
 def _code(js: str, head: str) -> str:
     return strip_comments(_method(js, head))
 
@@ -1240,7 +1267,7 @@ def test_the_source_half_on_code_only():
     assert manager.count("    _landed: [],\n") == 1 and "_landed: new Set()" not in manager
     assert "_landed = new Set()" not in js[js.index("const uploadManager = {"):js.index("    _vaultHeaders(vaultId) {")]
     cancel = _code(js, "async cancel(id, forReplacement) {")
-    assert cancel.count("gone = r.ok || r.status === 404;") == 1
+    assert cancel.count("gone = await this._endedBy(r);") == 1
     assert "if (!gone) {" in cancel and cancel.index("if (!gone) {") < cancel.index("this.items.delete(id);")
     assert cancel.index("return false;") < cancel.index("await zkUploadStore.delete(it.sessionId);")
     fire = _code(js, "async _fireReplacement(it) {")

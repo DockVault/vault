@@ -49,6 +49,8 @@ STEPS = [
     (API, "_complete_chunked_upload", "_assemble", ON_SESSION),
     (API, "_complete_chunked_upload", "_record", ON_SESSION),
     (API, "_complete_chunked_upload", "vault_service._remove_blobs", ON_SESSION),
+    (API, "_complete_chunked_upload", "fail_chunk_session", ON_SESSION),
+    (API, "cancel_chunked_upload", "_upload_row", ON_SESSION),
     (API, "upload_file", "vault_service.upload_file_streaming", ON_SESSION),
     (API, "upload_file", "ctx.write_chunk", PLAIN),
     (API, "upload_file", "ctx.sync_written", PLAIN),

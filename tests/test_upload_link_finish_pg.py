@@ -271,7 +271,7 @@ def test_two_finishes_of_one_upload_at_once_store_one_file_and_count_one(world, 
         return original(service, *args, **kwargs)
     with monkeypatch.context() as hold:
         hold.setattr(vs.VaultService, "finalize_streaming_upload", held)
-        both = [threading.Thread(target=lambda: out.append(_finish(world, link, a)[0])) for _ in range(2)]
+        both = [threading.Thread(target=lambda: out.append(_finish(world, link, a))) for _ in range(2)]
         for thread in both:
             thread.start()
         assert reached.acquire(timeout=60) and reached.acquire(timeout=60)
@@ -279,8 +279,10 @@ def test_two_finishes_of_one_upload_at_once_store_one_file_and_count_one(world, 
         for thread in both:
             thread.join(60)
     after = _state(world, link)
-    assert len(out) == 2 and "ok" in out and set(out) <= {"ok", 404, 409}, out
-    assert out.count("ok") == 1 and (after.sizes, after.count, after.reserved, after.bound) == ([1000], 1, 5000, {b}), (
+    # The second is told so in words for the person at the link, not in the server's.
+    assert sorted(str(status) for status, _ in out) == ["409", "ok"], out
+    assert dict(out)[409] == "This upload has already ended.", out
+    assert (after.sizes, after.count, after.reserved, after.bound) == ([1000], 1, 5000, {b}), (
         out, after)
     assert after.blobs == after.paths, (after.blobs, after.paths)
 

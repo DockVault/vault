@@ -39,6 +39,9 @@ class _FakeDB:
         self.committed = False
         self.rolled_back = False
 
+    def refresh(self, row, with_for_update=False):
+        assert with_for_update, "read again without its lock"
+
     def commit(self):
         if self._fail_commit:
             raise RuntimeError("commit boom")
@@ -82,6 +85,15 @@ def test_it_tolerates_a_missing_chunk_dir(tmp_path):
     assert session.status == "failed"
     assert session.filename is None and session.mime_type is None
     assert db.committed
+
+
+@pytest.mark.parametrize("ended", ["completed", "cancelled"])
+def test_an_upload_ended_meanwhile_keeps_its_state(tmp_path, ended):
+    """Its row, read again under its lock, says another finish stored the file, or that it was cancelled."""
+    sdir, session, db = _sdir_with_chunks(tmp_path), _FakeSession(), _FakeDB()
+    db.refresh = lambda row, with_for_update=False: setattr(row, "status", ended)
+    fail_chunk_session(db, session, sdir, RuntimeError("its parts are gone"))
+    assert (session.status, session.error_message, db.committed, db.rolled_back) == (ended, None, False, True)
 
 
 def test_a_failed_commit_still_clears_the_chunks(tmp_path):
@@ -131,6 +143,9 @@ def _complete_upload_handlers():
         name = ast.unparse(h.type) if h.type is not None else "bare"
         calls = {c.func.id for c in ast.walk(h)
                  if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)}
+        # What it hands to the lane beside the event loop runs too.
+        calls |= {c.args[1].id for c in ast.walk(h) if isinstance(c, ast.Call)
+                  and ast.unparse(c.func) == "off_loop.run_to_end_on_session" and isinstance(c.args[1], ast.Name)}
         handlers[name] = calls
     return handlers
 

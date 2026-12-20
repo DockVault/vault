@@ -22614,7 +22614,7 @@ const uploadManager = {
         try {
             const r = await this._send(it, `${API_BASE}/vaults/${it.vaultId}/uploads/${it.sessionId}`,
                 { method: 'DELETE', headers: this._vaultHeaders(it.vaultId) });
-            gone = r.ok || r.status === 404;
+            gone = !!(await this._endedBy(r));
         } catch (_) { gone = false; }
         if (!gone) {
             it.cancelled = false;
@@ -23181,6 +23181,15 @@ const uploadManager = {
         this._start(it);
     },
 
+    // What the server's answer to a cancel says became of the upload: 'cancelled' (or no longer there), 'stored' (a
+    // finish came first, and its file is in the vault), or '' where the cancel is not confirmed.
+    async _endedBy(r) {
+        if (r.ok || r.status === 404) return 'cancelled';   // already gone is gone
+        if (r.status !== 409) return '';
+        const said = await r.json().catch(() => null);
+        return said && said.detail && said.detail.code === 'already_stored' ? 'stored' : '';
+    },
+
     // Cancel an upload. Resolves TRUE only when it is really gone: there was no server session,
     // or the server confirmed the delete (or no longer had it). The answer used to be discarded --
     // the DELETE's status was never read -- so a refused cancel looked like a cancel: the row
@@ -23204,13 +23213,13 @@ const uploadManager = {
             // so it went on showing the Resume it had before, a button that did nothing, for as
             // long as the request took.
             this.render();
-            let gone = false;
+            let gone = '';
             try {
                 const r = await this._send(it, `${API_BASE}/vaults/${it.vaultId}/uploads/${it.sessionId}`, {
                     method: 'DELETE', headers: this._vaultHeaders(it.vaultId),
                 }, onBehalfOf);
-                gone = r.ok || r.status === 404;   // already gone is gone
-            } catch (_) { gone = false; }
+                gone = await this._endedBy(r);
+            } catch (_) { gone = ''; }
             if (!gone) {
                 // The server still holds the session, so the row stays -- with its saved record,
                 // which is still what could continue it -- and says so, where it can be retried.
@@ -23239,6 +23248,16 @@ const uploadManager = {
                 return false;
             }
             if (it.isZk) await zkUploadStore.delete(it.sessionId);  // drop the saved record
+            if (gone === 'stored') {
+                // The finish came first. The row says what happened, as any finished upload's does, and goes.
+                if (it.status !== 'done') this._noteLanded(it);
+                it.status = 'done';
+                this.render();
+                if (!forReplacement) this._say(it, () => showInfo(`"${it.fileName}" had already finished uploading. Its file is in the vault.`));
+                if (state.currentVault && state.currentVault.id === it.vaultId) await loadVaultFiles();
+                setTimeout(() => { this.items.delete(id); this.render(); }, 4000);
+                return true;
+            }
         }
         this.items.delete(id);
         this.render();

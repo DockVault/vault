@@ -21,12 +21,19 @@ def fail_chunk_session(db, session, sdir, error):
 
     Not used for a permission denial -- a 403 is not a corrupt upload, so it is retained for the TTL
     cleanup rather than force-failed here.
+
+    The row is locked and read again first: an upload another finish completed meanwhile, or that was cancelled, keeps
+    its state, and its chunks are removed by whoever ended it.
     """
-    session.status = 'failed'
-    session.error_message = str(error)[:500]
-    session.filename = None
-    session.mime_type = None
     try:
+        db.refresh(session, with_for_update=True)
+        if session.status != 'active':
+            db.rollback()
+            return
+        session.status = 'failed'
+        session.error_message = str(error)[:500]
+        session.filename = None
+        session.mime_type = None
         db.commit()
     except Exception:  # noqa: BLE001 — best-effort; the on-disk chunks are cleared regardless
         db.rollback()

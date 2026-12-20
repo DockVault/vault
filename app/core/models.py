@@ -3336,6 +3336,8 @@ class ChunkedUploadSession(Base):
         Index('idx_chunked_upload_vault', 'vault_id'),
         Index('idx_chunked_upload_user', 'user_id'),
         Index('idx_chunked_upload_status', 'status', 'expires_at'),
+        # A file's deletion looks for the upload that stored it.
+        Index('idx_chunked_upload_file', 'file_id', postgresql_where=text('file_id IS NOT NULL')),
     )
 
 
