@@ -35,6 +35,7 @@ from app.core.models import (AdminGrant, AuditLog, AuditorGrant, ComplianceCase,
                              ComplianceCaseVault, CredentialChange, DataRequirement, LegalHoldVault, RoleEnum,
                              SecondFactorEnrollment, User, Vault)
 from app.core.models import ChatConversation, ComplianceCaseChat, ComplianceCaseScope, Room  # noqa: E402
+from app.core.models import ComplianceCaseRoom, RoomMember  # noqa: E402
 from app.core.security import seal_case_field  # noqa: E402
 
 pytestmark = pytest.mark.unit
@@ -50,7 +51,8 @@ def db():
         for model in (User, AdminGrant, CredentialChange, AuditLog, AuditorGrant, SecondFactorEnrollment,
                       ComplianceCase, ComplianceCasePerson, ComplianceCaseVault, DataRequirement, LegalHoldVault,
                       Room, ChatConversation, Vault,     # a vault may belong to a secure room or its channel
-                      ComplianceCaseScope, ComplianceCaseChat):     # a case may cover chats
+                      ComplianceCaseScope, ComplianceCaseChat,      # a case may cover chats
+                      ComplianceCaseRoom, RoomMember):              # and keep a room through someone in it
             table = model.__table__.to_metadata(copies)
             for column in table.columns:
                 if column.server_default is not None and "now()" in str(getattr(column.server_default, "arg", "")):
