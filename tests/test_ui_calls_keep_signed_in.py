@@ -15,7 +15,9 @@ point comes at once; the renewal itself is the server's own.
     over the call says when the sign-in ends and why, and the call carries on; a few seconds before the session's own
     end the call is ended while the token still works (the vault takes the end, and the other side closes at once,
     though every request of the session is refused from the end on); at the end the tab is signed out with that
-    reason on its sign-in screen.
+    reason on its sign-in screen. Another tab of the same session, out of the call, its dialog open at the same
+    warning point, is told: its dialog closes and does not come back, and at the end its sign-in screen gives the
+    same reason.
 """
 import re
 import time
@@ -25,7 +27,7 @@ import requests
 from playwright.sync_api import Page, expect
 
 from conftest import ApiClient, BASE_URL, unique
-from _ui_hand_over import expect_reason, mark_old, still_old, wait_replaced
+from _ui_hand_over import expect_reason, mark_old, still_old, tour_check_answered, wait_replaced
 from test_api_calls import calls_on  # noqa: F401 -- calls are off until an administrator turns them on
 from test_api_group_calls import group_calls_on  # noqa: F401 -- and group calls, besides
 from test_ui_calls import _connected, _conversation, _open_conversation, _page, media_browser, pair  # noqa: F401
@@ -139,21 +141,38 @@ def test_a_call_that_only_rings_opens_the_warning_on_both_sides(media_browser, p
 def test_a_refusal_in_a_call_lets_the_call_carry_on_to_the_sessions_end(media_browser, pair):
     a, b, errors = _call(media_browser, pair)
     old = _stored(a)
+    # A second tab of ada's, on the same session, out of the call.
+    a2 = a.context.new_page()
+    with tour_check_answered(a2):
+        a2.goto("/")
+        expect(a2.locator("#dashboard-screen")).to_be_visible(timeout=15000)
+    assert _stored(a2) == old
     # The vault refuses the renewal: the sign-in has gone on as long as it allows (a limit a test cannot reach).
     a.route(f"**{EXTEND}", lambda route: route.fulfill(
         status=403, content_type="application/json", body='{"detail": "' + LIMIT + '"}'))
-    mark_old(a)
-    a.evaluate(WATCH)
-    a.evaluate(WARN)
+    for p in (a, a2):
+        mark_old(p)
+        p.evaluate(WATCH)
+    # One end for both tabs, as the same session has. The second tab's dialog opens at the warning point; then the
+    # tab in the call reaches it.
+    end = a.evaluate("() => Date.now() + 60500")
+    a2.evaluate("t => SessionWatch.armAt(t)", end)
+    expect(a2.locator("#session-expiry-modal.active")).to_be_visible(timeout=10000)
+    a.evaluate("t => SessionWatch.armAt(t)", end)
     # A notice over the call, not a dialog, says when the sign-in ends and why.
     notice = a.locator("#session-call-notice")
     expect(notice).to_be_visible(timeout=10000)
     expect(a.locator("#session-call-notice-text")).to_have_text(
         re.compile(r"^Your sign-in ends at \d{1,2}[:.]\d{2}[^:]*: " + re.escape(LIMIT) + "$"))
     expect(notice).to_have_attribute("role", "status")
+    # The second tab is told: its dialog closes, with no renewal of its own (it would be refused the same way).
+    expect(a2.locator("#session-expiry-modal.active")).to_have_count(0, timeout=10000)
     # No sign-out at the warning point: the call carries on, on both sides, with the token it had.
     a.wait_for_timeout(3000)
     assert a.evaluate("() => [window.__warned, window.__extends]") == [0, 1]
+    assert a2.evaluate("() => [window.__warned, window.__extends]") == [1, 0]
+    expect(a2.locator("#session-call-notice")).to_be_hidden()
+    assert still_old(a2)
     expect(a.locator("#session-expiry-modal.active")).to_have_count(0)
     assert still_old(a) and _stored(a) == old and _me(old) == 200
     assert a.evaluate("() => window.Calls.connected() && window.Calls._state.call.pc.connectionState") == "connected"
@@ -172,7 +191,8 @@ def test_a_refusal_in_a_call_lets_the_call_carry_on_to_the_sessions_end(media_br
         else:
             route.continue_()
 
-    a.route("**/users/me", refused_from_the_end)
+    for p in (a, a2):
+        p.route("**/users/me", refused_from_the_end)
     a.route("**/chat/calls/*/end", refused_from_the_end)
     # The call is ended a few seconds before the end, while the token still works: the vault takes it, and bob's side
     # closes at once rather than waiting for the call to go silent.
@@ -183,9 +203,11 @@ def test_a_refusal_in_a_call_lets_the_call_carry_on_to_the_sessions_end(media_br
     expect(b.locator(".call-stage")).to_have_count(0, timeout=5000)
     expect(notice).to_be_hidden()
     assert still_old(a)
-    wait_replaced(a, timeout=20000)
-    # At the end, signed out with the vault's reason, not as a session nobody chose to keep.
-    expect_reason(a, LIMIT)
+    # At the end, both tabs signed out with the vault's reason, not as a session nobody chose to keep, nor as one
+    # signed out in another tab; the second tab never offered to stay again.
+    for p in (a, a2):
+        wait_replaced(p, timeout=20000)
+        expect_reason(p, LIMIT)
 
 
 @pytest.fixture

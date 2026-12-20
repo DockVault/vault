@@ -249,6 +249,56 @@ out({{ firstShown, tries, shown: shown(), extends: extends_(), renewed: authToke
     assert {k: out[k] for k in want} == want, out
 
 
+def test_a_refusal_in_a_call_is_told_to_the_other_tabs_which_then_offer_no_stay():
+    """The tab in the call tells the other tabs of the session (the vault's sentence with it). Another tab, not in a
+    call, its dialog open at the same warning point: told, the dialog closes and does not open again; the session's
+    end is armed, and there it signs out with the vault's sentence. Told of the sign-out of another tab at the end,
+    a tab says that sentence too."""
+    out = _run(f"""
+const told = [];
+globalThis._tellOtherTabsRefused = (token, sentence) => told.push([token === mine, sentence]);
+window.Calls = spy('Calls', calls(true, true));
+route = () => Promise.resolve(answer(403, {{ detail: {LIMIT!r} }}));
+await atWarning();
+const inTheCall = {{ told: told.slice(), shown: shown() }};
+// The other tab: out of a call, its dialog open at the warning point.
+SessionWatch.disarm(); told.length = 0; sent.length = 0;
+window.Calls = spy('Calls', calls(false, false));
+await atWarning();
+const before = shown();
+const took = SessionWatch.toldRefused({LIMIT!r});
+await settle();
+const after = {{ took, shown: shown(), notice: !elementFor('session-call-notice').hidden, told: told.length,
+                 extends: extends_(), ends: timers.filter((t) => t.ms > 57000 && t.ms <= 61000).length }};
+// Armed again for the same end (a reading of the server's clock): the warning point opens nothing.
+SessionWatch.armAt(Date.now() + 61000);
+const warning = timers.filter((t) => t.ms > 500 && t.ms <= 1000);
+warning.forEach((t) => t.fn());
+await settle();
+const rearmed = {{ shown: shown(), extends: extends_(),
+                   ends: timers.filter((t) => t.ms > 57000 && t.ms <= 61000).length }};
+const early = SessionWatch.refusalFor(mine);
+const realNow = Date.now;
+Date.now = () => realNow() + 58000;
+const late = SessionWatch.refusalFor(mine);
+const others = SessionWatch.refusalFor('another token');
+// The end: the vault refuses the token that ran out.
+Date.now = () => realNow() + 61500;
+route = () => Promise.resolve(answer(401, {{ detail: 'Invalid authentication credentials' }}));
+const end = timers.filter((t) => t.ms > 57000 && t.ms <= 61000)[0];
+timers.length = 0;
+if (end) end.fn();
+await settle();
+out({{ inTheCall, before, after, rearmed, early, late, others, logouts, note: note() }});
+""")
+    assert out["inTheCall"] == {"told": [[True, LIMIT]], "shown": False}, out["inTheCall"]
+    assert out["before"] is True
+    assert out["after"] == {"took": True, "shown": False, "notice": False, "told": 0, "extends": 0, "ends": 1}, out
+    assert out["rearmed"] == {"shown": False, "extends": 0, "ends": 1}, out["rearmed"]
+    assert [out["early"], out["late"], out["others"]] == ["", LIMIT, ""], out
+    assert [out["logouts"], out["note"]] == [1, LIMIT], out
+
+
 def test_a_renewal_in_a_call_that_never_answers_is_given_up_and_the_end_still_comes():
     """The renewal's request stalls (a held answer, a stream that never ends): the session's end is armed before it
     goes, and the request is given up after 15 s as one that failed, so it is tried again."""

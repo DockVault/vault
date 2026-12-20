@@ -207,6 +207,9 @@
     }
 
     function warn() {
+        // A renewal of this token was refused by a rule of the sign-in, in this tab or another (refused): "Stay
+        // signed in" would be refused the same way, so the session runs to its end with no dialog.
+        if (refusal && refusal.token === authToken) { armEnd(); return; }
         if (!temporary && inCall()) stay({ quiet: true });
         else show();
     }
@@ -234,18 +237,47 @@
     // not as one that nobody chose to keep. A refusal of the account itself (locked, made inactive) signs out at once,
     // in a call or not.
     function callRefused(token, sentence) {
+        refused(token, sentence, true);
+        // The other tabs of this session are told (static/js/app.js, the sign-out channel), with the sentence.
+        if (typeof _tellOtherTabsRefused === 'function') _tellOtherTabsRefused(token, sentence);
+    }
+
+    // Another tab of this session had its renewal refused by a rule of the sign-in (static/js/app.js, the sign-out
+    // channel, which passes on only a sentence it knows for such a rule): this tab's own "Stay signed in" would be
+    // refused the same way, so its dialog closes, or never opens, and the session runs to its end, where the
+    // warning's own check signs out with the vault's sentence, as in the tab that was refused.
+    function toldRefused(sentence) {
+        if (!authToken || !deadline || temporary || typeof sentence !== 'string' || !sentence) return false;
+        refused(authToken, sentence, inCall());
+        return true;
+    }
+
+    // The renewal of `token` refused by a rule of the sign-in: no warning or dialog any more, the session's end armed,
+    // and the call this tab is in ended just before it; `notice`: a notice over that call says when and why.
+    function refused(token, sentence, notice) {
         refusal = { token, sentence };
-        if (deadline) {
+        if (timer) clearTimeout(timer);
+        if (ticker) clearInterval(ticker);
+        timer = ticker = null;
+        hide();
+        if (!deadline) return;
+        if (notice) {
             let at = '';
             try {
                 at = new Date(deadline).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
             } catch (_) {}
             showCallNotice(at ? `Your sign-in ends at ${at}: ${sentence}` : sentence);
-            armEnd();
-            if (hangUpTimer) clearTimeout(hangUpTimer);
-            hangUpTimer = setTimeout(() => hangUpBeforeTheEnd(token),
-                                     Math.max(0, deadline - Date.now() - HANG_UP_BEFORE_MS));
         }
+        armEnd();
+        if (hangUpTimer) clearTimeout(hangUpTimer);
+        hangUpTimer = setTimeout(() => hangUpBeforeTheEnd(token),
+                                 Math.max(0, deadline - Date.now() - HANG_UP_BEFORE_MS));
+    }
+
+    // The vault's sentence for the session of `token` as it ends, when a renewal of it was refused by a rule of the
+    // sign-in (refused): told by another tab that it signed the session out at its end, this tab says the same.
+    function refusalFor(token) {
+        return refusal && token && refusal.token === token && endsWithin(token, 5000) ? refusal.sentence : '';
     }
 
     // A few seconds before a refused session ends, its call is ended while the token still works. Ended by the
@@ -664,7 +696,8 @@
     }
 
     window.SessionWatch = { armFromToken, armTemporary, armAt, disarm, show, remaining, adopt, forgetArrival,
-                            refusedSession, takeToldRenewal, isTemporary: () => temporary, WARN_SECONDS,
+                            refusedSession, takeToldRenewal, toldRefused, refusalFor,
+                            isTemporary: () => temporary, WARN_SECONDS,
                             // Whether the token `held` renews the sign-in of the token `sent` (renewsSignIn).
                             renews: (sent, held) => renewsSignIn(claimsOf(sent), claimsOf(held)),
                             REASONS: { ran_out: RAN_OUT, temporary_ran_out: TEMPORARY_RAN_OUT } };

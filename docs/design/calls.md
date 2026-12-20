@@ -38,15 +38,16 @@ unattended tab left in a call of one is signed out as usual. A renewal the vault
 "Stay signed in for at most", reached; a second factor now required) does not cut the person out of the call a minute
 early: a small notice over the call, not a dialog, says when the sign-in ends and the vault's reason ("Your sign-in ends
 at 14:05: ..."), the call carries on, and the session runs to its own end, where the person is signed out with that
-reason on the sign-in screen. The call itself is ended 5 s before that, while the token still works, so the vault takes
-its end and the other side closes at once (sent with the sign-out, it would carry a token that has run out). Only a
-refusal by a rule of the sign-in or of renewing it does that (the sentences the page knows for them,
-`static/js/app.js`); a refusal of the account itself (locked or made inactive by an administrator, an answer that clears
-the site's data) signs out at once, in a call or not. Any other failure (too many requests, the vault busy, no answer
-within 15 s) is tried again twice, 15 s apart; then the question opens with the vault's words. Whatever becomes of a
-renewal in a call, the session's own end stays armed. A temporary credential's sign-in is never renewed, in a call or
-not. Once the call is over, the question comes back as before; "Stay signed in" pressed outside a call and refused signs
-out at once, as it always has.
+reason on the sign-in screen. The other tabs of the session are told: none offers "Stay signed in" (its dialog closes if
+it is open), and each signs out at the end with the same reason. The call itself is ended 5 s before that, while the
+token still works, so the vault takes its end and the other side closes at once (sent with the sign-out, it would carry
+a token that has run out). Only a refusal by a rule of the sign-in or of renewing it does that (the sentences the page
+knows for them, `static/js/app.js`); a refusal of the account itself (locked or made inactive by an administrator, an
+answer that clears the site's data) signs out at once, in a call or not. Any other failure (too many requests, the vault
+busy, no answer within 15 s) is tried again twice, 15 s apart; then the question opens with the vault's words. Whatever
+becomes of a renewal in a call, the session's own end stays armed. A temporary credential's sign-in is never renewed, in
+a call or not. Once the call is over, the question comes back as before; "Stay signed in" pressed outside a call and
+refused signs out at once, as it always has.
 
 **In the conversation.** Each call leaves one line, read by both: "Call · 12 min", "Video call · 40 s", "Missed call"
 (red, for the person who missed it), "Call declined", "Call cancelled", with "Call again" or "Call back". The list of

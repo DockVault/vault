@@ -4017,6 +4017,18 @@ function _tellOtherTabsRenewed(previousToken, newToken) {
     } catch (_) {}
 }
 
+// A renewal in a call refused by a rule of the sign-in (static/js/session-watch.js, callRefused): the other tabs of
+// the session are told, with the vault's sentence, so that none offers "Stay signed in" (it would be refused the same
+// way) and each says that sentence when the session ends. The message carries the token's tail, not the token.
+function _tellOtherTabsRefused(token, sentence) {
+    try {
+        if (_signOutChannel) {
+            const told = { type: 'renewal-refused', token: _tokenTail(token), sentence: String(sentence) };
+            _signOutChannel.postMessage(told);
+        }
+    } catch (_) {}
+}
+
 // The tails of the tokens other tabs renewed this page's session into, whether this page took them or not: a tab the
 // browser froze may be told of a renewal it cannot take (the token stored is already the next sign-in's, or none),
 // and then that the renewed session was signed out. That sign-out names the renewed token, not the one this page
@@ -4047,8 +4059,21 @@ if (_signOutChannel) {
             }
             return;
         }
+        if (told.type === 'renewal-refused') {
+            // Only a tab holding that very token, and only a sentence this page knows for a rule of the sign-in: any
+            // page of this origin can post on the channel.
+            if (told.token !== _tokenTail(authToken) || typeof told.sentence !== 'string') return;
+            if (!_refusedByARenewalRule(told.sentence)) return;
+            if (window.SessionWatch && typeof SessionWatch.toldRefused === 'function') {
+                SessionWatch.toldRefused(told.sentence);
+            }
+            return;
+        }
         if (told.type !== 'signed-out') return;
-        logout(SIGN_OUT_TOLD, 'Signed out in another tab.');
+        // Signed out at its end after a renewal was refused: the vault's sentence, as in the tab that ended it.
+        const refused = window.SessionWatch && typeof SessionWatch.refusalFor === 'function'
+            ? SessionWatch.refusalFor(authToken) : '';
+        logout(SIGN_OUT_TOLD, refused || 'Signed out in another tab.');
     });
 }
 
