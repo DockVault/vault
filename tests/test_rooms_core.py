@@ -2392,6 +2392,58 @@ def test_what_cannot_be_told_counts_as_a_room_that_asks_for_the_second_factor(de
     assert plain == [None] and all(strong)
 
 
+def _members_told(sent, conv_id):
+    """Whom a "members" nudge about ``conv_id`` went to, among the frames ``sent``."""
+    return {f["event"]["owner_user_id"] for f in sent
+            if f["event"].get("chat_event") == "members" and f["event"].get("conversation_id") == str(conv_id)}
+
+
+def test_a_seat_lost_with_a_change_elsewhere_is_told_to_its_channel(deal, monkeypatch):
+    """A seat in a private channel that goes with a change outside it (someone of another side added beside an
+    overseer from outside, a removal from the room, a role, an account made external) is told to that channel once the
+    change commits: to the person who lost it, whose open page then lets the channel go, and to its people. Nothing is
+    told of a change that rolls back. Mutation: the lost seat not told: caught."""
+    import importlib
+    api = importlib.import_module("app.api.api_server")
+    w = deal
+    _add(w, w.rid, w.ada, w.olga)
+    cid = _channel(w, w.rid, w.ada, "Plans", people=[w.bob])
+    board = _channel(w, w.rid, w.ada, "Board", people=[w.bob], internal_only=True)
+    with w.factory() as db:
+        R.set_role(db, _me(db, w.ada), w.rid, w.eve, role=R.MANAGER, overseer=True)
+    assert _seat(w, cid, w.eve) == (True, 0)
+    sent = _frames(monkeypatch)
+    with w.factory() as db:
+        R.add_to_channel(db, _me(db, w.ada), w.rid, cid, [w.olga])        # another side beside eve
+    assert _seat(w, cid, w.eve) is None
+    assert _members_told(sent, cid) == {str(w.ada), str(w.bob), str(w.olga), str(w.eve)}
+    del sent[:]
+    with w.factory() as db:
+        R.remove_member(db, _me(db, w.ada), w.rid, w.olga)
+    assert str(w.olga) in _members_told(sent, cid) and _seat(w, cid, w.eve) == (True, 0)
+    del sent[:]
+    with w.factory() as db:
+        R.set_role(db, _me(db, w.ada), w.rid, w.eve, role=R.MANAGER, overseer=False)
+    assert _members_told(sent, cid) == {str(w.ada), str(w.bob), str(w.eve)}
+    assert {f["event"]["conversation_id"] for f in sent} == {str(cid)}
+    del sent[:]
+    with w.factory() as db:
+        api._set_role(db, _me(db, w.bob), m.RoleEnum.EXTERNAL, actor=_me(db, w.ada))
+        db.commit()
+    assert _seat(w, board, w.bob) is None and _members_told(sent, board) == {str(w.ada), str(w.bob)}
+    tally = _channel(w, w.rid, w.ada, "Tally")
+    with w.factory() as db:
+        R.set_role(db, _me(db, w.ada), w.rid, w.eve, role=R.MANAGER, overseer=True)
+    assert _seat(w, tally, w.eve) == (True, 0)
+    del sent[:]
+    with w.factory() as db:
+        R.membership(db, w.rid, w.eve).overseer = False
+        db.flush()
+        R._sync(db, w.rid, w.eve)
+        db.rollback()
+    assert sent == [] and _seat(w, tally, w.eve) == (True, 0)
+
+
 def test_a_deleted_channel_of_such_a_room_is_told_only_to_sessions_with_the_second_factor(deal, monkeypatch):
     """The flag is read under the room's turn, before the channel is deleted: in a room that does not ask, its
     people's sessions are told it is gone; in one that asks, only sessions with a second factor. A group call deleted

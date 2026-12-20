@@ -28,6 +28,7 @@ import uuid
 from datetime import timedelta
 from typing import NamedTuple, Optional
 
+from app.core import after_commit
 from app.core import room_settings as rs
 
 LOCK = 0x726d
@@ -932,8 +933,7 @@ def _sync(db, room_id, user_id, actor=None) -> None:
         seat = _seat(db, conv.id, user_id)
         if member is None or user is None or (conv.internal_only and is_external(user)):
             if seat is not None:
-                db.delete(seat)
-                _seat_gone(db, conv, user, actor)
+                _lose_seat(db, conv, seat, user, actor)
             continue
         if conv.channel == GENERAL:
             if seat is None:
@@ -946,8 +946,7 @@ def _sync(db, room_id, user_id, actor=None) -> None:
                 db.add(ChatMember(conversation_id=conv.id, user_id=user_id, place="member", joined_seq=0,
                                   by_role=True))
         elif seat is not None and seat.by_role:
-            db.delete(seat)
-            _seat_gone(db, conv, user, actor)
+            _lose_seat(db, conv, seat, user, actor)
     db.flush()
 
 
@@ -963,6 +962,45 @@ def _seat_gone(db, conv, user, actor) -> None:
         chat._system(db, locked, actor, "removed", targets=[user.id])
     else:
         chat._system(db, locked, user, "left")
+
+
+# A seat in a private channel that goes with a change elsewhere (a role, a removal from the room, an account made
+# external, someone of another side added to a channel) is told to the channel once the change commits, through
+# the after-commit dispatcher: the page of the person who lost it, with the channel open, asks for it, is answered
+# that there is none, and lets it go; the others' pages read its people again. General is told by the routes that
+# change the room's people, and a channel's own change by its route.
+_SEATS_LOST = "room_seats_lost"
+
+
+def _lose_seat(db, conv, seat, user, actor) -> None:
+    """``user``'s seat in ``conv`` goes: the channel is told after the commit, and has its line (_seat_gone)."""
+    if conv.channel != GENERAL:
+        after_commit.later(db, _SEATS_LOST, (str(conv.id), str(seat.user_id)))
+    db.delete(seat)
+    _seat_gone(db, conv, user, actor)
+
+
+def _tell_seats_lost(items) -> None:
+    import logging
+    from app.core import chat, database
+    from app.core.models import ChatConversation
+    lost = {}
+    for conv_id, user_id in items:
+        lost.setdefault(conv_id, []).append(user_id)
+    for conv_id, people in lost.items():
+        try:
+            with database.get_db_context() as db:
+                conv = db.get(ChatConversation, uuid.UUID(conv_id))
+                if conv is None:
+                    continue        # deleted meanwhile: its deletion told its people
+                told = dict.fromkeys([str(u) for u in chat.member_ids(db, conv.id)] + people)
+                chat.nudge(list(told), conv.id, "members", seq=conv.last_seq, db=db)
+        except Exception as exc:  # noqa: BLE001 -- the change is committed; the pages catch up by themselves
+            logging.getLogger(__name__).warning("a lost seat in a room's channel was not told: %s",
+                                                type(exc).__name__)
+
+
+after_commit.handler(_SEATS_LOST, _tell_seats_lost)
 
 
 def _sync_channel(db, room_id, conv) -> None:

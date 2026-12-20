@@ -3,7 +3,8 @@ are PostgreSQL's, not SQLite's.
 
 tests/test_rooms_core.py's tests named below, run here unchanged on a database of their own each, as the vault runs
 them: who of another side a manager from outside adds, removes and sees; the invitations that go with their maker's
-place; which channels an overseer from outside reads. tests/test_rooms_core.py holds them and the rest offline. Run:
+place; which channels an overseer from outside reads; a lost seat told to its channel after the commit, from a
+session of its own. tests/test_rooms_core.py holds them and the rest offline. Run:
 `pytest tests/test_rooms_pg.py`.
 """
 import contextlib
@@ -28,6 +29,7 @@ from test_rooms_core import deal, place  # noqa: E402,F401
 from test_rooms_core import (  # noqa: E402,F401
     test_a_manager_from_outside_adds_only_their_own_sides_people,
     test_a_private_channel_holds_its_people_and_the_rooms_admins_and_overseers,
+    test_a_seat_lost_with_a_change_elsewhere_is_told_to_its_channel,
     test_a_side_that_is_not_known_matches_no_side,
     test_an_invitation_goes_with_its_makers_place,
     test_an_invitation_whose_maker_lost_their_place_is_answered_as_withdrawn,

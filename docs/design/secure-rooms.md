@@ -173,6 +173,11 @@ second factor (for a deleted channel, read as it is deleted), and the socket pas
 shows one. A frame that does not say, or about a channel that cannot be read, is held; a session whose state is not
 known counts as one without.
 
+A seat in a private channel that goes with a change elsewhere (a role, a removal from the room, an account made
+external, someone of another side added beside an overseer from outside) is told to that channel once the change
+commits, to the person who lost it and to its people: a page with the channel open asks for it, is answered that
+there is none, and lets it go.
+
 ## 5. Channels
 
 Every room has a **General** channel everyone in it is in. Other channels are private: their people, plus the room's
