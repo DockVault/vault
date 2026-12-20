@@ -27,8 +27,9 @@ pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parent.parent
 SERVER = ROOT / "app" / "api" / "api_server.py"
+# What hashes: a password's, a code's, a passkey's first proof, and a promotion's new password nobody knows.
 HASHING = {"hash_password", "verify_password", "check_second_factor", "generate_recovery_codes",
-           "_passkey_first_proof"}
+           "_passkey_first_proof", "_take_back_password_at_promotion"}
 
 
 def _calls_on_the_loop(path):

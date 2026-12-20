@@ -709,7 +709,7 @@ async def update_user(
             from app.api.api_server import _record_admin_grant, _take_back_password_at_promotion
             _record_admin_grant(db, user, by=current_user)
             # A password someone else set is taken back, and the person sets their own (after the commit).
-            taken_back = _take_back_password_at_promotion(db, user, by=current_user)
+            taken_back = await hash_slots.off_the_loop(_take_back_password_at_promotion, db, user, by=current_user)
             admin_granted = True
         elif not is_admin_role(update_data.role) and holds_admin_role(user):
             from app.core import admin_grants
@@ -1391,7 +1391,8 @@ async def change_user_role(
         from app.api.api_server import _record_admin_grant, _take_back_password_at_promotion
         _record_admin_grant(db, target_user, by=current_user)
         # A password someone else set is taken back, and the person sets their own (after the commit).
-        taken_back = _take_back_password_at_promotion(db, target_user, by=current_user)
+        taken_back = await hash_slots.off_the_loop(_take_back_password_at_promotion, db, target_user,
+                                                   by=current_user)
     elif is_admin_role(old_role):
         from app.core import admin_grants
         admin_grants.forget(db, target_user.id)

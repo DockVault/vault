@@ -15581,7 +15581,7 @@ async def update_user(
             # rule; a demotion drops the record (app/core/admin_grants.py).
             if is_admin_role(user_update.role) and not holds_admin_role(user):
                 _record_admin_grant(db, user, by=current_user)        # refuses an SSO-only account (409)
-                taken_back = _take_back_password_at_promotion(db, user, by=current_user)
+                taken_back = await _hash_off_the_loop(_take_back_password_at_promotion, db, user, by=current_user)
                 admin_granted = True
             elif not is_admin_role(user_update.role) and holds_admin_role(user):
                 from app.core import admin_grants as _grants
