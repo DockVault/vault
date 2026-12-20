@@ -9,6 +9,7 @@ no longer reads it), and the case's dates, by when a message was written (app/co
 """
 from __future__ import annotations
 
+import json
 import random
 import time
 import uuid
@@ -224,22 +225,66 @@ def cases_telling(db, user_id) -> list:
 
 def _places(db, whose: dict) -> list:
     """(conversation, through, through id, from, to) of every part of a conversation ``whose`` chats are, now. A group
-    a person left is covered from their first message in it to their last: their place in it is no longer known."""
+    a person left is covered for each time they were in it, from when they joined to when they left (_stints)."""
     from sqlalchemy import func
     from app.core.models import ChatConversation, ChatMember, ChatMessage
     out = []
-    for person in whose[PERSON]:
+    people = list(whose[PERSON])
+    stints = _stints(db, people) if people else {}
+    for person in people:
         mine = [(conv, joined) for conv, joined in db.query(ChatMember.conversation_id, ChatMember.joined_seq)
                 .filter(ChatMember.user_id == person)]
         out += [(conv, PERSON, person, int(joined or 0), None) for conv, joined in mine]
+        still = {conv for conv, _joined in mine}
+        found = {conv: parts for conv, parts in stints.get(str(person), {}).items() if conv not in still}
+        out += [(conv, PERSON, person, first, last) for conv, parts in found.items() for first, last in parts]
+        # A room's channel a person lost their seat in by a change of role has no line saying so: there, as before,
+        # from their first message in it to their last.
         left = (db.query(ChatMessage.conversation_id, func.min(ChatMessage.seq), func.max(ChatMessage.seq))
                 .filter(ChatMessage.sender_id == person, ChatMessage.kind == "text")
                 .group_by(ChatMessage.conversation_id))
-        still = {conv for conv, _joined in mine}
-        out += [(conv, PERSON, person, int(first) - 1, int(last)) for conv, first, last in left if conv not in still]
+        out += [(conv, PERSON, person, int(first) - 1, int(last)) for conv, first, last in left
+                if conv not in still and conv not in found]
     for room in whose[ROOM]:
         out += [(conv, ROOM, room, 0, None) for (conv,) in db.query(ChatConversation.id)
                 .filter(ChatConversation.room_id == room)]
+    return out
+
+
+def _stints(db, people) -> dict:
+    """{person id (str): {conversation: [(from, to), ...]}}: each time each of ``people`` was in a group (or a room's
+    channel), read from the lines the server writes there (app/core/chat.py _system). A time in it starts at the line
+    that added them (so the messages after it), or at the group's start for someone in it from when it was made (no
+    line adds them); it ends at the line saying they left or were removed. A person who only read is covered as one
+    who wrote. A time with no line ending it is the person's present place, which their membership gives (_places).
+    Every group's lines are read once for all ``people``."""
+    from app.core import chat
+    from app.core.models import ChatConversation, ChatMessage
+    wanted = {str(p) for p in people}
+    rows = (db.query(ChatMessage.id, ChatMessage.conversation_id, ChatMessage.seq, ChatMessage.enc_body)
+            .join(ChatConversation, ChatConversation.id == ChatMessage.conversation_id)
+            .filter(ChatConversation.kind == chat.GROUP, ChatMessage.kind == "system")
+            .order_by(ChatMessage.conversation_id, ChatMessage.seq))
+    out: dict = {}
+    since: dict = {}                       # (person, conversation) -> where their present time in it starts
+    for mid, conv, seq, enc in rows.yield_per(1000):
+        raw = chat.unseal(mid, enc, "body")
+        try:
+            body = json.loads(raw) if raw else None
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            continue
+        event, actor = body.get("event"), str(body.get("actor"))
+        targets = {str(t.get("id") if isinstance(t, dict) else t) for t in body.get("targets") or []}
+        for person in wanted & (targets | {actor}):
+            key = (person, conv)
+            if event == "added" and person in targets:
+                since.setdefault(key, int(seq) - 1)
+            elif (event == "left" and person == actor) or (event == "removed" and person in targets):
+                out.setdefault(person, {}).setdefault(conv, []).append((since.pop(key, 0), int(seq)))
+            else:
+                since.setdefault(key, 0)   # they act in it, so they were in it from its start
     return out
 
 

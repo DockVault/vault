@@ -206,6 +206,33 @@ def test_the_approval_writes_each_part_a_person_was_in_and_every_channel_of_a_ro
     assert cch.cover(db, case) == 4 and db.query(m.ComplianceCaseChat).count() == 4      # again: nothing twice
 
 
+def test_a_group_left_is_covered_from_each_join_to_each_leave_whether_they_wrote_or_only_read(db, people):  # noqa: F811
+    """A group a person is no longer in is covered for each time they were in it: from the line that added them, or
+    from the group's start for someone in it from when it was made, to the line saying they left or were removed.
+    Someone who only read is covered as one who wrote; what was said before they came and after they went is not."""
+    team = _talk(db, people.otto)                   # olga is added, only reads, leaves, comes back, and is removed
+    chat._system(db, team, people.otto, "created", title="Deal team")
+    _say(db, team, people.otto, "before olga")
+    added = chat._system(db, team, people.otto, "added", targets=[people.olga.id])
+    _say(db, team, people.otto, "while she reads")
+    gone = chat._system(db, team, people.olga, "left")
+    _say(db, team, people.otto, "after she left")
+    back = chat._system(db, team, people.otto, "added", targets=[people.olga.id])
+    _say(db, team, people.olga, "back again")
+    out = chat._system(db, team, people.otto, "removed", targets=[people.olga.id])
+    _say(db, team, people.otto, "after she was removed")
+    kickoff = _talk(db, people.otto, people.olga)   # she was in it from its start, and was removed without a word
+    chat._system(db, kickoff, people.otto, "created", title="Kickoff")
+    _say(db, kickoff, people.otto, "welcome")
+    ended = chat._system(db, kickoff, people.otto, "removed", targets=[people.olga.id])
+    _say(db, kickoff, people.otto, "after she was removed")
+    db.query(m.ChatMember).filter_by(conversation_id=kickoff.id, user_id=people.olga.id).delete()
+    db.commit()
+    case = _approve(db, _ask(db, people.uma, _chats(people.olga) + _vaults(people.v1)), people.carl)
+    rows = {(r.conversation_id, r.from_seq, r.to_seq) for r in db.query(m.ComplianceCaseChat).filter_by(case_id=case.id)}
+    assert rows == {(team.id, added.seq - 1, gone.seq), (team.id, back.seq - 1, out.seq), (kickoff.id, 0, ended.seq)}
+
+
 # --------------------------------------------------------------------------- reading
 
 @pytest.fixture

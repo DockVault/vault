@@ -34,6 +34,12 @@ left; NULL while they are in it). Approval writes the rows. While the case's acc
 database adds the conversation a covered person joins later, and closes the range when they leave (section 3); back where
 they joined before, the same range goes on. A release that is undone adds what they joined in between.
 
+A group the person had already left when the case is approved is covered for each time they were in it, read from the
+lines the server writes in the group: from the line that added them (or from the group's start, for someone in it from
+when it was made) to the line saying they left or were removed. Someone who only read is covered as one who wrote. A
+room's channel whose seat a person lost by a change of role has no such line; there the cover runs from their first
+message in it to their last, and a channel they never wrote in is covered through the room's channels only.
+
 Joining and leaving, and the step that writes the rows, take turns (an advisory lock, shared for a join or a leave): one
 that began first is waited for and read, one that comes after finds the case approved. The step gives way to other work
 on the same conversations and asks again for some seconds; if they stay busy it is refused for now, with nothing written.
