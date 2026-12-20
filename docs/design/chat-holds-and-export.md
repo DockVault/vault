@@ -145,10 +145,12 @@ view, and hides nothing from a case.
 
 A case that covers chats and allows exports can put conversations in the archive, one or all, with files or without: under
 `chats/`, a `.json` file with everything section 4 shows, for a machine, and a `.txt` of the same conversation, for a
-person. Both are listed in the manifest with their SHA-256, as each file is. In the text a message's own lines are
-indented, so what someone wrote cannot pass for another message. A file sent in a chat is not added by its conversation:
-it is exported with the files of the vault it is in, and both name it by the same id. A file the case does not open is
-listed with its name, size and the reason it was not opened.
+person. The `.txt` is written after the `.json` and stops at the last message the `.json` carries, so a message written
+while the export runs is never in the text alone: the manifest and the record count what both carry. Both are listed in
+the manifest with their SHA-256, as each file is. In the text a message's own lines are indented, so what someone wrote
+cannot pass for another message. A file sent in a chat is not added by its conversation: it is exported with the files
+of the vault it is in, and both name it by the same id. A file the case does not open is listed with its name, size and
+the reason it was not opened.
 
 Every page written is checked against the case as reading it is: an export stops when the access ends or the conversation
 leaves the case, and is recorded as stopped. Each conversation written, whole or not, is recorded (`case_chat_exported`,

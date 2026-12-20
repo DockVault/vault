@@ -698,10 +698,10 @@ class ExportStream:
             raise Stopped(why)
         return case
 
-    def _chat_pages(self, chat: Chat) -> Iterator[List[dict]]:
+    def _chat_pages(self, chat: Chat, upto: Optional[int] = None) -> Iterator[List[dict]]:
         """The conversation's messages as the case reads them now, a page at a time, the case and what it covers
         checked before each; none when it is no longer one the case reads (listed LEFT_CASE, or MISSING when it is
-        gone)."""
+        gone). With ``upto``, none after that message (its ``seq``)."""
         cid, after = uuid.UUID(chat.id), None
         while True:
             db = self._db_factory()
@@ -718,6 +718,8 @@ class ExportStream:
                     return
                 chat.about = about
                 rows = cca.read_rows(db, case, cid, spans, now, after=after, limit=cca.PAGE_MAX)
+                if upto is not None:
+                    rows = [r for r in rows if r.seq <= upto]
                 page = cca.shown(db, case, rows, now)
             finally:
                 db.close()
@@ -727,9 +729,14 @@ class ExportStream:
             after = page[-1]["seq"]
 
     def _write_chat(self, archive, sink, chat: Chat, taken: set) -> Iterator[bytes]:
-        """The conversation's two files: every field (.json), then as text (.txt)."""
+        """The conversation's two files: every field (.json), then as text (.txt). The text is read again a page at a
+        time, and stops at the last message the .json carries: a message written in between is in neither file, so the
+        text holds no message that the manifest and the record do not count."""
+        # The last message the .json carries (its seq). Every message the case reads comes after the start of a range
+        # it covers, which is 0 or more, so 0 means none.
+        last, upto = 0, None
         for ending in ("json", "txt"):
-            pages = self._chat_pages(chat)
+            pages = self._chat_pages(chat, upto=upto)
             page = next(pages, None)
             if page is None:
                 return
@@ -753,11 +760,12 @@ class ExportStream:
                 try:
                     while page is not None:
                         for row in page:
-                            put((",\n" if count else "\n") + json.dumps(row, ensure_ascii=False) if ending == "json"
-                                else message_text(row))
+                            if ending == "json":
+                                put((",\n" if count else "\n") + json.dumps(row, ensure_ascii=False))
+                                chat.first, chat.last, last = chat.first or row["at"], row["at"], row["seq"]
+                            else:
+                                put(message_text(row))
                             count += 1
-                            chat.first = chat.first or row["at"]
-                            chat.last = row["at"]
                         yield sink.take()
                         page = next(pages, None)
                 finally:
@@ -767,6 +775,7 @@ class ExportStream:
                 if ending == "json":
                     put("\n]}\n")
             chat.sums[info.filename] = hasher.hexdigest()
+            upto = last
             yield sink.take()
         chat.status = ca.LIVE if not chat.about["deleted"] else ca.KEPT_DELETED
         self.chats_done += 1

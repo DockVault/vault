@@ -176,6 +176,30 @@ def test_an_export_stops_when_a_conversation_leaves_the_case_between_its_two_fil
     stream.close()
 
 
+def test_a_message_written_between_its_two_files_is_in_neither_and_the_counts_agree(db, people, talk, codes,
+                                                                                     monkeypatch):
+    real, reads = cca.parts, []
+
+    def parts(*args):
+        reads.append(1)
+        if len(reads) == 2:                             # the .json is written; the .txt is about to be read
+            _say(db, talk.conv, people.otto, "came while the export ran")
+        return real(*args)
+    stream = _stream(db, people, talk.case, [talk.conv])
+    monkeypatch.setattr(cca, "parts", parts)
+    archive = _archive(b"".join(stream))
+    assert len(reads) == 2 and db.query(m.ChatMessage).filter_by(conversation_id=talk.conv.id).count() == 4
+    names = sorted(n for n in archive.namelist() if n.startswith("chats/"))
+    whole, text = json.loads(archive.read(names[0])), archive.read(names[1]).decode()
+    assert "came while the export ran" not in text
+    heads = [line for line in text.splitlines() if line.startswith("[")]
+    (listed,) = _manifest(archive)["chats"]
+    (row,) = _rows(db, "case_chat_exported")
+    (end,) = _rows(db, "case_export_completed")
+    assert len(heads) == len(whole["messages"]) == listed["messages"] == row.details["messages"] == \
+        end.details["messages"] == 3
+
+
 def test_whoevers_chats_were_exported_sees_it_on_their_page_whole_or_not(db, people, talk, codes, monkeypatch):
     from app.core import owner_access as oa
     quiet = _talk(db, people.olga, people.otto)                     # nothing in it: nothing to say went out
