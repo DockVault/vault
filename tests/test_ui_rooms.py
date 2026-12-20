@@ -13,6 +13,7 @@
     the switch goes back;
   * marking someone from outside as an overseer, where the room lets in more than one company, says first what they
     will read and what they will not;
+  * with the chat off, "Add someone from this vault" asks the room's own lookup, worded by the discovery rule;
   * nothing of this writes an error to the console (but the browser's own line for a refused request).
 """
 import re
@@ -564,6 +565,56 @@ def test_marking_an_overseer_from_outside_says_first_what_they_will_read(page: P
         page.click("#confirm-modal-confirm-btn")
     expect(mark).to_be_checked()
     assert _overseer_of(ada, rid, eve_u["id"]) is True
+    assert errors == []
+
+
+@pytest.fixture
+def chat_off(admin, people):
+    """The chat turned off, as an administrator may while keeping secure rooms; put back afterwards."""
+    import time
+    key = "chat_enabled"
+    body = _ok(admin.get("/settings/managed"))
+    rows = body if isinstance(body, list) else body.get("settings", [])
+    before = next(row.get("stored") for row in rows if row.get("key") == key)
+    _ok(put_chat_setting(admin, key, False))
+    probe, _ = people("probe")
+    end = time.monotonic() + 15          # each web process reads a changed setting within its refresh interval
+    while probe.get("/chat/people", params={"q": "zz"}).status_code != 403 and time.monotonic() < end:
+        time.sleep(0.5)
+    assert probe.get("/chat/people", params={"q": "zz"}).status_code == 403, "the chat is still on"
+    yield
+    put_chat_setting(admin, key, before)
+
+
+def test_add_someone_from_this_vault_works_with_the_chat_off(page: Page, people, errors, chat_off):
+    """With the chat off, "Add someone from this vault" asks the room's own lookup, worded by how people are found on
+    this vault, and adds the person picked."""
+    ada, ada_u = people("ada")
+    _bob, bob_u = people("bob")
+    room = _ok(ada.post("/rooms", json={"name": "Pier room"}))
+    rid = room["id"]
+    mode = _ok(ada.get(f"/rooms/{rid}/people"))["discovery"]
+    _login(page, ada_u["_username"], ada_u["_password"])
+    _open_rooms(page)
+    page.locator(".rooms-card", has_text="Pier room").click()
+    page.locator(".rooms-tabs .tab-btn", has_text="People").click()
+    page.get_by_role("button", name="Add someone from this vault").click()
+    dialog = page.locator("#confirm-modal")
+    expect(dialog).to_be_visible()
+    asks = {"prefix": "The start of their username or address", "exact_username": "Their exact username"}
+    expect(dialog).to_contain_text(asks[mode])
+    page.fill("#confirm-modal-input", bob_u["_username"])
+    page.click("#confirm-modal-confirm-btn")
+    pick = page.locator(".rooms-modal", has_text="Add to the room")
+    expect(pick).to_be_visible()
+    pick.locator(".rooms-pick-row", has_text=bob_u["_username"]).locator("input").check()
+    with page.expect_response(lambda r: r.request.method == "POST"
+                              and urlparse(r.url).path.endswith(f"/rooms/{rid}/members")) as added:
+        pick.get_by_role("button", name="Add").click()
+    assert added.value.status == 200
+    assert added.value.request.post_data_json == {"username": bob_u["_username"], "role": "member"}
+    page.locator(".rooms-tabs .tab-btn", has_text="People").click()
+    expect(page.locator(".rooms-people tr", has_text=bob_u["_username"])).to_be_visible()
     assert errors == []
 
 

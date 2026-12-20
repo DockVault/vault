@@ -389,6 +389,80 @@ def test_one_of_the_vaults_own_is_added_only_by_someone_who_may_reach_and_find_t
                                                        "cora@vault.example", "stan@vault.example"}
 
 
+def test_the_rooms_own_lookup_lists_whom_the_vaults_own_may_add_whether_or_not_the_chat_is_on(place, monkeypatch):
+    """"Add someone from this vault" asks the room's own lookup, not the chat's, so it answers with the chat off and
+    by the deployment's discovery rules: under prefix the start of a username or address, under exact_username the
+    exact username (then the caller's contacts), under off the caller's contacts only, with nothing typed the
+    caller's contacts; never someone from outside, someone switched off, one already in, or one out of reach. Each
+    person listed is added by the username listed; a name typed by any other byte, or one the caller would not find,
+    is nobody. Someone from outside and a member look up nobody. Mutations: the lookup gated on the chat, the rules
+    not asked of a name, a name compared as a sign-in compares it, a stranger listed under off: caught."""
+    from test_host_accounts import _insert
+    from app.core import chat_settings as cs
+    from app.core import contacts
+    w = place
+    real = cs.value
+    monkeypatch.setattr(cs, "value", lambda key: False if key == cs.ENABLED else real(key))
+    rid = _room(w)
+    stan = _person(w, "stan", email="stan@vault.example")
+    cora = _person(w, "cora", email="cora@vault.example")
+    first, second = contacts.ordered(w.ada, cora)
+    _insert(w, "contacts", user_a_id=first, user_b_id=second, created_at=datetime.utcnow())
+    _allow(w, rid, "domain", "acme.example")
+    _add(w, rid, w.ada, w.bob, R.MANAGER)
+    _add(w, rid, w.ada, w.eve, R.MANAGER)
+
+    def look(by, text=""):
+        with w.factory() as db:
+            got = R.people_to_add(db, _me(db, by), rid, text)
+        return got["discovery"], [p["username"] for p in got["people"]]
+
+    def by_name(by, name):
+        with w.factory() as db:
+            return _status(R.add_member, db, _me(db, by), rid, username=name)
+
+    assert look(w.ada, "st") == ("prefix", ["stan"])
+    assert look(w.ada, "stan@vault") == ("prefix", ["stan"]), "by the start of an address too"
+    assert look(w.ada, "s") == ("prefix", []) and look(w.ada) == ("prefix", ["cora"])
+    for gone in ("bo", "ev", "er", "si"):                            # in already, from outside, switched off
+        assert look(w.ada, gone) == ("prefix", [])
+    with w.factory() as db:
+        assert _status(R.people_to_add, db, _me(db, w.eve), rid, "st") == (403, R.NOT_FOR_OUTSIDE)
+        assert _status(R.add_member, db, _me(db, w.eve), rid, username="stan") == (404, R.NOBODY_TO_ADD)
+        assert _status(R.add_member, db, _me(db, w.ada), rid) == (400, "Name one account: its id or its username.")
+        assert _status(R.add_member, db, _me(db, w.ada), rid, stan, username="stan")[0] == 400
+
+    _discovery(w, directory_discovery="exact_username")
+    assert look(w.bob, "sta") == ("exact_username", []) and look(w.bob, "stan") == ("exact_username", ["stan"])
+    assert look(w.ada, "co") == ("exact_username", ["cora"]), "a contact by the start of their username"
+    assert by_name(w.bob, "Stan") == (404, R.NOBODY_TO_ADD), "byte for byte, unlike a sign-in"
+    assert by_name(w.bob, "sid") == (404, R.NOBODY_TO_ADD) and by_name(w.bob, "eve") == (404, R.NOBODY_TO_ADD)
+    with w.factory() as db:
+        R.add_member(db, _me(db, w.bob), rid, username="stan")    # the name typed, as the lookup lists him
+    assert _role(w, rid, stan) == (R.MEMBER, False)
+    assert look(w.bob, "stan") == ("exact_username", []), "in already"
+    with w.factory() as db:
+        assert _status(R.people_to_add, db, _me(db, stan), rid, "co")[0] == 403      # a member adds nobody
+
+    _discovery(w, directory_discovery="off")
+    assert look(w.bob) == ("off", []) and look(w.ada, "co") == ("off", ["cora"]) and look(w.ada) == ("off", ["cora"])
+    newt = _person(w, "newt", email="newt@vault.example")
+    assert look(w.ada, "ne") == ("off", []) and by_name(w.ada, "newt") == (404, R.NOBODY_TO_ADD)
+    assert by_name(w.bob, "cora") == (404, R.NOBODY_TO_ADD), "not bob's contact"
+    with w.factory() as db:
+        R.add_member(db, _me(db, w.ada), rid, username="cora")
+    assert _role(w, rid, cora) == (R.MEMBER, False) and _role(w, rid, newt) is None
+
+    _discovery(w, directory_discovery="prefix", directory_search_scope="same_department")
+    assert look(w.ada, "ne") == ("prefix", []), "outside ada's departments"
+    mine = _insert(w, "groups", name="Mine")
+    for who in (w.ada, newt):
+        _insert(w, "user_groups", user_id=who, group_id=mine, group_role="member")
+    assert look(w.ada, "ne") == ("prefix", ["newt"])
+    _discovery(w, share_with_contacts_only=True)
+    assert look(w.ada, "ne") == ("prefix", []) and by_name(w.ada, "newt") == (404, R.NOBODY_TO_ADD)
+
+
 def test_only_admins_give_roles_and_managers_add_members(place):
     w = place
     rid = _room(w)

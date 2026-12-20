@@ -347,24 +347,56 @@ def list_members(room_id: str, current_user: User = Depends(get_current_user), d
 
 
 class NewMember(BaseModel):
-    user_id: str = Field(..., max_length=64)
+    # One of the two: the account's id, or the exact username of one of the vault's own (as GET .../people lists them).
+    user_id: Optional[str] = Field(None, max_length=64)
+    username: Optional[str] = Field(None, max_length=255)
     role: str = Field(rooms.MEMBER, max_length=16)
 
 
 @router.post("/rooms/{room_id}/members")
 def add_member(room_id: str, body: NewMember, request: Request, current_user: User = Depends(get_current_user),
                db: Session = Depends(get_db)):
-    """Add an account to the room (its admins and managers, within the allow list and the guest maximums)."""
+    """Add an account to the room (its admins and managers, within the allow list and the guest maximums), by its id
+    or by the exact username of one of the vault's own. A username is a lookup of a person: charged to the caller's
+    address and account first, as the users lookup is."""
     _ready(current_user)
     _charge(current_user, rooms.CHANGE_LIMIT)
+    if body.username is not None:
+        from app.api.api_server import _charge_lookup
+        _charge_lookup(current_user, request)
     try:
-        member = rooms.add_member(db, current_user, room_id, body.user_id, role=body.role)
+        member = rooms.add_member(db, current_user, room_id, body.user_id, role=body.role, username=body.username)
     except rooms.RoomError as exc:
         _raise(exc)
     _audit(db, request, current_user, "room_member_added", resource_id=member.room_id,
            details={"target_user_id": str(member.user_id), "role": member.room_role, "external": member.side is not None})
     _nudge_room(db, room_id)
     return {"members": rooms.members(db, current_user, room_id)}
+
+
+@router.get("/rooms/{room_id}/people")
+async def people_to_add(room_id: str, request: Request, q: str = Query("", max_length=255),
+                        current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The vault's own people the caller, an admin or manager of the room from the vault's own, may add to it, by what
+    they typed, under the deployment's discovery rules, whether or not the chat is on: ``{"people": [{"id",
+    "username"}], "discovery"}`` (app/core/rooms.py, people_to_add). Charged on the rooms' lookup limit, and a text
+    typed to the caller's address and account too, as the users lookup is; read off the event loop, and answered no
+    sooner than the lookup's least time, found or not."""
+    from starlette.concurrency import run_in_threadpool
+    from app.core import contacts
+    started = contacts.clock()
+    try:
+        _ready(current_user)
+        _charge(current_user, rooms.PEOPLE_LIMIT)
+        if q.strip():
+            from app.api.api_server import _charge_lookup
+            _charge_lookup(current_user, request)
+        try:
+            return await run_in_threadpool(rooms.people_to_add, db, current_user, room_id, q)
+        except rooms.RoomError as exc:
+            _raise(exc)
+    finally:
+        await contacts.answer_no_sooner(started)
 
 
 class MemberChange(BaseModel):

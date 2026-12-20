@@ -158,6 +158,7 @@ ROUTES = {
     "PATCH /rooms/{room_id}": USER,
     "GET /rooms/{room_id}/members": USER,
     "POST /rooms/{room_id}/members": USER,
+    "GET /rooms/{room_id}/people": USER,
     "PATCH /rooms/{room_id}/members/{user_id}": USER,
     "DELETE /rooms/{room_id}/members/{user_id}": USER,
     "POST /rooms/{room_id}/allow": USER,

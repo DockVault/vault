@@ -779,20 +779,44 @@
         } catch (e) { fail(e, 'You could not leave the room'); }
     }
 
+    // What the room's lookup takes, by how people are found on this vault (its discovery rule): the server applies it,
+    // whether or not the chat is on, and lists only people the caller may add.
+    const LOOKUP_ASKS = {
+        prefix: 'The start of their username or address. Leave it empty for your contacts.',
+        exact_username: 'Their exact username, or the start of one of your contacts\' usernames. Leave it empty for your contacts.',
+        off: 'People are not found by name on this vault: only your contacts can be added. The start of a contact\'s username, or leave it empty for all of them.',
+    };
+
+    function lookUpPeople(q) {
+        const query = q ? `?q=${encodeURIComponent(q)}` : '';
+        return api(`/rooms/${enc(R.room.id)}/people${query}`);
+    }
+
     async function addInternal() {
-        const q = await showPrompt('The start of their username', 'Add someone from this vault', { placeholder: 'Username' });
-        if (!q || !q.trim()) return;
-        let found;
-        try { found = (await api(`/chat/people?q=${encodeURIComponent(q.trim())}`)).people || []; } catch (e) {
+        let first;
+        try { first = await lookUpPeople(''); } catch (e) {
             fail(e, 'Nobody could be looked up');
             return;
         }
-        const inside = new Set(R.members.map((p) => String(p.id)));
-        const choices = found.filter((p) => !inside.has(String(p.id))).map((p) => ({ id: p.id, username: p.username }));
-        const picked = await pickPeople('Add to the room', choices);
+        const ask = LOOKUP_ASKS[first.discovery] || LOOKUP_ASKS.prefix;
+        const q = await showPrompt(ask, 'Add someone from this vault', { placeholder: 'Username' });
+        if (q === null || q === undefined) return;
+        let found = first.people || [];
+        if (q.trim()) {
+            try { found = (await lookUpPeople(q.trim())).people || []; } catch (e) {
+                fail(e, 'Nobody could be looked up');
+                return;
+            }
+        }
+        if (!found.length) {
+            if (typeof showToast === 'function') showToast('Nobody you may add was found.', 'info');
+            return;
+        }
+        const names = new Map(found.map((p) => [String(p.id), p.username]));
+        const picked = await pickPeople('Add to the room', found.map((p) => ({ id: p.id, username: p.username })));
         if (!picked || !picked.length) return;
         for (const id of picked) {
-            try { await post(`/rooms/${enc(R.room.id)}/members`, { user_id: id, role: 'member' }); } catch (e) {
+            try { await post(`/rooms/${enc(R.room.id)}/members`, { username: names.get(String(id)), role: 'member' }); } catch (e) {
                 fail(e, 'Someone could not be added');
             }
         }

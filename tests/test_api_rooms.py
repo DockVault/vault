@@ -5,7 +5,8 @@
   * the allow list: an account from outside joins only once its address's domain (or the address) is on it, a public
     mail domain asks to be confirmed, taking an entry off names who no longer qualifies;
   * roles: a person from outside is never an admin, an overseer is a manager, the last admin keeps the role;
-  * a manager from outside adds only people from outside the list lets in;
+  * a manager from outside adds only people from outside the list lets in; the vault's own are looked up and added
+    through the room's own lookup, with the chat off too;
   * the room's guest maximum;
   * an account from outside sees the rooms it is in and may not make one; a request without a session is refused
     (a temporary credential: tests/test_rooms_core.py).
@@ -144,6 +145,43 @@ def test_roles_and_the_last_admin(room_of, people):
     _ok(ada.patch(f"/rooms/{rid}/members/{bob_u['id']}", json={"role": "admin"}))
     assert _ok(ada.delete(f"/rooms/{rid}/members/{ada_u['id']}")) == {"left": True}
     assert ada.get(f"/rooms/{rid}").status_code == 404
+
+
+@pytest.fixture
+def chat_off(admin, room_of):
+    """The chat turned off, as an administrator may while keeping secure rooms; put back afterwards."""
+    import time
+    key = "chat_enabled"
+    body = _ok(admin.get("/settings/managed"))
+    rows = body if isinstance(body, list) else body.get("settings", [])
+    before = next(row.get("stored") for row in rows if row.get("key") == key)
+    _ok(put_chat_setting(admin, key, False))
+    probe, _, _ = room_of("Probe room")
+    end = time.monotonic() + 15          # each web process reads a changed setting within its refresh interval
+    while probe.get("/chat/people", params={"q": "zz"}).status_code != 403 and time.monotonic() < end:
+        time.sleep(0.5)
+    assert probe.get("/chat/people", params={"q": "zz"}).status_code == 403, "the chat is still on"
+    yield
+    put_chat_setting(admin, key, before)
+
+
+def test_a_rooms_manager_adds_the_vaults_own_with_the_chat_off(room_of, people, chat_off):
+    """The room's own lookup answers with the chat off, by the deployment's discovery rules: the person found is
+    added by the username it lists. A member looks up nobody, and nobody already in is listed again."""
+    ada, _, room = room_of()
+    rid = room["id"]
+    bob, bob_u = people("bob")
+    assert ada.get("/chat/people", params={"q": bob_u["_username"]}).status_code == 403
+    found = _ok(ada.get(f"/rooms/{rid}/people", params={"q": bob_u["_username"]}))
+    assert found["discovery"] in ("prefix", "exact_username")
+    assert [p["username"] for p in found["people"]] == [bob_u["_username"]] and set(found["people"][0]) == {"id",
+                                                                                                         "username"}
+    members = _ok(ada.post(f"/rooms/{rid}/members", json={"username": bob_u["_username"], "role": "member"}))["members"]
+    assert [m["role"] for m in members if m["id"] == bob_u["id"]] == ["member"]
+    assert _ok(ada.get(f"/rooms/{rid}/people", params={"q": bob_u["_username"]}))["people"] == []
+    assert bob.get(f"/rooms/{rid}/people").status_code == 403
+    r = ada.post(f"/rooms/{rid}/members", json={"username": "nobody-" + uuid.uuid4().hex[:8]})
+    assert r.status_code == 404 and r.json()["detail"] == "No one you may add has that account.", r.text
 
 
 def test_the_guest_maximum(room_of, people):

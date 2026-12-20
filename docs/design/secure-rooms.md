@@ -28,8 +28,13 @@ vault only through its rooms: its side menu shows Rooms alone, and it lands ther
 Adding one of the vault's own people to a room shows everyone in it that person's name, so an admin or manager adds
 only someone they may reach and would find, as a vault's access is given and as the search finds people: under the
 deployment's discovery rules, `share_with_contacts_only`, the department scope and the person's own choices. By an
-account id that is someone whose name a vault's member list would show them (under `exact_username`, a contact).
-Every account that may not
+account id that is someone whose name a vault's member list would show them (under `exact_username`, a contact). By
+the exact username (byte for byte), as the room's People page adds them, it is anyone that name finds for them, or a
+contact of theirs. The page's "Add someone from this vault" asks the room's own lookup (`GET /rooms/{id}/people`), not
+the chat's, so it works with the chat off; it lists only people the caller may add and words its question by the
+discovery rule: under `prefix` the start of a username or address, under `exact_username` the exact username (or the
+start of a contact's), under `off` a contact; nothing typed lists the caller's contacts. A typed name is a lookup of a
+person, charged as the users lookup is. Every account that may not
 be added gets one answer, whoever asks: nobody by that id, one switched off, someone out of reach, someone from
 outside the list does not let in. The room's admins and managers of the vault's own read the guests' addresses, and an
 address of the vault's own only as a vault's member list would show it to them.

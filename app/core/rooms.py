@@ -48,6 +48,7 @@ MAX_ALLOW_ENTRIES = 500
 
 CREATE_LIMIT = (20, 3600, "room_create")
 CHANGE_LIMIT = (120, 60, "room_change")
+PEOPLE_LIMIT = (60, 60, "room_people")
 
 NOT_FOUND = "Room not found."
 READ_ONLY = "This room is closed; nothing in it can be changed."
@@ -652,6 +653,84 @@ def _discovery(db) -> tuple:
     return contacts.policy(blob=blob), policy_settings.search_scope(blob)
 
 
+def _strangers(db, me, scope):
+    """The department condition a stranger to ``me`` must pass to be found (contacts.visible), or None: under the
+    directory_search_scope same_department, sharing a department with ``me``, unless ``me`` acts with administrator
+    power, as the search has it."""
+    from app.core import contacts
+    from app.core.admin_power import acts_as_admin
+    if scope != "same_department" or acts_as_admin(me):
+        return None
+    return contacts.same_department(me.id)
+
+
+def _own_by_name(db, me, username):
+    """The account of the vault's own named exactly ``username`` (byte for byte) that ``me`` may add: one they would
+    find by that name (contacts.visible: under prefix and exact_username, a contact or someone findable by anyone, in
+    their departments under the department scope; under off, nobody) or one of their contacts, and whom they may
+    reach as a vault's access is given (contacts.reach_conditions). One statement, the rule in its WHERE: nobody by
+    that name and someone out of reach are the same None. Whoever typed the name knows it, so the names rule of an
+    account id (_may_add_own) is not asked."""
+    from sqlalchemy import or_
+    from app.core import contacts
+    from app.core.models import User
+    if not isinstance(username, str) or not username:
+        return None
+    pol, scope = _discovery(db)
+    return (db.query(User).filter(
+        User.username == username, User.id != me.id, User.admin_run_id.is_(None),
+        or_(contacts.visible(me.id, pol, strangers=_strangers(db, me, scope)), contacts.contact_exists(me.id, User.id)),
+        *contacts.reach_conditions(me, pol, standing=True, scope=scope)).limit(1).first())
+
+
+# The most people the room's lookup lists at once.
+PEOPLE_LISTED = 20
+NOT_FOR_OUTSIDE = "Someone from outside adds people from outside of their own side only."
+
+
+def people_to_add(db, me, room_id, text: str = "", *, limit: int = PEOPLE_LISTED) -> dict:
+    """The vault's own people an admin or manager of the vault's own may add to the room, by what they typed, under
+    the deployment's discovery rules and not the chat's: ``{"people": [{"id", "username"}], "discovery"}``. Under
+    prefix, the start of a username or address (MIN_PREFIX characters at least) of someone they would find; under
+    exact_username, the one account of that exact username they would find, then their contacts whose username starts
+    with it; under off, their contacts whose username starts with it. With nothing typed, their contacts. Only people
+    they may reach (contacts.reach_conditions), not already in the room, ordered by username; each may be added by
+    the username listed (_own_by_name). Answers whether or not the chat is on. Someone from outside, and a member who
+    adds nobody, are refused."""
+    from sqlalchemy import or_
+    from app.core import contacts
+    from app.core.models import RoomMember, User
+    room, mine = find(db, me, room_id)
+    _need_manager(mine)
+    if is_external(me):
+        raise RoomError(403, NOT_FOR_OUTSIDE)
+    pol, scope = _discovery(db)
+    text = (text or "").strip()[:255]
+    inside = db.query(RoomMember.user_id).filter(RoomMember.room_id == room.id)
+    base = (User.id != me.id, User.admin_run_id.is_(None), ~User.id.in_(inside),
+            *contacts.reach_conditions(me, pol, standing=True, scope=scope))
+    like = contacts.escape_like(text) + "%"
+    mine_only = contacts.contact_exists(me.id, User.id)
+    if not text or pol.discovery == contacts.OFF:
+        named = (User.username.ilike(like, escape="\\"),) if text else ()
+        rows = (db.query(User.id, User.username).filter(mine_only, *named, *base)
+                .order_by(User.username).limit(limit).all())
+    elif pol.discovery == contacts.EXACT:
+        exact = contacts.find_exact(db, me.id, text, pol, strangers=_strangers(db, me, scope), narrow=base)
+        rows = [exact] if exact else []
+        rows += [r for r in contacts.contact_suggestions(db, me.id, text, pol, limit=limit, narrow=base)
+                 if not exact or r[0] != exact[0]]
+        rows = rows[:limit]
+    elif len(text) < contacts.MIN_PREFIX:
+        rows = []
+    else:
+        rows = (db.query(User.id, User.username)
+                .filter(contacts.visible(me.id, pol, strangers=_strangers(db, me, scope)),
+                        or_(User.username.ilike(like, escape="\\"), User.email.ilike(like, escape="\\")), *base)
+                .order_by(User.username).limit(limit).all())
+    return {"people": [{"id": str(uid), "username": name} for uid, name in rows], "discovery": pol.discovery}
+
+
 def _may_add_own(db, me, target) -> bool:
     """Whether ``me`` may put ``target``, one of the vault's own, in a room, which shows everyone in it the others'
     names: someone they may reach as a vault's access is given (contacts.reach_conditions: active and not external,
@@ -666,12 +745,14 @@ def _may_add_own(db, me, target) -> bool:
     return named is None or str(target.id) in named
 
 
-def add_member(db, me, room_id, user_id, *, role: str = MEMBER):
-    """Add an account to a room. Admins add anyone the room lets in, as any role (people from outside never as
-    admin); managers add members. One of the vault's own is added only by someone who may reach them and would find
-    them (_may_add_own). A manager from outside adds only people from outside of their own side (an address at the
-    domain the manager's side is) whom the allow list lets in. Every account that may not be added is answered alike
-    (NOBODY_TO_ADD). A person from outside counts against the room's guest maximum and PLAN_MAX_GUESTS_TOTAL."""
+def add_member(db, me, room_id, user_id=None, *, role: str = MEMBER, username=None):
+    """Add an account to a room, named by its id or, for one of the vault's own, by its exact username (``username``,
+    as the room's lookup lists people: _own_by_name). Admins add anyone the room lets in, as any role (people from
+    outside never as admin); managers add members. One of the vault's own is added only by someone who may reach them
+    and would find them (_may_add_own, _own_by_name). A manager from outside adds only people from outside of their
+    own side (an address at the domain the manager's side is) whom the allow list lets in. Every account that may not
+    be added is answered alike (NOBODY_TO_ADD). A person from outside counts against the room's guest maximum and
+    PLAN_MAX_GUESTS_TOTAL."""
     from app.core import run_admins
     from app.core.models import RoomMember, User
     room, mine = _hold(db, me, room_id, GUESTS_KEY)
@@ -681,9 +762,17 @@ def add_member(db, me, room_id, user_id, *, role: str = MEMBER):
         raise RoomError(400, "A role is admin, manager or member.")
     if role != MEMBER and not _is_admin(mine, me):
         raise RoomError(403, "Only the room's admins may give a role.")
-    target = db.get(User, _uuid_or_400(user_id))
+    by_name = username is not None
+    if by_name == (user_id is not None):
+        raise RoomError(400, "Name one account: its id or its username.")
+    if by_name:
+        target = None if is_external(me) else _own_by_name(db, me, username)
+    else:
+        target = db.get(User, _uuid_or_400(user_id))
     if target is None or not target.is_active or run_admins.is_one(target):
         addable = False
+    elif by_name:
+        addable = True                          # found under the rules, in the one statement that read it
     elif is_external(me):
         addable = (is_external(target) and _same_side(domain_of(target.email), mine.side)
                    and qualifies(db, room.id, target))
