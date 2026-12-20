@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.api.user_management_api import get_current_user
 from app.core import chat
@@ -176,7 +177,8 @@ async def chat_people(request: Request, q: str = Query("", max_length=255),
             # too, as the search box charges it.
             from app.api.api_server import _charge_lookup
             _charge_lookup(current_user, request)
-        return {"people": chat.search_people(db, current_user, q)}
+        # The reading runs off the event loop, as the search box's does: a slow directory holds up no other request.
+        return {"people": await run_in_threadpool(chat.search_people, db, current_user, q)}
     finally:
         # Answered no sooner than the lookup's least time, found or not.
         await contacts.answer_no_sooner(started)

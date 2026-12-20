@@ -204,7 +204,8 @@ per account and per address, when the chat's search would look anyone up for it 
 needs two) and may find a stranger (not under the contacts reach, nor under the directory's rules with discovery off
 or sharing bound to contacts, where only contacts are found: a whole office behind one address would otherwise spend
 that address's lookups typing); past those the answer leaves people out (`people_limited`, and the box says so) and
-still names the channels. `GET /chat/people` and people named by username are charged by the same rule
+still names the channels. `GET /chat/people` reads off the event loop as the box does; it and people named by username are charged by the
+same rule
 (`search.charges_lookup`, `search.strangers_looked_up`), and the Chats page says when the limits left people out
 instead of "Nobody found". Every answer of the route itself comes no sooner than the lookup's least time; the reading and the opening
 of titles run off the event loop. Nothing is written to the audit log, and the access log drops the query's value. A

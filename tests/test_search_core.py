@@ -419,6 +419,18 @@ def test_the_reading_runs_off_the_event_loop(box, limits, monkeypatch):
     assert limits.loop_thread not in threads
 
 
+def test_the_chats_people_search_reads_off_the_event_loop(box, limits, monkeypatch):
+    """GET /chat/people reads as the search box does: off the event loop. Mutation: read on the loop: caught."""
+    w = box
+    threads = []
+    real_people = chat.search_people
+    monkeypatch.setattr(chat, "search_people",
+                        lambda *a, **k: threads.append(threading.get_ident()) or real_people(*a, **k))
+    assert _people_route(w, w.ada, "bo")["people"]
+    assert len(threads) == 1 and limits.loop_thread is not None
+    assert limits.loop_thread not in threads
+
+
 def test_a_search_writes_nothing_to_the_audit_log(box, limits):
     w = box
     _channel(w, w.rid, w.ada, "Plans", people=[w.bob])
