@@ -35,6 +35,7 @@
     let temporary = false;           // a temporary credential's session: no renewal offered
     let refusal = null;              // a renewal in a call refused: { token, sentence } (callRefused)
     let quietTries = 0;              // renewals in a call tried again after a failure, this warning (callFailed)
+    let endTimer = null;             // the session's end, kept apart from the warning's timer (armEnd)
     let closingOurselves = false;    // the dialog is being hidden by this module, not by the person
     let armedFor = null;             // the token whose own arming is in force (its tail); null once anything
                                      // else armed: a correction from the server applies only while it is
@@ -212,7 +213,8 @@
     function disarm(opts) {
         if (timer) clearTimeout(timer);
         if (ticker) clearInterval(ticker);
-        timer = ticker = null;
+        if (endTimer) clearTimeout(endTimer);
+        timer = ticker = endTimer = null;
         deadline = null;
         armedFor = null;
         if (!(opts && opts.keepKind)) {
@@ -237,9 +239,16 @@
                 at = new Date(deadline).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
             } catch (_) {}
             showCallNotice(at ? `Your sign-in ends at ${at}: ${sentence}` : sentence);
-            if (timer) clearTimeout(timer);
-            timer = setTimeout(expire, Math.max(0, deadline - Date.now()));
+            armEnd();
         }
+    }
+
+    // The session's end, armed apart from the warning's timer while a renewal in a call is on its way or tried again,
+    // and after one was refused: whatever becomes of the renewal (an answer that never comes, a retry), the warning's
+    // own check runs at the end, and the server decides there.
+    function armEnd() {
+        if (endTimer) clearTimeout(endTimer);
+        endTimer = deadline ? setTimeout(expire, Math.max(0, deadline - Date.now())) : null;
     }
 
     // Whether a renewal's 403 refuses it by a rule of the sign-in or of renewing it (static/js/app.js,
@@ -488,15 +497,26 @@
         let settled;
         // `renewed`: the token this renewal produced, once taken (refusedSession carries on only with it).
         renewing = { token: sent, renewed: null, done: new Promise((resolve) => { settled = resolve; }) };
+        // In a call nobody is watching the count: the session's end is armed before the renewal goes, and a renewal
+        // with no answer within CHECK_TIMEOUT_MS is given up, as a request that failed (callFailed).
+        if (quiet) armEnd();
+        const stop = quiet && typeof AbortController === 'function' ? new AbortController() : null;
+        const giveUp = stop ? setTimeout(() => stop.abort(), CHECK_TIMEOUT_MS) : null;
         try {
             // Asked directly rather than through apiRequest: a refusal here is this dialog's to explain. Through
             // apiRequest a 401, or a 403 that names the account, signs the tab out before the answer is read,
             // a 401 even when another tab of this browser has just renewed the sign-in.
-            const res = await fetch(`${API_BASE}/auth/session/extend`, {
-                method: 'POST', headers: { 'Authorization': `Bearer ${sent}` },
-            });
+            let res;
             let body = null;
-            try { body = await res.json(); } catch (_) {}
+            try {
+                res = await fetch(`${API_BASE}/auth/session/extend`, {
+                    method: 'POST', headers: { 'Authorization': `Bearer ${sent}` },
+                    ...(stop ? { signal: stop.signal } : {}),
+                });
+                try { body = await res.json(); } catch (_) {}
+            } finally {
+                if (giveUp) clearTimeout(giveUp);
+            }
             if (res.status === 401 || res.status === 403) {
                 // A 401: the token sent is spent, perhaps by another tab's renewal of this sign-in, whose token is
                 // then taken. A 403: the server refused this renewal (its limit, a second factor now required, the

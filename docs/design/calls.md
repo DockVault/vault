@@ -41,8 +41,8 @@ ends at 14:05: ..."), the call carries on, and the session runs to its own end, 
 that reason on the sign-in screen. Only a refusal by a rule of the sign-in or of renewing it does that (the sentences
 the page knows for them, `static/js/app.js`); a refusal of the account itself (locked or made inactive by an
 administrator, an answer that clears the site's data) signs out at once, in a call or not. Any other failure (too many
-requests, the vault busy, no answer) is tried again twice, 15 s apart; then the question opens with the vault's
-words. A temporary credential's sign-in is never
+requests, the vault busy, no answer within 15 s) is tried again twice, 15 s apart; then the question opens with the
+vault's words. Whatever becomes of a renewal in a call, the session's own end stays armed. A temporary credential's sign-in is never
 renewed, in a call or not. Once the call is over, the question comes back as before; "Stay signed in" pressed outside
 a call and refused signs out at once, as it always has.
 

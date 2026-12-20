@@ -28,7 +28,9 @@ const calls = (connected, inCall) => ({ connected: () => connected, inCall: () =
                                          start: () => {}, available: () => true,
                                          _state: { call: inCall ? {} : null } });
 const timers = [];
-globalThis.setTimeout = (fn, ms) => { timers.push({ fn, ms }); return timers.length; };
+let timerIds = 0;
+globalThis.setTimeout = (fn, ms) => { timerIds += 1; timers.push({ fn, ms, id: timerIds }); return timerIds; };
+globalThis.clearTimeout = (id) => { const i = timers.findIndex((t) => t.id === id); if (i >= 0) timers.splice(i, 1); };
 // The notice over a call starts hidden, as on the page.
 elementFor('session-call-notice').hidden = true;
 // The page's own sign-out reasons, and how it tells a refusal by a rule of the sign-in, from its source (app.js).
@@ -234,6 +236,29 @@ out({{ firstShown, tries, shown: shown(), extends: extends_(), renewed: authToke
 """)
     assert out["firstShown"] is False and out["logouts"] == 0, out
     assert {k: out[k] for k in want} == want, out
+
+
+def test_a_renewal_in_a_call_that_never_answers_is_given_up_and_the_end_still_comes():
+    """The renewal's request stalls (a held answer, a stream that never ends): the session's end is armed before it
+    goes, and the request is given up after 15 s as one that failed, so it is tried again."""
+    out = _run("""
+window.Calls = spy('Calls', calls(true, true));
+let aborted = 0;
+route = (url, opts) => new Promise((resolve, reject) => {
+    const give = () => { aborted += 1; reject(new Error('aborted')); };
+    if (opts && opts.signal) opts.signal.addEventListener('abort', give);
+});
+await atWarning();
+const atSend = { ends: timers.filter((t) => t.ms > 55000 && t.ms <= 61000).length,
+                 giveUps: timers.filter((t) => t.ms === 15000).length };
+const giveUp = timers.filter((t) => t.ms === 15000);
+giveUp.forEach((t) => t.fn());
+await settle();
+out({ atSend, aborted, ends: timers.filter((t) => t.ms > 55000 && t.ms <= 61000).length,
+      retries: timers.filter((t) => t.ms === 15000).length, shown: shown(), logouts, held: authToken === mine });
+""")
+    assert out == {"atSend": {"ends": 1, "giveUps": 1}, "aborted": 1, "ends": 1, "retries": 1, "shown": False,
+                   "logouts": 0, "held": True}, out
 
 
 @pytest.mark.parametrize("status,detail,want", [
