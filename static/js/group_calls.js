@@ -1259,7 +1259,9 @@
                 try { report = await peer.pc.getStats(); } catch (_) { continue; }
                 if (G.call !== call || call.people.get(peer.userId) !== peer) continue;
                 const step = peer.quality ? peer.quality.step : 0;
-                peer.quality = Q.follow(peer.quality, report);
+                // The rate this connection's picture line may carry at its step: held back by that alone, it is not
+                // held back by the connection.
+                peer.quality = Q.follow(peer.quality, report, pictureLimits(call, peer).maxBitrate || null);
                 if (peer.quality.step !== step) {
                     const t = pictureLine(peer);
                     if (t && t.sender.track) limitPicture(call, t.sender, peer);

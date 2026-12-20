@@ -71,7 +71,12 @@ readings of a connection only start the counts (a connection starting is still f
 connection whose picture is held back by this side's upload or processor (or whose other side loses 8 % of what it
 sends) two readings in a row is lowered a step, at most two: the camera's picture half the size and half the frames,
 then a quarter of the size and a third of the frames (never under 5 a second), with the rate cut alike; a screen shown
-keeps its size and drops to half, then a quarter, of its frames. Four readings with nothing holding back what is sent
+keeps its size and drops to half, then a quarter, of its frames. The browser says the picture is held back for
+bandwidth whenever its encoder has fewer bits than the picture wants, and those bits are the lower of the room on the
+way out and the rate the page gives the picture: with room for all of that rate, the rate is what holds it back, not
+the upload, and the reading counts as nothing holding it back (a picture hard to compress, a noisy camera or much
+movement, is held back so at every step; counted against the upload, it took a call with room to spare to the lowest
+step and kept it there). Four readings with nothing holding back what is sent
 raise it a step: a reading slow there and back, poor only for what comes in, with some of what is sent lost on the way
 (under 8 %) or with little room on the way out counts toward a raise too, as none of these lowers what is sent (a raise
 goes back to what the connection carried before it was lowered, and its trial undoes one it cannot carry); one held

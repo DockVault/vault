@@ -1314,13 +1314,22 @@
         try { report = await call.pc.getStats(); } catch (_) { /* closed */ } finally { call.reading = false; }
         if (!report || C.call !== call) return;
         const before = call.quality;
-        call.quality = Q.follow(before, report);
+        call.quality = Q.follow(before, report, pictureCap(call, before ? before.step : 0));
         if (call.quality.step !== (before ? before.step : 0)) adaptPicture(call);
         const hint = Q.hint([{ shown: call.quality.shown, limited: call.quality.strained }],
             { camera: call.camOn && !call.sharing, screen: call.sharing });
         // Said once as it changes (the region is read out politely), not again at each reading.
         if (hintNode().textContent !== hint) hintNode().textContent = hint;
         if (!before || before.shown !== call.quality.shown) render();
+    }
+
+    // The rate the picture sent may carry at a step, as adaptPicture sets it (bits a second), or null for a screen
+    // shown, whose rate is the browser's own.
+    function pictureCap(call, step) {
+        const Q = window.CallQuality;
+        if (!Q || call.sharing) return null;
+        const s = videoSender(call);
+        return Q.lowered('camera', step, cameraLimits(s ? s.track : null)).maxBitrate || null;
     }
 
     // The picture sent: a camera's within its limits (cameraLimits), a screen's as the browser sends it, each lowered

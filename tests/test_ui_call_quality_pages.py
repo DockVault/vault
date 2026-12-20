@@ -58,7 +58,8 @@ STATS_BY = """(() => {
     };
 })();"""
 
-POOR = _reading(rtt=0.8, out_loss=0.1, why="bandwidth")
+# A struggling upload: little room on the way out, which is what holds the picture back.
+POOR = _reading(rtt=0.8, out_loss=0.1, why="bandwidth", outgoing=40_000)
 GOOD = _reading()
 # Some of what is sent lost on the way: fair, and it neither lowers what is sent nor counts toward raising it.
 TIGHT = _reading(out_loss=0.03)
@@ -239,6 +240,49 @@ def test_a_call_between_two_shows_a_struggling_connection_and_sends_less_until_i
     a.locator(".call-stage").get_by_role("button", name="Leave").click()
     expect(b.locator(".call-stage")).to_have_count(0, timeout=10000)
     _nothing_left_the_page(sent, said)
+    assert errors == [], errors
+
+
+# The picture held back for bandwidth with less room on the way out than any step's rate; then with room for every
+# step's rate while the browser still says bandwidth, as it does for a picture hard to compress (a noisy camera, much
+# movement) at whatever rate it is given.
+SQUEEZED = _reading(why="bandwidth", outgoing=200_000)
+ROOMY = _reading(why="bandwidth", outgoing=5_000_000)
+
+
+def test_a_call_between_two_comes_back_to_its_full_picture_once_the_upload_has_room(media_browser, pair):  # noqa: F811
+    """The picture sent is lowered to the lowest step while the upload has too little room for it. Once the upload has
+    room for the rate the page gives the picture, the picture is held back only by that rate, though the browser still
+    says bandwidth: it is raised step by step to the camera's full picture, and the sign shows good again."""
+    ada, bob = pair
+    _conversation(bob, ada)
+    errors = []
+    a = _call_page(media_browser, ada, errors, init=(STATS,))
+    b = _call_page(media_browser, bob, errors)
+    _open_conversation(a, bob["_username"])
+    a.evaluate(FAST, GOOD)
+    a.locator("#chat-main-head .chat-call-btn[data-call=video]").click()
+    card = b.locator(".call-incoming")
+    expect(card).to_contain_text("Incoming video call", timeout=10000)
+    card.get_by_role("button", name="Accept with video", exact=True).click()
+    _connected(a)
+    _connected(b)
+    a.wait_for_function(f"() => ({PAIR_PICTURE})().rate === 1500000", timeout=5000)
+
+    a.evaluate("(s) => { window.__stats = s; }", SQUEEZED)
+    a.wait_for_function(PAIR_STEP_IS, arg=2, timeout=10000)
+    a.wait_for_function(f"() => ({PAIR_PICTURE})().rate === 375000", timeout=5000)
+    assert a.evaluate(PAIR_PICTURE) == {"scale": 4, "fps": 10, "rate": 375000, "sending": True}
+
+    a.evaluate("(s) => { window.__stats = s; }", ROOMY)
+    a.wait_for_function(PAIR_STEP_IS, arg=0, timeout=15000)
+    a.wait_for_function(f"() => ({PAIR_PICTURE})().rate === 1500000", timeout=5000)
+    assert a.evaluate(PAIR_PICTURE) == {"scale": 1, "fps": 30, "rate": 1500000, "sending": True}
+    expect(a.locator(".call-stage .call-top .call-signal")).to_have_attribute("data-level", "good", timeout=10000)
+    a.wait_for_timeout(1500)                           # several readings more: held at the full picture
+    assert a.evaluate("() => window.Calls._state.call.quality.step") == 0
+    a.locator(".call-stage").get_by_role("button", name="Leave").click()
+    expect(b.locator(".call-stage")).to_have_count(0, timeout=10000)
     assert errors == [], errors
 
 

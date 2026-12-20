@@ -234,18 +234,33 @@
         return `${who}: the sound may break up.`;
     }
 
+    // Whether a reading's picture is held back by the rate the page lets it carry, not by the connection (``cap``: that
+    // rate, bits a second, or none). The browser says the picture is held back for bandwidth whenever its encoder has
+    // fewer bits than the picture wants, and the bits it has are the lower of the room on the way out and that rate.
+    // With room for the whole rate, the rate is what holds the picture back. A picture hard to compress (much
+    // movement, a noisy camera) is held back so at every step, each lower one more than the one above it: counted
+    // against the connection, it lowered the picture to the lowest step on a connection with room to spare, and kept
+    // it there for the rest of the call, as nothing then counted toward a raise.
+    function heldByItsRate(m, cap) {
+        return !!(m && m.limited === 'bandwidth' && typeof cap === 'number' && cap > 0 && m.outgoing !== null
+                  && m.outgoing >= cap);
+    }
+
     // One connection followed (``state``: what follow() returned for it before, or null): the reading read against the
-    // one before, then graded, held and adapted once the first WARMUP readings are past. Returns the state to keep,
-    // with ``shown`` (the level shown), ``step`` (how far what is sent is lowered) and ``strained`` (what holds back
-    // what this side sends, held as adapt holds it: 'bandwidth', 'cpu' or '').
-    function follow(state, report) {
+    // one before, then graded, held and adapted once the first WARMUP readings are past. ``cap``: the rate the page
+    // lets the picture carry at the step in force (its maxBitrate), or none; a picture held back by that rate alone
+    // (heldByItsRate) counts as nothing holding it back. Returns the state to keep, with ``shown`` (the level shown),
+    // ``step`` (how far what is sent is lowered) and ``strained`` (what holds back what this side sends, held as adapt
+    // holds it: 'bandwidth', 'cpu' or '').
+    function follow(state, report, cap) {
         const s = state || { m: null, seen: 0, hold: null, adapt: null, shown: 'good', step: 0, strained: '' };
         const m = read(report, s.m);
         const seen = s.seen + 1;
         if (seen <= WARMUP) return Object.assign({}, s, { m, seen });
-        const level = grade(m);
+        const now = heldByItsRate(m, cap) ? Object.assign({}, m, { limited: '' }) : m;
+        const level = grade(now);
         const h = hold(s.hold, level);
-        const a = adapt(s.adapt, m);
+        const a = adapt(s.adapt, now);
         return { m, seen, hold: h, adapt: a, shown: h.shown, step: a.step, strained: a.why };
     }
 
