@@ -48,9 +48,13 @@ def hidden_from_their_own(query):
     """``query`` of audit rows, less those tied to a compliance case (``case_id`` set) and every refusal for a hold:
     for a person's own view of their rows (the dashboard's recent events, their activity) when they are not an
     administrator. Such a row can name the person a case is about, and the case's number. The row itself keeps who
-    tried, for the administrators and the case's auditor."""
+    tried, for the administrators and the case's auditor. By design it also leaves out what a person did in a case
+    themselves (an auditor's reads and exports) and the rows of the notices an owner was sent about one: they see those
+    in the case's own pages and in the notices, not in these views."""
     from app.core.models import AuditLog
     return query.filter(AuditLog.case_id.is_(None), AuditLog.action != ACTION)
+
+
 # What a refusal kept from happening (the audit row's ``kind``).
 VAULT = "vault"
 KEY_VERSIONS = "key_versions"
