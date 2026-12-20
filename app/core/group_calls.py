@@ -987,9 +987,11 @@ def audit(db, action, call=None, *, user=None, person=None, ip=None, conversatio
           add_only=False, **details) -> None:
     """One audit row of a group call: its id and kind, and ``details``. Written by ``user``, the person whose own
     request it records (at ``ip``); or naming ``person``, whose place ended in someone else's request or by the server
-    (written with no address, browser or route of the request that noticed it, and not at all once the account is
-    gone); or by the server (neither: no one acted). ``add_only``: added to ``db``'s transaction, to commit with the
-    change it records; else written and committed now. Best-effort: never raises."""
+    (written with no address, browser or route of the request that noticed it); or by the server (neither: no one
+    acted). Neither ``user``'s row nor ``person``'s is written once the account is gone (deleted while the request
+    ran: the row could name no one). ``add_only``: added to ``db``'s transaction, to commit with the change it
+    records; else written and committed now. Best-effort: never raises, and a write of its own that failed is rolled
+    back, so the request goes on with ``db`` (what it records was committed before)."""
     import contextvars
     from app.core.models import User
     try:
@@ -1000,12 +1002,21 @@ def audit(db, action, call=None, *, user=None, person=None, ip=None, conversatio
         row.update(details)
         resource_id = str(conversation_id) if conversation_id else None
         if user is not None:
-            _audit_write(db, action, status, resource_id, row, user, None, ip, add_only)
+            # Read from the database, not from the request's own copy of the account, which outlives its deletion.
+            if db.query(User.id).filter(User.id == user.id).first() is not None:
+                _audit_write(db, action, status, resource_id, row, user, None, ip, add_only)
         elif person is None or db.get(User, person) is not None:
             # Outside any request's context: nothing of whoever's request noticed is recorded on the row.
             contextvars.Context().run(_audit_write, db, action, status, resource_id, row, None, person, None,
                                       add_only)
     except Exception as exc:  # noqa: BLE001 -- what was done stands without its row, as the chat's other rows
+        if not add_only:
+            # Left as it is, the session refuses every later query of the request (the leave that noticed an
+            # account deleted under it answered 500); a row added to the caller's transaction is the caller's.
+            try:
+                db.rollback()
+            except Exception:  # noqa: BLE001
+                pass
         print(f"⚠ group call audit row not written: {type(exc).__name__}")
 
 
