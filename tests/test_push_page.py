@@ -13,6 +13,7 @@
     turns the subscription off and tells the server;
   * a click on a notice opens only a conversation address of the vault's shape.
 """
+import html
 import json
 import os
 import re
@@ -21,6 +22,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from _js_source import _regex_can_start_here, strip_comments
 
 pytestmark = pytest.mark.unit
 
@@ -259,7 +261,8 @@ def test_the_page_tells_push_whether_the_person_asked_to_sign_out():
     """app.js's logout hands Push.reset whether the sign-out was the person's own choice: a refused request and an
     unanswered session warning call logout() without it."""
     app = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
-    assert "pushReset = window.Push.reset(mode, how === SIGN_OUT_ASKED)" in app
+    assert "const asked = _signOutAskedFor(how);" in app
+    assert "pushReset = window.Push.reset(mode, asked)" in app
     # The page is replaced once that is done, or after a short while at most.
     assert "signOutOver = Promise.all([signOutOver, pushDone])" in app
     assert re.search(r"const PUSH_RESET_WAIT_MS = (\d+);", app) and 500 <= int(
@@ -282,37 +285,209 @@ SIGN_OUT_KINDS = r"(?:SIGN_OUT_ASKED|SIGN_OUT_THIS_TAB|SIGN_OUT_TOLD|'asked'|'th
 NOT_CALLS = [("app.js", "if (a.includes('logout')) return 'logout';")]
 
 
+def _code_only(code: str) -> str:
+    """``code`` (JavaScript, its comments gone) with the insides of its strings, template literals and regular
+    expressions turned to spaces, at the same offsets: what is left is code alone. An expression inside a template
+    literal (``${...}``) is code and stays."""
+    out = list(code)
+    n = len(code)
+
+    def blank(a, b):
+        for k in range(a, min(b, n)):
+            if out[k] != "\n":
+                out[k] = " "
+
+    def template_text(j):
+        """Blank a template literal's text from j to its closing backtick or the next ``${``; where it stopped."""
+        k = j
+        while k < n and code[k] != "`" and not (code[k] == "$" and code[k + 1:k + 2] == "{"):
+            k += 2 if code[k] == "\\" else 1
+        blank(j, k)
+        return k
+
+    templates, depth, i = [], 0, 0
+    while i < n:
+        c = code[i]
+        if c in "'\"":
+            j = i + 1
+            while j < n and code[j] != c and code[j] != "\n":
+                j += 2 if code[j] == "\\" else 1
+            blank(i + 1, j)
+            i = j + 1
+            continue
+        if c == "`" or (c == "}" and templates and depth - 1 == templates[-1]):
+            if c == "}":
+                templates.pop()
+                depth -= 1
+            k = template_text(i + 1)
+            if k < n and code[k] == "$":
+                templates.append(depth)
+                depth += 1
+                i = k + 2
+            else:
+                i = k + 1
+            continue
+        if c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+        elif c == "/" and _regex_can_start_here(code, i):
+            j, in_class = i + 1, False
+            while j < n and code[j] != "\n":
+                if code[j] == "\\":
+                    j += 2
+                    continue
+                if in_class:
+                    in_class = code[j] != "]"
+                elif code[j] == "[":
+                    in_class = True
+                elif code[j] == "/":
+                    break
+                j += 1
+            blank(i + 1, j)
+            i = j + 1
+            continue
+        i += 1
+    return "".join(out)
+
+
+def _page_scripts(page: str) -> list:
+    """The JavaScript a page of static/ runs written into it: its inline scripts, its handlers (on...="...") and its
+    javascript: addresses, each as the browser reads it."""
+    inline = r"<script\b(?![^>]*\bsrc\s*=)[^>]*>(.*?)</script\s*>"
+    scripts = [m.group(1) for m in re.finditer(inline, page, re.S | re.I)]
+    for m in re.finditer(r"""\son[a-z]+\s*=\s*(?:"([^"]*)"|'([^']*)')""", page, re.I):
+        scripts.append(html.unescape(m.group(1) if m.group(1) is not None else m.group(2)))
+    for m in re.finditer(r"""\s(?:href|src|action)\s*=\s*(?:"\s*javascript:([^"]*)"|'\s*javascript:([^']*)')""",
+                         page, re.I):
+        scripts.append(html.unescape(m.group(1) if m.group(1) is not None else m.group(2)))
+    return scripts
+
+
+_LOGOUT = re.compile(r"(?<![\w$])logout(?![\w$])")
+
+
+def _sign_out_findings(name: str, source: str):
+    """Each use of the name logout in ``source`` (JavaScript of the file ``name``): (the unasked sign-outs named in
+    UNASKED_SIGN_OUTS it holds, what is wrong). Comments, and the insides of strings and regular expressions, are not
+    code. A call that says its kind is right; one that does not must be named in UNASKED_SIGN_OUTS. The function
+    itself handed on without a call (to addEventListener, a promise's then, a timer, through .call or .bind, or
+    stored) is wrong: what it is called with is not written there, and an event or other value is read as the
+    person's own sign-out. Its own definition, and a look whether it exists (typeof), are neither."""
+    code = strip_comments(source)
+    bare = _code_only(code)
+    found, wrong = [], []
+    for m in _LOGOUT.finditer(bare):
+        before = bare[:m.start()].rstrip()
+        line = code.count("\n", 0, m.start())
+        where = f"{name}:{line + 1}: {code.splitlines()[line].strip()}"
+        if re.search(r"(?<![\w$.])(?:function|typeof)$", before):
+            continue
+        if not re.match(r"\s*\(", bare[m.end():]):
+            wrong.append(where)
+            continue
+        rest = re.sub(r"^logout\s*\(", "logout(", code[m.start():])
+        if re.match(r"logout\(\s*" + SIGN_OUT_KINDS + r"\s*[,)]", rest):
+            continue
+        named = [u for u in UNASKED_SIGN_OUTS if u[0] == name and rest.startswith(u[1])]
+        if named:
+            found.append(named[0])
+        else:
+            wrong.append(where)
+    # A call by name (a module that calls window.logout through a helper) says its kind as well.
+    for number, line in enumerate(code.splitlines(), 1):
+        for m in re.finditer(r"""['"]logout['"]""", line):
+            if any(n[0] == name and n[1] in line for n in NOT_CALLS):
+                continue
+            if re.search(r"""['"]logout['"]\s*,\s*\[\s*""" + SIGN_OUT_KINDS + r"\s*[,\]]", line[m.start():]):
+                continue
+            wrong.append(f"{name}:{number}: {line.strip()}")
+    return found, wrong
+
+
 def test_every_sign_out_of_the_page_says_whether_the_person_asked_or_is_named_as_unasked():
     """A call of logout() without its kind is a sign-out nobody asked for: the browser keeps its subscription and the
-    notices it shows, and the server sends nameless notices until the renewal limit. So every call in static/js
-    either says its kind, or is one of the few unasked ones named above; a new unasked caller has to be added there
-    on purpose. A call by name (a module that calls window.logout through a helper) counts as well."""
-    found_unasked = []
-    wrong = []
+    notices it shows, and the server sends nameless notices until the renewal limit. So every use of logout in
+    static/js, and in the scripts and handlers written into the pages of static/, either says its kind, or is one of
+    the few unasked ones named above; a new unasked caller has to be added there on purpose. logout handed on without
+    a call (a listener given the function itself) is refused: the page would read the event it is called with as the
+    person's own sign-out (_signOutAskedFor), whoever calls it."""
+    found_unasked, wrong = [], []
     for path in sorted((ROOT / "static" / "js").glob("*.js")):
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            if line.lstrip().startswith("//"):
-                continue
-            for m in re.finditer(r"(?<![\w$.])logout\(", line):
-                if line[:m.start()].rstrip().endswith("function"):
-                    continue
-                rest = line[m.start():]
-                if re.match(r"logout\(\s*" + SIGN_OUT_KINDS + r"\s*[,)]", rest):
-                    continue
-                named = [u for u in UNASKED_SIGN_OUTS if u[0] == path.name and rest.startswith(u[1])]
-                if named:
-                    found_unasked.append(named[0])
-                else:
-                    wrong.append(f"{path.name}:{number}: {line.strip()}")
-            for m in re.finditer(r"""['"]logout['"]""", line):
-                if any(n[0] == path.name and n[1] in line for n in NOT_CALLS):
-                    continue
-                if re.search(r"""['"]logout['"]\s*,\s*\[\s*""" + SIGN_OUT_KINDS + r"\s*[,\]]", line[m.start():]):
-                    continue
-                wrong.append(f"{path.name}:{number}: {line.strip()}")
+        found, bad = _sign_out_findings(path.name, path.read_text(encoding="utf-8"))
+        found_unasked += found
+        wrong += bad
+    pages = sorted((ROOT / "static").glob("*.html"))
+    assert pages
+    for path in pages:
+        for script in _page_scripts(path.read_text(encoding="utf-8")):
+            found, bad = _sign_out_findings(path.name, script)
+            found_unasked += found
+            wrong += bad
     assert wrong == [], "a sign-out that says neither its kind nor why it is unasked"
     # Each unasked caller named is still there, once: the list says what the page does.
     assert sorted(found_unasked) == sorted(UNASKED_SIGN_OUTS)
+
+
+@pytest.mark.parametrize("source, page, wrong", [
+    ("btn.addEventListener('click', logout);", False, True),
+    ("fetch(url).then(logout);", False, True),
+    ("setTimeout(logout, 5);", False, True),
+    ("const f = logout;", False, True),
+    ("logout.call(null, 'asked');", False, True),
+    ("logout();", False, True),
+    ("window.logout();", False, True),
+    ("logout (undefined, 'x');", False, True),
+    ("const t = `${logout()}`;", False, True),
+    ("call('logout', []);", False, True),
+    ('<button onclick="logout()">Sign out</button>', True, True),
+    ("<button onclick='logout(event)'>Sign out</button>", True, True),
+    ('<a href="javascript:logout()">Sign out</a>', True, True),
+    ("<script>document.body.onclick = logout;</script>", True, True),
+    ("// btn.onclick = logout\n", False, False),
+    ("/* fetch(u).then(logout) */", False, False),
+    ("const s = 'logout()'; const d = \"then(logout)\";", False, False),
+    ("const t = `logout() ${x}`;", False, False),
+    ("const r = /then\\(logout\\)/;", False, False),
+    ("function logout(how, reason) {}", False, False),
+    ("logout(SIGN_OUT_ASKED);", False, False),
+    ("window.logout('asked');", False, False),
+    ("if (typeof logout === 'function') logout(SIGN_OUT_TOLD);", False, False),
+    ("const logoutBtn = 1; x.logout_url = 2;", False, False),
+    ("call('logout', ['asked']);", False, False),
+    ('<button id="i-logout" class="dropdown-logout-btn">Sign out</button>', True, False),
+    ("<script src=\"/static/js/x.js\">logout</script>", True, False),
+])
+def test_the_sign_out_scan_sees_logout_handed_on_and_not_what_is_only_written(source, page, wrong):
+    """The scan above on lines written for it: the function handed on, called without its kind, called by a name
+    with a property before it or inside a template's expression, and in a page's handler, address or script, is
+    found; a comment, a string, a template's text, a regular expression, the definition, a call with its kind and an
+    id with the word in it are not."""
+    scripts = _page_scripts(source) if page else [source]
+    findings = [_sign_out_findings("example.js", script)[1] for script in scripts]
+    assert any(findings) is wrong, findings
+
+
+def test_a_sign_out_handed_a_clicks_event_is_the_persons_own_and_one_left_out_or_named_is_not():
+    """_signOutAskedFor, the shipped function, under Node: a button whose handler is logout itself calls it with the
+    click's event, so anything that is neither left out nor a word counts as asked; left out, or another tab's or
+    this tab's word, does not."""
+    app = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
+    start = app.index("\nfunction _signOutAskedFor(") + 1
+    lifted = "".join(re.search(rf"\nconst {name} = [^\n]*\n", app).group(0)
+                     for name in ("SIGN_OUT_THIS_TAB", "SIGN_OUT_TOLD", "SIGN_OUT_ASKED"))
+    lifted += app[start:app.index("\n}\n", start) + 3]
+    node = shutil.which("node")
+    assert node, "Node is required: the page's own code must not be skipped"
+    script = lifted + """
+console.log(JSON.stringify([
+  _signOutAskedFor(SIGN_OUT_ASKED), _signOutAskedFor({ type: 'click', isTrusted: true }), _signOutAskedFor(null),
+  _signOutAskedFor(0), _signOutAskedFor(undefined), _signOutAskedFor(), _signOutAskedFor(SIGN_OUT_THIS_TAB),
+  _signOutAskedFor(SIGN_OUT_TOLD), _signOutAskedFor('something else')]));
+"""
+    done = subprocess.run([node, "-"], input=script, capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert json.loads(done.stdout) == [True, True, True, True, False, False, False, False, False]
 
 
 def test_the_client_task_views_sign_out_is_the_persons_own():

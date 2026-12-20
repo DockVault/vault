@@ -286,4 +286,4 @@ console.log(JSON.stringify(sent.map((s) => [s.url, s.body, s.type])));
 """)
     keep = ["/auth/sign-out", '{"notices":"keep"}', "application/json"]
     assert out == [keep, keep, ["/auth/sign-out", None, None]]
-    assert "_endServerSession(endingToken, callsEnding, how === SIGN_OUT_ASKED)" in JS
+    assert "_endServerSession(endingToken, callsEnding, asked)" in JS and "const asked = _signOutAskedFor(how);" in JS

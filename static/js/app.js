@@ -4394,10 +4394,18 @@ function _takeSignedOutNote() {
     return note;
 }
 
-// Sign the page out. `how` is SIGN_OUT_THIS_TAB or SIGN_OUT_TOLD (see above); anything else, the click event the
-// sign-out buttons pass among them, is a full sign-out. `reason`, when given, is shown on the sign-in screen of the
-// page that replaces this one.
+// Whether a sign-out was the person's own choice (SIGN_OUT_ASKED). So is one whose `how` is neither left out nor a
+// word: a click's event, when a handler hands logout itself to the browser, means a person pressed a button. Left
+// out (undefined) or any other word, it was not: a refused request, a session that ran out, another tab's message.
+function _signOutAskedFor(how) {
+    return how === SIGN_OUT_ASKED || (how !== undefined && typeof how !== 'string');
+}
+
+// Sign the page out. `how` is SIGN_OUT_THIS_TAB or SIGN_OUT_TOLD (see above); anything else is a full sign-out, the
+// person's own (SIGN_OUT_ASKED, or a click's event: _signOutAskedFor) or not (left out). `reason`, when given, is
+// shown on the sign-in screen of the page that replaces this one.
 function logout(how, reason) {
+    const asked = _signOutAskedFor(how);
     _sessionsEnded += 1;      // answers to calls made until now are dropped (apiRequest)
     // The next person's sign-in on this page holds its token here until the page goes (the wait for /users/me after
     // a second factor, the moment before the replacement unloads it): no tail of this session may sign it out.
@@ -4437,7 +4445,7 @@ function logout(how, reason) {
     // The page waits for it (at most PUSH_RESET_WAIT_MS) before it is replaced, so the notices shown are closed.
     let pushReset = null;
     if (window.Push && typeof window.Push.reset === 'function') {
-        try { pushReset = window.Push.reset(mode, how === SIGN_OUT_ASKED); } catch (_) {}
+        try { pushReset = window.Push.reset(mode, asked); } catch (_) {}
     }
     // The search box: what was typed, the results and a person's card go too (static/js/search.js).
     if (window.TopSearch && typeof window.TopSearch.reset === 'function') { try { window.TopSearch.reset(); } catch (_) {} }
@@ -4460,7 +4468,7 @@ function logout(how, reason) {
         try { window.SignInSettings.reset(); } catch (_) {}
     }
     // Then the session is ended on the server (see above), after that save.
-    if (mode === 'end') signOutOver = _endServerSession(endingToken, callsEnding, how === SIGN_OUT_ASKED);
+    if (mode === 'end') signOutOver = _endServerSession(endingToken, callsEnding, asked);
     if (pushReset && typeof pushReset.then === 'function') {
         const pushDone = Promise.race([Promise.resolve(pushReset).catch(() => {}),
             new Promise((resolve) => setTimeout(resolve, PUSH_RESET_WAIT_MS))]);
@@ -4646,7 +4654,7 @@ function logout(how, reason) {
     _pageEnded = true;
     queueMicrotask(_removeSignedInPage);
     const said = typeof reason === 'string' ? reason : '';
-    if (replaceAfter) _replacePageAfterSignOut(signOutOver, said, mode === SIGN_OUT_TOLD, how === SIGN_OUT_ASKED);
+    if (replaceAfter) _replacePageAfterSignOut(signOutOver, said, mode === SIGN_OUT_TOLD, asked);
     _showReasonNote(said);
 }
 
