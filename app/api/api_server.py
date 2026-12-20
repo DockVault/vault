@@ -265,8 +265,14 @@ async def _http_exception_handler(request: StarletteRequest, exc: StarletteHTTPE
     correlation id and never the raw detail. Every other status renders exactly as before.
 
     The log has the id, and the class and place of the 500 and of the error that led to it
-    (app/core/safe_log.py, log_failure), never the detail: the same text the answer leaves out."""
+    (app/core/safe_log.py, log_failure), never the detail: the same text the answer leaves out.
+
+    A 500 a route made of a wait that ran out (no turn for a password hash, no database connection free), caught
+    with every other error by an ``except Exception``, is the busy answer the wait itself gets: 503 with the wait."""
     if exc.status_code == 500:
+        waited_for = _what_ran_out_beneath(exc)
+        if waited_for is not None:
+            return _busy_answer(request, waited_for)
         from app.core.safe_log import log_failure
         error_id = log_failure("Sanitized HTTP 500", exc)
         return JSONResponse(
@@ -279,6 +285,21 @@ async def _http_exception_handler(request: StarletteRequest, exc: StarletteHTTPE
         return JSONResponse(status_code=exc.status_code, content={**exc.more, "detail": exc.detail},
                             headers=getattr(exc, "headers", None))
     return await fastapi_http_exception_handler(request, exc)
+
+
+def _what_ran_out_beneath(exc):
+    """What a wait that ran out under ``exc`` was waiting for (its cause, its context, theirs, ten deep), said as the
+    busy line says it; None where none ran out."""
+    beneath = exc.__cause__ or exc.__context__
+    for _ in range(10):
+        if beneath is None:
+            return None
+        if isinstance(beneath, hash_slots.Busy):
+            return f"no turn for a password hash came within the wait; {hash_slots.as_said()}"
+        if isinstance(beneath, _PoolTimeoutError):
+            return "no database connection was free"
+        beneath = beneath.__cause__ or beneath.__context__
+    return None
 
 
 LOCK_WAIT_RAN_OUT = "55P03"          # PostgreSQL's lock_not_available

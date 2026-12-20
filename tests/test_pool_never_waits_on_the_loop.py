@@ -178,3 +178,31 @@ def test_on_a_loop_that_is_not_the_servers_a_checkout_waits_as_a_thread_does(eng
     run_coroutine(the_servers())
     threading.Timer(0.3, held.close).start()
     assert 0.2 <= run_coroutine(another()) < 15
+
+
+def _made_into_a_500(error):
+    from fastapi import HTTPException
+    try:
+        try:
+            raise error
+        except Exception as caught:                        # a route's own catch-all, as many routes have
+            raise HTTPException(status_code=500, detail=f"Failed: {caught}")
+    except HTTPException as made:
+        return made
+
+
+@pytest.mark.parametrize("error,said", [
+    (PoolTimeout("no connection"), "no database connection was free"),
+    (hash_slots.Busy(), "no turn for a password hash came within the wait"),
+])
+def test_a_500_a_route_made_of_a_wait_that_ran_out_is_the_busy_answer(error, said, busy_lines_afresh, capsys):
+    server = _server()
+    status, body, retry = _answer(server._http_exception_handler, "/vaults/{vault_id}", _made_into_a_500(error))
+    assert status == 503 and retry == "5" and body["detail"] == server.BUSY_TRY_AGAIN
+    assert said in capsys.readouterr().out
+
+
+def test_a_500_of_another_error_stays_a_500(busy_lines_afresh):
+    server = _server()
+    status, body, _ = _answer(server._http_exception_handler, "/vaults/{vault_id}", _made_into_a_500(ValueError("x")))
+    assert status == 500 and "error_id" in body
