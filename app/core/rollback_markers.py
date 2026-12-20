@@ -100,6 +100,7 @@ ADMIN_ACCESS = "admin-access-narrowed"
 RUN_ADMINISTRATORS = "run-administrators"
 SECURE_ROOMS = "secure-rooms"
 FROM_OUTSIDE = "people-from-outside-narrowed"
+CASE_CHATS = "cases-asking-for-chats"
 # The settings that narrow what accounts from outside may do, each with the value that narrows (app/core/room_settings.py).
 FROM_OUTSIDE_NARROWED = {"externals_only_through_rooms": True, "external_temp_credentials": False,
                          "external_sftp": False}
@@ -267,6 +268,16 @@ def _rooms(db, now) -> bool:
         User.room_guest.is_(True), User.is_active.is_(True)).limit(1)).first() is not None
 
 
+def _case_chats(db, now) -> bool:
+    from sqlalchemy import select
+    from app.core import case_rules as rules
+    from app.core.models import ComplianceCase, ComplianceCaseScope
+    return db.execute(select(ComplianceCaseScope.case_id).join(
+        ComplianceCase, ComplianceCase.id == ComplianceCaseScope.case_id).where(
+        ComplianceCaseScope.kind.in_(rules.CHAT_KINDS), ComplianceCase.status.notin_(rules.FINAL)).limit(1)).first() \
+        is not None
+
+
 def _from_outside(db, now) -> bool:
     from sqlalchemy import select
     from app.core.models import ManagedSetting, RoleEnum, User
@@ -384,6 +395,16 @@ ROWS = (
         "only in rooms: off; temporary credentials and SFTP for people from outside: on; while SETTINGS_LOCKED_KEYS "
         "names them, take them out of it first), " + _THEN_START,
         _from_outside, ("users", "managed_settings"), "0.40.0"),
+    Row(CASE_CHATS,
+        "Compliance cases that are not closed ask for people's chats or a room's channels. A release before "
+        "{introduced} knows no chats: a case approved or held there records none of them, so its auditor reads none "
+        "and its hold keeps none, while the case says it covers them.",
+        "Close, withdraw or reject each such case, or narrow it to leave its chats out, and first download any export "
+        "of one still waiting (fetched from the earlier release, an export leaves its chats out); " + _THEN_START +
+        " Or accept "
+        "that the earlier release reads and keeps none of their chats (this version covers them again at its next "
+        "start): ALLOW_START_ON_NEWER_DATA=true starts it.",
+        _case_chats, ("compliance_cases", "compliance_case_scopes"), "0.40.0"),
 )
 BY_KEY = {row.key: row for row in ROWS}
 KEYS = tuple(row.key for row in ROWS)
@@ -569,6 +590,8 @@ _CHANGES = {
                "public_links_entitled": (LINKS,), "is_active": (RUN_ADMINISTRATORS, SECURE_ROOMS, FROM_OUTSIDE),
                "admin_run_id": (RUN_ADMINISTRATORS,), "room_guest": (SECURE_ROOMS,)}),
     "rooms": ((SECURE_ROOMS,), (SECURE_ROOMS,), {"state": (SECURE_ROOMS,)}),
+    "compliance_cases": ((), (CASE_CHATS,), {"status": (CASE_CHATS,)}),
+    "compliance_case_scopes": ((CASE_CHATS,), (CASE_CHATS,), {"kind": (CASE_CHATS,), "case_id": (CASE_CHATS,)}),
     **{table: ((LINKS,), (LINKS,), {column: (LINKS,) for column in ("revoked", "expires_at", "owner_id",
                                                                     _USES[table][1])})
        for table in LINK_TABLES},

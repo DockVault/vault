@@ -338,6 +338,29 @@ def lock(db, case, *, conversations: bool = True, records: bool = False) -> None
     raise Busy()
 
 
+def cover_unrecorded(db) -> list:
+    """Cover the chats of each case approved, or held, by a release that knew no chats: going back to it and returning
+    leaves a case whose scope asks for chats with no record of them, which reads none and whose hold keeps none. Its
+    cover is written as its approval writes it (lock, then cover), one case per transaction; a case whose
+    conversations are busy is left for the next start. Returns the ids of the cases covered."""
+    from app.core.models import ComplianceCase, ComplianceCaseChat as C, ComplianceCaseScope as S
+    ids = [i for (i,) in db.query(ComplianceCase.id).filter(
+        ComplianceCase.status.in_((rules.ACTIVE, rules.SUSPENDED, rules.HOLD_ONLY)),
+        ComplianceCase.id.in_(db.query(S.case_id).filter(S.kind.in_(rules.CHAT_KINDS))),
+        ~ComplianceCase.id.in_(db.query(C.case_id))).order_by(ComplianceCase.id)]
+    done = []
+    for case_id in ids:
+        try:
+            case = db.get(ComplianceCase, case_id)
+            lock(db, case)
+            cover(db, case)
+            db.commit()
+            done.append(case_id)
+        except Busy:
+            db.rollback()
+    return done
+
+
 def cover(db, case) -> int:
     """Write what ``case`` covers of the chats, as it is now, the turn taken (lock). Written again (a release undone),
     it adds what came since: a part that ended goes on when the person is back in it. Returns how many conversations."""

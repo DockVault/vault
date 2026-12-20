@@ -602,6 +602,25 @@ def test_a_hold_placed_on_its_own_covers_chats_with_the_vaults_and_tells_whose_t
     assert _refused_read(_read, db, case, people.carl, conv) == rules.NOT_ACTIVE
 
 
+def test_a_case_approved_where_chats_were_unknown_has_them_covered_at_the_next_start(db, people):  # noqa: F811
+    """Approved, or held, by a release that knew no chats, a case asking for them records none, so it reads none and
+    its hold keeps none. The next start writes their cover as the approval would have; a case with records, a
+    pending one and a closed one are left as they are."""
+    conv = _talk(db, people.olga, people.otto)
+    _say(db, conv, people.olga, "hello")
+    case = _approve(db, _ask(db, people.uma, _chats(people.olga) + _vaults(people.v1), hold=True), people.carl)
+    waits = _ask(db, people.uma, _chats(people.otto) + _vaults(people.v1))
+    db.query(m.ComplianceCaseChat).filter_by(case_id=case.id).delete()
+    db.commit()
+    assert _refused_read(_read, db, case, people.uma, conv) == cca.NO_SUCH_CHAT
+    assert cch.cover_unrecorded(db) == [case.id]
+    assert [(r.conversation_id, r.through_id) for r in db.query(m.ComplianceCaseChat).filter_by(case_id=case.id)] == [
+        (conv.id, people.olga.id)]
+    assert _texts(_read(db, case, people.uma, conv)) == ["hello"]
+    assert db.query(m.ComplianceCaseChat).filter_by(case_id=waits.id).count() == 0
+    assert cch.cover_unrecorded(db) == []
+
+
 def test_a_held_case_narrowed_to_its_vaults_still_shows_the_chats_its_hold_keeps(db, people):  # noqa: F811
     """Narrowing a held case to its vaults leaves the records of the chats it covered, and the hold goes on keeping
     them: the hold's view counts what it keeps there and names whose chats they are, and says the case no longer

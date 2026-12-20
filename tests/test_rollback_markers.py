@@ -742,7 +742,8 @@ def test_downgrade_blockers_names_it(make, monkeypatch):
     assert rbm.CREDENTIALS not in named
 
 
-LATER = {rbm.RUN_ADMINISTRATORS: "0.39.0", rbm.SECURE_ROOMS: "0.40.0", rbm.FROM_OUTSIDE: "0.40.0"}
+LATER = {rbm.RUN_ADMINISTRATORS: "0.39.0", rbm.SECURE_ROOMS: "0.40.0", rbm.FROM_OUTSIDE: "0.40.0",
+         rbm.CASE_CHATS: "0.40.0"}
 
 
 def _guest(db, *, room_guest=True, active=True):
@@ -808,6 +809,55 @@ def test_a_room_keeps_an_earlier_release_from_starting_until_it_is_erased(make, 
     assert rbm.SECURE_ROOMS not in _rows(make)
 
 
+def _chat_case(db, status="pending", kind="person_chats"):
+    carl = _person(db, "carl-" + uuid.uuid4().hex[:8])
+    case = m.ComplianceCase(id=uuid.uuid4(), status=status, purpose="internal_investigation", legal_basis="x",
+                            justification_enc="x", owner_note_enc="x", auditor_id=carl.id, auditor_username=carl.username)
+    db.add(case)
+    db.flush()
+    db.add(m.ComplianceCaseScope(case_id=case.id, kind=kind, target_id=uuid.uuid4()))
+    return case
+
+
+def test_a_case_asking_for_chats_keeps_an_earlier_release_from_starting_until_it_is_closed(make, monkeypatch):
+    """A case that asks for chats and is not closed holds its row: approved or held on 0.39.1, which knows no chats,
+    it would record none of them, so nothing would read or keep them while the case says it covers them. Closed,
+    or its chats narrowed out, the row goes; a case asking for vaults alone holds none. The same through statements.
+    Mutations: the question's kinds or statuses, or a column of the two tables left out of the changes: caught."""
+    from sqlalchemy import delete, update
+    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.40.0")
+    db = make()
+    vaults = _chat_case(db, kind="vault")
+    db.commit()
+    assert rbm.CASE_CHATS not in _rows(make)
+    case = _chat_case(db, kind="room_chats")
+    db.commit()
+    rows = _rows(make)
+    assert rows[rbm.CASE_CHATS] == ("0.40.0", *rbm.texts(rbm.CASE_CHATS))
+    with pytest.raises(dr.NewerDataRefusal):
+        dr.check(db.connection(), "0.39.1", allow=False)
+    for status in ("active", "suspended", "hold_only"):
+        case.status = status
+        db.commit()
+        assert rbm.CASE_CHATS in _rows(make), status
+    case.status = "closed"
+    db.commit()
+    assert rbm.CASE_CHATS not in _rows(make)
+    db.execute(update(m.ComplianceCase).where(m.ComplianceCase.id == case.id).values(status="active"))
+    db.commit()
+    assert rbm.CASE_CHATS in _rows(make)
+    db.execute(delete(m.ComplianceCaseScope).where(m.ComplianceCaseScope.case_id == case.id))
+    db.commit()
+    assert rbm.CASE_CHATS not in _rows(make)
+    db.add(m.ComplianceCaseScope(case_id=vaults.id, kind="person_chats", target_id=uuid.uuid4()))
+    db.commit()
+    assert rbm.CASE_CHATS in _rows(make)
+    for case_row in (vaults, case):
+        db.delete(case_row)
+    db.commit()
+    assert rbm.CASE_CHATS not in _rows(make)
+
+
 @pytest.mark.parametrize("key,narrow", sorted(rbm.FROM_OUTSIDE_NARROWED.items()))
 def test_people_from_outside_narrowed_keep_an_earlier_release_from_starting(make, monkeypatch, key, narrow):
     """Any one of the three settings saved narrower holds the row while an active account from outside exists, and only
@@ -863,7 +913,7 @@ def test_the_other_rows_still_ask_for_0_37_0(make, monkeypatch):
         unmet = {r.key for r in dr.unmet(dr.read_requirements(db.connection()), target)}
         assert unmet & set(rbm.KEYS) == set(LATER), target
     unmet = {r.key for r in dr.unmet(dr.read_requirements(db.connection()), "0.39.0")}
-    assert unmet & set(rbm.KEYS) == {rbm.SECURE_ROOMS, rbm.FROM_OUTSIDE}
+    assert unmet & set(rbm.KEYS) == {rbm.SECURE_ROOMS, rbm.FROM_OUTSIDE, rbm.CASE_CHATS}
     monkeypatch.setattr(recording_marker, "running_version", lambda: "0.38.1")
     assert rbm.required_version(rbm.RUN_ADMINISTRATORS) == "0.38.1", "a build before the release starts on its data"
     assert rbm.required_version(rbm.CREDENTIALS) == "0.37.0"
@@ -886,6 +936,7 @@ def _all_rows_written(make, monkeypatch):
     _guest(db)
     _room_row(db)
     _narrow(db, "external_sftp", False)
+    _chat_case(db)
     db.commit()
     monkeypatch.setattr(settings, "share_with_contacts_only", True)
     monkeypatch.setattr(settings, "admin_allowed_networks", "gateway")
@@ -1002,7 +1053,8 @@ _STATE_COLUMNS = {table: set(rule[2]) for table, rule in rbm._CHANGES.items()}
 _STATE_COLUMNS["managed_settings"] = {"value"}
 _MODELS = {"TemporaryCredential": "temporary_credentials", "cred_model": "temporary_credentials", "User": "users",
            "NoteLink": "note_public_links", "PublicLink": "public_links", "Receiver": "receivers",
-           "AccountInvitation": "account_invitations", "ManagedSetting": "managed_settings", "Room": "rooms"}
+           "AccountInvitation": "account_invitations", "ManagedSetting": "managed_settings", "Room": "rooms",
+           "ComplianceCase": "compliance_cases", "ComplianceCaseScope": "compliance_case_scopes"}
 _SQL = re.compile(r"\b(?:UPDATE\s+(?P<table>\w+)\b[^;]*?\bSET\b(?P<set>.*)|DELETE\s+FROM\s+(?P<gone>\w+)\b"
                   r"|INSERT\s+INTO\s+(?P<new>\w+)\b)", re.I | re.S)
 

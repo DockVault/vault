@@ -32940,6 +32940,21 @@ def _clear_kept_dates_under_standing_holds():
         print(f"⚠ kept-row purge dates under standing holds not cleared: {type(e).__name__}")
 
 
+def _cover_cases_without_chat_records():
+    """A case approved or held by an earlier release that knew no chats has no record of the chats it asks for, so it
+    reads none and its hold keeps none: its cover is written now, as its approval writes it
+    (app/core/case_chats.py: cover_unrecorded). Never stops the start: a case left uncovered is covered at the next."""
+    try:
+        from app.core import case_chats
+        from app.core.database import get_db_context
+        with get_db_context() as db:
+            covered = case_chats.cover_unrecorded(db)
+        if covered:
+            print(f"[OK] Wrote what {len(covered)} case(s) cover of the chats, approved by a release without chats")
+    except Exception as e:  # noqa: BLE001 -- best-effort, never block boot
+        print(f"⚠ the chats of cases approved by an earlier release not covered: {type(e).__name__}")
+
+
 def _end_sessions_on_a_new_surface_mode():
     """At the first start that serves the administration another way (ADMIN_SURFACE): end every session
     (app/core/surface_mode.py). Never stops the start: a token made for the other way is refused either way."""
@@ -33557,6 +33572,7 @@ async def lifespan(app: FastAPI):
             _relabel_name_index_keys()          # name-index-key rows: the label that names their bytes
             _release_finished_cred_slots()      # free cap slots of credentials finished before this upgrade
             _clear_kept_dates_under_standing_holds()   # what a standing hold keeps carries no purge date
+            _cover_cases_without_chat_records()   # a case approved where chats were unknown: its chats covered
             _confirm_invited_addresses()        # once: addresses an invitation carried are confirmed for their accounts
             _settle_privileged_provider_only_accounts()   # an administrator flagged provider-only by an earlier release
             _add_name_uniqueness()  # after backfill so freshly-sealed name_bi values are indexed
