@@ -980,11 +980,20 @@ def _the_function(functions, module, name):
     return function
 
 
+def _hands_to_a_thread(call, name) -> bool:
+    """``call`` runs ``name`` in a worker thread (``run_in_threadpool(..., name, ...)``), off the event loop: the same
+    work, called from the same place."""
+    return _called(call) in ("run_in_threadpool", "_hash_off_the_loop") and any(
+        (isinstance(a, ast.Attribute) and a.attr == name) or (isinstance(a, ast.Name) and a.id == name)
+        for a in call.args)
+
+
 def _callers(functions, name) -> list:
-    """[(module, function node, [calls])] for every function in app/ whose own body calls ``name``."""
+    """[(module, function node, [calls])] for every function in app/ whose own body calls ``name``, itself or in a
+    worker thread."""
     found = []
     for module, function in functions:
-        calls = [c for c in _own_calls(function) if _called(c) == name]
+        calls = [c for c in _own_calls(function) if _called(c) == name or _hands_to_a_thread(c, name)]
         if calls:
             found.append((module, function, calls))
     return found

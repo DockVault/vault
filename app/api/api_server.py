@@ -6709,8 +6709,9 @@ async def _accept_invite(token: str, payload, request: Request, db: Session):
         _audit_accept_failure(db, prefix, client_ip, reason="bad_role")
         raise HTTPException(status_code=400, detail="This invitation cannot be completed.")
     # The limits an invitation from the host granted (invite --entitlements), set as the account is made.
+    password_hash = await _hash_off_the_loop(hash_password, payload.password)
     user = User(username=account_username, email=acct_email,
-                password_hash=hash_password(payload.password),
+                password_hash=password_hash,
                 role=role, created_by=inv.created_by,
                 **account_limits.granted_columns(getattr(inv, "limits", None)))
     if inv.email:
@@ -9152,8 +9153,9 @@ async def _self_signup(payload: SignupRequest, request: Request, db: Session):
             _audit_signup_failure(db, uname, client_ip, reason="email_invited")
             raise HTTPException(status_code=400, detail="This email provider is not allowed to sign up.")
 
+    password_hash = await _hash_off_the_loop(hash_password, payload.password)
     user = User(username=uname, email=body_email,
-                password_hash=hash_password(payload.password),
+                password_hash=password_hash,
                 role=RoleEnum.USER, created_by=None)
     db.add(user)
     try:
@@ -9985,8 +9987,9 @@ async def second_factor_login_verify(
     # recovery) — defense in depth so only a genuine second factor is ever presented at login. The
     # account password is the FIRST factor and is never a login second factor.
     login_methods = set(_sf_login_methods(db, user))
-    if (body.method or "").lower() not in login_methods or not sf.check_second_factor(
-            db, user=user, action="login", method=body.method, code=body.code):
+    # A recovery code is a password hash for each code left: checked off the event loop.
+    if (body.method or "").lower() not in login_methods or not await _hash_off_the_loop(
+            sf.check_second_factor, db, user=user, action="login", method=body.method, code=body.code):
         sign_in.count_failed_attempt(db, pending)
         # A wrong login second factor was previously invisible in both the audit log and the live
         # monitor. Record it as a failed action and push it to the monitor as a security event.
@@ -10097,9 +10100,10 @@ async def finish_sign_in(
                             detail="Sign-in is temporarily unavailable; try again in a moment.")
     if handover is not None and handover.invitation is not None:
         # An invitation accepted through an identity provider. The tab that started it has just proved itself:
-        # the account is made now, and by nothing before (the provider's callback wrote nothing).
+        # the account is made now, and by nothing before (the provider's callback wrote nothing). In a thread: its
+        # password is one nobody knows, still a hash.
         from app.api import sso_router
-        sso_router.finish_invitation(db, handover, client_ip=client_ip)
+        await _hash_off_the_loop(sso_router.finish_invitation, db, handover, client_ip=client_ip)
     result = (sign_in_codes.to_result(db, handover, client_ip=client_ip, refused=why_not)
               if handover is not None else None)
     if result is None:
@@ -24022,6 +24026,34 @@ async def list_vaults(
     return handle_conditional_response(request, result)
 
 
+async def _hash_off_the_loop(fn, /, *args, **kwargs):
+    """``fn(*args, **kwargs)`` in a worker thread, with this request's context variables, for work that checks or makes
+    a password hash: a hash takes 64 MiB and a turn (app/core/hash_slots.py) and runs for a good part of a second,
+    and on the event loop it held every other request meanwhile (and, with no turn free, was refused at once)."""
+    import contextvars as _contextvars
+    from starlette.concurrency import run_in_threadpool
+    return await run_in_threadpool(_contextvars.copy_context().run, fn, *args, **kwargs)
+
+
+class _VaultOffTheLoop:
+    """A VaultService whose get_vault is awaited: where a vault password or a temporary credential's passcode came
+    with the request, the check runs in a worker thread (_hash_off_the_loop). With neither nothing is hashed, and it
+    runs here as before."""
+
+    def __init__(self, service):
+        self._service = service
+
+    async def get_vault(self, vault_id, user, vault_password=None, *args, **kwargs):
+        from app.services.vault_service import current_vault_passcode
+        if not vault_password and not current_vault_passcode():
+            return self._service.get_vault(vault_id, user, vault_password, *args, **kwargs)
+        return await _hash_off_the_loop(self._service.get_vault, vault_id, user, vault_password, *args, **kwargs)
+
+
+def _off_the_loop(service) -> _VaultOffTheLoop:
+    return _VaultOffTheLoop(service)
+
+
 @app.get("/vaults/{vault_id}", response_model=VaultResponse)
 @require_endpoint_permission("VAULT_VIEW")
 @require_vault_cap("vault.see_info")
@@ -24053,8 +24085,8 @@ async def get_vault(
         # require_password=False means we're just viewing metadata; a supplied X-Vault-Password is
         # soft-verified (and rate-limited) inside get_vault. allow_share=True: a recipient with an
         # active whole-vault share claim may open the vault (read-only). SFTP never passes this.
-        vault = vault_service.get_vault(vault_id, current_user, x_vault_password,
-                                        require_password=False, allow_share=True)
+        vault = await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password,
+                                                             require_password=False, allow_share=True)
 
         # Get owner username
         owner = db.query(User).filter(User.id == vault.owner_id).first()
@@ -24293,7 +24325,7 @@ async def delete_vault(
     # Get vault first to check permissions and validate password
     try:
         # require_password=True because we're deleting (destructive operation)
-        vault = vault_service.get_vault(vault_id, current_user, effective_vault_password, require_password=True)
+        vault = await _off_the_loop(vault_service).get_vault(vault_id, current_user, effective_vault_password, require_password=True)
         # None for a zero-knowledge vault without a label: its real name is sealed in the browser and
         # the server never knows it, so neither the reply nor the audit row may claim one.
         vault_name = str(vault.name) if vault.name else None
@@ -24625,7 +24657,7 @@ async def change_vault_password(
     
     try:
         # Get vault and verify current password if it has one
-        vault = vault_service.get_vault(vault_id, current_user, current_password, require_password=True)
+        vault = await _off_the_loop(vault_service).get_vault(vault_id, current_user, current_password, require_password=True)
         
         # SECURITY: Only vault owner or admin can change password. A secure room's vault takes none: the room
         # decides who reaches it, and a password would shut its people out (app/core/rooms.py).
@@ -26040,8 +26072,8 @@ async def list_vault_files(
         # Verify vault access and password (require_password=True for file access).
         # allow_share=True: a recipient with an active whole-vault share claim may list
         # the vault's contents (read-only). SFTP listing never passes this flag.
-        vault = vault_service.get_vault(vault_id, current_user, x_vault_password,
-                                        require_password=True, allow_share=True)
+        vault = await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password,
+                                                             require_password=True, allow_share=True)
 
         # Parse folder_id if provided
         folder_uuid = uuid.UUID(folder_id) if folder_id else None
@@ -26563,7 +26595,7 @@ async def upload_file(
         # becoming the value the request is compared with.
         password_hash_before = _vault_credential_fingerprint(db, vault_id)
         # Verify vault access and password (from header for security)
-        vault = vault_service.get_vault(vault_id, current_user, x_vault_password, require_password=True)
+        vault = await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password, require_password=True)
         # A path-scoped temp credential may only upload INTO a folder within its scope
         # (uploading to the vault root, folder_id None, is denied for a scoped credential).
         require_folder_scope(db, current_user, vault_id, folder_id)
@@ -27664,7 +27696,7 @@ async def init_chunked_upload(
     already received so the client can skip them."""
     permission_service = PermissionService(db)
     vault_service = VaultService(db, permission_service)
-    vault = vault_service.get_vault(vault_id, current_user, x_vault_password, require_password=True)
+    vault = await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password, require_password=True)
 
     # Require WRITE to OPEN an upload session. get_vault only proves READ, so
     # without this a read-only member could stream chunks to staging (only /complete refused them). A
@@ -28063,7 +28095,7 @@ async def upload_chunk(
     # comparison proves and what it does not. Read before the door checks the password: a change committed between
     # the two then fails the comparison, rather than becoming the value the request is compared with.
     _vault_password_hash = _vault_credential_fingerprint(db, vault_id)
-    vault_service.get_vault(vault_id, current_user, x_vault_password, require_password=True)
+    await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password, require_password=True)
 
     session = db.query(ChunkedUploadSession).filter(
         ChunkedUploadSession.id == session_id,
@@ -28337,7 +28369,7 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
     # door checks the password: a change committed between the two then fails that comparison, rather than becoming
     # the value the request is compared with.
     password_hash_before = _vault_credential_fingerprint(db, vault_id)
-    vault = vault_service.get_vault(vault_id, current_user, x_vault_password, require_password=True)
+    vault = await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password, require_password=True)
 
     def _the_session(user):
         found = db.query(ChunkedUploadSession).filter(
@@ -28748,7 +28780,7 @@ async def list_resumable_uploads(
     """List the caller's incomplete (resumable) upload sessions for this vault."""
     permission_service = PermissionService(db)
     vault_service = VaultService(db, permission_service)
-    vault_service.get_vault(vault_id, current_user, x_vault_password, require_password=True)
+    await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password, require_password=True)
 
     now = datetime.utcnow()
     sessions = db.query(ChunkedUploadSession).filter(
@@ -28788,7 +28820,7 @@ async def get_upload_session(
     """Status of one session plus the exact indices already received (for resume)."""
     permission_service = PermissionService(db)
     vault_service = VaultService(db, permission_service)
-    vault_service.get_vault(vault_id, current_user, x_vault_password, require_password=True)
+    await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password, require_password=True)
 
     session = db.query(ChunkedUploadSession).filter(
         ChunkedUploadSession.id == session_id,
@@ -28826,7 +28858,7 @@ async def cancel_chunked_upload(
     """Cancel a session and delete its buffered chunks."""
     permission_service = PermissionService(db)
     vault_service = VaultService(db, permission_service)
-    vault_service.get_vault(vault_id, current_user, x_vault_password, require_password=True)
+    await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password, require_password=True)
 
     session = db.query(ChunkedUploadSession).filter(
         ChunkedUploadSession.id == session_id,
@@ -29042,7 +29074,7 @@ async def _serve_file(vault_id, file_id, request, file_password, current_user, d
         # Verify vault access and password. allow_share=True: a recipient with an active
         # whole-vault share claim may open + download from the vault (read-only). SFTP
         # downloads never pass this flag.
-        vault = vault_service.get_vault(
+        vault = await _off_the_loop(vault_service).get_vault(
             vault_id,
             current_user,
             x_vault_password,
@@ -29752,7 +29784,7 @@ async def delete_file(
     
     try:
         # Verify vault access and password
-        vault = vault_service.get_vault(vault_id, current_user, x_vault_password, require_password=True)
+        vault = await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password, require_password=True)
         # A path-scoped temp credential may only delete a file within its file/folder scope.
         require_file_scope(db, current_user, vault_id, file_id)
 
@@ -29843,8 +29875,8 @@ async def get_file_info(
     permission_service = PermissionService(db)
     vault_service = VaultService(db, permission_service)
     try:
-        vault = vault_service.get_vault(vault_id, current_user, x_vault_password,
-                                        require_password=True, allow_share=True)
+        vault = await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password,
+                                                             require_password=True, allow_share=True)
         # A path-scoped temp credential may only read info for a file within its scope.
         require_item_scope(db, current_user, vault_id, file_id)
 
@@ -29986,8 +30018,8 @@ async def preview_render_file(
         # the door checks the password: a change committed between the two then fails that comparison, rather than
         # becoming the value the request is compared with.
         password_hash_before = _vault_credential_fingerprint(db, vault_id)
-        vault = vault_service.get_vault(vault_id, current_user, x_vault_password,
-                                        require_password=True, allow_share=False)
+        vault = await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password,
+                                                             require_password=True, allow_share=False)
         # Rendering exposes the content: gate it with the download scopes, not merely see_files.
         require_file_scope(db, current_user, vault_id, file_id)
         require_download_scope(db, current_user, vault_id, file_id)
@@ -30097,7 +30129,7 @@ async def rename_file(
     
     try:
         # Verify vault access and password
-        vault = vault_service.get_vault(vault_id, current_user, x_vault_password, require_password=True)
+        vault = await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password, require_password=True)
         # A path-scoped temp credential may only rename a file/folder within its scope (this endpoint
         # is id-polymorphic — the id may be a file or a folder; rename keeps it in the same folder,
         # so the source check covers it).
@@ -30370,7 +30402,7 @@ async def copy_file_endpoint(
         # becoming the value the request is compared with.
         source_password = _vault_credential_fingerprint(db, vault_id)
         dest_password = _vault_credential_fingerprint(db, body.dest_vault_id)
-        _admitted(current_user)
+        await _hash_off_the_loop(_admitted, current_user)
         token = _bearer_credentials(request).credentials
         account = current_user.id
         client_ip = get_client_ip(request)
@@ -30455,7 +30487,7 @@ async def move_file_endpoint(
         # becoming the value the request is compared with.
         source_password = _vault_credential_fingerprint(db, vault_id)
         dest_password = _vault_credential_fingerprint(db, body.dest_vault_id)
-        at_the_door = _admitted(current_user)
+        at_the_door = await _hash_off_the_loop(_admitted, current_user)
         token = _bearer_credentials(request).credentials
         account = current_user.id
         client_ip = get_client_ip(request)
@@ -30520,7 +30552,7 @@ async def move_folder_endpoint(
     vault_service = VaultService(db, permission_service)
     audit_logger = AuditLogger(db)
     try:
-        vault_service.get_vault(vault_id, current_user, x_vault_password, require_password=True)
+        await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password, require_password=True)
         if not db.query(Folder.id).filter(Folder.id == folder_id, Folder.vault_id == vault_id).first():
             raise HTTPException(status_code=404, detail="Folder not found in this vault")
         require_item_scope(db, current_user, vault_id, folder_id)
@@ -30588,7 +30620,7 @@ async def copy_folder_endpoint(
         # door checks the password: a change committed between the two then fails that comparison, rather than
         # becoming the value the request is compared with.
         password = _vault_credential_fingerprint(db, vault_id)
-        _admitted(current_user)
+        await _hash_off_the_loop(_admitted, current_user)
         token = _bearer_credentials(request).credentials
         account = current_user.id
         client_ip = get_client_ip(request)
@@ -30654,7 +30686,7 @@ async def create_folder(
     
     try:
         # Verify vault access and password
-        vault = vault_service.get_vault(vault_id, current_user, x_vault_password, require_password=True)
+        vault = await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password, require_password=True)
         
         # Extract folder data
         folder_name = folder_data.get('name')
@@ -30833,7 +30865,7 @@ async def delete_folder(
     vault_service = VaultService(db, permission_service)
     audit_logger = AuditLogger(db)
     try:
-        vault_service.get_vault(vault_id, current_user, x_vault_password, require_password=True)
+        await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password, require_password=True)
         # A path-scoped temp credential may only delete a folder (subtree) within its scope.
         require_folder_scope(db, current_user, vault_id, folder_id)
         # folder deletion recursively wipes every file in the subtree — require DELETE
@@ -30949,7 +30981,7 @@ async def zk_seal_names(
     from app.core.security import is_zk_sealed_name
     permission_service = PermissionService(db)
     vault_service = VaultService(db, permission_service)
-    vault = vault_service.get_vault(vault_id, current_user, x_vault_password, require_password=True)
+    vault = await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password, require_password=True)
     if not _is_zk_vault(vault):
         raise HTTPException(status_code=400, detail="Name sealing applies only to zero-knowledge vaults")
     permission_service.require_vault_permission(current_user, vault_id, VaultPermissionEnum.WRITE)

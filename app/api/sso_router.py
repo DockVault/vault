@@ -622,7 +622,10 @@ async def sign_in_callback(
                 sso.judge_invitation(db, row, answer, invitation_id, username=chosen)
                 found = None
             else:
-                found = sso.resolve_account(db, row, answer)
+                # Off the event loop: a first sign-in makes the account, with a password nobody knows, a 64 MiB hash
+                # (app/core/hash_slots.py) that on the loop held every other request meanwhile.
+                from starlette.concurrency import run_in_threadpool
+                found = await run_in_threadpool(contextvars.copy_context().run, sso.resolve_account, db, row, answer)
         except sso.Refusal as exc:
             return kept_out(exc)
         from app.core import sign_in_codes
