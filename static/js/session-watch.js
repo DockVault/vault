@@ -363,7 +363,9 @@
     // The renewal in a call failed otherwise (the vault busy, a limit on requests, no answer): no token was
     // produced, so it is asked again, up to QUIET_TRIES times QUIET_RETRY_MS apart while the count runs; after that
     // the dialog opens with the server's words, as for Stay. Each try is a new warning: out of a call by then, it is
-    // the dialog.
+    // the dialog. A try that could be left unanswered until the session's end (one that hangs is given up after
+    // CHECK_TIMEOUT_MS) is not made: the dialog opens instead, so that no renewal is on its way when the warning's own
+    // check runs at the end.
     const QUIET_TRIES = 2;
     const QUIET_RETRY_MS = 15000;
     function callFailed(said) {
@@ -372,7 +374,7 @@
         // Refused meanwhile by a rule of the sign-in, in another tab of the session (refused): Stay would be refused the
         // same way, so neither the dialog nor another try; the session runs to its end.
         if (refusal && refusal.token === authToken) { armEnd(); return; }
-        if (quietTries < QUIET_TRIES) {
+        if (quietTries < QUIET_TRIES && deadline - Date.now() >= QUIET_RETRY_MS + CHECK_TIMEOUT_MS) {
             quietTries += 1;
             if (timer) clearTimeout(timer);
             timer = setTimeout(warn, QUIET_RETRY_MS);

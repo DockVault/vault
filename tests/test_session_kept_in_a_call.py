@@ -552,6 +552,39 @@ out({ atSend, aborted, ends: timers.filter((t) => t.ms > 55000 && t.ms <= 61000)
                    "logouts": 0, "held": True}, out
 
 
+def test_a_renewal_that_could_hang_until_the_end_is_not_tried_the_dialog_opens():
+    """With a network that hangs, each renewal is given up after 15 s. The first goes at the warning point and the
+    second fifteen seconds after it was given up; a third would go about when the session ends, beside the warning's
+    own check there. Instead, once a try could not be answered or given up before the end, the dialog opens with the
+    words of a failed renewal, and no renewal is on its way at the end."""
+    out = _run("""
+window.Calls = spy('Calls', calls(true, true));
+route = (url, opts) => new Promise((resolve, reject) => {
+    if (opts && opts.signal) opts.signal.addEventListener('abort', () => reject(new Error('aborted')));
+});
+const realNow = Date.now;
+let shift = 0;
+Date.now = () => realNow() + shift;
+// Fires the timers picked, at the time they are due, and takes them off the list.
+const fire = async (pick, at) => {
+    shift = at;
+    const due = timers.filter(pick);
+    due.forEach((t) => timers.splice(timers.indexOf(t), 1));
+    due.forEach((t) => t.fn());
+    await settle();
+    return due.length;
+};
+const giveUp = (t) => t.ms === 15000 && t.fn.name !== 'warn';
+const retry = (t) => t.fn.name === 'warn';
+await atWarning();                                     // the first try, sixty-one seconds before the end
+const steps = [await fire(giveUp, 15000), await fire(retry, 30000), shown(), await fire(giveUp, 45000)];
+out({ steps, extends: extends_(), shown: shown(), retries: timers.filter(retry).length, toasts: toasts.length,
+      logouts, held: authToken === mine, ends: timers.filter((t) => t.fn.name === 'expire').length });
+""")
+    assert out == {"steps": [1, 1, False, 1], "extends": 2, "shown": True, "retries": 0, "toasts": 1, "logouts": 0,
+                   "held": True, "ends": 1}, out
+
+
 @pytest.mark.parametrize("status,detail,want", [
     # Refused for the sign-in: signed out at once with the server's sentence.
     (403, LIMIT, {"shown": False, "logouts": 1, "note": LIMIT, "toasts": [], "again": 0}),
