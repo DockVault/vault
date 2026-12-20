@@ -1262,6 +1262,8 @@ def test_a_window_joining_while_another_window_of_the_same_person_joins_stays_in
     a = _page(browsers[0], ada, errors)
     b1 = _page(browsers[1], bob, errors)
     b2 = _page(browsers[2], bob, errors)
+    refused = []
+    a.on("response", lambda r: refused.append(r.url) if r.status == 409 else None)
     for p in (a, b1, b2):
         _open(p, title)
     _start(a)
@@ -1287,7 +1289,11 @@ def test_a_window_joining_while_another_window_of_the_same_person_joins_stays_in
     assert b2.evaluate("() => window.GroupCalls.inCall()")
     _sound_flows(a)
     _sound_flows(b2)
-    assert errors == [], errors
+    # A setup message from ada's page to window 1, sent just as bob's place moved to window 2, is refused (409: window
+    # 1 is not in the call any more), and the browser notes the refused request on the console: the vault doing its
+    # job, not an error of the page.
+    assert all("/signal" in url for url in refused), refused
+    assert [e for e in errors if not (e.startswith(ada["_username"] + ":") and "status of 409" in e)] == [], errors
 
 
 def test_a_call_that_ends_before_its_starts_answer_comes_closes_at_once(browsers, trio):
