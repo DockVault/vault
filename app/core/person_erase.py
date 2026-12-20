@@ -663,6 +663,9 @@ NO_PERSON = "holds no person's name"
 COMPLIANCE_RECORD = ("the record of compliance access (who asked, approved, confirmed, rejected, released or closed), "
                      "kept for the case's record floor: an erase does not change it")
 HELD = "what a legal hold keeps of a vault (ids, names sealed at rest), until the purge after its release"
+CASE_IDS = "holds account ids only, kept with its case, which outlives the account; no name"
+HELD_CHATS = ("what a legal hold keeps of a chat (ids; texts and names sealed at rest, and a text may name the person), "
+              "until the purge after its release")
 COVERAGE: Dict[str, str] = {
     "audit_logs": AUDIT_ROWS,
     "audit_archive_blocks": AUDIT_ROWS,
@@ -742,8 +745,9 @@ COVERAGE: Dict[str, str] = {
     "compliance_exports": IDS_ONLY, "compliance_case_people": IDS_ONLY, "compliance_case_scopes": IDS_ONLY,
     "compliance_case_vaults": IDS_ONLY, "compliance_case_counters": NO_PERSON,
     "held_files": HELD, "held_folders": HELD, "held_name_history": HELD,
-    "compliance_case_chats": IDS_ONLY, "compliance_case_rooms": IDS_ONLY, "held_chat_messages": HELD, "held_chat_texts": HELD,
-    "held_chat_attachments": HELD, "held_chat_conversations": HELD, "held_chat_members": HELD,
+    "compliance_case_chats": CASE_IDS, "compliance_case_rooms": CASE_IDS, "held_chat_messages": HELD_CHATS,
+    "held_chat_texts": HELD_CHATS, "held_chat_attachments": HELD_CHATS, "held_chat_conversations": HELD_CHATS,
+    "held_chat_members": HELD_CHATS,
     # Outside the database (the data inventory's other sections).
     "cache": "entries about a person expire on their own within a day (a lock on a name that is no account: 30 "
              "days), and those about names typed at sign-in hold only a keyed stand-in; the one entry with no "

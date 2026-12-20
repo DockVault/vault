@@ -619,6 +619,21 @@ def test_every_table_has_an_erase_handler_or_a_reason():
         assert pe.COVERAGE[store.key] == store.key and store.key in Base.metadata.tables
 
 
+def test_what_a_case_keeps_of_chats_is_described_as_it_is_kept():
+    """A case's records of the chats it covers, and of the rooms someone it holds left, have no key to the account and
+    are not cleared with it: they go with the case (the data inventory says nothing else deletes them). What a hold
+    keeps of a chat is a chat's, not a vault's, and its sealed texts may name the person."""
+    inventory = (Path(__file__).resolve().parent.parent / "docs" / "data-inventory.md").read_text(encoding="utf-8")
+    for table in ("compliance_case_chats", "compliance_case_rooms"):
+        assert "with the account" not in pe.COVERAGE[table] and "kept with its case" in pe.COVERAGE[table], table
+        assert not any(fk.column.table.name == "users" for fk in Base.metadata.tables[table].foreign_keys), table
+    assert "Nothing deletes them" in inventory
+    for table in ("held_chat_messages", "held_chat_texts", "held_chat_attachments", "held_chat_conversations",
+                  "held_chat_members"):
+        assert "of a chat" in pe.COVERAGE[table] and "of a vault" not in pe.COVERAGE[table], table
+        assert "may name the person" in pe.COVERAGE[table], table
+
+
 def test_every_table_the_data_inventory_lists_has_an_erase_handler_or_a_reason():
     tables = _inventory_tables()
     assert {"audit_logs", "security_records", "credential_changes", "erase_requests"} <= tables
