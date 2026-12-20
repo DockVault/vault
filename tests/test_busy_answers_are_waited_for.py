@@ -1,0 +1,87 @@
+"""The page waits and sends again what a busy server refused, where that is safe: every request of an upload, and the
+reads of a vault with a password (a listing, a preview).
+
+Each such request has the vault's password checked, and on a small server the checks go one at a time, so a few people
+uploading into vaults with a password at once may be answered 503 with Retry-After. A file then failed on one such
+answer, of the many its chunks get.
+"""
+import json
+import re
+import shutil
+import subprocess
+
+import pytest
+
+from _fetch_when_free import APP_JS, shipped
+from _js_source import strip_comments
+
+pytestmark = pytest.mark.unit
+
+HARNESS = """
+const log = [], waits = [];
+let answers = [];
+const setTimeout = (fn, ms) => { waits.push(ms); return globalThis.setTimeout(fn, 0); };
+const fetch = async (url, opts) => { log.push(url); const a = answers.shift() || [200];
+    return { status: a[0], headers: { get: (h) => (h === 'Retry-After' ? a[1] ?? null : null) } }; };
+%s
+(async () => { const out = {};
+%s
+process.stdout.write(JSON.stringify(out)); })();
+"""
+
+
+def _run(script: str) -> dict:
+    node = shutil.which("node")
+    assert node, "Node is required: the shipped code must not be skipped"
+    done = subprocess.run([node, "-"], input=HARNESS % (shipped(), script), capture_output=True, text=True,
+                          encoding="utf-8", timeout=60)
+    assert done.returncode == 0, done.stdout + done.stderr
+    return json.loads(done.stdout)
+
+
+def test_a_busy_answer_is_waited_out_as_long_as_it_asks_and_the_request_sent_again():
+    out = _run("""
+    answers = [[503, '5'], [503, '2'], [200]];
+    out.status = (await _fetchWhenFree('/chunk')).status; out.sent = log.length; out.waits = waits;
+    """)
+    # (mutation: the wait it asks for not read -> the waits are wrong.)
+    assert out["status"] == 200 and out["sent"] == 3
+    assert 5000 <= out["waits"][0] <= 6000 and 2000 <= out["waits"][1] <= 3000
+
+
+def test_it_gives_up_after_a_few_and_never_repeats_another_answer():
+    out = _run("""
+    answers = Array.from({ length: 9 }, () => [503, '1']);
+    out.last = (await _fetchWhenFree('/chunk')).status; out.sent = log.length;
+    for (const [name, a] of [['plain 503', [503]], ['long', [503, '600']], ['429', [429, '5']], ['500', [500, '5']]]) {
+        log.length = 0; answers = [a, [200]];
+        out[name] = [(await _fetchWhenFree('/x')).status, log.length];
+    }
+    """)
+    assert out["last"] == 503 and out["sent"] == 5
+    assert out["plain 503"] == [503, 1] and out["long"] == [503, 1]
+    assert out["429"] == [429, 1] and out["500"] == [500, 1]
+
+
+def test_a_sign_out_ends_the_wait_and_nothing_more_is_sent():
+    out = _run("""
+    const ctl = new AbortController();
+    answers = [[503, '5'], [200]];
+    const sent = _fetchWhenFree('/chunk', { signal: ctl.signal }).then(() => 'answered', (e) => e.name);
+    await Promise.resolve(); await Promise.resolve(); ctl.abort();
+    out.aborted = await sent; out.after_abort = log.length;
+    log.length = 0; answers = [[503, '1'], [200]];
+    out.asked = await _fetchWhenFree('/chunk', {}, () => { throw new Error('signed out'); }).catch((e) => e.message);
+    out.after_asked = log.length;
+    """)
+    assert (out["aborted"], out["after_abort"]) == ("AbortError", 1)
+    assert (out["asked"], out["after_asked"]) == ("signed out", 1)
+
+
+def test_the_uploads_the_listing_and_the_previews_go_through_it():
+    js = strip_comments(APP_JS.read_text(encoding="utf-8"))
+    assert "return _fetchWhenFree(url, signal" in js                        # every request of an upload (_send)
+    assert re.search(r"const reads = headers\['X-Vault-Password'\] && \(options\.method \|\| 'GET'\) === 'GET';\s+"
+                     r"const response = await \(reads \? _fetchWhenFree : fetch\)\(", js)
+    previews = re.findall(r"(\w+)\(`[^`]*/files/\$\{\w+\}/preview`", js)
+    assert len(previews) == 2 and set(previews) == {"_fetchWhenFree"}, previews

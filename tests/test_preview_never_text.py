@@ -16,6 +16,8 @@ from pathlib import Path
 
 import pytest
 
+from _fetch_when_free import with_it
+
 from test_preview_object_url_types import APP, _block, _walk
 
 pytestmark = pytest.mark.unit
@@ -97,7 +99,7 @@ def test_the_rule_and_the_case_viewers_agree_on_every_type():
               + f"\nconst C = {json.dumps(corpus)};\n"
               "process.stdout.write(JSON.stringify(C.map((t) => [_previewNeverText(t),\n"
               "  !viewerShowsText(t, 'text/plain', 'txt', 10)])));\n")
-    done = subprocess.run([node, "-"], input=script, capture_output=True, text=True, encoding="utf-8", timeout=60)
+    done = subprocess.run([node, "-"], input=with_it(script), capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert done.returncode == 0, done.stdout + done.stderr
     got = json.loads(done.stdout)
     disagree = [t for t, (main, case) in zip(corpus, got) if main is not case]

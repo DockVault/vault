@@ -35,8 +35,9 @@ Waiting is short and holds nothing:
     the request ends (a request that hashes again after it has spent something, a step-up's code, so that a later
     hash of it is never refused);
   * a route that hashes only sometimes (a link's password, an administrator's edit) hands its hash to a thread of
-    its own (off_the_loop), where it waits at most THREAD_WAIT_SECONDS. So many run or wait at once at most
-    (HAND_OFFS_AT_MOST): such a request holds a database connection, and one more is refused at once;
+    its own (off_the_loop), where it waits at most THREAD_WAIT_SECONDS. So many run or wait there at once at most
+    (HAND_OFFS_AT_MOST), as such a request holds a database connection; one more waits in line for a place at most
+    PLACE_WAIT_SECONDS, without a thread, and the check of a vault's password without a connection;
   * a hash run on the server's event loop never waits for a turn once the server serves requests (the loop answers
     every one of them): with none free it is refused at once. No route hashes there now; a hash that ever does is
     refused, not waited for. Before then (a web server's start, which makes the first administrator on the loop) it
@@ -70,6 +71,7 @@ LEAST_TO_SIGN_IN_BYTES = 270 * 1024 * 1024
 
 REQUEST_WAIT_SECONDS = 10.0
 THREAD_WAIT_SECONDS = 10.0
+PLACE_WAIT_SECONDS = 5.0
 RETRY_AFTER_SECONDS = 5
 _POLL_SECONDS = 0.02
 # A process that took the same turn this many times running, others of its own waiting behind each, leaves it free for
@@ -507,13 +509,30 @@ def let_go() -> None:
 HAND_OFF_THREADS = 2 * MOST
 # How many hand-offs without a turn of their own run or wait for a thread at once. Each holds a database connection
 # (its request read the account first). The pool keeps none for them: they share with everything else what transfers
-# and sign-ins leave of it (LOOP_RESERVE, app/core/database.py). So a burst of them is bounded, and past this one is
-# refused at once, as busy, before it checks anything: alone they leave 14 of the 38 connections of the shipped setup.
+# and sign-ins leave of it (LOOP_RESERVE, app/core/database.py). So a burst of them is bounded: alone they leave 14 of the 38
+# connections of the shipped setup. One more waits in line for a place, first come first served, on the event loop and
+# with no thread, at most PLACE_WAIT_SECONDS; then it is refused as busy, before it checks anything. Every request into
+# a vault with a password checks it (a listing, a preview, each chunk of an upload), so a few people uploading into
+# such vaults meet this, and they give their database connection back before they wait (``off_the_loop_letting_go``).
+# The others in line hold theirs, so at most HOLDING_IN_LINE_AT_MOST of them wait and one more is refused at once.
 HAND_OFFS_AT_MOST = HAND_OFF_THREADS + MOST
+HOLDING_IN_LINE_AT_MOST = 6
 _hand_offs = None
 _hand_offs_with_a_turn = None
 _handed = 0
 _hand_offs_lock = threading.Lock()
+_place_line = collections.deque()       # the requests that wait for a place, first come first (_InLine)
+
+
+class _InLine:
+    """A request that waits for a place among the hand-offs."""
+    __slots__ = ("loop", "woken", "given", "holds")
+
+    def __init__(self, holds: bool):
+        self.loop = asyncio.get_running_loop()
+        self.woken = asyncio.Event()
+        self.given = False              # a place is its own, whether or not it has seen it yet
+        self.holds = holds              # it keeps its database connection meanwhile
 
 
 def _hand_off_pools():
@@ -528,30 +547,86 @@ def _hand_off_pools():
 
 
 def _one_fewer(_done) -> None:
+    """A place is free: the first in line has it, or it is nobody's."""
     global _handed
     with _hand_offs_lock:
+        while _place_line:
+            first = _place_line.popleft()
+            try:
+                first.loop.call_soon_threadsafe(first.woken.set)
+            except RuntimeError:        # its event loop has ended
+                continue
+            first.given = True
+            return
         _handed -= 1
+
+
+def _busy_for_a_place() -> Busy:
+    return Busy(f"{HAND_OFFS_AT_MOST} checks handed to the password hashes' threads already ran or waited for one")
+
+
+async def _take_a_place(let_go) -> None:
+    """A place among the hand-offs, at once or after a wait in line (HAND_OFFS_AT_MOST, above), else Busy.
+    ``let_go``: called before a wait, gives the request's database connection back; None: the request keeps it."""
+    global _handed
+    with _hand_offs_lock:
+        if _handed < HAND_OFFS_AT_MOST:         # nobody is in line then: a place given back goes to the line first
+            _handed += 1
+            return
+        if let_go is None and sum(w.holds for w in _place_line) >= HOLDING_IN_LINE_AT_MOST:
+            raise _busy_for_a_place()
+        mine = _InLine(holds=let_go is None)
+        _place_line.append(mine)
+    try:
+        if let_go is not None:
+            let_go()
+        try:
+            await asyncio.wait_for(mine.woken.wait(), PLACE_WAIT_SECONDS)
+        except asyncio.TimeoutError:
+            pass
+    except BaseException:
+        with _hand_offs_lock:
+            given = mine.given
+            if not given:
+                _place_line.remove(mine)
+        if given:
+            _one_fewer(None)
+        raise
+    with _hand_offs_lock:
+        if mine.given:
+            return
+        _place_line.remove(mine)
+    raise _busy_for_a_place()
 
 
 async def off_the_loop(fn, /, *args, **kwargs):
     """``fn(*args, **kwargs)`` in a thread of the hand-off pools with the caller's context variables (the request's
     turn, a vault's passcode): a hash in it waits for its turn there, at most THREAD_WAIT_SECONDS, never on the
     event loop. Its errors are raised here. A request cancelled meanwhile waits for its end (app/core/off_loop.py),
-    as it uses the request's database session; one no thread took yet is not run. Raises Busy at once, ``fn`` not run, when HAND_OFFS_AT_MOST others run or
-    wait; never for a request that holds its turn."""
+    as it uses the request's database session; one no thread took yet is not run.
+
+    While HAND_OFFS_AT_MOST others run or wait for a thread, it waits in line for a place, at most PLACE_WAIT_SECONDS,
+    and raises Busy, ``fn`` not run, when none came or too many wait already (HOLDING_IN_LINE_AT_MOST); never for a
+    request that holds its turn."""
+    return await _handed_off(None, fn, *args, **kwargs)
+
+
+async def off_the_loop_letting_go(let_go, fn, /, *args, **kwargs):
+    """``off_the_loop`` for a request that can give its database connection back (``let_go()``, called on the event
+    loop) before it waits for a place: any number of these may wait in line. Not called when a place is free."""
+    return await _handed_off(let_go, fn, *args, **kwargs)
+
+
+async def _handed_off(let_go, fn, /, *args, **kwargs):
     import functools
     from app.core.off_loop import its_end
-    global _handed
     context = contextvars.copy_context()
     work = functools.partial(context.run, fn, *args, **kwargs)
     without, with_a_turn = _hand_off_pools()
     held = _held.get()
     if held is not None and held.live():
         return await its_end(with_a_turn.submit(work), drop_if_not_begun=True)
-    with _hand_offs_lock:
-        if _handed >= HAND_OFFS_AT_MOST:
-            raise Busy(f"{HAND_OFFS_AT_MOST} checks handed to the password hashes' threads already ran or waited for one")
-        _handed += 1
+    await _take_a_place(let_go)
     try:
         running = without.submit(work)
     except BaseException:

@@ -1028,6 +1028,33 @@ function _mayResendWith(sentToken, sentEnded) {
 // A call made after the end (the sign-in screen's own) is answered as usual.
 let _sessionsEnded = 0;
 
+// A request sent again while the server answers busy (503 with Retry-After): after the wait it asks for, and up to a
+// second more so that many do not come back at once, at most BUSY_RETRIES times; then its answer is the caller's, as any
+// other. For requests into a vault that may be sent twice: an upload's, a listing, a preview. Every request into a vault
+// with a password has it checked, one at a time on a small server, so a few people uploading at once may meet it.
+// A sign-out (the request's signal) ends the wait; ``again``, when given, is asked before each further request and
+// throws where it may not be sent any more.
+const BUSY_RETRIES = 4;
+const BUSY_WAIT_MOST_MS = 15000;
+async function _fetchWhenFree(url, opts, again) {
+    for (let attempt = 0; ; attempt++) {
+        const resp = await fetch(url, opts);
+        const wait = resp.status === 503 ? _retryAfterMs(resp.headers.get('Retry-After')) : null;
+        if (wait === null || wait > BUSY_WAIT_MOST_MS || attempt >= BUSY_RETRIES) return resp;
+        const signal = opts && opts.signal;
+        await new Promise((resolve, reject) => {
+            const gone = () => { clearTimeout(timer); reject(new DOMException('The wait was ended.', 'AbortError')); };
+            const timer = setTimeout(() => {
+                if (signal) signal.removeEventListener('abort', gone);
+                resolve();
+            }, wait + Math.random() * 1000);
+            if (signal && signal.aborted) gone();
+            else if (signal) signal.addEventListener('abort', gone, { once: true });
+        });
+        if (again) again();
+    }
+}
+
 function apiRequest(endpoint, options = {}) {
     const asked = _sessionsEnded;
     const dropped = () => new Promise(() => {});
@@ -1062,7 +1089,9 @@ async function _apiRequestNow(endpoint, options = {}) {
     }
     
     try {
-        const response = await fetch(`${API_BASE}${endpoint}`, {
+        // A read of a vault with a password waits while the server is busy (_fetchWhenFree).
+        const reads = headers['X-Vault-Password'] && (options.method || 'GET') === 'GET';
+        const response = await (reads ? _fetchWhenFree : fetch)(`${API_BASE}${endpoint}`, {
             ...options,
             headers
         });
@@ -1274,8 +1303,8 @@ async function _apiRequestNow(endpoint, options = {}) {
 // The sentence to show for a request that failed: the server's own when it answered (apiRequest gives the error the
 // answer's status), else the caller's `fallback`: no answer at all (offline), or a failure of the page's own. A
 // sentence apiRequest has shown already (a refusal of permission or a rate limit, for a caller that is not silent) is
-// not said twice: the caller's own words follow it. A busy answer (503, "Try again in a moment") is said and never
-// sent again by the page: its wait is for the person.
+// not said twice: the caller's own words follow it. A busy answer (503, "Try again in a moment") is said: its wait is
+// for the person. Only an upload and the reads of a vault with a password are sent again first (_fetchWhenFree).
 function serverSaid(e, fallback) {
     return (e && !e.shown && typeof e.status === 'number' && e.status >= 400 && typeof e.message === 'string'
         && e.message) ? e.message : fallback;
@@ -20447,7 +20476,7 @@ async function _renderTextWindow(bodyEl, fileId, fileName, fsize, headers, vault
     const h = { ...headers, 'Range': `bytes=0-${win - 1}` };
     // The preview route: served inline and never cached, recorded as a preview, and open to a view-only
     // share's recipient when the share lets view-only recipients view files; otherwise every gate is a download's.
-    const resp = await fetch(`${API_BASE}/vaults/${vaultId || state.currentVault.id}/files/${fileId}/preview`, { headers: h });
+    const resp = await _fetchWhenFree(`${API_BASE}/vaults/${vaultId || state.currentVault.id}/files/${fileId}/preview`, { headers: h });
     if (!resp.ok && resp.status !== 206) throw await _previewRefusal(resp);
     let got = 0;
     const chunks = [];
@@ -20637,7 +20666,7 @@ async function openFilePreview(fileId, fileName, mime, src) {
         // The preview route: served inline and never cached, recorded as a preview, and open to a view-only
         // share's recipient when the share lets view-only recipients view files; otherwise every gate is a
         // download's.
-        const resp = await fetch(`${API_BASE}/vaults/${pv.id}/files/${fileId}/preview`, { headers });
+        const resp = await _fetchWhenFree(`${API_BASE}/vaults/${pv.id}/files/${fileId}/preview`, { headers });
         if (!resp.ok) throw await _previewRefusal(resp);
         // Zero-knowledge vault: decrypt the ciphertext in-browser before rendering, reading from
         // the body rather than a materialised copy. Preview needs the whole plaintext in the end
@@ -21714,9 +21743,10 @@ const uploadManager = {
     // an earlier upload is made for the upload that replaces it.
     _send(it, url, opts, onBehalfOf) {
         const run = onBehalfOf || it;
-        if (this._stale(run)) throw this._signedOutError();
+        const ask = () => { if (this._stale(run)) throw this._signedOutError(); };
+        ask();
         const signal = run._abort ? run._abort.signal : undefined;
-        return fetch(url, signal ? { ...(opts || {}), signal } : (opts || {}));
+        return _fetchWhenFree(url, signal ? { ...(opts || {}), signal } : (opts || {}), ask);
     },
 
     // A request that belongs to no upload RUN -- the tray's own refresh -- still belongs to an

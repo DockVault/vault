@@ -24217,9 +24217,20 @@ async def _hash_off_the_loop(fn, /, *args, **kwargs):
     return await hash_slots.off_the_loop(fn, *args, **kwargs)
 
 
+async def _admitted_off_the_loop(db, fn, /, *args, **kwargs):
+    """``_hash_off_the_loop`` for the check of a vault's password or passcode, with which a request into a vault
+    begins. When every place is taken, the request ends its read transaction before it waits for one, so it holds no
+    database connection meanwhile (a request waiting for a transfer slot does the same:
+    _admitted_holding_no_connection). What the session loaded is read again when it is next used."""
+    def let_go():
+        if not (db.new or db.dirty or db.deleted):      # nothing is, where a vault's check comes first
+            db.rollback()
+    return await hash_slots.off_the_loop_letting_go(let_go, fn, *args, **kwargs)
+
+
 class _VaultOffTheLoop:
     """A VaultService whose get_vault is awaited: where a vault password or a temporary credential's passcode came
-    with the request, the check runs in a worker thread (_hash_off_the_loop). With neither nothing is hashed, and it
+    with the request, the check runs in a worker thread (_admitted_off_the_loop). With neither nothing is hashed, and it
     runs here as before."""
 
     def __init__(self, service):
@@ -24229,7 +24240,8 @@ class _VaultOffTheLoop:
         from app.services.vault_service import current_vault_passcode
         if not vault_password and not current_vault_passcode():
             return self._service.get_vault(vault_id, user, vault_password, *args, **kwargs)
-        return await _hash_off_the_loop(self._service.get_vault, vault_id, user, vault_password, *args, **kwargs)
+        return await _admitted_off_the_loop(self._service.db, self._service.get_vault, vault_id, user, vault_password,
+                                            *args, **kwargs)
 
 
 def _off_the_loop(service) -> _VaultOffTheLoop:
@@ -30599,7 +30611,7 @@ async def copy_file_endpoint(
         # becoming the value the request is compared with.
         source_password = _vault_credential_fingerprint(db, vault_id)
         dest_password = _vault_credential_fingerprint(db, body.dest_vault_id)
-        await _hash_off_the_loop(_admitted, current_user)
+        await _admitted_off_the_loop(db, _admitted, current_user)
         token = _bearer_credentials(request).credentials
         account = current_user.id
         client_ip = get_client_ip(request)
@@ -30684,7 +30696,7 @@ async def move_file_endpoint(
         # becoming the value the request is compared with.
         source_password = _vault_credential_fingerprint(db, vault_id)
         dest_password = _vault_credential_fingerprint(db, body.dest_vault_id)
-        at_the_door = await _hash_off_the_loop(_admitted, current_user)
+        at_the_door = await _admitted_off_the_loop(db, _admitted, current_user)
         token = _bearer_credentials(request).credentials
         account = current_user.id
         client_ip = get_client_ip(request)
@@ -30817,7 +30829,7 @@ async def copy_folder_endpoint(
         # door checks the password: a change committed between the two then fails that comparison, rather than
         # becoming the value the request is compared with.
         password = _vault_credential_fingerprint(db, vault_id)
-        await _hash_off_the_loop(_admitted, current_user)
+        await _admitted_off_the_loop(db, _admitted, current_user)
         token = _bearer_credentials(request).credentials
         account = current_user.id
         client_ip = get_client_ip(request)

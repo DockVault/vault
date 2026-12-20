@@ -22,6 +22,8 @@ from pathlib import Path
 
 import pytest
 
+from _fetch_when_free import with_it
+
 pytestmark = pytest.mark.unit
 
 from _js_source import strip_comments  # noqa: E402
@@ -40,7 +42,7 @@ def _node(harness: str) -> dict:
     node = shutil.which("node")
     assert node, "Node is required: the shipped tray code must not be skipped"
     # Through stdin as UTF-8: the shipped strings carry an ellipsis and a dash, which must survive.
-    done = subprocess.run([node, "-"], input=harness, capture_output=True, text=True,
+    done = subprocess.run([node, "-"], input=with_it(harness), capture_output=True, text=True,
                           encoding="utf-8", timeout=60, cwd=str(ROOT))
     assert done.returncode == 0, done.stdout + done.stderr
     assert done.stdout.strip(), ("the harness ended without writing its result: a run it was waiting on "
@@ -647,7 +649,7 @@ def test_the_fire_point_under_the_conditions_nothing_else_exercised():
     server.parked.get('file')({ ok: true, status: 200 }); await last; out.pausedDuringDelete = snap();
     // NO LATCH ACROSS RUNS: the commit fails; Resume resolves everything again and commits.
     fresh(ours({ lastPut: null, replaces: chose('F') }));
-    server.completes = [{ ok: false, status: 503, json: async () => ({ detail: 'try later' }) }];
+    server.completes = [{ ok: false, status: 503, headers: { get: () => null }, json: async () => ({ detail: 'try later' }) }];
     await um._run('o'); out.commitFailed = snap();
     log.length = 0; um.resume('o'); await um.lastRun; out.thenResumed = snap();
     // ONE RUN PER ROW: a second entry returns at once, while the first is still out, and only one

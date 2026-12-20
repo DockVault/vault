@@ -957,9 +957,11 @@ def test_a_request_cancelled_at_the_head_of_the_line_lets_the_next_one_look():
     assert run_coroutine(scene()) == (0, 0)
 
 
-def test_one_hand_off_too_many_is_refused_at_once_before_it_runs():
-    """Each request that hands a hash to a thread holds a database connection. They waited without end behind the 16
-    threads; now as many as may wait do, and one more is busy at once, with nothing checked and nothing spent."""
+def test_one_hand_off_too_many_waits_for_a_place_and_is_refused_when_none_comes(monkeypatch):
+    """Each request that hands a hash to a thread holds a database connection, so as many as may wait do. One more was
+    busy at once: the uploads of a few people into vaults with a password failed, each chunk being such a request. It
+    waits in line for a place now, and is busy when none comes, with nothing checked and nothing spent."""
+    monkeypatch.setattr(H, "PLACE_WAIT_SECONDS", 0.3)
     ran = []
 
     async def scene():
@@ -971,6 +973,7 @@ def test_one_hand_off_too_many_is_refused_at_once_before_it_runs():
             with pytest.raises(H.Busy) as refused:
                 await H.off_the_loop(ran.append, "one more")
             waited = time.monotonic() - started
+            assert not H._place_line
         finally:
             gate.set()
             await asyncio.gather(*held)
@@ -978,10 +981,137 @@ def test_one_hand_off_too_many_is_refused_at_once_before_it_runs():
         return waited, refused.value
 
     waited, refused = run_coroutine(scene(), timeout=60)
-    assert ran == [] and waited < 1
+    assert ran == [] and 0.25 < waited < 5
     assert refused.status_code == 503 and refused.short_of == (
         "24 checks handed to the password hashes' threads already ran or waited for one")
     assert H._handed == 0
+
+
+def test_those_in_line_for_a_place_get_one_in_the_order_they_came_holding_no_connection(monkeypatch):
+    """A vault's check lets its connection go before it waits, never when a place is free; however many wait so.
+    Mutations: the line refused as before; the last come served first; the connection kept: caught."""
+    ran, let_go = [], []
+
+    async def scene():
+        gate = threading.Event()
+        held = _handing_off_until_told(gate, fewer=1)
+        await H.off_the_loop_letting_go(lambda: let_go.append("free"), ran.append, "free")
+        held += [asyncio.create_task(H.off_the_loop(gate.wait, 30))]
+        await asyncio.sleep(0.05)
+        line = []
+        for n in range(30):
+            line.append(asyncio.create_task(H.off_the_loop_letting_go(lambda n=n: let_go.append(n), ran.append, n)))
+            await asyncio.sleep(0)
+        await asyncio.sleep(0.05)
+        in_line, before = len(H._place_line), list(ran)
+        gate.set()
+        await asyncio.gather(*held, *line)
+        return in_line, before
+
+    came, given, real = [], [], H._InLine
+
+    class Seen(real):
+        __slots__ = ()
+
+        def __init__(self, holds):
+            super().__init__(holds)
+            came.append(self)
+
+        @property
+        def given(self):
+            return real.given.__get__(self)
+
+        @given.setter
+        def given(self, value):
+            real.given.__set__(self, value)
+            if value:
+                given.append(self)
+    monkeypatch.setattr(H, "_InLine", Seen)
+    in_line, before = run_coroutine(scene(), timeout=60)
+    assert in_line == 30 and before == ["free"]
+    assert let_go == list(range(30)) and sorted(ran[1:]) == list(range(30))
+    assert given == came                                        # first come, first served
+    assert H._handed == 0 and not H._place_line
+
+
+def test_only_a_few_wait_for_a_place_while_they_hold_a_connection(monkeypatch):
+    """A burst at a link's password (anyone's) must not take the connections left for everyone else."""
+    monkeypatch.setattr(H, "PLACE_WAIT_SECONDS", 20)
+
+    async def scene():
+        gate = threading.Event()
+        held = _handing_off_until_told(gate)
+        await asyncio.sleep(0.05)
+        waiting = [asyncio.create_task(H.off_the_loop(lambda: "in")) for _ in range(H.HOLDING_IN_LINE_AT_MOST)]
+        await asyncio.sleep(0.05)
+        started = time.monotonic()
+        try:
+            with pytest.raises(H.Busy):
+                await H.off_the_loop(lambda: "one more")
+            at_once = time.monotonic() - started < 1
+            vault = asyncio.create_task(H.off_the_loop_letting_go(lambda: None, lambda: "vault"))
+            await asyncio.sleep(0.05)
+            assert not vault.done()
+        finally:
+            gate.set()
+        return at_once, await asyncio.gather(*waiting), await vault, await asyncio.gather(*held) and None
+
+    at_once, waiting, vault, _ = run_coroutine(scene(), timeout=60)
+    assert at_once and waiting == ["in"] * H.HOLDING_IN_LINE_AT_MOST and vault == "vault" and H._handed == 0
+
+
+def test_a_request_cancelled_in_line_leaves_it_and_gives_a_place_it_was_given_to_the_next(monkeypatch):
+    """Mutations: the place kept by the one that went; its spot in the line kept: caught."""
+    monkeypatch.setattr(H, "HAND_OFFS_AT_MOST", 1)
+
+    async def scene():
+        gate = threading.Event()
+        held = asyncio.create_task(H.off_the_loop(gate.wait, 30))
+        await asyncio.sleep(0.05)
+        gone, given, after = (asyncio.create_task(H.off_the_loop(lambda n=n: n)) for n in ("gone", "given", "after"))
+        await asyncio.sleep(0.05)
+        gone.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await gone
+        assert len(H._place_line) == 2
+        given.cancel()                              # on its way out when the place comes to it
+        H._one_fewer(None)
+        with pytest.raises(asyncio.CancelledError):
+            await given
+        got = await asyncio.wait_for(after, 5)
+        with H._hand_offs_lock:
+            H._handed += 1                          # the place given back above by hand
+        gate.set()
+        await held
+        return got
+
+    assert run_coroutine(scene(), timeout=60) == "after"
+    assert H._handed == 0 and not H._place_line
+
+
+def test_a_vaults_check_gives_its_connection_back_before_it_waits_in_line(monkeypatch):
+    from app.api import api_server
+
+    class Db:
+        new, dirty, deleted = (), (), ()
+        ended = 0
+
+        def rollback(self):
+            Db.ended += 1
+
+    async def letting_go(let_go, fn, *args):
+        let_go()
+        return fn(*args)
+    monkeypatch.setattr(H, "off_the_loop_letting_go", letting_go)
+    db = Db()
+    assert run_coroutine(api_server._admitted_off_the_loop(db, lambda a: a, "in")) == "in" and Db.ended == 1
+    service = type("Service", (), {"db": db, "get_vault": staticmethod(lambda *a, **k: a)})()
+    opened = api_server._off_the_loop(service).get_vault("vault", "person", "its password")
+    assert run_coroutine(opened)[0] == "vault" and Db.ended == 2
+    with open(api_server.__file__, encoding="utf-8") as source:
+        assert "_hash_off_the_loop(_admitted" not in source.read()      # the uploads' own checks of the vault
+    db.dirty = ("a change nothing has written yet",)
+    assert run_coroutine(api_server._admitted_off_the_loop(db, lambda a: a, "in")) == "in" and Db.ended == 2
 
 
 def test_a_request_that_holds_its_turn_is_never_refused_a_thread_nor_waits_behind_those_without(monkeypatch):

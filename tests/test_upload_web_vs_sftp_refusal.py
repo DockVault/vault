@@ -14,6 +14,8 @@ from pathlib import Path
 
 import pytest
 
+from _fetch_when_free import with_it
+
 pytestmark = pytest.mark.unit
 
 from _js_source import strip_comments  # noqa: E402
@@ -182,7 +184,7 @@ const cases = {
 };
 process.stdout.write(JSON.stringify(cases));
 """
-    done = subprocess.run([node, "-e", harness], capture_output=True, text=True, timeout=60)
+    done = subprocess.run([node, "-e", with_it(harness)], capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stdout + done.stderr
     r = json.loads(done.stdout)
     assert r["undefined-over"] == "refuse"          # sink not resolved -> not 'streaming' -> refuse
@@ -346,7 +348,7 @@ out.known = { recorded: me.replaces.known, toCancel: ids(um._rivalsToCancel(me))
 me.replaces = null; out.known.withoutAChoice = ids(um._rivalsToCancel(me));
 process.stdout.write(JSON.stringify(out));
 """
-    done = subprocess.run([node, "-"], input=harness, capture_output=True, text=True, encoding="utf-8",
+    done = subprocess.run([node, "-"], input=with_it(harness), capture_output=True, text=True, encoding="utf-8",
                           timeout=60)
     assert done.returncode == 0, done.stdout + done.stderr
     out = json.loads(done.stdout)
@@ -493,7 +495,7 @@ const pick = async (rowExtra, zk, fileNames) => {
     process.stdout.write(JSON.stringify(out));
 })().catch(e => { process.stderr.write(String(e && e.stack || e)); process.exit(1); });
 """
-    done = subprocess.run([node, "-"], input=harness, capture_output=True, text=True, encoding="utf-8",
+    done = subprocess.run([node, "-"], input=with_it(harness), capture_output=True, text=True, encoding="utf-8",
                           timeout=60)
     assert done.returncode == 0, done.stdout + done.stderr
     out = json.loads(done.stdout)
@@ -706,7 +708,7 @@ for (const plain of [0, 1, CHUNK - 1, CHUNK, CHUNK + 1, 4 * CHUNK, 4 * CHUNK + 1
 }
 process.stdout.write(JSON.stringify(out));
 """
-    done = subprocess.run([node, "-e", harness], capture_output=True, text=True, timeout=60)
+    done = subprocess.run([node, "-e", with_it(harness)], capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stdout + done.stderr
     for row in json.loads(done.stdout):
         plan = row["plan"]
@@ -799,7 +801,7 @@ const rows = [...um.items.values()];
 process.stdout.write(JSON.stringify({ replaces: rows.map(r => r.replaces), orders: rows.map(r => r.order),
     places: rows.map(r => [r.vaultId, r.folderId]), shownUntouched: shown }));
 """
-    done = subprocess.run([node, "-"], input=harness, capture_output=True, text=True, encoding="utf-8", timeout=60)
+    done = subprocess.run([node, "-"], input=with_it(harness), capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert done.returncode == 0, done.stdout + done.stderr
     out = json.loads(done.stdout)
     first, other, second = out["replaces"]
@@ -842,7 +844,7 @@ const open = async (created_at) => { reply = { session_id: 'S', received_chunks:
     # Run FAR from UTC, wherever this suite runs: read as local time, the server's zoneless text is
     # right only on a machine that happens to be in UTC -- which is exactly where CI is.
     import os
-    done = subprocess.run([node, "-"], input=harness, capture_output=True, text=True, encoding="utf-8", timeout=60,
+    done = subprocess.run([node, "-"], input=with_it(harness), capture_output=True, text=True, encoding="utf-8", timeout=60,
                           env={**os.environ, "TZ": "Pacific/Kiritimati"})
     assert done.returncode == 0, done.stdout + done.stderr
     out = json.loads(done.stdout)
@@ -894,7 +896,7 @@ const ask = (by) => { resolveUploadConflict('X', 'X - 1', by);
     return [els['uc-title'].textContent, els['uc-what'].textContent, els['uc-replace-label'].textContent]; };
 process.stdout.write(JSON.stringify({ upload: ask('upload'), file: ask('file'), unsaid: ask(undefined) }));
 """
-    done = subprocess.run([node, "-"], input=harness, capture_output=True, text=True, encoding="utf-8", timeout=60)
+    done = subprocess.run([node, "-"], input=with_it(harness), capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert done.returncode == 0, done.stdout + done.stderr
     out = json.loads(done.stdout)
     # (mutation: ignore what holds the name -> "already exists" for a file nobody can find -> red.)
@@ -968,7 +970,7 @@ const sess = (id, created_at) => ({ session_id: id, file_name: 'X', total_size: 
         newer: Date.parse('2026-01-02T00:00:00Z'), older: Date.parse('2026-01-01T00:00:00Z') }));
 })().catch(e => { process.stderr.write(String(e && e.stack || e)); process.exit(1); });
 """
-    done = subprocess.run([node, "-"], input=harness, capture_output=True, text=True, encoding="utf-8", timeout=60)
+    done = subprocess.run([node, "-"], input=with_it(harness), capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert done.returncode == 0, done.stdout + done.stderr
     out = json.loads(done.stdout)
     rows = {r["id"]: r for r in out["rows"]}
@@ -1030,7 +1032,7 @@ const eccLib = () => ({ unwrapNameIndexKeyV2: async () => 'KEY' });
     process.stdout.write(JSON.stringify(out));
 })();
 """
-    done = subprocess.run([node, "-"], input=harness, capture_output=True, text=True, encoding="utf-8", timeout=60)
+    done = subprocess.run([node, "-"], input=with_it(harness), capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert done.returncode == 0, done.stdout + done.stderr
     out = json.loads(done.stdout)
     # (mutation: do not remember "no key" -> 20 requests -> red.)

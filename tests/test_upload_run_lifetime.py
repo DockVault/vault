@@ -220,18 +220,21 @@ def test_the_gate_and_the_controller_are_the_only_way_the_manager_reaches_the_ne
     # CONSTRUCTION. So did a third, the tray refresh, which is not a run's request at all.
     #
     # The rule is now a COUNT, which cannot be defeated by adding a seventh name: the whole
-    # uploadManager literal holds exactly ONE `fetch(`, and it is inside the gate.
+    # uploadManager literal holds exactly ONE request, and it is inside the gate: through _fetchWhenFree, which sends
+    # it again while the server is busy and asks the gate before each time.
     from _js_source import strip_comments
     from test_upload_tray_controls import _method, APP_JS
     js = strip_comments(APP_JS.read_text(encoding="utf-8"))
     start = js.index("const uploadManager = {")
     manager = js[start:js.index("\n};", start)]
-    assert manager.count("fetch(") == 1, (
+    assert manager.count("_fetchWhenFree(") == 1 and manager.count("fetch(") == 0, (
         "every request the manager makes goes through _send; found %d fetch( in the manager"
         % manager.count("fetch(")
     )
-    assert "fetch(" in strip_comments(_method(js, "_send(it, url, opts, onBehalfOf) {"))
+    assert "_fetchWhenFree(" in strip_comments(_method(js, "_send(it, url, opts, onBehalfOf) {"))
     send = strip_comments(_method(js, "_send(it, url, opts, onBehalfOf) {"))
-    assert send.index("if (this._stale(run)) throw") < send.index("return fetch(")
+    assert "const ask = () => { if (this._stale(run)) throw this._signedOutError(); };" in send
+    assert send.index("        ask();") < send.index("return _fetchWhenFree(")
+    assert "(opts || {}), ask);" in send
     reset = strip_comments(_method(js, "reset() {"))
     assert reset.index("this._epoch = (this._epoch || 0) + 1;") < reset.index("ctl.abort()") < reset.index("this.items.clear()")

@@ -167,6 +167,8 @@ def test_what_a_route_spends_it_finishes_in_the_thread_that_spent_it(route, by, 
 
 
 class _Service:
+    db = None                                       # its connection is let go only before a wait for a place
+
     def __init__(self):
         self.seen = []
 

@@ -21,6 +21,8 @@ from pathlib import Path
 
 import pytest
 
+from _fetch_when_free import with_it
+
 pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -47,7 +49,7 @@ ACTIVE = re.compile(r"svg|xml|html")
 def _node(body: str):
     node = shutil.which("node")
     assert node, "Node is required: the page's own code must not be skipped"
-    done = subprocess.run([node, "-"], input=body, capture_output=True, text=True, encoding="utf-8",
+    done = subprocess.run([node, "-"], input=with_it(body), capture_output=True, text=True, encoding="utf-8",
                           timeout=120, cwd=str(ROOT))
     assert done.returncode == 0, done.stdout + done.stderr
     assert done.stdout.strip(), "the harness wrote nothing"
