@@ -755,6 +755,57 @@ def test_a_group_whose_owner_was_deactivated_is_owned_by_its_longest_standing_ac
     assert places[w.bob] == "owner" and places[w.ada] == "member"
 
 
+def test_a_main_vault_takes_no_copies_once_its_owner_may_not_have_one(room, monkeypatch):
+    """A main vault made before the administrator took vault creation away from its owner, or before only
+    zero-knowledge vaults were allowed them, stays with what is in it but takes no more copies: the sender is told at
+    Send, and a copy already waiting fails with the reason, as for someone who never had a main vault."""
+    from fastapi import HTTPException
+    from app.api import api_server as api
+    from app.core import default_vault as dv
+    w = room
+    _files_on(w, monkeypatch)
+    for other in (w.bob, w.cy):
+        _befriend(w, w.ada, other)
+    with _db(w) as db:
+        main = dv.ensure(db, _me(db, w.bob))
+        db.commit()
+    cid, _ = _direct(w, w.ada, w.bob)
+    gid = _group(w, w.ada, "Legal", [w.bob, w.cy])
+    vid = _insert(w, "vaults", owner_id=w.ada, name="Mine", type="standard", is_active=True, size_limit=10 ** 9,
+                  total_size_bytes=0, file_count=1, team_key_version=1, dek_version=1)
+    fid = _insert(w, "files", vault_id=vid, name="terms.txt", original_name="terms.txt", size_bytes=10,
+                  storage_path="x", mime_type="text/plain")
+    mid = _say(w, w.ada, cid, "the terms")
+    with _db(w) as db:
+        msg = db.query(m.ChatMessage).filter(m.ChatMessage.id == mid).one()
+        chat._write_attachment_rows(db, _me(db, w.ada), db.get(m.ChatConversation, cid), msg,
+                                    [chat.Source(vid, fid, "terms.txt", "text/plain", 10)])
+        db.commit()
+    waiting = [r["id"] for r in _rows(w, "chat_attachments") if r["state"] == "pending"]
+
+    w.denied.add("VAULT_CREATE")                       # vault creation taken away (from everyone here)
+    with _db(w) as db:
+        assert dv.refusal_to_receive(db, _me(db, w.bob)) == dv.NOT_ALLOWED
+        assert dv.ensure(db, _me(db, w.bob)).vault_id == main.vault_id         # the vault itself stays
+        status, detail = _status(chat.post, db, _me(db, w.ada), cid, "more", files=[(vid, fid)])
+    assert (status, detail) == (403, "Files cannot be sent to this person: their account has no main vault to "
+                                     "receive files in.")
+    with _db(w) as db:
+        chat._deliver_one(db, waiting[0])
+    row = _rows(w, "chat_attachments", id=waiting[0])[0]
+    assert (row["state"], row["reason"]) == ("failed", dv.NOT_ALLOWED)
+    assert _rows(w, "files", vault_id=main.vault_id) == []                   # nothing written into it
+
+    w.denied.discard("VAULT_CREATE")                   # only zero-knowledge vaults allowed them now
+    monkeypatch.setattr(api, "_resolve_vault_type_for_create",
+                        lambda user, requested, db: (_ for _ in ()).throw(HTTPException(status_code=403)))
+    with _db(w) as db:
+        assert dv.refusal_to_receive(db, _me(db, w.bob)) == dv.ZK_REQUIRED
+        status, detail = _status(chat.post, db, _me(db, w.ada), gid, "for the team", files=[(vid, fid)])
+    assert (status, detail) == (403, "Files cannot be sent to everyone in this conversation: someone here has no "
+                                     "main vault to receive files in.")
+
+
 def test_delivery_runs_in_workers_of_its_own(monkeypatch):
     import threading
     seen = []

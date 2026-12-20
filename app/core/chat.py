@@ -1246,6 +1246,7 @@ def _check_files(db, me, conv, files, passwords) -> list:
         raise ChatError(400, f"A message carries at most {most} files.")
     others = _others_now(db, conv.id, me)
     _refuse_strangers_for_files(db, me, others)
+    _refuse_who_cannot_receive(db, others)
     _refuse_too_many_copies([Source(None, None, "", None, 0)] * len(files), others)
     service = VaultService(db, PermissionService(db))
     seen = set()
@@ -1298,6 +1299,24 @@ def _refuse_strangers_for_files(db, me, others) -> None:
     if any(str(o) not in allowed for o in others):
         raise ChatError(403, "Files cannot be sent to everyone in this conversation: someone here does not "
                              "accept files from you.")
+
+
+def _refuse_who_cannot_receive(db, others) -> None:
+    """Each copy goes into its recipient's main vault. Someone who may not have one now (vault creation taken away
+    from them, or only zero-knowledge vaults allowed them) cannot receive one, even into a main vault they already
+    have: the sender is told here, at Send, before anything is written. Their copy would fail with the same reason
+    (_deliver_one). The text does not say which rule it is."""
+    from app.core import default_vault
+    from app.core.models import User
+    if not others:
+        return
+    people = db.query(User).filter(User.id.in_([uuid.UUID(str(o)) for o in others])).all()
+    if any(default_vault.refusal_to_receive(db, person) is not None for person in people):
+        if len(others) == 1:
+            raise ChatError(403, "Files cannot be sent to this person: their account has no main vault to receive "
+                                 "files in.")
+        raise ChatError(403, "Files cannot be sent to everyone in this conversation: someone here has no main vault "
+                             "to receive files in.")
 
 
 def _open_vault(service, vault_id, me, password):
@@ -1640,6 +1659,9 @@ def _deliver_one(db, aid):
         return _fail(db, aid, "withdrawn")
     if source is None:
         return _fail(db, aid, "source_gone")
+    why = default_vault.refusal_to_receive(db, recipient)
+    if why is not None:
+        return _fail(db, aid, why)
     try:
         target = default_vault.ensure(db, recipient)
     except default_vault.Unavailable as why:

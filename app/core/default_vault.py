@@ -171,6 +171,23 @@ def _account_gone(db, user_id) -> bool:
     return db.query(User.id).filter(User.id == user_id).first() is None
 
 
+def refusal_to_receive(db, user) -> Optional[str]:
+    """Why a copy cannot go into ``user``'s main vault now (NOT_ALLOWED, ZK_REQUIRED), or None. Asked of a main vault
+    that is already there too: one made before the administrator took vault creation away from the person, or before
+    only zero-knowledge vaults were allowed them, takes no more copies, as no main vault would be made for them now
+    (ensure). The vault itself stays, with what is in it."""
+    from fastapi import HTTPException
+    from app.api import api_server as api
+    from app.core import account_limits
+    if account_limits.temporary(user) or getattr(user, "_is_temp_session", False) or not may_have_one(db, user):
+        return NOT_ALLOWED
+    try:
+        vault_type = api._resolve_vault_type_for_create(user, "standard", db)
+    except HTTPException:
+        return ZK_REQUIRED
+    return None if vault_type == "standard" else ZK_REQUIRED
+
+
 def ensure(db, user) -> Default:
     """The person's default vault, made now when they have none. Raises Unavailable (with the reason) when they may
     not have one; GONE when their account was deleted meanwhile (a deletion takes the person's turn at their vaults,
