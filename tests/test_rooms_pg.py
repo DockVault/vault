@@ -5,7 +5,8 @@ tests/test_rooms_core.py's tests named below, run here unchanged on a database o
 them: who of another side a manager from outside adds, removes and sees; the invitations that go with their maker's
 place; which channels an overseer from outside reads; a lost seat told to its channel after the commit, from a
 session of its own; nobody from outside told of a room that is not open; the administrators' list of rooms, read in
-the same statements however many rooms there are. tests/test_rooms_core.py holds them and the rest offline. Run:
+the same statements however many rooms there are; whom the vault's own may add and the addresses they read, by the
+discovery rules, and the room's own lookup. tests/test_rooms_core.py holds them and the rest offline. Run:
 `pytest tests/test_rooms_pg.py`.
 """
 import contextlib
@@ -37,6 +38,8 @@ from test_rooms_core import (  # noqa: E402,F401
     test_an_overseer_from_outside_reads_only_where_everyone_from_outside_is_of_their_side,
     test_people_from_outside_hear_nothing_of_a_room_that_is_not_open,
     test_the_administrators_list_of_rooms_takes_the_same_statements_however_many_rooms_there_are,
+    test_the_rooms_own_lookup_lists_whom_the_vaults_own_may_add_whether_or_not_the_chat_is_on,
+    test_one_of_the_vaults_own_is_added_only_by_someone_who_may_reach_and_find_them,
 )
 
 from app.api import api_server as api  # noqa: E402
