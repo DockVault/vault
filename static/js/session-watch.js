@@ -122,6 +122,22 @@
         try { storage.removeItem(ARRIVAL_KEY); } catch (_) {}
     }
 
+    // A renewal refused by a rule of the sign-in (refused), kept beside the token for the tabs opened or reloaded
+    // after it: { t: the token's tail, s: the vault's sentence }. Removed when the session is (disarm).
+    const REFUSED_KEY = 'authRenewalRefused';
+    function rememberRefusal(token, sentence) {
+        try { storage.setItem(REFUSED_KEY, JSON.stringify({ t: tailOf(token), s: String(sentence) })); } catch (_) {}
+    }
+
+    // The sentence of a refusal kept for `token` (rememberRefusal), or ''. Any page of this origin can write the
+    // storage: only a sentence the page knows for a rule of the sign-in counts (static/js/app.js).
+    function storedRefusal(token) {
+        let kept = null;
+        try { kept = JSON.parse(storage.getItem(REFUSED_KEY) || 'null'); } catch (_) { return ''; }
+        if (!kept || !token || kept.t !== tailOf(token) || typeof kept.s !== 'string') return '';
+        return typeof _refusedByARenewalRule === 'function' && _refusedByARenewalRule(kept.s) === true ? kept.s : '';
+    }
+
     // Arm from a token: its lifetime, counted from its arrival on this device. False when the token says
     // nothing about its end.
     function armFromToken(token) {
@@ -209,8 +225,13 @@
     }
 
     function warn() {
-        // A renewal of this token was refused by a rule of the sign-in, in this tab or another (refused): "Stay
-        // signed in" would be refused the same way, so the session runs to its end with no dialog.
+        // A renewal of this token was refused by a rule of the sign-in, in this tab or another (refused), also before
+        // this tab was opened or reloaded (kept in the storage the token is in): "Stay signed in" would be refused the
+        // same way, so the session runs to its end with no dialog.
+        if (!temporary && !(refusal && refusal.token === authToken)) {
+            const said = storedRefusal(authToken);
+            if (said) refused(authToken, said, inACall());
+        }
         if (refusal && refusal.token === authToken) { armEnd(); return; }
         // Renewals in a call that failed this warning as often as they may (callFailed): the dialog, with no request.
         if (!temporary && inCall() && quietTries <= QUIET_TRIES) stay({ quiet: true });
@@ -228,6 +249,7 @@
         if (!(opts && opts.keepKind)) {
             temporary = false;
             refusal = null;
+            try { storage.removeItem(REFUSED_KEY); } catch (_) {}
             hideCallNotice();
         }
         hide();
@@ -272,6 +294,7 @@
     // and the call this tab is in ended just before it; `notice`: a notice over that call says when and why.
     function refused(token, sentence, notice) {
         refusal = { token, sentence };
+        rememberRefusal(token, sentence);
         if (timer) clearTimeout(timer);
         if (ticker) clearInterval(ticker);
         timer = ticker = null;

@@ -4586,6 +4586,7 @@ function logout(how, reason) {
     if (!anotherSessionStored) {
         storage.removeItem('authToken');
         storage.removeItem('authTokenAt');
+        storage.removeItem('authRenewalRefused');
         storage.removeItem('currentUser');
         storage.removeItem('userPermissions');
         storage.removeItem('isScopedTemp');

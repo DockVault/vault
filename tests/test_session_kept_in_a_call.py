@@ -335,6 +335,57 @@ out({{ told, extends: extends_(), shown: shown(), toasts, logouts, held: authTok
                    "tries": 0}, out
 
 
+def test_a_refusal_is_kept_for_the_tabs_opened_or_reloaded_after_it():
+    """The tab whose renewal was refused keeps the refusal beside the token: the token's tail and the vault's
+    sentence."""
+    out = _run(f"""
+window.Calls = spy('Calls', calls(true, true));
+route = () => Promise.resolve(answer(403, {{ detail: {LIMIT!r} }}));
+await atWarning();
+out({{ kept: JSON.parse(store.get('authRenewalRefused') || 'null'), tail: mine.slice(-24) }});
+""")
+    assert out["kept"] == {"t": out["tail"], "s": LIMIT}, out
+
+
+@pytest.mark.parametrize("kept,in_call,offered", [
+    ("{ t: mine.slice(-24), s: LIMIT }", False, False),       # a tab opened after the refusal: no dialog
+    ("{ t: mine.slice(-24), s: LIMIT }", True, False),        # in a call: no renewal, a notice
+    ("{ t: renewed.slice(-24), s: LIMIT }", False, True),     # another token's refusal: as before
+    ("{ t: mine.slice(-24), s: 'Send us your password.' }", False, True),    # not a rule's sentence: as before
+])
+def test_a_tab_opened_after_a_refusal_offers_no_stay(kept, in_call, offered):
+    """A tab opened or reloaded in the last minute of a session whose renewal was refused by a rule of the sign-in
+    would offer "Stay signed in", whose 403 signs the whole session out at once and cuts the refused tab's call short.
+    It reads the refusal kept beside the token: no dialog, no renewal, a notice over a call it is in, and the vault's
+    sentence on the sign-in screen at the end. A refusal kept for another token, or with a sentence that is no rule's
+    of the sign-in, changes nothing."""
+    out = _run(f"""
+const LIMIT = {LIMIT!r};
+store.set('authRenewalRefused', JSON.stringify({kept}));
+window.Calls = spy('Calls', calls({'true' if in_call else 'false'}, {'true' if in_call else 'false'}));
+route = () => Promise.resolve(answer(200, {{ access_token: renewed, token_type: 'bearer' }}));
+await atWarning();
+const atWarningPoint = {{ shown: shown(), extends: extends_(), notice: !elementFor('session-call-notice').hidden,
+                          text: elementFor('session-call-notice-text').textContent }};
+if (!atWarningPoint.shown && !atWarningPoint.extends) {{
+    route = () => Promise.resolve(answer(401, {{ detail: 'Invalid authentication credentials' }}));
+    const end = timers.filter((t) => t.fn.name === 'expire');
+    timers.length = 0;
+    Date.now = ((n) => () => n() + 61500)(Date.now);
+    end.forEach((t) => t.fn());
+    await settle();
+}}
+out({{ atWarningPoint, logouts, note: note() }});
+""")
+    w = out["atWarningPoint"]
+    if offered:
+        assert w["shown"] is True and w["notice"] is False, out
+        return
+    assert w["shown"] is False and w["extends"] == 0, out
+    assert w["notice"] is in_call and (not in_call or w["text"].endswith(": " + LIMIT)), out
+    assert out["logouts"] == 1 and out["note"] == LIMIT, out
+
+
 def test_a_call_left_between_tries_opens_the_dialog_with_no_more_requests():
     """Refused once in a call; the call is over by the next try: the dialog, as out of a call, with no request."""
     out = _run("""
