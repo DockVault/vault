@@ -45,7 +45,10 @@ const C1_TAG = 'ended-call-6bfa1bc231b634e3';
 const C2_TAG = 'ended-call-533abff5db22b5cb';
 const tick = () => new Promise((r) => setTimeout(r, 20));
 
-function page({ owner = null, sub = null, user = 'u1', permission = 'granted', hang = false } = {}) {
+// configKey: the key of the call tags GET /push/config gives (null: none, as for a device whose row still points at
+// the sign-in that ended; the answer to the subscribe gives it).
+function page({ owner = null, sub = null, user = 'u1', permission = 'granted', hang = false,
+                configKey = CALL_TAG_KEY } = {}) {
     const log = [];
     const store = new Map(owner ? [['dockvault.push.owner', owner]] : []);
     const state = { sub: null, registered: false };
@@ -83,7 +86,7 @@ function page({ owner = null, sub = null, user = 'u1', permission = 'granted', h
     };
     const answers = {
         '/push/config': { available: true, key: KEY, devices: 1, this_device: true, hide_names: false, here_every: 30,
-                          call_tag_key: CALL_TAG_KEY },
+                          call_tag_key: configKey },
         '/push/subscriptions': { devices: 1, this_device: true, hide_names: false, call_tag_key: CALL_TAG_KEY },
         '/push/unsubscribe': { devices: 0, this_device: false, hide_names: false },
         '/push/here': { ok: true },
@@ -178,6 +181,16 @@ const out = {};
         await q.Push.closeCall('c1');
         await q.Push.closeCall('');
         out.close_call = { before, after: calls(q.log, 'close').map((e) => e[1]) };
+    }
+
+    {
+        // The next sign-in on a device whose sign-in had ended: its row still points at that sign-in, so the config
+        // gives no key; the page has it from the answer to the subscribe.
+        const q = page({ owner: 'u1', sub: { endpoint: OLD, key: KEY }, configKey: null });
+        await q.Push.start();
+        q.log.length = 0;
+        await q.Push.closeCall('c1');
+        out.close_call_key_from_subscribe = calls(q.log, 'close').map((e) => e[1]);
     }
 
     let p = page({ owner: null });
@@ -535,3 +548,10 @@ def test_a_page_that_takes_a_call_closes_only_that_calls_ringing_notice(seen):
     group_js = (ROOT / "static" / "js" / "group_calls.js").read_text(encoding="utf-8")
     assert re.search(r"function onEnded\(ev\) \{\s*closeNotice\(ev\.call_id\);", group_js)
     assert re.search(r"async function joinCall\([^)]*\) \{\s*closeNotice\(card\.id\);", group_js)
+
+
+def test_the_key_of_the_call_tags_given_only_with_the_subscribe_answer_still_closes_the_nameless_ring(seen):
+    """At the next sign-in on a device whose sign-in had ended, GET /push/config gives no key (the device's row still
+    points at the sign-in that ended); the answer to the subscribe the page sends gives it, and the page keeps it: a
+    call taken then closes its nameless ring too."""
+    assert seen["close_call_key_from_subscribe"] == ["ring", "nameless ring"]
