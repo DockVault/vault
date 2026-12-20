@@ -10,12 +10,15 @@ no longer reads it), and the case's dates, by when a message was written (app/co
 from __future__ import annotations
 
 import json
+import logging
 import random
 import time
 import uuid
 from typing import Dict, List, Optional
 
 from app.core import case_rules as rules
+
+logger = logging.getLogger(__name__)
 
 VIEWED, EXPORTED = "case_chat_viewed", "case_chat_exported"
 PERSON, ROOM = "person", "room"                   # how a part of a conversation came into the case
@@ -388,26 +391,51 @@ def _places_now(db, case) -> list:
     return _places(db, subjects(db, case))
 
 
-def cover_unrecorded(db) -> list:
-    """Cover the chats of each case approved, or held, by a release that knew no chats: going back to it and returning
-    leaves a case whose scope asks for chats with no record of them, which reads none and whose hold keeps none. Its
-    cover is written as its approval writes it (lock, then cover), one case per transaction; a case whose
-    conversations are busy is left for the next start. Returns the ids of the cases covered."""
-    from app.core.models import ComplianceCase, ComplianceCaseChat as C, ComplianceCaseScope as S
+COVERED = "case_chats_covered"                      # the audit row of a cover written after an upgrade (cover_unrecorded)
+
+
+def unrecorded(db) -> list:
+    """The ids of the open cases (active, suspended, or keeping only their hold) whose scope asks for chats and that
+    a release knowing no chats approved or held: no row under the case says what of the chats its approval, its hold
+    or a later cover covered (a ``chats`` count in the details of ``case_approved``, ``hold_placed`` or COVERED). A
+    case whose cover found no conversations has such a row, and is not asked for again."""
+    from app.core.models import AuditLog, ComplianceCase, ComplianceCaseScope as S
     ids = [i for (i,) in db.query(ComplianceCase.id).filter(
         ComplianceCase.status.in_((rules.ACTIVE, rules.SUSPENDED, rules.HOLD_ONLY)),
-        ComplianceCase.id.in_(db.query(S.case_id).filter(S.kind.in_(rules.CHAT_KINDS))),
-        ~ComplianceCase.id.in_(db.query(C.case_id))).order_by(ComplianceCase.id)]
-    done = []
+        ComplianceCase.id.in_(db.query(S.case_id).filter(S.kind.in_(rules.CHAT_KINDS)))).order_by(ComplianceCase.id)]
+    out = []
     for case_id in ids:
+        said = db.query(AuditLog.details).filter(
+            AuditLog.case_id == case_id, AuditLog.action.in_(("case_approved", "hold_placed", COVERED)))
+        if not any(isinstance(details, dict) and "chats" in details for (details,) in said):
+            out.append(case_id)
+    return out
+
+
+def cover_unrecorded(db) -> list:
+    """Cover the chats of each case a release that knew no chats approved or held (unrecorded): going back to it and
+    returning leaves a case whose scope asks for chats with no record of them, which reads none and whose hold keeps
+    none. Its cover is written as its approval writes it (lock, then cover), with an audit row under the case saying
+    how many conversations, one case per transaction. A case that fails, its conversations busy or any other error,
+    is rolled back, said with its number and the error's kind, and asked for again at the next start or daily pass;
+    the others go on. Run at each start and in the pruner's daily pass. Returns the ids of the cases covered."""
+    from app.core import cases
+    from app.core.models import ComplianceCase
+    done = []
+    for case_id in unrecorded(db):
+        number = None
         try:
             case = db.get(ComplianceCase, case_id)
+            number = case.number
             lock(db, case)
-            cover(db, case)
+            covered = cover(db, case)
+            cases._audit(db, COVERED, case, actor_name=cases.SYSTEM, details={"chats": covered})
             db.commit()
             done.append(case_id)
-        except Busy:
+        except Exception as exc:  # noqa: BLE001 -- one case's failure never stops the others
             db.rollback()
+            logger.warning("The chats of case %s are not covered yet (%s): asked again at the next pass",
+                           number or case_id, type(exc).__name__)
     return done
 
 

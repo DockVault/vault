@@ -651,28 +651,121 @@ def test_a_held_case_naming_a_room_keeps_it_tied_after_a_narrowing_with_a_vault_
     assert after is None or not after.standing
 
 
-def rules_items(db, case):
+def rules_items(db, case):  # noqa: F811
     from app.core.models import ComplianceCaseScope as S
     return db.query(S).filter(S.case_id == case.id).all()
 
 
+def _as_an_earlier_release_left_it(db, *cases_):  # noqa: F811
+    """What a release that knew no chats leaves of a case asking for them: no record of its chats, and no count of
+    them in the audit rows of its approval or its hold."""
+    for case in cases_:
+        db.query(m.ComplianceCaseChat).filter_by(case_id=case.id).delete()
+        for row in db.query(m.AuditLog).filter(m.AuditLog.case_id == case.id):
+            if isinstance(row.details, dict) and "chats" in row.details:
+                row.details = {k: v for k, v in row.details.items() if k != "chats"}
+    db.commit()
+
+
+def _covered_said(db, case):  # noqa: F811
+    return [(r.details["case_number"], r.details["chats"], r.username)
+            for r in db.query(m.AuditLog).filter_by(case_id=case.id, action=cch.COVERED)]
+
+
 def test_a_case_approved_where_chats_were_unknown_has_them_covered_at_the_next_start(db, people):  # noqa: F811
     """Approved, or held, by a release that knew no chats, a case asking for them records none, so it reads none and
-    its hold keeps none. The next start writes their cover as the approval would have; a case with records, a
-    pending one and a closed one are left as they are."""
+    its hold keeps none. The next start writes their cover as the approval would have, with an audit row under the
+    case saying how many conversations; a pending case is left as it is, and a covered one is not covered again."""
     conv = _talk(db, people.olga, people.otto)
     _say(db, conv, people.olga, "hello")
     case = _approve(db, _ask(db, people.uma, _chats(people.olga) + _vaults(people.v1), hold=True), people.carl)
     waits = _ask(db, people.uma, _chats(people.otto) + _vaults(people.v1))
-    db.query(m.ComplianceCaseChat).filter_by(case_id=case.id).delete()
-    db.commit()
+    _as_an_earlier_release_left_it(db, case)
     assert _refused_read(_read, db, case, people.uma, conv) == cca.NO_SUCH_CHAT
     assert cch.cover_unrecorded(db) == [case.id]
     assert [(r.conversation_id, r.through_id) for r in db.query(m.ComplianceCaseChat).filter_by(case_id=case.id)] == [
         (conv.id, people.olga.id)]
     assert _texts(_read(db, case, people.uma, conv)) == ["hello"]
     assert db.query(m.ComplianceCaseChat).filter_by(case_id=waits.id).count() == 0
+    assert _covered_said(db, case) == [(case.number, 1, cases.SYSTEM)]
     assert cch.cover_unrecorded(db) == []
+
+
+def test_a_case_whose_cover_found_no_chats_is_not_covered_again_at_each_start(db, people):  # noqa: F811
+    """A case this release approved whose cover found no conversation has no record of chats, as one an earlier
+    release approved has none; its approval's audit row counts them, so the start and the daily pass leave it."""
+    case = _approve(db, _ask(db, people.uma, _chats(people.olga) + _vaults(people.v1), hold=True), people.carl)
+    assert db.query(m.ComplianceCaseChat).filter_by(case_id=case.id).count() == 0
+    assert cch.cover_unrecorded(db) == []
+    assert _covered_said(db, case) == []
+
+
+def test_a_case_whose_cover_fails_is_said_and_waits_while_the_others_are_covered(db, people, monkeypatch):  # noqa: F811
+    """One case's conversations are busy, another's cover fails partway: each is rolled back and said with its number
+    and the kind of error, and the third is covered. The next run covers the two."""
+    conv = _talk(db, people.olga, people.otto)
+    _say(db, conv, people.olga, "hello")
+    busy, broken, fine = (_approve(db, _ask(db, people.uma, _chats(people.olga) + _vaults(people.v1), hold=True),
+                                   people.carl) for _ in range(3))
+    _as_an_earlier_release_left_it(db, busy, broken, fine)
+    real_lock, real_cover, said = cch.lock, cch.cover, []
+
+    def lock(db_, case, **kw):
+        if case.id == busy.id:
+            raise cch.Busy()
+        return real_lock(db_, case, **kw)
+
+    def cover(db_, case):
+        done = real_cover(db_, case)
+        if case.id == broken.id:
+            raise RuntimeError("the disk went away")
+        return done
+    monkeypatch.setattr(cch, "lock", lock)
+    monkeypatch.setattr(cch, "cover", cover)
+    monkeypatch.setattr(cch.logger, "warning", lambda text, *args: said.append(text % args))
+    assert cch.cover_unrecorded(db) == [fine.id]
+    told_of = "The chats of case {} are not covered yet ({}): asked again at the next pass"
+    assert sorted(said) == sorted([told_of.format(busy.number, "Busy"), told_of.format(broken.number, "RuntimeError")])
+    records = {c.id: db.query(m.ComplianceCaseChat).filter_by(case_id=c.id).count() for c in (busy, broken, fine)}
+    assert records == {busy.id: 0, broken.id: 0, fine.id: 1}
+    assert (_covered_said(db, busy), _covered_said(db, broken)) == ([], [])
+    monkeypatch.setattr(cch, "lock", real_lock)
+    monkeypatch.setattr(cch, "cover", real_cover)
+    assert sorted(cch.cover_unrecorded(db)) == sorted([busy.id, broken.id])
+
+
+def test_the_start_and_the_daily_pass_cover_what_an_earlier_release_left(db, people, monkeypatch):  # noqa: F811
+    """The start covers a case an earlier release left without its chats; one left so after it (a step back and
+    forth while the server ran on another node) is covered by the pruner's daily pass, not months later."""
+    from contextlib import contextmanager
+    from app.api import api_server
+    from app.core import database, retention
+    conv = _talk(db, people.olga, people.otto)
+    _say(db, conv, people.olga, "hello")
+    first, second = (_approve(db, _ask(db, people.uma, _chats(people.olga) + _vaults(people.v1), hold=True),
+                              people.carl) for _ in range(2))
+    _as_an_earlier_release_left_it(db, first)
+
+    @contextmanager
+    def session():
+        yield db
+    monkeypatch.setattr(database, "get_db_context", session)
+    api_server._cover_cases_without_chat_records()
+    assert _covered_said(db, first) == [(first.number, 1, cases.SYSTEM)]
+    _as_an_earlier_release_left_it(db, second)
+
+    class _Pass:
+        now = NOW
+
+        def transaction(self):
+            @contextmanager
+            def tx():
+                yield db
+                db.commit()
+            return tx()
+    retention.run_compliance_cases(_Pass())
+    assert _covered_said(db, second) == [(second.number, 1, cases.SYSTEM)]
+    assert db.query(m.ComplianceCaseChat).filter_by(case_id=second.id).count() == 1
 
 
 def test_a_held_case_narrowed_to_its_vaults_still_shows_the_chats_its_hold_keeps(db, people):  # noqa: F811
