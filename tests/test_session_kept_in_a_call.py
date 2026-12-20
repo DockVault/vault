@@ -144,8 +144,8 @@ LIMIT = "You have been signed in for as long as this vault allows at a stretch; 
 SECOND_FACTOR = "Signing in now needs your second factor; sign in again."
 # The sign-in's other rules, as the server words them (app/services/sign_in.py, refuse_renewal_by_the_sign_in_rules),
 # a provider's name and all: each is a rule of the sign-in, not of the account.
-_PASSKEY_AFTER = (" Your passkey confirms it is you after that sign-in. It signs you in by itself once your account has a"
-                  " password of its own: ask for a password reset link.")
+_PASSKEY_AFTER = (" Your passkey confirms it is you after that sign-in. It signs you in by itself once your account"
+                  " has a password of its own: ask for a password reset link.")
 RULES = [
     "This session cannot be extended here; sign in again.",
     "Your account has no password of its own yet, and your passkey signs you in by itself only once it has one. Use"
@@ -351,7 +351,11 @@ def test_a_last_try_that_fails_after_another_tab_was_refused_opens_no_dialog():
 window.Calls = spy('Calls', calls(true, true));
 route = () => Promise.resolve(answer(503, {{ detail: 'Busy' }}));
 await atWarning();
-const retry = () => {{ const r = timers.filter((t) => t.fn.name === 'warn'); timers.length = 0; r.forEach((t) => t.fn()); }};
+const retry = () => {{
+    const r = timers.filter((t) => t.fn.name === 'warn');
+    timers.length = 0;
+    r.forEach((t) => t.fn());
+}};
 retry();
 await settle();
 let release;
@@ -362,7 +366,8 @@ const told = SessionWatch.toldRefused({LIMIT!r});
 release();
 await settle();
 out({{ told, extends: extends_(), shown: shown(), toasts, logouts, held: authToken === mine,
-       ends: timers.filter((t) => t.fn.name === 'expire').length, tries: timers.filter((t) => t.fn.name === 'warn').length }});
+       ends: timers.filter((t) => t.fn.name === 'expire').length,
+       tries: timers.filter((t) => t.fn.name === 'warn').length }});
 """)
     assert out == {"told": True, "extends": 3, "shown": False, "toasts": [], "logouts": 0, "held": True, "ends": 1,
                    "tries": 0}, out
