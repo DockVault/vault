@@ -359,16 +359,23 @@ def add_member(room_id: str, body: NewMember, request: Request, current_user: Us
     """Add an account to the room (its admins and managers, within the allow list and the guest maximums), by its id
     or by the exact username of one of the vault's own. A username is a lookup of a person: charged to the caller's
     address and account first, as the users lookup is, where it may find a stranger and once the caller's place in
-    the room is known (rooms.charges_lookup)."""
-    _ready(current_user)
-    _charge(current_user, rooms.CHANGE_LIMIT)
+    the room is known (rooms.charges_lookup); and answered no sooner than the lookup's least time, added or not."""
+    from app.core import contacts
+    started = contacts.clock() if body.username is not None else None
     try:
-        if body.username is not None and rooms.charges_lookup(db, current_user, room_id, by_name=True):
-            from app.api.api_server import _charge_lookup
-            _charge_lookup(current_user, request)
-        member = rooms.add_member(db, current_user, room_id, body.user_id, role=body.role, username=body.username)
-    except rooms.RoomError as exc:
-        _raise(exc)
+        _ready(current_user)
+        _charge(current_user, rooms.CHANGE_LIMIT)
+        try:
+            if body.username is not None and rooms.charges_lookup(db, current_user, room_id, by_name=True):
+                from app.api.api_server import _charge_lookup
+                _charge_lookup(current_user, request)
+            member = rooms.add_member(db, current_user, room_id, body.user_id, role=body.role,
+                                      username=body.username)
+        except rooms.RoomError as exc:
+            _raise(exc)
+    finally:
+        if started is not None:
+            contacts.held_no_sooner(started)
     _audit(db, request, current_user, "room_member_added", resource_id=member.room_id,
            details={"target_user_id": str(member.user_id), "role": member.room_role, "external": member.side is not None})
     _nudge_room(db, room_id)

@@ -532,6 +532,30 @@ def test_a_chat_request_naming_usernames_is_answered_no_sooner_than_the_lookups_
         assert held == []
 
 
+def test_a_rooms_add_by_username_is_answered_no_sooner_than_the_lookups_least_time(box, limits, monkeypatch):
+    """A room's add by username is answered no sooner than the lookup's least time after it began, whoever asks and
+    whatever it finds, as the room's lookup is; an add by account id is answered as it comes. Mutation: the add by
+    username answered as it comes: caught."""
+    from app.api import rooms_router
+    w = box
+    held = []
+    monkeypatch.setattr(C, "held_no_sooner", held.append)
+
+    def add(who, **body):
+        return _posted(w, who, f"/rooms/{w.rid}/members", lambda r, me, db: rooms_router.add_member(
+            str(w.rid), rooms_router.NewMember(**body), r, me, db))
+
+    for who, body, status in ((w.ada, {"username": "nobody-here"}, 404), (w.bob, {"username": "cy"}, 403),
+                              (w.eve, {"username": "cy"}, 404), (w.ada, {"user_id": str(uuid.uuid4())}, 404)):
+        held.clear()
+        out = add(who, **body)
+        assert isinstance(out, HTTPException) and out.status_code == status, (who, body, out)
+        assert len(held) == (1 if "username" in body else 0), (who, body)
+    held.clear()
+    out = add(w.ada, username="cy")                                     # added: answered no sooner either
+    assert str(w.cy) in {p["id"] for p in out["members"]} and len(held) == 1
+
+
 def test_while_the_limiter_cannot_be_reached_the_route_answers_503_in_its_own_words(box, limits):
     limits.down = True
     out = _route(box, box.ada, "bo")
