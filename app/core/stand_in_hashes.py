@@ -34,6 +34,7 @@ from typing import Dict, NamedTuple, Optional, Tuple
 
 from argon2 import Type, low_level
 
+from app.core import hash_slots
 from app.core.security import hash_password
 
 # The populations a stand-in stands in for.
@@ -91,8 +92,10 @@ def parameter_set(stored) -> Optional[ParameterSet]:
     return ParameterSet(variant, 0x10 if version is None else int(version), int(memory), int(passes), int(lanes))
 
 
-# The hasher's own stand-in, made as before, at import.
-_CURRENT_HASH = hash_password(_SECRET)
+# The hasher's own stand-in, made as before, at import. Its turn (app/core/hash_slots.py) is waited for as long as it
+# takes: the process cannot start without it.
+with hash_slots.turn(wait=None):
+    _CURRENT_HASH = hash_password(_SECRET)
 CURRENT = parameter_set(_CURRENT_HASH)
 
 
@@ -106,9 +109,10 @@ def _make(params: ParameterSet) -> str:
     """A stand-in hash with ``params``: the hasher's own for its set, else one made with that set."""
     if params == CURRENT:
         return _CURRENT_HASH
-    return low_level.hash_secret(_SECRET.encode("utf-8"), os.urandom(16), time_cost=params.time_cost,
-                                 memory_cost=params.memory_cost, parallelism=params.parallelism, hash_len=32,
-                                 type=_TYPES[params.variant], version=params.version).decode("ascii")
+    with hash_slots.turn(wait=None):    # made at the start, which waits for its turn as long as it takes
+        return low_level.hash_secret(_SECRET.encode("utf-8"), os.urandom(16), time_cost=params.time_cost,
+                                     memory_cost=params.memory_cost, parallelism=params.parallelism, hash_len=32,
+                                     type=_TYPES[params.variant], version=params.version).decode("ascii")
 
 
 class Choice(NamedTuple):

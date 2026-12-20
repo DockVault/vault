@@ -19,6 +19,7 @@ from pydantic import BaseModel, EmailStr, Field
 from app.core.admin_power import acts_as_admin, holds_admin_role, is_admin_role
 from app.core.database import get_db
 from app.core.auth_offload import auth_offload_slot, run_offloaded
+from app.core import hash_slots
 from app.core.email_identity import email_in_use, normalize_email
 from app.core.last_admin import LAST_ADMIN_DETAIL, removes_last_admin
 from app.core.models import User, TemporaryCredential, RoleEnum, AuditLog, ActiveSession
@@ -1000,6 +1001,8 @@ async def create_temp_credential_for_user(
     # database connection is checked out — this mint runs the same blocking credential generation as
     # its three sibling routes, so it takes a slot and runs off the loop too.
     _offload_slot: None = Depends(auth_offload_slot),
+    # The credential's hash takes 64 MiB: its turn is taken here, before any connection (app/core/hash_slots.py).
+    _hash_turn: None = Depends(hash_slots.take_for_request),
     current_user: User = Depends(require_interactive_admin),
     db: Session = Depends(get_db)
 ):

@@ -95,11 +95,16 @@ DECRYPTS = "not a file: a crypto provider's open(), which decrypts a ciphertext 
 TLS_FILES = ("the certificates for the database and the cache and their dates, in the host's tls/ folder (run by the "
              "host tool, never by the vault): synced and renamed into place, and made again from nothing if lost")
 
+TURNS = ("the password hashes' turns: a folder for the vault's user alone and empty files in it, each held only by a "
+         "lock while a hash runs, and made again from nothing if lost")
+
 # (file, enclosing function) -> (the writing calls in it that hold no stored bytes, and why).
 NO_STORED_BYTES = {
     ("app/core/durable_write.py", "make_directories"): (["directory.mkdir"], HELPER),
     ("app/services/log_sink.py", "init_sink"): (["os.makedirs", "logging.handlers.RotatingFileHandler"], LOG),
     ("app/sftp/heartbeat.py", "beat"): (["os.open"], LIVENESS),
+    ("app/core/hash_slots.py", "_shared_directory"): (["os.mkdir"], TURNS),
+    ("app/core/hash_slots.py", "_Turns._file"): (["os.open"], TURNS),
     ("app/core/health.py", "check_storage_status"): (["open"], WRITE_TEST),
     ("app/sftp/sftp_server.py", "SFTPServerInterface._open_write"): (
         ["_SFTP_TMP_DIR.mkdir", "tempfile.mkstemp", "open"], SCRATCH),
@@ -1125,4 +1130,4 @@ def test_each_synced_writer_is_synced_through_durable_write_where_its_entry_says
 def test_every_entry_says_why():
     for key, (calls, reason) in NO_STORED_BYTES.items():
         assert calls and reason in (HELPER, LOG, LIVENESS, WRITE_TEST, SCRATCH, RESUME_HINT, IN_MEMORY, NOT_A_FILE,
-                                    LOCK, QR_IN_MEMORY, CONTROL, RENDER_PROCESS, DECRYPTS, TLS_FILES), key
+                                    LOCK, QR_IN_MEMORY, CONTROL, RENDER_PROCESS, DECRYPTS, TLS_FILES, TURNS), key

@@ -3174,6 +3174,24 @@ def _recording_levels_start_afresh():
 
 
 @pytest.fixture(autouse=True)
+def _hash_turns_of_this_test_alone():
+    """The password hashes' turns (app/core/hash_slots.py) are shared by the processes of a container through lock
+    files in the temporary directory, and the test processes of a run share that directory: one worker's hashes
+    would take another's turns, and a hash on an event loop that finds none free is refused. Each test starts with
+    the most turns, counted in its process alone, and as a process that does not serve yet (a test that ran a
+    server's start does not leave its event loop refusing to wait); the tests of the sharing make turns of their own.
+    A suite a test writes and runs in a folder of its own has no application to import, and no turns."""
+    try:
+        from app.core import hash_slots
+    except ModuleNotFoundError:
+        hash_slots = None
+    if hash_slots is not None:
+        hash_slots._turns = hash_slots._Turns(hash_slots.MOST, None)
+        hash_slots._serving = False
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _no_surface_declared():
     """The surface a process declared (app/core/surfaces.py, serve_as) is process state: the host command declares
     the admin surface when a test runs it in this process. Each test starts with none declared, so a test that sets

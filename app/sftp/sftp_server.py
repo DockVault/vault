@@ -87,6 +87,7 @@ from app.core import upload_marker
 from app.core import file_expiry
 from app.core import admin_access
 from app.core import run_admins
+from app.core import hash_slots
 from app.core import tripwire_heartbeat
 from sqlalchemy import or_
 
@@ -2507,6 +2508,16 @@ class SFTPServer(paramiko.ServerInterface):
         from app.core import deployment_profile
         if deployment_profile.sftp_closed():
             return paramiko.AUTH_FAILED
+        # The password's check takes 64 MiB: its turn (app/core/hash_slots.py, shared with the web server) is taken
+        # before a database connection, so a sign-in waiting for one holds none. One that gets no turn within the
+        # wait is refused, uncounted: nothing was checked.
+        try:
+            held = hash_slots.turn()
+            held.__enter__()
+        except hash_slots.Busy:
+            # No turn for its password hash came within the wait.
+            safe_event('auth.password.busy')
+            return paramiko.AUTH_FAILED
         try:
             with get_db_context() as db:
                 auth_service = AuthService(db)
@@ -2605,6 +2616,8 @@ class SFTPServer(paramiko.ServerInterface):
 
         except Exception:
             return paramiko.AUTH_FAILED
+        finally:
+            held.__exit__(None, None, None)
 
     def check_auth_publickey(self, username: str, key: paramiko.PKey) -> int:
         """SSH public-key authentication.

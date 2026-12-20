@@ -25,6 +25,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 import jwt  # PyJWT (maintained); HS256-only. jwt.encode/decode signatures match the prior jose usage.
 
 from app.core.config import initialize_runtime, runtime_is_initialized, settings
+from app.core import hash_slots
 
 
 # Argon2 password hasher (winner of Password Hashing Competition)
@@ -1364,10 +1365,13 @@ def hash_password(password: str) -> str:
     Raises:
         PasswordHashingError: If hashing fails
     """
-    try:
-        return password_hasher.hash(password)
-    except Exception as e:
-        raise PasswordHashingError(f"Failed to hash password: {str(e)}")
+    # The hash takes 64 MiB while it runs: it waits for its turn (app/core/hash_slots.py), outside the try so that
+    # a turn that did not come is the busy answer, not a failed hash.
+    with hash_slots.turn():
+        try:
+            return password_hasher.hash(password)
+        except Exception as e:
+            raise PasswordHashingError(f"Failed to hash password: {str(e)}")
 
 
 def verify_password(password: str, password_hash: str) -> bool:
@@ -1381,20 +1385,23 @@ def verify_password(password: str, password_hash: str) -> bool:
     Returns:
         True if password matches, False otherwise
     """
-    try:
-        password_hasher.verify(password_hash, password)
+    # Its turn (app/core/hash_slots.py) is taken outside the try: a turn that did not come is the busy answer, never
+    # a wrong password.
+    with hash_slots.turn():
+        try:
+            password_hasher.verify(password_hash, password)
 
-        # Whether a hash is made again is not decided here: where a caller owns the account's row, it
-        # asks password_needs_upward_rehash, which says yes only upward (app/core/password_rehash.py).
-        # This check stays as it was, so what this function answers does not change.
-        if password_hasher.check_needs_rehash(password_hash):
-            pass
+            # Whether a hash is made again is not decided here: where a caller owns the account's row, it
+            # asks password_needs_upward_rehash, which says yes only upward (app/core/password_rehash.py).
+            # This check stays as it was, so what this function answers does not change.
+            if password_hasher.check_needs_rehash(password_hash):
+                pass
 
-        return True
-    except (VerifyMismatchError, VerificationError, InvalidHash):
-        return False
-    except Exception:
-        return False
+            return True
+        except (VerifyMismatchError, VerificationError, InvalidHash):
+            return False
+        except Exception:
+            return False
 
 
 def rehash_raises_cost(stored_hash: str, *, time_cost: int, memory_cost: int, memory_floor: int) -> bool:

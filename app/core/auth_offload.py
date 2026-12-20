@@ -24,7 +24,7 @@ import asyncio
 import contextvars
 from concurrent.futures import ThreadPoolExecutor
 
-from fastapi import HTTPException, status
+from app.core import hash_slots
 
 # Below the database pool base (10); the rest of the pool plus overflow stays free for other requests.
 AUTH_OFFLOAD_LIMIT = 8
@@ -45,7 +45,7 @@ _offload_executor = ThreadPoolExecutor(
 # a fail-open outage would otherwise let grow without limit (a slow-drain queue is a memory sink and
 # serves nobody once the wait exceeds any client's own timeout).
 SLOT_ACQUIRE_TIMEOUT_SECONDS = 15.0
-_SLOT_RETRY_AFTER_SECONDS = 5
+_SLOT_RETRY_AFTER_SECONDS = hash_slots.RETRY_AFTER_SECONDS
 _auth_slots = asyncio.Semaphore(AUTH_OFFLOAD_LIMIT)
 
 
@@ -57,11 +57,9 @@ async def auth_offload_slot():
     try:
         await asyncio.wait_for(_auth_slots.acquire(), timeout=SLOT_ACQUIRE_TIMEOUT_SECONDS)
     except asyncio.TimeoutError:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="The server is busy; please retry shortly.",
-            headers={"Retry-After": str(_SLOT_RETRY_AFTER_SECONDS)},
-        )
+        # 503 with Retry-After, in the vault's words, and in the sign-in's on a sign-in (the handler in
+        # app/api/api_server.py), as a password hash that got no turn is answered.
+        raise hash_slots.Busy()
     try:
         yield
     finally:

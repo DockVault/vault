@@ -48,6 +48,7 @@ from app.core import email_confirmation
 from app.core.rate_limiter import redis_circuit_open, retry_after_seconds
 from app.core.auth_offload import (
     auth_offload_slot, run_offloaded, FIRE_OFFLOOP_LIMIT, _offload_executor)
+from app.core import hash_slots
 from app.core.chunk_cleanup import fail_chunk_session
 from app.core.session_hash_utils import hash_session_token
 from app.core.paging import Page, page_of
@@ -328,6 +329,49 @@ async def _lock_wait_ran_out_handler(request: StarletteRequest, exc: Exception):
 
 from sqlalchemy.exc import OperationalError as _OperationalError  # noqa: E402
 app.add_exception_handler(_OperationalError, _lock_wait_ran_out_handler)
+
+# The routes that answer busy in the sign-in's own words (app/services/sign_in.py BUSY), as their own refusals do.
+_SIGN_IN_ROUTES = frozenset({"/auth/login", "/auth/signup", "/invites/{token}/accept"})
+
+
+# A burst answered busy is one line every _BUSY_LOG_SECONDS for each thing waited for, with how many more were
+# answered so since the last one: a burst of 30 people answered busy about 40 times a second, a line each.
+import time as _busy_time  # noqa: E402
+
+_BUSY_LOG_SECONDS = 10.0
+_busy_logged: Dict[str, list] = {}       # what was waited for -> [when its line was last written, answers since]
+_busy_clock = _busy_time.monotonic
+
+
+def _log_busy(said: str, where: str) -> None:
+    now = _busy_clock()
+    last = _busy_logged.setdefault(said, [None, 0])
+    if last[0] is not None and now - last[0] < _BUSY_LOG_SECONDS:
+        last[1] += 1
+        return
+    more = f"; {last[1]} more answered busy for this since the last such line" if last[1] else ""
+    print(f"⚠ busy: {said} ({where}){more}", flush=True)
+    last[0], last[1] = now, 0
+
+
+def _busy_answer(request, said: str) -> JSONResponse:
+    """503 with the wait, in the sign-in's words on a sign-in and the vault's elsewhere; the log names the route as
+    its pattern and says what was waited for (``said``), once in a while (_log_busy)."""
+    from app.core import sign_in_lockout
+    from app.services import sign_in
+    route = _route_for_a_log(request)
+    _log_busy(said, f"{request.method} {route}")
+    return JSONResponse(status_code=503, content={"detail": sign_in.BUSY if route in _SIGN_IN_ROUTES else BUSY_TRY_AGAIN},
+                        headers={"Retry-After": str(sign_in_lockout.BUSY_RETRY_SECONDS)})
+
+
+async def _no_turn_handler(request: StarletteRequest, exc: hash_slots.Busy):
+    """A password hash that got no turn within its wait (app/core/hash_slots.py), or a sign-in that got no place
+    (app/core/auth_offload.py): busy, never a wrong password and never a 500."""
+    return _busy_answer(request, "no turn for a password hash came within the wait")
+
+
+app.add_exception_handler(hash_slots.Busy, _no_turn_handler)
 
 
 # A refusal on a key-proof path renders as {"detail": <sentence>, "reason": <slug>}, never a 401 and never
@@ -9541,6 +9585,8 @@ async def mint_device_sync_credential_endpoint(
     # database connection is checked out — the principal resolver queries the device row, so a slot
     # taken later would already hold a connection while it queued, falsifying the pool bound.
     _offload_slot: None = Depends(auth_offload_slot),
+    # The credential's hash takes 64 MiB: its turn is taken here, before any connection (app/core/hash_slots.py).
+    _hash_turn: None = Depends(hash_slots.take_for_request),
     principal: DevicePrincipal = Depends(get_current_device_principal),
     db: Session = Depends(get_db),
 ):
@@ -10237,6 +10283,9 @@ async def login(
     # queued). The slot bounds these routes below the pool; the offload runs the blocking auth work
     # off the loop. See app/core/auth_offload.py.
     _offload_slot: None = Depends(auth_offload_slot),
+    # The password's check takes 64 MiB: its turn is taken here, before any connection, and waited for holding
+    # nothing; the check in the offloaded thread runs on it (app/core/hash_slots.py).
+    _hash_turn: None = Depends(hash_slots.take_for_request),
     db: Session = Depends(get_db),
     # A password-stage pre-authentication token (a sign-in that proved a passkey or a provider identity
     # and must add the password): absent at the sign-in form, so nothing is required here.
@@ -10540,6 +10589,8 @@ async def create_temp_credentials(
     # connection is checked out — get_current_user queries the session/user rows, so a slot taken
     # later would already hold a connection while it queued, falsifying the pool bound.
     _offload_slot: None = Depends(auth_offload_slot),
+    # The credential's hash takes 64 MiB: its turn is taken here, before any connection (app/core/hash_slots.py).
+    _hash_turn: None = Depends(hash_slots.take_for_request),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     request: Request = None
@@ -34020,6 +34071,8 @@ async def _on_demand_administration_lifespan(app: FastAPI):
     try:
         # After that commit, an earlier run's temporary administrators still active are switched off. Never raises.
         await asyncio.to_thread(_switch_off_temporary_administrators_left)
+        # From here a password hash on the event loop never waits for a turn (app/core/hash_slots.py).
+        hash_slots.serving()
         yield
     finally:
         beat_task.cancel()
@@ -34249,6 +34302,11 @@ async def lifespan(app: FastAPI):
     except Exception as e:  # noqa: BLE001 -- never stops the start
         print(f"⚠ The audit log's integrity chain was not read at the start ({type(e).__name__})")
     await _prepare_sign_in_stand_ins()
+
+    # The start's work is done: from here a password hash on the event loop never waits for a turn, as requests are
+    # answered on it (app/core/hash_slots.py). Before, the first administrator was made on it. What follows hashes
+    # nothing.
+    hash_slots.serving()
 
     # Group calls count their silent places from now, not from when the code was loaded: the start above (the
     # database's checks, migrations and backfills) can take a while, and the tabs could not be heard meanwhile. Only
