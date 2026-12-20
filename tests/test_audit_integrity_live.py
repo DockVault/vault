@@ -214,6 +214,8 @@ try:
         out["busy"] = False
 except ai.ChainBusy:
     out["busy"] = True
+was = st.view_read
+out["read_again_while_busy"] = [was, ai.read_view(engine, st, wait=1, again=True), st.view_read, st.read_stopped]
 holder.execute(text("SELECT pg_advisory_unlock(%d, %d)" % ai.CHAIN_LOCK))
 holder.commit()
 holder.close()
@@ -258,6 +260,7 @@ def test_the_chain_on_real_postgres_rows(throwaway):
     assert out["after_restore"] == [], out
     assert any("audit_planted" in h for h in out["hooks"]) and out["hooks_after"] == []
     assert out["busy"] is True
+    assert out["read_again_while_busy"] == [True, True, True, None], "the lock held elsewhere leaves the view read"
     assert out["pruned"] >= 1 and out["prune_seals"] >= 1 and out["after_prune"] == [], out
 
 

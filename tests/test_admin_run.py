@@ -909,8 +909,8 @@ def test_the_holder_of_a_suspended_right_signs_in_on_the_administration_to_confi
 # --- the administration's start runs no loop but these two --------------------------------------------------------
 
 def test_the_only_tasks_the_administrations_start_runs_are_its_heartbeat_and_the_chains_reading():
-    """The chain is read again because the process runs no pruner, which does it in the web process. An allowlist, not a list of the loops known today: whatever else the start would run alongside the server
-    fails here."""
+    """The chain is read again because the process runs no pruner, which does it in the web process. An allowlist, not
+    a list of the loops known today: whatever else the start would run alongside the server fails here."""
     from app.api import api_server
     tree = ast.parse(textwrap.dedent(inspect.getsource(api_server._on_demand_administration_lifespan)))
     tasks, forbidden = [], []

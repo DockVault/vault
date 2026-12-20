@@ -936,3 +936,41 @@ def test_reading_again_writes_nothing_when_no_seal_is_new_and_says_when_the_chai
     assert env.st.read_stopped is None, "a view read through is not read again unless asked"
     ai.read_view(env.engine, env.st, again=True)
     assert env.st.read_stopped == "head-record-mismatch"
+
+
+@pytest.mark.parametrize("held_by", ["this process", "another process"])
+def test_a_read_again_that_finds_the_chain_lock_held_leaves_the_view_read(env, monkeypatch, held_by):
+    """The web process holds the lock while it seals: the administration's pages keep showing what was read, and do
+    not turn to "not read" until the next turn. On PostgreSQL: test_audit_integrity_live.py. Mutation: the flag
+    cleared where read_view passes over a busy lock: caught."""
+    from app.api import managed_settings_router as routes
+    _archived(env)
+    st = env.fresh_process()
+    assert ai.read_view(env.engine, st) is True and routes.chain_read(st) is True
+    monkeypatch.setattr(ai, "READ_WAIT_SECONDS", 0.02)
+    refused, seen = [], []
+    real = ai.ChainWriter._take_mutex if held_by == "this process" else ai.ChainWriter._take_advisory
+
+    def take(writer):
+        try:
+            if held_by == "another process":
+                raise ai.ChainBusy("busy, retry")
+            real(writer)
+        except ai.ChainBusy:
+            refused.append(1)
+            raise
+
+    monkeypatch.setattr(ai.ChainWriter, "_take_mutex" if held_by == "this process" else "_take_advisory", take)
+
+    def turned_away_three_times():
+        seen.append((st.view_read, routes.chain_read(st)))
+        return len(refused) >= 3
+
+    if held_by == "this process":
+        assert st.mutex.acquire(timeout=5)
+    try:
+        assert _kept_current(env, st, turned_away_three_times)
+    finally:
+        if held_by == "this process":
+            st.mutex.release()
+    assert set(seen) == {(True, True)} and st.read_stopped is None

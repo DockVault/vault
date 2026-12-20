@@ -34596,15 +34596,16 @@ async def _on_demand_administration_lifespan(app: FastAPI):
 
     It does none of the start's database work and, but for its heartbeat and the reading again of the audit log's
     integrity chain (what the web process seals meanwhile, app/core/audit_integrity.py, keep_view_current), runs no
-    background loop: the web process does both, and this one starts only once the schema is marked ready for its version (app/core/one_at_a_time.py). The owners' notices of a
-    step taken here are sent after its commit by one pass of their own (app/core/owner_notices.py, serve_wakes), not
-    at the web process's next poll. It makes the checks every process makes for itself, and keeps the settings and the
-    recording levels fresh as every process does. Then, before its port is bound, it opens its run's record in one
-    transaction with the "started" row and the end of every earlier session of the admin surface; if that fails, it
-    never serves. Once it is open its heartbeat starts, and then an earlier run's temporary administrators still active
-    are switched off (app/core/run_admins.py). As it stops it closes the record with its reason, in one transaction
-    with the end of its sessions and the matching row (app/core/admin_run.py), then switches off the run's temporary
-    administrators, then waits a few seconds for a notices' pass under way."""
+    background loop: the web process does both, and this one starts only once the schema is marked ready for its
+    version (app/core/one_at_a_time.py). The owners' notices of a step taken here are sent after its commit by one
+    pass of their own (app/core/owner_notices.py, serve_wakes), not at the web process's next poll. It makes the
+    checks every process makes for itself, and keeps the settings and the recording levels fresh as every process
+    does. Then, before its port is bound, it opens its run's record in one transaction with the "started" row and
+    the end of every earlier session of the admin surface; if that fails, it never serves. Once it is open its
+    heartbeat starts, and then an earlier run's temporary administrators still active are switched off
+    (app/core/run_admins.py). As it stops it closes the record with its reason, in one transaction with the end of
+    its sessions and the matching row (app/core/admin_run.py), then switches off the run's temporary administrators,
+    then waits a few seconds for a notices' pass under way."""
     from app.core import admin_run, one_at_a_time
     run = admin_run.current()
     if run is None:
