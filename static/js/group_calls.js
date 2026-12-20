@@ -1427,9 +1427,12 @@
 
     function render(call) {
         if (!call || !call.grid) return;
-        // One tile per person in the call, besides one's own.
+        // One tile per person in the call, besides one's own. A tile taken away is no longer watched for its size.
         call.tiles.forEach((t, key) => {
-            if (key !== 'self' && !call.people.has(key)) { t.tile.remove(); call.tiles.delete(key); }
+            if (key === 'self' || call.people.has(key)) return;
+            if (call.tileSizes) call.tileSizes.unobserve(t.tile);
+            t.tile.remove();
+            call.tiles.delete(key);
         });
         call.people.forEach((peer, uid) => {
             let t = call.tiles.get(uid);

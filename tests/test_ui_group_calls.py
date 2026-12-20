@@ -203,6 +203,14 @@ def test_three_people_call_reload_and_leave(browsers, trio):
         assert p.evaluate("(id) => window.GroupCalls._state.call.people.get(id).device", cyd["id"]) == \
             d.evaluate("() => window.GroupCalls._device")
 
+    # Each tile is watched for its size while it is in the grid, and no longer once taken away.
+    a.evaluate("""() => {
+        const sizes = window.GroupCalls._state.call.tileSizes;
+        window.__unwatched = [];
+        const unobserve = sizes.unobserve.bind(sizes);
+        sizes.unobserve = (tile) => { window.__unwatched.push(tile.dataset.user); unobserve(tile); };
+    }""")
+
     # The card shrinks into a quiet button when put away, and comes back from it (on a page outside the call).
     for p in (b,):
         p.locator(".group-call-stage").get_by_role("button", name="Leave the call").click()
@@ -218,6 +226,8 @@ def test_three_people_call_reload_and_leave(browsers, trio):
     for p in (a, d):
         p.wait_for_function("() => window.GroupCalls._state.call && window.GroupCalls._state.call.people.size === 1",
                             timeout=10000)
+    expect(a.locator(".group-call-tile")).to_have_count(2)
+    assert a.evaluate("() => window.__unwatched") == [str(bob["id"])]
     for p in (a, d):
         p.locator(".group-call-stage").get_by_role("button", name="Leave the call").click()
         p.wait_for_function("() => !window.GroupCalls.inCall()", timeout=10000)
