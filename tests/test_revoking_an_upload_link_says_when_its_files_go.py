@@ -18,6 +18,7 @@ server; the server's answer is asked of the real route.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -33,7 +34,8 @@ pytestmark = pytest.mark.unit
 ROOT = Path(__file__).resolve().parent.parent
 APP_JS = ROOT / "static" / "js" / "app.js"
 _FUNCTIONS = ("refreshReceiverAvailability", "_askReceiverPolicy", "_showReceiverCreateControl",
-              "_revokedFilesWords", "revokeReceiver", "adminRevokeReceiver", "settingsKnown", "limitsFromHost")
+              "_linkHadEnded", "_revokedFilesWords", "revokeReceiver", "adminRevokeReceiver", "settingsKnown",
+              "limitsFromHost")
 ASKED = "Revoke this upload link? It stops accepting uploads. "
 OWNERS_KEPT = "The files already received stay in its vault."
 ADMINS_KEPT = "Received files stay in its vault."
@@ -68,17 +70,17 @@ global.apiRequest = async (path, options) => {
 };
 const out = (value) => console.log(JSON.stringify(value));
 const TAG = { id: 't1', name: 'Drop' };
-const owner = async (policy, main) => {
+const owner = async (policy, main, status) => {
     state._receiverPolicy = undefined; _receiverPolicyAsking = null; _rcMainVault = main || null;
     confirmed.length = 0;
     answers = { 'GET /receiver-policy': policy, 'GET /receivers': { receivers: [] } };
-    await revokeReceiver('link-1');
+    await revokeReceiver('link-1', status);
     return confirmed.slice();
 };
-const admin = async (settings) => {
+const admin = async (settings, status) => {
     currentSettings = {}; confirmed.length = 0;
     answers = { 'GET /settings': settings };
-    await adminRevokeReceiver('link-1');
+    await adminRevokeReceiver('link-1', status);
     return confirmed.slice();
 };
 const MAIN = { available: true, vault_id: 'main-1' };
@@ -142,6 +144,44 @@ out(seen);
     assert got["kept"] == kept and got["personal"] == kept
     for case in ("not_kept", "older_server", "nothing_answers"):
         assert got[case] == [ASKED + ADMINS_KEPT], case
+
+
+def test_revoking_a_link_that_had_ended_already_says_it_changes_nothing_for_its_files():
+    """A link that had expired or been used up ended then: revoking it leaves its files' deadlines and its vault as
+    they are (the server's side: tests/test_emptied_upload_link_vaults.py). Where days are kept, both confirmations
+    say so, and the owner's offers no Move to my vault to keep them; a live or paused link's still says the days.
+    Without the days, an ended link's says what it always said. Mutation: the status ignored, caught."""
+    got = page_node(r"""
+const seen = {};
+const policy = { enabled: true, tags: [TAG], keep_days_after_close: 10 };
+for (const status of ['expired', 'exhausted', 'active', 'paused', undefined]) {
+    seen['owner_' + status] = await owner(policy, MAIN, status);
+    seen['admin_' + status] = await admin({ receiver_keep_days_after_close: 10 }, status);
+}
+seen.owner_not_kept = await owner({ enabled: true, tags: [TAG], keep_days_after_close: null }, MAIN, 'expired');
+seen.admin_not_kept = await admin({ receiver_keep_days_after_close: null }, 'exhausted');
+out(seen);
+""")
+    ended = ASKED + "It has ended already, so revoking it changes nothing for the files it received."
+    for status in ("expired", "exhausted"):
+        assert got["owner_" + status] == [ended], status
+        assert got["admin_" + status] == [ended], status
+    for status in ("active", "paused", "undefined"):
+        assert got["owner_" + status] == [ASKED + "The files it received are kept 10 days from now, then deleted. "
+                                          "You are reminded 3 days and 1 day before." + GOES
+                                          + " To keep them, press Move to my vault first."], status
+        assert got["admin_" + status] == [ASKED + "The files it received are kept 10 days from now, then deleted. "
+                                          "Its owner is reminded 3 days and 1 day before." + GOES], status
+    assert got["owner_not_kept"] == [ASKED + OWNERS_KEPT] and got["admin_not_kept"] == [ASKED + ADMINS_KEPT]
+
+
+def test_every_revoke_button_passes_the_links_status():
+    """The list's Revoke (the owner's and the administration's) and the Move dialog's End the link each pass the
+    link's status, which the confirmation reads; one left out would say the days for a link that had ended."""
+    js = APP_JS.read_text(encoding="utf-8")
+    calls = re.findall(r"\b(?:revokeReceiver|adminRevokeReceiver)\(([^)]*)\)", js)
+    sites = [c for c in calls if c.strip() not in ("id", "id, status")]
+    assert sorted(sites) == sorted(["r.id, r.status", "r.id, out.status", "r.id, r.status"]), sites
 
 
 @pytest.mark.parametrize("entitled", [True, False])

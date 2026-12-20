@@ -26879,7 +26879,7 @@ function renderMyReceivers(receivers) {
         }
         if (r.status !== 'revoked') {
             const rv = _el('button', 'btn btn-ghost btn-sm', 'Revoke'); rv.type = 'button';
-            rv.addEventListener('click', () => revokeReceiver(r.id));
+            rv.addEventListener('click', () => revokeReceiver(r.id, r.status));
             actTd.appendChild(rv);
         }
         // Open the receiver's dedicated vault (where the uploads land).
@@ -26909,11 +26909,15 @@ async function pauseReceiver(id, paused) {
 // ends the link now: its files are deleted that many days from now, and its owner is reminded before
 // (app/core/upload_link_deadlines.py, app/core/expiry_reminders.py); once nothing is left in the link's vault, the
 // vault is deleted, and the link with it, at once when it holds nothing already (app/core/emptied_link_vaults.py).
-// Elsewhere the files stay in the link's vault.
-function _revokedFilesWords(keep, owner) {
+// Elsewhere the files stay in the link's vault. A link that had ended already (``status``: the list's, expired or used
+// up) ended then, not now: revoking it leaves its files and its vault as they are (api_server._revoke_locked).
+function _revokedFilesWords(keep, owner, status) {
     const days = Number(keep);
     if (!(Number.isFinite(days) && days > 0)) {
         return owner ? 'The files already received stay in its vault.' : 'Received files stay in its vault.';
+    }
+    if (_linkHadEnded(status)) {
+        return 'It has ended already, so revoking it changes nothing for the files it received.';
     }
     return 'The files it received are kept ' + days + (days === 1 ? ' day' : ' days') + ' from now, then deleted. '
         + (owner ? 'You are' : 'Its owner is') + ' reminded 3 days and 1 day before. Once nothing is left in its '
@@ -26925,14 +26929,21 @@ function _revokedFilesWords(keep, owner) {
 const LINK_VAULT_DELETED = 'The upload link had ended and nothing was left in its vault, so the vault was deleted, '
     + 'and the link with it.';
 
-async function revokeReceiver(id) {
+// Whether an upload link had ended already, by the status the list gives it: expired or used up, the links the server
+// counts as no longer live (api_server._receiver_status, account_limits.live_link).
+function _linkHadEnded(status) {
+    return status === 'expired' || status === 'exhausted';
+}
+
+async function revokeReceiver(id, status) {
     if (!state._receiverPolicy) { await refreshReceiverAvailability(); }
     const keep = (state._receiverPolicy || {}).keep_days_after_close;
     // Kept that many days only: Move to my vault keeps them, where the person has a main vault to move them into.
-    const move = Number(keep) > 0 && typeof _rcMainVault !== 'undefined' && _rcMainVault
+    // Not for a link that had ended: revoking it changes nothing for its files.
+    const move = Number(keep) > 0 && !_linkHadEnded(status) && typeof _rcMainVault !== 'undefined' && _rcMainVault
         ? ' To keep them, press Move to my vault first.' : '';
     const ok = await showConfirm('Revoke this upload link? It stops accepting uploads. '
-        + _revokedFilesWords(keep, true) + move);
+        + _revokedFilesWords(keep, true, status) + move);
     if (!ok) return;
     try {
         const out = await apiRequest('/receivers/' + id + '/revoke', { method: 'POST' });
@@ -27030,7 +27041,7 @@ function _rcShowMoveResult(r, out) {
     }
     if (open) {
         const end = _el('button', 'btn btn-secondary btn-sm', 'End the link'); end.type = 'button';
-        end.addEventListener('click', () => { modal.remove(); revokeReceiver(r.id); });
+        end.addEventListener('click', () => { modal.remove(); revokeReceiver(r.id, out.status); });
         actions.appendChild(end);
     }
     const done = _el('button', 'btn btn-ghost btn-sm', 'Close'); done.type = 'button';
@@ -27462,7 +27473,7 @@ function renderAdminReceivers(data) {
         }
         if (r.status !== 'revoked') {
             const rv = _el('button', 'btn btn-ghost btn-sm', 'Revoke'); rv.type = 'button';
-            rv.addEventListener('click', () => adminRevokeReceiver(r.id));
+            rv.addEventListener('click', () => adminRevokeReceiver(r.id, r.status));
             acts.appendChild(rv);
         }
         actTd.appendChild(acts);
@@ -27475,11 +27486,11 @@ function renderAdminReceivers(data) {
 // The administration's revoke of someone's upload link. The administration does not read GET /receiver-policy (a
 // person's own route): GET /settings says how many days what a link received is kept after it ends
 // (receiver_keep_days_after_close), which the confirmation says, with what then happens to the link's vault.
-async function adminRevokeReceiver(id) {
+async function adminRevokeReceiver(id, status) {
     await settingsKnown();
     const keep = (currentSettings || {}).receiver_keep_days_after_close;
     const ok = await showConfirm('Revoke this upload link? It stops accepting uploads. '
-        + _revokedFilesWords(keep, false));
+        + _revokedFilesWords(keep, false, status));
     if (!ok) return;
     try {
         const out = await apiRequest('/admin/receivers/' + id + '/revoke', { method: 'POST' });
