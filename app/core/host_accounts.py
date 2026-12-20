@@ -23,7 +23,10 @@ counts of status). app/core/host_operator.py parses the command and answers; the
   pass, an hour after the deletion, unless a legal hold keeps it: app/core/deleted_vault_dirs.py);
   its notes, links, upload links and shares, and its memberships in other people's vaults, which go with the account
   as they go when an administrator deletes one. A vault it owns that other people are members of is the person's
-  and goes with them. Refused while a legal hold keeps the person or a vault of theirs, while an open compliance case
+  and goes with them; so does their main vault, with what others put there (files sent in a chat, uploads of its
+  members). This is the operator's erase with the data, by design: an administrator's deletion, which keeps the
+  data, refuses instead while the person owns another vault or their main vault holds what others keep there
+  (app/api/api_server.py). Refused while a legal hold keeps the person or a vault of theirs, while an open compliance case
   covers them or a vault of theirs, while they are a case's auditor, and for the last administrator who can act.
 
 Every change is recorded as the server's operator's (``operator@host``) and told as an administrator's would be.
