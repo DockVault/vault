@@ -356,30 +356,37 @@ most 10 seconds in all. A vault's previews also hold a transfer slot while they 
 ## Signing in
 
 A password is checked with Argon2id (time cost 3, 64 MiB of memory, parallelism 4), and so is a new one hashed: each
-takes 64 MiB while it runs, a fraction of a second, on top of the vault at rest (about 203 MB for the one-container
-vault, measured).
+takes 64 MiB while it runs, a fraction of a second, on top of the vault at rest (198-202 MiB measured for the
+one-container vault, its web server and its SFTP server).
 
 Measured on the one-container vault limited to 336 MiB (the database 128 MiB, Redis 24 MiB, no swap) before the rule
-below: two people signing in at the same moment took it to 331-335 MiB; four ended its web server three times in
-three minutes (the system ends a process that passes its container's limit) and nobody got in; 25 ended it six times.
-With no limit, 25 at once all got in (the vault's peak 460 and 651 MB). The vault ran up to 8 hashes at once whatever
-its memory.
+below: two people signing in at the same moment took it to 331-335 MiB. In a first run, four people signing in at
+the same moment ended its web server three times in three minutes (the system ends a process that passes its
+container's limit) and nobody got in, and 25 ended it six times; in the run of the table further down, where each
+person tried again after every failure for up to four minutes, it was ended 11 to 13 times. With no limit, 25 at once
+all got in (the vault's peak 460 and 651 MB, as that run reported it). The vault ran up to 8 hashes at once
+whatever its memory.
 
-**So password hashes take turns, as many at once as the container's memory leaves room for.** The vault reads what
-it may use once, at its start, keeps 256 MiB for the vault at rest, and lets one hash run for each 64 MiB of the
+**So password hashes take turns, as many at once as the memory the vault may use leaves room for.** The vault reads
+what it may use once, at its start, keeps 256 MiB for the vault at rest, and lets one hash run for each 64 MiB of the
 rest: at least one, at most eight. What it may use is its container's limit (cgroup v2 `memory.max`, or v1's
-`memory.limit_in_bytes`). With no limit, or one larger than the host's memory, the host's memory is shared with the
-database, the cache and the system, so it is what the host had free as the vault started (`MemAvailable` in
-`/proc/meminfo`) plus what the vault used then (its cgroup's memory less the file cache): on a 512 MiB server with no
-limits, about 400 MiB rather than 512. There is no setting: give the container more memory and it takes more turns.
-The start's log says the figure, how it was found and the turns, for example `Password hashes: 1 at once for the 336
-MiB this vault may use, counted from its container's limit`.
+`memory.limit_in_bytes`) where that is at most the host's memory. With no limit, or one larger than the host's
+memory, the host's memory is shared with the database, the cache and the system, so it is what the host had free as
+the vault started (`MemAvailable` in `/proc/meminfo`) plus what the vault used then (its cgroup's memory less the
+file cache). That is the shipped setup on a small server: its compose files give the web server's container a 4 GiB
+limit, so on a server with less memory the vault counts what was free. A server of 512 MiB where the vault found 230
+MiB free and used 110 MiB as it started counts 340 MiB, one hash at once, not the four of a container limited to 512
+MiB (the rule's arithmetic, not a measurement on such a server). There is no setting: give the container more memory
+and it takes more turns. The start's log says the figure, how it was found and the turns, for example `Password
+hashes: 1 at once for the 336 MiB this vault may use, counted from its container's limit`.
 
-| The container may use | Hashes at once |
+| The memory counted | Hashes at once |
 |---|---|
 | up to 383 MiB | 1 |
 | 512 MiB | 4 |
 | 768 MiB and more | 8 |
+
+The memory counted is the container's own limit, or what was free and the vault's own use as above.
 
 **A vault needs about 270 MiB to sign anyone in**: about 200 MiB at rest (the web server and the SFTP server of the
 one-container vault) and one hash. Below that even one sign-in may get its web server ended: on a vault limited to
@@ -389,32 +396,50 @@ its container's limit. A sign-in may get the web server ended by the system`, an
 same, so an operator sees why.
 
 Every place the vault hashes or checks a password takes a turn (`app/core/hash_slots.py`): sign-ins on the web and
-over SFTP, a device's credential, temporary credentials and their passcodes, vault passwords, new accounts and
-changed passwords, and the stand-in hashes made at the start. The web server and the SFTP server of one container
-share the turns (a lock file each, in the container's temporary folder, made for the vault's user alone).
+over SFTP, a device's credential, temporary credentials and their passcodes, vault passwords, a file's own password,
+link and receiver passwords, recovery codes, new accounts and changed passwords, and the stand-in hashes made at the
+start. The web server and the SFTP server of one container share the turns (a lock file each, in the container's
+temporary folder, made for the vault's user alone). In the split layout (`COMPOSE_PROFILES=split`) they run in
+containers of their own and would each count the same free memory of the host, so the SFTP server takes one turn at
+a time unless its container's own limit, at most the host's memory, counts more; in the one-container vault it then
+takes only the first of the web server's turns.
 
-- A sign-in, a device's credential and a temporary credential take their turn before anything else of the request,
-  before a database connection: waiting for one holds no connection, no transaction and no thread, at most 10
-  seconds. Then the answer is `503` with `Retry-After: 5`, in the sign-in's words on a sign-in ("Signing in is busy
-  right now. Try again in a moment.", which the sign-in page shows) and in the vault's elsewhere ("The vault is busy
-  with this right now. Try again in a moment.").
-- A hash in a thread of its own waits at most 10 seconds for a turn, then answers the same `503`. A hash on the
-  event loop never waits: with no turn free it is answered busy at once.
-- Signing in (the password, the second step, a first sign-in through a provider, which makes the account), signing
-  up, accepting an invitation, a temporary credential, and opening a vault with its password or a temporary
-  credential's passcode hash in a thread, never on the event loop, so they wait for a turn rather than being answered
-  busy at once, and other requests are answered meanwhile. Some routes still check a password on the event loop:
-  changing a vault's or one's own password or email, an administrator's edit of an account, a reset link, the second
-  factor's enrolment and its recovery codes, the step-up, creating and opening a protected note, file or upload link,
-  a device's grant, a passkey's first proof, and downloading or previewing a file with its own password. They are
-  rarer, and they move in a later release.
+- A route that always hashes takes its turn before anything else of the request, before a database connection:
+  waiting for one holds no connection, no transaction and no thread, at most 10 seconds. These are a sign-in, a
+  device's credential, a temporary credential, the step-up, a change of one's own password, address or SFTP
+  settings, the start of a verified address change, setting up an authenticator and its recovery codes, a first
+  passkey, a device's grant of a vault and a change of a vault's password. A sign-in gives its turn back when its
+  password's check ends: what follows is database work. A route that hashes again after it has spent something
+  keeps its turn to its end, so a spent code is never followed by a busy answer: the step-up after a recovery or
+  authenticator code, a password change after a step-up's receipt, the ten recovery codes after an authenticator's
+  code.
+- Every other check runs in a thread of the hashes' own (16 threads) and waits there at most 10 seconds for a turn:
+  opening a vault with its password or a temporary credential's passcode, a file's own password, setting or
+  checking a link's or receiver's password, a reset link, an administrator's edit of an account, signing up,
+  accepting an invitation, the second step of a sign-in, and a first sign-in through a provider, which makes the
+  account. No password hash runs on the event loop, so other requests are answered meanwhile.
+- With no turn within the wait the answer is `503` with `Retry-After: 5`, in the sign-in's words on a sign-in
+  ("Signing in is busy right now. Try again in a moment.", which the sign-in page shows) and in the vault's
+  elsewhere ("The vault is busy with this right now. Try again in a moment."). That answer also comes through a
+  route that turns any error into a `500`: a `500` made of a wait that ran out is answered busy.
 - A password check that got no turn is busy, never a wrong password: nothing was checked, and nothing is counted
-  against the account. An SFTP sign-in that got none is refused (SFTP has no busy answer) and the log says why.
+  against the account. An SFTP sign-in that got none is refused, as SFTP has no busy answer, and the log says why;
+  the vault does not count it, but an SFTP client may count it as a wrong password. SFTP takes its turn before its
+  own rate limit and lockout checks, so an attempt they refuse has also waited for a turn.
+- A sign-in takes its hash turn before its account's turn (a lock in the database that one sign-in of an account
+  holds at a time, waited for up to 20 seconds): taking the account's first would need a database connection before
+  the hash turn, and a sign-in waiting for its hash turn holds none. So sign-ins at one account at the same moment
+  each hold a hash turn while they wait for the account's, and other sign-ins wait meanwhile; the limit on sign-ins
+  from one address bounds how long one address can keep that up.
+- There is no queue: a waiting request looks for a free turn every 20 ms, so one that came later can take a turn
+  before one that has waited longer. The times in the table below are those of that run, not a promise. A turn
+  carries one hash at a time as the vault uses it; threads that copied one request's context at once would share it,
+  and nothing in the vault does that.
 
 Measured again on the same 336 MiB vault, with people signing in through the API at the same moment (each trying
 again after a busy answer's `Retry-After`, or two seconds after a refused connection, for up to four minutes), then
 loading six of a dashboard's requests. This is the only size measured, and only with API clients, not browsers: a
-browser also loads the web app's files, and the turns at 512 MiB and above follow the rule above, not a measurement.
+browser also loads the web app's files, and the turns of more memory follow the rule above, not a measurement.
 
 | At once | Before: signed in | Before: web server ended | After: signed in | After: all in within | After: peak |
 |---|---|---|---|---|---|
@@ -424,7 +449,8 @@ browser also loads the web app's files, and the turns at 512 MiB and above follo
 
 The vault rested at 198-202 MiB; after the rule nothing was ended and the container never restarted. One at a time,
 a sign-in took about 0.14 s on that host; on a slower one a burst waits longer, and a sign-in that waited 10 seconds
-is answered busy: the sign-in page says so, and the person tries again.
+is answered busy: the sign-in page says so, and the person tries again. These runs were made before the turn of a
+sign-in was given back at the end of its check, and before the other routes took or waited for theirs.
 
 **A request on the event loop never waits for a database connection.** Once, 25 people signing in at the same
 moment, their pages loading, kept a vault from answering for ten minutes: all of its 38 database connections were
@@ -439,11 +465,26 @@ waits up to the pool's timeout. The same reproduction afterwards: no health chec
 2.5 seconds, and a fifth of the requests were answered busy. The log says so in one line every 10 seconds for each
 cause, with how many more were answered busy since the last.
 
+"On the event loop" is the web server's own, recorded as it begins to serve: a loop a thread runs for itself, and
+every thread, waits for a connection as before. Being busy at once has a cost: an asynchronous route that commits
+and then asks for a connection again can find none free and answer busy, with what it committed kept (as when a
+statement's wait for a lock runs out). A temporary credential's sign-in, whose check commits the credential's one
+session, finishes in the thread that checked it, where a connection is waited for, so it is never answered busy with
+its credential spent.
+
+Threads still wait for connections, bounded by the pool's timeout. Synchronous routes run on the event loop's shared
+threads (40), and one may wait there up to the pool's 30 seconds for a connection held by an asynchronous request
+that is itself waiting for one of those threads; that wait ends at the pool's timeout, with the busy answer, and frees
+its thread (`tests/test_pool_never_waits_on_the_loop.py` pins the thread's wait at the pool's timeout). A password
+hash never waits behind them: its threads are its own (16), and there it waits only for a turn, at most 10 seconds,
+with its request's connection held meanwhile.
+
 **When the system ends a server for lack of memory,** the one-container vault's log says so:
 `app.api.api_server was stopped by the system (signal 9), most likely for lack of memory: this container may use 336
-MiB; stopping the container`. Docker's out-of-memory flag stays false then (the web server is not the container's
-first process), so this line is the trace; Docker starts the container again (`restart: unless-stopped`) and its
-restart count shows how often.
+MiB; stopping the container`. Where the host has less memory than the container's limit, the line says both, for
+example `this container may use 4096 MiB; the host has 512 MiB`: the host's memory ran out, not the limit. Docker's
+out-of-memory flag stays false then (the web server is not the container's first process), so this line is the
+trace; Docker starts the container again (`restart: unless-stopped`) and its restart count shows how often.
 
 ## Request bodies
 
