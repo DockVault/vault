@@ -972,7 +972,9 @@ def _deliver(job: Job, *, now: Optional[datetime] = None, send=None) -> dict:
     Nothing records when a device was sent a notice."""
     from app.core import database
     send = send or web_push.send
-    now = now or datetime.utcnow()
+    # The plan's own time counts: a plan that took longer than RECHECK_SECONDS reads the devices again before its
+    # first send.
+    now, t0 = now or datetime.utcnow(), _monotonic()
     counts = {web_push.SENT: 0, web_push.GONE: 0, web_push.REFUSED: 0, web_push.FAILED: 0, web_push.BUSY: 0}
     with database.get_db_context() as db:
         plan = _plan(db, job, now)
@@ -982,7 +984,7 @@ def _deliver(job: Job, *, now: Optional[datetime] = None, send=None) -> dict:
     reached = set()
     try:
         key = web_push.derive_private_key()
-        _send_all(job, plan, key, send, counts, gone, reached, now)
+        _send_all(job, plan, key, send, counts, gone, reached, now, t0)
     finally:
         for uid, allowance in plan.allowances.items():
             if uid not in reached:
@@ -1001,8 +1003,11 @@ RECHECK_SECONDS = 1.0
 RECHECK_SENDS = 20
 
 
-def _send_all(job: Job, plan: _Plan, key, send, counts: dict, gone: list, reached: set, now: datetime) -> None:
-    started = checked = _monotonic()
+def _send_all(job: Job, plan: _Plan, key, send, counts: dict, gone: list, reached: set, now: datetime,
+              t0: float) -> None:
+    """``plan``'s sends. ``now`` and ``t0`` (_monotonic()) were read together, before the plan was read: the time
+    since counts towards the next read again."""
+    started = checked = t0
     since_check = 0
     alive = None                  # device id -> its sign-in still lives, as last read again; None: as planned
     for item in plan.sends:

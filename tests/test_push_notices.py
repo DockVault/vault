@@ -713,6 +713,30 @@ def test_a_device_whose_token_ends_before_the_next_read_gets_no_name(push):
     assert pn._still_reachable(set(ids.values()), now) == {ids[soon.endpoint]: False, ids[later.endpoint]: True}
 
 
+@pytest.mark.parametrize("slow", ["due", "hiding_names"])
+def test_a_plan_that_took_longer_than_a_read_again_reads_the_devices_again_before_its_first_send(push, monkeypatch,
+                                                                                               slow):
+    """The devices are read, then whether each person is due and the words of their notices: when that takes two
+    seconds (a slow cache or database), the time counts, so a token that ended meanwhile is seen before the first
+    send and that device gets the notice without names."""
+    w = push
+    now = datetime.utcnow()
+    browser, _, _ = _device(w, w.bob, until=now + timedelta(seconds=pn.RECHECK_SECONDS * 1.5))
+    shift = [0.0]
+    real_monotonic, real = pn._monotonic, getattr(pn, slow)
+
+    def slowly(*a, **k):
+        out = real(*a, **k)
+        shift[0] += 2 * pn.RECHECK_SECONDS
+        return out
+
+    monkeypatch.setattr(pn, "_monotonic", lambda: real_monotonic() + shift[0])
+    monkeypatch.setattr(pn, slow, slowly)
+    _deliver(w, pn.Job(pn.MESSAGE, str(w.cid), str(w.ada), (str(w.bob),)), now=now)
+    assert shift[0] > 0
+    assert [(n["title"], n["body"]) for n in _to(w, browser)] == [(BRAND, "New message")]
+
+
 def test_a_renewal_keeps_the_notices_named_and_the_renewal_limit(push, monkeypatch):
     """Stay signed in: the renewal moves the device's named end to the new token's end, and keeps its renewal limit;
     after the old token's end the notices still name who wrote."""
