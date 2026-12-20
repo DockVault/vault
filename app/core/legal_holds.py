@@ -522,11 +522,14 @@ def _template(db, case_id):
 
 def _hold_through_room(db, case, vault_ids, room_id, now) -> list:
     """Hold each of ``vault_ids`` (a tied room's vaults) for ``case`` as its standing holds are held. Returns the
-    vaults held now (those already held are left as they are)."""
+    vaults held now (those already held are left as they are). The vaults' rows are locked first, in id order, as
+    every placing locks them (_lock_vaults): a file deletion already running in one ends first, and one that comes
+    later sees the hold. A vault deleted meanwhile is left out."""
     from app.core.models import LegalHoldVault
     like = _template(db, case.id)
     if like is None:
         return []
+    vault_ids = [row.id for row in _lock_vaults(db, vault_ids, missing_ok=True)]
     added = []
     for vault_id in vault_ids:
         if db.get(LegalHoldVault, (case.id, vault_id)) is not None:

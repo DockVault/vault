@@ -10,7 +10,9 @@ are taken in turn (the turn of holds and deletions), each order forced:
     committed is waited for by the leaving, which then records the stay; a leaving that went first is waited for by
     the placement, and the room, which the person had left before the hold, is not kept;
   * someone held who joins a room or makes one while the hold is being placed waits for the turn of holds before they
-    take the turn of who is in which conversation, which the placement takes second: neither ends the other.
+    take the turn of who is in which conversation, which the placement takes second: neither ends the other;
+  * a file deletion in a room-wide vault that went first and has not committed is waited for by a hold that keeps the
+    room through someone in it: the deletion ends first, and the hold then keeps a later deletion from the vault.
 
 Run: `pytest tests/test_a_hold_keeps_a_whole_room_pg.py`.
 """
@@ -25,6 +27,7 @@ set_bare_api_env()
 
 from test_a_hold_keeps_the_files_its_messages_point_at_pg import (  # noqa: E402,F401
     _Run, _approve, _delete, _held_commit, _kept, _live, _place, _store, _waits, held, server, world)
+from test_a_hold_keeps_the_files_its_messages_point_at_pg import _deleting as _deleting_file  # noqa: E402
 from test_chat_references import channel  # noqa: E402,F401
 from test_chat_references_pg import _one  # noqa: E402
 from test_rooms_core import _me, _vault_of, deal, place  # noqa: E402,F401
@@ -201,6 +204,30 @@ def test_files_someone_held_deletes_one_by_one_from_the_rooms_vaults_are_kept_wi
         _delete(w, who, fid)
         assert _live(w, fid) == 0 and _kept(w, fid) is not None, name
         assert stored.exists(), name                                 # the bytes too
+
+
+def test_a_file_deletion_in_a_rooms_vault_that_went_first_is_waited_for_by_a_hold_through_the_room(held):
+    """A file of the room-wide vault is being deleted, and the deletion, which found no hold, has not committed. A hold
+    on eve's chats, which keeps the room through eve, is placed at that moment: it waits for the vault's row, which
+    the deletion holds, so the deletion commits first (nothing kept, as no hold stood) and the hold then stands on the
+    vault, and keeps a file deleted from it after. Without the wait the hold would commit first and the deletion after
+    it, keeping nothing."""
+    w = held
+    early, _ = _store(w, w.rvault, w.ada, "early.pdf")
+    reached, go = threading.Event(), threading.Event()
+    deleting = _deleting_file(w, w.ada, early, reached=reached, go=go)
+    assert reached.wait(30)
+    approving = _Run(lambda: _approve(w, _eves_chats(w)))
+    _waits(approving)
+    go.set()
+    deleting.done()
+    case = approving.done()
+    assert _live(w, early) == 0 and _kept(w, early) is None
+    assert _one(w, "SELECT count(*) FROM legal_hold_vaults WHERE case_id = :c AND vault_id = :v "
+                   "AND released_at IS NULL", c=case, v=w.rvault) == 1
+    later, _ = _store(w, w.rvault, w.ada, "later.pdf")
+    _delete(w, w.ada, later)
+    assert _kept(w, later) == "deleted"
 
 
 def _rows(w, sql, **params):
