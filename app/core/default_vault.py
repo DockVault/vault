@@ -215,7 +215,7 @@ def ensure(db, user, *, ip_address=None, via=None) -> Default:
     so it comes wholly before the vault is added, or wholly after and takes the vault with it), whatever the step
     after it met. A vault made here is recorded in the commit that makes it (``default_vault_created``, the person's
     own row), whoever's step made it: their own page (GET /vaults/default, with ``ip_address``) or a copy sent to
-    them in a chat (``via="chat"``)."""
+    them in a chat (``via="chat"``); so is a vault of their own taken as it (adopt, ``default_vault_taken``)."""
     from sqlalchemy import inspect
     user_id = inspect(user).identity[0]     # not user.id: reading an expired account that is gone raises
     try:
@@ -256,7 +256,7 @@ def _ensured(db, user, *, ip_address=None, via=None) -> Default:
             raise Unavailable(ZK_REQUIRED)
         if account_limits.main_vault_counted():
             # The person's one vault: taken when they have it, else made, as their vault count allows.
-            found = adopt(db, service, user)
+            found = adopt(db, service, user, ip_address=ip_address, via=via)
     if found is None:
         # Where stored bytes count (the personal profile among them) the main vault sets nothing aside from the
         # person's storage (account_limits.unreserved): its size is their storage limit, and no budget is asked.
@@ -306,7 +306,7 @@ def _ensured(db, user, *, ip_address=None, via=None) -> Default:
             db.rollback()
         found = find(db, user.id)
         if found is None and account_limits.main_vault_counted():
-            found = adopt(db, service, user)
+            found = adopt(db, service, user, ip_address=ip_address, via=via)
     if found is not None and not found.shared_folder_id:
         # A main vault without its fixed folder, as one made before the two were written together can be.
         _complete(db, service, user)
@@ -701,15 +701,17 @@ def _choose(db, user):
     raise Unavailable(NOT_ADOPTABLE if len(own) == 1 else VAULT_LIMIT)
 
 
-def adopt(db, service, user) -> Optional[Default]:
+def adopt(db, service, user, *, ip_address=None, via=None) -> Optional[Default]:
     """Under the personal profile: the person's one vault taken as their main vault, when they have one to take
     (_choose). In one transaction, under the turns and in the order a new one is made in: the person's turn at their
     vaults (account_limits.take_vault_turn), their account read again, their turn at their main vault (_turn), the
     main vault looked for again, the vault chosen, then its record, its Shared folder and that folder's record, and
-    the owner's grant set to their storage limit (main_vault_size: it sets nothing aside), and one commit. Returns
-    the main vault, None when a new one is to be made (the turns let go), or raises Unavailable."""
+    the owner's grant set to their storage limit (main_vault_size: it sets nothing aside), and one commit, which
+    records it (``default_vault_taken``, the person's own row, ``ip_address`` and ``via`` as ensure's). Returns the
+    main vault, None when a new one is to be made (the turns let go), or raises Unavailable."""
     from app.core import account_limits
     from app.core.models import DefaultVault, Vault
+    from app.services.audit_logger import AuditLogger
     user_id = user.id
     try:
         account_limits.take_vault_turn(db, user_id)
@@ -732,6 +734,9 @@ def adopt(db, service, user) -> Optional[Default]:
             if size is not None:
                 from app.api import api_server as api
                 api._write_vault_grant(db, vault, user_id, size)
+            db.add(AuditLogger(db).build_row(action="default_vault_taken", status="success", user=user,
+                                             ip_address=ip_address, resource_type="vault", resource_id=str(vault.id),
+                                             details={"via": via} if via else {}))
         db.commit()
     except Unavailable:
         db.rollback()

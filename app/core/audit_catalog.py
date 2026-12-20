@@ -278,6 +278,7 @@ ACTIONS: Tuple[AuditAction, ...] = (
     AuditAction("room_taken_over", "administration", "Administrator made themselves a secure room's admin", "warning"),
     AuditAction("room_handed_over", "administration", "Administrator handed a secure room over", "warning"),
     AuditAction("default_vault_created", "vaults", "Main vault made", "info"),
+    AuditAction("default_vault_taken", "vaults", "Own vault taken as the main vault", "info"),
     AuditAction("note_send", "shares", "Note sent to a member", "info"),
     AuditAction("permission_revoked", "shares", "Share recipient removed", "notice"),
     AuditAction("share_claimed", "shares", "Share accepted", "info"),

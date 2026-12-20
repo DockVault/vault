@@ -49,7 +49,10 @@ def _taken_once(two, *needs):  # noqa: F811
     assert len(stands.folders) == len(stands.marked) == 1 and stands.marked == stands.folders, vars(stands)
     with two.engine.connect() as c:
         size = c.execute(text("SELECT size_limit FROM vaults WHERE id = :v"), {"v": two.own}).scalar()
+        taken = c.execute(text("SELECT count(*) FROM audit_logs WHERE action = 'default_vault_taken' "
+                               "AND resource_id = :v"), {"v": str(two.own)}).scalar()
     assert size == GIB, "the vault taken is the storage limit's size"
+    assert taken == 1, "recorded once, by the one that took it"
     for need in needs:
         assert need.outcome[0] == "ok", need.outcome
         assert (need.outcome[1].vault_id, need.outcome[1].shared_folder_id) == (two.own, stands.marked[0])

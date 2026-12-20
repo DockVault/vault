@@ -68,6 +68,34 @@ def test_ones_only_vault_is_taken_as_the_main_vault_and_counts_as_the_one(people
     assert _main(people.w, people.mia) == main
 
 
+@pytest.mark.parametrize("via", ["the person's page", "a chat"])
+def test_a_vault_taken_is_recorded_once_in_the_commit_that_takes_it(people, monkeypatch, via):
+    """The person's own row, saying whose step took it: their page, or a file someone sent them in a chat, when they
+    did nothing themselves. Asked again, nothing more is recorded; no main vault is recorded as made."""
+    _personal(monkeypatch)
+    own = _create_sized(people.w, people.mia, 0.5, "Mine")
+    for _ in range(2):
+        with people.w.factory() as db:
+            user = db.get(m.User, people.mia)
+            if via == "a chat":
+                assert default_vault.ensure(db, user, via="chat").vault_id == uuid.UUID(str(own.id))
+            else:
+                assert default_vault.answer(db, user, ip_address="192.0.2.10")["available"] is True
+    rows = [(r["user_id"], r["resource_id"], r["details"], r["ip_address"])
+            for r in _rows(people.w, "audit_logs", action="default_vault_taken")]
+    assert rows == [(people.mia, str(own.id), {"via": "chat"} if via == "a chat" else {},
+                     None if via == "a chat" else "192.0.2.10")], rows
+    assert _rows(people.w, "audit_logs", action="default_vault_created") == []
+
+
+def test_a_vault_that_cannot_be_taken_is_not_recorded_as_taken(people, monkeypatch):
+    _personal(monkeypatch)
+    own = _create_sized(people.w, people.mia, 0.5, "Mine")
+    _member(people.w, uuid.UUID(str(own.id)), people.owen)
+    assert _main(people.w, people.mia)["available"] is False
+    assert _rows(people.w, "audit_logs", action="default_vault_taken") == []
+
+
 def test_a_new_main_vault_counts_as_the_one_and_stops_a_second(people, monkeypatch):
     _personal(monkeypatch)
     main = _main(people.w, people.mia)

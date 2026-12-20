@@ -1075,8 +1075,9 @@ Chats and each person's main vault:
   had named Shared stays theirs, and the fixed one is "Shared (2)"). Ids only.
 - The audit log records a conversation started, people added to or removed from a group, someone leaving one, a
   message deleted for everyone, files sent in a chat (the number, the conversation and the message: no names) and a
-  main vault made (`chat_conversation_started`, `chat_people_added`, `chat_person_removed`, `chat_left`,
-  `chat_message_deleted`, `chat_files_sent`, `default_vault_created`). No message text is ever logged.
+  main vault made, or a vault of the person's own taken as it (`chat_conversation_started`, `chat_people_added`,
+  `chat_person_removed`, `chat_left`, `chat_message_deleted`, `chat_files_sent`, `default_vault_created`,
+  `default_vault_taken`). No message text is ever logged.
 - The live socket carries, to each member's own sessions, that something changed in a chat (which chat, the kind
   of change, the message's number): never its text, which the page then reads under the person's own
   authorization.
