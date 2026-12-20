@@ -16,8 +16,10 @@ Three scopes were added to the vaults, folders and people a case could name:
 
 Chats are covered only when asked for, never because the person or the room's vaults are: the approver reads whose chats
 they are beside the purpose, and a case asked for without them never reads a message. A case may name chats and no
-vault. The case's dates ("files from", "files to") apply to messages too, by when they were written. Widening a case to
-chats needs a new case, as any widening does; narrowing can leave them out.
+vault. The case's dates ("files from", "files to") apply to messages too, by when they were written. A message written
+in the range and edited after it is read with its text as it is now: the dates choose the messages, not their texts.
+Under a hold, the texts it had before are kept, and the case shows each with when it was replaced (section 4). Widening
+a case to chats needs a new case, as any widening does; narrowing can leave them out.
 
 **A hold names at least one vault**, and the case's chats follow it. Chats on their own can be read, not held: for a hold,
 add one of the person's or the room's vaults. A hold placed without a case can cover chats in the same way.
