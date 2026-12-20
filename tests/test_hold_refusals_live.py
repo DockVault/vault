@@ -188,7 +188,35 @@ def _floor(vid):
     return [ln for ln in out.stdout.splitlines() if ln.startswith("FLOOR=")][0][6:]
 
 
+# The kept rows are added in one transaction that is never committed: they belong to no hold, so the vault's own purge
+# (its first pass comes a minute after the start) would delete them between a row added and the next reading.
+_FLOORS = """
+import uuid
+from sqlalchemy import text
+from app.api.ecc_router import _lowest_epoch_in_use
+from app.core.database import get_db_context
+from app.core.models import Vault
+KEPT = [
+    "INSERT INTO held_folders (id, vault_id, name_key_version, kept_reason, kept_at) "
+    "VALUES (gen_random_uuid(), :vid, 3, 'deleted', now() AT TIME ZONE 'utc')",
+    "INSERT INTO held_files (id, vault_id, encryption_metadata, kept_reason, kept_at) "
+    "VALUES (gen_random_uuid(), :vid, json_build_object('key_version', 2), 'replaced', now() AT TIME ZONE 'utc')",
+    "INSERT INTO held_name_history (id, object_id, vault_id, kind, enc_name, name_key_version, renamed_at) "
+    "VALUES (gen_random_uuid(), gen_random_uuid(), :vid, 'folder', 'zk2-old', 1, now() AT TIME ZONE 'utc')",
+]
+with get_db_context() as db:
+    vault = db.get(Vault, uuid.UUID(VAULT_ID))
+    floors = [_lowest_epoch_in_use(db, vault.id, vault)]
+    for kept in KEPT:
+        db.execute(text(kept), {"vid": VAULT_ID})
+        floors.append(_lowest_epoch_in_use(db, vault.id, vault))
+    db.rollback()
+    print("FLOORS=" + repr(floors))
+"""
+
+
 def test_the_lowest_epoch_in_use_counts_kept_rows_on_postgres(admin):
+    from _account_change_helpers import in_api_container
     # A nameless zero-knowledge vault with nothing in it: no epoch is in use (a sealed name would pin one).
     ensure_ecc_keypair(admin)
     admin.put("/settings", json={"zero_knowledge_enabled": True})
@@ -197,20 +225,9 @@ def test_the_lowest_epoch_in_use_counts_kept_rows_on_postgres(admin):
     finally:
         admin.put("/settings", json={"zero_knowledge_enabled": False})
     try:
-        assert _floor(vid) == "None"
-        psql(f"INSERT INTO held_folders (id, vault_id, name_key_version, kept_reason, kept_at) "
-             f"VALUES (gen_random_uuid(), '{vid}', 3, 'deleted', now() AT TIME ZONE 'utc')")
-        assert _floor(vid) == "3"
-        psql(f"INSERT INTO held_files (id, vault_id, encryption_metadata, kept_reason, kept_at) "
-             f"VALUES (gen_random_uuid(), '{vid}', '{{\"key_version\": 2}}', 'replaced', "
-             f"now() AT TIME ZONE 'utc')")
-        assert _floor(vid) == "2"
-        psql(f"INSERT INTO held_name_history (id, object_id, vault_id, kind, enc_name, name_key_version, renamed_at) "
-             f"VALUES (gen_random_uuid(), gen_random_uuid(), '{vid}', 'folder', 'zk2:old', 1, "
-             f"now() AT TIME ZONE 'utc')")
-        assert _floor(vid) == "1"
+        out = in_api_container(f"VAULT_ID = '{vid}'\n" + _FLOORS)
+        assert [ln for ln in out.stdout.splitlines() if ln.startswith("FLOORS=")] == ["FLOORS=[None, 3, 2, 1]"]
     finally:
-        _forget([], [vid])
         admin.delete_vault(vid)
 
 
