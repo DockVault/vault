@@ -888,15 +888,51 @@ def test_a_case_on_an_overseer_from_outside_covers_a_channel_only_from_when_they
         assert shown and all("since" not in (msg.get("system") or {}) for msg in shown)
 
 
+def test_an_overseer_who_came_late_and_is_then_added_by_hand_ends_where_they_began(deal):
+    """An overseer from outside back in a channel late, by their role, is then added to it by hand: the channel's
+    earlier files open to them, so the channel is told; they still read from where they came. Out of it again later
+    (no overseer any more, and removed), a case on their chats covers that time alone, and not what another side wrote
+    before it. Mutations: no line as they are added; the removal's line without where the seat began: caught."""
+    import json
+    from app.core import case_chats
+    w = deal
+    _add(w, w.rid, w.ada, w.olga)
+    with w.factory() as db:
+        R.set_role(db, _me(db, w.ada), w.rid, w.eve, role=R.MANAGER, overseer=True)
+    cid = _channel(w, w.rid, w.ada, "Files", people=[w.olga])
+    _say(w, cid, w.olga, "olga's side")
+    with w.factory() as db:
+        R.remove_from_channel(db, _me(db, w.ada), w.rid, cid, w.olga)
+    came = _last(w, cid)
+    assert _seat(w, cid, w.eve) == (True, came) and came > 1
+    _say(w, cid, w.ada, "read by eve before she was added")
+    with w.factory() as db:
+        assert R.add_to_channel(db, _me(db, w.ada), w.rid, cid, [w.eve]) == [str(w.eve)]
+        assert R.add_to_channel(db, _me(db, w.ada), w.rid, cid, [w.eve]) == []      # there already, by hand
+    assert _seat(w, cid, w.eve) == (False, came)
+    with w.factory() as db:
+        R.set_role(db, _me(db, w.ada), w.rid, w.eve, role=R.MANAGER, overseer=False)
+        R.remove_from_channel(db, _me(db, w.ada), w.rid, cid, w.eve)
+    assert _seat(w, cid, w.eve) is None
+    with w.factory() as db:
+        lines = db.query(m.ChatMessage).filter_by(conversation_id=cid, kind="system").order_by(m.ChatMessage.seq).all()
+        about = [(ln.seq, json.loads(chat.unseal(ln.id, ln.enc_body, "body"))) for ln in lines]
+        about = [(seq, said["event"]) for seq, said in about if str(w.eve) in (said.get("targets") or [])]
+        assert [event for _seq, event in about] == ["added", "removed"]
+        assert case_chats._stints(db, [w.eve])[str(w.eve)][cid] == [(came, int(about[1][0]))]
+
+
 def test_the_rooms_of_a_changed_account_are_taken_in_one_order(deal, monkeypatch):
-    """Two accounts in the same two rooms changed at the same moment each lock a channel of both: in one order."""
+    """Two accounts in the same two rooms changed at the same moment each lock a channel of both: in one order,
+    whatever order their memberships were written in."""
     w = deal
     with w.factory() as db:
         rooms = [w.rid] + [uuid.UUID(str(R.create(db, _me(db, w.ada), f"Room {n}").id)) for n in range(4)]
-    for rid in rooms[1:]:
+    with w.factory() as db:
+        db.query(m.RoomMember).filter_by(user_id=w.bob).delete()
+        db.commit()
+    for rid in sorted(rooms, reverse=True):
         _add(w, rid, w.ada, w.bob)
-    if w.bob not in {u for (u,) in w.factory().query(m.RoomMember.user_id).filter_by(room_id=w.rid)}:
-        _add(w, w.rid, w.ada, w.bob)
     taken = []
     real = R._sync
     monkeypatch.setattr(R, "_sync", lambda db, room_id, *a, **kw: taken.append(room_id) or real(db, room_id, *a, **kw))

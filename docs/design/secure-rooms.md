@@ -53,7 +53,8 @@ shared in a channel while someone of another side was in it, so they read a chan
 made while their role put them in it. Seated in any other channel (back after another side left it, or marked an
 overseer once the channel was made), they read it from its newest message on, and its files stay closed to them
 (they get no channel vault, and the vault's access check answers nothing). An overseer added to a channel by hand
-stays as anyone added by hand does. When an admin marks someone from outside as an overseer in a room whose list holds more than one
+stays as anyone added by hand does, and the channel's files, earlier ones included, are open to them as to anyone added
+by hand: adding one who came late by their role writes the line in the channel that adding anyone writes. When an admin marks someone from outside as an overseer in a room whose list holds more than one
 domain, the page says first what that person will and will not read.
 
 Who may make a room is the administrators' choice (`rooms_creators`, Settings, Chats and rooms), since a room is a place

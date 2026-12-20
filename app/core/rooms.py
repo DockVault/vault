@@ -1349,7 +1349,9 @@ def _external_role():
 
 def add_to_channel(db, me, room_id, channel_id, people) -> list:
     """Add people of the room to a private channel (its admins and managers who are in it). Nobody from outside the
-    vault joins an internal-only channel. Returns the ids added."""
+    vault joins an internal-only channel. An overseer from outside who came late to it by their role is among the
+    added (their seat keeps the message they read from; the channel's earlier files open to them, as to anyone added
+    by hand). Returns the ids added."""
     from app.core import chat
     from app.core.models import ChatMember
     room, mine, conv = _hold_channel(db, me, room_id, channel_id)
@@ -1371,6 +1373,8 @@ def add_to_channel(db, me, room_id, channel_id, people) -> list:
             db.add(ChatMember(conversation_id=conv.id, user_id=user.id, place="member", joined_seq=conv.last_seq or 0))
             added.append(str(user.id))
         elif seat.by_role:
+            if _late_outside_seat(user, seat):
+                added.append(str(user.id))  # the channel's earlier files open to them now: the channel is told
             seat.by_role = None         # now there because someone added them, whatever their role becomes
     if not added:
         db.commit()
@@ -1413,9 +1417,11 @@ def remove_from_channel(db, me, room_id, channel_id, user_id) -> bool:
         if user is None or not is_external(user) or target_member is None \
                 or not _same_side(target_member.side, mine.side):
             raise RoomError(403, "A manager from outside this vault removes only people from their own side.")
+    since = int(seat.joined_seq or 0)
     db.delete(seat)
     db.flush()
-    chat._system(db, conv, me, "left" if leaving else "removed", targets=[] if leaving else [target_id])
+    # With where they read from (_seat_gone): someone added by hand may have come by their role before that.
+    chat._system(db, conv, me, "left" if leaving else "removed", targets=[] if leaving else [target_id], since=since)
     _sync_outside_overseers(db, room.id)
     db.commit()
     return leaving

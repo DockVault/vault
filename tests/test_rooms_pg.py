@@ -36,6 +36,8 @@ from test_rooms_core import (  # noqa: E402,F401
     test_a_private_channel_holds_its_people_and_the_rooms_admins_and_overseers,
     test_a_seat_lost_with_a_change_elsewhere_is_told_to_its_channel,
     test_a_side_that_is_not_known_matches_no_side,
+    test_a_case_on_an_overseer_from_outside_covers_a_channel_only_from_when_they_read_it,
+    test_an_overseer_who_came_late_and_is_then_added_by_hand_ends_where_they_began,
     test_an_invitation_goes_with_its_makers_place,
     test_an_invitation_whose_maker_lost_their_place_is_answered_as_withdrawn,
     test_an_overseer_from_outside_reads_only_where_everyone_from_outside_is_of_their_side,
