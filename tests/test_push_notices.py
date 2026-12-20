@@ -137,7 +137,7 @@ def push(room, monkeypatch):
     monkeypatch.setattr(calls, "nudge", lambda *a, **k: None)
     monkeypatch.setattr(group_calls, "nudge", lambda *a, **k: None)
     from app.api import chat_router
-    monkeypatch.setattr(chat_router, "_charge", lambda user, limits: None)
+    monkeypatch.setattr(chat_router, "_charge", lambda user, limits, **kw: True)
     # A ring's look once its time is up is kept, not started on a timer (the test of it runs it).
     w.timers = []
     monkeypatch.setattr(chat_router, "_after", lambda seconds, fn, *args: w.timers.append((seconds, fn, args)))
