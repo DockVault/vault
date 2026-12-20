@@ -74,20 +74,25 @@ def test_a_hold_placed_first_is_waited_for_and_the_rooms_vault_or_channel_kept(h
     assert _blocked(w) == 1
 
 
-def test_a_deletion_that_asked_first_is_waited_for_and_the_hold_then_stands(held):
+@pytest.mark.parametrize("step", ["vault", "channel"])
+def test_a_deletion_that_asked_first_is_waited_for_and_the_hold_then_stands(held, step):
+    """The room-wide vault's deletion, or the channel's (with its vault), asked first and not committed: the
+    placement waits for it, and once it commits the hold stands on the vault the case named and, eve being in the
+    room, on the room's vault that is left."""
     w = held
     reached, go = threading.Event(), threading.Event()
-    deleting = _deleting(w, "vault", reached=reached, go=go)
+    deleting = _deleting(w, step, reached=reached, go=go)
     assert reached.wait(30)
     approving = _Run(lambda: _approve(w, _eves_chats(w)))
     _waits(approving)
     go.set()
     deleting.done()
     approving.done()
-    assert _one(w, "SELECT count(*) FROM vaults WHERE id = :r", r=w.rvault) == 0
-    # The hold stands on the vault it named and, eve being in the room, on the room's vault that is left.
+    gone, left = (w.rvault, w.cvault) if step == "vault" else (w.cvault, w.rvault)
+    assert _one(w, "SELECT count(*) FROM vaults WHERE id = :r", r=gone) == 0
+    assert _one(w, "SELECT count(*) FROM chat_conversations WHERE id = :c", c=w.cid) == (step == "vault")
     assert {r for (r,) in _rows(w, "SELECT vault_id FROM legal_hold_vaults WHERE released_at IS NULL")} == {
-        w.outside, w.cvault}
+        w.outside, left}
     assert _blocked(w) == 0
 
 
