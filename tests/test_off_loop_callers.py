@@ -19,8 +19,10 @@ only a link whose vault goes to it, off the loop; each route awaits it.
 
 An upload link's finish locks the link's vault's row and then the link's to count the upload and decide its file's
 deadline: in its turn inside finalize (_count_the_upload), off the loop; what is left after its file's commit (the
-reservation given back, the session deleted: _after_the_commit) is handed off the loop too. A finish into a vault waits
-for the vault's row while another finish into it holds it, from its turn to its commit.
+reservation given back, the session deleted: _after_the_commit) is handed off the loop too, and so is what a finish
+that fails does before it answers (the reservation given back: _receiver_refund_upload, which writes the link's row;
+the session marked failed: fail_chunk_session). A finish into a vault waits for the vault's row while another finish
+into it holds it, from its turn to its commit, and one into a link for the link's row from the other's count.
 """
 import ast
 from pathlib import Path
@@ -42,6 +44,8 @@ STEPS = [
     (API, "receiver_complete_upload", "_record", ON_SESSION),
     (API, "receiver_complete_upload", "vault_service._remove_blobs", ON_SESSION),
     (API, "receiver_complete_upload", "_after_the_commit", ON_SESSION),
+    (API, "receiver_complete_upload", "_receiver_refund_upload", ON_SESSION),
+    (API, "receiver_complete_upload", "fail_chunk_session", ON_SESSION),
     (API, "_complete_chunked_upload", "_assemble", ON_SESSION),
     (API, "_complete_chunked_upload", "_record", ON_SESSION),
     (API, "_complete_chunked_upload", "vault_service._remove_blobs", ON_SESSION),
@@ -153,6 +157,34 @@ def test_an_upload_links_finish_locks_its_link_only_in_its_turn_off_the_loop():
                 and ast.unparse(c.func) == "vault_service.finalize_streaming_upload"]
     assert [ast.unparse(k.value) for c in finalize for k in c.keywords if k.arg == "under_lock"] == [
         "_count_the_upload"], "the link is not counted in the finish's turn"
+
+
+def test_an_upload_links_finish_that_fails_gives_its_reservation_back_off_the_loop_before_it_answers():
+    """Each of the finish's handlers of a failure (a refusal, a name clash or its vault gone, any other error) hands
+    the refund of its reservation (_receiver_refund_upload, with the request's session) off the loop, once, and the
+    last also the marking of its session as failed (fail_chunk_session); each answers only after them. Run on the
+    loop, the refund's wait for the link's row, which another finish into the link holds from its count to its
+    commit, held every other request. A finish cancelled hands neither: its session, its binding and its reservation
+    stay for the finish asked again, or the sweep."""
+    node = _async_function((ROOT / API).read_text(encoding="utf-8"), "receiver_complete_upload")
+    (finish,) = [t for t in ast.walk(node) if isinstance(t, ast.Try) and t.handlers
+                 and any(handed(statement, "_record", ON_SESSION) for statement in t.body)]
+    handlers = {ast.unparse(h.type): h for h in finish.handlers}
+    assert list(handlers) == ["HTTPException", "(DuplicateNameError, DestinationGoneError)", "Exception",
+                              "BaseException"], list(handlers)
+    for name, handler in handlers.items():
+        refunds = handed(handler, "_receiver_refund_upload", ON_SESSION)
+        failed = handed(handler, "fail_chunk_session", ON_SESSION)
+        if name == "BaseException":
+            assert not refunds and not failed, name
+            continue
+        assert len(refunds) == 1 and ast.unparse(refunds[0].args[2]) == "db", (name, refunds)
+        assert len(failed) == (1 if name == "Exception" else 0), (name, failed)
+        assert not called_on_the_loop(handler, "_receiver_refund_upload"), name
+        assert not called_on_the_loop(handler, "fail_chunk_session"), name
+        assert isinstance(handler.body[-1], ast.Raise), f"{name}: the error is not answered last"
+        last = max(c.lineno for c in refunds + failed)
+        assert last < handler.body[-1].lineno, f"{name}: the error is answered before the refund"
 
 
 def test_a_move_runs_on_the_loop_only_within_one_vault():

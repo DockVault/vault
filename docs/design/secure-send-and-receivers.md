@@ -707,7 +707,8 @@ link's end. The link's end (revoked by its owner or an administrator) and its ex
 same order first, so they come one after the other and each reads what the one before it committed: an upload that
 finishes as the link is revoked gets an ended link's deadline, not the open link's, and one that finishes as it is
 extended the extension's (`tests/test_upload_link_end_and_finish_pg.py`). What a finish does after its commit (its
-reservation given back, its session deleted) runs off the event loop, so a finish waiting for another finish into the
+reservation given back, its session deleted) runs off the event loop, and so does what a finish that fails does before
+it answers (its reservation given back, its session marked failed), so a finish waiting for another finish into the
 same link holds no other request (`tests/test_upload_link_finish_deadline_pg.py`). The owner is told 3 days and
 1 day before the first of a link's files goes, whether or not the link has ended, once each, by an in-app notice and the email "Files an upload link received are about to be
 deleted" (`upload_link_files_deletion`, always sent where the vault sends email), both pointing at Move to my vault

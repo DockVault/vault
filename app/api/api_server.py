@@ -21210,12 +21210,18 @@ async def receiver_complete_upload(
             recorded.append(stored)
             return stored
 
+        # A finish that fails gives its reservation back with its binding (_receiver_refund_upload), and on any other
+        # error marks its session failed (fail_chunk_session): off the event loop, under this finish's slot still, as
+        # after a commit (_after_the_commit), and the error is answered once they have ended. The refund writes the
+        # link's row, which another finish into the link holds from its count to its commit, and a wait for it never
+        # holds the loop.
         try:
             final_checksum, final_size = await off_loop.run_to_end_on_session(db, _assemble)
             file = await off_loop.run_to_end_on_session(db, _record, final_checksum, final_size)
         except HTTPException:
             await _remove_orphan_blob()
-            _receiver_refund_upload(db, receiver.id, session_id, session.total_size)
+            await off_loop.run_to_end_on_session(db, _receiver_refund_upload, db, receiver.id, session_id,
+                                                 session.total_size)
             try:
                 db.delete(session); db.commit()
             except Exception:
@@ -21224,7 +21230,8 @@ async def receiver_complete_upload(
             raise
         except (DuplicateNameError, DestinationGoneError) as e:
             await _remove_orphan_blob()
-            _receiver_refund_upload(db, receiver.id, session_id, session.total_size)
+            await off_loop.run_to_end_on_session(db, _receiver_refund_upload, db, receiver.id, session_id,
+                                                 session.total_size)
             try:
                 db.delete(session); db.commit()
             except Exception:
@@ -21233,8 +21240,9 @@ async def receiver_complete_upload(
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
         except Exception as e:
             await _remove_orphan_blob()
-            _receiver_refund_upload(db, receiver.id, session_id, session.total_size)
-            fail_chunk_session(db, session, sdir, e)
+            await off_loop.run_to_end_on_session(db, _receiver_refund_upload, db, receiver.id, session_id,
+                                                 session.total_size)
+            await off_loop.run_to_end_on_session(db, fail_chunk_session, db, session, sdir, e)
             raise HTTPException(status_code=500, detail="Failed to finalize the upload.")
         except BaseException:
             # Cancelled (the server stopping) while the file was written or its row was: the work ran to its end

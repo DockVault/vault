@@ -21,6 +21,11 @@ link's end and the days, and the vault's expiry is on at the days (the first fin
 A failure after a file's commit (its session's deletion) keeps the file on the link's deadline; the session is left
 for the sweep, the reservation given back once.
 
+A finish that fails before its turn gives its reservation back, which writes the link's row: while the first finish
+holds that row (it counted, and is held), the failing finish waits for it off the loop, as the reservation given
+back after a commit does, and is answered as it always was once it has it. On the loop, that wait held every other
+request.
+
 Each upload is opened as the session open makes one and its one chunk staged, as tests/test_upload_link_finish_pg.py
 does; the finishes run through the real route, its storage under a temporary folder.
 """
@@ -39,7 +44,8 @@ set_bare_api_env()
 
 from test_deleting_an_account_in_a_case_pg import _person, pg_url  # noqa: E402,F401
 from test_upload_link_end_and_finish_pg import KEEP, REQUEST, _Gate, _what_each_left, kept  # noqa: E402,F401
-from test_upload_link_finish_pg import _finish, _link, _open, _session, _state, _sweep, world  # noqa: E402,F401
+from test_upload_link_finish_pg import (  # noqa: E402,F401
+    _finish, _link, _open, _session, _staging, _state, _sweep, world)
 from app.api import api_server as api  # noqa: E402
 from app.services import vault_service as vs  # noqa: E402
 
@@ -103,7 +109,8 @@ async def _finishing(w, link, sid, done=None):
 def _hold(monkeypatch, roles):
     """Each finish into finalize, in the order they come, does as ``roles`` says: "committed" stops once its row is
     committed (at the gate given with it), "before it counts" and "once it counted" stop in its turn (the vault's row
-    locked) before or after the link's count and its file's deadline (finalize's under_lock), "free" stops nowhere."""
+    locked) before or after the link's count and its file's deadline (finalize's under_lock), "free" stops nowhere,
+    "raises" raises the error given with it, before its turn."""
     finalize = vs.VaultService.finalize_streaming_upload
     taken, lock = [], threading.Lock()
 
@@ -111,6 +118,8 @@ def _hold(monkeypatch, roles):
         with lock:
             role, gate = roles[min(len(taken), len(roles) - 1)]
             taken.append(role)
+        if role == "raises":
+            raise gate
         if role == "committed":
             done = finalize(service, *args, under_lock=under_lock, **kwargs)
             gate.stop()
@@ -210,6 +219,67 @@ def test_a_finish_waiting_for_another_finish_into_its_link_never_holds_the_event
     # Each file kept until the link's end and the days, whichever stored first; the vault's expiry on at the days.
     assert left.deadlines == [link.expires_at + timedelta(days=KEEP)] * 2, (left.deadlines, link.expires_at)
     assert left.vault_expiry == (KEEP, "days"), left.vault_expiry
+
+
+# How the second finish fails, before its turn: the error finalize raises (None: it sent fewer bytes than it declared,
+# which is refused before finalize), and what it is answered (a refusal's code).
+FAILING = {
+    "refused": (None, (409, "size_mismatch")),
+    "a name clash": (api.DuplicateNameError("A file with this name already exists."),
+                     (409, "A file with this name already exists.")),
+    "an error": (RuntimeError("the disk failed"), (500, "Failed to finalize the upload.")),
+}
+
+
+@pytest.mark.parametrize("how", sorted(FAILING))
+def test_a_finish_that_fails_as_another_holds_its_link_never_holds_the_event_loop(kept, monkeypatch,  # noqa: F811
+                                                                                 how):
+    """A finish that fails gives its reservation back (_receiver_refund_upload), which writes the link's row. The
+    first finish is held in its turn once it has counted, holding the link's row; the second fails before its turn,
+    refused (409), on a name clash (409) or on any other error (500), and its refund waits for the link's row: off the
+    event loop, which turns all along. Once the first is let go, both end: the first stored, the second answered as
+    it always was, its reservation given back once, its file and its staged chunks removed, its session deleted (or,
+    on any other error, kept and marked failed, for the sweep). Mutation: the refunds run on the event loop: it stops
+    while the second waits, caught."""
+    w = kept
+    link = _expiring(w, _link(w))
+    raises, answer = FAILING[how]
+    a, b = _open(w, link, 1000), _open(w, link, 2000, sent=1900 if raises is None else None)
+    in_turn, second_done, window = _Gate(), threading.Event(), {}
+    _hold(monkeypatch, [("once it counted", in_turn)] + ([] if raises is None else [("raises", raises)]))
+    ticker = _Ticker()
+
+    async def both():
+        ticking = asyncio.create_task(ticker.run())
+        try:
+            first = asyncio.create_task(_finishing(w, link, a))
+            await _until(in_turn.reached.is_set)
+            later = asyncio.create_task(_finishing(w, link, b, second_done))
+            return await first, await later
+        finally:
+            ticking.cancel()
+
+    releaser = threading.Thread(target=_let_go, args=(w, in_turn, None, second_done, window), daemon=True)
+    releaser.start()
+    try:
+        first_outcome, second_outcome = run_coroutine(both(), timeout=120)
+    finally:
+        in_turn.go.set()
+        releaser.join(60)
+    status, detail = second_outcome
+    said = detail.get("code") if isinstance(detail, dict) else detail
+    assert first_outcome[0] == "ok" and (status, said) == answer, (first_outcome, second_outcome)
+    assert window["end"] - window["start"] >= HELD, window
+    # Its refund waited for the link's row, which the first held once it had counted.
+    assert window["waiting"] and not window["ended"], window
+    pause = ticker.longest_pause(window["start"], window["end"])
+    assert pause < STALL, f"the event loop stopped for {pause:.2f}s while the failed finish gave its reservation back"
+    after = _state(w, link)
+    assert (after.sizes, after.count, after.reserved, after.bound) == ([1000], 1, 0, set()), after
+    assert after.sessions == ({b: "failed"} if how == "an error" else {}), after.sessions
+    assert after.blobs == after.paths, (after.blobs, after.paths)
+    assert not _staging(w, b).exists()
+    assert _what_each_left(w, link).deadlines == [link.expires_at + timedelta(days=KEEP)]
 
 
 def test_a_failure_after_a_files_commit_leaves_it_on_the_links_deadline(kept):  # noqa: F811
