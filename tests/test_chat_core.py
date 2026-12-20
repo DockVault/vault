@@ -836,6 +836,34 @@ def test_a_copy_stops_once_files_or_sharing_are_turned_off_or_either_side_may_no
     assert going(w.bob) and not going(w.cy)
 
 
+def test_a_senders_card_offers_nothing_once_they_can_no_longer_open_its_vault(room, monkeypatch):
+    """The sender's own card of a file they sent offers to download it only while they may still open the vault it
+    was sent from (asked once for the page), as opening it asks: otherwise the action would only be refused."""
+    from app.core.authorization import PermissionService
+    w = room
+    cid, _ = _direct(w, w.ada, w.bob)
+    vid = _insert(w, "vaults", owner_id=w.ada, name="Shared with ada", type="standard", is_active=True,
+                  size_limit=10 ** 9, total_size_bytes=0, file_count=1, team_key_version=1, dek_version=1)
+    fid = _insert(w, "files", vault_id=vid, name="plan.txt", original_name="plan.txt", size_bytes=10,
+                  storage_path="x", mime_type="text/plain")
+    mid = _say(w, w.ada, cid, "the plan")
+    with _db(w) as db:
+        msg = db.query(m.ChatMessage).filter(m.ChatMessage.id == mid).one()
+        chat._write_attachment_rows(db, _me(db, w.ada), db.get(m.ChatConversation, cid), msg,
+                                    [chat.Source(vid, fid, "plan.txt", "text/plain", 10)])
+        db.commit()
+    asked = []
+
+    def card(reach):
+        monkeypatch.setattr(PermissionService, "can_access_vault",
+                            lambda self, user, vault_id, *a, **kw: asked.append(vault_id) or reach)
+        shown = [x for x in _page(w, w.ada, cid)["messages"] if str(x["id"]) == str(mid)][0]["files"][0]
+        return {k: shown[k] for k in ("state", "available", "can_download", "vault_id")}
+    assert card(True) == {"state": "source", "available": True, "can_download": True, "vault_id": str(vid)}
+    assert card(False) == {"state": "source", "available": False, "can_download": False, "vault_id": None}
+    assert set(asked) == {vid}
+
+
 def test_delivery_runs_in_workers_of_its_own(monkeypatch):
     import threading
     seen = []

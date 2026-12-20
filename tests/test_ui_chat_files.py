@@ -886,7 +886,8 @@ def test_a_card_says_when_its_file_is_out_of_reach(page: Page, pair, errors, bro
         assert card.get_attribute("role") is None                                 # nothing opens
     expect(page.locator(".chat-main .chat-file", has_text="team.txt")).not_to_have_class(re.compile("out-of-reach"))
 
-    # ada, once bob no longer lets her into the vault she sent from: her card says so when she opens it.
+    # ada, once bob no longer lets her into the vault she sent from: her card says so as soon as it is drawn, and
+    # offers nothing to open.
     assert bob_c.delete(f"/vaults/{team['id']}/permissions/{ada['id']}").status_code in (200, 204)
     ctx = browser.new_context(base_url=BASE_URL, viewport={"width": 1440, "height": 900})
     try:
@@ -894,11 +895,11 @@ def test_a_card_says_when_its_file_is_out_of_reach(page: Page, pair, errors, bro
         _login(ada_page, ada["_username"], ada["_password"])
         _open_conversation(ada_page, cid)
         mine = ada_page.locator(".chat-main .chat-row.is-mine .chat-file", has_text="team.txt")
-        mine.click()
-        expect(ada_page.locator(".toast", has_text="You cannot open this file")).to_be_visible()
         expect(mine).to_have_class(re.compile(r"is-out-of-reach"))
         expect(mine).to_contain_text("You cannot open this file")
         expect(mine.locator(".chat-file-btn")).to_have_count(0)
+        assert mine.get_attribute("role") is None
+        mine.click()
         expect(ada_page.locator("#file-preview-modal.active")).to_have_count(0)
     finally:
         ctx.close()

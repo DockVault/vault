@@ -1800,10 +1800,14 @@ def _attachments_for(db, me, message_ids) -> dict:
     in_shared = _in_shared_folder(db, {a.file_id for a, _ in rows
                                        if a.state == "delivered" and a.holder_id == me.id and a.file_id})
     asked: dict = {}
+    reached: dict = {}
     for a, written in rows:
         item = attachment_dict(a, written=written, now=now, me_id=me.id)
         if a.file_id in expired:
             _out_of_reach(item, gone=True)
+        elif (a.state in ("source", "delivered") and a.holder_id == me.id and item["available"] and a.vault_id
+              and not _reaches(db, me, a.vault_id, reached)):
+            _out_of_reach(item, gone=False)     # the sender lost the vault the file was sent from, say
         elif a.state == "ref" and item["available"]:
             power = powers.get(a.vault_id)
             if not (power and power.get("read") and _in_channels_reach(vaults[a.vault_id], *homes[a.message_id])):
@@ -1816,6 +1820,15 @@ def _attachments_for(db, me, message_ids) -> dict:
             item["can_move"] = _may_move_files(db, me, a.vault_id, asked)
         out.setdefault(a.message_id, []).append(item)
     return out
+
+
+def _reaches(db, me, vault_id, reached: dict) -> bool:
+    """Whether ``me`` may still open ``vault_id``, as opening the attachment asks (open_attachment), asked once per
+    vault for the page: a card offers nothing its action would then refuse."""
+    if vault_id not in reached:
+        from app.core.authorization import PermissionService
+        reached[vault_id] = PermissionService(db).can_access_vault(me, vault_id)
+    return reached[vault_id]
 
 
 def _may_move_files(db, me, vault_id, asked: dict) -> bool:
