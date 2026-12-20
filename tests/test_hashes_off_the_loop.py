@@ -74,7 +74,10 @@ def test_no_vault_password_or_passcode_is_checked_on_the_event_loop():
             if (password is not None and ast.unparse(password) != "None") or required:
                 assert isinstance(receiver, ast.Call) and _name(receiver) == "_off_the_loop", (fn, ast.unparse(call))
                 checked.append(fn)
-        assert _name(call) != "_admitted", f"{fn} checks its vaults at the door on the event loop"
+        # The move of what an upload link received gives no password, and no temporary session makes one: its door
+        # hashes nothing.
+        assert _name(call) != "_admitted" or fn == "move_receiver_files_to_main_vault", \
+            f"{fn} checks its vaults at the door on the event loop"
     assert len(checked) == 20, checked
 
 
@@ -118,7 +121,8 @@ def test_a_files_own_password_is_checked_off_the_loop():
     assert on_the_loop == [], on_the_loop
     handed = sorted((ast.unparse(c.args[0]), ast.unparse(c.args[1])) for fn, c in _calls_on_the_loop(SERVER)
                     if _name(c) == "_off_the_loop_if")
-    assert handed == [("file_password", "vault_service.download_file"),
+    assert handed == [("body.current_password", "_change"),
+                      ("file_password", "vault_service.download_file"),
                       ("file_password", "vault_service.open_download_stream"),
                       ("vault_create.password", "vault_service.create_vault")], handed
 
@@ -131,7 +135,7 @@ _SPENT_THEN = [
      {"check_second_factor", "finish", "_sf_recovery_remaining"}),
     ("second_factor_step_up", "_hash_off_the_loop", "_prove_and_issue",
      {"check_second_factor", "_passkey_step_up_factor", "verify_password", "take_reauth", "issue_step_up_receipt"}),
-    ("update_own_account", "_hash_off_the_loop", "_change",
+    ("update_own_account", "_off_the_loop_if", "_change",
      {"verify_password", "_enforce_step_up", "hash_password", "commit", "refresh"}),
 ]
 
@@ -146,8 +150,10 @@ def test_what_a_route_spends_it_finishes_in_the_thread_that_spent_it(route, by, 
     body = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == route)
     inner = {n.name: n for n in ast.walk(body) if isinstance(n, ast.FunctionDef)}
     returned = [n.value.value for n in ast.walk(body) if isinstance(n, ast.Return) and isinstance(n.value, ast.Await)]
-    assert [c.args[0].id for c in returned if _name(c) == by and isinstance(c.args[0], ast.Name)
-            and c.args[0].id == function] == [function], "its answer is not made in that thread"
+    at = 1 if by == "_off_the_loop_if" else 0       # after the password that decides whether a thread is needed
+    assert [c.args[at].id for c in returned if _name(c) == by and isinstance(c.args[at], ast.Name)
+            and c.args[at].id == function] == [function], "its answer is not made in that thread"
+    assert not at or ast.unparse(next(c for c in returned if _name(c) == by).args[0]) == "body.current_password"
 
     def named(node):
         found = {_name(c) for c in ast.walk(node) if isinstance(c, ast.Call)}

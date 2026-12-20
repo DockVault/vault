@@ -878,9 +878,83 @@ def test_a_hash_handed_off_never_waits_behind_the_event_loops_shared_threads():
     assert run_coroutine(scene()).startswith("hash-hand-off")
 
 
-def _handing_off_until_told(gate):
-    """As many hand-offs as may run or wait at once, held at ``gate``."""
-    return [asyncio.create_task(H.off_the_loop(gate.wait, 30)) for _ in range(H.HAND_OFFS_AT_MOST)]
+def _handing_off_until_told(gate, fewer: int = 0):
+    """As many hand-offs as may run or wait at once (``fewer`` less), held at ``gate``."""
+    return [asyncio.create_task(H.off_the_loop(gate.wait, 30)) for _ in range(H.HAND_OFFS_AT_MOST - fewer)]
+
+
+def test_a_cancelled_request_waits_for_the_thread_that_uses_its_session():
+    """The check a request handed over uses the request's database session, which the request closes as it ends: a
+    cancelled one waits for the thread's end first. Mutation: the hand-off awaited as it is: caught."""
+    from app.core.auth_offload import run_offloaded
+
+    async def scene(hand_off):
+        begun, go_on, ended = threading.Event(), threading.Event(), []
+
+        def check():
+            begun.set()
+            go_on.wait(30)
+            ended.append(True)
+        request = asyncio.create_task(hand_off(check))
+        while not begun.is_set():
+            await asyncio.sleep(0.005)
+        request.cancel()
+        done, _ = await asyncio.wait({request}, timeout=0.2)
+        early = bool(done)
+        go_on.set()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+        return early, ended
+
+    for hand_off in (H.off_the_loop, run_offloaded):
+        assert run_coroutine(scene(hand_off)) == (False, [True]), hand_off
+
+
+def test_a_cancelled_requests_check_that_no_thread_took_is_not_run_and_leaves_its_place():
+    ran = []
+
+    async def scene():
+        gate = threading.Event()
+        held = _handing_off_until_told(gate, fewer=1)   # one place left, and every thread taken
+        last = asyncio.create_task(H.off_the_loop(ran.append, "cancelled"))
+        await asyncio.sleep(0.05)
+        last.cancel()
+        done, _ = await asyncio.wait({last}, timeout=5)
+        waited_for_the_others = not done
+        before = H._handed
+        gate.set()
+        await asyncio.gather(*held, return_exceptions=True)
+        return waited_for_the_others, before, last.cancelled()
+
+    waited, before, cancelled = run_coroutine(scene())
+    assert (waited, cancelled, ran) == (False, True, []) and before < H.HAND_OFFS_AT_MOST
+    deadline = time.monotonic() + 5
+    while H._handed and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert H._handed == 0
+
+
+def test_a_request_cancelled_at_the_head_of_the_line_lets_the_next_one_look():
+    """The first in line alone looks for a free turn: gone, it wakes the next at once."""
+    owner = H._Turns(1, None)
+
+    async def scene():
+        index = await owner.take_on_the_loop(5)
+        first = asyncio.create_task(owner.take_on_the_loop(30))
+        await asyncio.sleep(0.02)
+        second = asyncio.create_task(owner.take_on_the_loop(30))
+        await asyncio.sleep(0.02)
+        assert len(owner._line) == 2
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        assert len(owner._line) == 1
+        owner.give_back(index)
+        got = await asyncio.wait_for(second, 5)
+        owner.give_back(got)
+        return got, len(owner._line)
+
+    assert run_coroutine(scene()) == (0, 0)
 
 
 def test_one_hand_off_too_many_is_refused_at_once_before_it_runs():
@@ -905,7 +979,8 @@ def test_one_hand_off_too_many_is_refused_at_once_before_it_runs():
 
     waited, refused = run_coroutine(scene(), timeout=60)
     assert ran == [] and waited < 1
-    assert refused.status_code == 503 and refused.short_of == "24 password hashes already ran or waited for a thread"
+    assert refused.status_code == 503 and refused.short_of == (
+        "24 checks handed to the password hashes' threads already ran or waited for one")
     assert H._handed == 0
 
 

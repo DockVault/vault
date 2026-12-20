@@ -12814,7 +12814,8 @@ async def update_own_account(
             pass
         return UserResponse.model_validate(user)
 
-    return await _hash_off_the_loop(_change)
+    # With no current password nothing is checked, hashed or spent (a password or an address is changed only with it).
+    return await _off_the_loop_if(body.current_password, _change)
 
 
 # -- Verified self-service email change (request a code, then confirm it) -------
@@ -20570,7 +20571,7 @@ async def move_receiver_files_to_main_vault(
         # door's checks, as the file move route reads them.
         drop_password = _vault_credential_fingerprint(db, drop_id)
         main_password = _vault_credential_fingerprint(db, main_id)
-        await _hash_off_the_loop(_admitted, db, current_user)
+        _admitted(db, current_user)     # hashes nothing: no password is given, and no temporary session gets here
         token = _bearer_credentials(request).credentials
         account = current_user.id
         client_ip = get_client_ip(request)
@@ -22401,7 +22402,7 @@ def _notify_users(user_ids, ntype: str, title: str, body: str = None,
         # carries NO title/body — the client re-fetches via its authenticated endpoints — so it is
         # safe even on the admin-visible feed. Best-effort AND droppable: the durable row above is what
         # matters, so the nudges go OFF the loop together, in one round trip (_nudge_notified), never
-        # blocking or failing the caller. _fire_offloop runs it inline when there is no running loop.
+        # blocking or failing the caller. _fire_offloop hands it to the server's loop from a thread.
         if notified:
             _fire_offloop(_nudge_notified, notified, ntype, target)
     except Exception as e:

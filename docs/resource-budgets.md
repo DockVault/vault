@@ -407,8 +407,7 @@ takes only the first of the web server's turns, which the web server takes last.
 
 - A route that always hashes takes its turn before anything else of the request, before a database connection:
   waiting for one holds no connection, no transaction and no thread, at most 10 seconds. These are a sign-in, a
-  device's credential, a temporary credential, the step-up, a change of one's own password, address or SFTP
-  settings, the start of a verified address change, setting up an authenticator and its recovery codes, a first
+  device's credential, a temporary credential, the step-up, a change of one's own password or address, the start of a verified address change, setting up an authenticator and its recovery codes, a first
   passkey, a device's grant of a vault and a change of a vault's password. Those for signed-in people look at the
   request's token first, so one the vault never signed takes no turn. A change of one's own settings that gives no
   password takes none, and a route that finds it has nothing to hash (a first factor set up after a provider's
@@ -420,10 +419,12 @@ takes only the first of the web server's turns, which the web server takes last.
   temporary credential or of a code, and all that follows it (the session, the token, the step-up's receipt, the
   audit row) run in one thread, where a database connection is waited for (see below). So a spent code or credential
   is not followed by a busy answer for want of a turn, or of a connection on the event loop. It can still be when a
-  thread waits the pool's whole 30 seconds for a connection.
+  thread waits the pool's whole 30 seconds for a connection, and after a step-up's receipt is spent on another route
+  with Redis down and every connection taken.
 - Every other check runs in a thread of the hashes' own (16 threads) and waits there at most 10 seconds for a turn.
   At most 24 such checks run or wait at once; one more is answered busy at once, before anything is checked, because
-  each holds a database connection. A request that holds its turn already has threads of its own (8) and is not
+  each holds a database connection: they take theirs from what transfers and sign-ins leave of the pool, which keeps
+  none for them. A request that holds its turn already has threads of its own (8) and is not
   counted among them. These are opening a vault with its password or a temporary credential's passcode, making a
   vault with a password, a file's own password, setting or checking a link's or receiver's password, a reset link,
   an administrator's edit of an account, signing up, accepting an invitation, the second step of a sign-in, and a
@@ -445,7 +446,7 @@ takes only the first of the web server's turns, which the web server takes last.
 - **Turns are given in the order they were asked for.** Those that wait in one server, requests and threads, stand in
   one line, so a stream of vault passwords never keeps a sign-in behind those that came after it. Between the servers
   of one container there is no such line: one that has taken the same turn four times running, others of its own
-  waiting, leaves it free for 25 ms, and another server that waits looks every 20 ms. The times in the table below are
+  waiting, leaves it free for 25 ms, whether or not another server wants it, and another server that waits looks every 20 ms. The times in the table below are
   those of that run, not a promise. A turn carries one hash at a time as the vault uses it; threads that copied one
   request's context at once would share it, and nothing in the vault does that.
 

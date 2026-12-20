@@ -131,8 +131,15 @@ async def run_removal_to_end(fn, /, *args, **kwargs):
 
 
 async def _to_end(executor, fn, /, *args, **kwargs):
-    loop = asyncio.get_running_loop()
-    future = loop.run_in_executor(executor, functools.partial(contextvars.copy_context().run, fn, *args, **kwargs))
+    return await its_end(executor.submit(functools.partial(contextvars.copy_context().run, fn, *args, **kwargs)))
+
+
+async def its_end(running, *, drop_if_not_begun: bool = False):
+    """What ``running``, work handed to a pool (a concurrent.futures.Future), returns or raises, waited for to its
+    end also when the request is cancelled meanwhile: the cancellation is passed on after it, so nothing the request
+    does next runs beside the work. ``drop_if_not_begun``: a cancelled request's work that no thread took yet is not
+    run at all."""
+    future = asyncio.wrap_future(running)
     cancelled = None
     # Shielded from the cancellation the web framework asks for, which it would otherwise ask again at every
     # pause until the request ended. A cancellation of the task itself still arrives, once: it is kept, and
@@ -143,6 +150,8 @@ async def _to_end(executor, fn, /, *args, **kwargs):
                 await asyncio.wait({future})
             except asyncio.CancelledError as exc:
                 cancelled = exc
+                if drop_if_not_begun:
+                    running.cancel()        # does nothing once a thread has it
     if cancelled is not None:
         raise cancelled
     return future.result()

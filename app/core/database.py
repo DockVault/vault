@@ -53,6 +53,8 @@ POOL_SIZE = 10
 #   holding a session while the mail is sent; nothing bounds how many;
 # - the background threads that use the database: maintenance, the owner notices, the recording levels and the
 #   managed settings refreshers, and the last-opened writer (app/core/vault_access.py);
+# - the password checks handed to a thread (app/core/hash_slots.py, HAND_OFFS_AT_MOST: 24 at once), each holding its
+#   request's connection while it waits for its turn;
 # - the deletion of an upload link's emptied vault after a file or a folder is deleted in it, which runs in
 #   app/core/off_loop.py's pool without a transfer slot, at most once a link.
 # So the ten are kept only while those need no more than ten at once. When they need more, the next query waits

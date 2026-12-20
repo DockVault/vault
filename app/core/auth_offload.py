@@ -73,7 +73,10 @@ async def run_offloaded(fn, *args, **kwargs):
 
     Copies the caller's contextvars into the worker call: ``loop.run_in_executor`` does NOT propagate
     the current context the way ``asyncio.to_thread`` did, so without this the offloaded auth work
-    would run with an empty context (a request-id / trace contextvar set on the loop would be lost)."""
-    loop = asyncio.get_running_loop()
+    would run with an empty context (a request-id / trace contextvar set on the loop would be lost).
+
+    A request cancelled meanwhile waits for the call's end (app/core/off_loop.py): it uses the request's database
+    session, which the request closes as it ends."""
+    from app.core.off_loop import its_end
     ctx = contextvars.copy_context()
-    return await loop.run_in_executor(_offload_executor, lambda: ctx.run(lambda: fn(*args, **kwargs)))
+    return await its_end(_offload_executor.submit(lambda: ctx.run(lambda: fn(*args, **kwargs))), drop_if_not_begun=True)

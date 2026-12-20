@@ -506,8 +506,9 @@ def let_go() -> None:
 # there can be: behind threads that wait for the very turn it holds it would wait for them, and they for it.
 HAND_OFF_THREADS = 2 * MOST
 # How many hand-offs without a turn of their own run or wait for a thread at once. Each holds a database connection
-# (its request read the account first), of the 38 the shipped setup's pool opens (app/core/database.py): past this,
-# one is refused at once, as busy, before it checks anything.
+# (its request read the account first). The pool keeps none for them: they share with everything else what transfers
+# and sign-ins leave of it (LOOP_RESERVE, app/core/database.py). So a burst of them is bounded, and past this one is
+# refused at once, as busy, before it checks anything: alone they leave 14 of the 38 connections of the shipped setup.
 HAND_OFFS_AT_MOST = HAND_OFF_THREADS + MOST
 _hand_offs = None
 _hand_offs_with_a_turn = None
@@ -535,19 +536,21 @@ def _one_fewer(_done) -> None:
 async def off_the_loop(fn, /, *args, **kwargs):
     """``fn(*args, **kwargs)`` in a thread of the hand-off pools with the caller's context variables (the request's
     turn, a vault's passcode): a hash in it waits for its turn there, at most THREAD_WAIT_SECONDS, never on the
-    event loop. Its errors are raised here. Raises Busy at once, ``fn`` not run, when HAND_OFFS_AT_MOST others run or
+    event loop. Its errors are raised here. A request cancelled meanwhile waits for its end (app/core/off_loop.py),
+    as it uses the request's database session; one no thread took yet is not run. Raises Busy at once, ``fn`` not run, when HAND_OFFS_AT_MOST others run or
     wait; never for a request that holds its turn."""
     import functools
+    from app.core.off_loop import its_end
     global _handed
     context = contextvars.copy_context()
     work = functools.partial(context.run, fn, *args, **kwargs)
     without, with_a_turn = _hand_off_pools()
     held = _held.get()
     if held is not None and held.live():
-        return await asyncio.wrap_future(with_a_turn.submit(work))
+        return await its_end(with_a_turn.submit(work), drop_if_not_begun=True)
     with _hand_offs_lock:
         if _handed >= HAND_OFFS_AT_MOST:
-            raise Busy(f"{HAND_OFFS_AT_MOST} password hashes already ran or waited for a thread")
+            raise Busy(f"{HAND_OFFS_AT_MOST} checks handed to the password hashes' threads already ran or waited for one")
         _handed += 1
     try:
         running = without.submit(work)
@@ -555,7 +558,7 @@ async def off_the_loop(fn, /, *args, **kwargs):
         _one_fewer(None)
         raise
     running.add_done_callback(_one_fewer)      # also for one whose request ended before a thread took it
-    return await asyncio.wrap_future(running)
+    return await its_end(running, drop_if_not_begun=True)
 
 
 # ---- a second server in the container ------------------------------------------------------------------------------
