@@ -1031,12 +1031,18 @@ def _username(w, who):
 def test_a_refused_begin_is_answered_at_the_size_of_every_other_answer():
     """The refusal of a begin as an answer says it, and its pad, take one size together, whether a begin was refused or
     not, and whatever the refusal says: the call over, the tab not in it, showing a screen off, someone else showing
-    one (named, however long the name), the limits. Written as the answer is: compact JSON, UTF-8."""
+    one (named, however long the name and however its characters are written), the limits as the route words them.
+    Written as the answer is: compact JSON, UTF-8. A long name is cut to the length a refusal names."""
     import json
 
+    from app.api import chat_router
+
+    long_names = ["\U0001d7d8" * 255, "\x01" * 255, '"' * 255]
     refusals = [None, ("gone", gc.ENDED_TEXT), ("gone", gc.NOT_FROM_HERE), ("off", gc.SHARING_OFF),
-                ("taken", gc.sharing_taken("ada")), ("taken", gc.sharing_taken("\U0001d7d8" * 255)),
-                ("limit", "Too many requests. Try again in 59 seconds.")]
+                ("taken", gc.sharing_taken("ada")), *(("taken", gc.sharing_taken(n)) for n in long_names),
+                ("limit", chat_router.TOO_MANY), ("limit", chat_router.UNAVAILABLE)]
+    assert gc.sharing_taken("ada").startswith("ada is showing")
+    assert gc.sharing_taken("b" * 255).startswith("b" * (gc.NAME_IN_REFUSAL - 1) + "\u2026 is showing")
     sizes = set()
     for refused in refusals:
         said, pad = gc.refusal_said(refused)

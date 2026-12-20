@@ -50,6 +50,7 @@ def _ready_in(user) -> None:
 
 
 UNAVAILABLE = "The chat is temporarily unavailable."
+TOO_MANY = "Too many requests; please slow down."
 
 
 def _charge(user, limits, *, frees: bool = False) -> bool:
@@ -66,7 +67,7 @@ def _charge(user, limits, *, frees: bool = False) -> bool:
             return False
         raise HTTPException(status_code=503, detail=UNAVAILABLE)
     if not allowed:
-        raise HTTPException(status_code=429, detail="Too many requests; please slow down.",
+        raise HTTPException(status_code=429, detail=TOO_MANY,
                             headers={"Retry-After": str(retry_after_seconds(reset, window))})
     return True
 

@@ -130,8 +130,15 @@ SHARING_OFF = "Showing a screen is turned off on this vault."
 BEGIN_REFUSED = ("taken", "off", "gone", "limit")
 
 
+# A name in a refusal, at most (a longer one, as an identity provider may give, is cut, with an ellipsis): the answer
+# that carries it is padded to one size (REFUSAL_SIZE), which a name of any length could otherwise outgrow.
+NAME_IN_REFUSAL = 64
+
+
 def sharing_taken(name: str) -> str:
     """The refusal to someone who would show their screen while ``name`` shows theirs."""
+    if len(name) > NAME_IN_REFUSAL:
+        name = name[:NAME_IN_REFUSAL - 1] + "\u2026"
     return f"{name} is showing their screen. One person at a time can show a screen in a group call."
 
 
@@ -757,8 +764,9 @@ NOBODY = "00000000-0000-0000-0000-000000000000"
 
 # The answer to a tab's word is one size whether or not it refuses a begin (app/api/chat_router.py
 # group_call_alive): the refusal as said (``screen_refused``, whose sentence may name who shows a screen) and a pad
-# of dots take REFUSAL_SIZE bytes together, as the answer is written (compact JSON, UTF-8). A sentence naming a
-# username of 255 characters of four bytes each fits.
+# of dots take REFUSAL_SIZE bytes together, as the answer is written (compact JSON, UTF-8). A sentence naming
+# someone fits whatever their name: it names at most NAME_IN_REFUSAL characters, of six bytes each at most as written
+# (a control character escaped).
 REFUSAL_SIZE = 1280
 
 
