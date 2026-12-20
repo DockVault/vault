@@ -5,15 +5,16 @@ docs/upgrade-matrix.json; until then they live here, so the tests can check each
 models and against the code it describes, run the query on PostgreSQL with 0.39.1's tables, and check the release
 commit's matrix against this file (tests/test_release_conditions_0_40.py and tests/test_release_conditions_0_40_pg.py).
 
-The edge is direct and reversible, and asks for no backup: 0.40.0 adds tables, nullable columns on users, vaults and
-compliance_exports, and lets a vault have no owner, which only a secure room's vault does. 0.39.1 reads none of it. What
-0.39.1 would open again, or would leave unkept, is kept as three rows of data_requirements
-(app/core/rollback_markers.py, secure-rooms, people-from-outside-narrowed and cases-asking-for-chats): 0.39.1 refuses to
-start on any of them and dockvault.py update refuses the rollback, which the first condition says (blocks_rollback). The
-second is a note on going back: what waits in the database until a release that knows it runs again, and the encryption
-0.39.1 does not speak. The other three are about going forward: the encrypted connections update turns on, the chats
-people have from the first start, and the host's own files, which an update by image leaves at 0.39.1. Only the first
-has a query: nothing in a database of 0.39.1's says more about the others. It reads what 0.39.1's tables have too.
+The edge is direct and reversible, and asks for no backup: 0.40.0 adds tables, nullable columns on users, vaults,
+compliance_exports and receivers (keep_days_applied, whether an upload link was given the days its files are kept after
+it ends), and lets a vault have no owner, which only a secure room's vault does. 0.39.1 reads none of it. What 0.39.1
+would open again, or would leave unkept, is kept as three rows of data_requirements (app/core/rollback_markers.py,
+secure-rooms, people-from-outside-narrowed and cases-asking-for-chats): 0.39.1 refuses to start on any of them and
+dockvault.py update refuses the rollback, which the first condition says (blocks_rollback). The second is a note on
+going back: what waits in the database until a release that knows it runs again, and the encryption 0.39.1 does not
+speak. The other three are about going forward: the encrypted connections update turns on, the chats people have from
+the first start, and the host's own files, which an update by image leaves at 0.39.1. Only the first has a query:
+nothing in a database of 0.39.1's says more about the others. It reads what 0.39.1's tables have too.
 
 The release keeps the matrix's schema_version (SCHEMA_VERSION). The documentation site reads the file from main each
 time it is asked for it and refuses a schema_version it does not know, so a new one reaches the site first and never
