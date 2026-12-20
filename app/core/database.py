@@ -1,5 +1,6 @@
 """Import-safe database and cache consumer initialization."""
 
+import asyncio
 from contextlib import contextmanager
 import ssl
 import threading
@@ -9,6 +10,7 @@ from redis.backoff import NoBackoff
 from redis.retry import Retry
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import QueuePool
 
 from app.core.config import (
     RuntimeBootstrapError,
@@ -39,7 +41,8 @@ POOL_SIZE = 10
 # move, each holding its request's connection; a transfer waiting for its slot holds none) and every sign-in
 # handed to app/core/auth_offload.py. When those could take every connection (a burst of copies before copies were
 # admitted; downloads waiting for a slot holding their read transaction), the next request's first query waited
-# for one ON the event loop, which answers every request, for up to the pool's 30 s timeout.
+# for one ON the event loop, which answers every request, for up to the pool's 30 s timeout (on the loop it now
+# waits for none: LoopSafeQueuePool, below).
 #
 # LOOP_RESERVE connections more are left for everything else together, which this does not count and nothing
 # bounds below the pool:
@@ -54,11 +57,48 @@ POOL_SIZE = 10
 # - the deletion of an upload link's emptied vault after a file or a folder is deleted in it, which runs in
 #   app/core/off_loop.py's pool without a transfer slot, at most once a link.
 # So the ten are kept only while those need no more than ten at once. When they need more, the next query waits
-# for one, on the loop if the loop asked: a burst of those is not prevented here.
+# for one in a thread, and is answered busy at once on the loop (LoopSafeQueuePool): a burst of those is not
+# prevented here.
 LOOP_RESERVE = 10
 # The least the pool holds, as it always held: 10 kept open and 20 more. A process that carries no transfers (the
 # SFTP server, a command run in the container) keeps this: SFTP transfers are not on the ceiling.
 MIN_CAPACITY = 30
+
+
+def _on_event_loop() -> bool:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
+class LoopSafeQueuePool(QueuePool):
+    """The pool of the engines this module makes: a checkout asked on the event loop never waits for a connection.
+
+    A connection is given back when the request holding it ends, and that request ends on the event loop. A
+    checkout that waited on the loop for one (up to the pool's 30 s) therefore waited for something only the loop
+    could bring: with every connection held by requests the loop was to finish, the loop stopped for 30 s at each
+    such checkout, the requests holding the connections could not end, and the next request's checkout stopped it
+    again. Measured with 30 people signing in at once and loading their pages, every connection sat idle in a
+    transaction and the vault answered nothing until PostgreSQL ended the sessions ten minutes later.
+
+    So on the loop, when no connection is free and the pool may open no more, the checkout fails at once
+    (sqlalchemy.exc.TimeoutError, which the web server answers as busy: 503 with Retry-After); a thread waits as
+    before, at most the pool's timeout."""
+
+    @property
+    def _timeout(self):
+        return 0 if _on_event_loop() else self._thread_timeout
+
+    @_timeout.setter
+    def _timeout(self, value):
+        self._thread_timeout = value
+
+    def recreate(self):
+        pool = super().recreate()
+        pool._timeout = self._thread_timeout
+        return pool
 
 
 def pool_capacity(max_concurrent_transfers) -> int:
@@ -221,6 +261,7 @@ def initialize_consumers(*, carries_transfers=False) -> None:
         try:
             engine = create_engine(
                 settings.database_url,
+                poolclass=LoopSafeQueuePool,
                 pool_pre_ping=True,
                 pool_size=POOL_SIZE,
                 max_overflow=(pool_capacity(settings.max_concurrent_transfers) if carries_transfers

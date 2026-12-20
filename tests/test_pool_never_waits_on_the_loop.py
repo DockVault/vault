@@ -1,0 +1,152 @@
+"""A database checkout asked on the event loop never waits for a connection (app/core/database.py,
+LoopSafeQueuePool); one asked in a thread waits as before.
+
+A connection is given back when the request holding it ends, on the event loop. A checkout that waited on the loop
+waited for what only the loop could bring: with every connection held, the loop stopped for the pool's 30 s at each
+such checkout, the holders could not end, and the next checkout stopped it again (30 people signing in at once and
+loading their pages kept the vault from answering for ten minutes). tests/test_pool_never_waits_on_the_loop_pg.py
+shows that on PostgreSQL; this file pins the pool offline, on SQLite, and the answer: 503 with Retry-After, in the
+sign-in's words on a sign-in, never a 500.
+"""
+import threading
+import time
+
+import pytest
+from sqlalchemy import create_engine, text
+from sqlalchemy.exc import TimeoutError as PoolTimeout
+
+from _bare_api_env import set_bare_api_env
+
+set_bare_api_env()
+
+from _async_run import run_coroutine  # noqa: E402
+from app.core import database  # noqa: E402
+
+pytestmark = pytest.mark.unit
+
+
+@pytest.fixture
+def engine(tmp_path):
+    made = create_engine(f"sqlite:///{tmp_path / 'pool.sqlite'}", poolclass=database.LoopSafeQueuePool,
+                         pool_size=1, max_overflow=0, pool_timeout=20, connect_args={"check_same_thread": False})
+    yield made
+    made.dispose()
+
+
+def test_on_the_loop_a_checkout_with_no_connection_free_fails_at_once(engine):
+    held = engine.connect()
+    held.execute(text("select 1"))
+
+    async def on_the_loop():
+        started = time.monotonic()
+        with pytest.raises(PoolTimeout):
+            engine.connect()
+        return time.monotonic() - started
+
+    try:
+        assert run_coroutine(on_the_loop()) < 2, "the checkout waited on the event loop"
+    finally:
+        held.close()
+
+
+def test_on_the_loop_a_free_connection_is_given(engine):
+    async def on_the_loop():
+        with engine.connect() as connection:
+            return connection.execute(text("select 7")).scalar()
+
+    assert run_coroutine(on_the_loop()) == 7
+
+
+def test_in_a_thread_a_checkout_waits_for_a_connection_given_back(engine):
+    held = engine.connect()
+    threading.Timer(0.3, held.close).start()
+    started = time.monotonic()
+    with engine.connect() as connection:
+        connection.execute(text("select 1"))
+    assert 0.2 <= time.monotonic() - started < 15
+
+
+def test_in_a_thread_the_wait_is_the_pools_timeout(tmp_path):
+    made = create_engine(f"sqlite:///{tmp_path / 'short.sqlite'}", poolclass=database.LoopSafeQueuePool,
+                         pool_size=1, max_overflow=0, pool_timeout=0.3, connect_args={"check_same_thread": False})
+    held = made.connect()
+    try:
+        started = time.monotonic()
+        with pytest.raises(PoolTimeout):
+            made.connect()
+        assert 0.25 <= time.monotonic() - started < 10
+    finally:
+        held.close()
+        made.dispose()
+
+
+def test_a_pool_made_again_keeps_the_threads_wait(engine):
+    async def on_the_loop():
+        return engine.pool.recreate()
+
+    again = run_coroutine(on_the_loop())
+    assert again._thread_timeout == 20
+    assert again._timeout == 20                       # read here, in a thread with no event loop
+    assert isinstance(again, database.LoopSafeQueuePool)
+
+
+def test_the_vaults_engines_use_it(monkeypatch):
+    seen = {}
+
+    def fake_create_engine(url, **kwargs):
+        seen.update(kwargs)
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(database, "create_engine", fake_create_engine)
+    monkeypatch.setattr(database, "_engine", None)
+    monkeypatch.setattr(database.settings, "database_url", "postgresql://u:p@db:5432/x")
+    monkeypatch.setattr(database, "runtime_is_initialized", lambda: True)
+    with pytest.raises(Exception):
+        database.initialize_consumers(carries_transfers=True)
+    assert seen["poolclass"] is database.LoopSafeQueuePool
+
+
+# ---- the answer -----------------------------------------------------------------------------------------------------
+
+def _server():
+    import app.api.api_server as server
+    return server
+
+
+@pytest.fixture
+def busy_lines_afresh():
+    server = _server()
+    server._busy_logged.clear()
+    yield
+    server._busy_logged.clear()
+
+
+def _answer(handler, path, exc):
+    import json
+    from types import SimpleNamespace
+    request = SimpleNamespace(method="GET", url=SimpleNamespace(path=path), scope={"route": SimpleNamespace(path=path)})
+    response = run_coroutine(handler(request, exc))
+    return response.status_code, json.loads(response.body), response.headers.get("retry-after")
+
+
+@pytest.mark.parametrize("path,words", [("/auth/login", "sign-in"), ("/users/me/preferences", "vault")])
+def test_no_free_connection_is_busy_not_a_500(path, words, busy_lines_afresh):
+    server = _server()
+    from app.services import sign_in
+    status, body, retry = _answer(server._no_connection_handler, path, PoolTimeout("no connection"))
+    assert status == 503 and retry == "5"
+    assert body["detail"] == (sign_in.BUSY if words == "sign-in" else server.BUSY_TRY_AGAIN)
+
+
+def test_the_handler_is_the_apps():
+    server = _server()
+    assert server.app.exception_handlers[PoolTimeout] is server._no_connection_handler
+
+
+def test_no_free_connection_has_its_own_line_in_the_log(busy_lines_afresh, capsys):
+    server = _server()
+    from app.core import hash_slots
+    _answer(server._no_turn_handler, "/auth/login", hash_slots.Busy())
+    _answer(server._no_connection_handler, "/auth/login", PoolTimeout("no connection"))
+    lines = [ln for ln in capsys.readouterr().out.splitlines() if "busy:" in ln]
+    assert len(lines) == 2 and "no database connection was free (GET /auth/login)" in lines[1], lines

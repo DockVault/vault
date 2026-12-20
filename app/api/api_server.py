@@ -371,7 +371,15 @@ async def _no_turn_handler(request: StarletteRequest, exc: hash_slots.Busy):
     return _busy_answer(request, "no turn for a password hash came within the wait")
 
 
+async def _no_connection_handler(request: StarletteRequest, exc: Exception):
+    """No database connection was free: on the event loop the pool does not wait for one (app/core/database.py), and
+    a thread waits at most the pool's timeout. Busy, which a client tries again, not a 500."""
+    return _busy_answer(request, "no database connection was free")
+
+
+from sqlalchemy.exc import TimeoutError as _PoolTimeoutError  # noqa: E402
 app.add_exception_handler(hash_slots.Busy, _no_turn_handler)
+app.add_exception_handler(_PoolTimeoutError, _no_connection_handler)
 
 
 # A refusal on a key-proof path renders as {"detail": <sentence>, "reason": <slug>}, never a 401 and never
