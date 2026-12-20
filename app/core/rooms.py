@@ -2186,19 +2186,21 @@ def retention_ceiling() -> Optional[int]:
     return days if days > 0 else None
 
 
-def retention_of(room) -> Optional[int]:
+def retention_of(room, ceiling=...) -> Optional[int]:
     """How many days after closing ``room`` is erased: what its admins chose, within the deployment's limit; the
-    limit when they chose nothing; None (kept until deleted) while neither says."""
-    ceiling = retention_ceiling()
+    limit when they chose nothing; None (kept until deleted) while neither says. ``ceiling``: the limit, read already
+    (retention_ceiling)."""
+    if ceiling is ...:
+        ceiling = retention_ceiling()
     days = room.retention_days
     if days is None:
         return ceiling
     return min(days, ceiling) if ceiling is not None else days
 
 
-def erasure_due_at(room):
+def erasure_due_at(room, ceiling=...):
     from datetime import timedelta
-    days = retention_of(room)
+    days = retention_of(room, ceiling)
     if room.state != CLOSED or room.closed_at is None or days is None:
         return None
     return room.closed_at + timedelta(days=days)
@@ -2703,23 +2705,38 @@ def hand_over_people(db, me, room_id, text: str = "") -> dict:
 
 
 def overview(db, me) -> list:
-    """Every room, for the deployment's administrators: its name, state, dates, admins and how many are in it.
-    Nothing of what is written or kept in it."""
-    from app.core.models import Room, RoomMember, User
+    """Every room, for the deployment's administrators, a temporary administrator among them (the list is a record of
+    the rooms; it opens none, and no chat): its name, state, dates, admins, how many people are in it and how many
+    of them are from outside (``guests``), and what its files take (``storage_used``, bytes). Nothing of what is
+    written or kept in it. Read in the same few statements however many rooms there are."""
+    from sqlalchemy import case, func
+    from app.core.models import RoleEnum, Room, RoomMember, User, Vault
     _need_deployment_admin(me, record_only=True)
+    every = db.query(Room).order_by(Room.created_at.desc()).all()
+    admins = {}
+    for room_id, uid, username in (db.query(RoomMember.room_id, User.id, User.username)
+                                   .join(User, User.id == RoomMember.user_id)
+                                   .filter(RoomMember.room_role == ADMIN).order_by(User.username).all()):
+        admins.setdefault(room_id, []).append({"id": str(uid), "username": username})
+    people = {room_id: (int(count or 0), int(guests or 0)) for room_id, count, guests in (
+        db.query(RoomMember.room_id, func.count(RoomMember.user_id),
+                 func.sum(case((User.role == RoleEnum.EXTERNAL, 1), else_=0)))
+        .join(User, User.id == RoomMember.user_id).group_by(RoomMember.room_id).all())}
+    storage = {room_id: int(size or 0) for room_id, size in (
+        db.query(Vault.room_id, func.coalesce(func.sum(Vault.total_size_bytes), 0))
+        .filter(Vault.room_id.isnot(None)).group_by(Vault.room_id).all())}
+    ceiling = retention_ceiling()
+    iso = (lambda v: v.isoformat() if v else None)
     out = []
-    for room in db.query(Room).order_by(Room.created_at.desc()).all():
-        admins = (db.query(User.id, User.username).join(RoomMember, RoomMember.user_id == User.id)
-                  .filter(RoomMember.room_id == room.id, RoomMember.room_role == ADMIN).all())
-        iso = (lambda v: v.isoformat() if v else None)
+    for room in every:
+        count, guests = people.get(room.id, (0, 0))
         out.append({
             "id": str(room.id), "name": name_of(room), "state": room.state,
             "created_at": iso(room.created_at), "closes_at": iso(room.closes_at), "closed_at": iso(room.closed_at),
-            "erased_at": iso(room.erased_at), "retention_days": retention_of(room),
-            "erasure_due_at": iso(erasure_due_at(room)),
-            "admins": [{"id": str(i), "username": u} for i, u in admins],
-            "members": db.query(RoomMember).filter(RoomMember.room_id == room.id).count(),
-            "guests": len(guest_ids(db, room.id)), "storage_used": storage_used(db, room.id),
+            "erased_at": iso(room.erased_at), "retention_days": retention_of(room, ceiling),
+            "erasure_due_at": iso(erasure_due_at(room, ceiling)),
+            "admins": admins.get(room.id, []),
+            "members": count, "guests": guests, "storage_used": storage.get(room.id, 0),
         })
     return out
 

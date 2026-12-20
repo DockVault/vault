@@ -4,7 +4,8 @@ are PostgreSQL's, not SQLite's.
 tests/test_rooms_core.py's tests named below, run here unchanged on a database of their own each, as the vault runs
 them: who of another side a manager from outside adds, removes and sees; the invitations that go with their maker's
 place; which channels an overseer from outside reads; a lost seat told to its channel after the commit, from a
-session of its own; nobody from outside told of a room that is not open. tests/test_rooms_core.py holds them and the rest offline. Run:
+session of its own; nobody from outside told of a room that is not open; the administrators' list of rooms, read in
+the same statements however many rooms there are. tests/test_rooms_core.py holds them and the rest offline. Run:
 `pytest tests/test_rooms_pg.py`.
 """
 import contextlib
@@ -35,6 +36,7 @@ from test_rooms_core import (  # noqa: E402,F401
     test_an_invitation_whose_maker_lost_their_place_is_answered_as_withdrawn,
     test_an_overseer_from_outside_reads_only_where_everyone_from_outside_is_of_their_side,
     test_people_from_outside_hear_nothing_of_a_room_that_is_not_open,
+    test_the_administrators_list_of_rooms_takes_the_same_statements_however_many_rooms_there_are,
 )
 
 from app.api import api_server as api  # noqa: E402

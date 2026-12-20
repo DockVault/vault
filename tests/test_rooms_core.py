@@ -3348,6 +3348,42 @@ def test_a_vault_administrator_hands_a_room_over_and_reads_nothing_of_it(deal, m
         assert R.overview(db, _me(db, sam))[0]["state"] == R.ERASED
 
 
+def test_the_administrators_list_of_rooms_takes_the_same_statements_however_many_rooms_there_are(deal, monkeypatch):
+    """Every room's admins, how many are in it, how many of them are from outside and what its files take are read
+    for all the rooms at once: the list takes as many statements for three rooms as for one, and each room has its
+    own figures. Mutation: a statement per room: caught."""
+    import sqlalchemy as sa
+    from app.core import admin_power
+    w = deal
+    sam = _person(w, "sam", role=m.RoleEnum.ADMIN, email="sam@vault.example")
+    monkeypatch.setattr(admin_power, "administration_served_here", lambda: True)
+    _stores(w, _vault_of(w, w.rid, w.ada), 5 * GB)
+    statements = []
+
+    def counted():
+        listen = (lambda *a, **k: statements.append(1))
+        sa.event.listen(w.engine, "before_cursor_execute", listen)
+        try:
+            with w.factory() as db:
+                listed = R.overview(db, _me(db, sam))
+        finally:
+            sa.event.remove(w.engine, "before_cursor_execute", listen)
+        count = len(statements)
+        del statements[:]
+        return count, {r["name"]: (sorted(a["username"] for a in r["admins"]), r["members"], r["guests"],
+                                   r["storage_used"]) for r in listed}
+    one, listed = counted()
+    assert listed == {"Deal room": (["ada"], 3, 1, 5 * GB)}
+    second = _room(w, w.bob, name="Second")
+    _add(w, second, w.bob, w.ada, R.ADMIN)
+    _stores(w, _vault_of(w, second, w.bob, name="Second papers"), GB)
+    _room(w, w.ada, name="Third")
+    three, listed = counted()
+    assert three == one
+    assert listed == {"Deal room": (["ada"], 3, 1, 5 * GB), "Second": (["ada", "bob"], 2, 0, GB),
+                      "Third": (["ada"], 1, 0, 0)}
+
+
 def test_a_room_is_handed_only_to_someone_the_administrator_could_not_sign_in_as(deal, monkeypatch):
     """Whoever a room goes to reads everything in it, so the administrator who hands it over must not be able to sign in
     as them: not an administrator, nor someone holding or proposed for the auditor right; not an account an
