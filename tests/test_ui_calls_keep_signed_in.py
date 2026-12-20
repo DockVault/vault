@@ -208,7 +208,10 @@ def test_a_refusal_in_a_call_lets_the_call_carry_on_to_the_sessions_end(media_br
     assert ended.value.status == 200, ended.value.status
     assert time.monotonic() < dead_at
     expect(b.locator(".call-stage")).to_have_count(0, timeout=5000)
-    expect(notice).to_be_hidden()
+    # The notice stays over the page until the sign-out, which gives the same reason: the call gone, it is the one
+    # word of why in those seconds.
+    expect(a.locator(".call-stage")).to_have_count(0, timeout=5000)
+    expect(notice).to_be_visible()
     assert still_old(a)
     # At the end, both tabs signed out with the vault's reason, not as a session nobody chose to keep, nor as one
     # signed out in another tab; the second tab never offered to stay again.

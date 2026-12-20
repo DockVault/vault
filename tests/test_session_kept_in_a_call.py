@@ -213,8 +213,41 @@ out({{ atWarningPoint, beforeTheEnd, atEnd: {{ logouts, note: note(), notice: !e
     assert {k: w[k] for k in ("shown", "logouts", "held", "extends", "notice", "ends", "hangUps")} == {
         "shown": False, "logouts": 0, "held": True, "extends": 1, "notice": True, "ends": 1, "hangUps": 1}, w
     assert out["beforeTheEnd"] == {"ended": True, "reset": False, "logouts": 0, "held": True,
-                                   "notice": False}, out["beforeTheEnd"]
+                                   "notice": True}, out["beforeTheEnd"]
     assert out["atEnd"] == {"logouts": 1, "note": detail, "notice": False, "asked": 1}, out["atEnd"]
+
+
+def test_the_notice_stays_from_the_hang_up_until_the_sign_out():
+    """The call is ended five seconds before a refused session ends. The notice over it, which says when and why the
+    sign-in ends, stays through those seconds, though the call is over, and goes with the sign-out, whose sign-in
+    screen gives the same reason."""
+    out = _run(f"""
+const live = new Map();
+let ids = 0;
+globalThis.setInterval = (fn) => {{ ids += 1; live.set(ids, fn); return ids; }};
+globalThis.clearInterval = (id) => {{ live.delete(id); }};
+let inIt = true;
+window.Calls = spy('Calls', {{ ...calls(true, true), inCall: () => inIt, connected: () => inIt,
+                               end: () => {{ inIt = false; }} }});
+route = () => Promise.resolve(answer(403, {{ detail: {LIMIT!r} }}));
+const notice = () => !elementFor('session-call-notice').hidden;
+await atWarning();
+const during = notice();
+const hangUp = timers.filter((t) => t.ms > 50000 && t.ms <= 57000)[0];
+const end = timers.filter((t) => t.fn.name === 'expire')[0];
+timers.length = 0;
+hangUp.fn();
+await settle();
+live.forEach((fn) => fn());                       // the call's end is looked for each second
+const afterTheHangUp = {{ ended: !inIt, notice: notice() }};
+route = () => Promise.resolve(answer(401, {{ detail: 'Invalid authentication credentials' }}));
+Date.now = ((n) => () => n() + 61500)(Date.now);
+end.fn();
+await settle();
+out({{ during, afterTheHangUp, atTheEnd: {{ notice: notice(), logouts, note: note() }} }});
+""")
+    assert out == {"during": True, "afterTheHangUp": {"ended": True, "notice": True},
+                   "atTheEnd": {"notice": False, "logouts": 1, "note": LIMIT}}, out
 
 
 def test_a_refused_session_armed_again_at_its_end_still_ends_a_call_before_it():
