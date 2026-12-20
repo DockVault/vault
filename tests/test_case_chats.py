@@ -292,6 +292,25 @@ def test_a_room_handed_over_puts_in_it_who_it_went_to_from_then_and_not_the_admi
         str(people.otto.id): [(0, ends[people.otto.id])]}
 
 
+def test_a_group_deleted_between_the_two_reads_is_not_covered(db, people):  # noqa: F811
+    """olga's stays in two groups are read before the turn; one of the groups is deleted before they are read again
+    under it. The second read keeps the other group as read and leaves the deleted one out, so the case writes no
+    record for a conversation that is no longer there."""
+    kept = _talk(db, people.olga, people.otto, title="kept")
+    gone = _talk(db, people.olga, people.otto, title="gone")
+    for conv in (kept, gone):
+        _say(db, conv, people.olga, "hello")
+        chat._system(db, conv, people.olga, "left")
+    db.commit()
+    seen = cch._group_seqs(db)
+    early = cch._stints(db, [people.olga.id])
+    assert {kept.id, gone.id} <= set(early[str(people.olga.id)])
+    db.delete(gone)
+    db.commit()
+    again = cch._stints_again(db, [people.olga.id], early, seen)
+    assert kept.id in again[str(people.olga.id)] and gone.id not in again[str(people.olga.id)]
+
+
 # --------------------------------------------------------------------------- reading
 
 @pytest.fixture

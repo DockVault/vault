@@ -276,12 +276,13 @@ def _group_seqs(db) -> dict:
 
 def _stints_again(db, people, early: dict, seen: dict) -> dict:
     """``early`` (_stints read before the turn, when the groups' numbers were ``seen``) brought up to now: the groups
-    whose number moved since, or that are new, are read again, the others kept as read. Under the turn, so the groups
-    read again are the few written in meanwhile, not every group of the deployment."""
+    whose number moved since, or that are new, are read again, the others kept as read, and those deleted since are
+    left out. Under the turn, so the groups read again are the few written in meanwhile, not every group of the
+    deployment."""
     now = _group_seqs(db)
     changed = {conv for conv, seq in now.items() if seen.get(conv) != seq}
     fresh = _stints(db, people, conversations=changed) if changed else {}
-    out = {person: {conv: parts for conv, parts in convs.items() if conv not in changed}
+    out = {person: {conv: parts for conv, parts in convs.items() if conv in now and conv not in changed}
            for person, convs in early.items()}
     for person, convs in fresh.items():
         out.setdefault(person, {}).update(convs)
