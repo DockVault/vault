@@ -1294,3 +1294,15 @@ def test_the_rooms_remedy_names_the_way_out_for_a_closed_room_no_admin_can_delet
     assert room_settings.PAGE == "chat" and f"Settings, Chats and rooms, {label} allows" in undo
     assert "a closed room no admin can delete any more is erased by the pruner" in undo
     assert "wait for the next erasure pass" in undo
+
+
+def test_the_release_notes_way_back_gives_the_same_way_out_for_a_closed_room_no_admin_can_delete():
+    """The notes of 0.40.0 say how to go back: their step for the rooms gives the way out the remedy gives, with the
+    setting named as Settings shows it."""
+    from app.core import room_settings, settings_registry
+    notes = " ".join((ROOT / "docs" / "release-notes" / "0.40.0.md").read_text(encoding="utf-8").split())
+    back = notes.split("### Going back", 1)[1].split("###", 1)[0]
+    label = settings_registry.spec_for(room_settings.RETENTION_MAX).label
+    assert "A closed room that no admin can delete any more (its admins are all gone or deactivated) is erased by the " \
+           f"pruner once it has been kept as long as Settings, Chats and rooms, {label} allows" in back
+    assert "wait for the next erasure pass" in back
