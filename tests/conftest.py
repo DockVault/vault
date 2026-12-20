@@ -1271,6 +1271,7 @@ PERSONAL_SKIPS = {
     "tests/test_api_search.py::test_a_person_from_outside_finds_their_rooms_channels_only": CALLS_AND_ROOMS_PINNED,
     "tests/test_api_search.py::test_the_chats_search_limit_holds_for_someone_from_outside": CALLS_AND_ROOMS_PINNED,
     "tests/test_api_search.py::test_a_temporary_credential_is_refused": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_ui_e2e.py::test_the_temporary_credentials_empty_state_is_centered": NO_TEMPORARY_CREDENTIALS,
     "tests/test_access_changes_are_audited.py::test_a_group_grant_records_the_level_written_and_refuses_one_it_"
     "cannot_grant": NO_DEPARTMENT_ACCESS,
     "tests/test_access_changes_are_audited.py::test_revoking_group_access_is_recorded_once_and_only_when_it_happened":

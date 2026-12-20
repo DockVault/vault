@@ -276,7 +276,8 @@ def test_info_modal_shows_metadata_hash_and_copy(page: Page, admin, admin_creds)
         _open_vault_table(page, v["id"])
         page.set_input_files("#file-upload-input",
                              files=[{"name": "doc.txt", "mimeType": "text/plain", "buffer": b"hello info"}])
-        row = page.locator("#vault-files-table-body tr").first
+        # The file's own row: a person's main vault lists its fixed folder above it.
+        row = page.locator("#vault-files-table-body tr").filter(has_text="doc.txt")
         expect(row).to_be_visible(timeout=15000)
         # Info lives in the context menu now; open it via the "more" button.
         row.locator('button[data-action="more"]').click()

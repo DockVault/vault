@@ -533,9 +533,9 @@ _CENTER_JS = """([ps, cs]) => {
 }"""
 
 
-def test_empty_states_are_centered(page: Page, admin):
-    """A fresh user sees the vaults (none starred: everyone has a main vault) + temp-creds empty states
-    centered in the content area (the shared .empty-state-center block), not top-left."""
+def test_the_vaults_empty_state_is_centered(page: Page, admin):
+    """A fresh user with none starred (everyone has a main vault) sees it centered in the content area (the shared
+    .empty-state-center block), not top-left."""
     user = admin.create_user(role="user")
     try:
         _login(page, user["_username"], user["_password"])
@@ -547,7 +547,14 @@ def test_empty_states_are_centered(page: Page, admin):
         vaults = page.wait_for_function(
             _CENTER_JS, arg=["#vaults-list", "#vaults-list .empty-state-center p"], timeout=10000).json_value()
         assert vaults and vaults["centered"], f"vaults empty state not centered: {vaults}"
+    finally:
+        admin.delete_user(user["id"])
 
+
+def test_the_temporary_credentials_empty_state_is_centered(page: Page, admin):
+    user = admin.create_user(role="user")
+    try:
+        _login(page, user["_username"], user["_password"])
         page.click('.sidebar-item[data-section="temp-creds"]')
         page.wait_for_selector("#active-temp-creds .empty-state-center", timeout=10000)
         creds = page.wait_for_function(
