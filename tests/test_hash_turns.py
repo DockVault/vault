@@ -85,12 +85,12 @@ def _meminfo(total_mib, available_mib):
 
 def test_the_limit_is_the_cgroup_v2_one(tmp_path):
     root = _system(tmp_path, max=f"{336 * MiB}\n", meminfo=_meminfo(32 * 1024, 30 * 1024))
-    assert M.for_the_vault(root) == (336 * MiB, "its container's limit")
+    assert M.for_the_vault(root) == (336 * MiB, "its container's limit", True)
 
 
 def test_the_limit_is_the_cgroup_v1_one(tmp_path):
     root = _system(tmp_path, v1=f"{512 * MiB}\n", meminfo=_meminfo(32 * 1024, 30 * 1024))
-    assert M.for_the_vault(root) == (512 * MiB, "its container's limit")
+    assert M.for_the_vault(root) == (512 * MiB, "its container's limit", True)
 
 
 def test_with_no_cgroup_limit_it_is_what_the_host_had_free_and_what_the_vault_used(tmp_path):
@@ -118,7 +118,7 @@ def test_a_limit_above_the_hosts_memory_yet_below_what_was_counted_is_the_limit(
     smaller of the container's limit and what was counted."""
     root = _system(tmp_path, max=f"{520 * MiB}\n", meminfo=_meminfo(512, 400),
                    current=f"{150 * MiB}\n", stat="file 0\n")
-    assert M.for_the_vault(root) == (520 * MiB, "its container's limit")
+    assert M.for_the_vault(root) == (520 * MiB, "its container's limit", True)
 
 
 def test_a_limit_below_what_is_free_is_the_limit(tmp_path):
@@ -143,11 +143,11 @@ def test_outside_a_container_its_own_resident_memory(tmp_path):
 
 def test_no_free_figure_is_the_hosts_memory(tmp_path):
     root = _system(tmp_path, meminfo=f"MemTotal: {2048 * 1024} kB\n")
-    assert M.for_the_vault(root) == (2048 * MiB, "the host's memory")
+    assert M.for_the_vault(root) == (2048 * MiB, "the host's memory", False)
 
 
 def test_nothing_read_is_none(tmp_path):
-    assert M.for_the_vault(str(tmp_path)) == (None, "nothing that could be read")
+    assert M.for_the_vault(str(tmp_path)) == (None, "nothing that could be read", False)
 
 
 def test_the_count_is_read_once_and_said_with_the_memory(tmp_path, monkeypatch, capsys):
@@ -264,10 +264,11 @@ def test_a_check_that_got_no_turn_is_busy_never_a_wrong_password(one_turn):
 
 def test_on_the_event_loop_a_hash_never_waits(one_turn, monkeypatch):
     monkeypatch.setattr(H, "THREAD_WAIT_SECONDS", 30)
-    monkeypatch.setattr(H, "_serving", True)
+    monkeypatch.setattr(H, "_server_loop", None)
     index = one_turn.try_take()
 
     async def on_the_loop():
+        H.serving()
         started = time.monotonic()
         with pytest.raises(H.Busy):
             with H.turn():
@@ -284,7 +285,7 @@ def test_before_its_server_serves_a_hash_on_the_event_loop_waits_for_its_turn(on
     """A web server's start makes the first administrator on its event loop, before any request is answered there:
     a turn another process of the container holds is waited for, not refused (the administrator would not be
     made)."""
-    monkeypatch.setattr(H, "_serving", False)
+    monkeypatch.setattr(H, "_server_loop", None)
     index = one_turn.try_take()
     threading.Timer(0.3, one_turn.give_back, args=(index,)).start()
 
@@ -501,15 +502,46 @@ def test_a_directory_another_user_could_write_is_not_used(tmp_path, monkeypatch)
 
 # ---- every Argon2 call runs inside a turn ----------------------------------------------------------------------------
 
-_ARGON2_CALLS = {("password_hasher", "hash"), ("password_hasher", "verify"), ("low_level", "hash_secret"),
-                 ("low_level", "hash_secret_raw"), ("low_level", "verify_secret")}
+# Every name the vault takes from argon2, and where: a new import (another name, another module, the low-level
+# functions taken one by one, a second hasher's class) fails here and is looked at, rather than passing unseen.
+_ARGON2_IMPORTS = {
+    ("app/core/security.py", "argon2", ("PasswordHasher", "extract_parameters")),
+    ("app/core/security.py", "argon2.exceptions", ("InvalidHash", "VerificationError", "VerifyMismatchError")),
+    ("app/core/stand_in_hashes.py", "argon2", ("Type", "low_level")),
+}
+# Calls on the hasher that hash nothing.
+_ARGON2_CHEAP = {("password_hasher", "check_needs_rehash")}
+
+
+def _argon2_imports(tree, where):
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.split(".")[0] == "argon2":
+                    yield where, alias.name, (alias.asname or "",)
+        elif isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "argon2":
+            yield where, node.module, tuple(sorted(a.name + (f" as {a.asname}" if a.asname else "")
+                                                   for a in node.names))
+
+
+def test_the_vault_takes_from_argon2_only_what_its_turns_count():
+    found = set()
+    for path in sorted((ROOT / "app").rglob("*.py")):
+        found |= set(_argon2_imports(ast.parse(path.read_text(encoding="utf-8")), path.relative_to(ROOT).as_posix()))
+    assert found == _ARGON2_IMPORTS
 
 
 def _argon2_calls(tree):
+    """Every call that makes a hasher, or hashes through the hasher or argon2's low-level functions."""
     for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
-            if (node.func.value.id, node.func.attr) in _ARGON2_CALLS:
-                yield node
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Name) and func.id == "PasswordHasher":
+            yield node
+        elif (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)
+              and func.value.id in ("password_hasher", "low_level") and (func.value.id, func.attr) not in _ARGON2_CHEAP):
+            yield node
 
 
 def _inside_a_turn(tree, call):
@@ -523,14 +555,21 @@ def _inside_a_turn(tree, call):
 
 
 def test_every_argon2_call_of_the_vault_runs_inside_a_turn():
-    found = []
+    """The one hasher is made once, at the import of app/core/security.py; every hash through it or through the
+    low-level functions runs inside ``with hash_slots.turn()``."""
+    found, made = [], []
     for path in sorted((ROOT / "app").rglob("*.py")):
+        where = path.relative_to(ROOT).as_posix()
         tree = ast.parse(path.read_text(encoding="utf-8"))
+        module_level = {id(node.value) for node in tree.body if isinstance(node, ast.Assign)}
         for call in _argon2_calls(tree):
-            found.append(path.relative_to(ROOT).as_posix())
+            if isinstance(call.func, ast.Name):
+                made.append((where, id(call) in module_level))
+                continue
+            found.append(where)
             assert _inside_a_turn(tree, call), (
-                f"{path.relative_to(ROOT)}:{call.lineno} runs Argon2 outside `with hash_slots.turn()`: its 64 MiB "
-                f"would not be counted")
+                f"{where}:{call.lineno} runs Argon2 outside `with hash_slots.turn()`: its 64 MiB would not be counted")
+    assert made == [("app/core/security.py", True)], made
     assert sorted(set(found)) == ["app/core/security.py", "app/core/stand_in_hashes.py"], found
     assert len(found) == 3, found
 
@@ -584,3 +623,151 @@ def test_an_sftp_sign_in_holds_its_turn_while_its_session_is_open(one_turn, monk
     assert seen["free_inside"] is None, "the sign-in's session ran without its turn"
     assert one_turn.try_take() == 0, "the turn was not given back after the sign-in"
     one_turn.give_back(0)
+
+
+# ---- a request's turn, given back or kept --------------------------------------------------------------------------
+
+def test_a_sign_ins_turn_is_given_back_as_its_first_hash_ends(one_turn):
+    """take_for_request gives the request's turn back as the first hash run on it ends: what a sign-in does after its
+    check (its database writes, its session) holds no turn, and a later hash of the request takes one of its own."""
+    async def request():
+        dependency = H.take_for_request()
+        await dependency.__anext__()
+        try:
+            with H.turn():
+                during = one_turn.try_take()
+            after = one_turn.try_take()
+            if after is not None:
+                one_turn.give_back(after)
+            return during, after
+        finally:
+            with pytest.raises(StopAsyncIteration):
+                await dependency.__anext__()
+
+    assert run_coroutine(request()) == (None, 0)
+
+
+def test_a_kept_turn_carries_every_hash_of_the_request_on_the_servers_loop(one_turn, monkeypatch):
+    """keep_for_request keeps the turn to the request's end: a step-up that spent a code, then checks the password,
+    is never refused between the two, even on the server's own loop with the only turn."""
+    monkeypatch.setattr(H, "_server_loop", None)
+
+    async def request():
+        H.serving()
+        dependency = H.keep_for_request()
+        await dependency.__anext__()
+        try:
+            for _ in range(3):
+                with H.turn():
+                    pass
+            return one_turn.try_take()
+        finally:
+            with pytest.raises(StopAsyncIteration):
+                await dependency.__anext__()
+
+    assert run_coroutine(request()) is None
+    assert one_turn.try_take() == 0, "the kept turn was not given back as the request ended"
+    one_turn.give_back(0)
+
+
+def test_a_rehash_with_no_turn_free_is_left_to_the_next_sign_in(one_turn, monkeypatch):
+    """The upward rehash after a sign-in's check runs while the sign-in holds the account's turn: with no hash turn
+    free at once it is not made, and the sign-in does not wait for it."""
+    from types import SimpleNamespace
+    from app.core import password_rehash, security
+    monkeypatch.setattr(H, "THREAD_WAIT_SECONDS", 2)
+    monkeypatch.setattr(security, "password_needs_upward_rehash", lambda stored: True)
+    index = one_turn.try_take()
+    try:
+        started = time.monotonic()
+        account = SimpleNamespace(id="an-account", password_hash="$argon2id$v=19$m=1024,t=1,p=1$c2FsdA$aGFzaA")
+        assert password_rehash.rehash_upward(None, account, "the password") is False
+        assert time.monotonic() - started < 1
+    finally:
+        one_turn.give_back(index)
+
+
+def test_on_a_loop_that_is_not_the_servers_a_hash_waits_as_a_thread_does(one_turn, monkeypatch):
+    monkeypatch.setattr(H, "_server_loop", None)
+
+    async def the_servers():
+        H.serving()
+
+    async def another():
+        with H.turn():
+            return "hashed"
+
+    run_coroutine(the_servers())
+    index = one_turn.try_take()
+    threading.Timer(0.3, one_turn.give_back, args=(index,)).start()
+    assert run_coroutine(another()) == "hashed"
+
+
+def test_a_hash_handed_off_never_waits_behind_the_event_loops_shared_threads():
+    """The shared threads run every synchronous route, and one may wait there up to the pool's timeout for a
+    database connection the handing request holds. A hash's hand-off runs on threads of its own."""
+    import anyio.to_thread
+    from starlette.concurrency import run_in_threadpool
+
+    async def scene():
+        anyio.to_thread.current_default_thread_limiter().total_tokens = 1
+        release = threading.Event()
+        blocker = asyncio.create_task(run_in_threadpool(release.wait, 10))
+        await asyncio.sleep(0.1)
+        try:
+            return await asyncio.wait_for(H.off_the_loop(lambda: threading.current_thread().name), timeout=3)
+        finally:
+            release.set()
+            await blocker
+
+    assert run_coroutine(scene()).startswith("hash-hand-off")
+
+
+# ---- the shipped setup on a small server ---------------------------------------------------------------------------
+
+def _bytes(size: str) -> int:
+    return int(size[:-1]) * {"k": 1024, "m": MiB, "g": 1024 * MiB}[size[-1].lower()]
+
+
+@pytest.mark.parametrize("compose,service", [("docker-compose.secure.yml", "vault"),
+                                             ("docker-compose.secure.yml", "vault-api"),
+                                             ("docker-compose.yml", "vault-api")])
+def test_a_512_mib_server_with_the_shipped_setup_counts_what_was_free_not_its_512(tmp_path, compose, service):
+    """The shipped setup gives the web server's container a 4 GiB limit, above a 512 MiB server's memory, where the
+    database, the cache and the system run too: it counts what was free as it started and what it used then. Laid
+    out as such a server could be at the vault's start (230 MiB free, the vault using 110 MiB), one hash at once,
+    not the four that 512 MiB would give. The line of a server the system ended says both figures."""
+    import yaml
+    limit = _bytes(yaml.safe_load((ROOT / "deploy" / compose).read_text(encoding="utf-8"))["services"][service]
+                   ["mem_limit"])
+    assert limit == 4096 * MiB
+    root = _system(tmp_path, max=f"{limit}\n", meminfo=_meminfo(512, 230), current=f"{110 * MiB}\n", stat="file 0\n")
+    reading = M.for_the_vault(root)
+    assert (reading.limit, reading.own) == (340 * MiB, False)
+    assert H.turns_for(reading.limit) == 1 and H.turns_for(512 * MiB) == 4
+    assert M.as_said(root) == "this container may use 4096 MiB; the host has 512 MiB"
+
+
+def test_a_limit_within_the_hosts_memory_is_said_alone(tmp_path):
+    root = _system(tmp_path, max=f"{336 * MiB}\n", meminfo=_meminfo(1024, 900))
+    assert M.as_said(root) == "this container may use 336 MiB"
+
+
+def test_beside_the_web_server_sftp_takes_one_turn_unless_its_own_limit_counts_more(monkeypatch, capsys):
+    """In the split layout the web and SFTP containers each count what the host had free: their turns would add up
+    on one host. The SFTP server takes one, unless its container's own limit counted them."""
+    monkeypatch.setattr(M, "for_the_vault", lambda: M.Reading(512 * MiB, "what the host had free", False))
+    monkeypatch.setattr(H, "_turns", None)
+    assert H.turns().count == 4 and not H.turns().own
+    H.at_most_one_unless_its_own_limit()
+    assert H.turns().count == 1
+    assert "Password hashes of this server: 1 at once" in capsys.readouterr().out
+    monkeypatch.setattr(H, "_turns", H._Turns(4, None, 512 * MiB, own=True))
+    H.at_most_one_unless_its_own_limit()
+    assert H.turns().count == 4
+
+
+def test_the_sftp_server_counts_so_before_it_serves():
+    source = (ROOT / "app" / "sftp" / "sftp_server.py").read_text(encoding="utf-8")
+    main = source[source.rindex("if __name__ == '__main__':"):]
+    assert main.index("hash_slots.at_most_one_unless_its_own_limit()") < main.index("start_sftp_server()")

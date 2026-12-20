@@ -221,6 +221,7 @@ def test_a_web_server_the_system_ended_is_said_with_the_memory_the_container_may
     the system stopped it, most likely for lack of memory, and how much the container may use."""
     from app.core import memory_limit
     monkeypatch.setattr(memory_limit, "container_limit", lambda *a: 336 * 1024 * 1024)
+    monkeypatch.setattr(memory_limit, "host_total", lambda *a: 2048 * 1024 * 1024)
     launcher.health(None)
     code = main(lambda target: _Child(launcher.clock, target, exits_at=30.0, code=-9)
                 if target == "app.api.api_server" else _Child(launcher.clock, target))
@@ -234,8 +235,27 @@ def test_a_web_server_the_system_ended_is_said_with_the_memory_the_container_may
 def test_with_no_limit_of_its_own_the_line_says_the_hosts_memory(monkeypatch):
     from app.core import memory_limit
     monkeypatch.setattr(memory_limit, "container_limit", lambda *a: None)
-    monkeypatch.setattr(memory_limit, "_host_bytes", lambda: 2048 * 1024 * 1024)
+    monkeypatch.setattr(memory_limit, "host_total", lambda *a: 2048 * 1024 * 1024)
     assert run_combined.exit_line("app.sftp.sftp_server", -9) == (
         "app.sftp.sftp_server was stopped by the system (signal 9), most likely for lack of memory: this container "
         "has no memory limit of its own; the host has 2048 MiB")
     assert run_combined.exit_line("app.sftp.sftp_server", 1) == "app.sftp.sftp_server exited with code 1"
+
+
+def test_with_a_limit_above_the_hosts_memory_the_line_says_both(monkeypatch):
+    """The shipped setup's 4 GiB limit on a 512 MiB server: what ran out is the host's memory, not the limit."""
+    from app.core import memory_limit
+    monkeypatch.setattr(memory_limit, "container_limit", lambda *a: 4096 * 1024 * 1024)
+    monkeypatch.setattr(memory_limit, "host_total", lambda *a: 512 * 1024 * 1024)
+    assert run_combined.exit_line("app.api.api_server", -9) == (
+        "app.api.api_server was stopped by the system (signal 9), most likely for lack of memory: this container "
+        "may use 4096 MiB; the host has 512 MiB")
+
+
+def test_a_memory_reading_that_cannot_be_imported_still_gives_the_line(monkeypatch):
+    """The launcher says the line and stops its children even where the memory module cannot be loaded."""
+    import sys
+    monkeypatch.setitem(sys.modules, "app.core.memory_limit", None)
+    assert run_combined.exit_line("app.api.api_server", -9) == (
+        "app.api.api_server was stopped by the system (signal 9), most likely for lack of memory: how much this "
+        "container may use could not be read")

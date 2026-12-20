@@ -1,6 +1,5 @@
 """Import-safe database and cache consumer initialization."""
 
-import asyncio
 from contextlib import contextmanager
 import ssl
 import threading
@@ -66,11 +65,10 @@ MIN_CAPACITY = 30
 
 
 def _on_event_loop() -> bool:
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return False
-    return True
+    """On the event loop of the web server once it serves (app/core/hash_slots.py, serving): any other loop, and
+    every thread, waits for a connection as before."""
+    from app.core import hash_slots
+    return hash_slots.on_the_servers_loop()
 
 
 class LoopSafeQueuePool(QueuePool):

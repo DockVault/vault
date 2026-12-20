@@ -3187,7 +3187,7 @@ def _hash_turns_of_this_test_alone():
         hash_slots = None
     if hash_slots is not None:
         hash_slots._turns = hash_slots._Turns(hash_slots.MOST, None)
-        hash_slots._serving = False
+        hash_slots._server_loop = None
     yield
 
 

@@ -17,7 +17,8 @@ Upward only (security.rehash_raises_cost): the new hash must cost more, as memor
 replaces. A hash of equal or higher cost, whatever its shape, is never written again, so going back to a release
 with cheaper settings and forward again never moves hashes down and up.
 
-A new hash that cannot be made or written never fails what it rides with: the failure is logged (the event
+A new hash is made only on a turn the request still holds or one free at once (app/core/hash_slots.py): with none,
+the next sign-in makes it. A new hash that cannot be made or written never fails what it rides with: the failure is logged (the event
 ``password.rehash-failed``, by the account's id and the exception's class), the account keeps its hash, and the
 next sign-in tries again. The write is made in a savepoint of the caller's transaction, after the caller's own
 writes are flushed, so a failed write is undone alone. The account's row is then already written by the caller in
@@ -30,7 +31,7 @@ Other password checks are not here yet: vault passwords, temporary credentials, 
 passwords, recovery codes, and the checks that confirm a person before an action without writing the account (a
 step-up, the start of a verified address change, setting up an authenticator, a first passkey).
 """
-from app.core import security
+from app.core import hash_slots, security
 from app.core.safe_log import safe_event
 
 FAILED = "password.rehash-failed"
@@ -45,7 +46,12 @@ def rehash_upward(db, user, password: str) -> bool:
     if not stored or not security.password_needs_upward_rehash(stored):
         return False
     try:
-        new_hash = security.hash_password(password)
+        # On the turn the check ran on where the request still holds it, else on one free now: a sign-in, which
+        # holds the account's turn here, never waits for a hash it can make at its next sign-in.
+        with hash_slots.turn(wait=0):
+            new_hash = security.hash_password(password)
+    except hash_slots.Busy:
+        return False
     except Exception as exc:  # noqa: BLE001 -- the sign-in or change goes on with the old hash
         safe_event(FAILED, exc, user=str(user.id))
         return False

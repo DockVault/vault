@@ -11,9 +11,9 @@ The memory limit is the container's (cgroup v2 ``memory.max``, cgroup v1 ``memor
 none or one above the host's memory, what the host had free as the vault started plus what the vault used then
 (app/core/memory_limit.py). It is read once, at the first hash of the process (the start: the sign-in stand-ins are
 made then), and the log says it with the count. Measured on a vault limited to 336 MiB: two sign-ins at once took it
-to 331-335 MiB, and four got the web server ended by the system three times in three minutes; it rests at about 203
-MB with the SFTP server beside it. So a 336 MiB container hashes one at a time, 512 MiB four at once, 768 MiB and
-more eight. Below about LEAST_TO_SIGN_IN_BYTES (the vault at rest and one hash) even one hash may get the web server
+to 331-335 MiB, and four got the web server ended by the system three times in three minutes; it rests at 198-202
+MiB with the SFTP server beside it. So a container that may use 336 MiB hashes one at a time, 512 MiB four at once,
+768 MiB and more eight. Below about LEAST_TO_SIGN_IN_BYTES (the vault at rest and one hash) even one hash may get the web server
 ended; the start's line and the busy line say so.
 
 The web server, the SFTP server and the administration's own process run in one container and share its memory, so
@@ -23,12 +23,18 @@ files cannot be used (no fcntl, a directory another user owns), each process cou
 
 Waiting is short and holds nothing:
 
-  * the sign-in routes take their turn before anything else (take_for_request, a dependency declared before the
-    database session), waiting at most REQUEST_WAIT_SECONDS without a thread or a connection; the hash in the
-    thread the route hands its work to then runs on that turn;
-  * a hash run on the event loop never waits for a turn once the process serves requests (the loop answers every
-    one of them): with none free it is refused at once. Before then (a web server's start, which makes the first
-    administrator on the loop) it waits as a thread's does: no request is waiting on the loop yet;
+  * a route that always hashes takes its turn before anything else (a dependency declared before the database
+    session), waiting at most REQUEST_WAIT_SECONDS without a thread or a connection: take_for_request gives it back
+    when the first hash run on it ends (a sign-in: what follows its check is database work), keep_for_request when
+    the request ends (a request that hashes again after it has spent something, a step-up's code, so that a later
+    hash of it is never refused);
+  * a route that hashes only sometimes (a link's password, an administrator's edit) hands its hash to a thread of
+    its own (off_the_loop), where it waits at most THREAD_WAIT_SECONDS;
+  * a hash run on the server's event loop never waits for a turn once the server serves requests (the loop answers
+    every one of them): with none free it is refused at once. No route hashes there now; a hash that ever does is
+    refused, not waited for. Before then (a web server's start, which makes the first administrator on the loop) it
+    waits as a thread's does: no request is waiting on the loop yet. Any other loop (a thread's own asyncio.run)
+    waits as a thread does;
   * a hash run in another thread waits at most THREAD_WAIT_SECONDS;
 
 and a hash that gets no turn raises Busy: a 503 with Retry-After, in the vault's words (the sign-in's on a sign-in).
@@ -107,10 +113,11 @@ class _Turns:
     """The container's turns as this process takes them: an index is held by at most one thread of this process,
     and, through its lock file, by at most one process of the container."""
 
-    def __init__(self, count: int, directory: Optional[str], limit: Optional[int] = None):
+    def __init__(self, count: int, directory: Optional[str], limit: Optional[int] = None, own: bool = False):
         self.count = count
         self.directory = directory
         self.limit = limit                         # the memory the count was made for (None: not read)
+        self.own = own                             # whether that is its container's own limit
         self._lock = threading.Lock()
         self._given_back = threading.Condition(self._lock)
         self._held = set()
@@ -190,7 +197,7 @@ def turns() -> _Turns:
         with _turns_lock:
             if _turns is None:
                 reading = memory_limit.for_the_vault()
-                _turns = _Turns(turns_for(reading.limit), _shared_directory(), reading.limit)
+                _turns = _Turns(turns_for(reading.limit), _shared_directory(), reading.limit, reading.own)
                 too_little = reading.limit is not None and reading.limit < LEAST_TO_SIGN_IN_BYTES
                 print(f"Password hashes: {as_said(_turns)}, counted from {reading.how}"
                       f"{'. A sign-in may get the web server ended by the system' if too_little else ''}", flush=True)
@@ -215,15 +222,18 @@ def as_said(counted: Optional[_Turns] = None) -> str:
 class Turn:
     """One turn, held for a request or for a hash. A hash run while its context holds a live turn runs on it; the
     turn is given back when its holder lets it go and no hash still runs on it (a request ended while the thread
-    it handed its hash to still runs it)."""
+    it handed its hash to still runs it). With ``once``, it is let go as the first hash run on it ends: a later
+    hash of the request takes a turn of its own. Hashes run on it at the same time (threads that copied one
+    request's context) share it: nothing in the vault does that."""
 
-    def __init__(self, owner: _Turns, index: int):
+    def __init__(self, owner: _Turns, index: int, once: bool = False):
         self._owner = owner
         self._index = index
         self._lock = threading.Lock()
         self._riders = 0
         self._closing = False
         self._done = False
+        self._once = once
 
     def ride(self) -> bool:
         with self._lock:
@@ -243,6 +253,8 @@ class Turn:
     def alight(self) -> None:
         with self._lock:
             self._riders -= 1
+            if self._once and self._riders == 0:
+                self._closing = True
         self._settle()
 
     def release(self) -> None:
@@ -254,26 +266,33 @@ class Turn:
 _held: contextvars.ContextVar = contextvars.ContextVar("dockvault_hash_turn", default=None)
 
 
-def _on_event_loop() -> bool:
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return False
-    return True
-
-
 _THREAD_WAIT = object()
 
-# Whether this process answers requests yet: a server says so (serving()) once its start is done, as it begins to
-# answer. Until then a hash on the event loop waits for its turn as a thread's does, so a start that makes the first
-# administrator while another process of the container hashes is not refused.
-_serving = False
+# The event loop of this process's server once it answers requests: a server says so (serving()) once its start is
+# done, as it begins to answer. Until then a hash on the event loop waits for its turn as a thread's does, so a start
+# that makes the first administrator while another process of the container hashes is not refused.
+_server_loop = None
 
 
 def serving() -> None:
-    """Called by a server as its start ends: from now on a hash on its event loop never waits for a turn."""
-    global _serving
-    _serving = True
+    """Called by a server on its event loop as its start ends: from now on a hash on that loop never waits for a
+    turn, and neither does a database checkout there (app/core/database.py)."""
+    global _server_loop
+    try:
+        _server_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        _server_loop = None
+
+
+def on_the_servers_loop() -> bool:
+    """Whether this runs on the event loop of a server that serves requests: the loop every request needs, which
+    must never wait. Any other loop (a thread's own asyncio.run) and every thread wait as before."""
+    if _server_loop is None:
+        return False
+    try:
+        return asyncio.get_running_loop() is _server_loop
+    except RuntimeError:
+        return False
 
 
 class turn:
@@ -294,7 +313,7 @@ class turn:
             self._rode = held
             return self
         owner = turns()
-        if _serving and _on_event_loop():
+        if on_the_servers_loop():
             index = owner.try_take()
             if index is None:
                 raise Busy()
@@ -316,11 +335,7 @@ class turn:
         return False
 
 
-async def take_for_request():
-    """FastAPI dependency for a route that hashes a password: its turn, taken before the database session and held
-    for the whole request, waiting at most REQUEST_WAIT_SECONDS with no thread and no connection. Declare it before
-    ``get_db``. The work the route hands to a thread (app/core/auth_offload.run_offloaded carries the context) runs
-    its hash on this turn."""
+async def _a_turn_for_the_request(once: bool) -> Turn:
     owner = turns()
     deadline = time.monotonic() + REQUEST_WAIT_SECONDS
     while True:
@@ -330,9 +345,74 @@ async def take_for_request():
         if time.monotonic() >= deadline:
             raise Busy()
         await asyncio.sleep(_POLL_SECONDS)
-    held = Turn(owner, index)
+    held = Turn(owner, index, once=once)
     _held.set(held)
+    return held
+
+
+async def take_for_request():
+    """FastAPI dependency for a route that hashes a password: its turn, taken before the database session, waiting
+    at most REQUEST_WAIT_SECONDS with no thread and no connection, and given back when the first hash run on it
+    ends (or the request ends, if it never hashes). Declare it before ``get_db``. The work the route hands to a
+    thread (off_the_loop, app/core/auth_offload.run_offloaded: both carry the context) runs its hash on this turn;
+    a later hash of the request takes a turn of its own."""
+    held = await _a_turn_for_the_request(once=True)
     try:
         yield
     finally:
         held.release()
+
+
+async def keep_for_request():
+    """As take_for_request, but the turn is kept until the request ends: for a route that hashes again after it has
+    spent something (a step-up's recovery or authenticator code, a password change's step-up receipt), so that a
+    later hash of it never waits or is refused once the first is done."""
+    held = await _a_turn_for_the_request(once=False)
+    try:
+        yield
+    finally:
+        held.release()
+
+
+# ---- a hash handed to a thread -------------------------------------------------------------------------------------
+
+# Threads of their own, so that a hash handed off never waits behind the event loop's shared threads, where a
+# synchronous route may wait up to the pool's timeout for a database connection the handing request holds. A thread
+# here waits only for a turn (THREAD_WAIT_SECONDS) and runs the hash, with the request's session where it reads.
+HAND_OFF_THREADS = 2 * MOST
+_hand_offs = None
+_hand_offs_lock = threading.Lock()
+
+
+def _hand_off_pool():
+    global _hand_offs
+    if _hand_offs is None:
+        with _hand_offs_lock:
+            if _hand_offs is None:
+                from concurrent.futures import ThreadPoolExecutor
+                _hand_offs = ThreadPoolExecutor(max_workers=HAND_OFF_THREADS, thread_name_prefix="hash-hand-off")
+    return _hand_offs
+
+
+async def off_the_loop(fn, /, *args, **kwargs):
+    """``fn(*args, **kwargs)`` in a thread of the hand-off pool with the caller's context variables (the request's
+    turn, a vault's passcode): a hash in it waits for its turn there, at most THREAD_WAIT_SECONDS, never on the
+    event loop. Its errors are raised here."""
+    import functools
+    context = contextvars.copy_context()
+    return await asyncio.get_running_loop().run_in_executor(
+        _hand_off_pool(), functools.partial(context.run, fn, *args, **kwargs))
+
+
+# ---- a second server in the container ------------------------------------------------------------------------------
+
+def at_most_one_unless_its_own_limit() -> None:
+    """For the SFTP server, which runs beside the web server: at most one hash at once unless the memory was counted
+    from its container's own limit. Counted from what the host had free, the web container's turns and the SFTP
+    container's (the split layout) would each count the same free memory; in one container the SFTP server then
+    takes only the first turn, which the web server shares."""
+    counted = turns()
+    if not counted.own and counted.count > 1:
+        counted.count = 1
+        print("Password hashes of this server: 1 at once, as the memory was counted from the host's and not from a "
+              "limit of its container's own", flush=True)

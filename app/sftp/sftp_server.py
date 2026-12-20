@@ -3316,4 +3316,7 @@ if __name__ == '__main__':
     # read, and this process deletes stored files. Raises unless ALLOW_START_ON_NEWER_DATA is set.
     from app.core.data_requirements import check_at_startup as _check_data_requirements
     _check_data_requirements("sftp")
+    # Beside the web server, at most one password hash at once unless this container's own limit counts more: the
+    # web server's turns already count what the host had free (app/core/hash_slots.py).
+    hash_slots.at_most_one_unless_its_own_limit()
     start_sftp_server()

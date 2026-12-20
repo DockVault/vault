@@ -20,9 +20,16 @@ from _bare_api_env import set_bare_api_env
 set_bare_api_env()
 
 from _async_run import run_coroutine  # noqa: E402
-from app.core import database  # noqa: E402
+from app.core import database, hash_slots  # noqa: E402
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def _a_server_of_its_own(monkeypatch):
+    """Each test's event loop says it serves (hash_slots.serving) where it is to be the server's; the next test starts
+    with none."""
+    monkeypatch.setattr(hash_slots, "_server_loop", None)
 
 
 @pytest.fixture
@@ -38,6 +45,7 @@ def test_on_the_loop_a_checkout_with_no_connection_free_fails_at_once(engine):
     held.execute(text("select 1"))
 
     async def on_the_loop():
+        hash_slots.serving()
         started = time.monotonic()
         with pytest.raises(PoolTimeout):
             engine.connect()
@@ -150,3 +158,23 @@ def test_no_free_connection_has_its_own_line_in_the_log(busy_lines_afresh, capsy
     _answer(server._no_connection_handler, "/auth/login", PoolTimeout("no connection"))
     lines = [ln for ln in capsys.readouterr().out.splitlines() if "busy:" in ln]
     assert len(lines) == 2 and "no database connection was free (GET /auth/login)" in lines[1], lines
+
+
+def test_on_a_loop_that_is_not_the_servers_a_checkout_waits_as_a_thread_does(engine):
+    """Only the web server's own event loop, recorded as it begins to serve, never waits: a loop a thread runs for
+    itself (asyncio.run) is not the one every request needs, and waits for a connection as a thread does."""
+    held = engine.connect()
+    held.execute(text("select 1"))
+
+    async def the_servers():
+        hash_slots.serving()
+
+    async def another():
+        started = time.monotonic()
+        with engine.connect() as connection:
+            connection.execute(text("select 1"))
+        return time.monotonic() - started
+
+    run_coroutine(the_servers())
+    threading.Timer(0.3, held.close).start()
+    assert 0.2 <= run_coroutine(another()) < 15

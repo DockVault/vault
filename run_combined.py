@@ -408,8 +408,12 @@ def exit_line(label: str, rc: int) -> str:
     the container ran out of memory, and the line says how much the container may use. Docker's own out-of-memory
     flag stays false then (the child is not the container's first process), so this line is the only trace."""
     if rc == -getattr(signal, "SIGKILL", 9):
-        from app.core.memory_limit import as_said
-        return (f"{label} was stopped by the system (signal 9), most likely for lack of memory: {as_said()}")
+        try:
+            from app.core.memory_limit import as_said
+            said = as_said()
+        except Exception:  # noqa: BLE001 -- the line is said without the memory; the launcher stops as it must
+            said = "how much this container may use could not be read"
+        return f"{label} was stopped by the system (signal 9), most likely for lack of memory: {said}"
     return f"{label} exited with code {rc}"
 
 

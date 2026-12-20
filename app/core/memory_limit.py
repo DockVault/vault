@@ -102,6 +102,7 @@ def vault_in_use(root: str = "/") -> Optional[int]:
 class Reading(NamedTuple):
     limit: Optional[int]     # the bytes the vault may use; None when nothing could be read
     how: str                 # how it was found, said in a log line
+    own: bool = False        # whether it is the container's own limit
 
 
 def for_the_vault(root: str = "/") -> Reading:
@@ -109,12 +110,12 @@ def for_the_vault(root: str = "/") -> Reading:
     own = container_limit(root)
     host = host_total(root)
     if own is not None and (host is None or own <= host):
-        return Reading(own, "its container's limit")
+        return Reading(own, "its container's limit", True)
     free = host_available(root)
     used = vault_in_use(root)
     if free is not None and used is not None:
         if own is not None and own < free + used:
-            return Reading(own, "its container's limit")
+            return Reading(own, "its container's limit", True)
         return Reading(free + used, f"what the host had free as the vault started, {describe(free)}, and what the "
                                     f"vault used then, {describe(used)}")
     if host is not None:
@@ -123,18 +124,20 @@ def for_the_vault(root: str = "/") -> Reading:
 
 
 def describe(limit: Optional[int]) -> str:
-    """A limit as a person reads it: "336 MiB", "4 GiB"."""
+    """A limit as a person reads it: "336 MiB", "4096 MiB", and in GiB from 10 GiB: "16 GiB"."""
     if limit is None:
         return "an amount that could not be read"
     mib = limit / (1024 * 1024)
     return f"{mib:.0f} MiB" if mib < 10240 else f"{mib / 1024:.0f} GiB"
 
 
-def as_said() -> str:
-    """What this container may use, said in a log line: its limit, or the host's memory when it has none."""
-    own = container_limit()
+def as_said(root: str = "/") -> str:
+    """What this container may use, said in a log line: its limit, with the host's memory where the host has less
+    (the limit is then not what runs out), or the host's memory when it has none."""
+    own = container_limit(root)
+    host = host_total(root)
     if own is not None:
-        return f"this container may use {describe(own)}"
-    host = _host_bytes()
+        said = f"this container may use {describe(own)}"
+        return said + (f"; the host has {describe(host)}" if host is not None and host < own else "")
     return (f"this container has no memory limit of its own; the host has {describe(host)}" if host
             else "this container's memory limit could not be read")

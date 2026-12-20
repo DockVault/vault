@@ -27,9 +27,16 @@ set_bare_api_env()
 
 from _async_run import run_coroutine  # noqa: E402
 from _throwaway_pg import reclaim_stale  # noqa: E402
-from app.core import database  # noqa: E402
+from app.core import database, hash_slots  # noqa: E402
 
 pytestmark = [pytest.mark.unit, pytest.mark.docker]
+
+
+@pytest.fixture(autouse=True)
+def _a_server_of_its_own(monkeypatch):
+    """The burst's event loop says it serves (hash_slots.serving), as the web server's does; the next test starts
+    with none."""
+    monkeypatch.setattr(hash_slots, "_server_loop", None)
 
 _PG_NAME = "dvhx-pg-loopwait-" + secrets.token_hex(4)
 _PG_PW = secrets.token_hex(16)
@@ -105,6 +112,7 @@ def test_a_request_that_finds_every_connection_held_does_not_stop_the_loop(vault
     seen = {}
 
     async def burst():
+        hash_slots.serving()
         all_held = asyncio.Event()
         held = []
 
