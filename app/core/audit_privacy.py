@@ -294,8 +294,9 @@ _IDENTIFIER_KEYS = (
     # an account deleted with its main vault: the vault row is marked as the main vault, and the account it went with
     "main_vault", "with_account",
     # secure rooms: a room's guest maximum, whether a person added is from outside, the overseer mark a member was
-    # given, and a domain let in (an address let in is recorded as "email")
-    "maximum", "external", "overseer", "domain",
+    # given, a domain let in (an address let in is recorded as "email"), and the room (its id) a legal hold on one of
+    # its vaults came through, the room being kept by a case
+    "maximum", "external", "overseer", "domain", "through_room",
     # a room's channel: its conversation's id, whether it is internal-only (and was), whether it was renamed, and
     # whether the person taken out of it left by themselves
     "conversation_id", "internal_only", "was_internal_only", "renamed", "left",
