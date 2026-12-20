@@ -607,6 +607,155 @@ Measured on this change: a 15 MiB first message is closed with 1009 in 0.1 s on 
 memory rises by 0.4 MiB and `/health` keeps answering within 0.07 s. Before it, one 16 MiB message
 held the event loop for about a second and raised the process's memory by about 400 MiB.
 
+## Calls
+
+What calls cost the server, measured with `scripts/measure_call_budget.py` before 0.40.0's release, on its calls and
+group calls: real calls between browsers (Chromium with a fake camera and microphone, a browser context for each
+person, two people to a browser, the page's own buttons), against a stack from `deploy/docker-compose.secure.yml` and
+`deploy/docker-compose.call-relay.yml` (web and SFTP in one container). Memory is read as above, from each container's
+cgroup with page cache left out, as a rise from the same run's resting reading, the run's people signed in with their
+pages open; a MB here is a MiB, as in the limits. Before each set of runs, a known allocation inside the vault's and
+the relay's containers read back at 92 to 109% (the relay's 3 MB allocation twice read a fifth too high and read right
+when measured again), and two seconds of work in the vault at 102 to 106%; a set whose control missed was not used.
+Every figure comes from two runs; where they differ, both are given.
+
+**What a call is to the server.** Sound and picture go from browser to browser, encrypted by the browsers. The vault
+rings, passes each side's setup messages and keeps the call's state, and each page tells it every 15 seconds that it is
+still there. The relay forwards packets only for browsers that cannot reach each other, and for every call while "Hide
+network addresses in calls" is on. While a relay is set up, every call holds some of its ports, relayed or not.
+
+### What a call costs the server
+
+At rest, with the people of a run signed in, the four containers take 274 to 334 MB: the vault 207 to 253, the
+database 52 to 69, Redis 7 to 8, the relay 8 to 11. The vault rises by 11 MB in a quiet minute and falls back.
+
+**The vault keeps nothing measurable for a call.** Its highest rise during every run below, calls connecting
+included, was at most 11.6 MB, the size of its quiet minute; while the calls were held it sat at its resting level or
+below. So the vault's column is left out of the table. The database rises by a few MB while calls connect (most when
+six people join one call) and gives it back.
+
+| Calls at once | Database, highest rise | Relay, highest rise | Relay ports | Through the relay, each way |
+|---|---|---|---|---|
+| 5 two-person, sound, direct | +2.8 / +5.3 MB | +2.4 / +2.5 MB | 2 a call | none |
+| 10 two-person, sound, direct (within 512 MiB) | +3.0 / +5.4 MB | +1.5 / +3.4 MB | 2.4 / 2.8 a call | none |
+| 10 two-person, camera, direct (within 512 MiB) | +4.8 / +7.0 MB | +1.1 / +1.4 MB | 2.2 / 2.6 a call | none |
+| 25 two-person, sound, direct | +2.9 / +5.5 MB | +2.7 / +5.1 MB | 2.7 / 3.0 a call | none |
+| 10 two-person, sound, relayed | +3.4 / +6.9 MB | +2.0 / +2.2 MB | 4 a call | 1.26 Mbit/s, 126 kbit/s a call |
+| 25 two-person, sound, relayed | +3.7 / +4.3 MB | +4.2 / +4.6 MB | 4 a call | not a figure (below) |
+| 10 two-person, camera, relayed | +4.8 / +5.9 MB | +2.5 / +2.7 MB | 4 a call | not a figure (below) |
+| 2 two-person, camera, relayed, random pixels | +2.4 / +5.9 MB | +2.6 / +2.9 MB | 4 a call | 1.09 / 1.10 Mbit/s a call |
+| A call of 3, sound, relayed | +3.2 / +3.5 MB | +1.6 / +2.1 MB | 12 | 377 / 378 kbit/s |
+| A call of 3, camera, relayed, random pixels | +1.5 / +3.6 MB | +2.1 / +2.3 MB | 12 | 1.99 Mbit/s |
+| A call of 6, sound, direct | +11.1 / +13.3 MB | +3.4 / +3.6 MB | 60 | none |
+| A call of 6, camera, direct | +11.7 / +17.8 MB | +3.4 MB | 60 | none |
+| A call of 6, sound, relayed | +12.2 / +15.3 MB | +3.6 / +3.8 MB | 60 | 1.89 Mbit/s |
+| A call of 6, camera, relayed | +5.3 / +14.4 MB | +3.6 MB | 60 | 5.90 / 5.93 Mbit/s |
+
+"Through the relay" is what it received from the browsers, and sent on, a second: the browsers' own count of what
+they sent through it, which coturn's counters matched within 0.1 to 6%. Two rows ran while the test server was too busy
+for their bandwidth to be a figure; their memory and ports are. Ten relayed camera calls ran at a load of 77 to 92, and
+their picture went from 1280 by 720 down to 120 by 68 and to one frame a second. The 25 relayed calls with sound needed
+fifty browsers, which loaded the test server's eight cores to 195 to 236, and the sound they sent fell from 24 to 18
+kbit/s. Twenty-five calls with cameras were not run, for that reason.
+
+Calls placed and ended over and over (five pairs, 60 calls a minute for two minutes, each caller at the vault's limit
+of 12 calls a minute) raised the vault by 11.2 MB at most, the size of its quiet minute, and took 14 to 20% of one
+core; 5 or 6 of each run's 125 calls did not ring within 45 seconds (the cause was not traced).
+
+**Processor.** Ringing and connecting is a burst of one to seven seconds: the vault at 18 to 64% of one core and the
+database at 4 to 15% while two-person calls connect, 41 to 81% and 13 to 27% while six people join one call. Held calls
+cost the vault about 0.3% of one core each, direct or relayed. The relay takes 1 to 3% of one core for each Mbit/s of
+camera calls it carries (the most for a group call's smaller streams, which make more packets per Mbit/s) and about
+6% for each Mbit/s of sound: 8% for ten relayed calls with sound.
+
+**Relay ports.** A relayed two-person call holds 4 of the relay's ports, a direct one 2 or 3, a call of n people
+n x (n - 1) x 2 relayed or not (12 for three, 60 for six), every device here on one network. A device with two
+networks takes twice its share.
+
+### What each browser sends
+
+The server does not carry a group call: each person sends their sound and picture to every other person. A group call
+is limited by each person's upload, not by the server.
+
+| Call | Sent by each browser | With what the network adds |
+|---|---|---|
+| Two people, sound | 24 kbit/s | 45 kbit/s |
+| Two people, camera, random pixels | 475 to 491 kbit/s | 515 to 531 kbit/s |
+| 3 people, sound | 48 kbit/s | 90 kbit/s |
+| 3 people, camera | 286 to 303 kbit/s | 343 to 359 kbit/s |
+| 3 people, camera, random pixels | 551 kbit/s | 613 kbit/s |
+| 6 people, sound | 121 kbit/s | 227 kbit/s |
+| 6 people, camera | 715 to 757 kbit/s | 856 to 899 kbit/s |
+
+Chromium's fake microphone is a tone and its fake camera a plain moving picture, both cheaper to send than a person in
+a room. The rows with random pixels use a camera file of random pixels instead, which no encoder can shrink, so the
+browser sends all the page allows. In a group call that is 250 kbit/s of picture to each other person, as the page
+sets: a six-person call with cameras would take about 1.5 Mbit/s of each person's upload (derived from the call of
+three), close to what a phone on a weak network has.
+
+In a two-person call the page allows 1.5 Mbit/s of picture from a computer, but no two-person camera call here kept
+more than a fraction of it: on an otherwise idle test server, every one settled at the page's lowest step (a quarter of
+the size, a third of the frame rate, a quarter of the bitrate) with the browser naming bandwidth as the limit in every
+reading, over a loopback that had room to spare, and stayed there while the call was held. At the full 1.5 Mbit/s a
+relayed two-person call would carry about 3.5 Mbit/s each way (derived: two browsers' picture, sound and network
+overhead, plus the relay's own 6%).
+
+### Within 512 MiB
+
+With the four containers held to 512 MiB together (`mem_limit`: vault 336, database 128, Redis 24, relay 24), ten
+two-person calls with sound and ten with cameras directly, five of each through the relay and a six-person camera call
+through the relay all ran, twice each, with no container killed or restarted. The four took 310 MB together at most,
+and the database met its limit and gave back page cache, nothing more.
+
+What does not fit is people signing in at the same moment. Each sign-in holds 64 MiB for its password hash while it
+runs, and the vault runs up to eight at once, whatever its memory:
+
+| Signing in at the same moment | Vault, highest rise | Database, highest rise | The four, highest | What happened |
+|---|---|---|---|---|
+| 25, no limit | +225 / +430 MB (+415 in an earlier run) | +75 / +83 MB | 544 / 734 MB | all in, in 11 to 15 seconds |
+| 2, within 512 MiB | +127 / +128 MB | +10 / +14 MB | 395 / 411 MB | both in; the vault reached 331 and 335 of its 336 |
+| 4, within 512 MiB | +106 / +136 MB, to its limit | +2.1 / +2.5 MB | 376 / 394 MB | web server killed three times in three minutes, in both runs; nobody in |
+| 8, within 512 MiB | +134 / +115 MB, to its limit | +34 / +2.3 MB | 401 / 408 MB | first run: all in after 64 seconds, the web server killed once on the way; second: killed three times, nobody in |
+| 25, within 512 MiB | not recorded | not recorded | not recorded | killed six times in a row, nobody in |
+
+At its limit the kernel kills the vault's web server; the vault then stops its container (its log says the web server
+`exited with code -9`), Docker starts it again, the pages try again, and the next burst kills it again. Docker does
+not mark the container as out of memory, because the web server is not its first process. The test server has no
+swap, so nothing could swap instead.
+
+### What this means for a small server
+
+For a server of 0.5 GB with a 100 Mbit/s uplink running the vault, its database, Redis and the relay:
+
+- **Calls fit in 512 MiB; people signing in together do not.** Calls are not what fills the memory: two people
+  signing in at the same moment take the vault to its limit, and four kill it, calls or no calls. Nothing in the vault
+  holds sign-ins to what the memory allows. For eight or more people signing in at once the four containers need
+  about 750 MB (734 MB measured, the vault 651 of it), so give such a server 1 GB. At 0.5 GB, calls work as measured
+  here as long as people sign in one or two at a time.
+- **Direct calls:** nothing on the server runs out first. Each holds 2 or 3 of the relay's ports while a relay is
+  set up, so the default 200 ports hold about 70 at once; widen the range for more.
+- **Relayed calls with sound:** the ports run out first: 4 a call, 50 at once on the default 200, using 6.3 Mbit/s
+  each way and about 40% of one core for the relay. Widen the port range for more.
+- **Relayed calls with cameras:** at what was measured (1.1 Mbit/s each way a call) the ports run out first, at 50
+  calls and 55 Mbit/s. At the page's full 1.5 Mbit/s of picture (derived, 3.5 Mbit/s each way a call) the uplink runs
+  out first, at about 28 calls, and the relay would then need about one core: on a server with one core the processor
+  runs out about when the uplink does.
+- **Group calls:** 60 ports for six people, relayed or not, so three six-person calls at once on the default 200.
+- **The processor** carries the vault's side easily: one core is far more than the ringing and the held calls need.
+
+### What was not measured
+
+- **Swap.** The test server has none, so a container over its limit was killed, never swapped. A server sold as
+  0.5 GB keeps some of it for its own system; the 512 MiB here was for the four containers alone.
+- **Real devices and networks.** Every browser ran on one host over its loopback, on one network: no loss, delay or
+  address translation, and no phones (the page sends at most 0.8 Mbit/s of picture from a phone).
+- **More than 25 calls at once**, 25 calls with cameras, and sign-ins at once with calls already running.
+- **Why the camera steps down.** Whether the page's lowest step is where a call between two real cameras over a quiet
+  link settles too was not settled here.
+
+To run it: `python scripts/measure_call_budget.py --help` (it needs the stack, Playwright's Chromium, and access to the
+host's cgroups and Docker).
+
 ## On the 500 MB target
 
 **Reached, and no longer dependent on file size — on either protocol.** A 500 MB deployment fits
@@ -618,6 +767,10 @@ rather than necessary.
 
 Two numbers moved. Download: **267.9 MB for a 128 MB file, now 15.2 MB — and 13.5 MB for a file
 four times larger.** An open SFTP handle: **100.2 MB for a 96 MB file, now 1.0 MB** — with the caveat above about the writer's record size.
+
+Calls fit too (Calls, above). People signing in at the same moment do not: each holds 64 MiB while it runs, so
+within 512 MiB two at once take the vault to its limit and four have its web server killed. A server where several
+people may sign in together needs about 750 MB.
 
 **Nothing here was tuned to reach the target.** The instruction was to report the honest floor, and
 the floor moved because the code did.

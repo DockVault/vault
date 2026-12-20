@@ -412,6 +412,8 @@ relay allocation for each relay address offered (UDP and TCP) and each network t
 whether or not the connection goes through the relay: a person in a call of n people holds (n - 1) × 2 × networks, a
 call of n people takes n × (n - 1) × 2 × networks of the relay's ports. A six-person call: 10 a person on one network,
 20 or more on a computer with two networks (or virtual adapters), 60 to 120 ports in all; a two-person call 4 to 8.
+Measured on one network (`docs/resource-budgets.md`, Calls): 60 for six people and 12 for three, relayed or not; 4 for
+a relayed two-person call and 2 or 3 for a direct one.
 Closing a connection frees its allocations at once, and a page being closed or reloaded closes its connections first
 (a group call's and a two-person call's alike); a page the browser keeps to go back to ends its call there too, so
 shown again it has no microphone or camera left on. A tab that crashes, or whose last word is lost, frees nothing; its
@@ -422,7 +424,8 @@ minutes to an hour: a dead tab gives its relays back within 2 minutes, at the co
 `CALL_RELAY_USER_QUOTA` (30 by default) holds a six-person call on one network (10), a reload during it (10 more) and
 a two-person call; where devices have two networks an operator raises it (50 or so). The port range
 (`CALL_RELAY_MIN_PORT` to `CALL_RELAY_MAX_PORT`, 49160 to 49359 by default) is also the relay's total quota: the
-default 200 is one six-person call and about 20 two-person calls at once. The default stays at 200 because an
+default 200 is 50 relayed two-person calls at once, or one six-person call and 35 two-person calls, on one network;
+where devices have two networks, 25, or one six-person call and 10. The default stays at 200 because an
 upgraded deployment's firewall opens those ports only; `dockvault.py setup` asks for the range
 (`--call-relay-ports`), and `.env.example` gives the sum to size it. A value the relay cannot take (not whole
 numbers, a range outside 1024 to 65535) is logged and the default used.
