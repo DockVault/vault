@@ -4382,19 +4382,22 @@ def test_the_other_administrators_are_told_when_a_room_is_handed_over(place, mon
     """The hand-over's record is what the design names as the control for what its rules do not stop, so the vault's
     other active administrators are told, in the app, once the hand-over is committed: who handed a room over and to
     whom, never the room's name (sealed at rest; a notice is not). Not the administrator who did it, not an inactive
-    administrator, and nobody when the hand-over is refused. Mutations: nobody told, the one who did it told, an
-    inactive administrator told, told before the commit, the room named: caught."""
+    administrator, not a temporary administrator (its account ends with its run), and nobody when the hand-over is
+    refused. Mutations: nobody told, the one who did it told, an inactive or a temporary administrator told, told
+    before the commit, the room named: caught."""
     import importlib
     from types import SimpleNamespace
     from fastapi import HTTPException
     from app.api import rooms_router as routes
     from app.core import admin_power
+    from test_run_admins import _by_hand
     api = importlib.import_module("app.api.api_server")
     w = place
     rid = _room(w)
     sam = _person(w, "sam", role=m.RoleEnum.ADMIN, email="sam@vault.example")
     zed = _person(w, "zed", role=m.RoleEnum.ADMIN, email="zed@vault.example")
     _person(w, "old", role=m.RoleEnum.ADMIN, email="old@vault.example", active=False)
+    _by_hand(w, "ef" * 16)                                            # a temporary administrator
     _aged(w, w.bob, w.ada)
     monkeypatch.setattr(admin_power, "administration_served_here", lambda: True)
     monkeypatch.setattr(routes, "_hand_over_step_up", lambda *a, **k: None)       # asked as its own test shows

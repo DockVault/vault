@@ -206,12 +206,13 @@ HANDED_OVER = "room_handed_over"
 def _tell_administrators_of_hand_over(db, by, target) -> None:
     """Tell the vault's other active administrators, in the app, that ``by`` handed a room over to ``target``: the
     hand-over's record is what the design names as the control for what its rules do not stop, and its audit row is
-    read only by whoever looks. The room is not named: its name is sealed at rest, a notice is not; the list of every
-    room shows each room's admins. After the commit; best-effort."""
+    read only by whoever looks. Not a temporary administrator: its account ends with its run, and nobody would be there
+    to check. The room is not named: its name is sealed at rest, a notice is not; the list of every room shows each
+    room's admins. After the commit; best-effort."""
     try:
         from app.api.api_server import _notify_users
         others = [str(i) for (i,) in db.query(User.id).filter(User.role == RoleEnum.ADMIN, User.is_active.is_(True),
-                                                                User.id != by.id).all()]
+                                                                User.admin_run_id.is_(None), User.id != by.id).all()]
         _notify_users(others, HANDED_OVER, title="A secure room was handed over",
                       body=(f"{by.username} handed a secure room over to {target.username}, who is now one of its "
                             "admins and reads everything in it. Rooms, Every room lists each room with its admins. "
