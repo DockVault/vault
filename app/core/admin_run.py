@@ -236,6 +236,20 @@ def may_sign_in(db, user) -> bool:
         return run_admins.may_use(user)
     if not signs_in_managers_only():
         return True
+    return _is_admitted(db, user)
+
+
+def must_keep_its_authenticator(db, user) -> bool:
+    """Whether ``user`` may not turn its authenticator app off: where the administration is served on demand, an
+    account its sign-in admits. That sign-in always asks for a code (code_always_asked), and an account that holds no
+    authenticator sets one up there after its password: turned off, the password alone would be enough to set up
+    another and come in. Asked at either address, since the account is one."""
+    from app.core import run_admins
+    return on_demand() and (run_admins.is_one(user) or _is_admitted(db, user))
+
+
+def _is_admitted(db, user) -> bool:
+    """Whether the administration on demand's sign-in admits ``user``, by what it holds now (may_sign_in)."""
     if user is None or getattr(user, "_is_temp_session", False):
         return False
     from app.core.admin_power import holds_admin_role

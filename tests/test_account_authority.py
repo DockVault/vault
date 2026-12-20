@@ -305,6 +305,7 @@ OWN_ACCOUNT = {
     ("DELETE", "/users/me/second-factor"): "the caller's own second factor",
     ("POST", "/users/me/second-factor/recovery/acknowledge"): "the caller's own recovery codes",
     ("POST", "/users/me/second-factor/recovery/regenerate"): "the caller's own recovery codes",
+    ("POST", "/users/me/second-factor/totp/change/confirm"): "the caller's own second factor",
     ("POST", "/users/me/second-factor/totp/confirm"): "the caller's own second factor",
     ("POST", "/users/me/second-factor/totp/enroll"): "the caller's own second factor",
     ("POST", "/users/me/passkeys/register/verify"): "the caller's own passkey (a session, or the pending login enrolling one)",

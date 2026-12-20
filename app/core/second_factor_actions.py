@@ -61,10 +61,15 @@ def is_admin_action(key: str) -> bool:
 # route guards one with app.core.fixed_step_up.guard(key), called inside its body, and the boot contract
 # refuses to start while one is guarded by no route.
 OWNER_KEY_RESET = "vault.owner_key_reset"
+AUTHENTICATOR_CHANGE = "account.authenticator.change"
 FIXED_STEP_UP_ACTIONS: dict = {
     # A zero-knowledge vault owner's key reset (app/api/ecc_router.py, rekey_vault): whenever the owner has a
     # second factor enrolled, the reset needs it; an account without one is not asked.
     OWNER_KEY_RESET: ("Reset a zero-knowledge vault's key as its owner", "factor_when_enrolled"),
+    # Changing the account's own authenticator app for another (app/api/api_server.py, change_authenticator): the
+    # password and the factor it has now, always. With a session alone, or with one of the two, an authenticator of
+    # somebody else's would take the place of the owner's.
+    AUTHENTICATOR_CHANGE: ("Change your authenticator app", "password_always"),
     # How long records are kept (app/api/managed_settings_router.py): the password every time, plus any second
     # factor the account has enrolled, so an install with one administrator and no second factor can still
     # manage it.

@@ -218,9 +218,14 @@ release's upgrade conditions gives a query that finds them.
 The README's [Administration on its own address](../../README.md#administration-on-its-own-address) says how to set
 it up, start it and reach it. At its sign-in every account gives its password and then a code from an authenticator
 app, or a recovery code, whatever the sign-in settings ask at the web address; an account with no authenticator app
-sets one up at that sign-in. A passkey is not taken there, so an account whose only second factor is a passkey adds
-an authenticator app at the web address first. An account with no password of its own, or whose role must hold a
-passkey and whose time to make it is over, is refused there too, until that is put right at the web address.
+sets one up at that sign-in. While the administration would let the account in, its authenticator app cannot be
+turned off, at either address: whoever knew the password alone could then set up one of their own there. **Change
+authenticator app**, under the account, replaces it: it asks for the password and the factor in use, and the old app
+stays in use until a code of the new one is entered. The account's recovery codes stay good. Someone who has lost
+the app and the recovery codes has another administrator reset the second factor. A passkey is not taken there, so
+an account whose only second factor is a passkey adds an authenticator app at the web address first. An account with
+no password of its own, or whose role must hold a passkey and whose time to make it is over, is refused there too,
+until that is put right at the web address.
 
 **A temporary administrator** is for a run when nobody who can sign in there is at hand. `python dockvault.py admin
 account` makes one, named `run-admin-` and 20 random hex characters; its one-time link goes to the terminal only,

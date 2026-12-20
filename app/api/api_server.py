@@ -5387,6 +5387,7 @@ def _settings_changes_for_audit(existing: dict, merged: dict) -> dict:
 
 
 from app.core import fixed_step_up as _fixed_step_up  # noqa: E402 - the guard registers at import
+from app.core.second_factor_actions import AUTHENTICATOR_CHANGE as _AUTHENTICATOR_CHANGE  # noqa: E402
 _session_limits_step_up = _fixed_step_up.guard("admin.session_limits.write")
 
 
@@ -13304,6 +13305,9 @@ async def get_my_second_factor(
         "password_to_type": sign_in.has_a_password_it_can_type(current_user),
         # The passkeys that confirm it is the person: the usable ones only, and none while passkeys are turned off.
         "passkeys": active_factors(db, current_user.id).passkeys,
+        # Why an active factor may not be turned off, or None: the page then says so in place of the button.
+        "stays_because": (_why_the_second_factor_stays(db, current_user)
+                          if enr is not None and enr.status == "active" else None),
     }
 
 
@@ -13495,7 +13499,10 @@ async def acknowledge_recovery_codes(
     # have. Sent once the factor stands and before the held sign-in goes on: it stands whatever that then does.
     _passkey_notice(db, current_user, "An authenticator app was set up for your account",
                     "An authenticator app was set up for your account while signing in." if pending is not None
-                    else "You set up an authenticator app for your account.", undo="turn it off under Your account")
+                    else "You set up an authenticator app for your account.",
+                    undo=lambda: ("have an administrator reset your second factor"
+                                  if _why_the_second_factor_stays(db, current_user)
+                                  else "turn it off under Your account"))
 
     if pending is not None:
         # Forced-enrollment login: the pipeline spends the pending row (single winner) and mints the real
@@ -13528,6 +13535,25 @@ async def acknowledge_recovery_codes(
     return {"enrolled": True, "method": "totp"}
 
 
+AUTHENTICATOR_KEPT_FOR_THE_ADMINISTRATION = (
+    "Your account signs in to the administration, which always asks for a code from your authenticator app, so it "
+    "cannot be turned off. You can change it for another one.")
+
+
+def _why_the_second_factor_stays(db, user) -> Optional[str]:
+    """Why ``user`` may not turn its second factor off, or None."""
+    if _second_factor_effective(db, user)["required"]:
+        return "A second factor is required for your account and cannot be disabled."
+    # Another kind of factor than an authenticator app may be turned off: the administration takes none, and tells
+    # its owner to (sign_in.ADMINISTRATION_OTHER_FACTOR).
+    enrollment = _sf_enrollment(db, user.id, status="active")
+    if enrollment is not None and enrollment.method == "totp":
+        from app.core import admin_run
+        if admin_run.must_keep_its_authenticator(db, user):
+            return AUTHENTICATOR_KEPT_FOR_THE_ADMINISTRATION
+    return None
+
+
 @app.delete("/users/me/second-factor")
 @require_step_up("account.second_factor")
 async def disable_second_factor(
@@ -13536,13 +13562,14 @@ async def disable_second_factor(
     db: Session = Depends(get_db),
 ):
     """Disable the caller's second factor. Refused (409) while it is REQUIRED for this account (by policy
-    or department) -- a required user cannot opt out. Deletes the enrollment and every recovery code.
+    or department) -- a required user cannot opt out -- and, for an authenticator app, while the administration on
+    demand admits the account (admin_run.must_keep_its_authenticator). Deletes the enrollment and every recovery code.
     Gated by the account.second_factor step-up (an enrolled caller presents their factor to turn it off)."""
     if getattr(current_user, "_is_temp_session", False):
         raise HTTPException(status_code=403, detail="Temporary credentials cannot manage the second factor.")
-    if _second_factor_effective(db, current_user)["required"]:
-        raise HTTPException(status_code=409,
-                            detail="A second factor is required for your account and cannot be disabled.")
+    stays = _why_the_second_factor_stays(db, current_user)
+    if stays:
+        raise HTTPException(status_code=409, detail=stays)
     db.query(SecondFactorRecoveryCode).filter(
         SecondFactorRecoveryCode.user_id == current_user.id).delete(synchronize_session=False)
     db.query(SecondFactorEnrollment).filter(
@@ -13566,6 +13593,131 @@ async def disable_second_factor(
                     "You turned off your account's authenticator app; its recovery codes no longer work.",
                     removed=True)
     return {"disabled": True}
+
+
+# --- Changing the authenticator app for another --------------------------------------------------------------------
+# The account is never without one: the authenticator it has stays in use until a code of the new one is confirmed,
+# and the two change places in one transaction. Nothing of the new one is stored before that. The browser holds it,
+# sealed (``change``), so a change left, interrupted or too late leaves the account as it was. The sealed value names
+# the account, the session that gave the password and the factor, the authenticator it takes the place of and the one
+# it makes, and its end: it opens once, since afterwards the one it takes the place of is gone.
+AUTHENTICATOR_CHANGE_MINUTES = 10
+_authenticator_change_step_up = _fixed_step_up.guard(_AUTHENTICATOR_CHANGE)
+AUTHENTICATOR_CHANGE_OVER = ("This change is over: it took too long, or your authenticator app was changed or turned off "
+                             "since. Nothing was changed now. Start again under Your account.")
+
+
+class AuthenticatorChangeRequest(BaseModel):
+    change: str = Field(default="", max_length=4096)
+    code: str = Field(default="", max_length=32)
+
+
+def _sealed_authenticator_change(user, request, enrollment) -> tuple:
+    """(the new authenticator's seed, the sealed change) for ``user``, whose active enrollment is ``enrollment``."""
+    from app.core import second_factor as sf
+    from app.core.security import encrypt_secret
+    seed = sf.generate_totp_secret()
+    ends = datetime.now(timezone.utc) + timedelta(minutes=AUTHENTICATOR_CHANGE_MINUTES)
+    return seed, encrypt_secret(json.dumps({
+        "what": _AUTHENTICATOR_CHANGE, "user": str(user.id), "session": _current_session_hash(request),
+        "from": str(enrollment.id), "to": str(uuid.uuid4()), "seed": seed, "ends": int(ends.timestamp())}))
+
+
+def _open_authenticator_change(user, request, sealed) -> Optional[dict]:
+    """What ``sealed`` holds, or None when it is not a change of this account's, made in this session, still in time."""
+    from app.core.security import SecretPurpose, decrypt_secret_strict
+    try:
+        held = json.loads(decrypt_secret_strict(sealed, SecretPurpose.SECOND_FACTOR_SEED, row=str(user.id)))
+    except (ValueError, TypeError):
+        return None
+    session = _current_session_hash(request)
+    if (not isinstance(held, dict) or held.get("what") != _AUTHENTICATOR_CHANGE or held.get("user") != str(user.id)
+            or not session or held.get("session") != session
+            or held.get("ends", 0) <= datetime.now(timezone.utc).timestamp()):
+        return None
+    return held
+
+
+@app.post("/users/me/second-factor/totp/change")
+async def change_authenticator(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Begin changing the caller's authenticator app for another, behind its own fixed step-up (the password and the
+    factor the account has now): a new seed to scan, and ``change``, which the confirmation sends back within
+    AUTHENTICATOR_CHANGE_MINUTES. Writes nothing: the authenticator in use stays so."""
+    from app.core import second_factor as sf
+    from app.config.effective import get_effective_branding
+    if getattr(current_user, "_is_temp_session", False):
+        raise HTTPException(status_code=403, detail="Temporary credentials cannot manage the second factor.")
+    enrollment = _sf_enrollment(db, current_user.id, status="active")
+    if enrollment is None or enrollment.method != "totp":
+        raise HTTPException(status_code=409, detail="Your account has no authenticator app to change. Set one up first.")
+    _authenticator_change_step_up(db, current_user, request)
+    seed, sealed = _sealed_authenticator_change(current_user, request, enrollment)
+    try:
+        issuer = (get_effective_branding(db).app_name or "DockVault").strip() or "DockVault"
+    except Exception:      # noqa: BLE001
+        issuer = "DockVault"
+    uri = sf.otpauth_uri(seed, account=current_user.username, issuer=issuer)
+    return {"secret": seed, "otpauth_uri": uri, "qr_svg": sf.otpauth_qr_svg(uri), "change": sealed,
+            "expires_in_minutes": AUTHENTICATOR_CHANGE_MINUTES}
+
+
+@app.post("/users/me/second-factor/totp/change/confirm")
+async def confirm_authenticator_change(
+    body: AuthenticatorChangeRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Put the new authenticator in the place of the one in use, on a code of the new one. The recovery codes stay as
+    they are. A second factor of the person's own changed: their other sessions end, the devices of sign-ins that have
+    ended get no more notices, an auditor right bound to the old authenticator ends, the change is recorded (all in one
+    transaction) and the owner is told. Asked again in the same session after it was done, it answers the same and
+    changes nothing."""
+    from app.core import auditor_rights, push_notices
+    from app.core import second_factor as sf
+    from app.core.security import encrypt_secret
+    if getattr(current_user, "_is_temp_session", False):
+        raise HTTPException(status_code=403, detail="Temporary credentials cannot manage the second factor.")
+    held = _open_authenticator_change(current_user, request, body.change)
+    if held is None:
+        raise HTTPException(status_code=409, detail=AUTHENTICATOR_CHANGE_OVER)
+    step = sf.matching_totp_step(held["seed"], body.code)
+    if step is None:
+        raise HTTPException(status_code=400, detail="That code is not valid. Enter the one your new app shows now.")
+    # The account's turn, and the session read again in it, as for every factor written from a session; then the
+    # enrollment, locked, so that of two changes confirmed at once the second finds the first one's.
+    _session_still_stands_in_the_turn(db, current_user, request)
+    enrollment = (db.query(SecondFactorEnrollment)
+                  .filter(SecondFactorEnrollment.user_id == current_user.id,
+                          SecondFactorEnrollment.status == "active")
+                  .populate_existing().with_for_update().first())
+    if enrollment is not None and str(enrollment.id) == held["to"]:
+        return {"changed": True, "method": "totp"}
+    if enrollment is None or enrollment.method != "totp" or str(enrollment.id) != held["from"]:
+        raise HTTPException(status_code=409, detail=AUTHENTICATOR_CHANGE_OVER)
+    db.query(SecondFactorEnrollment).filter(
+        SecondFactorEnrollment.id == enrollment.id).delete(synchronize_session=False)
+    db.add(SecondFactorEnrollment(
+        id=uuid.UUID(held["to"]), user_id=current_user.id, method="totp", secret_enc=encrypt_secret(held["seed"]),
+        status="active", confirmed_at=datetime.utcnow(), last_used_step=step, last_used_at=datetime.utcnow()))
+    db.flush()
+    # An auditor right bound to the old authenticator ends with it (app/core/auditor_rights.py).
+    auditor_rights.after_own_factor_removed(db, current_user)
+    _revoke_sessions(db, user_id=current_user.id, actor_username=current_user.username,
+                     except_session_token=_current_session_token(request))
+    db.flush()
+    push_notices.forget_ended(db, current_user.id)
+    db.add(AuditLogger(db).build_row(action="second_factor_changed", status="success", user=current_user,
+                                     ip_address=get_client_ip(request), details={"method": "totp"}))
+    db.commit()
+    _passkey_notice(db, current_user, "Your authenticator app was changed",
+                    "You changed your account's authenticator app for another; codes from the old one no longer work.",
+                    removed=True)
+    return {"changed": True, "method": "totp"}
 
 
 @app.post("/users/me/second-factor/recovery/regenerate")
@@ -13929,14 +14081,14 @@ def _passkey_first_proof(db, user, request, current_password) -> None:
 
 
 def _passkey_notice(db, user, title: str, change: str, *, removed: bool = False,
-                    undo: str = "remove it under Your account") -> None:
+                    undo="remove it under Your account") -> None:
     """Tell the owner what was just done to the factors of their own account (a passkey added or removed, an
     authenticator app set up): in the app, and by email when the account has an address and email is configured.
-    What to do if it was not them follows what was done (``removed``; ``undo``: how what was added is undone) and
-    whether the account has a password anybody can type (sso_router.owners_advice). Best-effort, after the commit."""
+    What to do if it was not them follows what was done (``removed``; ``undo``: how what was added is undone, or a
+    function that tells it) and whether the account has a password anybody can type (sso_router.owners_advice). Best-effort, after the commit."""
     try:
         from app.api import sso_router as sso_routes
-        said = f"{change} {sso_routes.owners_advice(user, removed=removed, undo=undo)}"
+        said = f"{change} {sso_routes.owners_advice(user, removed=removed, undo=undo() if callable(undo) else undo)}"
     except Exception as e:      # noqa: BLE001 -- told without the advice rather than not at all
         print(f"⚠ passkey notice advice skipped: {type(e).__name__}")
         said = change

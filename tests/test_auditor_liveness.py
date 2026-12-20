@@ -588,4 +588,6 @@ def test_every_deletion_of_a_second_factor_reaches_the_grant():
     """A grant is bound to an enrollment: whatever deletes an active one ends the grant through a hook (the
     computed check refuses it anyway)."""
     sites = {(f, fn) for f, fn, unconfirmed in _enrollment_deletions() if not unconfirmed}
-    assert sites == {("api_server.py", "_make_credential_change"), ("api_server.py", "disable_second_factor")}
+    assert sites == {("api_server.py", "_make_credential_change"), ("api_server.py", "disable_second_factor"),
+                     ("api_server.py", "confirm_authenticator_change")}
+    assert ("auditor_rights", "after_own_factor_removed") in _calls(inspect.unwrap(api.confirm_authenticator_change))

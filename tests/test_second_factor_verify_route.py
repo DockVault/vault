@@ -94,6 +94,7 @@ def test_a_held_sign_in_makes_no_factor_active_for_an_account_that_may_not_sign_
     db = MemoryDB({User: [user], SecondFactorEnrollment: [enrollment], PendingLogin: [pending]})   # still held
     asked = []
     monkeypatch.setattr(S, "_sf_recovery_remaining", lambda db, user_id: 10)
+    monkeypatch.setattr(S, "_sf_user_group_ids", lambda db, u: [])
     monkeypatch.setattr(S, "get_client_ip", lambda request: "203.0.113.9")
     monkeypatch.setattr(sign_in, "finish", lambda db, result: asked.append(result.methods) or sign_in.SignedIn("token", user))
     monkeypatch.setattr(S.AuditLogger, "build_row", lambda self, **kw: ("the record", kw["action"]))
@@ -248,6 +249,7 @@ def test_an_authenticator_set_up_at_a_held_sign_in_is_recorded_whatever_the_sign
     db = MemoryDB({User: [user], SecondFactorEnrollment: [enrollment]})
     pending = types.SimpleNamespace(id=uuid.uuid4(), user_id=user.id, _methods_so_far=("password",))
     monkeypatch.setattr(S, "_sf_recovery_remaining", lambda db, user_id: 10)
+    monkeypatch.setattr(S, "_sf_user_group_ids", lambda db, u: [])
     monkeypatch.setattr(S, "get_client_ip", lambda request: "203.0.113.9")
     monkeypatch.setattr(sign_in, "refuse_a_factor_the_sign_in_could_not_finish", lambda *a, **k: None)
     built, logged = [], []

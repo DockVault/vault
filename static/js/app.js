@@ -3345,7 +3345,10 @@ function renderEnrollmentWizard(box, opts) {
     const password = opts.password || '';
     const onComplete = typeof opts.onComplete === 'function' ? opts.onComplete : null;
     const auth = { 'Authorization': `Bearer ${token}` };
-    let secret = null, recoveryCodes = null;
+    // Changing the authenticator app in use for another (Your account): the same steps, at its own two addresses. The
+    // server keeps nothing until a code of the new app is confirmed, and gives the change to hold meanwhile.
+    const changing = !!opts.change;
+    let secret = null, recoveryCodes = null, change = null;
 
     const clear = () => box.replaceChildren();
     const monoBlock = () => { const d = _el('div', 'mb-md'); d.style.fontFamily = 'monospace'; return d; };
@@ -3353,6 +3356,12 @@ function renderEnrollmentWizard(box, opts) {
     // minutes, and one that ran out (an authenticator app takes a while to install) or was refused leaves the
     // person with a step that can only fail again. Under Your account there is none: the block has its own.
     const backToSignIn = () => {
+        if (changing) {
+            const keep = _el('a', 'mt-md', '\u2190 Keep the app you have'); keep.href = '#';
+            keep.setAttribute('role', 'button'); keep.style.display = 'block';
+            keep.addEventListener('click', (ev) => { ev.preventDefault(); onComplete(); });
+            return keep;
+        }
         if (!preAuthToken) return null;
         const back = _el('a', 'mt-md', '\u2190 Back to sign in'); back.href = '#';
         back.setAttribute('role', 'button'); back.style.display = 'block';
@@ -3386,16 +3395,18 @@ function renderEnrollmentWizard(box, opts) {
 
     async function start() {
         clear();
-        box.appendChild(_el('h2', 'text-lg font-bold mb-xs', 'Set up two-factor authentication'));
-        box.appendChild(_el('p', 'text-secondary text-sm mb-md',
-            'Your administrator requires a second factor. Scan the QR code with an authenticator app, then enter the code it shows.'));
+        box.appendChild(_el('h2', 'text-lg font-bold mb-xs',
+            changing ? 'Change your authenticator app' : 'Set up two-factor authentication'));
+        box.appendChild(_el('p', 'text-secondary text-sm mb-md', changing
+            ? 'The app you have keeps working until you confirm a code from the new one.'
+            : 'Your administrator requires a second factor. Scan the QR code with an authenticator app, then enter the code it shows.'));
         if (opts.why) box.appendChild(_el('p', 'text-secondary text-sm mb-md sf-set-up-again', opts.why));
         const status = _el('div', 'alert alert-info mt-sm', 'Preparing…'); status.setAttribute('role', 'status');
         box.appendChild(status);
         try {
-            const resp = await send(`${API_BASE}/users/me/second-factor/totp/enroll`, {
+            const resp = await send(`${API_BASE}/users/me/second-factor/totp/${changing ? 'change' : 'enroll'}`, {
                 method: 'POST', headers: { 'Content-Type': 'application/json', ...auth },
-                body: JSON.stringify({ current_password: password })
+                body: JSON.stringify(changing ? {} : { current_password: password })
             });
             if (!resp.ok) {
                 const e = await resp.json().catch(() => ({}));
@@ -3414,6 +3425,7 @@ function renderEnrollmentWizard(box, opts) {
             }
             const d = await resp.json();
             secret = d.secret;
+            change = d.change || null;
             renderQrStep(d);
         } catch (e) {
             status.className = 'alert alert-error mt-sm';
@@ -3429,6 +3441,10 @@ function renderEnrollmentWizard(box, opts) {
         // Why an account that holds passkeys sets a factor up all the same: said on this step too, which is
         // the one the person reads (the step before it is on screen for a moment).
         if (opts.why) box.appendChild(_el('p', 'text-secondary text-sm mb-md sf-set-up-again', opts.why));
+        if (changing) {
+            box.appendChild(_el('p', 'text-secondary text-sm mb-md',
+                'Scan it with the new app, then enter the code that app shows. Until then the app you have keeps working.'));
+        }
         if (d.qr_svg) {
             // Server-rendered SVG shown as a CSP-safe data: image (img-src allows data:). Drawn about 260 px wide on
             // its white quiet zone, never wider than the dialog (components.css, .sf-qr): an address that names the
@@ -3465,15 +3481,16 @@ function renderEnrollmentWizard(box, opts) {
             if (!code) { _sfError(e2, 'Enter the code.'); return; }
             next.disabled = true;
             try {
-                const resp = await fetch(`${API_BASE}/users/me/second-factor/totp/confirm`, {
+                const resp = await fetch(`${API_BASE}/users/me/second-factor/totp/${changing ? 'change/confirm' : 'confirm'}`, {
                     method: 'POST', headers: { 'Content-Type': 'application/json', ...auth },
-                    body: JSON.stringify({ code })
+                    body: JSON.stringify(changing ? { change, code } : { code })
                 });
                 if (!resp.ok) {
                     const e = await resp.json().catch(() => ({}));
                     _sfError(e2, said(e, 'That code is not valid.')); next.disabled = false; return;
                 }
                 const dd = await resp.json();
+                if (changing) { renderChangedStep(); return; }
                 recoveryCodes = dd.recovery_codes || [];
                 renderRecoveryStep();
             } catch (_) { _sfError(e2, 'Could not reach the server.'); next.disabled = false; }
@@ -3481,6 +3498,23 @@ function renderEnrollmentWizard(box, opts) {
         next.addEventListener('click', confirm);
         input.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); confirm(); } });
         input.focus();
+    }
+
+    // The change is made. The recovery codes stay as they were: new ones are offered, not asked for.
+    function renderChangedStep() {
+        clear();
+        const said = _el('p', 'text-sm mb-sm', 'Your authenticator app is changed. Codes from the old one no longer work. '
+            + 'Your recovery codes stay the same; if somebody else may have them, make new ones.');
+        said.id = 'us-2fa-changed'; said.setAttribute('role', 'status');
+        box.appendChild(said);
+        const row = _el('div', 'flex gap-sm');
+        const done = _el('button', 'btn btn-primary btn-sm', 'Done');
+        const codes = _el('button', 'btn btn-secondary btn-sm', 'Make new recovery codes');
+        row.appendChild(done); row.appendChild(codes); box.appendChild(row);
+        const msg = _el('div', 'mt-sm'); box.appendChild(msg);
+        done.addEventListener('click', () => onComplete());
+        codes.addEventListener('click', () => account2FARegenerate(msg));
+        done.focus();
     }
 
     function renderRecoveryStep() {
@@ -9756,11 +9790,25 @@ async function renderAccount2FA() {
             ' recovery code' + (remaining === 1 ? '' : 's') + ' remaining.'));
         const row = _el('div', 'flex gap-sm');
         const regen = _el('button', 'btn btn-secondary btn-sm', 'Regenerate recovery codes');
-        const off = _el('button', 'btn btn-secondary btn-sm', 'Turn off');
-        row.appendChild(regen); row.appendChild(off); body.appendChild(row);
+        row.appendChild(regen);
+        if (st.method === 'totp') {
+            const change = _el('button', 'btn btn-secondary btn-sm', 'Change authenticator app');
+            row.appendChild(change);
+            change.addEventListener('click', () => account2FAChange(body));
+        }
+        body.appendChild(row);
         const msg = _el('div', 'mt-sm'); body.appendChild(msg);
         regen.addEventListener('click', () => account2FARegenerate(msg));
-        off.addEventListener('click', () => account2FADisable(msg, st));
+        if (st.stays_because) {
+            // Turned off it would be refused, after a code was asked for: said here instead.
+            const stays = _el('p', 'text-secondary text-sm mt-sm', st.stays_because);
+            stays.id = 'us-2fa-stays';
+            body.insertBefore(stays, msg);
+        } else {
+            const off = _el('button', 'btn btn-secondary btn-sm', 'Turn off');
+            row.appendChild(off);
+            off.addEventListener('click', () => account2FADisable(msg, st));
+        }
     } else if (passkeys > 0) {
         // A passkey is the account's second factor: the sign-in asks for it. An authenticator app is added beside it
         // where the account has a password to confirm the set-up with; under Your account the server refuses it
@@ -9812,6 +9860,12 @@ function account2FASetup(body) {
     cont.addEventListener('click', go);
     pw.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
     pw.focus();
+}
+
+function account2FAChange(body) {
+    const wiz = _el('div');
+    body.replaceChildren(wiz);
+    renderEnrollmentWizard(wiz, { token: authToken, change: true, onComplete: renderAccount2FA });
 }
 
 // How many usable passkeys the account holds, from GET /users/me/second-factor (0 while passkeys are turned off, and

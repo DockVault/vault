@@ -30,7 +30,7 @@ APP_JS = ROOT / "static" / "js" / "app.js"
 # Your account's two-factor section, as shipped; a name that is not in app.js is left out (and its test fails on what
 # the page does, not on a missing name).
 _SHIPPED = ("_el", "_sfError", "_sfQrLargerPutAway", "_sfQrLarger", "renderAccount2FA", "account2FASetup", "_account2FAPasskeys",
-            "account2FADisable", "renderEnrollmentWizard")
+            "account2FADisable", "account2FAChange", "account2FARegenerate", "renderEnrollmentWizard")
 
 
 def _function(js, name):
@@ -158,7 +158,90 @@ out(seen);
     assert got["none"]["said"] == ["Two-factor authentication is on (authenticator app). 10 recovery codes "
                                    "remaining."], got["none"]
     for seen in got.values():
-        assert seen["buttons"] == ["Regenerate recovery codes", "Turn off"], seen
+        assert seen["buttons"] == ["Regenerate recovery codes", "Change authenticator app", "Turn off"], seen
+
+
+def test_a_factor_that_stays_says_why_in_place_of_the_button_and_only_an_authenticator_app_is_changed():
+    got = page_node(r"""
+const seen = {};
+for (const [name, state] of Object.entries({
+        stays: STATE({ enrolled: true, method: 'totp', status: 'active', recovery_codes_remaining: 9,
+                       stays_because: 'The administration asks for it.' }),
+        email: STATE({ enrolled: true, method: 'email', status: 'active', recovery_codes_remaining: 9 }) })) {
+    answers['GET /users/me/second-factor'] = state;
+    await renderAccount2FA();
+    seen[name] = { said: said(), buttons: buttons() };
+}
+out(seen);
+""")
+    assert got["stays"]["buttons"] == ["Regenerate recovery codes", "Change authenticator app"], got
+    assert got["stays"]["said"][1:] == ["The administration asks for it."], got
+    assert got["email"]["buttons"] == ["Regenerate recovery codes", "Turn off"], got
+
+
+CHANGE_URL = "/users/me/second-factor/totp/change"
+
+
+def test_changing_the_authenticator_app_confirms_it_is_you_then_a_code_of_the_new_one():
+    """The server's change goes back with the code; a code refused keeps the step open with the same change; new
+    recovery codes are offered at the end, not asked for."""
+    got = page_node(r"""
+const ASK = { detail: { second_factor_required: true, action: 'account.authenticator.change',
+                        reason: 'step_up_required', methods: ['totp', 'recovery'] } };
+replies = [[403, ASK], [200, Object.assign({ change: 'sealed-1' }, ENROLL)], [400, { detail: 'That code is not valid.' }],
+           [200, { changed: true, method: 'totp' }]];
+receipts = ['receipt-1'];
+answers['GET /users/me/second-factor'] = STATE({ enrolled: true, method: 'totp', status: 'active',
+                                                 recovery_codes_remaining: 9 });
+answers['POST /users/me/second-factor/recovery/regenerate'] = { recovery_codes: ['new-one'] };
+await renderAccount2FA();
+button('Change authenticator app').click(); await settle();
+const first = said();
+const enter = async (code) => { document.getElementById('sf-enroll-code').value = code; button('Continue').click(); await settle(); };
+await enter('111111');
+const refused = body.querySelectorAll('div').map((d) => d.textContent).filter((t) => t === 'That code is not valid.').length;
+await enter('222222');
+const last = { said: said(), buttons: buttons() };
+const before = asked.map((a) => a.method + ' ' + a.path);
+button('Make new recovery codes').click(); await settle();
+const codes = body.textContent.includes('new-one');
+out({ first, refused, last, sent, stepUps, before, codes });
+""")
+    assert got["stepUps"] == [{"action": "account.authenticator.change", "methods": ["totp", "recovery"]}]
+    assert [(s["url"], s["body"]) for s in got["sent"]] == [
+        (CHANGE_URL, {}), (CHANGE_URL, {}), (CHANGE_URL + "/confirm", {"change": "sealed-1", "code": "111111"}),
+        (CHANGE_URL + "/confirm", {"change": "sealed-1", "code": "222222"})]
+    assert "X-Second-Factor" not in got["sent"][0]["headers"]
+    assert got["sent"][1]["headers"]["X-Second-Factor"] == "receipt-1"
+    assert any("Until then the app you have keeps working" in t for t in got["first"]), got["first"]
+    assert got["refused"] == 1
+    assert got["last"]["buttons"] == ["Done", "Make new recovery codes"], got["last"]
+    assert "Codes from the old one no longer work" in got["last"]["said"][0]
+    assert got["before"] == ["GET /users/me/second-factor"], "new recovery codes were made without being asked for"
+    assert got["codes"] is True
+
+
+def test_a_change_left_or_refused_goes_back_to_the_section_as_it_was():
+    got = page_node(r"""
+answers['GET /users/me/second-factor'] = STATE({ enrolled: true, method: 'totp', status: 'active',
+                                                 recovery_codes_remaining: 9 });
+const back = (text) => body.querySelectorAll('a').find((a) => a.textContent.includes(text));
+const seen = {};
+replies = [[200, Object.assign({ change: 'sealed-1' }, ENROLL)]];
+await renderAccount2FA();
+button('Change authenticator app').click(); await settle();
+back('Keep the app you have').click(); await settle();
+seen.left = buttons();
+replies = [[409, { detail: 'Your account has no authenticator app to change.' }]];
+button('Change authenticator app').click(); await settle();
+seen.refused = body.textContent.includes('Your account has no authenticator app to change.');
+back('Back').click(); await settle();
+seen.after = buttons();
+seen.sent = sent.length;
+out(seen);
+""")
+    section = ["Regenerate recovery codes", "Change authenticator app", "Turn off"]
+    assert got == {"left": section, "refused": True, "after": section, "sent": 2}, got
 
 
 def test_turning_the_authenticator_app_off_says_what_still_confirms_it_is_you():

@@ -87,6 +87,8 @@ ROUTES = {
     "GET /users/me/second-factor": BOTH,
     "POST /users/me/second-factor/recovery/acknowledge": BOTH,
     "POST /users/me/second-factor/recovery/regenerate": BOTH,
+    "POST /users/me/second-factor/totp/change": BOTH,
+    "POST /users/me/second-factor/totp/change/confirm": BOTH,
     "POST /users/me/second-factor/totp/confirm": BOTH,
     "POST /users/me/second-factor/totp/enroll": BOTH,
     "GET /version": BOTH,
