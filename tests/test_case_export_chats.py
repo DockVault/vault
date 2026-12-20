@@ -76,6 +76,29 @@ def test_a_conversation_is_exported_as_json_and_text_and_listed_with_its_hashes(
     assert _rows(db, "case_export_started")[0].details["chats"] == 1
 
 
+def test_a_file_not_opened_says_why_in_its_conversations_two_files_as_the_design_says(db, people, talk, storage, codes):
+    from pathlib import Path
+    from app.core import chat
+    his = _file(db, storage, people.v2, name="his.pdf")             # in otto's vault, which the case does not cover
+    sent = m.ChatAttachment(id=uuid.uuid4(), message_id=talk.said[1].id, holder_id=people.otto.id,
+                            vault_id=his.vault_id, file_id=his.id, size_bytes=5, state="source", position=0)
+    sent.enc_meta = chat.seal(sent.id, json.dumps({"name": "his.pdf", "mime": "application/pdf"}), "meta")
+    db.add(sent)
+    db.commit()
+    _prepared, archive = _export(db, people, talk.case, chats=[talk.conv])
+    names = sorted(n for n in archive.namelist() if n.startswith("chats/"))
+    (said,) = json.loads(archive.read(names[0]))["messages"][1]["files"]
+    assert (said["name"], said["file_id"], said["not_opened"]) == ("his.pdf", None, cca.NOT_OPENED_VAULT)
+    assert f"    file: his.pdf (5 bytes) ({cca.NOT_OPENED_VAULT})\n" in archive.read(names[1]).decode()
+    for listing in ("manifest.json", "manifest.csv"):            # the manifest lists the conversation, not its files
+        assert cca.NOT_OPENED_VAULT not in archive.read(listing).decode()
+    design = " ".join((Path(__file__).resolve().parents[1] / "docs" / "design" / "chat-holds-and-export.md")
+                      .read_text(encoding="utf-8").split())
+    assert ("in an export, the conversation's `.json` and `.txt` say the same, beside the message (the manifest lists "
+            "the conversation, not the files sent in it)") in design
+    assert "manifest say the same" not in design
+
+
 def test_everything_takes_files_and_chats_together_and_files_alone_take_no_chat(db, people, talk, storage, codes):
     _file(db, storage, people.v1)
     prepared, archive = _export(db, people, talk.case, every=True, all_chats=True)

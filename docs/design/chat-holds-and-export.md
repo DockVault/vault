@@ -130,9 +130,10 @@ message. A file sent in it opens in the case's viewer when the case covers a vau
 after it was deleted under a hold: it is found by the id it had when it was sent. Each file is judged by its own dates
 (when it was uploaded and last changed), not the message's: a file uploaded before the case's dates is not opened even
 when the message falls inside them. A file not opened says why: "Not opened: outside the case's dates", "outside the
-folders the case covers" or "not in a vault the case covers"; the export's text and manifest say the same. Choosing a
-room's channels for a case does not open their files: the case opens them only with the room's vaults, and the case's
-picker says so when the channels are chosen without them. A message shows its sender, time and text; one that was edited
+folders the case covers" or "not in a vault the case covers"; in an export, the conversation's `.json` and `.txt` say the
+same, beside the message (the manifest lists the conversation, not the files sent in it). Choosing a room's channels for
+a case does not open their files: the case opens them only with the room's vaults, and the case's picker says so when
+the channels are chosen without them. A message shows its sender, time and text; one that was edited
 shows each earlier text with when it was replaced, and one that was deleted shows what it said and when it went, marked
 as such. An earlier text can be shown only from the moment a hold kept it.
 
@@ -149,8 +150,8 @@ person. The `.txt` is written after the `.json` and stops at the last message th
 while the export runs is never in the text alone: the manifest and the record count what both carry. Both are listed in
 the manifest with their SHA-256, as each file is. In the text a message's own lines are indented, so what someone wrote
 cannot pass for another message. A file sent in a chat is not added by its conversation: it is exported with the files
-of the vault it is in, and both name it by the same id. A file the case does not open is listed with its name, size and
-the reason it was not opened.
+of the vault it is in, and both name it by the same id. A file the case does not open is listed in the conversation's two
+files with its name, size and the reason it was not opened.
 
 Every page written is checked against the case as reading it is: an export stops when the access ends or the conversation
 leaves the case, and is recorded as stopped. Each conversation written, whole or not, is recorded (`case_chat_exported`,
