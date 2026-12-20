@@ -1680,9 +1680,6 @@
     });
     window.addEventListener('dockvault:signed-in', () => { G.config = null; loadConfig().catch(() => {}); });
 
-    // Leaves a call at a sign-out. Returns the leave's request (null with no call), so the sign-out sends its own
-    // once the vault has answered it: sent after, the leave would be refused with the session, and the others would
-    // keep this tab until its place goes silent.
     // How long a group call still links this tab to someone once its last connection with another person went down:
     // a connection being set up again after a network change, someone reloading or joining again.
     const LINK_GRACE_MS = 20000;
@@ -1700,6 +1697,9 @@
         return !!call.lastLinked && Date.now() - call.lastLinked < LINK_GRACE_MS;
     }
 
+    // Leaves a call at a sign-out. Returns the leave's request (null with no call), so the sign-out sends its own
+    // once the vault has answered it: sent after, the leave would be refused with the session, and the others would
+    // keep this tab until its place goes silent.
     function reset() {
         const leaving = G.call ? leave() : null;
         G.cards.clear();
