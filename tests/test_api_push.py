@@ -82,6 +82,7 @@ def test_the_configuration_gives_the_public_key_and_is_never_cached(person):
     key = base64.urlsafe_b64decode(body["key"] + "=" * (-len(body["key"]) % 4))
     assert len(key) == 65 and key[0] == 4
     assert (body["devices"], body["this_device"], body["hide_names"]) == (0, False, False)
+    assert body["call_tag_key"] is None                         # no device of this sign-in yet
     assert "endpoint" not in r.text
 
 
@@ -100,9 +101,15 @@ def test_turning_notices_on_refuses_what_the_rule_refuses_and_keeps_ten_devices(
     assert r.status_code == 400, r.text
     assert _devices(person["id"]) == 0
 
-    assert _ok(c.post("/push/subscriptions", json=good)) == {"devices": 1, "this_device": True, "hide_names": False}
+    given = _ok(c.post("/push/subscriptions", json=good))
+    key = given.pop("call_tag_key")
+    assert given == {"devices": 1, "this_device": True, "hide_names": False}
+    # The key of this browser's call tags, for this sign-in's page alone: 32 bytes, the same on the next read.
+    assert len(base64.urlsafe_b64decode(key + "=" * (-len(key) % 4))) == 32
     assert _ok(c.get("/push/config"))["this_device"] is True
-    assert _ok(_signed_in(person).get("/push/config"))["this_device"] is False
+    assert _ok(c.get("/push/config"))["call_tag_key"] == key
+    elsewhere = _ok(_signed_in(person).get("/push/config"))
+    assert elsewhere["this_device"] is False and elsewhere["call_tag_key"] is None
     assert _ok(c.post("/push/subscriptions", json=good))["devices"] == 1        # the same browser again
     other = admin.create_user(username=unique("pu"))
     try:

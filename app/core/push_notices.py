@@ -49,6 +49,8 @@ No audit row per notice; nothing about a notice is logged but a count of failure
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import queue
 import re
 import threading
@@ -109,8 +111,10 @@ DECLINED = "declined"
 KINDS = (MESSAGE, RING, MISSED, GROUP_STARTED, GROUP_MISSED, ANSWERED, DECLINED)
 # The notices of a call (a missed call's, an answer's elsewhere, replace its ring under the call's tag).
 CALL_NOTICE_KINDS = frozenset({RING, MISSED, GROUP_STARTED, GROUP_MISSED, ANSWERED, DECLINED})
-# The tags of the notices a device whose sign-in has ended is sent (notice): one for calls, one for messages.
-ENDED_CALL_TAG = "ended-call"
+# The tags of the notices a device whose sign-in has ended is sent (notice): for a call's, ENDED_CALL_PREFIX and 16
+# hex characters keyed by the vault, that device and that call (ended_call_tag), so one call's notices replace each
+# other there and never another call's; for every message's, one tag.
+ENDED_CALL_PREFIX = "ended-call-"
 ENDED_CHAT_TAG = "ended-chat"
 # What a device whose sign-in has ended is told: no name, no group, no room, no kind of call, whatever the person chose.
 ENDED_WORDS = {MESSAGE: "New message", RING: "Incoming call", MISSED: "Missed call", GROUP_MISSED: "Missed group call",
@@ -371,6 +375,16 @@ def state(db, user, endpoint=None, *, session_id=None) -> dict:
             "hide_names": str(user.id) in hiding_names(db, [user.id])}
 
 
+def device_of_session(db, user, session_id):
+    """The id of ``user``'s device given in the sign-in ``session_id`` (the newest, if more than one); None."""
+    if session_id is None:
+        return None
+    PS = _model()
+    row = (db.query(PS.id).filter(PS.user_id == user.id, PS.session_id == session_id)
+           .order_by(PS.created_at.desc(), PS.id.desc()).first())
+    return row[0] if row is not None else None
+
+
 def sweep_while_off(db) -> int:
     """While the switch is off, every permission goes. Commits what it deletes."""
     if push_settings.enabled():
@@ -522,17 +536,52 @@ def wording(kind: str, *, room: bool, group: bool, name: Optional[str], brand: s
     return title, body
 
 
+def call_tag_key(device_id, encryption_key: Optional[str] = None) -> bytes:
+    """The key of one device's call tags (ended_call_tag): HMAC-SHA256 of the device's id under the vault's tag key
+    (web_push.derive_tag_key)."""
+    return hmac.new(web_push.derive_tag_key(encryption_key), str(device_id).encode("utf-8"), hashlib.sha256).digest()
+
+
+def tag_of_call(key: bytes, call_id) -> str:
+    """A call's tag on the device whose key is ``key`` (call_tag_key): ENDED_CALL_PREFIX and the first 16 hex
+    characters of HMAC-SHA256 of the call's id. The page of that device makes the same (static/js/push.js)."""
+    return ENDED_CALL_PREFIX + hmac.new(key, str(call_id).encode("utf-8"), hashlib.sha256).hexdigest()[:16]
+
+
+def ended_call_tag(device_id, call_id) -> str:
+    """The tag of ``call_id``'s notices to the device ``device_id`` once its sign-in has ended. It names no call: it
+    tells the device nothing its screen does not already show, and links nothing across devices (another device's
+    tag of the same call differs)."""
+    return tag_of_call(call_tag_key(device_id), call_id)
+
+
+def page_call_tag_key(device_id) -> Optional[str]:
+    """The key of ``device_id``'s call tags, base64url, for the page of that device's own sign-in (GET /push/config,
+    POST /push/subscriptions): it closes with it the ring of a call it took that was shown while the sign-in had
+    ended (static/js/push.js closeCall). None without the vault's key."""
+    try:
+        return web_push.b64url(call_tag_key(device_id))
+    except web_push.PushRuleError:
+        return None
+
+
 def notice(kind: str, *, conversation_id: str, call_id: Optional[str], room: bool, group: bool, name: Optional[str],
-           brand: str, video: bool = False, ended: bool = False) -> dict:
+           brand: str, video: bool = False, ended: bool = False, device_id=None) -> dict:
     """The notice the service worker shows (static/js/download-sw.js): its title, its words, the tag that replaces
     an earlier notice of the same conversation or call, and the address it opens. A secure room's names nothing and
-    opens the front page; so does one to a device whose sign-in has ended (``ended``), where the vault asks to sign
-    in. Such a device is told no conversation and no call either: one tag for every call's notice (a missed call
-    still replaces its ring, an answer elsewhere quietly too) and one for every message's, so its messages collapse
+    opens the front page; so does one to a device whose sign-in has ended (``ended``; the device is ``device_id``),
+    where the vault asks to sign in. Such a device is told no conversation and no call either: a call's notices carry
+    a tag of that device and that call (ended_call_tag; a missed call still replaces its ring, an answer elsewhere
+    quietly too, and another call's notices replace neither), and every message's one tag, so its messages collapse
     into one "New message"."""
     title, body = wording(kind, room=room, group=group, name=name, brand=brand, video=video, ended=ended)
     if ended:
-        tag = ENDED_CALL_TAG if kind in CALL_NOTICE_KINDS else ENDED_CHAT_TAG
+        if kind in CALL_NOTICE_KINDS:
+            if device_id is None:
+                raise ValueError("a call's notice to a device whose sign-in has ended is made for that device")
+            tag = ended_call_tag(device_id, call_id or conversation_id)
+        else:
+            tag = ENDED_CHAT_TAG
         url = "/"
     elif room:
         tag = "room-call" if kind in (MISSED, GROUP_MISSED) else "room-message"
@@ -738,14 +787,17 @@ def _planned(db, job: Job, conv, room: bool, devices: list, allowances: dict) ->
         return web_push.notice_bytes(notice(job.kind, conversation_id=str(conv.id), call_id=job.call_id, room=room,
                                             group=group, brand=brand, video=job.video, **how))
 
-    # A device whose sign-in has ended gets the fewest words whatever the person chose (wording); one whose sign-in
-    # lives, the person's choice of names.
-    bodies = {"named": shown(name=name), "hidden": shown(name=None), "ended": shown(name=None, ended=True)}
+    # A device whose sign-in has ended gets the fewest words whatever the person chose (wording), a call's under a
+    # tag of its own (notice); one whose sign-in lives, the person's choice of names.
+    bodies = {"named": shown(name=name), "hidden": shown(name=None)}
+    every_ended = None if job.kind in CALL_NOTICE_KINDS else shown(name=None, ended=True)
     ttl, urgency = _ttl_and_urgency(job.kind)
-    sends = [_Send(str(d.user_id), d.id, _host(d.endpoint), web_push.Subscription(d.endpoint, d.p256dh, d.auth),
-                   bodies["ended" if not alive else "hidden" if str(d.user_id) in hidden else "named"],
-                   bodies["ended"])
-             for d, alive in devices]
+    sends = []
+    for d, alive in devices:
+        ended = every_ended if every_ended is not None else shown(name=None, ended=True, device_id=d.id)
+        body = ended if not alive else bodies["hidden" if str(d.user_id) in hidden else "named"]
+        sends.append(_Send(str(d.user_id), d.id, _host(d.endpoint),
+                           web_push.Subscription(d.endpoint, d.p256dh, d.auth), body, ended))
     return _Plan(sends, ttl, urgency, allowances)
 
 

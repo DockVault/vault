@@ -36,6 +36,11 @@ const CID = process.argv[3];
 const b64url = (bytes) => Buffer.from(bytes).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const KEY = b64url(Buffer.concat([Buffer.from([4]), Buffer.alloc(64, 7)]));
 const OTHER_KEY = b64url(Buffer.concat([Buffer.from([4]), Buffer.alloc(64, 9)]));
+// The key of this device's call tags the server gives the page (the bytes 0 to 31), and the tags it makes, by hand:
+// "ended-call-" and the first 16 hex characters of HMAC-SHA256 of the call's id under it.
+const CALL_TAG_KEY = 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8';
+const C1_TAG = 'ended-call-6bfa1bc231b634e3';
+const C2_TAG = 'ended-call-533abff5db22b5cb';
 const tick = () => new Promise((r) => setTimeout(r, 20));
 
 function page({ owner = null, sub = null, user = 'u1', permission = 'granted', hang = false } = {}) {
@@ -56,8 +61,9 @@ function page({ owner = null, sub = null, user = 'u1', permission = 'granted', h
     if (sub) { state.sub = subscription(sub.endpoint, sub.key); state.registered = true; }
     const shown = [1, 2].map((n) => ({ close: () => { log.push(['close', n]); } }));
     const calling = [['call-c1', true, 'ring'], ['call-c1', false, 'missed'], ['call-c2', true, 'other ring'],
-                     ['chat-c1', false, 'message'], ['ended-call', true, 'nameless ring'],
-                     ['ended-call', false, 'nameless missed'], ['ended-chat', false, 'nameless message']]
+                     ['chat-c1', false, 'message'], [C1_TAG, true, 'nameless ring'],
+                     [C1_TAG, false, 'nameless missed'], [C2_TAG, true, 'other nameless ring'],
+                     ['ended-chat', false, 'nameless message']]
         .map(([tag, ring, what]) => ({ tag, data: { url: '/', ring }, close: () => { log.push(['close', what]); } }));
     const reg = {
         getNotifications: async (o) => {
@@ -74,15 +80,17 @@ function page({ owner = null, sub = null, user = 'u1', permission = 'granted', h
         },
     };
     const answers = {
-        '/push/config': { available: true, key: KEY, devices: 1, this_device: true, hide_names: false, here_every: 30 },
-        '/push/subscriptions': { devices: 1, this_device: true, hide_names: false },
+        '/push/config': { available: true, key: KEY, devices: 1, this_device: true, hide_names: false, here_every: 30,
+                          call_tag_key: CALL_TAG_KEY },
+        '/push/subscriptions': { devices: 1, this_device: true, hide_names: false, call_tag_key: CALL_TAG_KEY },
         '/push/unsubscribe': { devices: 0, this_device: false, hide_names: false },
         '/push/here': { ok: true },
     };
     const ctx = {
         console, Promise, Date, Math, JSON, Uint8Array, ArrayBuffer, String, Number, Object, Error,
         atob, btoa, setTimeout, clearTimeout, setInterval, clearInterval,
-        crypto: { getRandomValues: (a) => { a.fill(1); return a; } },
+        crypto: { getRandomValues: (a) => { a.fill(1); return a; }, subtle: require('crypto').webcrypto.subtle },
+        TextEncoder,
         isSecureContext: true,
         PushManager: function PushManager() {},
         Notification: { permission: 'default', requestPermission: async () => { log.push(['permission']); return permission; } },
@@ -161,9 +169,13 @@ const out = {};
 
     {
         const q = page({ owner: 'u1', sub: { endpoint: OLD, key: KEY } });
+        await q.Push.closeCall('c1');               // before the sign-in gave the page its key
+        const before = calls(q.log, 'close').map((e) => e[1]);
+        await q.Push.start();
+        q.log.length = 0;
         await q.Push.closeCall('c1');
         await q.Push.closeCall('');
-        out.close_call = calls(q.log, 'close').map((e) => e[1]);
+        out.close_call = { before, after: calls(q.log, 'close').map((e) => e[1]) };
     }
 
     let p = page({ owner: null });
@@ -335,9 +347,11 @@ def test_a_click_on_a_notice_opens_only_a_conversation_of_the_vault(seen):
 
 def test_a_page_that_takes_a_call_closes_only_that_calls_ringing_notice(seen):
     """The page answered, declined or joined a call, or learnt it no longer rings: of the notices the browser shows,
-    only that call's ringing one closes; its missed call's notice, another call's ring and a message stay. A ring
-    shown while the sign-in had ended names no call: it closes too, and a nameless missed call or message stays."""
-    assert seen["close_call"] == ["ring", "nameless ring"]
+    only that call's ringing one closes; its missed call's notice, another call's ring and a message stay. A ring of
+    that call shown while the sign-in had ended names no call: its tag is made of this device and the call, under the
+    key the server gives the page, and the page makes the same one, so it closes too; another call's nameless ring,
+    and a nameless missed call or message, stay. Before the page has its key, only the call's own ring closes."""
+    assert seen["close_call"] == {"before": ["ring"], "after": ["ring", "nameless ring"]}
     for name in ("calls.js", "group_calls.js"):
         source = (ROOT / "static" / "js" / name).read_text(encoding="utf-8")
         assert "window.Push.closeCall(id)" in source, name

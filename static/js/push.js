@@ -25,8 +25,9 @@
     const OWNER_KEY = 'dockvault.push.owner';
     const SAY_AGAIN_MS = 2000;
     const CHAT_LINK = /^\/#chat=([0-9a-f-]{36})$/i;
-    // The tag of every call's notice to a device whose sign-in had ended (app/core/push_notices.py).
-    const ENDED_CALL_TAG = 'ended-call';
+    // The start of the tag of a call's notices to a device whose sign-in had ended (app/core/push_notices.py
+    // ended_call_tag); 16 hex characters of a keyed hash of this device and that call follow it.
+    const ENDED_CALL_PREFIX = 'ended-call-';
 
     const P = {
         config: null,        // GET /push/config for this sign-in
@@ -133,18 +134,37 @@
         } catch (_) { /* nothing shown, or nothing that can be closed */ }
     }
 
+    // The tag a call's notices carried on this device while its sign-in had ended: ENDED_CALL_PREFIX and the first
+    // 16 hex characters of HMAC-SHA256 of the call's id, under the key of this device's call tags, which the server
+    // gives this page alone (call_tag_key: GET /push/config, POST /push/subscriptions). Null without the key, or
+    // where the browser cannot make it.
+    async function endedCallTag(id) {
+        const key = P.config && P.config.call_tag_key;
+        const subtle = typeof crypto !== 'undefined' && crypto && crypto.subtle;
+        if (typeof key !== 'string' || !key || !subtle || typeof TextEncoder !== 'function') return null;
+        try {
+            const hmac = await subtle.importKey('raw', keyBytes(key), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+            const mac = new Uint8Array(await subtle.sign('HMAC', hmac, new TextEncoder().encode(String(id))));
+            let hex = '';
+            for (let i = 0; i < 8; i += 1) hex += mac[i].toString(16).padStart(2, '0');
+            return ENDED_CALL_PREFIX + hex;
+        } catch (_) { return null; }
+    }
+
     // The ringing notice of one call (an incoming call, a group call's start: tag call-<id>), closed: the page
     // answered, declined or joined that call, or learnt that it no longer rings (static/js/calls.js,
     // static/js/group_calls.js). A device that showed the ring and took the call in the page does not keep saying it
-    // rings. A missed call's notice, under the same tag, stays. A ring shown while this browser's sign-in had ended
-    // names no call (tag ended-call, one for every call): it is closed too, as the call the page took is the one
-    // that rang last.
+    // rings. A missed call's notice, under the same tag, stays. A ring of the same call shown while this browser's
+    // sign-in had ended names no call (endedCallTag): it is closed too; another call's stays.
     async function closeCall(id) {
         if (!id || typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
         try {
             const reg = await navigator.serviceWorker.getRegistration('/');
             if (!reg || typeof reg.getNotifications !== 'function') return;
-            for (const tag of ['call-' + id, ENDED_CALL_TAG]) {
+            const tags = ['call-' + id];
+            const ended = await endedCallTag(id);
+            if (ended) tags.push(ended);
+            for (const tag of tags) {
                 const shown = await reg.getNotifications({ tag });
                 (shown || []).forEach((n) => {
                     if (n.tag === tag && n.data && n.data.ring === true) {

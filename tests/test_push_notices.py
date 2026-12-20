@@ -611,9 +611,14 @@ def test_after_its_token_ends_a_device_gets_notices_without_names_until_the_rene
         ("message", BRAND, "New message", "/"), ("message", BRAND, "New message", "/"),
         ("ring", BRAND, "Incoming call", "/"), ("missed", BRAND, "Missed call", "/"),
         ("group_started", BRAND, "Group call started", "/"), ("group_missed", BRAND, "Missed group call", "/")]
-    # No conversation and no call either: one tag for every call (a missed call replaces its ring), one for every
-    # message (they collapse into one), and no id anywhere in what the device is sent.
-    assert [n["tag"] for n in shown] == ["ended-chat"] * 2 + ["ended-call"] * 4
+    # No conversation and no call either: one tag for every message (they collapse into one), a tag of this device
+    # and each call for a call's (a missed call replaces its ring, another call's neither), and no id anywhere in
+    # what the device is sent.
+    (device,) = _rows(w, "push_subscriptions", user_id=w.bob)
+    tags = [n["tag"] for n in shown]
+    assert tags[:2] == ["ended-chat"] * 2
+    assert tags[2] == tags[3] == pn.ended_call_tag(device["id"], call)
+    assert len(set(tags[2:])) == 3 and all(re.fullmatch(r"ended-call-[0-9a-f]{16}", t) for t in tags[2:])
     assert shown[2]["ring"] is True and shown[3]["ring"] is False
     for n in shown:
         assert not re.search(r"[0-9a-f]{8}-[0-9a-f]{4}-", json.dumps(n)), n
@@ -704,6 +709,34 @@ def test_a_long_fan_out_reads_its_devices_again_so_a_sign_out_meanwhile_is_not_s
     assert _to(w, signed_out) == []
     assert [(n["title"], n["body"], n["url"]) for n in _to(w, ended)] == [(BRAND, "New message", "/")]
     assert len(w.sent) == 2
+
+
+def test_a_calls_notices_to_a_device_whose_sign_in_ended_carry_a_tag_of_that_device_and_that_call(push):
+    """Two devices whose sign-ins have ended, two calls. On each device one call's ring and missed call share a tag
+    (the missed call replaces the ring) and the other call's carry another, so a later call never replaces an
+    earlier one's ring or missed call. The same call's tag differs on the two devices, so nothing in them links one
+    device to the other. The page of a device's own sign-in, given that device's key, makes the same tag
+    (static/js/push.js closeCall; the page's side is checked against the same known answer in test_push_page)."""
+    w = push
+    gone = datetime.utcnow() - timedelta(minutes=1)
+    phones = [_device(w, w.bob, until=gone)[0] for _ in range(2)]
+    calls_ = [str(uuid.uuid4()) for _ in range(2)]
+    for call in calls_:
+        _deliver(w, pn.Job(pn.RING, str(w.cid), str(w.ada), (str(w.bob),), call_id=call))
+        _deliver(w, pn.Job(pn.MISSED, str(w.cid), str(w.ada), (str(w.bob),), call_id=call))
+    ids = {r["endpoint"]: r["id"] for r in _rows(w, "push_subscriptions", user_id=w.bob)}
+    seen = {}
+    for phone in phones:
+        shown = _to(w, phone)
+        assert [(n["kind"], n["title"]) for n in shown] == [("ring", BRAND), ("missed", BRAND)] * 2
+        tags = [n["tag"] for n in shown]
+        assert tags[0] == tags[1] != tags[2] == tags[3]
+        key = wp.b64url_decode(pn.page_call_tag_key(ids[phone.endpoint]))
+        assert tags == [pn.tag_of_call(key, call) for call in calls_ for _ in range(2)]
+        seen[phone.endpoint] = set(tags)
+    assert not seen[phones[0].endpoint] & seen[phones[1].endpoint]
+    # The known answer the page's own test holds too: the bytes 0 to 31 as the key, "c1" as the call.
+    assert pn.tag_of_call(bytes(range(32)), "c1") == "ended-call-6bfa1bc231b634e3"
 
 
 def test_a_device_whose_token_ends_before_the_next_read_gets_no_name(push):

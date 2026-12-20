@@ -131,7 +131,11 @@ def push_config(request: Request, current_user: User = Depends(get_current_user)
         out["kept_for"] = push_notices.kept_words(_renewal_limit(db))
         # "This device": the browser of this sign-in, whose push address the page never has to send to be known.
         row = _session_row(db, current_user, _token_payload(request))
-        out.update(push_notices.state(db, current_user, session_id=row.id if row is not None else None))
+        session_id = row.id if row is not None else None
+        out.update(push_notices.state(db, current_user, session_id=session_id))
+        # The key of this browser's call tags, for its own page alone (push_notices.page_call_tag_key).
+        device = push_notices.device_of_session(db, current_user, session_id)
+        out["call_tag_key"] = push_notices.page_call_tag_key(device) if device is not None else None
     return JSONResponse(out, headers={"Cache-Control": "no-store"})
 
 
@@ -151,17 +155,21 @@ def push_subscribe(body: SubscriptionIn, request: Request, current_user: User = 
     known = db.query(PushSubscription.id).filter(PushSubscription.user_id == current_user.id,
                                                  PushSubscription.endpoint == body.endpoint).first()
     try:
-        push_notices.subscribe(db, current_user, row, endpoint=body.endpoint, p256dh=body.keys.p256dh,
-                               auth=body.keys.auth,
-                               second_factor=bool(getattr(current_user, "_mfa_at", None)), until=until,
-                               kept_until=kept_until)
+        device = push_notices.subscribe(db, current_user, row, endpoint=body.endpoint, p256dh=body.keys.p256dh,
+                                        auth=body.keys.auth,
+                                        second_factor=bool(getattr(current_user, "_mfa_at", None)), until=until,
+                                        kept_until=kept_until)
     except push_notices.PushError as exc:
         db.rollback()
         raise HTTPException(status_code=exc.status, detail=exc.detail)
+    device_id = device.id
     db.commit()
     if known is None:
         _audit(db, request, current_user, ADDED_ACTION)
-    return push_notices.state(db, current_user, body.endpoint)
+    out = push_notices.state(db, current_user, body.endpoint)
+    # The key of this browser's call tags, for its own page alone (push_notices.page_call_tag_key).
+    out["call_tag_key"] = push_notices.page_call_tag_key(device_id)
+    return out
 
 
 @router.post("/push/unsubscribe")

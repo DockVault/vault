@@ -92,8 +92,14 @@ const out = {};
                                 tag: 'call-' + CID, url: '/#chat=' + CID, ring: false });
     out.room = await push({ v: 1, kind: 'missed', title: 'Team Vault', body: 'Missed call in a secure room',
                             tag: 'room-call', url: '/', ring: false });
-    out.ended_ring = await push({ v: 1, kind: 'ring', title: 'Team Vault', body: 'Incoming call', tag: 'ended-call',
-                                  url: '/', ring: true });
+    out.ended_ring = await push({ v: 1, kind: 'ring', title: 'Team Vault', body: 'Incoming call',
+                                  tag: 'ended-call-0123456789abcdef', url: '/', ring: true });
+    out.ended_tags = [];
+    for (const tag of ['ended-call', 'ended-call-', 'ended-call-0123456789ABCDEF', 'ended-call-0123456789abcde',
+                       'ended-call-0123456789abcdef0', 'ended-call-' + CID]) {
+        out.ended_tags.push((await push({ v: 1, kind: 'missed', title: 'Team Vault', body: 'Missed call', tag,
+                                          url: '/', ring: false })).options.tag);
+    }
     out.ended_message = await push({ v: 1, kind: 'message', title: 'Team Vault', body: 'New message',
                                      tag: 'ended-chat', url: '/', ring: false });
     out.empty = await push(undefined);
@@ -154,12 +160,14 @@ def test_a_ring_answered_or_declined_elsewhere_replaces_its_notice_without_a_sou
                                     "renotify": False, "requireInteraction": False, "silent": True}
 
 
-def test_a_notice_to_a_device_whose_sign_in_ended_keeps_its_one_tag_for_calls_and_one_for_messages(seen):
-    """It names no conversation and no call: every call's notice shares one tag (a missed call still replaces its
-    ring), every message's another (they collapse into one)."""
-    assert _options(seen["ended_ring"]) == {"body": "Incoming call", "tag": "ended-call",
+def test_a_notice_to_a_device_whose_sign_in_ended_keeps_a_tag_for_each_call_and_one_for_messages(seen):
+    """It names no conversation and no call: a call's notices carry ended-call- and 16 hex characters of their own
+    (a missed call still replaces its ring, another call's replace neither), every message's one tag (they collapse
+    into one). A tag of any other shape is shown under the general one."""
+    assert _options(seen["ended_ring"]) == {"body": "Incoming call", "tag": "ended-call-0123456789abcdef",
                                             "data": {"url": "/", "ring": True},
                                             "renotify": True, "requireInteraction": True, "silent": False}
+    assert seen["ended_tags"] == ["notice"] * 6
     assert _options(seen["ended_message"]) == {"body": "New message", "tag": "ended-chat",
                                                "data": {"url": "/", "ring": False},
                                                "renotify": False, "requireInteraction": False, "silent": False}

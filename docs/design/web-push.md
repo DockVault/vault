@@ -115,18 +115,24 @@ P-256: a name (or the vault's name, where the person hides names or the device's
 words, and, in every notice but a secure room's and one to a device whose sign-in has ended, the ids of the
 conversation and of the call (its tag and the address it opens), which link the notices of one conversation or one
 call across the browsers that got them; never what was written. A notice to a device whose sign-in has ended carries
-only its kind (`kind`, `ring`), the vault's name, the fewest words, the address `/` and one tag for every call's
-notice (`ended-call`: a missed call, or an answer or a decline elsewhere, still replaces the ring) or for every
-message's (`ended-chat`: they collapse into one "New message"); the page that takes a call closes a ringing
-`ended-call` notice as it closes the call's own (static/js/push.js closeCall). The push service itself already knows which vault sends to which browser (the VAPID key and the
-endpoints).
+only its kind (`kind`, `ring`), the vault's name, the fewest words, the address `/` and a tag that names nothing:
+one for every message's (`ended-chat`: they collapse into one "New message"), and for a call's `ended-call-` and 16
+hex characters of HMAC-SHA256 of the call's id under a key of that device (HMAC-SHA256 of the device's id under the
+tag key, below; the suite `dv-mac-push-call-tag-v1`). On that device a call's missed call, or an answer or a decline
+elsewhere, still replaces its ring, and another call's notices replace neither; the same call's tag differs on every
+device, so nothing in them links one device to another, and it tells the device nothing its screen does not show.
+The page of that device's own sign-in is given the device's key (`call_tag_key`, in GET /push/config and POST
+/push/subscriptions, kept in the page's memory only) and makes the same tag, so the page that takes a call closes
+that call's nameless ring as it closes its own (static/js/push.js closeCall). The push service itself already knows
+which vault sends to which browser (the VAPID key and the endpoints).
 
 **The sending key.** Derived from `ENCRYPTION_KEY` with HKDF-SHA256 under a label of its own ("dockvault web push vapid
 v1"): no new setting and nothing new to back up. It is in every backup of `.env` (`dockvault.py backup` keeps `.env`,
 restore puts it back), so a restore keeps every device's subscription working. A deployment that changed
 `ENCRYPTION_KEY` (never supported on data) stops every device's notices: at the person's next sign-in the page sees a
 subscription made for another key and only turns it off, and each person turns notices on again. The private key is
-never written anywhere or logged.
+never written anywhere or logged. The tag key of a call's notices to a device whose sign-in has ended is derived the
+same way, 32 bytes under its own label ("dockvault web push call tag v1"), and nothing else is made with it.
 
 **Where a notice may go** (the rule, before storing and again at every send):
 

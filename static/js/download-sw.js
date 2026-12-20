@@ -165,13 +165,13 @@ self.addEventListener('fetch', event => {
  *
  * A notice carries only what it shows: a title (who wrote or called, or the vault's name), a few words ("New
  * message", "Missed call"), a tag that replaces the earlier notice of the same conversation or call (on a device
- * whose sign-in has ended, the same tag for every call, ended-call, and for every message, ended-chat), and the
- * address it opens, a path of this origin. Anything else in it is ignored; a notice that cannot be read is shown
+ * whose sign-in has ended, ended-call- and 16 hex characters for each call, which name none, and ended-chat for
+ * every message), and the address it opens, a path of this origin. Anything else in it is ignored; a notice that cannot be read is shown
  * in general words, as a browser requires every push to show one.
  */
 const NOTICE_ICON = '/static/assets/logo-small.png';
 const NOTICE_KINDS = new Set(['message', 'ring', 'missed', 'group_started', 'group_missed', 'answered', 'declined']);
-const NOTICE_TAG = /^(?:(?:chat|call)-[0-9a-f-]{36}|room-(?:message|call)|ended-(?:chat|call))$/;
+const NOTICE_TAG = /^(?:(?:chat|call)-[0-9a-f-]{36}|room-(?:message|call)|ended-chat|ended-call-[0-9a-f]{16})$/;
 const NOTICE_URL = /^\/(?:#chat=[0-9a-f-]{36})?$/;
 
 function noticeText(value, most) {

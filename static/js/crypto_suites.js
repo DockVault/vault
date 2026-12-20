@@ -954,6 +954,13 @@ const CryptoSuites = (() => {
       "source": ["app/core/vault_unlock_receipts.py"]
     },
     {
+      "id": "0x0908", "name": "dv-mac-push-call-tag-v1", "kind": "keyed-hash", "status": "preferred",
+      "summary": "The tag of a call's notices to a device whose sign-in has ended: 16 hex characters of HMAC-SHA256 of the call's id, under that device's key, HMAC-SHA256 of its id under a key derived from the deployment key by HKDF-SHA256. One call's notices replace each other on that device and never another call's; the tag names no call, and differs on every device. The page of that device's own sign-in is given its key, to close the ring of a call it took.",
+      "components": [{"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "mac", "alg": "HMAC-SHA256", "spec": "RFC 2104"}],
+      "params": {"hkdf_info": "dockvault web push call tag v1", "tag_prefix": "ended-call-", "tag_hex": 16},
+      "source": ["app/core/web_push.py", "app/core/push_notices.py", "static/js/push.js"]
+    },
+    {
       "id": "0x0911", "name": "dv-digest-content-sha256", "kind": "digest", "status": "preferred",
       "summary": "SHA-256 of a file's plaintext, which the server checks after it decrypts a file.",
       "components": [{"role": "hash", "alg": "SHA-256", "spec": "FIPS 180-4"}],

@@ -71,6 +71,7 @@ MAX_NOTICE_BYTES = RECORD_CONTENT - 1
 VAPID_SECONDS = 12 * 3600
 USER_AGENT = "DockVault"
 _KEY_LABEL = b"dockvault web push vapid v1"
+_TAG_KEY_LABEL = b"dockvault web push call tag v1"
 _HOST = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+\Z")
 _B64URL = re.compile(r"[A-Za-z0-9_-]+={0,2}\Z")
 # The urgencies RFC 8030 names.
@@ -126,6 +127,16 @@ def derive_private_key(encryption_key: Optional[str] = None) -> ec.EllipticCurve
     order = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
     scalar = int.from_bytes(okm, "big") % (order - 1) + 1
     return ec.derive_private_key(scalar, ec.SECP256R1())
+
+
+def derive_tag_key(encryption_key: Optional[str] = None) -> bytes:
+    """The key the tags of a call's notices to a device whose sign-in has ended are made under (app/core/
+    push_notices.py call_tag_key): HKDF-SHA256 of ENCRYPTION_KEY's UTF-8 text with a label of its own, 32 bytes.
+    Nothing else is made with it."""
+    secret = (encryption_key if encryption_key is not None else _encryption_key()).encode("utf-8")
+    if not secret:
+        raise PushRuleError("no ENCRYPTION_KEY")
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=_TAG_KEY_LABEL).derive(secret)
 
 
 def public_key_bytes(private_key: ec.EllipticCurvePrivateKey) -> bytes:
