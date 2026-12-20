@@ -8,11 +8,14 @@ are taken in turn (the turn of holds and deletions), each order forced:
     stands and the vault is gone;
   * someone held while in the room who leaves it keeps it kept for that case: a hold placed first and not yet
     committed is waited for by the leaving, which then records the stay; a leaving that went first is waited for by
-    the placement, and the room, which the person had left before the hold, is not kept.
+    the placement, and the room, which the person had left before the hold, is not kept;
+  * someone held who joins a room or makes one while the hold is being placed waits for the turn of holds before they
+    take the turn of who is in which conversation, which the placement takes second: neither ends the other.
 
 Run: `pytest tests/test_a_hold_keeps_a_whole_room_pg.py`.
 """
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -137,6 +140,49 @@ def test_a_leaving_that_went_first_is_waited_for_and_the_room_is_not_kept_for_a_
     assert _one(w, "SELECT count(*) FROM legal_hold_vaults WHERE released_at IS NULL") == 1
     _deleting(w, "vault").done()
     assert _one(w, "SELECT count(*) FROM vaults WHERE id = :r", r=w.rvault) == 0
+
+
+@pytest.mark.parametrize("step", ["added", "makes a room", "takes an invitation"])
+def test_joining_a_room_while_a_hold_on_the_person_is_placed_waits_and_neither_ends_the_other(held, monkeypatch, step):
+    """The placement has the turn of holds and not yet the turn of who is in which conversation. Otto, whose chats it
+    holds, is added to the room, makes one, or takes an invitation to it at that moment: the step waits with nothing
+    the placement still needs, both are done, and the room is tied to the case."""
+    from app.core import legal_holds
+    w = held
+    reached, go = threading.Event(), threading.Event()
+    real = legal_holds.tie_rooms_of
+
+    def tie(db, case, **kw):
+        reached.set()
+        assert go.wait(60)
+        return real(db, case, **kw)
+    monkeypatch.setattr(legal_holds, "tie_rooms_of", tie)
+    monkeypatch.setattr(R, "creation_refusal", lambda db, me: None)
+    if step == "takes an invitation":                                # which only someone from outside takes
+        monkeypatch.setattr(R, "is_external", lambda user: user.id == w.otto)
+        monkeypatch.setattr(R, "qualifies", lambda db, room_id, user: True)
+        monkeypatch.setattr(R, "_seats_left", lambda db, room, **kw: None)
+
+    def joins():
+        with w.factory() as db:
+            if step == "added":
+                R.add_member(db, _me(db, w.ada), w.rid, w.otto)
+                return w.rid
+            if step == "takes an invitation":
+                R._join(db, SimpleNamespace(room_id=w.rid, created_by=w.ada, room_role=R.MEMBER), _me(db, w.otto))
+                db.commit()
+                return w.rid
+            return R.create(db, _me(db, w.otto), "Project Juno").id
+    placing = _Run(lambda: _approve(w, [{"kind": "person_chats", "target_id": str(w.otto)}]))
+    assert reached.wait(30)
+    joining = _Run(joins)
+    _waits(joining)
+    go.set()
+    case = placing.done()
+    room = joining.done()
+    assert _rows(w, "SELECT case_id, user_id FROM compliance_case_rooms WHERE room_id = :r", r=room) == [(case, w.otto)]
+    assert _one(w, "SELECT count(*) FROM compliance_case_chats WHERE case_id = :c AND through_id = :u", c=case,
+                u=w.otto) >= 1
 
 
 def test_files_someone_held_deletes_one_by_one_from_the_rooms_vaults_are_kept_with_their_bytes(held):

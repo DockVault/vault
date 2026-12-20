@@ -488,9 +488,9 @@ def create(db, me, name):
     db.flush()
     db.add(RoomMember(room_id=room.id, user_id=me.id, room_role=ADMIN, invited_by=None))
     db.flush()
+    _tie_if_held(db, room.id, me.id)
     _make_general(db, room, me)
     _sync(db, room.id, me.id)
-    _tie_if_held(db, room.id, me.id)
     db.commit()
     return room
 
@@ -653,8 +653,8 @@ def add_member(db, me, room_id, user_id, *, role: str = MEMBER):
                         side=domain_of(target.email) if outside else None)
     db.add(member)
     db.flush()
-    _sync(db, room.id, target.id)
     _tie_if_held(db, room.id, target.id)
+    _sync(db, room.id, target.id)
     _general_line(db, room.id, me, "added", [target.id])
     db.commit()
     return member
@@ -803,7 +803,9 @@ def _keep_for_their_cases(db, room_id, user_id) -> None:
 def _tie_if_held(db, room_id, user_id) -> None:
     """Someone a hold keeps who joins a room ties it to their cases (legal_holds.tie_room): the room is kept for them
     and its vaults held, as for a room they were in when the hold was placed. Under the turn of holds and deletions,
-    shared (custodian_keeping takes it), to the commit."""
+    shared (custodian_keeping takes it), to the commit. Asked before the person's seats in the channels are written
+    (_sync): a seat takes the turn of who is in which conversation (app/core/kept_chats.py TURN), which a hold's
+    placement takes after the turn of holds, so the other order would have the two wait for each other."""
     from app.core import hold_refusals, legal_holds
     from app.core.models import ComplianceCase
     keeping = hold_refusals.custodian_keeping(db, user_id)
@@ -1868,8 +1870,8 @@ def _join(db, inv, user, *, new_account: bool = False) -> None:
     db.add(RoomMember(room_id=room.id, user_id=user.id, room_role=inv.room_role, invited_by=inv.created_by,
                       side=domain_of(user.email)))
     db.flush()
-    _sync(db, room.id, user.id)
     _tie_if_held(db, room.id, user.id)
+    _sync(db, room.id, user.id)
     _general_line(db, room.id, inviter or user, "added", [user.id])
     inv.accepted_at = _now()
     inv.accepted_user_id = user.id
