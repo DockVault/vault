@@ -323,6 +323,12 @@ def domain_of(address: Optional[str]) -> Optional[str]:
         return None
 
 
+def _same_side(one: Optional[str], other: Optional[str]) -> bool:
+    """Whether two people from outside are of one side (company) in a room. A side that is not known (an account made
+    external with no address) matches no side, not even another that is not known."""
+    return one is not None and one == other
+
+
 # --------------------------------------------------------------------------- finding a room
 
 def _uuid(value):
@@ -606,11 +612,12 @@ def members(db, me, room_id) -> list:
             "external": is_external(user),
             # Which company someone from outside comes from: told to the vault's own people, and to people from
             # outside of the same side, never across sides.
-            "side": member.side if (not outside_me or member.side == mine.side) else None,
+            "side": member.side if (not outside_me or _same_side(member.side, mine.side)) else None,
             "active": bool(user.is_active),
         }
         # Addresses: the vault's own admins and managers see everyone's; a manager from outside their own side's.
-        if mine.room_role in (ADMIN, MANAGER) and (not outside_me or (is_external(user) and member.side == mine.side)):
+        if mine.room_role in (ADMIN, MANAGER) and (
+                not outside_me or (is_external(user) and _same_side(member.side, mine.side))):
             item["email"] = user.email
         out.append(item)
     return out
@@ -767,7 +774,7 @@ def remove_member(db, me, room_id, user_id) -> tuple:
         if member.room_role != MEMBER:
             raise RoomError(403, "Only the room's admins may remove an admin or a manager.")
         if is_external(me):
-            if user is None or not is_external(user) or member.side != mine.side:
+            if user is None or not is_external(user) or not _same_side(member.side, mine.side):
                 raise RoomError(403, "A manager from outside this vault removes only people from their own side.")
     if member.room_role == ADMIN and not (user is not None and is_external(user)):
         if [a for a in _active_internal_admins(db, room.id) if str(a) != str(target_id)] == []:
@@ -1132,7 +1139,8 @@ def remove_from_channel(db, me, room_id, channel_id, user_id) -> bool:
         raise RoomError(409, "The room's admins and overseers are in every channel their role opens to them; "
                              "change their role in the room instead.")
     if not leaving and is_external(me):
-        if user is None or not is_external(user) or (target_member is not None and target_member.side != mine.side):
+        if user is None or not is_external(user) or target_member is None \
+                or not _same_side(target_member.side, mine.side):
             raise RoomError(403, "A manager from outside this vault removes only people from their own side.")
     db.delete(seat)
     db.flush()

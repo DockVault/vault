@@ -1158,6 +1158,48 @@ def test_people_from_outside_learn_no_other_sides_company_or_addresses(deal):
         assert as_ada["olga"]["side"] == "other.example" and "email" in as_ada["olga"]
 
 
+def _made_external(w, uid):
+    """The account made one from outside the vault, as an administrator's change of its role tells the rooms."""
+    with w.factory() as db:
+        user = _me(db, uid)
+        user.role = m.RoleEnum.EXTERNAL
+        db.flush()
+        R.account_changed(db, user)
+        db.commit()
+
+
+def test_a_side_that_is_not_known_matches_no_side(deal):
+    """Two people from outside whose side is not known (each made external by an administrator, with an address no
+    side can be read from) are not of one side: the manager among them removes the other from neither the room nor a
+    channel, and sees neither the other's address nor company. A manager of a known side still does all of it for
+    their own side. Mutation: two sides that are not known taken as one: caught."""
+    w = deal
+    mona = _person(w, "mona", email="mona@localhost")
+    nell = _person(w, "nell", email="nell@localhost")
+    _add(w, w.rid, w.ada, mona, R.MANAGER)
+    _add(w, w.rid, w.ada, nell)
+    _add(w, w.rid, w.ada, w.erin)
+    _made_external(w, mona)
+    _made_external(w, nell)
+    assert _role(w, w.rid, mona) == (R.MANAGER, False)
+    with w.factory() as db:
+        assert R.membership(db, w.rid, mona).side is None and R.membership(db, w.rid, nell).side is None
+    cid = _channel(w, w.rid, mona, "Ours", people=[nell])
+    theirs = _channel(w, w.rid, w.eve, "Acme", people=[w.erin])
+    own_side = (403, "A manager from outside this vault removes only people from their own side.")
+    with w.factory() as db:
+        as_mona = {p["username"]: p for p in R.members(db, _me(db, mona), w.rid)}
+        assert "email" not in as_mona["nell"] and as_mona["nell"]["side"] is None
+        assert _status(R.remove_from_channel, db, _me(db, mona), w.rid, cid, nell) == own_side
+        assert _status(R.remove_member, db, _me(db, mona), w.rid, nell) == own_side
+        as_eve = {p["username"]: p for p in R.members(db, _me(db, w.eve), w.rid)}
+        assert as_eve["erin"]["email"] == "erin@acme.example" and as_eve["erin"]["side"] == "acme.example"
+        assert R.remove_from_channel(db, _me(db, w.eve), w.rid, theirs, w.erin) is False
+        R.remove_member(db, _me(db, w.eve), w.rid, w.erin)
+    assert _role(w, w.rid, nell) == (R.MEMBER, False) and _seat(w, cid, nell) is not None
+    assert _role(w, w.rid, w.erin) is None
+
+
 def test_the_chat_lock_gives_the_row_as_it_is_once_locked(deal):
     """A conversation this session read before the wait is read again under the lock, not taken from memory."""
     w = deal
