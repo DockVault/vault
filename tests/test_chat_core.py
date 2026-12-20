@@ -1229,6 +1229,34 @@ def test_reach_everyone_finds_hidden_people_by_username_never_by_their_email(roo
         assert [p["username"] for p in chat.search_people(db, _me(db, w.ada), "cy@ex")] == ["cy"]
 
 
+def test_reach_everyone_sends_files_only_to_whom_the_person_lets_share_with_them(room):
+    """Under the everyone reach anyone may be found and messaged, but a file gives the recipient a copy in their own
+    vault: it asks what the person chose ("who may share with me": only contacts) and the deployment's rules, as a
+    share does. The person's privacy page is told the chat finds them whatever they chose. Mutations: files asked as
+    messages under everyone; the fact not given: caught."""
+    w = room
+    w.set(REACH=cs.REACH_EVERYONE)
+    with w.engine.begin() as c:
+        t = w.md.tables["users"]
+        c.execute(t.update().where(t.c.id == w.cy).values(reachable_by="contacts"))
+    with _db(w) as db:
+        ada = _me(db, w.ada)
+        assert chat.may_message(db, ada, [w.bob, w.cy]) == {str(w.bob), str(w.cy)}         # messages: everyone
+        assert chat.may_message(db, ada, [w.bob, w.cy], files=True) == {str(w.bob)}         # files: her choice
+        assert chat.who_finds(db, _me(db, w.cy)) == "everyone"
+        assert chat.who_finds(db, _me(db, w.eve)) is None                                     # the chat is not hers
+    _befriend(w, w.ada, w.cy)
+    with _db(w) as db:
+        assert chat.may_message(db, _me(db, w.ada), [w.cy], files=True) == {str(w.cy)}       # a contact: she lets in
+    _settings(w, directory_search_scope="same_department")
+    with _db(w) as db:
+        assert chat.who_finds(db, _me(db, w.cy)) == "department"
+    # The controls: under the directory's rules her own choices count in the chat too, and nothing is said.
+    w.set(REACH=cs.REACH_DIRECTORY)
+    with _db(w) as db:
+        assert chat.who_finds(db, _me(db, w.cy)) is None
+
+
 def test_deliveries_take_turns_by_sender():
     q = chat._TakingTurns()
     for n in range(3):

@@ -300,6 +300,9 @@
             reachable: reachable === FIND.CONTACTS ? FIND.CONTACTS : FIND.ANYONE,
             contactsOnly: privacy.share_with_contacts_only === true,
             defaults: privacy.default || {},
+            // Who finds and messages them in the chat whatever they choose here (the chat's own setting), or null.
+            chat: privacy.chat_finds_you === 'everyone' || privacy.chat_finds_you === 'department'
+                ? privacy.chat_finds_you : null,
         };
     }
 
@@ -348,9 +351,15 @@
             return;
         }
         const out = [];
+        if (view.chat) {
+            out.push(el('p', 'account-page-note privacy-chat-note', view.chat === 'department'
+                ? 'In the chat, everyone in your departments can find and message you, whatever you choose here.'
+                : 'In the chat, everyone here can find and message you, whatever you choose here.'));
+        }
         if (view.off) {
-            out.push(el('p', 'account-page-note', 'Nobody can look people up on this vault, so nobody finds you, '
-                + 'whatever you choose here. Your choices are kept for when that changes.'));
+            out.push(el('p', 'account-page-note', (view.chat ? 'Outside the chat, nobody' : 'Nobody')
+                + ' can look people up on this vault, so nobody finds you, whatever you choose here. Your choices are '
+                + 'kept for when that changes.'));
         }
         const findSet = el('fieldset', 'privacy-group');
         findSet.appendChild(el('legend', null, 'Who can find you'));

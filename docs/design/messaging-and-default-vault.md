@@ -74,7 +74,7 @@ deleted, or is in a vault the reader can no longer open, keeps its card with its
 | Question | Decision | Why |
 |---|---|---|
 | Is chat on by default? | On (`chat_enabled`). | Helpful features are on unless they are an edge case or one-way. Turning it off hides the page and refuses every chat route; messages are kept. |
-| Who may be found and messaged? | `chat_reach`: `directory` (default) follows the deployment's discovery settings and each person's own "who can find me" / "who may share with me or invite me" (0.37.0). `contacts`: only accepted contacts. `everyone`: a company directory: every active internal account may find and message every other, whatever they chose (the administrator overrides people's choices for chat only). | People choose whether they are discoverable, and the administrator may respect or override that. The 0.37.0 choices are exactly "discoverable"; a second per-person switch for chat would be a second answer to the same question. |
+| Who may be found and messaged? | `chat_reach`: `directory` (default) follows the deployment's discovery settings and each person's own "who can find me" / "who may share with me or invite me" (0.37.0). `contacts`: only accepted contacts. `everyone`: a company directory: every active internal account may find and message every other, whatever they chose (the administrator overrides people's choices for chat only); each person's privacy page says so (`GET /account/privacy`'s `chat_finds_you`), and files, which give the recipient a copy, still go only to people whose "who may share with me" lets the sender in (as a share). | People choose whether they are discoverable, and the administrator may respect or override that. The 0.37.0 choices are exactly "discoverable"; a second per-person switch for chat would be a second answer to the same question. |
 | Search: partial or exact names? | Follows `directory_discovery` (prefix, exact username, off) under `directory`; `everyone` searches by the start of a username or email. `directory_search_scope = same_department` narrows every mode. | Same rules as every other place a person is found. |
 | Replying to someone you could not reach | Allowed: once a conversation exists, its members may write in it. Starting one, adding someone to a group, and sending them files ask the reach rule. | Being messaged and unable to answer would be absurd; files give the recipient a copy, so they ask more (see Attachments). |
 | Groups | On (`chat_groups_enabled`), up to `chat_max_group_members` (default 50). A group has a name any member can change (a line in the chat says who did); its owner (its creator, or the next member when the owner leaves) adds and removes people; anyone can leave. | Enterprise expectation; renaming a group chat is open to its members in the common chat tools. |
@@ -138,12 +138,12 @@ deleted, or is in a vault the reader can no longer open, keeps its card with its
   active, and who show their presence, and only when the caller shows theirs; at most 2000 are looked up. Heartbeats are
   rate-limited (30 a minute: a page sends one as it opens and one about every minute, so many open tabs and reloads stay
   within it). A cache failure answers "nobody online" rather than an error. Changing the choice is recorded
+  (`privacy_changed`, old and new value only).
 - **Names by id**: starting a conversation or adding to a group answers with the people's usernames. Under the
   directory's rules an account id therefore counts only for someone whose name the caller could find anyway (as a
   vault's member list shows names: under exact_username a contact, under the department scope someone of their
   departments); anyone else given by id is nobody, alone or among many. People are named by their exact username
   instead (`usernames`), as the search finds them, and the web app always names them so.
-  (`privacy_changed`, old and new value only).
 - **Links and menus**: a conversation link carries only its id (checked to be a UUID before use); the page never
   opens a conversation the person is not a member of. Menus, the emoji panel and thumbnails are built with DOM calls
   and `textContent`; a thumbnail is an object URL of the preview's bytes, revoked at sign-out (one still on its way then is revoked as it

@@ -78,7 +78,8 @@ _spec(ENABLED, "bool", True, "Chat",
 _spec(REACH, "enum", REACH_DIRECTORY, "Who may message whom",
       "Whom people may find and message in the chat. Directory (the default): whom the discovery settings let "
       "them find, each person's own choice of who may find them respected. Contacts: only accepted contacts. "
-      "Everyone: every active account, whatever people chose (for the chat only). The people search's department "
+      "Everyone: every active account, whatever people chose (for the chat only; each person's privacy page says "
+      "so, and files still go only to people who let others share with them). The people search's department "
       "scope applies to every mode.", choices=REACH_CHOICES)
 _spec(ATTACHMENTS, "bool", True, "Files in messages",
       "Whether people may send files with a message. In a person chat each recipient gets a copy in their main "

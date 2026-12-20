@@ -23403,9 +23403,10 @@ async def account_privacy(
     choices. ``reachable_by`` is about people one by one: it does not take the person out of a department an
     administrator placed them in, and what is shared with that department, or a vault it is given, reaches them as
     it reaches every member. Someone who already shares a vault with them keeps what that vault lets them do (their
-    level changed, their pending key, the vault's next key)."""
+    level changed, their pending key, the vault's next key). ``chat_finds_you``: who may find and message them in the
+    chat whatever they chose (``everyone``, ``department``), or null where their choices count there too."""
     _privacy_refusal(current_user)
-    return contacts.privacy_answer(current_user, contacts.policy(db))
+    return _privacy_answer(db, current_user)
 
 
 @app.put("/account/privacy")
@@ -23450,7 +23451,15 @@ async def update_account_privacy(
         except Exception:  # noqa: BLE001 -- the change stands without its row, as a profile change does
             pass
         db.refresh(user)
-    return contacts.privacy_answer(user, contacts.policy(db))
+    return _privacy_answer(db, user)
+
+
+def _privacy_answer(db, user) -> dict:
+    """GET /account/privacy's answer: the person's choices under the policy, and what the chat makes of them."""
+    from app.core import chat as chat_core
+    answer = contacts.privacy_answer(user, contacts.policy(db))
+    answer["chat_finds_you"] = chat_core.who_finds(db, user)
+    return answer
 
 
 @app.get("/contacts/lookup")

@@ -152,7 +152,9 @@ def may_message(db, me, target_ids, *, files: bool = False) -> set:
         rows = db.query(User.id).filter(User.id.in_(ids), _active_internal(),
                                         contacts.contact_exists(me.id, User.id)).all()
         return {str(r[0]) for r in rows}
-    if reach == cs.REACH_EVERYONE and not (files and contacts.bound_to_contacts(me, pol)):
+    # Files give the recipient a copy in their own vault: under the everyone reach too they ask what the person
+    # chose ("who may share with me") and the deployment's rules, as a share does (may_reach, below).
+    if reach == cs.REACH_EVERYONE and not files:
         conditions = [User.id.in_(ids), _active_internal()]
         scope = None if _acts_as_admin(me) else _department_scope(db, me.id)
         if scope is not None:
@@ -214,6 +216,18 @@ def _given(db, me, people=(), usernames=()) -> list:
     by_id = list(dict.fromkeys(_id_text(p) for p in (people or [])))
     named = _named(db, me, by_id)
     return list(dict.fromkeys([p for p in by_id if p in named] + _by_username(db, usernames)))
+
+
+def who_finds(db, user) -> Optional[str]:
+    """Who may find and message ``user`` in the chat whatever they chose, as their privacy page says it: under the
+    everyone reach ``everyone`` (every active person of this vault), or ``department`` under the department scope
+    (the people of their departments, and their contacts); None where their own choices count, or the chat does not
+    serve them."""
+    if refusal(user) is not None or cs.value(cs.REACH) != cs.REACH_EVERYONE:
+        return None
+    from app.core import contacts, policy_settings
+    scoped = policy_settings.search_scope(contacts.stored_settings(db)) == "same_department"
+    return "department" if scoped else "everyone"
 
 
 def search_people(db, me, text: str, limit: int = 20) -> list:

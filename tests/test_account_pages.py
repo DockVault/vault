@@ -394,6 +394,24 @@ out(page());
     assert "Nobody can look people up on this vault, so nobody finds you" in got["text"]
 
 
+def test_the_page_says_when_the_chat_finds_the_person_whatever_they_choose():
+    got = _privacy("""
+P.sessionKnown({ is_temp_session: false });
+const seen = {};
+for (const [name, fact, mode] of [['everyone', 'everyone', 'off'], ['department', 'department', 'prefix'],
+                                  ['none', null, 'off']]) {
+    answers = { 'GET /account/privacy': privacy({ chat_finds_you: fact, directory_discovery: mode }) };
+    await P.openPrivacy();
+    seen[name] = page().text;
+}
+out(seen);
+""")
+    assert "In the chat, everyone here can find and message you, whatever you choose here." in got["everyone"]
+    assert "Outside the chat, nobody can look people up on this vault" in got["everyone"]
+    assert "In the chat, everyone in your departments can find and message you" in got["department"]
+    assert "In the chat" not in got["none"] and "Nobody can look people up on this vault" in got["none"]
+
+
 def test_a_temporary_credential_is_not_offered_the_page_and_sign_out_empties_it():
     got = _privacy("""
 P.sessionKnown({ is_temp_session: true });
