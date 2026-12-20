@@ -421,7 +421,10 @@ class ApiClient:
 
     def _with_the_suites_code(self, username, held):
         """The finished sign-in of ``username``, held (``held``) for the code of the authenticator the suite set up."""
-        code = self.a_code_of_the_suites_own(authenticator_of_the_suites(username)[1])
+        codes = authenticator_of_the_suites(username)[1]
+        if not codes:
+            codes[:] = new_codes_from_the_host(username)
+        code = self.a_code_of_the_suites_own(codes)
         assert code is not None, f"no recovery code is left for {username}"
         before = code_entries()
         r = self.session.post(f"{self.base_url}/auth/second-factor/verify", timeout=15,
@@ -682,20 +685,32 @@ class ApiClient:
         /users/me/second-factor/recovery/regenerate, its step-up answered with one of them), in the same list, so the
         suite's own (a_code_of_the_suites_own) leave the test at least as many as it would have had. Only when this
         client was just signed in with one of them or just enrolled, so no code the test has taken is still to be
-        sent: one replaced would no longer be good. Codes that cannot be replaced stay as they were."""
-        if not codes or len(codes) > self.LOW_ON_CODES:
+        sent: one replaced would no longer be good. The codes of an authenticator the suite set up are replaced from
+        the host when that step-up is refused (a test's own ten in five minutes are made), or none is left. A test's
+        own that cannot be replaced stay as they were."""
+        if codes is None or len(codes) > self.LOW_ON_CODES:
             return
+        if codes and self._replaced_with_one_of(codes):
+            return
+        for username, (_seed, kept) in _AUTHENTICATORS.items():
+            if kept is codes:
+                codes[:] = new_codes_from_the_host(username)
+                return
+
+    def _replaced_with_one_of(self, codes) -> bool:
         before = step_up_entries((self.user or {}).get("id"))
         step = self.session.post(self._url("/auth/second-factor/step-up"), timeout=30, json={
             "action": "account.second_factor", "method": "recovery", "code": codes[0]})
         if step.status_code != 200:
-            return
+            return False
         give_back_a_step_up((self.user or {}).get("id"), before)
         codes.pop(0)
         new = self.session.post(self._url("/users/me/second-factor/recovery/regenerate"), timeout=30,
                                 headers={"X-Second-Factor": step.json().get("receipt") or ""})
-        if new.status_code == 200 and new.json().get("recovery_codes"):
-            codes[:] = new.json()["recovery_codes"]
+        if new.status_code != 200 or not new.json().get("recovery_codes"):
+            return False
+        codes[:] = new.json()["recovery_codes"]
+        return True
 
     def second_factor_held(self, username, password, recovery_codes):
         """This client's account (``username``, ``password``) now holds an authenticator whose recovery codes are
@@ -2417,6 +2432,27 @@ def authenticator_of_the_suites(username):
     to the administration on demand, or None: for every account on every other deployment, and for one whose
     authenticator a test took over."""
     return _AUTHENTICATORS.get(username)
+
+
+def new_codes_from_the_host(username) -> list:
+    """New recovery codes of ``username``, whose authenticator the suite set up, put in the place of those it has as
+    the app makes them, inside the stack's web container: with no request, so no limit a test has used up refuses
+    it, and nothing is recorded or sent that a test may count."""
+    from _account_change_helpers import in_api_container
+    made = in_api_container(
+        "import json\n"
+        "from app.core import second_factor as sf\n"
+        "from app.core.database import get_db_context\n"
+        "from app.core.models import SecondFactorRecoveryCode as Code, User\n"
+        "made = sf.generate_recovery_codes()\n"
+        "with get_db_context() as db:\n"
+        f"    user = db.query(User).filter(User.username == {username!r}).one()\n"
+        "    db.query(Code).filter(Code.user_id == user.id).delete(synchronize_session=False)\n"
+        "    for _plain, prefix, code_hash in made:\n"
+        "        db.add(Code(user_id=user.id, code_prefix=prefix, code_hash=code_hash))\n"
+        "    db.commit()\n"
+        "print(json.dumps([sf.format_recovery_code(plain) for plain, _prefix, _hash in made]))\n")
+    return json.loads(made.stdout.strip().splitlines()[-1])
 
 
 def take_over_the_authenticator(username):

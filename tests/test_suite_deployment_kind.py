@@ -1051,6 +1051,30 @@ def test_an_account_the_suite_set_an_authenticator_up_for_signs_in_and_steps_up_
     assert [b for m, url, b in stack["web"] if url.endswith("/step-up")][-2:] == [plain, plain]
 
 
+def test_the_suites_codes_are_replaced_from_the_host_when_their_step_up_is_refused_or_none_is_left(stack, monkeypatch):
+    """A test that has made its ten step-ups leaves no room for the one that replaces the codes: without this the
+    run's administrator ends with none, and every test after fails. A test's own codes are never replaced there.
+    Mutation: the replacement from the host left out of either place: caught."""
+    stack["second_factor"].add("root")                      # its step-ups are not answered: each is refused
+    asked = []
+    monkeypatch.setattr(conftest, "new_codes_from_the_host",
+                        lambda username: asked.append(username) or [f"h{i}" for i in range(1, 11)])
+    codes = ["c1", "c2"]
+    conftest._AUTHENTICATORS["root"] = ("JBSWY3DPEHPK3PXP", codes)
+    client = _signed_in()
+    monkeypatch.setattr(ApiClient, "LOW_ON_CODES", 4)
+    client._keep_codes_up(codes)
+    assert asked == ["root"] and codes == [f"h{i}" for i in range(1, 11)], "the same list"
+    codes.clear()
+    client._with_the_suites_code("root", {"pre_auth_token": "held"})
+    assert asked == ["root", "root"] and codes == [f"h{i}" for i in range(2, 11)]
+    own = ["t1", "t2"]
+    client._keep_codes_up(own)
+    none_left = []
+    client._keep_codes_up(none_left)
+    assert asked == ["root", "root"] and own == ["t1", "t2"] and none_left == []
+
+
 def test_a_browser_finishes_its_sign_in_at_both_addresses_there_and_at_none_elsewhere(monkeypatch, kind):
     from playwright.sync_api import Browser
     monkeypatch.setattr(conftest, "ADMIN_SURFACE_URL", "http://admin.test:8611")
