@@ -8,7 +8,8 @@
     address counts, exactly the domain listed (not a subdomain), taking an entry off names who no longer qualifies;
   * roles: only the deployment's own people are admins, a room keeps one, an overseer is a manager, only admins
     give roles;
-  * managers from outside add only people from outside the list lets in and remove only their own side;
+  * managers from outside add only people from outside of their own side whom the list lets in, and remove only
+    their own side;
   * the limits: PLAN_MAX_ROOMS, the room's guest maximum within PLAN_MAX_GUESTS_PER_ROOM, PLAN_MAX_GUESTS_TOTAL
     counting each person from outside once;
   * a closed room changes nothing.
@@ -388,6 +389,37 @@ def test_a_manager_from_outside_adds_only_listed_people_from_outside_and_removes
         assert _status(R.remove_member, db, eve, rid, w.ada)[0] == 403      # an admin
         R.remove_member(db, eve, rid, w.erin)
     assert _role(w, rid, w.erin) is None
+
+
+def test_a_manager_from_outside_adds_only_their_own_sides_people(place):
+    """A manager from outside adds people from outside of their own side only: someone of another side whom the list
+    lets in gets the one answer every account they may not add gets, and the room's admin still adds them. A manager
+    whose side is not known adds nobody. In a channel the manager makes or is in, they seat the room's people of any
+    side, and nobody who is not in the room. Mutation: the target's side not compared with the manager's: caught."""
+    w = place
+    rid = _room(w)
+    _allow(w, rid, "domain", "acme.example")
+    _allow(w, rid, "domain", "other.example")
+    _add(w, rid, w.ada, w.eve, R.MANAGER)
+    nobody = (404, "No one you may add has that account.")
+    with w.factory() as db:
+        assert _status(R.add_member, db, _me(db, w.eve), rid, w.olga) == nobody
+    assert _role(w, rid, w.olga) is None
+    _add(w, rid, w.eve, w.erin)                                    # their own side
+    _add(w, rid, w.ada, w.olga)                                    # an admin adds any side the list lets in
+    assert _role(w, rid, w.erin) == (R.MEMBER, False) and _role(w, rid, w.olga) == (R.MEMBER, False)
+    cid = _channel(w, rid, w.eve, "Both sides", people=[w.olga, w.erin])
+    assert _seat(w, cid, w.olga) is not None and _seat(w, cid, w.erin) is not None
+    nina = _outside(w, "nina", "nina@other.example")
+    with w.factory() as db:
+        assert _status(R.add_to_channel, db, _me(db, w.eve), rid, cid, [nina])[0] == 400
+    assert _seat(w, cid, nina) is None and _role(w, rid, nina) is None
+    mona = _person(w, "mona", email="mona@localhost")
+    _add(w, rid, w.ada, mona, R.MANAGER)
+    _made_external(w, mona)
+    with w.factory() as db:
+        assert _status(R.add_member, db, _me(db, mona), rid, nina) == nobody
+    assert _role(w, rid, nina) is None
 
 
 def test_anyone_may_leave_and_an_internal_manager_removes_members_only(place):

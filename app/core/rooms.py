@@ -627,8 +627,9 @@ def members(db, me, room_id) -> list:
 
 def add_member(db, me, room_id, user_id, *, role: str = MEMBER):
     """Add an account to a room. Admins add anyone the room lets in, as any role (people from outside never as
-    admin); managers add members. A manager from outside adds only people from outside the allow list lets in.
-    A person from outside counts against the room's guest maximum and PLAN_MAX_GUESTS_TOTAL."""
+    admin); managers add members. A manager from outside adds only people from outside of their own side (an address
+    at the domain the manager's side is) whom the allow list lets in. A person from outside counts against the room's
+    guest maximum and PLAN_MAX_GUESTS_TOTAL."""
     from app.core import run_admins
     from app.core.models import RoomMember, User
     room, mine = _hold(db, me, room_id, GUESTS_KEY)
@@ -640,6 +641,7 @@ def add_member(db, me, room_id, user_id, *, role: str = MEMBER):
         raise RoomError(403, "Only the room's admins may give a role.")
     target = db.get(User, _uuid_or_400(user_id))
     if is_external(me) and (target is None or not target.is_active or not is_external(target)
+                            or not _same_side(domain_of(target.email), mine.side)
                             or not qualifies(db, room.id, target)):
         # A manager from outside learns nothing of an account they may not add: one answer for all of them.
         raise RoomError(404, "No one you may add has that account.")
