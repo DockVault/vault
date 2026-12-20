@@ -855,6 +855,58 @@ def test_an_overseer_from_outside_reads_only_where_everyone_from_outside_is_of_t
     assert _seat(w, staff, mona) is not None and _seat(w, staff, w.eve) is None
 
 
+def test_a_case_on_an_overseer_from_outside_covers_a_channel_only_from_when_they_read_it(deal):
+    """An overseer from outside comes back to a channel late, with no line saying so, and reads from its newest
+    message on. When another side's person is added they are taken out, with a line. A case on their chats covers that
+    time from where they read, not from the channel's start, where another side wrote; a line about them in between
+    (a call they started) does not move it. Mutations: the line without where the seat began; the reader not reading
+    it: caught."""
+    import json
+    from app.core import case_chats
+    w = deal
+    _add(w, w.rid, w.ada, w.olga)
+    with w.factory() as db:
+        R.set_role(db, _me(db, w.ada), w.rid, w.eve, role=R.MANAGER, overseer=True)
+    cid = _channel(w, w.rid, w.ada, "Files", people=[w.olga])
+    _say(w, cid, w.olga, "olga's side")
+    with w.factory() as db:
+        R.remove_from_channel(db, _me(db, w.ada), w.rid, cid, w.olga)
+    came = _last(w, cid)
+    assert _seat(w, cid, w.eve) == (True, came) and came > 1
+    with w.factory() as db:
+        chat._system(db, chat._lock(db, cid), _me(db, w.eve), "group_call",
+                     call={"id": "c", "kind": "group", "outcome": "ended", "seconds": 1})
+        db.commit()
+        R.add_to_channel(db, _me(db, w.ada), w.rid, cid, [w.olga])
+    assert _seat(w, cid, w.eve) is None
+    with w.factory() as db:
+        lines = db.query(m.ChatMessage).filter_by(conversation_id=cid, kind="system").order_by(m.ChatMessage.seq).all()
+        gone = [ln for ln in lines if str(w.eve) in json.loads(chat.unseal(ln.id, ln.enc_body, "body"))["targets"]]
+        assert len(gone) == 1
+        assert case_chats._stints(db, [w.eve])[str(w.eve)][cid] == [(came, int(gone[0].seq))]
+        shown = [msg for msg in chat.page(db, _me(db, w.olga), cid)["messages"] if msg["kind"] == "system"]
+        assert shown and all("since" not in (msg.get("system") or {}) for msg in shown)
+
+
+def test_the_rooms_of_a_changed_account_are_taken_in_one_order(deal, monkeypatch):
+    """Two accounts in the same two rooms changed at the same moment each lock a channel of both: in one order."""
+    w = deal
+    with w.factory() as db:
+        rooms = [w.rid] + [uuid.UUID(str(R.create(db, _me(db, w.ada), f"Room {n}").id)) for n in range(4)]
+    for rid in rooms[1:]:
+        _add(w, rid, w.ada, w.bob)
+    if w.bob not in {u for (u,) in w.factory().query(m.RoomMember.user_id).filter_by(room_id=w.rid)}:
+        _add(w, w.rid, w.ada, w.bob)
+    taken = []
+    real = R._sync
+    monkeypatch.setattr(R, "_sync", lambda db, room_id, *a, **kw: taken.append(room_id) or real(db, room_id, *a, **kw))
+    with w.factory() as db:
+        with db.no_autoflush:
+            R.account_changed(db, db.get(m.User, w.bob))
+        db.rollback()
+    assert sorted(taken) == taken and set(taken) == set(rooms), taken
+
+
 def test_an_internal_only_channel_never_reaches_anyone_from_outside(deal):
     w = deal
     with w.factory() as db:

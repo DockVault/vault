@@ -293,7 +293,9 @@ def _stints(db, people, *, conversations=None) -> dict:
     """{person id (str): {conversation: [(from, to), ...]}}: each time each of ``people`` was in a group (or a room's
     channel), read from the lines the server writes there (app/core/chat.py _system). A time in it starts at the line
     that added them (so the messages after it), or at the group's start for someone in it from when it was made (no
-    line adds them); it ends at the line saying they left or were removed. A line that only names someone who is not in
+    line adds them); it ends at the line saying they left or were removed. A room's channel gives a seat by role with no
+    line, and an overseer from outside one that begins late: the line that ends such a seat says where it began
+    (``since``, app/core/rooms.py _seat_gone). A line that only names someone who is not in
     the group (a call they started before they left, a room an administrator handed over) begins none. A person who
     only read is covered as one who wrote. A time with no line ending it is the person's present place, which their
     membership gives (_places).
@@ -331,7 +333,10 @@ def _stints(db, people, *, conversations=None) -> dict:
                 if person in targets:
                     since.setdefault(key, 0 if str(maker) == person and not before else int(seq) - 1)
             elif (event == "left" and person == actor) or (event == "removed" and person in targets):
-                out.setdefault(person, {}).setdefault(conv, []).append((since.pop(key, 0), int(seq)))
+                began = since.pop(key, 0)
+                if isinstance(body.get("since"), int):
+                    began = body["since"]
+                out.setdefault(person, {}).setdefault(conv, []).append((began, int(seq)))
             elif not before:
                 since.setdefault(key, 0)   # they act in it, so they were in it from its start
             # Else the line names someone who left (a group call they started, which ended after they went): being

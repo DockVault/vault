@@ -600,12 +600,14 @@ def _usernames(db, ids) -> dict:
 
 
 def _system(db, conv, actor, event: str, *, targets: Iterable = (), title: Optional[str] = None,
-            call: Optional[dict] = None, sent_by_actor: bool = True):
+            call: Optional[dict] = None, sent_by_actor: bool = True, since: Optional[int] = None):
     """A line the server writes in the conversation (someone created it, joined, left, was removed, renamed it; a
     call and how it ended, ``call`` from app/core/calls.py summary; a group call that ended, from
     app/core/group_calls.py, whose ``actor`` is None when the account that started it has gone). With
     ``sent_by_actor`` False the line is the server's alone: the actor is named only in its body, so writing it locks
-    no row of the actor's account (the group call's line, which a request of someone else writes)."""
+    no row of the actor's account (the group call's line, which a request of someone else writes). ``since`` is the
+    message after which the one person a line takes out read, for a case on their chats (app/core/case_chats.py
+    _stints): no line may say when they came. The page is not given it."""
     from app.core.models import ChatMessage
     # Ids only: the names are looked up when the line is read (_system_out), so an erased person's name is not kept
     # in the lines others wrote about them.
@@ -615,6 +617,8 @@ def _system(db, conv, actor, event: str, *, targets: Iterable = (), title: Optio
         body["title"] = title
     if call is not None:
         body["call"] = call
+    if since is not None:
+        body["since"] = int(since)
     msg = ChatMessage(id=uuid.uuid4(), conversation_id=conv.id,
                       sender_id=actor.id if actor is not None and sent_by_actor else None, kind="system")
     msg.enc_body = seal(msg.id, json.dumps(body), "body")

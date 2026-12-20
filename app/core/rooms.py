@@ -852,11 +852,11 @@ def account_changed(db, user, actor=None) -> None:
     caller's transaction, before its commit. An account now from outside keeps no admin role or overseer mark in any
     room, and its seats follow (out of every internal-only channel at once), and so do the open invitations it made
     (_withdraw_invitations); one of the vault's own again keeps the room's role it has, and no side. The room's record
-    of who changed what is the account's own audit row. A closed
-    or erased room keeps its admins as they were, for the record: nobody from outside reaches a closed room, and its
-    channels give an admin from outside no seat."""
+    of who changed what is the account's own audit row. A closed or erased room keeps its admins as they were, for the
+    record: nobody from outside reaches a closed room, and its channels give an admin from outside no seat. The rooms
+    are taken in one order, as two such changes at once each lock a channel of every room they share."""
     from app.core.models import Room, RoomMember
-    rows = db.query(RoomMember).filter(RoomMember.user_id == user.id).all()
+    rows = db.query(RoomMember).filter(RoomMember.user_id == user.id).order_by(RoomMember.room_id).all()
     outside = is_external(user)
     for member in rows:
         if outside:
@@ -1113,18 +1113,19 @@ def _sync(db, room_id, user_id, actor=None, new_channel=None) -> None:
     db.flush()
 
 
-def _seat_gone(db, conv, user, actor) -> None:
+def _seat_gone(db, conv, user, actor, since: int) -> None:
     """The line in a channel (not General) saying ``user`` is out of it: removed by ``actor``, removed with no one
     named when nobody did it (an account made one from outside by single sign-on, say), or left when they went
-    themselves. None for an account already gone."""
+    themselves. It keeps ``since``, the message after which they read there: a seat by role comes with no line, and an
+    overseer from outside can have come late to it. None for an account already gone."""
     from app.core import chat
     if conv.channel == GENERAL or user is None:
         return
     locked = chat._lock(db, conv.id)
     if actor is None or str(actor.id) != str(user.id):
-        chat._system(db, locked, actor, "removed", targets=[user.id])
+        chat._system(db, locked, actor, "removed", targets=[user.id], since=since)
     else:
-        chat._system(db, locked, user, "left")
+        chat._system(db, locked, user, "left", since=since)
 
 
 # A seat in a private channel that goes with a change elsewhere (a role, a removal from the room, an account made
@@ -1139,8 +1140,9 @@ def _lose_seat(db, conv, seat, user, actor) -> None:
     """``user``'s seat in ``conv`` goes: the channel is told after the commit, and has its line (_seat_gone)."""
     if conv.channel != GENERAL:
         after_commit.later(db, _SEATS_LOST, (str(conv.id), str(seat.user_id)))
+    since = int(seat.joined_seq or 0)
     db.delete(seat)
-    _seat_gone(db, conv, user, actor)
+    _seat_gone(db, conv, user, actor, since)
 
 
 def _tell_seats_lost(items) -> None:
