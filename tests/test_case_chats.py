@@ -798,8 +798,22 @@ def test_a_held_case_narrowed_to_its_vaults_still_shows_the_chats_its_hold_keeps
     assert cch.items(db, case) == [] and cch.recorded(db, case)
     view = cr._hold_view(db, case, people.ada, NOW)
     assert view["kept"]["messages"] == 1
-    assert view["chats_of"]["people"] == [{"user_id": str(people.otto.id), "username": "otto"}]
+    assert view["chats_of"]["people"] == [{"user_id": str(people.otto.id), "username": "otto", "no_longer_read": True}]
     assert view["chats_no_longer_read"] is True
+
+
+def test_a_hold_whose_case_still_reads_some_of_its_chats_marks_only_those_left_out(db, people):  # noqa: F811
+    """Narrowed to leave one person's chats out and keep another's, the hold's view marks only the one left out as no
+    longer read: the other is still read by the case."""
+    from app.api import compliance_router as cr
+    _talk(db, people.otto, people.bob)
+    _talk(db, people.olga, people.bob)
+    case = _approve(db, _ask(db, people.uma, _chats(people.otto) + _chats(people.olga) + _vaults(people.v1),
+                             hold=True), people.carl)
+    cases.narrow(db, case, by=people.uma, chats=_chats(people.olga))
+    db.commit()
+    seen = {p["username"]: p["no_longer_read"] for p in cr._hold_view(db, case, people.ada, NOW)["chats_of"]["people"]}
+    assert seen == {"otto": True, "olga": False}
 
 
 def test_a_hold_on_chats_is_refused_to_whom_it_concerns_and_again_after_it_lapsed(db, people):  # noqa: F811

@@ -981,8 +981,10 @@
 
     // Whose chats a case covers, in words: "the chats of olga and otto, and the channels of the room “Iris”".
     function chatsOfText(of) {
-        const people = ((of || {}).people || []).map((p) => p.username || 'an account since deleted');
-        const rooms = ((of || {}).rooms || []).map(roomLabel);
+        // A hold's view marks each person or room the case no longer reads (its hold keeps their chats all the same).
+        const gone = (x, text) => text + (x.no_longer_read ? ' (held, no longer read by the case)' : '');
+        const people = ((of || {}).people || []).map((p) => gone(p, p.username || 'an account since deleted'));
+        const rooms = ((of || {}).rooms || []).map((r) => gone(r, roomLabel(r)));
         const and = (xs) => (xs.length > 1 ? xs.slice(0, -1).join(', ') + ' and ' : '') + xs[xs.length - 1];
         const out = [];
         if (people.length) out.push('the chats of ' + and(people));
@@ -1538,7 +1540,7 @@
             ['Vaults', plural((h.holds || []).length, 'vault') + (standing.length !== (h.holds || []).length ? ' (' + standing.length + ' standing)' : '')],
             ['Kept so far', plural(h.kept.files, 'file') + ', ' + sizeText(h.kept.bytes) + (h.kept.folders ? ', ' + plural(h.kept.folders, 'folder') : '')
                 + (h.kept.messages ? ', ' + plural(h.kept.messages, 'message') : '')],
-            ['Chats', h.chats_of ? chatsOfText(h.chats_of) + (h.chats_no_longer_read ? ' (held, no longer read by the case)' : '') : null],
+            ['Chats', h.chats_of ? chatsOfText(h.chats_of) : null],
             ['Confirm by', standing.filter((x) => x.confirm_by).map((x) => when(x.confirm_by))[0] || null],
             ['Confirmed', standing.filter((x) => x.confirmed_at).map((x) => when(x.confirmed_at) + ' by ' + (x.confirmed_by || '–'))[0] || null],
             ['Released', (h.holds || []).filter((x) => x.released_at).map((x) => when(x.released_at) + (x.purge_after ? ' · kept files deleted after ' + day(x.purge_after) : ''))[0] || null],

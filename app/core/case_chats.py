@@ -176,17 +176,22 @@ def kept_messages(db, case, *, holds=None) -> int:
 def whose_names(db, case, viewer, *, held: bool = False) -> dict:
     """The people and the secure rooms whose chats ``case`` covers, for who may read whom the case is about. A room's
     name only for a ``viewer`` who is in it, or the case's auditor once the case is approved, who reads it there.
-    ``held`` adds those a narrowing left out, whose chats the case's records go on covering under its hold."""
+    ``held`` adds those a narrowing left out, whose chats the case's records go on covering under its hold, each
+    marked ``no_longer_read`` when the case no longer reads them."""
     from app.core import chat, rooms
     from app.core.models import Room, RoomMember
-    whose = ever(db, case) if held else subjects(db, case)
+    read = subjects(db, case)
+    whose = ever(db, case) if held else read
+
+    def mark(kind, who) -> dict:
+        return {"no_longer_read": who not in read[kind]} if held else {}
     names = chat._usernames(db, whose[PERSON])
     q = db.query(Room).filter(Room.id.in_(whose[ROOM]))
     if not (str(case.auditor_id) == str(viewer.id) and case.status == rules.ACTIVE):
         q = q.filter(Room.id.in_(db.query(RoomMember.room_id).filter(RoomMember.user_id == viewer.id)))
     found = {r.id: rooms.name_of(r) for r in q} if whose[ROOM] else {}
-    return {"people": [{"user_id": str(p), "username": names.get(str(p))} for p in whose[PERSON]],
-            "rooms": [{"room_id": str(r), "name": found.get(r)} for r in whose[ROOM]]}
+    return {"people": [{"user_id": str(p), "username": names.get(str(p)), **mark(PERSON, p)} for p in whose[PERSON]],
+            "rooms": [{"room_id": str(r), "name": found.get(r), **mark(ROOM, r)} for r in whose[ROOM]]}
 
 
 def told_of(db, case, conversation_ids) -> dict:
