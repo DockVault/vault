@@ -1213,3 +1213,14 @@ def test_the_order_of_the_locks_names_the_rows_turns_last():
                        "LOCK_CLASS)")
     assert places < rows and "8." not in table
     assert "taken at\n#      the commit by the rows' listener, after every other lock" in table[rows:]
+
+
+def test_the_rooms_remedy_names_the_way_out_for_a_closed_room_no_admin_can_delete():
+    """Deleting a room needs an admin of it who can still act, and a closed room cannot be handed over: the way out
+    for one whose admins are all gone is the longest a closed room is kept, named as Settings shows it."""
+    from app.core import room_settings, settings_registry
+    _reason, undo = rbm.texts(rbm.SECURE_ROOMS)
+    label = settings_registry.spec_for(room_settings.RETENTION_MAX).label
+    assert room_settings.PAGE == "chat" and f"Settings, Chats and rooms, {label} allows" in undo
+    assert "a closed room no admin can delete any more is erased by the pruner" in undo
+    assert "wait for the next erasure pass" in undo

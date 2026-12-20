@@ -368,8 +368,11 @@ ROWS = (
         "This deployment holds secure rooms, or accounts made by a room's invitation. A release before {introduced} "
         "knows no rooms: nobody reaches their files and messages, no room is closed or erased on time, and those "
         "accounts are no longer held to their rooms.",
-        "Have each room's admins take out what is to be kept, then close and delete every room, and deactivate or "
-        "delete the accounts their invitations made; " + _THEN_START + " Or accept that the rooms cannot be reached "
+        "Have each room's admins take out what is to be kept, then close and delete every room (a closed room no "
+        "admin can delete any more is erased by the pruner once it has been kept as long as Settings, Chats and "
+        "rooms, Keep a closed room at most allows: set that to a number of days and wait for the next erasure pass), "
+        "and deactivate or delete the accounts their invitations made; " + _THEN_START + " Or accept that the rooms "
+        "cannot be reached "
         "until a release that knows them runs again: deactivate those accounts, and ALLOW_START_ON_NEWER_DATA=true "
         "starts this version.",
         _rooms, ("users",), "0.40.0"),
