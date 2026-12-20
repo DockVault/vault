@@ -32,6 +32,7 @@
     const P = {
         config: null,        // GET /push/config for this sign-in
         turn: 0,             // counts sign-ins and sign-outs: an answer for an earlier one changes nothing
+        starting: null,      // the sign-in's start() while it runs: the key of the call tags comes with its answer
         page: null,          // this tab's random name, for the "in front" mark
         here: false,         // what was said last
         hereTimer: null,
@@ -155,24 +156,30 @@
     // answered, declined or joined that call, or learnt that it no longer rings (static/js/calls.js,
     // static/js/group_calls.js). A device that showed the ring and took the call in the page does not keep saying it
     // rings. A missed call's notice, under the same tag, stays. A ring of the same call shown while this browser's
-    // sign-in had ended names no call (endedCallTag): it is closed too; another call's stays.
+    // sign-in had ended names no call (endedCallTag): it is closed too; another call's stays. Its key comes with the
+    // answer to the sign-in's subscribe (start): a call taken before that answer came waits for it to close the
+    // nameless ring, the named one closed at once.
     async function closeCall(id) {
         if (!id || typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
         try {
             const reg = await navigator.serviceWorker.getRegistration('/');
             if (!reg || typeof reg.getNotifications !== 'function') return;
-            const tags = ['call-' + id];
-            const ended = await endedCallTag(id);
-            if (ended) tags.push(ended);
-            for (const tag of tags) {
-                const shown = await reg.getNotifications({ tag });
-                (shown || []).forEach((n) => {
-                    if (n.tag === tag && n.data && n.data.ring === true) {
-                        try { n.close(); } catch (_) { /* gone already */ }
-                    }
-                });
+            await closeRing(reg, 'call-' + id);
+            if (!(P.config && P.config.call_tag_key) && P.starting) {
+                try { await P.starting; } catch (_) { /* no key: the nameless ring stays */ }
             }
+            const ended = await endedCallTag(id);
+            if (ended) await closeRing(reg, ended);
         } catch (_) { /* nothing shown, or nothing that can be closed */ }
+    }
+
+    async function closeRing(reg, tag) {
+        const shown = await reg.getNotifications({ tag });
+        (shown || []).forEach((n) => {
+            if (n.tag === tag && n.data && n.data.ring === true) {
+                try { n.close(); } catch (_) { /* gone already */ }
+            }
+        });
     }
 
     // ------------------------------------------------------------------ the sign-in
@@ -196,7 +203,16 @@
         return out;
     }
 
-    async function start() {
+    // At each sign-in (dockvault:signed-in, below). Kept while it runs (P.starting): closeCall waits for it.
+    function start() {
+        const run = startTurn();
+        P.starting = run;
+        const over = () => { if (P.starting === run) P.starting = null; };
+        run.then(over, over);
+        return run;
+    }
+
+    async function startTurn() {
         P.turn += 1;
         P.config = null;
         const turn = P.turn;

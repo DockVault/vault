@@ -46,9 +46,10 @@ const C2_TAG = 'ended-call-533abff5db22b5cb';
 const tick = () => new Promise((r) => setTimeout(r, 20));
 
 // configKey: the key of the call tags GET /push/config gives (null: none, as for a device whose row still points at
-// the sign-in that ended; the answer to the subscribe gives it).
+// the sign-in that ended; the answer to the subscribe gives it). subscribed: a promise the answer to the subscribe
+// waits for (a slow answer).
 function page({ owner = null, sub = null, user = 'u1', permission = 'granted', hang = false,
-                configKey = CALL_TAG_KEY } = {}) {
+                configKey = CALL_TAG_KEY, subscribed = null } = {}) {
     const log = [];
     const store = new Map(owner ? [['dockvault.push.owner', owner]] : []);
     const state = { sub: null, registered: false };
@@ -122,6 +123,7 @@ function page({ owner = null, sub = null, user = 'u1', permission = 'granted', h
         currentUser: user ? { id: user } : null,
         apiRequest: async (path, o) => {
             log.push(['api', path, (o && o.method) || 'GET', o && o.body ? JSON.parse(o.body) : null]);
+            if (path === '/push/subscriptions' && subscribed) await subscribed;
             return JSON.parse(JSON.stringify(answers[path] || {}));
         },
         showToast: () => {},
@@ -191,6 +193,24 @@ const out = {};
         q.log.length = 0;
         await q.Push.closeCall('c1');
         out.close_call_key_from_subscribe = calls(q.log, 'close').map((e) => e[1]);
+    }
+
+    {
+        // The call is taken while that answer is still on its way.
+        let answer;
+        const q = page({ owner: 'u1', sub: { endpoint: OLD, key: KEY }, configKey: null,
+                         subscribed: new Promise((r) => { answer = r; }) });
+        const started = q.Push.start();
+        for (let i = 0; i < 5; i += 1) await tick();
+        const asked = posts(q.log).length;
+        q.log.length = 0;
+        const closing = q.Push.closeCall('c1');
+        for (let i = 0; i < 5; i += 1) await tick();
+        const early = calls(q.log, 'close').map((e) => e[1]);
+        answer();
+        await started;
+        await closing;
+        out.close_call_during_start = { asked, early, after: calls(q.log, 'close').map((e) => e[1]) };
     }
 
     let p = page({ owner: null });
@@ -555,3 +575,10 @@ def test_the_key_of_the_call_tags_given_only_with_the_subscribe_answer_still_clo
     points at the sign-in that ended); the answer to the subscribe the page sends gives it, and the page keeps it: a
     call taken then closes its nameless ring too."""
     assert seen["close_call_key_from_subscribe"] == ["ring", "nameless ring"]
+
+
+def test_a_call_taken_before_the_subscribe_answer_came_closes_its_nameless_ring_once_it_has(seen):
+    """The person signs in to take a call that rang on this device while its sign-in had ended, and takes it before
+    the answer to the subscribe (which brings the key) has come: the call's own ring closes at once, the nameless one
+    once the answer is there."""
+    assert seen["close_call_during_start"] == {"asked": 1, "early": ["ring"], "after": ["ring", "nameless ring"]}

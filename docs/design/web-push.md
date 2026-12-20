@@ -126,8 +126,10 @@ elsewhere, still replaces its ring, and another call's notices replace neither; 
 device, so nothing in them links one device to another, and it tells the device nothing its screen does not show.
 The page of that device's own sign-in is given the device's key (`call_tag_key`, in GET /push/config and POST
 /push/subscriptions, kept in the page's memory only) and makes the same tag, so the page that takes a call closes
-that call's nameless ring as it closes its own (static/js/push.js closeCall). The push service itself already knows
-which vault sends to which browser (the VAPID key and the endpoints).
+that call's nameless ring as it closes its own (static/js/push.js closeCall). At the next sign-in on a device whose
+sign-in had ended, only the answer to the subscribe gives the key (the device's row still points at the sign-in that
+ended): a call taken before that answer came closes its own ring at once and the nameless one once the answer is
+there. The push service itself already knows which vault sends to which browser (the VAPID key and the endpoints).
 
 **The sending key.** Derived from `ENCRYPTION_KEY` with HKDF-SHA256 under a label of its own ("dockvault web push vapid
 v1"): no new setting and nothing new to back up. It is in every backup of `.env` (`dockvault.py backup` keeps `.env`,
