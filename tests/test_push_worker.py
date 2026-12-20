@@ -96,7 +96,7 @@ const out = {};
                                   tag: 'ended-call-0123456789abcdef', url: '/', ring: true });
     out.ended_tags = [];
     for (const tag of ['ended-call', 'ended-call-', 'ended-call-0123456789ABCDEF', 'ended-call-0123456789abcde',
-                       'ended-call-0123456789abcdef0', 'ended-call-' + CID]) {
+                       'ended-call-0123456789abcdef9', 'ended-call-' + CID]) {
         out.ended_tags.push((await push({ v: 1, kind: 'missed', title: 'Team Vault', body: 'Missed call', tag,
                                           url: '/', ring: false })).options.tag);
     }
