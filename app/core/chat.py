@@ -809,18 +809,9 @@ def list_for(db, me, *, room_id=None) -> list:
     """``me``'s conversations, newest first, each with its members, last visible message and unread count. A
     conversation ``me`` cleared leaves the list until something new is said in it. The Chats page's chats, or with
     ``room_id`` that room's channels ``me`` is in (the caller has checked that ``me`` is in the room)."""
-    from sqlalchemy import and_, func, or_, select
-    from app.core.models import ChatConversation, ChatMember, ChatMessage, ChatMessageHide, User
-    rows = (db.query(ChatConversation, ChatMember)
-            .join(ChatMember, ChatMember.conversation_id == ChatConversation.id)
-            .filter(ChatMember.user_id == me.id)
-            .filter(ChatConversation.room_id.is_(None) if room_id is None else ChatConversation.room_id == room_id)
-            # The gate's internal-only rule, in the list too: a seat someone from outside still has in an
-            # internal-only channel (left by a change the room has not caught up with) lists nothing.
-            .filter(ChatConversation.internal_only.isnot(True) if _from_outside(me) else ChatConversation.id.isnot(None))
-            .filter(or_(ChatMember.cleared_at.is_(None), ChatConversation.last_seq > ChatMember.cleared_seq))
-            .order_by(func.coalesce(ChatConversation.last_message_at, ChatConversation.created_at).desc())
-            .limit(500).all())
+    from sqlalchemy import and_, func, select
+    from app.core.models import ChatMember, ChatMessage, ChatMessageHide, User
+    rows = _listed(db, me, room_id=room_id)
     if not rows:
         return []
     ids = [c.id for c, _ in rows]
@@ -831,16 +822,7 @@ def list_for(db, me, *, room_id=None) -> list:
         members.setdefault(m.conversation_id, []).append((m, username, active))
     floor = _greater(ChatMember.cleared_seq, ChatMember.joined_seq)
     hidden = db.query(ChatMessageHide.message_id).filter(ChatMessageHide.user_id == me.id)
-    unread_rows = (db.query(ChatMessage.conversation_id, func.count(ChatMessage.seq))
-                   .join(ChatMember, and_(ChatMember.conversation_id == ChatMessage.conversation_id,
-                                          ChatMember.user_id == me.id))
-                   .filter(ChatMessage.conversation_id.in_(ids),
-                           ChatMessage.seq > _greater(ChatMember.last_read_seq, floor),
-                           or_(ChatMessage.sender_id.is_(None), ChatMessage.sender_id != me.id),
-                           ChatMessage.kind == "text", ChatMessage.deleted_at.is_(None),
-                           ~ChatMessage.id.in_(hidden))
-                   .group_by(ChatMessage.conversation_id).all())
-    unread = {r[0]: int(r[1]) for r in unread_rows}
+    unread = _unread_counts(db, me, ids)
     # The newest message each person may see in each chat: the greatest seq per chat (seq rises across every chat),
     # read from the index on (conversation_id, seq).
     newest = (db.query(func.max(ChatMessage.seq).label("seq"))
@@ -941,8 +923,47 @@ def _names_for(db, rows) -> dict:
     return _usernames(db, list(ids))
 
 
+def _listed(db, me, *, room_id=None) -> list:
+    """The (conversation, ``me``'s membership) rows list_for lists, newest first, at most 500."""
+    from sqlalchemy import func, or_
+    from app.core.models import ChatConversation, ChatMember
+    return (db.query(ChatConversation, ChatMember)
+            .join(ChatMember, ChatMember.conversation_id == ChatConversation.id)
+            .filter(ChatMember.user_id == me.id)
+            .filter(ChatConversation.room_id.is_(None) if room_id is None else ChatConversation.room_id == room_id)
+            # The gate's internal-only rule, in the list too: a seat someone from outside still has in an
+            # internal-only channel (left by a change the room has not caught up with) lists nothing.
+            .filter(ChatConversation.internal_only.isnot(True) if _from_outside(me) else ChatConversation.id.isnot(None))
+            .filter(or_(ChatMember.cleared_at.is_(None), ChatConversation.last_seq > ChatMember.cleared_seq))
+            .order_by(func.coalesce(ChatConversation.last_message_at, ChatConversation.created_at).desc())
+            .limit(500).all())
+
+
+def _unread_counts(db, me, ids) -> dict:
+    """How many text messages from others ``me`` has not read in each of the conversations ``ids``: {id: count}."""
+    from sqlalchemy import and_, func, or_
+    from app.core.models import ChatMember, ChatMessage, ChatMessageHide
+    if not ids:
+        return {}
+    floor = _greater(ChatMember.cleared_seq, ChatMember.joined_seq)
+    hidden = db.query(ChatMessageHide.message_id).filter(ChatMessageHide.user_id == me.id)
+    rows = (db.query(ChatMessage.conversation_id, func.count(ChatMessage.seq))
+            .join(ChatMember, and_(ChatMember.conversation_id == ChatMessage.conversation_id,
+                                   ChatMember.user_id == me.id))
+            .filter(ChatMessage.conversation_id.in_(ids),
+                    ChatMessage.seq > _greater(ChatMember.last_read_seq, floor),
+                    or_(ChatMessage.sender_id.is_(None), ChatMessage.sender_id != me.id),
+                    ChatMessage.kind == "text", ChatMessage.deleted_at.is_(None),
+                    ~ChatMessage.id.in_(hidden))
+            .group_by(ChatMessage.conversation_id).all())
+    return {r[0]: int(r[1]) for r in rows}
+
+
 def unread_total(db, me) -> int:
-    return sum(c["unread"] for c in list_for(db, me) if not c["muted"])
+    """The Chats list's unread count, without its previews: the same conversations (list_for's), muted ones left
+    out, and no message opened."""
+    ids = [conv.id for conv, member in _listed(db, me) if not member.muted]
+    return sum(_unread_counts(db, me, ids).values())
 
 
 # --------------------------------------------------------------------------- messages

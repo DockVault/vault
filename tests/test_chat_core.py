@@ -307,6 +307,33 @@ def test_unread_counts_previews_and_read_marks(room):
     assert "last_read_seq" not in _list(w, w.ada)[0]["members"][0]
 
 
+def test_the_unread_count_opens_no_message_and_is_charged_on_the_reading_limit(room, monkeypatch):
+    """GET /chat/unread counts what the Chats list counts (muted conversations left out) without opening a message or
+    a title, and is charged on the chat's reading limit. Mutations: counted through the list; not charged: caught."""
+    from app.api import chat_router
+    w = room
+    cid, _ = _direct(w, w.ada, w.bob)
+    _say(w, w.ada, cid, "one")
+    _say(w, w.ada, cid, "two")
+    gid = _group(w, w.cy, "Quiet", [w.bob])
+    _say(w, w.cy, gid, "shh")
+    other = _group(w, w.dee, "Loud", [w.bob])
+    _say(w, w.dee, other, "hey")
+    with _db(w) as db:
+        chat.set_muted(db, _me(db, w.bob), gid, True)
+        listed = sum(c["unread"] for c in chat.list_for(db, _me(db, w.bob)) if not c["muted"])
+    assert listed == 3
+
+    def sealed(*a, **k):
+        raise AssertionError("a message or a title was opened")
+    monkeypatch.setattr(chat, "unseal", sealed)
+    charged = []
+    monkeypatch.setattr(chat_router, "_charge", lambda user, limits: charged.append(limits))
+    with _db(w) as db:
+        assert chat_router.unread(_me(db, w.bob), db) == {"unread": 3}
+    assert charged == [chat.READ_LIMIT]
+
+
 def test_a_retry_with_the_same_client_id_is_written_once(room):
     w = room
     cid, _ = _direct(w, w.ada, w.bob)

@@ -577,9 +577,11 @@ def open_attachment(attachment_id: uuid.UUID, current_user: User = Depends(get_c
 
 @router.get("/chat/unread")
 def unread(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """How many messages the caller has not read, in conversations they did not mute (the side menu's count)."""
+    """How many messages the caller has not read, in conversations they did not mute (the side menu's count),
+    charged on the chat's reading limit and counted without opening a message."""
     if chat.refusal(current_user) or rooms_core.is_external(current_user):
         return {"unread": 0}    # someone from outside has no chats of their own (a room counts its channels itself)
+    _charge(current_user, chat.READ_LIMIT)
     return {"unread": chat.unread_total(db, current_user)}
 
 
