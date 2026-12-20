@@ -1,5 +1,5 @@
-"""The edge into 0.40.0 (tests/_release_conditions_0_40.py), offline: its query only reads, names exactly what it is
-listed with, and reads what the models have and what 0.39.1's models had; what each text says is what the code does
+"""The edge into 0.40.0 (tests/_release_conditions_0_40.py), offline: its queries only read, name exactly what they are
+listed with, and read what the models have and what 0.39.1's models had; what each text says is what the code does
 (the rows 0.39.1 refuses to start on, what waits in the database there, the encryption update turns on, the chats people
 have from the first start); the matrix the release commit makes from this file passes the matrix's own check, the
 release gate's and this file's, keeps the schema_version the readers know and changes nothing the matrix said before;
@@ -248,6 +248,18 @@ def test_the_chats_text_says_what_a_main_vault_takes():
         "app/core/account_limits.py")
 
 
+def test_the_administrators_condition_says_what_the_code_does():
+    """0.39.1 let such an account turn its app off, 0.40.0 does not; the row the query asks for is the one an on-demand
+    administration writes. Mutation: the key misspelt in the query: caught."""
+    from app.core import rollback_markers
+    text = rc.SUMMARY["administrators-without-an-authenticator-app"]
+    assert "that password alone is enough to come in" in text and "can no longer turn the app off, only change it" in text
+    assert "def must_keep_its_authenticator(" in (ROOT / "app" / "core" / "admin_run.py").read_text(encoding="utf-8")
+    assert "must_keep_its_authenticator" not in _at_source_floor("app/api/api_server.py")
+    (key,) = re.findall(r"r\.key = '([^']+)'", rc.DETECT["administrators-without-an-authenticator-app"])
+    assert key in rollback_markers.KEYS
+
+
 def test_the_checkout_condition_names_what_the_hosts_files_bring():
     text = rc.SUMMARY["host-tools-need-the-new-checkout"]
     assert f"git checkout v{rc.INTO}" in text and "python dockvault.py tls" in text and "the call relay" in text
@@ -274,7 +286,8 @@ def test_the_tool_shows_on_the_way_back_what_must_be_looked_at_before():
 def test_every_condition_is_listed_once_and_each_set_is_drawn_from_them():
     assert len(set(rc.CONDITIONS)) == len(rc.CONDITIONS)
     assert set(rc.SUMMARY) == set(rc.CONDITIONS)
-    assert set(rc.DETECT) == rc.BLOCKS_ROLLBACK == rc.ON_UPGRADED == {"older-releases-refuse-secure-rooms"}
+    assert rc.BLOCKS_ROLLBACK == rc.ON_UPGRADED == {"older-releases-refuse-secure-rooms"}
+    assert set(rc.DETECT) == rc.BLOCKS_ROLLBACK | {"administrators-without-an-authenticator-app"}
     assert [c["id"] for c in rc.KEPT] == list(rc.CONDITIONS)
 
 

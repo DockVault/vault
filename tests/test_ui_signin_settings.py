@@ -10,6 +10,7 @@ from playwright.sync_api import Page, expect
 
 from _settings_ui import show_advanced
 from _sf_helpers import confirm_with_the_password
+from conftest import BASE_URL, personal
 
 pytestmark = pytest.mark.ui
 
@@ -50,7 +51,8 @@ def test_the_page_says_where_passkeys_are_made_and_lists_the_settings(page: Page
     expect(line).to_be_visible()
     if "No passkey can be made" in (line.text_content() or ""):
         pytest.skip("this stack has no address a passkey can be made at (ALLOWED_HOSTS)")
-    expect(line).to_contain_text("Passkeys can be made at " + page.evaluate("() => location.origin"))
+    expect(line).to_contain_text("Passkeys can be made at " + (
+        BASE_URL if personal() else page.evaluate("() => location.origin")))
     # The essential settings show; the rest wait for the Advanced switch, like on every other page.
     box = page.locator("#signin-passkey-settings")
     expect(box.locator('[data-setting="webauthn_mode"] select')).to_have_value("optional")

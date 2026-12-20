@@ -13510,7 +13510,7 @@ async def acknowledge_recovery_codes(
     _passkey_notice(db, current_user, "An authenticator app was set up for your account",
                     "An authenticator app was set up for your account while signing in." if pending is not None
                     else "You set up an authenticator app for your account.",
-                    undo=lambda: ("have an administrator reset your second factor"
+                    undo=lambda: ("have an administrator reset your second factor, or have it reset on the server"
                                   if _why_the_second_factor_stays(db, current_user)
                                   else "turn it off under Your account"))
 
@@ -13547,7 +13547,8 @@ async def acknowledge_recovery_codes(
 
 AUTHENTICATOR_RESET_IS_ANOTHERS = (
     "This vault's administration always asks you for a code, so you cannot reset your own second factor. Change your "
-    "authenticator app under Your account. If it is lost, another administrator resets it, or it is reset from the host.")
+    "authenticator app under Your account: it takes a recovery code where the app is lost. With neither, another "
+    "administrator resets it, or it is reset from the host.")
 AUTHENTICATOR_KEPT_FOR_THE_ADMINISTRATION = (
     "Your account signs in to the administration, which always asks for a code from your authenticator app, so it "
     "cannot be turned off. You can change it for another one.")

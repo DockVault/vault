@@ -222,11 +222,12 @@ sets one up at that sign-in. While the administration would let the account in, 
 turned off, at either address: whoever knew the password alone could then set up one of their own there. **Change
 authenticator app**, under the account, replaces it: it asks for the password and the factor in use, and the old app
 stays in use until a code of the new one is entered. The account's recovery codes stay good. Someone who has lost
-the app and the recovery codes has another administrator reset the second factor, or resets it on the server
-(`python dockvault.py accounts`); nobody resets their own on the page. A passkey is not taken there, so
-an account whose only second factor is a passkey adds an authenticator app at the web address first. An account with
-no password of its own, or whose role must hold a passkey and whose time to make it is over, is refused there too,
-until that is put right at the web address.
+the app signs in with a recovery code and changes the app with another. Someone who has lost the codes too has
+another administrator reset the second factor, or resets it on the server (`python dockvault.py accounts`); nobody
+resets their own on the page. A passkey is not taken there, so an account whose only second factor is a passkey adds
+an authenticator app at the web address first. An account with no password of its own, or whose role must hold a
+passkey and whose time to make it is over, is refused there too, until that is put right at the web address. When
+passkeys are turned off, an account that held only passkeys is left with no second factor until it sets one up.
 
 **A temporary administrator** is for a run when nobody who can sign in there is at hand. `python dockvault.py admin
 account` makes one, named `run-admin-` and 20 random hex characters; its one-time link goes to the terminal only,

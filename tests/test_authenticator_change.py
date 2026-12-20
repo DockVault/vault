@@ -341,6 +341,15 @@ def test_everyone_else_turns_theirs_off(monkeypatch, who, mode, method):
     assert _enrollments(h) == []
 
 
+def test_an_authenticator_app_is_the_only_second_factor_an_account_can_set_up():
+    """A factor of another kind may be turned off by those the administration admits (_why_the_second_factor_stays), as
+    nobody can hold one. Before another kind is offered, that has to change, and so does changing the app, which takes
+    the new factor for one of the same kind."""
+    from app.core import second_factor_policy
+    from app.services import sign_in
+    assert sign_in.ENROLLMENT_METHODS == second_factor_policy._METHODS == ("totp",)
+
+
 def test_a_factor_the_policy_requires_says_so_before_it_is_asked_for(monkeypatch):
     h = _h(monkeypatch)
     _deployment(monkeypatch, "combined")
@@ -359,7 +368,7 @@ def test_the_change_outlives_no_more_than_its_minutes(monkeypatch):
     assert timedelta(minutes=9) < ends - datetime.now() <= timedelta(minutes=10)
 
 
-@pytest.mark.parametrize("mode, undo", [("on_demand", "have an administrator reset your second factor"),
+@pytest.mark.parametrize("mode, undo", [("on_demand", "have an administrator reset your second factor, or have it reset on the server"),
                                         ("combined", "turn it off under Your account")])
 def test_the_notice_of_one_just_set_up_names_a_way_to_undo_it_that_is_open(monkeypatch, mode, undo):
     h = _h(monkeypatch, _user(role="admin"))

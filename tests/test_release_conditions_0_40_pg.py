@@ -1,4 +1,4 @@
-"""The detect query kept for the 0.40.0 conditions (tests/_release_conditions_0_40.py), run on a real PostgreSQL in a
+"""The detect queries kept for the 0.40.0 conditions (tests/_release_conditions_0_40.py), run on a real PostgreSQL in a
 throwaway container (docker), with the tables 0.39.1's own models build (app/ at the v0.39.1 tag, in a process of its
 own), so a column 0.39.1 lacks fails here rather than in an operator's upgrade. It finds exactly the rows it is about.
 test_release_conditions_0_40.py checks it offline.
@@ -127,11 +127,11 @@ def test_the_tables_are_0_39_1s(engine):
 def test_the_query_finds_the_three_rows_and_no_other(engine):
     """Nothing on a database just upgraded, nor for the rows of earlier releases; each of 0.40.0's rows by itself and
     all together, in the order the query gives. Mutation: a key misspelt or left out of the query: caught."""
-    (cid,) = rc.DETECT
-    assert _found(engine) == {cid: []}
+    (cid,) = rc.BLOCKS_ROLLBACK
+    assert all(rows == [] for rows in _found(engine).values())
     _requirement(engine, "legal-holds", "0.34.0")
     _requirement(engine, "run-administrators", "0.39.0")
-    assert _found(engine) == {cid: []}
+    assert all(rows == [] for rows in _found(engine).values())
     _requirement(engine, "secure-rooms", "0.40.0")
     assert [(r["key"], r["requires_at_least"]) for r in _found(engine)[cid]] == [("secure-rooms", "0.40.0")]
     _requirement(engine, "people-from-outside-narrowed", "0.40.0")
@@ -140,3 +140,28 @@ def test_the_query_finds_the_three_rows_and_no_other(engine):
     assert [r["key"] for r in _found(engine)[cid]] == [
         "cases-asking-for-chats", "people-from-outside-narrowed", "secure-rooms"]
     assert all(r["reason"] == "x" and r["since"] is not None for r in _found(engine)[cid])
+
+
+def test_the_administrators_query_finds_those_with_no_app_in_use_and_only_on_demand(engine):
+    """An administrator and a person who manages users with no authenticator in use are listed, where the administration
+    is on demand; one who holds it, one who is inactive, a run's temporary administrator and a person are not.
+    Mutation: any one of the query's conditions left out: caught."""
+    cid = "administrators-without-an-authenticator-app"
+    people = {"ada": "ADMIN", "held": "ADMIN", "begun": "ADMIN", "gone": "ADMIN", "run-admin": "ADMIN",
+              "manager": "USER", "person": "USER"}
+    with engine.begin() as c:
+        ids = {}
+        for name, role in people.items():
+            ids[name] = c.execute(text(
+                "INSERT INTO users (id, username, email, password_hash, role, is_active, admin_run_id) VALUES "
+                "(gen_random_uuid(), :name, :email, 'x', CAST(:role AS roleenum), :active, :run) RETURNING id"),
+                {"name": name, "email": f"{name}@example.com", "role": role, "active": name != "gone",
+                 "run": "a" * 32 if name == "run-admin" else None}).scalar_one()
+        for name, status in (("held", "active"), ("begun", "unconfirmed")):
+            c.execute(text("INSERT INTO second_factor_enrollments (id, user_id, method, status) VALUES "
+                           "(gen_random_uuid(), :u, 'totp', :s)"), {"u": ids[name], "s": status})
+        c.execute(text("INSERT INTO user_endpoint_permissions (id, user_id, endpoint_group) VALUES "
+                       "(gen_random_uuid(), :u, 'USER_MANAGE')"), {"u": ids["manager"]})
+    assert _found(engine)[cid] == []
+    _requirement(engine, "admin-surface-on-demand", "0.37.0")
+    assert [r["username"] for r in _found(engine)[cid]] == ["ada", "begun", "manager"]

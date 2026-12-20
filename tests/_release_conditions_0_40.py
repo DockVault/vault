@@ -7,14 +7,16 @@ commit's matrix against this file (tests/test_release_conditions_0_40.py and tes
 
 The edge is direct and reversible, and asks for no backup: 0.40.0 adds tables, nullable columns on users, vaults,
 compliance_exports and receivers (keep_days_applied, whether an upload link was given the days its files are kept after
-it ends), and lets a vault have no owner, which only a secure room's vault does. 0.39.1 reads none of it. What 0.39.1
+it ends), indexes on users, vaults and chunked_upload_sessions (file_id), and lets a vault have no owner, which only a
+secure room's vault does. 0.39.1 reads none of it. What 0.39.1
 would open again, or would leave unkept, is kept as three rows of data_requirements (app/core/rollback_markers.py,
 secure-rooms, people-from-outside-narrowed and cases-asking-for-chats): 0.39.1 refuses to start on any of them and
 dockvault.py update refuses the rollback, which the first condition says (blocks_rollback). The second is a note on
 going back: what waits in the database until a release that knows it runs again, and the encryption 0.39.1 does not
-speak. The other three are about going forward: the encrypted connections update turns on, the chats people have from
-the first start, and the host's own files, which an update by image leaves at 0.39.1. Only the first has a query:
-nothing in a database of 0.39.1's says more about the others. It reads what 0.39.1's tables have too.
+speak. The other four are about going forward: the administrators an on-demand administration would let in with their
+password alone until they sign in there, the encrypted connections update turns on, the chats people have from the first
+start, and the host's own files, which an update by image leaves at 0.39.1. The first and the administrators' have a
+query: nothing in a database of 0.39.1's says more about the others. Both read what 0.39.1's tables have too.
 
 The release keeps the matrix's schema_version (SCHEMA_VERSION). The documentation site reads the file from main each
 time it is asked for it and refuses a schema_version it does not know, so a new one reaches the site first and never
@@ -40,6 +42,12 @@ DETECT = {
     "older-releases-refuse-secure-rooms": (
         "SELECT key, requires_at_least, reason, since FROM data_requirements WHERE key IN ('secure-rooms', "
         "'people-from-outside-narrowed', 'cases-asking-for-chats') ORDER BY key"),
+    "administrators-without-an-authenticator-app": (
+        "SELECT u.username FROM users u WHERE u.is_active AND u.admin_run_id IS NULL AND (u.role = 'ADMIN' OR EXISTS "
+        "(SELECT 1 FROM user_endpoint_permissions p WHERE p.user_id = u.id AND p.endpoint_group IN ('USER_VIEW', "
+        "'USER_MANAGE'))) AND NOT EXISTS (SELECT 1 FROM second_factor_enrollments e WHERE e.user_id = u.id AND "
+        "e.status = 'active' AND e.method = 'totp') AND EXISTS (SELECT 1 FROM data_requirements r WHERE r.key = "
+        "'admin-surface-on-demand') ORDER BY u.username"),
 }
 
 SUMMARY = {
@@ -66,6 +74,12 @@ SUMMARY = {
         "make no vault or upload link there until they make one smaller. "
         "0.39.1 does not speak TLS to the cache: python dockvault.py update takes INTERNAL_TLS out of .env on "
         "the way. Going back by hand, take that line out before you start 0.39.1."),
+    "administrators-without-an-authenticator-app": (
+        "Where the administration is served on demand, an administrator who holds no authenticator app sets one up at "
+        "their next sign-in there, after their password: until then that password alone is enough to come in and set "
+        "up another. From 0.40.0 such an account can no longer turn the app off, only change it; 0.39.1 let it. "
+        "Have each account the check lists sign in to the administration at once. An account it lists that uses a "
+        "passkey adds an authenticator app at the web address first."),
     "database-and-cache-encryption": (
         "Once 0.40.0 runs and reports healthy, python dockvault.py update (of a 0.40.0 checkout) turns on encrypted "
         "connections to the database and the cache, where .env has no INTERNAL_TLS line and not on Docker Desktop: it "
@@ -100,6 +114,7 @@ SUMMARY = {
 CONDITIONS = (
     "older-releases-refuse-secure-rooms",
     "going-back-chats-and-encryption",
+    "administrators-without-an-authenticator-app",
     "database-and-cache-encryption",
     "chats-from-the-first-start",
     "host-tools-need-the-new-checkout",
@@ -108,9 +123,13 @@ CONDITIONS = (
 BLOCKS_ROLLBACK = {"older-releases-refuse-secure-rooms"}
 # Checked on the upgraded database: going back.
 ON_UPGRADED = {"older-releases-refuse-secure-rooms"}
-# The tables the query reads, and the columns of each it names.
+# The tables each query reads, and the columns of each it names.
 READS = {
     "older-releases-refuse-secure-rooms": {"data_requirements": {"key", "requires_at_least", "reason", "since"}},
+    "administrators-without-an-authenticator-app": {
+        "users": {"id", "username", "is_active", "admin_run_id", "role"},
+        "user_endpoint_permissions": {"user_id", "endpoint_group"},
+        "second_factor_enrollments": {"user_id", "status", "method"}, "data_requirements": {"key"}},
 }
 
 
