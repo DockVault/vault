@@ -490,6 +490,7 @@ def create(db, me, name):
     db.flush()
     _make_general(db, room, me)
     _sync(db, room.id, me.id)
+    _tie_if_held(db, room.id, me.id)
     db.commit()
     return room
 
@@ -653,6 +654,7 @@ def add_member(db, me, room_id, user_id, *, role: str = MEMBER):
     db.add(member)
     db.flush()
     _sync(db, room.id, target.id)
+    _tie_if_held(db, room.id, target.id)
     _general_line(db, room.id, me, "added", [target.id])
     db.commit()
     return member
@@ -786,14 +788,29 @@ def _keep_for_their_cases(db, room_id, user_id) -> None:
     hold_refusals.room_keeping reads), as while they were in it: going does not end what the hold kept of the room.
     Asked under the room's turn and then the turn of holds and deletions (shared, to the commit): a hold placed at the
     same moment waits, and finds them gone."""
-    from app.core import hold_refusals
-    from app.core.models import ComplianceCaseRoom
+    from app.core import hold_refusals, legal_holds
+    from app.core.models import ComplianceCase, ComplianceCaseRoom
     keeping = hold_refusals.custodian_keeping(db, user_id)
     if keeping is None:
         return
     for case_id, _number in keeping.standing + keeping.waiting:
-        if db.get(ComplianceCaseRoom, (case_id, room_id, user_id)) is None:
-            db.add(ComplianceCaseRoom(case_id=case_id, room_id=room_id, user_id=user_id, left_at=_now()))
+        case = db.get(ComplianceCase, case_id)
+        legal_holds.tie_room(db, case, room_id, user_id)
+        db.query(ComplianceCaseRoom).filter(ComplianceCaseRoom.case_id == case_id, ComplianceCaseRoom.room_id == room_id,
+                                            ComplianceCaseRoom.user_id == user_id).update({"left_at": _now()})
+
+
+def _tie_if_held(db, room_id, user_id) -> None:
+    """Someone a hold keeps who joins a room ties it to their cases (legal_holds.tie_room): the room is kept for them
+    and its vaults held, as for a room they were in when the hold was placed. Under the turn of holds and deletions,
+    shared (custodian_keeping takes it), to the commit."""
+    from app.core import hold_refusals, legal_holds
+    from app.core.models import ComplianceCase
+    keeping = hold_refusals.custodian_keeping(db, user_id)
+    if keeping is None:
+        return
+    for case_id, _number in keeping.standing:
+        legal_holds.tie_room(db, db.get(ComplianceCase, case_id), room_id, user_id)
 
 
 # --------------------------------------------------------------------------- channels
@@ -1802,6 +1819,7 @@ def _join(db, inv, user, *, new_account: bool = False) -> None:
                       side=domain_of(user.email)))
     db.flush()
     _sync(db, room.id, user.id)
+    _tie_if_held(db, room.id, user.id)
     _general_line(db, room.id, inviter or user, "added", [user.id])
     inv.accepted_at = _now()
     inv.accepted_user_id = user.id
@@ -2526,6 +2544,7 @@ def hand_over(db, me, room_id, user_id, *, ip=None):
     before = theirs.room_role if theirs is not None else None
     if theirs is None:
         db.add(RoomMember(room_id=rid, user_id=target.id, room_role=ADMIN, invited_by=me.id))
+        _tie_if_held(db, rid, target.id)
     else:
         theirs.room_role = ADMIN
         theirs.overseer = False

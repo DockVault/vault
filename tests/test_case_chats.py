@@ -602,6 +602,32 @@ def test_a_hold_placed_on_its_own_covers_chats_with_the_vaults_and_tells_whose_t
     assert _refused_read(_read, db, case, people.carl, conv) == rules.NOT_ACTIVE
 
 
+def test_a_held_case_naming_a_room_keeps_it_tied_after_a_narrowing_with_a_vault_made_later(db, people):  # noqa: F811
+    """A held case that names a room ties the room to itself at the approval. Narrowed to one of the room's vaults, it
+    still keeps the room: deleting a vault made in the room afterwards is refused."""
+    from app.core import hold_refusals, rooms
+    room = _room(db, [people.olga], vaults=2)
+    case = _approve(db, _ask(db, people.uma, [{"kind": "room", "target_id": room.id}], hold=True), people.carl)
+    ties = db.query(m.ComplianceCaseRoom).filter_by(case_id=case.id).all()
+    assert [(t.room_id, t.user_id) for t in ties] == [(room.id, None)]
+    cases.narrow(db, case, by=people.uma, scope=_vaults(room.vaults[0]))
+    db.commit()
+    assert [i.kind for i in rules_items(db, case)] == ["vault"]
+    later = m.Vault(id=uuid.uuid4(), name="Later", owner_id=None, room_id=room.id, type="standard", file_count=0,
+                    total_size_bytes=0)
+    db.add(later)
+    db.commit()
+    assert hold_refusals.room_keeping(db, room.id) is not None
+    with pytest.raises(rooms.RoomError) as refused:
+        rooms._refuse_while_held(db, people.olga, db.get(m.Room, room.id), [later])
+    assert refused.value.status == 409
+
+
+def rules_items(db, case):
+    from app.core.models import ComplianceCaseScope as S
+    return db.query(S).filter(S.case_id == case.id).all()
+
+
 def test_a_case_approved_where_chats_were_unknown_has_them_covered_at_the_next_start(db, people):  # noqa: F811
     """Approved, or held, by a release that knew no chats, a case asking for them records none, so it reads none and
     its hold keeps none. The next start writes their cover as the approval would have; a case with records, a

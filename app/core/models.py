@@ -4256,18 +4256,23 @@ class ComplianceCaseChat(Base):
 
 
 class ComplianceCaseRoom(Base):
-    """A secure room someone a case is about was in while the case's hold kept them (a case about the person, or
-    about their chats), written when they left it or were removed from it: the room stays kept for that case as
-    while they were in it (hold_refusals.room_keeping). No foreign key to the room or the person: the record
-    outlives both."""
+    """A secure room tied to a case whose hold keeps it (legal_holds.tie_room): a room the case names (``user_id``
+    None), written when its hold is placed; or a room someone the case is about (a case about the person, or about
+    their chats) was in while its hold kept them, written when the hold is placed or they join, with ``left_at`` once
+    they leave or are removed. The tie lasts while the case does, whatever a narrowing leaves of its scope, or
+    someone's going: the room stays kept for the case (hold_refusals.room_keeping). No foreign key to the room or the
+    person: the record outlives both."""
     __tablename__ = 'compliance_case_rooms'
 
-    case_id = Column(UUID(as_uuid=True), ForeignKey('compliance_cases.id', ondelete='CASCADE'), primary_key=True)
-    room_id = Column(UUID(as_uuid=True), primary_key=True)
-    user_id = Column(UUID(as_uuid=True), primary_key=True)
-    left_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    case_id = Column(UUID(as_uuid=True), ForeignKey('compliance_cases.id', ondelete='CASCADE'), nullable=False)
+    room_id = Column(UUID(as_uuid=True), nullable=False)
+    user_id = Column(UUID(as_uuid=True), nullable=True)
+    tied_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    left_at = Column(DateTime, nullable=True)
 
-    __table_args__ = (Index('idx_compliance_case_rooms_room', 'room_id'),)
+    __table_args__ = (Index('idx_compliance_case_rooms_room', 'room_id'),
+                      Index('idx_compliance_case_rooms_case', 'case_id', 'room_id', 'user_id'))
 
 
 class HeldChatText(Base):

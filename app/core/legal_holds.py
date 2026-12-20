@@ -509,6 +509,40 @@ def _audit(db, action: str, case, *, actor=None, actor_name: Optional[str] = Non
                      **(details or {})}))
 
 
+# --------------------------------------------------------------------------- rooms a hold keeps
+
+def tie_room(db, case, room_id, user_id=None, *, now: Optional[datetime] = None) -> None:
+    """Tie the secure room ``room_id`` to ``case``, whose hold keeps it: as a room the case names (``user_id`` None),
+    or as one someone it is about is in (``user_id``). The tie lasts while the case does (compliance_case_rooms),
+    whatever a narrowing leaves of its scope: hold_refusals.room_keeping reads it. In the caller's transaction, under
+    the turn of holds."""
+    from app.core.models import ComplianceCaseRoom
+    now = now or utcnow()
+    rid = uuid.UUID(str(room_id))
+    uid = uuid.UUID(str(user_id)) if user_id is not None else None
+    q = db.query(ComplianceCaseRoom).filter(ComplianceCaseRoom.case_id == case.id, ComplianceCaseRoom.room_id == rid)
+    q = q.filter(ComplianceCaseRoom.user_id.is_(None) if uid is None else ComplianceCaseRoom.user_id == uid)
+    row = q.first()
+    if row is None:
+        db.add(ComplianceCaseRoom(case_id=case.id, room_id=rid, user_id=uid, tied_at=now))
+    elif row.left_at is not None:
+        row.left_at = None                          # back in the room: the tie is as while they were in it
+
+
+def tie_rooms_of(db, case, *, now: Optional[datetime] = None) -> None:
+    """At the placement of ``case``'s hold: tie each room it names, and each room someone it is about is in now."""
+    from app.core.models import ComplianceCaseScope, RoomMember
+    kinds = dict(db.query(ComplianceCaseScope.target_id, ComplianceCaseScope.kind).filter(
+        ComplianceCaseScope.case_id == case.id, ComplianceCaseScope.kind.in_(("room", "custodian", "person_chats"))))
+    for target, kind in sorted(kinds.items(), key=lambda kv: str(kv[0])):
+        if kind == "room":
+            tie_room(db, case, target, now=now)
+        else:
+            for (room_id,) in db.query(RoomMember.room_id).filter(RoomMember.user_id == target).order_by(
+                    RoomMember.room_id):
+                tie_room(db, case, room_id, target, now=now)
+
+
 def record_refusal(db, action: str, case, *, actor, reason: str) -> None:
     """Record a refused step on its own (its work is rolled back first). Never raises."""
     from app.services.audit_logger import AuditLogger
@@ -758,6 +792,7 @@ def place_hold_only(db, placer, vault_ids: Iterable, *, purpose: str, legal_basi
     for person, why in people.items():
         db.add(ComplianceCasePerson(case_id=case.id, user_id=uuid.UUID(person), why=why))
     db.flush()
+    tie_rooms_of(db, case, now=now)               # the rooms the people whose chats it holds are in: kept
     if chats:
         case.notice_written_at = now
         _lock_chats(db, case)

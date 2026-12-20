@@ -636,6 +636,7 @@ def approve(db, case, *, approver=None, now: Optional[datetime] = None):
                                details={"by_approval": True})
         legal_holds.clear_kept_dates(db, [row.vault_id for row in rows])
         db.flush()
+        legal_holds.tie_rooms_of(db, case, now=now)    # the rooms it names, and those its people are in: kept
         legal_holds._sync_marker(db)
     for row in rows:
         row.notice_written_at = now

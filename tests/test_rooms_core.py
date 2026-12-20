@@ -26,6 +26,7 @@ set_bare_api_env()
 from test_host_accounts import _person, _rows, world  # noqa: E402,F401
 
 from app.core import email_confirmation  # noqa: E402
+from app.core import legal_holds  # noqa: E402
 from app.core import models as m  # noqa: E402
 from app.core import room_settings as rs  # noqa: E402
 from app.core import rooms as R  # noqa: E402
@@ -2539,6 +2540,8 @@ def _room_case(w, rid, held_vault, *, released=None):
         db.add(m.ComplianceCaseScope(case_id=case.id, kind="vault", target_id=held_vault))
         db.add(m.LegalHoldVault(case_id=case.id, vault_id=held_vault, placed_by_username="carl",
                                 released_at=released, purge_after=released))
+        db.flush()
+        legal_holds.tie_rooms_of(db, case)                          # as the hold's placement ties the room
         db.commit()
         return case.id
 
@@ -2583,6 +2586,8 @@ def _custodian_case(w, who, held_vault, number):
         db.flush()
         db.add(m.ComplianceCaseScope(case_id=case.id, kind="custodian", target_id=who))
         db.add(m.LegalHoldVault(case_id=case.id, vault_id=held_vault, placed_by_username="carl"))
+        db.flush()
+        legal_holds.tie_rooms_of(db, case)                          # the rooms they are in, as at placement
         db.commit()
         return case.id
 
