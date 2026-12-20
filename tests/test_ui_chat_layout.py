@@ -3,18 +3,20 @@
   * the day of the messages in view stays at the top, on a strip of its own: no line of a message is ever partly
     behind it, and no two days show at one height, at any place the list is scrolled to, on a wide screen and on a
     phone's;
+  * nor does a line of the message behind show above that strip on a screen whose pixels are not whole CSS pixels;
   * a message reached with the arrow keys is below that strip, not under it;
   * the bar that offers a group call ends in a line, with room under its buttons: messages go under the line, not
     right under the buttons;
   * someone at the newest message stays at it when a call's card comes above the list or their own message grows to
     several lines below it; someone reading further up is not moved.
 """
+import base64
 from datetime import datetime, timedelta
 
 import pytest
 from playwright.sync_api import Page, expect
 
-from conftest import unique
+from conftest import BASE_URL, unique
 from test_api_calls import calls_on  # noqa: F401 -- calls are off until an administrator turns them on
 from test_api_group_calls import group_calls_on  # noqa: F401 -- and group calls, besides
 from test_ui_chat import _client, _direct, _login, _open_chats, errors, pair  # noqa: F401
@@ -44,6 +46,13 @@ DRAWN = """(top) => {
     }
     return { at: s.scrollTop, rows };
 }"""
+
+
+@pytest.fixture(autouse=True)
+def answers_let_go(page: Page):
+    """A request for messages still on its way when a test ends must not fail it (or the next one)."""
+    yield
+    page.unroute_all(behavior="ignoreErrors")
 
 
 def _three_days(page: Page, writer, cid, n=24):
@@ -110,6 +119,68 @@ def test_the_day_at_the_top_never_hides_part_of_a_line_or_meets_another_day(page
     assert not wrong, f"{len(wrong)} heights where a day covers part of a line: {wrong[:3]}"
     assert not met, f"{len(met)} heights where two days meet: {met[:3]}"
     assert errors == []
+
+
+# How many rows of the picture's pixels are red, read on a blank page of its own.
+RED_ROWS = """async (png) => {
+    const bytes = Uint8Array.from(atob(png), (c) => c.charCodeAt(0));
+    const picture = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+    const canvas = new OffscreenCanvas(picture.width, picture.height).getContext('2d');
+    canvas.drawImage(picture, 0, 0);
+    let red = 0;
+    for (let y = 0; y < picture.height; y += 1) {
+        const [r, g, b] = canvas.getImageData(0, y, 1, 1).data;
+        if (r > 200 && g < 200 && b < 200) red += 1;
+    }
+    return red;
+}"""
+
+
+@pytest.mark.parametrize("scale", [1.25, 1.5, 2.625])
+def test_no_line_of_a_message_shows_above_the_day_at_the_top(browser, pair, scale):  # noqa: F811
+    """A display at 125 or 150 %, and a phone's. Mutations: the strip flush with the list's edge; the list without its
+    border: caught."""
+    ada, bob = pair
+    bob_c = _client(bob)
+    cid = _direct(bob_c, ada)
+    ctx = browser.new_context(base_url=BASE_URL, viewport={"width": 1280, "height": 800}, device_scale_factor=scale)
+    try:
+        page, blank = ctx.new_page(), ctx.new_page()
+        page.bring_to_front()
+        _three_days(page, bob_c, cid)
+        _login(page, ada["_username"], ada["_password"])
+        _open(page, bob["_username"])
+
+        def rule(css):
+            # A style sheet of the test's own: it holds when the page draws its messages anew.
+            page.evaluate("""(css) => { const own = new CSSStyleSheet(); own.replaceSync(css);
+                document.adoptedStyleSheets = [...document.adoptedStyleSheets, own]; }""", css)
+        # The messages as one red surface, so that any of it above the strip is plain to see.
+        rule(".chat-main .chat-row { background: #f00 !important; margin-top: 0 !important; border-radius: 0 !important; }")
+
+        def red_places():
+            seen = []
+            for top in (60, 61, 97.3, 150.5, 203.62, 260.25, 333.33, 412.9, 555.15, 811.45, 1003.8, 1200.2):
+                at = page.evaluate("""(y) => {
+                    const s = document.querySelector('.chat-main .chat-scroll');
+                    s.scrollTop = y;
+                    const r = s.getBoundingClientRect();
+                    const list = s.querySelector('.chat-messages').getBoundingClientRect();
+                    return { x: list.left + 4, y: r.top };
+                }""", top)
+                shot = page.screenshot(clip={"x": int(at["x"]), "y": int(at["y"]) - 1, "width": 2, "height": 8})
+                if blank.evaluate(RED_ROWS, base64.b64encode(shot).decode()):
+                    seen.append(top)
+            return seen
+        assert red_places() == []
+        rule(".chat-main .chat-scroll { margin-top: 1px !important; }")     # at 150 % it matters: an odd pixel, or even
+        assert red_places() == [], "with the list one pixel lower"
+        # The same look does see a message above the strip: the strip moved down by 3 pixels.
+        rule(".chat-main .chat-day { top: 3px !important; }")
+        assert len(red_places()) >= 6, "the picture would not show a line above the strip"
+        page.unroute_all(behavior="ignoreErrors")
+    finally:
+        ctx.close()
 
 
 def test_a_message_reached_with_the_arrow_keys_is_below_the_day_at_the_top(page: Page, pair, errors):  # noqa: F811

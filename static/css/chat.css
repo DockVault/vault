@@ -250,6 +250,7 @@ button.chat-head-sub:focus-visible { outline: none; box-shadow: var(--focus-ring
 .chat-scroll {
     flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
     padding: 0 24px 8px; background: var(--chat-canvas); scrollbar-width: thin;
+    border-top: 1px solid var(--chat-canvas);   /* unseen; see .chat-day */
 }
 /* The space above the first message. Not the list's padding: the day at the top (.chat-day) sticks to its very edge. */
 .chat-scroll::before { content: ''; display: block; height: 12px; }
@@ -267,11 +268,14 @@ button.chat-head-sub:focus-visible { outline: none; box-shadow: var(--focus-ring
 }
 
 /* The day of the messages in view stays at the top, on a strip as wide as the list and as opaque as the canvas:
-   messages go under its edge, never half behind the day's name, and the next day's strip covers the one before it. */
+   messages go under its edge, never half behind the day's name, and the next day's strip covers the one before it.
+   It reaches 2px past the list's edge, and the list has a 1px border in its own colour: where a CSS pixel is not a
+   whole number of the screen's (a display at 125 or 150 %, many phones), the browser rounds the strip and the list
+   apart, and without both a line of the message behind would show above the strip. */
 .chat-day {
     display: flex; align-items: center; justify-content: center;
-    margin: 12px -8px 2px; padding: 8px 0 6px; background: var(--chat-canvas);
-    position: sticky; top: 0; z-index: 1; pointer-events: none;
+    margin: 10px -8px 2px; padding: 10px 0 6px; background: var(--chat-canvas);
+    position: sticky; top: -2px; z-index: 1; pointer-events: none;
 }
 .chat-day span {
     padding: 3px 10px; border-radius: 999px;
