@@ -54,9 +54,11 @@ def concerned(db, case) -> list:
     """The ids of the people the case concerns: the owners of its vaults (as recorded, and whoever owns one now: a
     vault that changed hands concerns its new owner at once, before the approval reads the owners again; a secure
     room's vault: the room's admins, likewise), custodians, people whose chats it covers and the admins of the rooms
-    whose channels it does, and people named."""
+    whose channels it does, the admins of the rooms its hold keeps through someone in them (compliance_case_rooms:
+    their room is kept, so none of them decides on the hold, though nothing tells them of it), and people named."""
     from app.core import case_chats
-    from app.core.models import ComplianceCasePerson, ComplianceCaseVault, Vault
+    from app.core.models import ComplianceCasePerson, ComplianceCaseRoom, ComplianceCaseVault, RoomMember, Vault
+    from app.core.rooms import ADMIN
     people = [row[0] for row in db.query(ComplianceCasePerson.user_id).filter(ComplianceCasePerson.case_id == case.id)]
     owners = [row[0] for row in db.query(Vault.owner_id)
               .join(ComplianceCaseVault, ComplianceCaseVault.vault_id == Vault.id)
@@ -65,6 +67,10 @@ def concerned(db, case) -> list:
                         .filter(ComplianceCaseVault.case_id == case.id, Vault.owner_id.is_(None))):
         owners += owners_of(db, vault_id, None)
     owners += [uuid.UUID(p) for p in case_chats.told(db, case_chats.subjects(db, case))]
+    owners += [row[0] for row in db.query(RoomMember.user_id)
+               .join(ComplianceCaseRoom, ComplianceCaseRoom.room_id == RoomMember.room_id)
+               .filter(ComplianceCaseRoom.case_id == case.id, RoomMember.room_role == ADMIN)
+               .order_by(RoomMember.user_id)]
     return list(dict.fromkeys(people + owners))
 
 

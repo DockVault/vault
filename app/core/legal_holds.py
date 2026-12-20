@@ -1062,10 +1062,14 @@ def release(db, case, *, by=None, reason: str, now: Optional[datetime] = None, t
 
 
 def _owners(db, case, holds) -> list:
+    """The vaults of ``holds`` that the case covers, each with its owner at approval (None: a secure room's vault,
+    whose admins answer for it). A vault held only through a room the case is tied to (tie_room) is left out: each step
+    on such a hold is told to the administrators and the case's auditor alone, never to the room's admins or members,
+    so nothing tells the people in a room that someone among them is being investigated, or names the case."""
     from app.core.models import ComplianceCaseVault
     owners = dict(db.query(ComplianceCaseVault.vault_id, ComplianceCaseVault.owner_id_at_approval)
                   .filter(ComplianceCaseVault.case_id == case.id).all())
-    return [(h.vault_id, owners.get(h.vault_id)) for h in holds]
+    return [(h.vault_id, owners[h.vault_id]) for h in holds if h.vault_id in owners]
 
 
 def last_release(db, case_id) -> list:

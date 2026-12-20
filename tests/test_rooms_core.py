@@ -2700,6 +2700,54 @@ def test_a_room_kept_for_a_held_member_tells_its_admins_only_that_it_is_kept(dea
         assert seen["action"] != "hold_blocked_delete" and "bob" not in str(seen) and "2026-0011" not in str(seen)
 
 
+def test_no_step_on_a_hold_kept_through_a_room_is_told_to_the_rooms_admins(deal):
+    """bob, in the room, is the custodian of two held cases about carl's vault only: their holds keep the room's vault
+    through him. Confirming one, releasing it, undoing the release, and letting the other lapse tell the room's admins
+    nothing: no notice in the app, no email in the outbox, no notice row in the audit. Only the administrators and the
+    case's auditor are told. The room's admins are concerned by those holds all the same: none of them decides on
+    them."""
+    from datetime import timedelta
+    w = deal
+    w.carl = _person(w, "carl")
+    root = _person(w, "root", role=m.RoleEnum.ADMIN)
+    judge = _person(w, "judge", role=m.RoleEnum.ADMIN)
+    _add(w, w.rid, w.ada, root, R.ADMIN)                           # an administrator among the room's admins
+    papers = _vault_of(w, w.rid, w.ada)
+    elsewhere = _own_vault(w, w.carl)
+    kept = _custodian_case(w, w.bob, elsewhere, "2026-0061")
+    lapsing = _custodian_case(w, w.bob, elsewhere, "2026-0062")
+    admins = {w.ada, root}
+
+    def told() -> set:
+        return admins & ({r["user_id"] for r in _rows(w, "notifications")}
+                         | {r["user_id"] for r in _rows(w, "compliance_notice_outbox")}
+                         | {r["user_id"] for r in _rows(w, "audit_logs", action="owner_notice_written")})
+
+    with w.factory() as db:
+        case = db.get(m.ComplianceCase, kept)
+        assert db.get(m.LegalHoldVault, (kept, papers)) is not None                    # held through the room
+        assert {str(w.ada), str(root)} <= legal_holds.concerned(db, case)
+        assert legal_holds.confirm(db, case, by=_me(db, judge)) == 2
+        db.commit()
+    assert told() == set()
+    with w.factory() as db:
+        assert legal_holds.release(db, db.get(m.ComplianceCase, kept), by=_me(db, judge), reason="done") == 2
+        db.commit()
+    assert told() == set()
+    with w.factory() as db:
+        assert legal_holds.undo_release(db, db.get(m.ComplianceCase, kept), by=_me(db, judge)) == 2
+        db.commit()
+    assert told() == set()
+    with w.factory() as db:
+        assert legal_holds.lapse_due(db, now=datetime.utcnow() + timedelta(days=400)) == 2
+        db.commit()
+    assert told() == set()
+    assert {r["action"] for r in _rows(w, "audit_logs") if r["action"].startswith("hold_")} >= {
+        "hold_confirmed", "hold_released", "hold_release_undone", "hold_lapsed"}
+    with w.factory() as db:
+        assert db.get(m.LegalHoldVault, (lapsing, papers)).lapsed_at is not None
+
+
 def _own_rows(w, who) -> list:
     """What ``who`` reads of their own audit rows: the dashboard's recent events, and their activity."""
     from _async_run import run_coroutine
