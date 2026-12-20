@@ -2036,7 +2036,7 @@ def test_a_room_vault_takes_no_password_even_from_an_administrator(deal):
         assert api._is_vault_owner_or_admin(vault, admin) is False
     src = open(api.__file__, encoding="utf-8").read()
     route = src[src.index('@app.put("/vaults/{vault_id}/password")'):]
-    route = route[:route.index("vault.password_hash = hash_password(new_password)")]
+    route = route[:route.index("vault.password_hash = await _hash_off_the_loop(hash_password, new_password)")]
     assert "if not _is_vault_owner_or_admin(vault, current_user):" in route
     assert "vault.owner_id != current_user.id" not in route
 

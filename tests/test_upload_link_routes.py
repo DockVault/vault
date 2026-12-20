@@ -37,7 +37,7 @@ def test_the_owner_message_is_checked_before_the_drop_vault_is_made():
 def test_the_session_open_returns_the_message_only_past_the_secret_gate():
     src = API.read_text(encoding="utf-8")
     body = _handler(src, "async def open_receiver_upload_session(")
-    gate = body.index("verify_password(secret, receiver.password_hash)")
+    gate = body.index("_hash_off_the_loop(verify_password, secret, receiver.password_hash)")
     assert gate < body.index('"message": receiver.message or None'), "the message must come after the code is checked"
     page = _handler(src, "async def receiver_upload_page_info(")
     assert "_receiver_resolve_live(db, receiver)" in page, "a dead owner or a gone drop vault must answer 404"
