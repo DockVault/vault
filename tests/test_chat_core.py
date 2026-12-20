@@ -221,6 +221,54 @@ def test_an_id_whose_name_the_caller_could_not_find_starts_nothing(room):
     assert set(_members_of(w, _group(w, w.ada, "All", [w.bob, w.dee]))) == {w.ada, w.bob, w.dee}
 
 
+def test_a_name_that_names_nobody_and_one_the_rule_leaves_out_run_the_same_statements(room):
+    """Starting a conversation or a group, or adding to one, by username reads the names with the reach rule in one
+    statement: a name that names nobody and the name of someone the rule leaves out (dee, hidden from ada, or of
+    another department under the scope) run the same statements and are answered alike, under every reach and
+    discovery mode; someone found is still found. Mutation: the names read apart from the rule, so that a name found
+    runs more: caught."""
+    from sqlalchemy import event
+    w = room
+    with w.engine.begin() as c:
+        t = w.md.tables["users"]
+        c.execute(t.update().where(t.c.id == w.dee).values(findable_by="contacts", reachable_by="contacts"))
+    gid = _group(w, w.ada, "Team", [w.bob])
+    ran = []
+
+    def seen(conn, cursor, statement, parameters, context, executemany):
+        ran.append(statement)
+
+    def runs(call, name):
+        ran.clear()
+        with _db(w) as db:
+            answer = _status(call, db, _me(db, w.ada), name)
+        return list(ran), answer
+
+    calls = {"direct": lambda db, me, name: chat.open_direct(db, me, username=name),
+             "group": lambda db, me, name: chat.create_group(db, me, "G", [], [name]),
+             "add": lambda db, me, name: chat.add_members(db, me, gid, [], [name])}
+    mine, other = _insert(w, "groups", name="Mine"), _insert(w, "groups", name="Other")
+    for who, group in ((w.ada, mine), (w.dee, other)):
+        _insert(w, "user_groups", user_id=who, group_id=group, group_role="member")
+    cases = [(cs.REACH_DIRECTORY, {"directory_discovery": d}) for d in ("prefix", "exact_username", "off")]
+    cases += [(cs.REACH_CONTACTS, {}), (cs.REACH_EVERYONE, {"directory_search_scope": "same_department"})]
+    event.listen(w.engine, "before_cursor_execute", seen)
+    try:
+        for reach, values in cases:
+            w.set(REACH=reach)
+            _settings(w, **values)
+            for kind, call in calls.items():
+                runs(call, "nobody-here")                                   # once, as anything first read is
+                nobody, hidden = runs(call, "nobody-here"), runs(call, "dee")
+                assert hidden == nobody, (reach, values, kind)
+    finally:
+        event.remove(w.engine, "before_cursor_execute", seen)
+        _settings(w)
+        w.set(REACH=cs.REACH_DIRECTORY)
+    with _db(w) as db:                                                      # the control: one found is found
+        assert chat.add_members(db, _me(db, w.ada), gid, [], ["cy"]) == [str(w.cy)]
+
+
 def test_a_conversation_between_two_takes_nothing_new_once_the_other_is_out_of_reach(room):
     w = room
     cid, _ = _direct(w, w.ada, w.bob)

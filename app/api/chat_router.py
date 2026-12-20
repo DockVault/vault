@@ -11,6 +11,7 @@ never what was written.
 from __future__ import annotations
 
 import uuid
+from contextlib import contextmanager
 from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -210,6 +211,22 @@ def _charge_names(db, current_user, request, usernames) -> None:
         _charge_lookup(current_user, request)
 
 
+@contextmanager
+def _names_answered(usernames):
+    """For a request that names people by username: its answer, found or refused, comes no sooner than the lookup's
+    least time after it began (contacts.held_no_sooner), so how long it takes does not tell a name that names nobody
+    from one the rule leaves out. A request naming none is answered as it comes."""
+    from app.core import contacts
+    if not usernames:
+        yield
+        return
+    started = contacts.clock()
+    try:
+        yield
+    finally:
+        contacts.held_no_sooner(started)
+
+
 @router.get("/chat/conversations")
 def list_conversations(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """The caller's conversations, newest first, each with its members, last message and unread count."""
@@ -224,18 +241,20 @@ def start_conversation(body: NewConversation, request: Request, current_user: Us
     or more than one person: a new group. People are given by account id (``people``) or by their exact username
     (``usernames``); under the directory's rules an id whose name the caller could not find counts as nobody
     (chat._given). Only people the caller may message are added; a direct conversation with one they may not is
-    answered as nobody by that name (404)."""
-    _ready(current_user)
-    _charge(current_user, chat.CREATE_LIMIT)
-    _charge_names(db, current_user, request, body.usernames)
-    try:
-        if len(body.people) + len(body.usernames) == 1 and not (body.title or "").strip():
-            conv, made = chat.open_direct(db, current_user, (body.people or [None])[0],
-                                          username=(body.usernames or [None])[0])
-        else:
-            conv, made = chat.create_group(db, current_user, body.title, body.people, body.usernames), True
-    except chat.ChatError as exc:
-        _raise(exc)
+    answered as nobody by that name (404). A request that names usernames is answered no sooner than the lookup's
+    least time, whatever they name (_names_answered)."""
+    with _names_answered(body.usernames):
+        _ready(current_user)
+        _charge(current_user, chat.CREATE_LIMIT)
+        _charge_names(db, current_user, request, body.usernames)
+        try:
+            if len(body.people) + len(body.usernames) == 1 and not (body.title or "").strip():
+                conv, made = chat.open_direct(db, current_user, (body.people or [None])[0],
+                                              username=(body.usernames or [None])[0])
+            else:
+                conv, made = chat.create_group(db, current_user, body.title, body.people, body.usernames), True
+        except chat.ChatError as exc:
+            _raise(exc)
     if made:
         _audit(db, request, current_user, "chat_conversation_started", resource_id=conv.id,
                details={"kind": conv.kind, "people": len(chat.member_ids(db, conv.id))})
@@ -277,16 +296,17 @@ def change_conversation(conversation_id: uuid.UUID, body: ConversationChange, re
 @router.post("/chat/conversations/{conversation_id}/members")
 def add_people(conversation_id: uuid.UUID, body: People, request: Request,
                current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """Add people the caller may message, given by account id or by their exact username (chat._given), to a group
-    the caller owns."""
-    _ready_in(current_user)
-    _charge(current_user, chat.CREATE_LIMIT)
-    _charge_names(db, current_user, request, body.usernames)
-    try:
-        added = chat.add_members(db, current_user, conversation_id, body.people, body.usernames)
-        conv, member = chat.membership(db, conversation_id, current_user.id)
-    except chat.ChatError as exc:
-        _raise(exc)
+    """Add people the caller may message, given by account id (chat._given) or by their exact username, to a group
+    the caller owns; answered no sooner than the lookup's least time when it names usernames (_names_answered)."""
+    with _names_answered(body.usernames):
+        _ready_in(current_user)
+        _charge(current_user, chat.CREATE_LIMIT)
+        _charge_names(db, current_user, request, body.usernames)
+        try:
+            added = chat.add_members(db, current_user, conversation_id, body.people, body.usernames)
+            conv, member = chat.membership(db, conversation_id, current_user.id)
+        except chat.ChatError as exc:
+            _raise(exc)
     _audit(db, request, current_user, "chat_people_added", resource_id=conv.id, details={"added": len(added)})
     chat.nudge(_members(db, conv.id), conv.id, "members", seq=conv.last_seq, actor=current_user.id, db=db)
     return {"conversation": chat.conversation_dict(db, current_user, conv, member), "added": added}

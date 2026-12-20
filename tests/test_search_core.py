@@ -486,6 +486,52 @@ def test_a_rooms_lookup_is_charged_for_its_managers_only_and_where_a_stranger_ma
     assert added.detail == R.NOBODY_TO_ADD
 
 
+def _posted(w, who, path, call):
+    """A POST route's answer for ``who`` (its body, or the HTTPException it raised): ``call(request, user, db)``."""
+    request = Request({"type": "http", "method": "POST", "path": path, "headers": [], "query_string": b"",
+                       "client": ("203.0.113.9", 5000)})
+    with w.factory() as db:
+        try:
+            return call(request, _signed(db, who), db)
+        except HTTPException as exc:
+            return exc
+
+
+def test_a_chat_request_naming_usernames_is_answered_no_sooner_than_the_lookups_least_time(box, limits,
+                                                                                         monkeypatch):
+    """Starting a conversation or a group, or adding to one, by username is answered no sooner than the lookup's least
+    time after it began, refused or not, so that how long it takes does not tell a name that names nobody from one
+    the rule leaves out; a request that names nobody by username is answered as it comes. Mutation: the routes
+    answered as they come: caught."""
+    from app.api import chat_router
+    w = box
+    held = []
+    monkeypatch.setattr(C, "held_no_sooner", held.append)
+    with w.factory() as db:
+        gid = chat.create_group(db, _me(db, w.ada), "Team", [str(w.bob)]).id
+
+    def start(**body):
+        return _posted(w, w.ada, "/chat/conversations", lambda r, me, db: chat_router.start_conversation(
+            chat_router.NewConversation(**body), r, me, db))
+
+    def add(**body):
+        return _posted(w, w.ada, f"/chat/conversations/{gid}/members", lambda r, me, db: chat_router.add_people(
+            gid, chat_router.People(**body), r, me, db))
+
+    for call, body, status in ((start, {"usernames": ["nobody-here"]}, 404),
+                               (start, {"usernames": ["nobody-here", "nor-here"], "title": "G"}, 400),
+                               (add, {"usernames": ["nobody-here"]}, 400)):
+        held.clear()
+        out = call(**body)
+        assert isinstance(out, HTTPException) and out.status_code == status, (body, out)
+        assert len(held) == 1, body
+    for call, status in ((start, 404), (add, 400)):
+        held.clear()
+        out = call(people=[str(uuid.uuid4())])
+        assert isinstance(out, HTTPException) and out.status_code == status
+        assert held == []
+
+
 def test_while_the_limiter_cannot_be_reached_the_route_answers_503_in_its_own_words(box, limits):
     limits.down = True
     out = _route(box, box.ada, "bo")

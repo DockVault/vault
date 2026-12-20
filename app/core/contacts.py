@@ -447,6 +447,13 @@ async def answer_no_sooner(started: float) -> None:
         await asyncio.sleep(left)
 
 
+def held_no_sooner(started: float) -> None:
+    """answer_no_sooner for a route the thread pool runs (a plain ``def``): the thread waits, not the loop."""
+    left = MIN_ANSWER_SECONDS - (time.monotonic() - started)
+    if left > 0:
+        time.sleep(left)
+
+
 # --------------------------------------------------------------------------- who may be reached
 
 def _acts_as_admin(actor) -> bool:

@@ -133,35 +133,35 @@ def _active_internal():
     return and_(User.is_active == True, User.role != RoleEnum.EXTERNAL, User.admin_run_id.is_(None))  # noqa: E712
 
 
-def may_message(db, me, target_ids, *, files: bool = False) -> set:
-    """The ids (as strings) among ``target_ids`` that ``me`` may start a conversation with, add to a group, or (with
-    ``files``) send files to, under the chat's reach rule. Never ``me`` themselves."""
+def may_message(db, me, target_ids=(), *, files: bool = False, usernames=()) -> set:
+    """The ids (as strings) among ``target_ids``, and of the people named exactly (byte for byte, as find_exact
+    compares) by ``usernames``, that ``me`` may start a conversation with, add to a group, or (with ``files``) send
+    files to, under the chat's reach rule. Never ``me`` themselves. One statement reads the names and the rule
+    together, the same statements whatever the names name, so that a name that names nobody and one the rule leaves
+    out cost the same work."""
+    from sqlalchemy import or_
     from app.core import contacts
     from app.core.models import User
-    ids = contacts._read_ids(target_ids)
-    ids = [i for i in ids if str(i) != str(me.id)]
-    if not ids:
+    ids = [i for i in contacts._read_ids(target_ids) if str(i) != str(me.id)]
+    names = _names_given(usernames)
+    if not ids and not names:
         return set()
+    named = ([User.id.in_(ids)] if ids else []) + ([User.username.in_(names)] if names else [])
     # Only active people of this vault, whatever the rule: a suspended or external account is nobody here.
-    ids = [r[0] for r in db.query(User.id).filter(User.id.in_(ids), _active_internal()).all()]
-    if not ids:
-        return set()
+    conditions = [or_(*named), User.id != me.id, _active_internal()]
     reach = cs.value(cs.REACH)
     pol = contacts.policy(db)
     if reach == cs.REACH_CONTACTS:
-        rows = db.query(User.id).filter(User.id.in_(ids), _active_internal(),
-                                        contacts.contact_exists(me.id, User.id)).all()
-        return {str(r[0]) for r in rows}
-    if reach == cs.REACH_EVERYONE:
-        conditions = [User.id.in_(ids), _active_internal()]
+        conditions.append(contacts.contact_exists(me.id, User.id))
+    elif reach == cs.REACH_EVERYONE:
         stranger = _everyone_lets_in(db, me, pol, files=files)
         if stranger is not None:
-            from sqlalchemy import or_
             conditions.append(or_(contacts.contact_exists(me.id, User.id), stranger))
-        return {str(r[0]) for r in db.query(User.id).filter(*conditions).all()}
-    scope = None if _acts_as_admin(me) else ("same_department" if _department_scope(db, me.id) is not None
-                                             else None)
-    return contacts.may_reach(db, me, ids, pol, scope=scope)
+    else:
+        scope = None if _acts_as_admin(me) else ("same_department" if _department_scope(db, me.id) is not None
+                                                 else None)
+        conditions.extend(contacts.reach_conditions(me, pol, scope=scope))
+    return {str(r[0]) for r in db.query(User.id).filter(*conditions).all()}
 
 
 def _everyone_lets_in(db, me, pol, *, files: bool):
@@ -193,7 +193,7 @@ def _named(db, me, ids) -> set:
     to a group, whose answer then spells their usernames out: under the directory reach those whose names ``me``
     could find (contacts.names_shown: under exact_username a contact, under the department scope someone of ``me``'s
     departments), every one under the others (under everyone, whoever may be messaged is found by the start of their
-    name; under contacts, they are ``me``'s contacts). Anyone else is given by their exact username (_by_username),
+    name; under contacts, they are ``me``'s contacts). Anyone else is given by their exact username (may_message),
     as the search finds them."""
     from app.core import contacts
     ids = {str(i) for i in ids}
@@ -209,18 +209,10 @@ def _named(db, me, ids) -> set:
 MAX_USERNAMES = 500
 
 
-def _by_username(db, usernames) -> list:
-    """The ids (as strings) of the active people of this vault named exactly (byte for byte, as find_exact compares)
-    by ``usernames``, in their order: a name that names nobody is left out. Whether ``me`` may message them is
-    may_message's to say."""
-    from app.core.models import User
-    names = [u for u in dict.fromkeys(usernames or []) if isinstance(u, str) and 0 < len(u) <= 255]
-    names = names[:MAX_USERNAMES]
-    if not names:
-        return []
-    found = {r[1]: str(r[0]) for r in db.query(User.id, User.username).filter(User.username.in_(names),
-                                                                              _active_internal()).all()}
-    return [found[n] for n in names if n in found]
+def _names_given(usernames) -> list:
+    """The usernames a request names, as may_message reads them: once each, each a text of 1 to 255 characters, at
+    most MAX_USERNAMES of them."""
+    return [u for u in dict.fromkeys(usernames or []) if isinstance(u, str) and 0 < len(u) <= 255][:MAX_USERNAMES]
 
 
 def _id_text(value) -> str:
@@ -231,13 +223,13 @@ def _id_text(value) -> str:
         return str(value)
 
 
-def _given(db, me, people=(), usernames=()) -> list:
-    """The ids (as strings) ``me`` names to start a conversation with or to add to a group: those given by account id
-    that ``me`` may name so (_named), and those given by their exact username (_by_username), once each. One given by
-    id whose name ``me`` could not find is left out as one who does not exist is."""
+def _given(db, me, people=()) -> list:
+    """The ids (as strings) ``me`` gives by account id to start a conversation with or to add to a group that ``me``
+    may name so (_named), once each. One given by id whose name ``me`` could not find is left out as one who does not
+    exist is. People given by their exact username are read with the rule (may_message's ``usernames``)."""
     by_id = list(dict.fromkeys(_id_text(p) for p in (people or [])))
     named = _named(db, me, by_id)
-    return list(dict.fromkeys([p for p in by_id if p in named] + _by_username(db, usernames)))
+    return [p for p in by_id if p in named]
 
 
 def who_finds(db, user) -> Optional[str]:
@@ -539,8 +531,8 @@ def open_direct(db, me, other_id=None, *, username=None):
     ``me`` could not find, is answered as one who does not exist (404). Returns (conversation, made)."""
     from sqlalchemy.exc import IntegrityError
     from app.core.models import ChatConversation, ChatMember
-    allowed = may_message(db, me, _given(db, me, [] if other_id is None else [other_id],
-                                         [] if username is None else [username]))
+    allowed = may_message(db, me, _given(db, me, [] if other_id is None else [other_id]),
+                          usernames=[] if username is None else [username])
     if not allowed:
         raise ChatError(404, "Nobody you may message has that name.")
     other = uuid.UUID(next(iter(allowed)))
@@ -582,7 +574,7 @@ def create_group(db, me, title, people, usernames=()) -> object:
     title = clean_title(title)
     if not title:
         raise ChatError(400, "A group needs a name.")
-    allowed = may_message(db, me, _given(db, me, people, usernames))
+    allowed = may_message(db, me, _given(db, me, people), usernames=usernames)
     if not allowed:
         raise ChatError(400, "Add at least one person you may message.")
     if len(allowed) + 1 > int(cs.value(cs.MAX_GROUP)):
@@ -671,8 +663,7 @@ def add_members(db, me, conversation_id, people, usernames=()) -> list:
     conv = _locked(db, conv.id)
     _require_owner(db, conv, me, "Only the group's owner can add people.")
     present = {str(i) for i in member_ids(db, conv.id)}
-    wanted = [p for p in _given(db, me, people, usernames) if p not in present]
-    allowed = may_message(db, me, wanted)
+    allowed = may_message(db, me, _given(db, me, people), usernames=usernames) - present
     if not allowed:
         raise ChatError(400, "Nobody to add: add people you may message who are not in the group.")
     # Only the active members fill the group: a deactivated account keeps its row and takes no place.

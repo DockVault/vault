@@ -143,7 +143,10 @@ deleted, or is in a vault the reader can no longer open, keeps its card with its
   directory's rules an account id therefore counts only for someone whose name the caller could find anyway (as a
   vault's member list shows names: under exact_username a contact, under the department scope someone of their
   departments); anyone else given by id is nobody, alone or among many. People are named by their exact username
-  instead (`usernames`), as the search finds them, and the web app always names them so.
+  instead (`usernames`), as the search finds them, and the web app always names them so. The names are read in the
+  reach rule's own statement, so a name that names nobody and one the rule leaves out run the same statements, and a
+  request that names usernames is answered no sooner than the lookup's least time, refused or not: how long it takes
+  does not tell whether a hidden name exists.
 - **Links and menus**: a conversation link carries only its id (checked to be a UUID before use); the page never
   opens a conversation the person is not a member of. Menus, the emoji panel and thumbnails are built with DOM calls
   and `textContent`; a thumbnail is an object URL of the preview's bytes, revoked at sign-out (one still on its way then is revoked as it
