@@ -407,8 +407,9 @@ takes only the first of the web server's turns, which the web server takes last.
 
 - A route that always hashes takes its turn before anything else of the request, before a database connection:
   waiting for one holds no connection, no transaction and no thread, at most 10 seconds. These are a sign-in, a
-  device's credential, a temporary credential, the step-up, a change of one's own password or address, the start of a verified address change, setting up an authenticator and its recovery codes, a first
-  passkey, a device's grant of a vault and a change of a vault's password. Those for signed-in people look at the
+  device's credential, a temporary credential, the step-up, a change of one's own password or address, the start of a
+  verified address change, setting up an authenticator and its recovery codes, a first passkey, a device's grant of a
+  vault and a change of a vault's password. Those for signed-in people look at the
   request's token first, so one the vault never signed takes no turn. A change of one's own settings that gives no
   password takes none, and a route that finds it has nothing to hash (a first factor set up after a provider's
   sign-in) gives its turn back at once. A sign-in gives its turn back when its password's check ends: what follows
@@ -452,19 +453,22 @@ takes only the first of the web server's turns, which the web server takes last.
 
 Measured again on the same 336 MiB vault, with people signing in through the API at the same moment (each trying
 again after a busy answer's `Retry-After`, or two seconds after a refused connection, for up to four minutes), then
-loading six of a dashboard's requests. This is the only size measured, and only with API clients, not browsers: a
-browser also loads the web app's files, and the turns of more memory follow the rule above, not a measurement.
+loading six of a dashboard's requests. These are API clients, not browsers: a browser also loads the web app's files.
 
 | At once | Before: signed in | Before: web server ended | After: signed in | After: all in within | After: peak |
 |---|---|---|---|---|---|
-| 4 | none | 11 times | all | 0.5 s | 266 MiB |
-| 8 | none | 11 times | all | 1.2 s | 267 MiB |
-| 25 | none | 13 times | all | 3.5 s | 270 MiB |
+| 4 | none | 11 times | all | 0.6 s | 265 MiB |
+| 8 | none | 11 times | all | 1.1 s | 268 MiB |
+| 25 | none | 13 times | all | 3.4 s | 270 MiB |
 
-The vault rested at 198-202 MiB; after the rule nothing was ended and the container never restarted. One at a time,
-a sign-in took about 0.14 s on that host; on a slower one a burst waits longer, and a sign-in that waited 10 seconds
-is answered busy: the sign-in page says so, and the person tries again. These runs were made before the turn of a
-sign-in was given back at the end of its check, and before the other routes took or waited for theirs.
+The vault rested at 199-202 MiB; after the rule nothing was ended, the container never met its limit and never
+restarted, and no sign-in or request was answered busy. One at a time, a sign-in took about 0.14 s on that host; on a
+slower one a burst waits longer, and a sign-in that waited 10 seconds is answered busy: the sign-in page says so, and
+the person tries again.
+
+The same at 512 MiB, where four hashes run at once: 4, 8 and 25 people were all in within 0.7, 1.5 and 3.9 seconds,
+the vault's peak was 459, 461 and 464 MiB, and nothing met the limit. It was no faster than one at a time: one hash
+already uses several of the processor's cores.
 
 **A request on the event loop never waits for a database connection.** Once, 25 people signing in at the same
 moment, their pages loading, kept a vault from answering for ten minutes: all of its 38 database connections were
