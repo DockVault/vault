@@ -691,6 +691,70 @@ def test_a_copy_goes_only_while_the_send_stands(room):
         assert not chat._still_sending(db, msg, _me(db, w.ada), w.cy)     # the sender suspended
 
 
+def _deactivate(w, uid):
+    with w.engine.begin() as c:
+        t = w.md.tables["users"]
+        c.execute(t.update().where(t.c.id == uid).values(is_active=False))
+
+
+def test_a_deactivated_member_neither_stops_files_to_a_group_nor_waits_for_a_copy(room, monkeypatch):
+    """Someone whose account was deactivated, not deleted, stays in the group's history. They are no one who refuses
+    files: the others still send to the group, and no copy waits for the deactivated person."""
+    w = room
+    _files_on(w, monkeypatch)
+    for other in (w.bob, w.cy):
+        _befriend(w, w.ada, other)                                # both take files from ada
+    gid = _group(w, w.ada, "Deal team", [w.bob, w.cy])
+    _deactivate(w, w.cy)
+    with _db(w) as db:                     # the files check passes; the made-up vault is what is refused
+        status, detail = _status(chat.post, db, _me(db, w.ada), gid, "here", files=[(uuid.uuid4(), uuid.uuid4())])
+    assert (status, detail) == (404, "A vault you picked files from is not there."), detail
+    vid = _insert(w, "vaults", owner_id=w.ada, name="Mine", type="standard", is_active=True, size_limit=10 ** 9,
+                  total_size_bytes=0, file_count=1, team_key_version=1, dek_version=1)
+    fid = _insert(w, "files", vault_id=vid, name="figures.txt", original_name="figures.txt", size_bytes=10,
+                  storage_path="x", mime_type="text/plain")
+    mid = _say(w, w.ada, gid, "the figures")
+    with _db(w) as db:
+        msg = db.query(m.ChatMessage).filter(m.ChatMessage.id == mid).one()
+        conv = db.get(m.ChatConversation, gid)
+        chat._write_attachment_rows(db, _me(db, w.ada), conv, msg,
+                                    [chat.Source(vid, fid, "figures.txt", "text/plain", 10)])
+        db.commit()
+    waiting = [r for r in _rows(w, "chat_attachments") if r["state"] == "pending"]
+    assert [r["holder_id"] for r in waiting] == [w.bob]
+
+
+def test_a_deactivated_member_takes_no_place_in_a_group(room):
+    w = room
+    w.set(MAX_GROUP=3)
+    gid = _group(w, w.ada, "Three", [w.bob, w.cy])
+    with _db(w) as db:
+        assert _status(chat.add_members, db, _me(db, w.ada), gid, [w.dee])[0] == 400    # full
+    _deactivate(w, w.cy)
+    with _db(w) as db:
+        assert chat.add_members(db, _me(db, w.ada), gid, [w.dee]) == [str(w.dee)]
+
+
+def test_a_group_whose_owner_was_deactivated_is_owned_by_its_longest_standing_active_member(room):
+    w = room
+    gid = _group(w, w.ada, "Team", [w.bob, w.cy])
+    with w.engine.begin() as c:
+        t = w.md.tables["chat_members"]
+        c.execute(t.update().where(t.c.conversation_id == gid, t.c.user_id == w.cy)
+                  .values(joined_at=datetime.utcnow() + timedelta(minutes=5)))
+    _deactivate(w, w.ada)
+    shown = {x["id"]: x for x in _list(w, w.bob)}[str(gid)]
+    assert shown["role"] == "owner"
+    assert {p["id"]: p["role"] for p in shown["members"]} == {str(w.ada): "member", str(w.bob): "owner",
+                                                              str(w.cy): "member"}
+    with _db(w) as db:                             # cy is not the heir
+        assert _status(chat.add_members, db, _me(db, w.cy), gid, [w.dee])[0] == 403
+    with _db(w) as db:
+        assert chat.add_members(db, _me(db, w.bob), gid, [w.dee]) == [str(w.dee)]
+    places = {r["user_id"]: r["place"] for r in _rows(w, "chat_members", conversation_id=gid)}
+    assert places[w.bob] == "owner" and places[w.ada] == "member"
+
+
 def test_delivery_runs_in_workers_of_its_own(monkeypatch):
     import threading
     seen = []

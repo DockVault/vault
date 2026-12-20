@@ -427,6 +427,24 @@ def member_ids(db, conversation_id) -> list:
     return [r[0] for r in db.query(ChatMember.user_id).filter(ChatMember.conversation_id == conversation_id).all()]
 
 
+def _people_now(db, ids) -> set:
+    """The ids (as strings) among ``ids`` whose accounts are still people there are to message (_active_internal). A
+    member whose account was deactivated stays in the group's history, but counts for nothing the group does now: not
+    for the files check, not for the copies, not for the group's size."""
+    from app.core.models import User
+    ids = [uuid.UUID(str(i)) for i in ids]
+    if not ids:
+        return set()
+    return {str(r[0]) for r in db.query(User.id).filter(User.id.in_(ids), _active_internal()).all()}
+
+
+def _others_now(db, conversation_id, me) -> list:
+    """The other members a message with files reaches: those whose accounts are still active."""
+    others = [i for i in member_ids(db, conversation_id) if str(i) != str(me.id)]
+    live = _people_now(db, others)
+    return [i for i in others if str(i) in live]
+
+
 def open_direct(db, me, other_id):
     """The direct conversation between ``me`` and ``other_id``, made now when there is none. A person ``me`` may not
     message is answered as one who does not exist (404). Returns (conversation, made)."""
@@ -561,7 +579,8 @@ def add_members(db, me, conversation_id, people) -> list:
     allowed = may_message(db, me, wanted)
     if not allowed:
         raise ChatError(400, "Nobody to add: add people you may message who are not in the group.")
-    if len(present) + len(allowed) > int(cs.value(cs.MAX_GROUP)):
+    # Only the active members fill the group: a deactivated account keeps its row and takes no place.
+    if len(_people_now(db, present)) + len(allowed) > int(cs.value(cs.MAX_GROUP)):
         raise ChatError(400, f"A group holds at most {int(cs.value(cs.MAX_GROUP))} people.")
     for uid in allowed:
         db.add(ChatMember(conversation_id=conv.id, user_id=uuid.UUID(uid), place="member",
@@ -574,14 +593,22 @@ def add_members(db, me, conversation_id, people) -> list:
 
 def _require_owner(db, conv, me, refusal: str) -> None:
     """Under the group's lock: ``me`` owns it, read again now (an owner who left meanwhile handed it on). A group whose
-    owner's account was deleted (the membership goes with the account, and nothing hands the group on there) is handed
-    to its longest-standing member here, as leaving hands it on."""
-    from app.core.models import ChatMember
-    rows = (db.query(ChatMember).filter(ChatMember.conversation_id == conv.id)
+    owner's account was deleted (the membership goes with the account, and nothing hands the group on there) or
+    deactivated is handed to its longest-standing active member here, as leaving hands it on: an owner nobody can
+    reach any more would leave nobody able to add or remove people."""
+    from app.core.models import ChatMember, User
+    rows = (db.query(ChatMember, User.is_active).join(User, User.id == ChatMember.user_id)
+            .filter(ChatMember.conversation_id == conv.id)
             .order_by(ChatMember.joined_at, ChatMember.user_id).populate_existing().all())
-    if rows and not any(r.place == "owner" for r in rows):
-        rows[0].place = "owner"
-        db.flush()
+    if rows and not any(r.place == "owner" and active for r, active in rows):
+        heir = next((r for r, active in rows if active), None)
+        if heir is not None:
+            for r, _active in rows:
+                if r.place == "owner":
+                    r.place = "member"
+            heir.place = "owner"
+            db.flush()
+    rows = [r for r, _active in rows]
     mine = next((r for r in rows if str(r.user_id) == str(me.id)), None)
     if mine is None:
         raise ChatError(404, NOT_FOUND)
@@ -624,7 +651,8 @@ def leave(db, me, conversation_id) -> None:
         db.commit()
         return
     if member.place == "owner" and not any(r.place == "owner" for r in rest):
-        rest[0].place = "owner"
+        live = _people_now(db, [r.user_id for r in rest])
+        next((r for r in rest if str(r.user_id) in live), rest[0]).place = "owner"
     _system(db, conv, me, "left")
     db.commit()
 
@@ -676,14 +704,16 @@ def conversation_dict(db, me, conv, member, *, members=None, last=None, unread: 
                    .join(User, User.id == ChatMember.user_id)
                    .filter(ChatMember.conversation_id == conv.id).all())
     receipts = bool(cs.value(cs.RECEIPTS))
-    # A group whose owner's account was deleted is shown as owned by its longest-standing member, who becomes its
-    # owner on their first change of it (_require_owner).
+    # A group whose owner's account was deleted or deactivated is shown as owned by its longest-standing active member,
+    # who becomes its owner on their first change of it (_require_owner).
     heir = None
-    if conv.kind == GROUP and members and not any(m.place == "owner" for m, _u, _a in members):
-        heir = str(min(members, key=lambda r: (r[0].joined_at or datetime.min, str(r[0].user_id)))[0].user_id)
+    if conv.kind == GROUP and members and not any(m.place == "owner" and a for m, _u, a in members):
+        live = [r for r in members if r[2]]
+        if live:
+            heir = str(min(live, key=lambda r: (r[0].joined_at or datetime.min, str(r[0].user_id)))[0].user_id)
     people = []
     for m, username, active in members:
-        role = "owner" if str(m.user_id) == heir else m.place
+        role = "owner" if str(m.user_id) == heir else ("member" if heir and m.place == "owner" else m.place)
         entry = {"id": str(m.user_id), "username": username, "role": role, "active": bool(active)}
         if receipts:
             entry["last_read_seq"] = int(m.last_read_seq or 0)
@@ -1214,7 +1244,7 @@ def _check_files(db, me, conv, files, passwords) -> list:
     most = int(cs.value(cs.MAX_FILES))
     if len(files) > most:
         raise ChatError(400, f"A message carries at most {most} files.")
-    others = [i for i in member_ids(db, conv.id) if str(i) != str(me.id)]
+    others = _others_now(db, conv.id, me)
     _refuse_strangers_for_files(db, me, others)
     _refuse_too_many_copies([Source(None, None, "", None, 0)] * len(files), others)
     service = VaultService(db, PermissionService(db))
@@ -1465,8 +1495,9 @@ def _write_attachment_rows(db, me, conv, msg, sources) -> list:
     """The sender's row for each file, and a waiting row for each recipient; returns the waiting rows' ids."""
     from app.core.models import ChatAttachment
     # Read again under the conversation's lock (post takes it before this): a person added since the files were
-    # checked is asked the same question first.
-    others = [i for i in member_ids(db, conv.id) if str(i) != str(me.id)]
+    # checked is asked the same question first. A deactivated member gets no waiting row: their copy could never be
+    # made.
+    others = _others_now(db, conv.id, me)
     _refuse_strangers_for_files(db, me, others)
     _refuse_too_many_copies(sources, others)
     pending = []
