@@ -739,6 +739,17 @@ def test_a_calls_notices_to_a_device_whose_sign_in_ended_carry_a_tag_of_that_dev
     assert pn.tag_of_call(bytes(range(32)), "c1") == "ended-call-6bfa1bc231b634e3"
 
 
+def test_the_tags_the_page_test_holds_are_the_servers_for_its_key():
+    """The page's test (tests/test_push_page.py) holds a device's key and, made by hand, the tags of the calls c1 and
+    c2 under it: each is the server's, so what the page closes is checked against the tags the server gives."""
+    from test_push_page import HARNESS
+    held = dict(re.findall(r"const (CALL_TAG_KEY|C1_TAG|C2_TAG) = '([^']+)';", HARNESS))
+    key = wp.b64url_decode(held["CALL_TAG_KEY"])
+    assert key == bytes(range(32))
+    assert held["C1_TAG"] == pn.tag_of_call(key, "c1")
+    assert held["C2_TAG"] == pn.tag_of_call(key, "c2")
+
+
 def test_a_device_whose_token_ends_before_the_next_read_gets_no_name(push):
     """A fan-out reads its devices again about every second: a token that ends within that second may end before the
     send, so such a device gets the notice without names, at the plan and at every read again; one whose token ends

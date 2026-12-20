@@ -39,7 +39,8 @@ const b64url = (bytes) => Buffer.from(bytes).toString('base64').replace(/\+/g, '
 const KEY = b64url(Buffer.concat([Buffer.from([4]), Buffer.alloc(64, 7)]));
 const OTHER_KEY = b64url(Buffer.concat([Buffer.from([4]), Buffer.alloc(64, 9)]));
 // The key of this device's call tags the server gives the page (the bytes 0 to 31), and the tags it makes, by hand:
-// "ended-call-" and the first 16 hex characters of HMAC-SHA256 of the call's id under it.
+// "ended-call-" and the first 16 hex characters of HMAC-SHA256 of the call's id under it (tests/test_push_notices.py
+// checks both against the server's).
 const CALL_TAG_KEY = 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8';
 const C1_TAG = 'ended-call-6bfa1bc231b634e3';
 const C2_TAG = 'ended-call-533abff5db22b5cb';
