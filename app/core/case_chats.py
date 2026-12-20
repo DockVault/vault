@@ -411,14 +411,20 @@ def _places_now(db, case) -> list:
 COVERED = "case_chats_covered"                      # the audit row of a cover written after an upgrade (cover_unrecorded)
 
 
+# The cases whose chats a cover may still be written for: open ones.
+_OPEN = (rules.ACTIVE, rules.SUSPENDED, rules.HOLD_ONLY)
+
+
 def unrecorded(db) -> list:
     """The ids of the open cases (active, suspended, or keeping only their hold) whose scope asks for chats and that
     a release knowing no chats approved or held: no row under the case says what of the chats its approval, its hold
     or a later cover covered (a ``chats`` count in the details of ``case_approved``, ``hold_placed`` or COVERED). A
-    case whose cover found no conversations has such a row, and is not asked for again."""
+    case whose cover found no conversations has such a row, and is not asked for again. The question is put to the
+    audit log: should a case's rows be archived or removed while it is open, the case is covered again, once (it then
+    has a COVERED row), which adds nothing it did not cover."""
     from app.core.models import AuditLog, ComplianceCase, ComplianceCaseScope as S
     ids = [i for (i,) in db.query(ComplianceCase.id).filter(
-        ComplianceCase.status.in_((rules.ACTIVE, rules.SUSPENDED, rules.HOLD_ONLY)),
+        ComplianceCase.status.in_(_OPEN),
         ComplianceCase.id.in_(db.query(S.case_id).filter(S.kind.in_(rules.CHAT_KINDS)))).order_by(ComplianceCase.id)]
     out = []
     for case_id in ids:
@@ -442,7 +448,13 @@ def cover_unrecorded(db) -> list:
     for case_id in unrecorded(db):
         number = None
         try:
-            case = db.get(ComplianceCase, case_id)
+            # The case's row first, as an approval or a close holds it, and its status read again under it: a case
+            # closed since the question above is left as it is.
+            case = (db.query(ComplianceCase).filter(ComplianceCase.id == case_id).populate_existing()
+                    .with_for_update().first())
+            if case is None or case.status not in _OPEN:
+                db.rollback()
+                continue
             number = case.number
             lock(db, case)
             covered = cover(db, case)

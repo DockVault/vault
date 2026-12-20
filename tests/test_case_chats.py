@@ -751,6 +751,23 @@ def test_a_case_approved_where_chats_were_unknown_has_them_covered_at_the_next_s
     assert cch.cover_unrecorded(db) == []
 
 
+def test_a_case_closed_after_the_daily_cover_asked_for_it_is_left_as_it_is(db, people, monkeypatch):  # noqa: F811
+    """The daily cover finds a case with its chats unrecorded, and the case is closed before the cover takes it: the
+    cover reads its status again under the case's lock and leaves it, with no record of chats and no row saying it was
+    covered."""
+    conv = _talk(db, people.olga, people.otto)
+    _say(db, conv, people.olga, "hello")
+    case = _approve(db, _ask(db, people.uma, _chats(people.olga) + _vaults(people.v1), hold=True), people.carl)
+    _as_an_earlier_release_left_it(db, case)
+    asked = cch.unrecorded(db)
+    assert asked == [case.id]
+    case.status = "closed"
+    db.commit()
+    monkeypatch.setattr(cch, "unrecorded", lambda db: asked)
+    assert cch.cover_unrecorded(db) == []
+    assert db.query(m.ComplianceCaseChat).filter_by(case_id=case.id).count() == 0 and _covered_said(db, case) == []
+
+
 def test_a_case_whose_cover_found_no_chats_is_not_covered_again_at_each_start(db, people):  # noqa: F811
     """A case this release approved whose cover found no conversation has no record of chats, as one an earlier
     release approved has none; its approval's audit row counts them, so the start and the daily pass leave it."""
