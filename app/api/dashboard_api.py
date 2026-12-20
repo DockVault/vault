@@ -170,8 +170,10 @@ async def get_recent_events(
     query = db.query(AuditLog).order_by(desc(AuditLog.timestamp))
 
     if not acts_as_interactive_admin(current_user):
-        # Non-admin interactive users only see their own events, never the deployment-wide trail.
-        query = query.filter(AuditLog.user_id == current_user.id)
+        # Non-admin interactive users only see their own events, never the deployment-wide trail, and none tied to
+        # a compliance case or a hold (app/core/hold_refusals.py: hidden_from_their_own).
+        from app.core.hold_refusals import hidden_from_their_own
+        query = hidden_from_their_own(query.filter(AuditLog.user_id == current_user.id))
 
     events = query.limit(limit).all()
     

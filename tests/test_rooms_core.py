@@ -2638,6 +2638,33 @@ def test_a_room_kept_for_a_held_member_tells_its_admins_only_that_it_is_kept(dea
     with w.factory() as db:
         assert _status(R.delete_room, db, _me(db, root), w.rid) == (409, R.ROOM_HELD)
     assert case and any("2026-0011" in str(r["details"]) for r in _rows(w, "audit_logs", action="hold_blocked_delete"))
+    assert {r["user_id"] for r in _rows(w, "audit_logs", action="hold_blocked_delete")} >= {w.ada}   # who tried
+    # Nothing of it reaches the room's admin through her own views of her rows: no row, no name, no case number.
+    for seen in _own_rows(w, w.ada):
+        assert seen["action"] != "hold_blocked_delete" and "bob" not in str(seen) and "2026-0011" not in str(seen)
+
+
+def _own_rows(w, who) -> list:
+    """What ``who`` reads of their own audit rows: the dashboard's recent events, and their activity."""
+    from _async_run import run_coroutine
+    import json
+    from types import SimpleNamespace
+    from app.api import dashboard_api, user_management_api
+
+    def raw(endpoint):
+        while hasattr(endpoint, "__wrapped__"):
+            endpoint = endpoint.__wrapped__
+        return endpoint
+    req = SimpleNamespace(headers={}, client=SimpleNamespace(host="192.0.2.10"), url=SimpleNamespace(path="/"),
+                          method="GET", state=SimpleNamespace())
+    with w.factory() as db:
+        me = db.get(m.User, who)
+        feed = run_coroutine(raw(dashboard_api.get_recent_events)(request=req, limit=100, current_user=me, db=db))
+        mine = run_coroutine(raw(user_management_api.get_user_activity)(
+            user_id=who, request=req, action_filter=None, days=30, limit=1000, current_user=me, db=db))
+    rows = json.loads(feed.body)
+    return rows + [dict(r) if isinstance(r, dict) else r.model_dump() for r in
+                   (json.loads(mine.body) if hasattr(mine, "body") else mine)]
 
 
 def test_the_erasure_pass_goes_past_a_room_it_cannot_erase_and_removes_the_vaults_folders(deal, monkeypatch):

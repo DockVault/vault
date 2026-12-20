@@ -1192,6 +1192,12 @@ async def get_user_activity(
         )
     )
     
+    if not acts_as_admin(current_user):
+        # Their own activity: none of the rows tied to a compliance case or a hold
+        # (app/core/hold_refusals.py: hidden_from_their_own).
+        from app.core.hold_refusals import hidden_from_their_own
+        query = hidden_from_their_own(query)
+
     # Apply action filter if provided
     if action_filter:
         query = query.filter(AuditLog.action.ilike(f"%{_like_escape(action_filter)}%", escape="\\"))
