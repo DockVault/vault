@@ -149,8 +149,9 @@ def create_room(body: NewRoom, request: Request, current_user: User = Depends(ge
 
 @router.get("/admin/rooms")
 def rooms_administration(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """Every room, for the vault's administrators: name, state, dates, admins and how many are in it; nothing that
-    was written or kept in one."""
+    """Every room, for the vault's administrators (a temporary administrator among them: the list opens no room):
+    name, state, dates, admins, how many are in it, how many of them are from outside and what its files take;
+    nothing that was written or kept in one."""
     try:
         return {"rooms": rooms.overview(db, current_user)}
     except rooms.RoomError as exc:

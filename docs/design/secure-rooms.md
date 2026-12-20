@@ -56,10 +56,12 @@ Rules that hold whatever the table says:
   that is the only admin of a room cannot be made an account from outside (the administrator is told which room).
 - An account made external loses its admin role and overseer mark in every room at once, and leaves every
   internal-only channel.
-- The vault's administrators see every room's name, state, dates, admins and how many are in it, never what is written
-  or kept in it. An administrator may **hand an open room over** to recover one whose admins are gone: they choose one
-  of the vault's own active people (not someone from outside, not a temporary administrator; a temporary credential is
-  no account), who becomes its admin and reads all of it. The administrator must not be able to sign in as that
+- The vault's administrators see every room's name, state, dates, admins, how many are in it, how many of them are
+  from outside and what its files take, never what is written or kept in it. A temporary administrator reads that
+  list as the record of the rooms, but makes, enters and is handed none, and reads no chat. An administrator may
+  **hand an open room over** to recover one whose admins are gone: they choose one of the vault's own active people
+  (not someone from outside, not a temporary administrator; a temporary credential is no account), who becomes its
+  admin and reads all of it. The administrator must not be able to sign in as that
   person, so it is not an administrator or someone holding or proposed for the auditor right (they reach other
   people's data already), not an account an administrator locked, not an account made in the last 14 days by anyone
   (an administrator, a sign-up or a provider's first sign-in), not one whose password someone else set (unless the
