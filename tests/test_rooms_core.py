@@ -13,6 +13,8 @@
   * the limits: PLAN_MAX_ROOMS, the room's guest maximum within PLAN_MAX_GUESTS_PER_ROOM, PLAN_MAX_GUESTS_TOTAL
     counting each person from outside once;
   * a closed room changes nothing.
+
+tests/test_rooms_pg.py runs some of these on a real PostgreSQL.
 """
 import secrets
 import uuid
