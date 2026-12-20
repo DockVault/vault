@@ -661,7 +661,9 @@ docker exec vault python -m app.core.host_operator limits --username ada
   receives count toward it; once the link is revoked, expires or is used up and nothing is left in its vault, the
   vault is deleted with the link, unless a share, a public link, or a sync grant of the owner's device or a
   temporary credential of the owner's still in use reaches it (another person's, a former member's say, keeps
-  nothing); a person whose vaults count past
+  nothing); a link made before 0.40.0 is not marked as given the days its files are kept after it ends
+  (`receivers.keep_days_applied`) and keeps its vault, unless it later receives a file, is extended or is revoked
+  before it ends; a person whose vaults count past
   their limit makes no new link until they delete enough of them to be back at their limit; there `--vaults 0`
   stops ordinary vaults, and upload links for a person who owns any vault counted, their main vault among them:
   to stop every link, take public links away with `set-entitlements`) and `--file-size-mb` (the largest file
