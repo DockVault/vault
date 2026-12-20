@@ -25,6 +25,9 @@
    "security_fixes_until": "2026-12-18"
   },
   "0.39": {
+   "security_fixes_until": "2026-12-21"
+  },
+  "0.40": {
    "security_fixes_until": null
   }
  },
@@ -4931,6 +4934,14 @@
     "eol": false,
     "secure": true
    }
+  },
+  "0.40.0": {
+   "released": "2026-12-21",
+   "notes": "Chats between the people of the vault, with files, and a main vault for each person; secure rooms, where your people work with people from outside; calls between two people (experimental) and group calls of up to six people (a preview), both off until an administrator turns them on; notices of calls and messages on a device whose owner asks for them, sent through the browser's own push service; a search in the top bar; encrypted connections to the database and the cache; and compliance cases and legal holds that cover chats. It publishes no advisory. Password hashes take turns by the memory the vault may use, so people signing in at the same moment no longer end the web server of a small vault. Chats are on from the first start (Settings, Chats and rooms turns them off), and whoever may create vaults gets a main vault, whose size comes out of their storage limit. The arm64 image still carries BusyBox 1.37.0-r32 with the reviewed VEX statements of 0.39.1. Until 1.0, only the newest release is supported: 0.39.x is supported until 2026-12-21, the day this release ships, and 0.35.x, 0.34.x and 0.33.x until 2026-12-27 (.github/SECURITY.md). Upgrade from 0.39.1 (an older release goes through it), with the checkout moved to v0.40.0 first. Schema, changed at the first start: the new tables chat_*, held_chat_*, room_*, rooms, compliance_case_chats, compliance_case_rooms, default_vaults, push_subscriptions, shared_items and system_folders; new nullable columns on users, vaults, receivers and compliance_exports; new indexes on users, vaults and chunked_upload_sessions (on file_id, so a finished upload's file is found at once); and vaults.owner_id may be empty, for the vaults of a room. Going back to 0.39.1 needs no restore, and first that no room, no account from outside kept to rooms and no open compliance case that asks for chats is left. The release page on GitHub has the full notes.",
+   "support": {
+    "eol": false,
+    "secure": true
+   }
   }
  },
  "edges": [
@@ -5885,6 +5896,42 @@
     {
      "id": "host-tools-need-the-new-checkout",
      "summary": "An update by image changes the vault's image only. Three things need this checkout at v0.39.1: the newer build of the database image (the same PostgreSQL 15.20), the command python dockvault.py admin account (make, list and remove a temporary administrator), and, with the SFTP server in its own container, the watch over it. Run git fetch --tags && git checkout v0.39.1, then python dockvault.py update. An update with --source checks out v0.39.1 itself, once git fetch --tags has brought it."
+    }
+   ]
+  },
+  {
+   "from": "0.39.1",
+   "to": "0.40.0",
+   "kind": "direct",
+   "reversible": true,
+   "requires_backup": false,
+   "conditions": [
+    {
+     "id": "older-releases-refuse-secure-rooms",
+     "summary": "From 0.40.0 the table data_requirements also records secure rooms (while a room is not erased, or an account a room's invitation made is active), and accounts from outside the vault that the settings keep to rooms or refuse temporary credentials or SFTP. 0.39.1 knows none of it and would let those accounts do more: it refuses to start while either is recorded, and python dockvault.py update refuses to go back unless --force-downgrade is given. Take out what is to be kept, close and delete every room, and deactivate or delete the accounts their invitations made; for the second, deactivate the accounts from outside or set the three settings back (Settings, Chats and rooms). A room that a legal hold keeps cannot be deleted until the hold has ended and what it kept is purged. It also records compliance cases that are not closed and ask for people's chats or a room's channels: 0.39.1 knows no chats, so such a case would read none and its hold keep none. Narrow each such case to leave its chats out; one under a legal hold is best narrowed or waited for until its hold ends, since closing it releases the hold. The check lists the records.",
+     "detect": "SELECT key, requires_at_least, reason, since FROM data_requirements WHERE key IN ('secure-rooms', 'people-from-outside-narrowed', 'cases-asking-for-chats') ORDER BY key",
+     "blocks_rollback": true
+    },
+    {
+     "id": "going-back-chats-and-encryption",
+     "summary": "Going back: 0.39.1 has no chats, so nobody reads or writes them there. Messages, the record of calls and what a legal hold kept of chats stay in the database, unread and not deleted by any retention period, until 0.40.0 or later runs again; a compliance case that covers chats shows none there, and devices that turned notices on get none. Files people received stay in their main vault, which 0.39.1 takes for an ordinary vault: it counts toward its owner's vault limit and can be deleted. Where storage_counts_stored_bytes is on (DEPLOYMENT_PROFILE=personal turns it on) 0.39.1 also counts the main vault and the vaults of upload links toward the person's storage limit at their full size, so they make no vault or upload link there until they make one smaller. 0.39.1 does not speak TLS to the cache: python dockvault.py update takes INTERNAL_TLS out of .env on the way. Going back by hand, take that line out before you start 0.39.1."
+    },
+    {
+     "id": "administrators-without-an-authenticator-app",
+     "summary": "Where the administration is served on demand, an administrator who holds no authenticator app sets one up at their next sign-in there, after their password: until then that password alone is enough to come in and set up another. From 0.40.0 such an account can no longer turn the app off, only change it; 0.39.1 let it. Have each account the check lists sign in to the administration at once. An account it lists that uses a passkey adds an authenticator app at the web address first.",
+     "detect": "SELECT u.username FROM users u WHERE u.is_active AND u.admin_run_id IS NULL AND (u.role = 'ADMIN' OR EXISTS (SELECT 1 FROM user_endpoint_permissions p WHERE p.user_id = u.id AND p.endpoint_group IN ('USER_VIEW', 'USER_MANAGE'))) AND NOT EXISTS (SELECT 1 FROM second_factor_enrollments e WHERE e.user_id = u.id AND e.status = 'active' AND e.method = 'totp') AND EXISTS (SELECT 1 FROM data_requirements r WHERE r.key = 'admin-surface-on-demand') ORDER BY u.username"
+    },
+    {
+     "id": "database-and-cache-encryption",
+     "summary": "Once 0.40.0 runs and reports healthy, python dockvault.py update (of a 0.40.0 checkout) turns on encrypted connections to the database and the cache, where .env has no INTERNAL_TLS line and not on Docker Desktop: it makes certificates in tls/ beside .env, writes a REDIS_PASSWORD where there is none, restarts the deployment and puts it back as it was if the vault cannot prove both connections. From then on the bundled database and cache refuse plain-text connections, so a backup or reporting client of your own must connect with TLS. To leave it off, put INTERNAL_TLS=off in .env before you update. An upgrade by hand changes nothing until python dockvault.py tls on."
+    },
+    {
+     "id": "chats-from-the-first-start",
+     "summary": "From the first start on 0.40.0 people find and message each other (Chats), as far as the discovery settings and their own choices let them. To leave chats off, turn Chat off in Settings, Chats and rooms, right after the upgrade. Whoever may create vaults gets a main vault at their next sign-in to the web app. It does not count toward their vault limit, but its size comes out of their storage limit: half of what is left of it, at most 10 GB and at least 256 MB (none with less left), so a vault or an upload link still fits beside it. They can make it smaller. Where storage_counts_stored_bytes is on it sets nothing aside: its size is the storage limit, and what it stores counts toward it. Secure rooms are there too, but only administrators, and whoever they give the permission to, can make one. Calls are off until an administrator turns them on. Where a person turns on notices for a device, the server sends them, encrypted, to that browser's push service (Google, Mozilla, Apple or Microsoft): to prevent it, turn Notices through browser push services off on the same page. Under DEPLOYMENT_PROFILE=personal there are no rooms and no calls, and the main vault is the person's one vault (a vault they already own alone becomes it) and sets nothing aside: its size is the person's storage limit, and what it stores counts toward it."
+    },
+    {
+     "id": "host-tools-need-the-new-checkout",
+     "summary": "An update by image changes the vault's image only. Encrypted connections to the database and the cache, the command python dockvault.py tls, and the call relay (for calls between networks) need this checkout at v0.40.0. Run git fetch --tags && git checkout v0.40.0, then python dockvault.py update. An update with --source checks out v0.40.0 itself, once git fetch --tags has brought it."
     }
    ]
   }
