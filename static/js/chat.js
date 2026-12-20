@@ -711,6 +711,7 @@
             S.views.delete(this);
             if (window.GroupCalls) window.GroupCalls.detach(this.groupBar);
             if (this.composerSize) this.composerSize.disconnect();
+            if (this.scrollerSize) this.scrollerSize.disconnect();
         }
 
         build() {
@@ -753,6 +754,12 @@
                     if (shell) shell.style.setProperty('--chat-composer-h', this.composer.offsetHeight + 'px');
                 });
                 this.composerSize.observe(this.composer);
+                // Someone at the newest message stays there when the list gets shorter (a call's card above it, a
+                // message of several lines being written below it); someone reading further up is left where they are.
+                this.scrollerSize = new ResizeObserver(() => {
+                    if (this.stuckToBottom) this.scroller.scrollTop = this.scroller.scrollHeight;
+                });
+                this.scrollerSize.observe(this.scroller);
             }
             this.jump = button('chat-jump', null, 'chevron-down', 'Go to the newest message');
             this.jump.hidden = true;

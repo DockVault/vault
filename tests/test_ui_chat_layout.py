@@ -5,7 +5,9 @@
     phone's;
   * a message reached with the arrow keys is below that strip, not under it;
   * the bar that offers a group call ends in a line, with room under its buttons: messages go under the line, not
-    right under the buttons.
+    right under the buttons;
+  * someone at the newest message stays at it when a call's card comes above the list or their own message grows to
+    several lines below it; someone reading further up is not moved.
 """
 from datetime import datetime, timedelta
 
@@ -157,6 +159,59 @@ def test_messages_go_under_a_line_below_the_group_call_buttons(page: Page, pair,
                      gap: document.querySelector('.chat-main .chat-scroll').getBoundingClientRect().top - b.bottom };
         }""")
         assert got["line"] >= 0.5 and got["room"] >= 6 and abs(got["gap"]) < 1, got
+        assert errors == []
+    finally:
+        admin.delete_user(cyd["id"])
+
+
+PLACE = """() => {
+    const s = document.querySelector('.chat-main .chat-scroll');
+    return { top: s.scrollTop, left: s.scrollHeight - s.scrollTop - s.clientHeight, height: s.clientHeight };
+}"""
+
+
+def test_the_newest_message_stays_in_view_when_the_list_gets_shorter(page: Page, pair, admin, group_calls_on, errors):  # noqa: F811
+    """Mutations: without the watch on the list's height the newest message goes under the message box; with one that
+    does not ask where the reader is, the reader further up is moved: both caught."""
+    ada, bob = pair
+    cyd = admin.create_user(username=unique("cyd"))
+    try:
+        bob_c = _client(bob)
+        title = unique("Plans")
+        made = bob_c.post("/chat/conversations", json={"people": [ada["id"], cyd["id"]], "title": title})
+        assert made.status_code == 200, made.text
+        cid = made.json()["conversation"]["id"]
+        _three_days(page, bob_c, cid)
+        _login(page, ada["_username"], ada["_password"])
+        _open(page, title)
+        page.wait_for_function(f"() => ({PLACE})().left < 2", timeout=10000)
+        start = page.evaluate(PLACE)
+
+        call = bob_c.post(f"/chat/conversations/{cid}/group-call", json={"kind": "audio", "device": "groupTabBBBBBBBB"})
+        assert call.status_code == 200, call.text
+        page.wait_for_function(f"(h) => ({PLACE})().height < h - 40", arg=start["height"], timeout=15000)
+        page.wait_for_timeout(300)
+        card = page.evaluate(PLACE)
+        assert card["left"] < 2, f"the call's card moved the newest message {card['left']} pixels out of view"
+
+        box = page.locator(".chat-main .chat-input")
+        box.fill("one\ntwo\nthree\nfour\nfive\nsix")
+        page.wait_for_function(f"(h) => ({PLACE})().height < h - 40", arg=card["height"], timeout=10000)
+        page.wait_for_timeout(300)
+        tall = page.evaluate(PLACE)
+        assert tall["left"] < 2, f"writing several lines moved the newest message {tall['left']} pixels out of view"
+
+        # Further up, the same changes move nothing.
+        box.fill("")
+        page.wait_for_function(f"(h) => ({PLACE})().height > h + 40", arg=tall["height"], timeout=10000)
+        page.evaluate("() => { document.querySelector('.chat-main .chat-scroll').scrollTop = 300; }")
+        page.wait_for_timeout(300)
+        up = page.evaluate(PLACE)
+        assert abs(up["top"] - 300) < 2 and up["left"] > 300, up
+        box.fill("one\ntwo\nthree\nfour\nfive\nsix")
+        page.wait_for_function(f"(h) => ({PLACE})().height < h - 40", arg=up["height"], timeout=10000)
+        page.wait_for_timeout(300)
+        assert abs(page.evaluate(PLACE)["top"] - 300) < 2, "someone reading further up was moved"
         assert errors == []
     finally:
         admin.delete_user(cyd["id"])
