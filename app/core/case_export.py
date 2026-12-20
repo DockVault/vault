@@ -640,6 +640,8 @@ class ExportStream:
         self.now = now or ca.utcnow()
         self.files_done = 0
         self.bytes_done = 0
+        # The file being written, and how many of its bytes are out: one the export stops in is in its record.
+        self._partial: Optional[Tuple[str, int]] = None
         self.reason: Optional[str] = None
         self.ended = False
         # Made at the first read: an iterator never read holds no generator, so dropping it ends it at once.
@@ -680,8 +682,13 @@ class ExportStream:
         finally:
             if not self.ended:
                 self.ended = True
+                partial = {}
+                if self._partial is not None:     # stopped in the middle of a file: what of it went out
+                    file_id, sent = self._partial
+                    self.bytes_done += sent
+                    partial = {"partial_file_id": str(file_id)}
                 details = {"export_id": str(self.export_id), "file_count": self.files_done,
-                           "bytes": self.bytes_done, "reason": self.reason or "stopped",
+                           "bytes": self.bytes_done, "reason": self.reason or "stopped", **partial,
                            **({"chats": self.chats_done} if self.chats else {})}
                 _finish(self._db_factory, self.case_id, self.export_id, self.user_id, completed=False,
                         details=details)
@@ -877,6 +884,7 @@ class ExportStream:
                     # case again as it goes: when the access ends, the rest of it is not written, the stored file is
                     # closed, and the export ends as it does between files.
                     checked = time.monotonic()
+                    self._partial = (entry.file_id, 0)
                     for piece in download.pieces():
                         if time.monotonic() - checked >= RECHECK_SECONDS:
                             self._still_open()
@@ -884,7 +892,9 @@ class ExportStream:
                         out.write(piece)
                         hasher.update(piece)
                         size += len(piece)
+                        self._partial = (entry.file_id, size)
                         yield sink.take()
+                self._partial = None
                 entry.size, entry.sha256 = size, hasher.hexdigest()
                 stored = download.checksum
                 entry.integrity = OK if stored and stored == entry.sha256 else MISMATCH

@@ -215,9 +215,10 @@ _IDENTIFIER_KEYS = (
     # how many names it read, whether it stopped early, and how many matched
     "folder_id", "query_length", "scanned", "truncated", "matches",
     # an export from a case: its id, how many files were exported, missing, unreadable, no longer in the case when
-    # their turn came or did not match their stored checksum, and the SHA-256 of its manifest (a digest of the
-    # export's own list, never of a file)
+    # their turn came or did not match their stored checksum, the SHA-256 of its manifest (a digest of the
+    # export's own list, never of a file), and the id of a file it stopped in the middle of
     "export_id", "file_count", "manifest_sha256", "missing", "unreadable", "left_case", "mismatched",
+    "partial_file_id",
     # names shown on the Activity page because of a case: how many events, and a digest of their ids (never a name)
     "events", "events_digest",
     # a recorded name revealed outside a case: the event, and the reason's category from a fixed list (its text is

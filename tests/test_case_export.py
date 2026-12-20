@@ -804,3 +804,36 @@ def test_a_client_gone_mid_stream_records_the_abort_before_the_response_is_colle
     (row,) = _rows(db, "case_export_aborted", "failure")
     assert row.details["export_id"] == out["export_id"] and row.case_id == case.id and resp is not None
     assert _rows(db, "case_export_completed") == []
+
+
+class _Pieces(_Huge):
+    """A stored file read in the given pieces."""
+
+    def __init__(self, pieces):
+        super().__init__(sum(len(p) for p in pieces))
+        self._given = list(pieces)
+
+    def pieces(self):
+        yield from self._given
+
+
+def test_the_part_of_a_file_sent_before_the_access_ended_is_in_the_stopped_exports_record(db, people, storage, codes,
+                                                                                         monkeypatch):
+    """A file stopped halfway is not one of the files exported, but what of it went out is in the record: its bytes
+    are counted, and the file is named by its id."""
+    monkeypatch.setattr(ce, "RECHECK_SECONDS", 0)       # the case is checked again before each piece of a file
+    a = _file(db, storage, people.v1, name="a.txt", content=b"x")
+    case = _case(db, people, _vaults(people.v1), can_export=True)
+    parts, _export_id = _stream(db, people, case, [a])
+    monkeypatch.setattr(ce, "_open_stored", lambda factory, entry, now: _Pieces([b"a" * 1000, b"b" * 700, b"c" * 5]))
+    got = next(parts)                                   # its first piece is out
+    got += next(parts)                                  # and its second
+    case.access_ends_at = ca.utcnow() - timedelta(seconds=1)
+    db.commit()
+    with pytest.raises(ce.Stopped):
+        while True:
+            got += next(parts)
+    parts.close()
+    assert b"b" * 700 in got and b"c" * 5 not in got
+    (row,) = _rows(db, "case_export_aborted", "failure")
+    assert (row.details["file_count"], row.details["bytes"], row.details["partial_file_id"]) == (0, 1700, str(a.id))
