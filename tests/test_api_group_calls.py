@@ -20,7 +20,7 @@ import pytest
 
 from _account_change_helpers import psql
 from _chat_settings_live import REDIS, forget_step_ups, put_chat_setting
-from conftest import skip_unless_the_stack_under_test
+from conftest import personal, skip_unless_the_stack_under_test
 from test_api_calls import calls_on  # noqa: F401 -- calls are off until an administrator turns them on
 from test_api_chat import _ok, _start, people  # noqa: F401
 
@@ -49,6 +49,9 @@ def _set_group_calls(admin, value):
 
 @pytest.fixture(scope="module", autouse=True)
 def group_calls_on(admin, calls_on):  # noqa: F811
+    if personal():                                  # pinned off there, as calls are
+        yield
+        return
     body = admin.get("/settings/managed").json()
     rows = body if isinstance(body, list) else body.get("settings", [])
     before = next(row.get("stored") for row in rows if row.get("key") == KEY)

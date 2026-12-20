@@ -9,6 +9,7 @@ import pytest
 
 from conftest import ApiClient, PersonalAdminClient, personal
 from _account_change_helpers import psql
+from _chat_settings_live import put_chat_setting
 
 pytestmark = pytest.mark.integration
 
@@ -60,3 +61,20 @@ def test_the_administration_signs_in_with_a_code(admin):
         assert again.login(manager["_username"], manager["_password"]).get("access_token")
     finally:
         admin.delete_user(manager["id"])
+
+
+def test_calls_and_rooms_are_off_and_an_administrator_cannot_turn_them_on(admin):
+    """What the tests of calls and rooms skip for on such a deployment (conftest.CALLS_AND_ROOMS_PINNED)."""
+    if not personal():
+        pytest.skip("elsewhere an administrator turns calls and rooms on and off")
+    for key in ("chat_calls_enabled", "chat_group_calls_enabled", "rooms_enabled"):
+        refused = put_chat_setting(admin, key, True)
+        assert refused.status_code == 400 and "locked" in refused.text, (key, refused.status_code, refused.text)
+    person = admin.create_user(role="user")
+    try:
+        client = ApiClient()
+        client.login(person["_username"], person["_password"])
+        assert client.get("/chat/calls/config").json().get("available") is False
+        assert client.post("/rooms", json={"name": "A room"}).status_code in (403, 404)
+    finally:
+        admin.delete_user(person["id"])

@@ -531,6 +531,7 @@ def test_the_badge_and_the_nav_for_each_kind_of_account(browser: Browser, world)
 def test_a_password_vault_opens_in_the_workspace_with_its_password(browser: Browser, world):
     olga_c = world["olga_c"]
     _awake(olga_c, world["uma_c"], *[c for _a, c, _codes in world["admins"].values()])
+    world["uma_c"]._keep_codes_up(world["codes"])       # the tests before and the approval below spend them
     pv = olga_c.create_vault(password="Vault-Pass-2026!")["id"]
     r = olga_c.post(f"/vaults/{pv}/files", files=[("files", ("secret-plan.txt", b"the plan", "text/plain"))],
                     headers={"X-Vault-Password": "Vault-Pass-2026!"})

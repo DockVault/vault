@@ -91,9 +91,20 @@ def test_the_profiles_five_links_fit_beside_a_full_size_main_vault_and_a_sixth_i
     main = me.get("/vaults/default").json()
     assert main["vault_id"], main
     assert int(psql(f"SELECT size_limit FROM vaults WHERE id = '{main['vault_id']}'")) == GB
+    links = []
     for n in range(5):
         made = me.post("/receivers", json={"tag_id": tag, "label": f"Link {n}", "max_total_bytes": GB})
         assert made.status_code == 200, made.text
-    sixth = me.post("/receivers", json={"tag_id": tag, "label": "One more", "max_total_bytes": GB})
+        links.append(made.json()["id"])
+
+    def one_more():
+        return me.post("/receivers", json={"tag_id": tag, "label": "One more", "max_total_bytes": GB})
+    sixth = one_more()
     assert sixth.status_code == 409 and "5" in sixth.text, sixth.text
     assert _plan(me)["use"]["vaults"] == 1
+    # A link that ended leaves its place to a new one, and to one alone.
+    ended = me.post(f"/receivers/{links[0]}/revoke", json={})
+    assert ended.status_code == 200, ended.text
+    again = one_more()
+    assert again.status_code == 200, again.text
+    assert one_more().status_code == 409

@@ -144,7 +144,8 @@ def _typed_address(admin):
     person.login(made["_username"], made["_password"])
     typed = unique("typed") + "@example.com"
     r = person.patch("/users/me", json={"email": typed, "current_password": made["_password"]})
-    if r.status_code == 202 or (r.status_code == 200 and r.json().get("email") != typed):
+    if (r.status_code == 202 or (r.status_code == 200 and r.json().get("email") != typed)
+            or (r.status_code == 400 and "Changing your email requires verification" in r.text)):
         admin.delete_user(made["id"])
         pytest.skip("this stack asks for an emailed code before an address changes")
     assert r.status_code == 200, r.text

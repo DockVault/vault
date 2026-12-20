@@ -15,7 +15,7 @@ import uuid
 import pytest
 
 from _chat_settings_live import put_chat_setting
-from conftest import ApiClient, BASE_URL
+from conftest import ApiClient, BASE_URL, personal
 from test_api_chat import _ok, _start, people  # noqa: F401
 
 pytestmark = pytest.mark.integration
@@ -28,7 +28,11 @@ SDP = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
 @pytest.fixture(scope="module", autouse=True)
 def calls_on(admin):
     """Calls are experimental, off until an administrator turns them on: on for these tests, then put back as they
-    were. Each web process reads a changed setting within its refresh interval, so wait until the answers say so."""
+    were. Each web process reads a changed setting within its refresh interval, so wait until the answers say so.
+    Pinned off under the personal profile: left so (a test of another file that needs a call is skipped there)."""
+    if personal():
+        yield
+        return
     key = "chat_calls_enabled"
     body = admin.get("/settings/managed").json()
     rows = body if isinstance(body, list) else body.get("settings", [])

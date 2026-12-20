@@ -17,7 +17,7 @@ import subprocess
 
 import pytest
 
-from conftest import ApiClient, BASE_URL, skip_if_container_absent, unique
+from conftest import ApiClient, BASE_URL, personal, skip_if_container_absent, unique
 
 pytestmark = pytest.mark.integration
 
@@ -35,13 +35,13 @@ OWNER_CHANGES = {
 @pytest.fixture
 def links_on(admin):
     """All three anonymous link kinds switched on for the test, then put back as they were."""
-    keys = ("public_note_links_enabled", "public_file_links_enabled", "public_note_link_user_cap",
-            "public_receivers_enabled", "public_receiver_user_cap")
     before = admin.get("/settings").json()
-    snap = {k: before.get(k) for k in keys}
-    r = admin.put("/settings", json={"public_note_links_enabled": True, "public_file_links_enabled": True,
-                                     "public_note_link_user_cap": 50, "public_receivers_enabled": True,
-                                     "public_receiver_user_cap": 50})
+    wanted = {"public_note_links_enabled": True, "public_file_links_enabled": True, "public_note_link_user_cap": 50,
+              "public_receivers_enabled": True, "public_receiver_user_cap": 50}
+    if personal():                                  # pinned there: a save that names it is refused whole
+        del wanted["public_receiver_user_cap"]
+    snap = {k: before.get(k) for k in wanted}
+    r = admin.put("/settings", json=wanted)
     assert r.status_code == 200, r.text
     yield
     admin.put("/settings", json=snap)

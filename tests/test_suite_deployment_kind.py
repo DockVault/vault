@@ -939,6 +939,87 @@ def test_a_listed_browser_test_opens_the_administrations_address_there_and_nowhe
     assert node.added == []
 
 
+class _Route:
+    """A browser's sign-in on its way, and what it was answered with."""
+
+    def __init__(self, status, body):
+        self.request = type("Request", (), {"post_data_json": {"username": "ada", "password": "her password"}})()
+        self.answer = type("Answer", (), {"status": status, "json": lambda _self: body})()
+        self.given = None
+
+    def fetch(self):
+        return self.answer
+
+    def fulfill(self, **kw):
+        self.given = kw
+
+
+def test_a_browsers_sign_in_at_the_administration_sets_the_authenticator_up_and_turns_it_off_again(monkeypatch):
+    """The page is given the finished sign-in; an answer that asks for no set-up reaches it as it came."""
+    steps, held = [], {"second_factor_required": True, "enrollment_required": True, "pre_auth_token": "t"}
+    done, ada = {"access_token": "signed-in"}, {"id": "1", "username": "ada", "role": "admin"}
+
+    def turned_off(self, *told):
+        self.user = ada
+        steps.append(("off", self.session.headers["Authorization"], told))
+    monkeypatch.setattr(conftest._AdministrationClient, "_set_up_at_the_held_sign_in",
+                        lambda self, password, asked: steps.append(("set up", password, asked)) or (done, ["c1", "c2"]))
+    monkeypatch.setattr(conftest._AdministrationClient, "_turn_the_set_up_off", turned_off)
+    route = _Route(200, held)
+    conftest._finish_the_sign_in(route)
+    assert route.given == {"status": 200, "json": {**done, "user": ada}}
+    assert steps == [("set up", "her password", held), ("off", "Bearer signed-in", ("ada", "her password", ["c1", "c2"]))]
+    for status, body in ((200, done), (401, {"detail": "no"}),
+                         (200, {"second_factor_required": True, "enrollment_required": False})):
+        route = _Route(status, body)
+        conftest._finish_the_sign_in(route)
+        assert route.given == {"response": route.answer}
+    assert len(steps) == 2
+
+
+def test_only_a_browser_that_opens_the_administration_finishes_its_sign_in_there(monkeypatch, kind):
+    from playwright.sync_api import Browser
+    monkeypatch.setattr(conftest, "ADMINISTRATION_PAGES", {"tests/test_ui_a.py": "Activity"})
+    monkeypatch.setattr(conftest, "ADMIN_SURFACE_URL", "http://admin.test:8611")
+    routes = []
+    context = type("Context", (), {"route": lambda _self, url, answer: routes.append((url, answer))})()
+    monkeypatch.setattr(Browser, "new_context", lambda self, **kw: context)
+    kind(PERSONAL)
+    for nodeid, expected in (("tests/test_ui_b.py::test_x[chromium]", []), ("tests/test_ui_a.py::test_x[chromium]", [
+            ("http://admin.test:8611/auth/login", conftest._finish_the_sign_in)])):
+        with monkeypatch.context() as patched:
+            conftest.finish_sign_ins_in_browsers(_Node(nodeid), patched)
+            assert Browser.new_context(None, locale="en") is context
+        assert routes == expected, nodeid
+
+
+def test_the_second_administrator_of_a_mail_step_up_signs_in_at_the_address_that_asked(monkeypatch):
+    """The administration asks a set-up of them at that sign-in, which a plain client's sign-in does not make."""
+    asked = []
+    monkeypatch.setattr(conftest._AdministrationClient, "sign_in",
+                        lambda self, *who, **kw: asked.append((self.base_url, who)) or True)
+    owner = conftest.ApiClient("http://web.test")
+    owner.admin_url = "http://admin.test:8611"
+    second = conftest._AdministrationClient(owner)._signed_in_beside("bob", "his password")
+    assert isinstance(second, conftest._AdministrationClient)
+    assert asked == [("http://admin.test:8611", ("bob", "his password"))]
+
+
+def test_the_administrators_open_upload_links_are_revoked_and_no_other():
+    asked = []
+    links = [{"id": s, "status": s} for s in ("active", "paused", "exhausted", "revoked", "expired")]
+
+    class _Client:
+        def get(self, path):
+            return _Response(200, {"receivers": links})
+
+        def post(self, path):
+            asked.append(path)
+            return _Response(200, {})
+    conftest.end_upload_links(_Client())
+    assert asked == [f"/receivers/{s}/revoke" for s in ("active", "paused", "exhausted")]
+
+
 def test_every_administration_page_entry_names_a_browser_test_that_exists_once():
     import ast
     import collections

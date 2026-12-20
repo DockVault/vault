@@ -700,8 +700,7 @@ class ApiClient:
         other = self.create_user(role="admin")
         done = False
         try:
-            second = self.clone_anonymous()
-            second.login(other["_username"], other["_password"])
+            second = self._signed_in_beside(other["_username"], other["_password"])
             answer = getattr(second, verb)(path, **kw)
             done = True
             return answer
@@ -710,6 +709,11 @@ class ApiClient:
             # Checked only when nothing else went wrong, so the first failure is the one reported.
             if done:
                 assert gone.status_code in (200, 204), f"the second administrator was not removed: {gone.text}"
+
+    def _signed_in_beside(self, username, password):
+        second = self.clone_anonymous()
+        second.login(username, password)
+        return second
 
     # -- high-level helpers used by fixtures/tests -----------------------
     def create_vault(self, name=None, password=None, description="created by tests",
@@ -1101,6 +1105,15 @@ ZERO_KNOWLEDGE_PINNED = ("DEPLOYMENT_PROFILE=personal: zero_knowledge_enabled is
 INVITED_ACCOUNTS = ("DEPLOYMENT_PROFILE=personal: every account is made by a host invitation that carried its "
                     "address, which the statement under test confirms, so no account the test makes is one without "
                     "such an invitation")
+VAULTS_GO_WITH_THE_ACCOUNT = ("DEPLOYMENT_PROFILE=personal: an account is deleted from the host, which deletes its "
+                              "vaults with it, so the vaults an administrator's deletion is refused over do not stand "
+                              "in its way")
+LINK_DAYS_PINNED = ("DEPLOYMENT_PROFILE=personal: what an upload link receives is kept 10 days after the link ends, pinned "
+                    "by the profile, so a link or a test that sets days of its own is refused")
+RECEIVER_CAP_PINNED = ("DEPLOYMENT_PROFILE=personal: public_receiver_user_cap is pinned by the profile (5), so a save of "
+                       "it is refused")
+CALLS_AND_ROOMS_PINNED = ("DEPLOYMENT_PROFILE=personal: calls (chat_calls_enabled, chat_group_calls_enabled) and secure "
+                          "rooms (rooms_enabled) are pinned off by the profile, so the test cannot have one")
 NO_API_DESCRIPTION = ("ENVIRONMENT=production: the compose this mode runs serves no API description "
                       "(/openapi.json is served in development only)")
 ACCOUNTS_FROM_HOST = ("DEPLOYMENT_PROFILE=personal: accounts are made from the host, so POST /users is refused (403) "
@@ -1185,6 +1198,27 @@ HAS_SIGNED_IN = ("DEPLOYMENT_PROFILE=personal: a person arrives by a host invita
                  "signed in, the case the test reads")
 
 PERSONAL_SKIPS = {
+    "tests/test_api_calls.py": CALLS_AND_ROOMS_PINNED,
+    "tests/test_api_group_calls.py": CALLS_AND_ROOMS_PINNED,
+    "tests/test_api_rooms.py": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_call_quality.py": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_call_quality_pages.py": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_calls.py": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_calls_keep_signed_in.py": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_calls_phone_and_laptop.py": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_chat_layout.py::test_messages_go_under_a_line_below_the_group_call_buttons":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_chat_layout.py::test_the_newest_message_stays_in_view_when_the_list_gets_shorter":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_group_calls.py": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_group_calls_connections.py": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_group_calls_screen.py": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_group_calls_setup.py": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_push.py::test_a_ring_the_page_declines_or_learns_has_ended_leaves_no_ringing_notice":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_room_channel_files.py": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_rooms.py": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_search.py::test_call_opens_the_conversation_and_rings": CALLS_AND_ROOMS_PINNED,
     "tests/test_access_changes_are_audited.py::test_a_group_grant_records_the_level_written_and_refuses_one_it_"
     "cannot_grant": NO_DEPARTMENT_ACCESS,
     "tests/test_access_changes_are_audited.py::test_revoking_group_access_is_recorded_once_and_only_when_it_happened":
@@ -1237,6 +1271,22 @@ PERSONAL_SKIPS = {
     "tests/test_api_auth_parity.py::test_active_then_deactivated_temp_session_has_router_parity":
         NO_TEMPORARY_CREDENTIALS,
     "tests/test_api_users.py::test_create_user_duplicate_username": ACCOUNTS_FROM_HOST,
+    "tests/test_api_chat.py::test_a_temporary_credential_lists_shared_without_learning_who_sent_the_files":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_chat.py::test_a_temporary_credential_is_refused": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_chat.py::test_an_account_is_not_deleted_over_what_others_keep_in_its_main_vault":
+        VAULTS_GO_WITH_THE_ACCOUNT,
+    "tests/test_file_expiry_live.py::test_an_upload_link_retention_is_enforced_the_same_way": LINK_DAYS_PINNED,
+    "tests/test_receiver_retention.py::test_the_owner_changes_the_retention_and_new_uploads_follow_it": LINK_DAYS_PINNED,
+    "tests/test_receiver_retention.py::test_the_tag_bounds_the_change": LINK_DAYS_PINNED,
+    "tests/test_receiver_retention.py::test_keeping_uploads_takes_the_deadline_off_every_file": LINK_DAYS_PINNED,
+    "tests/test_receiver_retention.py::test_a_link_whose_tag_is_deactivated_can_only_be_shortened": LINK_DAYS_PINNED,
+    "tests/test_receiver_retention.py::test_only_the_owner_can_change_it": LINK_DAYS_PINNED,
+    "tests/test_receiver_retention.py::test_the_vault_settings_refusal_points_at_the_link": LINK_DAYS_PINNED,
+    "tests/test_receiver_retention.py::test_the_details_dialog_changes_the_retention": LINK_DAYS_PINNED,
+    "tests/test_api_chat.py::test_an_account_with_other_vaults_is_still_refused_naming_only_those":
+        VAULTS_GO_WITH_THE_ACCOUNT,
+    "tests/test_ui_upload_links.py::test_receivers_toggle_and_cap_persist": RECEIVER_CAP_PINNED,
     "tests/test_api_dashboard.py::test_active_connections_forbidden_for_non_admin": NOT_SERVED_HERE,
     "tests/test_api_dashboard.py::test_security_metrics_forbidden_for_non_admin": NOT_SERVED_HERE,
     "tests/test_api_email_confirmation_live.py::test_an_administrator_confirms_the_address_a_person_typed_and_never_"
@@ -2170,6 +2220,14 @@ class _AdministrationClient(ApiClient):
         other.session.headers.pop("X-Forwarded-For", None)
         return other
 
+    def _signed_in_beside(self, username, password):
+        """Signed in here, through the set-up of an authenticator the administration asks for (sign_in)."""
+        person = ApiClient()
+        person.admin_url = self.admin_url
+        second = _AdministrationClient(person)
+        assert second.sign_in(username, password), "the second administrator was not signed in at the administration"
+        return second
+
     def _answered(self, verb, path, timeout, kw):
         """As a client of the web address answers, from the administration as it runs now. A test that restarts the
         web container closes the administration (a run never outlives the launcher, which never starts one again by
@@ -2297,6 +2355,45 @@ class _AdministrationClient(ApiClient):
 
 _NOT_ADMITTED = object()        # ApiClient.administration: the administration refused this client's sign-in
 _ADMINISTRATION_RUNS = {"opened": 0}    # how often reopen_the_administration opened it during the run
+def _finish_the_sign_in(route):
+    """Answer a browser's sign-in at the administration, with the authenticator's set-up done where the administration
+    asks for one: of an account that holds none, at every sign-in there. The set-up is made by its own requests, as
+    the suite's clients make it, and turned off again in the session it opened, so the account signs in at the web
+    address as the tests expect (_AdministrationClient.sign_in). The page is given the finished sign-in's answer. Its
+    own steps are tested in tests/test_ui_mfa.py and its like; any other answer reaches the page as it came."""
+    answer = route.fetch()
+    held = answer.json() if answer.status == 200 else {}
+    if not (held.get("second_factor_required") and held.get("enrollment_required")):
+        route.fulfill(response=answer)
+        return
+    asked = route.request.post_data_json
+    administrator = _OPEN_UPLOADS["administrator"]
+    ours = administrator is not None and (administrator._credentials or ("",))[0] == asked["username"]
+    side = _AdministrationClient(administrator if ours else ApiClient())
+    finished = side._set_up_at_the_held_sign_in(asked["password"], held)
+    assert finished is not None, "the authenticator a browser's sign-in at the administration needs was not set up"
+    body, codes = finished
+    side.token, side.user = body["access_token"], body.get("user")
+    side.session.headers["Authorization"] = f"Bearer {side.token}"
+    side._turn_the_set_up_off(asked["username"], asked["password"], codes)
+    route.fulfill(status=200, json={**body, "user": side.user})     # the set-up's own answer names no account
+
+
+def finish_sign_ins_in_browsers(item, monkeypatch):
+    """Every browser context of ``item`` finishes its sign-in at the administration (_finish_the_sign_in), when the
+    test opens there. A test that answers /auth/login for its page itself is asked first, as a page's route is."""
+    if not opens_at_the_administration(item):
+        return
+    from playwright.sync_api import Browser
+    made = Browser.new_context
+
+    def new_context(browser, *args, **kwargs):
+        context = made(browser, *args, **kwargs)
+        context.route(f"{ADMIN_SURFACE_URL}/auth/login", _finish_the_sign_in)
+        return context
+    monkeypatch.setattr(Browser, "new_context", new_context)
+
+
 REOPENED_FOR_MINUTES = 60
 
 
@@ -3422,6 +3519,33 @@ def upload_room_missing(admin, needed):
             f"open at once ({OPEN_UPLOADS_PER_ACCOUNT} on the account, its temporary credentials' included), and "
             f"{own} are open already ({account} on the account): an earlier test or run left them open. Cancel them "
             "(DELETE /vaults/{vault}/uploads/{session}), or wait until they expire")
+
+
+def end_upload_links(administrator):
+    """Revoke the upload links the suite's administrator has open. DEPLOYMENT_PROFILE=personal pins how many a person
+    may have at 5 (public_receiver_user_cap), so the links of the tests before would refuse a test its own."""
+    listed = administrator.get("/receivers")
+    assert listed.status_code == 200, f"the upload links open were not listed: {listed.status_code} {listed.text[:200]}"
+    for link in listed.json()["receivers"]:
+        if link.get("status") not in ("revoked", "expired"):
+            ended = administrator.post(f"/receivers/{link['id']}/revoke")
+            assert ended.status_code in (200, 404), f"an upload link was not revoked: {ended.text[:200]}"
+
+
+@pytest.fixture(autouse=True)
+def _upload_links_are_ended(request):
+    """On a personal deployment a test begins with none of the administrator's upload links open."""
+    if (request.node.get_closest_marker("unit") is None and _OPEN_UPLOADS["administrator"] is not None
+            and _uses_the_stack_under_test(request.node) and personal()):
+        end_upload_links(_OPEN_UPLOADS["administrator"])
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _browsers_finish_sign_ins_there(request, monkeypatch):
+    if request.node.get_closest_marker("unit") is None and _uses_the_stack_under_test(request.node):
+        finish_sign_ins_in_browsers(request.node, monkeypatch)
+    yield
 
 
 @pytest.fixture(autouse=True)

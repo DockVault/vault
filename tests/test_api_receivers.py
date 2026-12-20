@@ -8,7 +8,7 @@ import subprocess
 
 import pytest
 
-from conftest import ApiClient, BASE_URL, unique
+from conftest import ApiClient, BASE_URL, personal, unique
 
 pytestmark = pytest.mark.integration
 
@@ -106,7 +106,8 @@ def test_create_receiver_returns_token_once_and_stores_hash(admin, receivers_ena
     assert r.status_code == 200, r.text
     rec = r.json()
     assert rec["kind"] == "standard" and rec["label"] == "My drop"
-    assert rec["max_total_bytes"] == 10 * _MB and rec["retention_days"] == 7
+    assert rec["max_total_bytes"] == 10 * _MB
+    assert rec["retention_days"] == (10 if personal() else 7)   # the profile's days, or the type's own
     token = rec["token"]
     assert len(token) == 10 and rec["url_path"] == f"/u/{token}"
 
@@ -180,6 +181,7 @@ def test_confidential_receiver_deferred(admin, receivers_enabled):
 
 # --- per-user cap -----------------------------------------------------------------------------------
 def test_per_user_cap(admin):
+    """Personal deployments pin the cap (5), so as many links as that are made first there."""
     before = admin.get("/settings").json()
     snap = {k: before.get(k) for k in ("public_receivers_enabled", "public_receiver_user_cap")}
     admin.put("/settings", json={"public_receivers_enabled": True, "public_receiver_user_cap": 1})
@@ -187,8 +189,9 @@ def test_per_user_cap(admin):
     user = ApiClient(BASE_URL); user.login(u["_username"], u["_password"])
     try:
         tag = _mk_tag(admin, auto_enroll_new_users=True)
-        first = user.post("/receivers", json={"tag_id": tag["id"], "max_total_bytes": 5 * _MB})
-        assert first.status_code == 200, first.text
+        for _ in range(5 if personal() else 1):
+            first = user.post("/receivers", json={"tag_id": tag["id"], "max_total_bytes": 5 * _MB})
+            assert first.status_code == 200, first.text
         second = user.post("/receivers", json={"tag_id": tag["id"], "max_total_bytes": 5 * _MB})
         assert second.status_code == 409, second.text
         assert user.post(f"/receivers/{first.json()['id']}/revoke").status_code == 200
@@ -213,9 +216,13 @@ def test_owner_isolation_and_pause_revoke(admin, receivers_enabled):
         assert row["status"] == "paused"
         assert admin.post(f"/receivers/{rec['id']}/pause", json={"paused": False}).json()["paused"] is False
         # revoke
-        assert admin.post(f"/receivers/{rec['id']}/revoke").status_code == 200
-        row2 = next(x for x in admin.get("/receivers").json()["receivers"] if x["id"] == rec["id"])
-        assert row2["status"] == "revoked" and row2["revoked"] is True
+        revoked = admin.post(f"/receivers/{rec['id']}/revoke")
+        assert revoked.status_code == 200, revoked.text
+        left = [x for x in admin.get("/receivers").json()["receivers"] if x["id"] == rec["id"]]
+        if personal():                      # a link that ends with nothing in its vault goes with it there
+            assert revoked.json()["vault_deleted"] and left == []
+        else:
+            assert [(x["status"], x["revoked"]) for x in left] == [("revoked", True)]
     finally:
         admin.delete_user(u["id"])
 
