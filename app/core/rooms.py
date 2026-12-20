@@ -771,12 +771,29 @@ def remove_member(db, me, room_id, user_id) -> tuple:
         if [a for a in _active_internal_admins(db, room.id) if str(a) != str(target_id)] == []:
             raise RoomError(409, "A room keeps at least one admin. Make someone else admin first.")
     removed = {"role": member.room_role, "external": bool(user is not None and is_external(user))}
+    _keep_for_their_cases(db, room.id, target_id)
     db.delete(member)
     db.flush()
     _sync(db, room.id, target_id)
     _general_line(db, room.id, me, "left" if leaving else "removed", [] if leaving else [target_id])
     db.commit()
     return removed, leaving
+
+
+def _keep_for_their_cases(db, room_id, user_id) -> None:
+    """Someone a hold keeps (hold_refusals.custodian_keeping: a case about them, or about their chats) who leaves
+    the room or is removed from it leaves it kept for those cases (compliance_case_rooms, which
+    hold_refusals.room_keeping reads), as while they were in it: going does not end what the hold kept of the room.
+    Asked under the room's turn and then the turn of holds and deletions (shared, to the commit): a hold placed at the
+    same moment waits, and finds them gone."""
+    from app.core import hold_refusals
+    from app.core.models import ComplianceCaseRoom
+    keeping = hold_refusals.custodian_keeping(db, user_id)
+    if keeping is None:
+        return
+    for case_id, _number in keeping.standing + keeping.waiting:
+        if db.get(ComplianceCaseRoom, (case_id, room_id, user_id)) is None:
+            db.add(ComplianceCaseRoom(case_id=case_id, room_id=room_id, user_id=user_id, left_at=_now()))
 
 
 # --------------------------------------------------------------------------- channels

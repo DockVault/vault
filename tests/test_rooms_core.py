@@ -2573,6 +2573,50 @@ def test_a_case_that_asked_for_a_rooms_vaults_keeps_those_made_in_it_after_the_c
         assert db.get(m.Vault, papers) is None and db.get(m.Vault, files) is None
 
 
+def _custodian_case(w, who, held_vault, number):
+    """A case about ``who`` (its custodian), its hold standing on ``held_vault``."""
+    with w.factory() as db:
+        case = m.ComplianceCase(id=uuid.uuid4(), status="active", purpose="internal_investigation", legal_basis="x",
+                                justification_enc="x", owner_note_enc="x", auditor_id=w.carl,
+                                auditor_username="carl", number=number)
+        db.add(case)
+        db.flush()
+        db.add(m.ComplianceCaseScope(case_id=case.id, kind="custodian", target_id=who))
+        db.add(m.LegalHoldVault(case_id=case.id, vault_id=held_vault, placed_by_username="carl"))
+        db.commit()
+        return case.id
+
+
+def test_someone_held_while_in_a_room_keeps_it_for_that_case_after_they_go(deal):
+    """eve, held while in the room, leaves it; bob, held too, is removed by its admin: the room stays kept for both
+    cases, as while they were in it (recorded as they go), so neither the room nor a vault of it can be emptied by
+    taking the held people out first. Someone held only after leaving keeps nothing of it; once the cases' holds are
+    released and their purge time has passed, the room's vault goes."""
+    w = deal
+    w.carl = _person(w, "carl")
+    elsewhere = _own_vault(w, w.carl)
+    papers = _vault_of(w, w.rid, w.ada)
+    eves = _custodian_case(w, w.eve, elsewhere, "2026-0007")
+    bobs = _custodian_case(w, w.bob, elsewhere, "2026-0008")
+    with w.factory() as db:
+        R.remove_member(db, _me(db, w.eve), w.rid, w.eve)
+    with w.factory() as db:
+        R.remove_member(db, _me(db, w.ada), w.rid, w.bob)
+    assert sorted((r["case_id"], r["user_id"]) for r in _rows(w, "compliance_case_rooms", room_id=w.rid)) == sorted(
+        [(eves, w.eve), (bobs, w.bob)])
+    with w.factory() as db:
+        assert _status(R.delete_vault, db, _me(db, w.ada), w.rid, papers) == (409, R.ROOM_HELD)
+    with w.factory() as db:
+        db.query(m.LegalHoldVault).update({"released_at": datetime.utcnow() - timedelta(days=2),
+                                           "purge_after": datetime.utcnow() - timedelta(days=1)})
+        db.commit()
+    _custodian_case(w, w.eve, elsewhere, "2026-0009")               # held again, now she is no longer in it
+    with w.factory() as db:
+        R.delete_vault(db, _me(db, w.ada), w.rid, papers)
+    with w.factory() as db:
+        assert db.get(m.Vault, papers) is None
+
+
 def test_the_erasure_pass_goes_past_a_room_it_cannot_erase_and_removes_the_vaults_folders(deal, monkeypatch):
     """A held room, or one that fails, is left for a later pass: those after it are erased all the same, with their
     vaults' folders on disk. The hold switch stops the pass."""

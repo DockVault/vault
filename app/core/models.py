@@ -4255,6 +4255,21 @@ class ComplianceCaseChat(Base):
     __table_args__ = (Index('idx_compliance_case_chat_conversation', 'conversation_id'),)
 
 
+class ComplianceCaseRoom(Base):
+    """A secure room someone a case is about was in while the case's hold kept them (a case about the person, or
+    about their chats), written when they left it or were removed from it: the room stays kept for that case as
+    while they were in it (hold_refusals.room_keeping). No foreign key to the room or the person: the record
+    outlives both."""
+    __tablename__ = 'compliance_case_rooms'
+
+    case_id = Column(UUID(as_uuid=True), ForeignKey('compliance_cases.id', ondelete='CASCADE'), primary_key=True)
+    room_id = Column(UUID(as_uuid=True), primary_key=True)
+    user_id = Column(UUID(as_uuid=True), primary_key=True)
+    left_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (Index('idx_compliance_case_rooms_room', 'room_id'),)
+
+
 class HeldChatText(Base):
     """What a chat message said before it was edited, or before it was deleted for everyone (``wiped``), while a
     legal hold kept its conversation: sealed as it was, under the message's own id."""

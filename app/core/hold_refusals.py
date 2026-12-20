@@ -201,16 +201,18 @@ def custodian_keeping(db, user_id, now: Optional[datetime] = None) -> Optional[K
 
 def room_keeping(db, room_id, now: Optional[datetime] = None) -> Optional[Keeping]:
     """What keeps the secure room ``room_id`` as a whole, or None: a case that asked for the room's vaults (its scope
-    names the room, so a vault or a channel made in the room after the case is kept with it) with a hold that stands,
-    or a released hold whose purge time has not come on a vault whose kept rows still wait for their purge. Takes the
-    turn of holds and deletions shared first (Postgres only)."""
+    names the room, so a vault or a channel made in the room after the case is kept with it), or a case about someone
+    who was in the room while its hold kept them and has since left it or been removed (compliance_case_rooms), with
+    a hold that stands, or a released hold whose purge time has not come on a vault whose kept rows still wait for
+    their purge. Takes the turn of holds and deletions shared first (Postgres only)."""
     from app.core import legal_holds
-    from app.core.models import ComplianceCaseScope
+    from app.core.models import ComplianceCaseRoom, ComplianceCaseScope
     if _dialect(db) == "postgresql":
         legal_holds.take_turn(db, shared=True)
     rid = uuid.UUID(str(room_id))
     cases = {r[0] for r in db.query(ComplianceCaseScope.case_id)
              .filter(ComplianceCaseScope.kind == "room", ComplianceCaseScope.target_id == rid).all()}
+    cases |= {r[0] for r in db.query(ComplianceCaseRoom.case_id).filter(ComplianceCaseRoom.room_id == rid).all()}
     return _cases_keeping(db, cases, now or _now())
 
 
