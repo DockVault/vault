@@ -7,9 +7,10 @@ place; which channels an overseer from outside reads; a lost seat told to its ch
 session of its own; nobody from outside told of a room that is not open; the administrators' list of rooms, read in
 the same statements however many rooms there are; whom the vault's own may add and the addresses they read, by the
 discovery rules, and the room's own lookup; the invitations a manager from outside may make. With them, from
-tests/test_chat_core.py and tests/test_search_core.py: an id whose name the caller could not find, files under the
-everyone reach, the unread count, what a lookup is charged and the most channel names one search opens. Those files
-hold them and the rest offline. Run: `pytest tests/test_rooms_pg.py`.
+tests/test_chat_core.py and tests/test_search_core.py: an id whose name the caller could not find, a name that names
+nobody and a hidden one running the same statements, files under the everyone reach, the unread count, what a lookup
+is charged, the chat's and the room's, and the most channel names one search opens. Those files hold them and the
+rest offline. Run: `pytest tests/test_rooms_pg.py`.
 """
 import contextlib
 import secrets
@@ -47,12 +48,14 @@ from test_rooms_core import (  # noqa: E402,F401
 from test_chat_core import room  # noqa: E402,F401
 from test_chat_core import (  # noqa: E402,F401
     test_an_id_whose_name_the_caller_could_not_find_starts_nothing,
+    test_a_name_that_names_nobody_and_one_the_rule_leaves_out_run_the_same_statements,
     test_reach_everyone_sends_files_only_to_whom_the_person_lets_share_with_them,
     test_the_unread_count_opens_no_message_and_is_charged_on_the_reading_limit,
 )
 from test_search_core import box, limits  # noqa: E402,F401
 from test_search_core import (  # noqa: E402,F401
     test_a_lookup_is_charged_only_where_the_chats_search_may_find_a_stranger,
+    test_a_rooms_lookup_is_charged_for_its_managers_only_and_where_a_stranger_may_be_found,
     test_one_search_opens_so_many_titles_at_most_and_says_so,
 )
 
