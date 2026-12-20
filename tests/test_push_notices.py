@@ -1113,6 +1113,24 @@ def test_the_persons_own_second_factor_change_stops_the_devices_whose_sign_in_ha
     assert _devices(w, w.ada) == [adas.endpoint]
 
 
+# How the text of forget_ended names each of OWN_FACTOR_CHANGES.
+_OWN_FACTOR_WORDS = {
+    "authenticator set up": "an authenticator app set up, replaced or turned off",
+    "authenticator turned off": "an authenticator app set up, replaced or turned off",
+    "recovery codes made again": "the recovery codes made again",
+    "passkey added": "a passkey added, confirmed or removed",
+    "passkey confirmed": "a passkey added, confirmed or removed",
+    "passkey removed": "a passkey added, confirmed or removed",
+}
+
+
+@pytest.mark.parametrize("how", OWN_FACTOR_CHANGES)
+def test_the_text_of_forget_ended_names_each_change_that_calls_it(how):
+    """Each change of a second factor that ends the devices (OWN_FACTOR_CHANGES) is named where forget_ended says
+    what calls it, so a reader of the function learns every caller."""
+    assert _OWN_FACTOR_WORDS[how] in " ".join(pn.forget_ended.__doc__.split())
+
+
 def test_turning_off_only_the_sftp_sign_ins_leaves_the_devices(push):
     from app.api import api_server as api
     w = push

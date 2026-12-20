@@ -285,10 +285,10 @@ def forget_revoked(db, *, user_id=None, session_ids=None, ended=()) -> int:
 
 
 def forget_ended(db, user_id, now: Optional[datetime] = None) -> int:
-    """The person changed a second factor of their own (an authenticator app set up, replaced or turned off, a
-    passkey added or removed): the devices of their sign-ins that have ended are deleted, those signed out (asked or
-    not) and those whose token ran out, so a lost phone whose sign-in had ended learns of no call or message any
-    more. A sign-in that still lives keeps its devices. The devices are read first (at most MOST_PER_PERSON), then
+    """The person changed a second factor of their own (an authenticator app set up, replaced or turned off, the
+    recovery codes made again, a passkey added, confirmed or removed): the devices of their sign-ins that have ended
+    are deleted, those signed out (asked or not) and those whose token ran out, so a lost phone whose sign-in had
+    ended learns of no call or message any more. A sign-in that still lives keeps its devices. The devices are read first (at most MOST_PER_PERSON), then
     their sessions. In the change's transaction; does not commit."""
     from app.core.models import ActiveSession
     if user_id is None or not _present(db):
