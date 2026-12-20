@@ -285,9 +285,6 @@
             showCallNotice(at ? `Your sign-in ends at ${at}: ${sentence}` : sentence);
         }
         armEnd();
-        if (hangUpTimer) clearTimeout(hangUpTimer);
-        hangUpTimer = setTimeout(() => hangUpBeforeTheEnd(token),
-                                 Math.max(0, deadline - Date.now() - HANG_UP_BEFORE_MS));
     }
 
     // The vault's sentence for the session of `token` as it ends, when a renewal of it was refused by a rule of the
@@ -315,10 +312,20 @@
 
     // The session's end, armed apart from the warning's timer while a renewal in a call is on its way or tried again,
     // and after one was refused: whatever becomes of the renewal (an answer that never comes, a retry), the warning's
-    // own check runs at the end, and the server decides there.
+    // own check runs at the end, and the server decides there. After a refusal of the token held, the call this tab is
+    // in is ended just before that end (hangUpBeforeTheEnd), each time the end is armed: when the check at the end
+    // finds the token still accepted and arms again for the server's end, a call joined or answered in the seconds
+    // left is ended before it too, while the token still works.
     function armEnd() {
         if (endTimer) clearTimeout(endTimer);
         endTimer = deadline ? setTimeout(expire, Math.max(0, deadline - Date.now())) : null;
+        if (hangUpTimer) clearTimeout(hangUpTimer);
+        hangUpTimer = null;
+        if (deadline && refusal && refusal.token === authToken) {
+            const token = refusal.token;
+            hangUpTimer = setTimeout(() => hangUpBeforeTheEnd(token),
+                                     Math.max(0, deadline - Date.now() - HANG_UP_BEFORE_MS));
+        }
     }
 
     // Whether a renewal's 403 refuses it by a rule of the sign-in or of renewing it (static/js/app.js,

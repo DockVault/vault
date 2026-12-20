@@ -217,6 +217,37 @@ out({{ atWarningPoint, beforeTheEnd, atEnd: {{ logouts, note: note(), notice: !e
     assert out["atEnd"] == {"logouts": 1, "note": detail, "notice": False, "asked": 1}, out["atEnd"]
 
 
+def test_a_refused_session_armed_again_at_its_end_still_ends_a_call_before_it():
+    """The check at the end of a refused session may find the token still accepted (this device's clock runs ahead of
+    the server's) and arm again for the server's end, after the call was ended five seconds before this device's end.
+    A call joined or answered in the seconds left is ended five seconds before the server's end too, while the token
+    still works, not by the sign-out with a token that has run out."""
+    out = _run(f"""
+window.Calls = spy('Calls', calls(true, true));
+route = () => Promise.resolve(answer(403, {{ detail: {LIMIT!r} }}));
+await atWarning();
+const first = timers.filter((t) => t.ms > 50000 && t.ms <= 57000)[0];
+if (first) first.fn();
+await settle();
+// The check at the end: still accepted, eight seconds left by the server's clock; armed again for that end.
+timers.length = 0;
+SessionWatch.armAt(Date.now() + 8000, {{ keepTries: true }});
+const warning = timers.filter((t) => t.fn.name === 'warn');
+timers.length = 0;
+warning.forEach((t) => t.fn());
+await settle();
+// In the seconds left the person answers a call again; the hang-up timer, five seconds before the end, ends it.
+reads.length = 0;
+const again = timers.filter((t) => t.ms > 2000 && t.ms <= 3000);
+again.forEach((t) => t.fn());
+await settle();
+out({{ first: !!first, warnings: warning.length, again: again.length, ended: reads.includes('Calls.end'),
+       ends: timers.filter((t) => t.ms > 7000 && t.ms <= 8000).length, shown: shown(), logouts, extends: extends_() }});
+""")
+    assert out == {"first": True, "warnings": 1, "again": 1, "ended": True, "ends": 1, "shown": False, "logouts": 0,
+                   "extends": 1}, out
+
+
 @pytest.mark.parametrize("detail,clears", [
     ("User account is locked", False),
     ("User account is inactive", False),
