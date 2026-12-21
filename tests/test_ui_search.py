@@ -414,9 +414,11 @@ def test_on_a_phone_the_box_opens_across_the_top_bar(page: Page, people, errors)
     _, ada_u = people("ada")
     _, bob_u = people(word)
     host, _ = people(word + "x")
-    room = _ok(host.post("/rooms", json={"name": "Harbour"}))
-    _ok(host.post(f"/rooms/{room['id']}/members", json={"user_id": ada_u["id"], "role": "member"}))
-    _ok(host.post(f"/rooms/{room['id']}/channels", json={"name": f"Deck {word}", "people": [ada_u["id"]]}))
+    rooms = not personal()                                             # the personal profile has none, nor channels
+    if rooms:
+        room = _ok(host.post("/rooms", json={"name": "Harbour"}))
+        _ok(host.post(f"/rooms/{room['id']}/members", json={"user_id": ada_u["id"], "role": "member"}))
+        _ok(host.post(f"/rooms/{room['id']}/channels", json={"name": f"Deck {word}", "people": [ada_u["id"]]}))
     page.set_viewport_size({"width": 390, "height": 844})
     _login(page, ada_u["_username"], ada_u["_password"])
     opener = page.locator("#topsearch-open")
@@ -429,7 +431,8 @@ def test_on_a_phone_the_box_opens_across_the_top_bar(page: Page, people, errors)
     width = page.evaluate("() => document.getElementById('topsearch-panel').getBoundingClientRect().width")
     assert width >= 389, width                                         # edge to edge
     box.fill(word)
-    expect(page.locator(f'{RESULTS} .topsearch-item')).to_have_count(3, timeout=10000)   # two people, one channel
+    # Two people, and the channel where there are any.
+    expect(page.locator(f'{RESULTS} .topsearch-item')).to_have_count(3 if rooms else 2, timeout=10000)
     under = page.evaluate("""() => ({
         list: document.getElementById('topsearch-results').getBoundingClientRect().top,
         field: document.getElementById('topsearch-input').getBoundingClientRect().bottom,
@@ -444,6 +447,9 @@ def test_on_a_phone_the_box_opens_across_the_top_bar(page: Page, people, errors)
     page.locator("#topsearch-close").click()
     expect(box).to_be_hidden()
     expect(opener).to_be_visible()
+    if not rooms:
+        assert errors == []
+        return
     # A channel found opens as one picked from a room's list does on a phone: the channel itself, not the list.
     opener.click()
     box.fill(word)

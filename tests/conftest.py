@@ -1390,7 +1390,6 @@ PERSONAL_SKIPS = {
     "tests/test_live_catch_up_live.py::test_an_unplanned_close_ends_in_a_catch_up_on_every_open_page":
         ADMINISTRATION_SCREENS,
     "tests/test_ui_search.py::test_call_opens_the_conversation_and_rings": CALLS_AND_ROOMS_PINNED,
-    "tests/test_ui_search.py::test_on_a_phone_the_box_opens_across_the_top_bar": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_search.py::test_someone_from_outside_is_offered_their_rooms_channels_only": CALLS_AND_ROOMS_PINNED,
     "tests/test_api_search.py::test_a_member_finds_the_channels_of_their_room_and_no_one_else_does":
         CALLS_AND_ROOMS_PINNED,

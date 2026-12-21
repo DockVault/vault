@@ -24,7 +24,7 @@ from conftest import (
     zk_encrypt_name, zk_decrypt_name, zk_name_blind_index, zk_chunked_upload, ZK_NAME_PREFIX,
     ZK_NAME_PREFIX_V2,
 )
-from conftest import post_zk
+from conftest import personal, post_zk
 
 
 @contextlib.contextmanager
@@ -191,9 +191,11 @@ def test_ecc_private_key_requires_auth(anon):
 
 # --- Zero-knowledge member sharing (client-wrapped DEK distribution) ----------
 
-def test_get_another_users_public_key(admin, temp_vault, temp_user, temp_user_client):
-    """An existing member can fetch another user's PUBLIC key to wrap the DEK to. The caller has a vault: where the
-    administration is served on demand an administrator is a person at the web address, refused without one."""
+def test_get_another_users_public_key(request, admin, temp_user, temp_user_client):
+    """An existing member can fetch another user's PUBLIC key to wrap the DEK to. An administrator needs no vault for
+    it, but where the administration is served on demand: a person at the web address, refused without one."""
+    if personal():
+        request.getfixturevalue("temp_vault")
     assert admin.get(f"/ecc/users/{temp_user['id']}/public-key").json()["has_keypair"] is False
     ensure_ecc_keypair(temp_user_client)
     body = admin.get(f"/ecc/users/{temp_user['id']}/public-key").json()
