@@ -385,6 +385,8 @@ def test_a_package_and_path_entry_covers_that_package_in_that_file_on_both_platf
 @pytest.mark.parametrize("locations", [
     ("/usr/local/bin/other",),
     ("/usr/local/bin/gosu-other",),
+    ("/usr/local/bin/Gosu",),
+    ("/usr/local/bin/su-exec",),
     ("/usr/local/bin",),
     ("/usr/local/bin/gosu", "/usr/local/bin/other"),
     ("/usr/local/bin/other", "/usr/local/bin/gosu"),
@@ -457,6 +459,7 @@ def test_an_entry_that_names_the_findings_package_covers_it_there_and_in_no_othe
 @pytest.mark.parametrize("change, words", [
     ({"id": "*"}, "id"),
     ({"id": "CVE-2026-1*"}, "id"),
+    ({"id": "CVE-2026-1000\n"}, "id"),
     ({"image": ""}, "image"),
     ({"reason": " "}, "reason"),
     ({"expires": "2026-12-13"}, "after"),
@@ -545,6 +548,8 @@ _WHAT = r"either an id \(with its package, or alone\), or a package and a path"
     ({"path": "/usr/local/bin/gos?"}, "path must be one file of the image"),
     ({"path": "/usr/local/../local/bin/gosu"}, "path must be one file of the image"),
     ({"path": "/usr/local//bin/gosu"}, "path must be one file of the image"),
+    ({"path": "//usr/local/bin/gosu"}, "path must be one file of the image"),
+    ({"package": "stdlib\n"}, "package must be one package name"),
     ({"path": "/usr/local/bin/gosu "}, "path must be one file of the image"),
     ({"path": 7}, "path must be one file of the image"),
     ({"image": ""}, "image must be"),

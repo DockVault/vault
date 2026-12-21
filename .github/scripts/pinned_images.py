@@ -255,14 +255,15 @@ def load_allowlist(path: Path | str, today: datetime.date | None = None) -> list
         vid, package, file = raw.get("id"), raw.get("package"), raw.get("path")
         if not isinstance(image, str) or not re.fullmatch(r"[a-z0-9]+(?:[._/-][a-z0-9]+)*", image):
             raise AllowlistError(f"{what}: image must be the repository as the pin names it (for example redis)")
-        if "id" in named and (not isinstance(vid, str) or not _FINDING_ID.match(vid)):
+        if "id" in named and (not isinstance(vid, str) or not _FINDING_ID.fullmatch(vid)):
             raise AllowlistError(f"{what}: id must name one finding (CVE-YYYY-N or GHSA-xxxx-xxxx-xxxx), not {vid!r}")
         if "package" in named:
-            if not isinstance(package, str) or not _PACKAGE.match(package):
+            if not isinstance(package, str) or not _PACKAGE.fullmatch(package):
                 raise AllowlistError(f"{what}: package must be one package name as the scanner reports it (for "
                                      f"example stdlib), not {package!r}")
         if "path" in named:
             if (not isinstance(file, str) or not file.startswith("/") or file.endswith("/")
+                    or file.startswith("//")       # normpath keeps two leading slashes
                     or posixpath.normpath(file) != file or re.search(r"[\s*?\[\]]", file)):
                 raise AllowlistError(f"{what}: path must be one file of the image, named in full from / (for "
                                      f"example /usr/local/bin/gosu), not {file!r}")
