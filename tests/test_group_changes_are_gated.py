@@ -121,6 +121,45 @@ def test_a_group_the_second_factor_requirement_names_is_not_deleted(monkeypatch,
     assert "second factor" in refused.value.detail and db.deleted == [] and db.commits == 0
 
 
+def test_a_group_the_sftp_temporary_credential_requirement_names_is_not_deleted(monkeypatch, step_up):
+    step_up.refuses = False
+    gid = uuid.uuid4()
+    db = _Db(_group(gid), step_up)
+    monkeypatch.setattr(api, "_global_settings_blob",
+                        lambda _db: {"sftp_require_temp_cred_groups": [str(uuid.uuid4()), str(gid)]})
+    with pytest.raises(HTTPException) as refused:
+        _delete(db, gid)
+    assert refused.value.status_code == 409 and refused.value.detail == api.GROUP_HOLDS_SFTP_TEMP_CREDENTIAL
+    assert "SFTP settings" in refused.value.detail and "temporary credential" in refused.value.detail
+    assert db.deleted == [] and db.commits == 0
+
+
+def test_a_group_that_only_an_allow_list_names_is_deleted(monkeypatch, step_up):
+    """A setting that lets a group do more holds nobody to anything: with the group gone, fewer people are let in."""
+    step_up.refuses = False
+    gid = uuid.uuid4()
+    group = _group(gid)
+    db = _Db(group, step_up)
+    monkeypatch.setattr(api, "_global_settings_blob", lambda _db: {"standard_vault_allowed_groups": [str(gid)]})
+    from app.services import sso_group_mappings
+    monkeypatch.setattr(sso_group_mappings, "naming", lambda _db, _gid: 0)
+    monkeypatch.setattr(api, "_audit_change", lambda *a, **k: None)
+    assert _delete(db, gid)["message"] == "Group 'Finance' deleted" and db.deleted == [group]
+
+
+def test_the_two_requirements_are_the_settings_that_hold_a_group_to_something():
+    """Every global setting that is a list of group ids, by what the settings save checks as one: the two that hold
+    their members to a requirement refuse the delete, the allow list does not."""
+    import inspect
+    import re
+    source = inspect.getsource(api)
+    keys = set(re.findall(r'_validate_group_id_list\(payload, "([a-z_]+)", db\)', source))
+    assert keys == {"mfa_required_group_ids", "sftp_require_temp_cred_groups", "standard_vault_allowed_groups"}
+    holds = inspect.getsource(api._requirement_a_group_holds)
+    assert '"mfa_required_group_ids"' in holds and '"sftp_require_temp_cred_groups"' in holds
+    assert '_group_ids"]' in holds and "standard_vault_allowed_groups" in holds.split('"""')[1]   # said, not read
+
+
 def test_a_group_no_requirement_names_is_deleted_after_the_step_up(monkeypatch, step_up):
     step_up.refuses = False
     gid = uuid.uuid4()

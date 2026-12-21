@@ -16921,6 +16921,26 @@ async def update_group(
 
 GROUP_HOLDS_SECOND_FACTOR = ("The members of this group must use a second factor because they are in it. Take the "
                              "group out of that requirement in the second-factor settings first, then delete it.")
+GROUP_HOLDS_SFTP_TEMP_CREDENTIAL = ("The members of this group may use SFTP only with a temporary credential because "
+                                    "they are in it. Take the group out of that requirement in the SFTP settings "
+                                    "first, then delete it.")
+
+
+def _requirement_a_group_holds(db: Session, group_id) -> Optional[str]:
+    """Why a group cannot be deleted yet: the settings that hold its members to something because they are in it
+    (a second factor, mfa_required_group_ids; a temporary credential for SFTP, sftp_require_temp_cred_groups), as
+    the sentence that says which to change first. None when no such setting names it. A setting that lets a group
+    do more (standard_vault_allowed_groups, a share tag's departments) is not one: a group that is gone only
+    leaves fewer people let in."""
+    from app.core import second_factor_policy as _second_factor_policy
+    blob = _global_settings_blob(db)
+    wanted = str(group_id)
+    if wanted in _second_factor_policy.effective_policy(blob)["mfa_required_group_ids"]:
+        return GROUP_HOLDS_SECOND_FACTOR
+    sftp = blob.get("sftp_require_temp_cred_groups")
+    if isinstance(sftp, list) and wanted in {str(g) for g in sftp}:
+        return GROUP_HOLDS_SFTP_TEMP_CREDENTIAL
+    return None
 
 
 @app.delete("/groups/{group_id}")
@@ -16935,16 +16955,15 @@ async def delete_group(
     tree stays connected; memberships cascade away via the FK.
 
     Deleting a group removes every membership of it at once, and what the members reached through it: it asks for
-    the step-up that removing one member asks for. A group the second-factor requirement names is not deleted
-    while it is named: its members are held to a second factor through it, and the delete would lift that from
-    all of them with nothing said (409)."""
+    the step-up that removing one member asks for. A group that a requirement names (a second factor, a temporary
+    credential for SFTP: _requirement_a_group_holds) is not deleted while it is named: its members are held to the
+    requirement through it, and the delete would lift that from all of them with nothing said (409)."""
     group = db.query(Group).filter(Group.id == group_id).first()
     if not group:
         raise HTTPException(status_code=404, detail="Group not found")
-    from app.core import second_factor_policy as _second_factor_policy
-    named = _second_factor_policy.effective_policy(_global_settings_blob(db))["mfa_required_group_ids"]
-    if str(group.id) in named:
-        raise HTTPException(status_code=409, detail=GROUP_HOLDS_SECOND_FACTOR)
+    held = _requirement_a_group_holds(db, group.id)
+    if held:
+        raise HTTPException(status_code=409, detail=held)
     children = list(group.children)
     for child in children:
         child.parent_id = group.parent_id
