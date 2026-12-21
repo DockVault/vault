@@ -685,15 +685,37 @@ RELAY_REVIEWED = {
 }
 
 
+KADMIND = "CVE-2026-155441"
+
+
+def test_the_committed_allow_list_lets_the_kerberos_servers_finding_pass_where_no_such_server_is():
+    """A Critical finding of kadmind, the Kerberos administration server, listed for the package of the client
+    libraries: neither the relay's image nor the database's holds that server. It passes in that one package of those
+    two images, on both platforms, through 12 January; in any other package or image it fails."""
+    entries = [e for e in pi.load_allowlist(_ALLOWLIST, COMMITTED_DAY) if e.id == KADMIND]
+    assert [(e.image, e.package, e.added, e.expires) for e in entries] == [
+        (image, "krb5-libs", datetime.date(2026, 12, 21), datetime.date(2027, 1, 12))
+        for image in ("coturn/coturn", "postgres")]
+    for entry in entries:
+        assert "kadmind" in entry.reason and entry.reason.endswith("Move the pin when a build carries the fix.")
+    findings = [_finding("Critical", "fixed", ("1.22.5-r0",), KADMIND, image, reference, "krb5-libs", platform=platform)
+                for image, reference in (("coturn/coturn", RELAY), ("postgres", PG))
+                for platform in ("linux/amd64", "linux/arm64")]
+    assert not pi.decide(findings, entries, datetime.date(2027, 1, 12)).failed
+    assert pi.decide(findings, entries, datetime.date(2027, 1, 13)).failed
+    assert pi.decide([dataclass_replace(findings[0], package="krb5-server")], entries, COMMITTED_DAY).failed
+    assert pi.decide([dataclass_replace(findings[0], image="redis", reference=REDIS)], entries, COMMITTED_DAY).failed
+
+
 def test_the_committed_allow_list_lets_the_call_relay_s_reviewed_findings_pass_until_january():
     """The call relay's image (coturn's newest Alpine build) carries findings fixed after it was built, each reviewed
     against what the relay loads and runs. Each passes on both platforms, in every package it is in, through
     31 January; a finding of the image nobody reviewed still fails, and on 1 February every entry fails."""
     entries = pi.load_allowlist(_ALLOWLIST, COMMITTED_DAY)
-    relay = [e for e in entries if e.image == "coturn/coturn"]
+    relay = [e for e in entries if e.image == "coturn/coturn" and e.id != KADMIND]     # that one ends sooner
     assert sorted(e.id for e in relay) == sorted(RELAY_REVIEWED)
     for entry in relay:
-        assert (entry.added, entry.expires) == (COMMITTED_DAY, datetime.date(2027, 1, 31)), entry
+        assert (entry.added, entry.expires) == (datetime.date(2026, 12, 21), datetime.date(2027, 1, 31)), entry
         assert entry.path is None and entry.package is None, entry
         assert entry.reason.endswith("Move the pin when a build carries the fix."), entry
     findings = [_finding("High", "fixed", ("1.0-r1",), vid, "coturn/coturn", RELAY, package, platform=platform)

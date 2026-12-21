@@ -232,6 +232,22 @@
       "reason": "Fixed in busybox 1.37.0-r34 of Alpine 3.24, but the newest coturn/coturn:4.19.2-alpine build (coturn 4.19.2 on Alpine 3.24.4, built 2026-11-19) is the pinned one and carries 1.37.0-r31 (busybox, busybox-binsh, ssl_client), so there is no build to move to yet. The finding is a use-after-free in BusyBox awk's sub() and gsub(), from a crafted awk program. The relay's setup script runs fixed awk programs only; one calls gsub() on CALL_RELAY_ALLOWED_PEERS from the operator's own .env, which is trusted: whoever can set it can already change the relay's setup file. The rest read the kernel's address tables. turnserver runs no awk, and the call benchmark runs none there (a fixed sh command that writes and removes a file in /tmp); someone with access to the host could run it by docker exec, on their own input. The container is the optional call relay (deploy/docker-compose.call-relay.yml), which runs turnserver as nobody with a read-only root. Move the pin when a build carries the fix.",
       "added": "2026-12-21",
       "expires": "2027-01-31"
+    },
+    {
+      "image": "coturn/coturn",
+      "id": "CVE-2026-155441",
+      "package": "krb5-libs",
+      "reason": "Fixed in krb5-libs 1.22.5-r0 of Alpine 3.24, but the newest coturn/coturn:4.19.2-alpine build (coturn 4.19.2 on Alpine 3.24.4, built 2026-11-19) is the pinned one and carries 1.22.3-r0, so there is no build to move to yet. The finding is in kadmind, the Kerberos administration server: the upstream fix (commit 7481bbaa, release 1.22.5) changes src/kadmin/server/schpw.c only, which is built into kadmind and into no library. Checked file by file in this image for linux/amd64 and linux/arm64: it has no kadmind and no Kerberos server program, and the administration library (libkadm5srv) is loaded by nothing but the Kerberos database plugin beside it, which only such a server loads. In this image only the DNS library of bind-tools uses Kerberos at all; turnserver does not load it (ldd). Move the pin when a build carries the fix.",
+      "added": "2026-12-21",
+      "expires": "2027-01-12"
+    },
+    {
+      "image": "postgres",
+      "id": "CVE-2026-155441",
+      "package": "krb5-libs",
+      "reason": "Fixed in krb5-libs 1.22.5-r0 of Alpine 3.25, but the newest postgres:15-alpine build carries 1.22.4-r0, as the pinned one does, so there is no build to move to yet. The finding is in kadmind, the Kerberos administration server: the upstream fix (commit 7481bbaa, release 1.22.5) changes src/kadmin/server/schpw.c only, which is built into kadmind and into no library. Checked file by file in this image for linux/amd64 and linux/arm64: it has no kadmind and no Kerberos server program, and the administration library (libkadm5srv) is loaded by nothing but the Kerberos database plugin beside it, which only such a server loads. PostgreSQL and libpq do load the Kerberos client library (libgssapi_krb5), which does not hold the code at fault, and the setup configures no Kerberos sign-in. Move the pin when a build carries the fix.",
+      "added": "2026-12-21",
+      "expires": "2027-01-12"
     }
   ]
 }
