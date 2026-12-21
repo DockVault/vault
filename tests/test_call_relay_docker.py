@@ -207,9 +207,30 @@ def _tcp_ports_listening(container) -> set:
     return ports
 
 
+def _udp_ports_bound(container, relay_range=(49160, 49199)) -> set:
+    """The UDP ports the relay's container has a socket bound on and open to any sender (not connected), read from
+    the kernel's tables inside it, less Docker's resolver (as for TCP) and the ports of the range it relays from (an
+    allocation's, the readiness check's one freed a moment ago among them)."""
+    ports = set()
+    for table in ("/proc/net/udp", "/proc/net/udp6"):
+        out = run(["docker", "exec", container, "cat", table], timeout=60)
+        assert out.returncode == 0, out.stderr
+        for row in out.stdout.splitlines()[1:]:
+            fields = row.split()
+            if len(fields) > 3 and fields[3] == "07" and not fields[1].startswith("0B00007F:"):   # unconnected
+                port = int(fields[1].rsplit(":", 1)[1], 16)
+                if not relay_range[0] <= port <= relay_range[1]:
+                    ports.add(port)
+    return ports
+
+
 def test_the_relay_relays_to_a_public_peer_of_either_family_and_refuses_private_ones(network):
     print("the test network has IPv6:", bool(network["v6"]))
     with relay(network) as (secret, logs):
+        # Over UDP, its own port and no other: no DTLS on 5349. What keeps DTLS off is that it is given no
+        # certificate (coturn opens no TLS or DTLS listener without one), so a certificate that ever reached it would
+        # show here.
+        assert _udp_ports_bound(logs.container) == {PORT}
         assert _delivered(network, secret, network["gateway"]), logs()[-1500:]
         # Its own port and nothing else (no console on 5766), and no database file: the shared secret is all it
         # authenticates with, so it opens none.
