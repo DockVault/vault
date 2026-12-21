@@ -925,12 +925,16 @@ def test_the_chains_reading_goes_on_past_a_read_that_fails(env, monkeypatch):
     assert _kept_current(env, other, lambda: other.view.position == len(env.seals()) > 0)
 
 
-def test_reading_again_writes_nothing_when_no_seal_is_new_and_says_when_the_chain_stops_checking_out(env):
+def test_reading_again_writes_nothing_when_no_seal_is_new_and_says_when_the_chain_stops_checking_out(env, monkeypatch):
     _archived(env)
     assert ai.read_view(env.engine, env.st) is True
     head = env.st.head_store().load()
+    written, real = [], ai.ChainWriter._write_record
+    monkeypatch.setattr(ai.ChainWriter, "_write_record", lambda writer: (written.append(1), real(writer))[1])
     assert ai.read_view(env.engine, env.st, again=True) is True
     assert env.st.head_store().load() == head
+    assert written == [], "the record was written again with nothing new to seal"
+    monkeypatch.setattr(ai.ChainWriter, "_write_record", real)
     _tamper_one_seal(env, env.st.view.position)
     ai.read_view(env.engine, env.st)
     assert env.st.read_stopped is None, "a view read through is not read again unless asked"

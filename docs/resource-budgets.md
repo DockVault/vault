@@ -735,7 +735,7 @@ counted its memory, four people signing in at the same moment there had its web 
 For a server of 0.5 GB with a 100 Mbit/s uplink running the vault, its database, Redis and the relay:
 
 - **Calls fit in 512 MiB, and so do people signing in together.** Calls are not what fills the memory. Sign-ins take
-  turns, so a burst takes longer, not more memory: 25 people at once were all in within 11 seconds here, on eight
+  turns, so a burst takes longer, not more memory: 25 people at once were all in within about 11 seconds here, on eight
   cores. With fewer cores it takes longer, and a sign-in that waited 10 seconds for its turn is answered busy and
   tried again.
 - **Direct calls:** nothing on the server runs out first. Each holds 2 or 3 of the relay's ports while a relay is
@@ -773,7 +773,7 @@ Two numbers moved. Download: **267.9 MB for a 128 MB file, now 15.2 MB — and 1
 four times larger.** An open SFTP handle: **100.2 MB for a 96 MB file, now 1.0 MB** — with the caveat above about the writer's record size.
 
 Calls fit too (Calls, above), and so do people signing in at the same moment: each holds 64 MiB while its password is
-checked, and they take turns, one at a time within 512 MiB, where 25 at once were all in within 11 seconds.
+checked, and they take turns, one at a time within 512 MiB, where 25 at once were all in within about 11 seconds.
 
 **Nothing here was tuned to reach the target.** The instruction was to report the honest floor, and
 the floor moved because the code did.
