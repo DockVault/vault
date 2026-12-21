@@ -266,7 +266,15 @@ def test_on_the_administration_limits_are_left_to_the_host_and_no_account_is_mad
         pytest.skip("set VAULT_ADMIN_SURFACE_URL to the administration's address, started with admin-surface start")
     from _sf_helpers import totp
     name, _password = person("lim")
-    manager = admin.create_user(role="admin")
+    # Made a user and given the role at the administration, with no sign-in after: an administrator the suite makes
+    # signs in at the administration at once, and is given an authenticator there, which this one must not hold.
+    manager = admin.create_user()
+    side = admin.owner.administration()
+    given = side.patch(f"/users/{manager['id']}", json={"role": "admin"})
+    assert given.status_code == 200, given.text[:300]
+    held = side.get(f"/users/{manager['id']}")
+    assert held.status_code == 200, held.text[:300]
+    assert held.json()["role"] == "admin" and held.json()["second_factor_enabled"] is False, held.json()
     try:
         _on_the_administration_limits_are_left_to_the_host(page, manager, name, totp)
     finally:
