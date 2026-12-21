@@ -119,6 +119,10 @@ FIXED_STEP_UP_ACTIONS: dict = {
     # what people from outside may do, so a step-up of their own that the matrix cannot switch off. The password every
     # time plus any second factor the account has enrolled, as for how long records are kept.
     "admin.chat.write": ("Change the chat, call and room settings", "password_always"),
+    # What people may show of themselves (app/core/profile_photo_settings.py, on Settings, Accounts & Access), raised
+    # through app/api/managed_settings_router.py: a step-up of its own that the matrix cannot switch off. The password
+    # every time plus any second factor the account has enrolled, as for the other managed settings.
+    "admin.people.write": ("Change what people may show of themselves", "password_always"),
     # An administrator handing a secure room over to one of the vault's own people (app/api/rooms_router.py,
     # hand_over_room): that person reads its messages and files from then on, so it is confirmed as a step of
     # compliance access is (the compliance policy, below): the password and a TOTP code, a recovery code or a

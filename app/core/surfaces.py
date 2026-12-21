@@ -92,6 +92,11 @@ ROUTES = {
     "POST /users/me/second-factor/totp/confirm": BOTH,
     "POST /users/me/second-factor/totp/enroll": BOTH,
     "GET /version": BOTH,
+    # Profile photos (app/core/profile_photos.py): one's own, and the picture itself, which both surfaces show.
+    "GET /account/photo": BOTH,
+    "PUT /account/photo": BOTH,
+    "DELETE /account/photo": BOTH,
+    "GET /people/{user_id}/photo/{version}": BOTH,
     # For machines: the health check and the log pull by its own token.
     "GET /health": MACHINE,
     "GET /logs": MACHINE,
@@ -579,6 +584,7 @@ ROUTES = {
     "POST /users/{user_id}/delete": ADMIN,
     "GET /users/{user_id}/passkeys": ADMIN,
     "DELETE /users/{user_id}/passkeys/{passkey_id}": ADMIN,
+    "DELETE /users/{user_id}/photo": ADMIN,
     "POST /users/{user_id}/reset-link": ADMIN,
     "POST /users/{user_id}/second-factor/reset": ADMIN,
     "POST /users/{user_id}/send-reset-link": ADMIN,

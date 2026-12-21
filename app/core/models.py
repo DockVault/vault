@@ -1739,6 +1739,24 @@ class PushSubscription(Base):
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
 
+class PersonPhoto(Base):
+    """The photo a person gave themselves (app/core/profile_photos.py): at most one each.
+
+    ``png`` is the file this vault wrote from the pixels it was sent (app/core/photo_png.py), never the file sent.
+    ``version`` is random, new with every change, and part of the picture's address: it is given out only beside the
+    person's name.
+
+    A whole new table, so create_all builds it on fresh and upgraded databases alike. The foreign key deletes in the
+    database (ON DELETE CASCADE), so an earlier release that knows nothing of the table still deletes an account with
+    its photo."""
+    __tablename__ = 'person_photos'
+
+    user_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+    version = Column(String(32), nullable=False)
+    png = Column(LargeBinary, nullable=False)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
 class ActivitySavedSearch(Base):
     """A named set of Events filters an administrator saved on the Activity page, to load again in one
     click. Kept on the server so it follows the person across browsers and sign-ins; only its owner

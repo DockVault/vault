@@ -636,6 +636,7 @@
                 cb.type = 'checkbox';
                 cb.value = String(p.id);
                 row.appendChild(cb);
+                row.appendChild(face(p));
                 row.appendChild(el('span', null, p.name || p.username));
                 if (p.external) row.appendChild(el('span', 'text-secondary text-sm', p.side ? `from ${p.side}` : 'from outside'));
                 list.appendChild(row);
@@ -682,9 +683,21 @@
         body.replaceChildren(acts, table);
     }
 
+    // The person's picture beside their name, which the list writes itself.
+    function face(p) {
+        const chip = People.chip({ id: p.id, username: p.username, photo: p.photo }, { nameless: true, small: true });
+        chip.removeAttribute('role');
+        chip.removeAttribute('aria-label');
+        chip.removeAttribute('title');
+        chip.setAttribute('aria-hidden', 'true');
+        chip.classList.add('rooms-face');
+        return chip;
+    }
+
     function personRow(p) {
         const tr = el('tr');
-        const name = el('td', null, p.name || p.username);
+        const name = el('td');
+        name.append(face(p), document.createTextNode(p.name || p.username));
         if (!p.active) name.appendChild(el('span', 'rooms-chip', 'Inactive'));
         tr.appendChild(name);
         const role = el('td');
@@ -815,7 +828,7 @@
             return;
         }
         const names = new Map(found.map((p) => [String(p.id), p.username]));
-        const picked = await pickPeople('Add to the room', found.map((p) => ({ id: p.id, username: p.username })));
+        const picked = await pickPeople('Add to the room', found.map((p) => ({ id: p.id, username: p.username, photo: p.photo })));
         if (!picked || !picked.length) return;
         for (const id of picked) {
             try { await post(`/rooms/${enc(R.room.id)}/members`, { username: names.get(String(id)), role: 'member' }); } catch (e) {
@@ -1342,7 +1355,7 @@
                     radio.name = 'rooms-hand-over';
                     radio.value = String(p.id);
                     radio.addEventListener('change', () => { choose.disabled = false; });
-                    row.append(radio, el('span', null, p.username));
+                    row.append(radio, face(p), el('span', null, p.username));
                     if (p.email) row.appendChild(el('span', 'text-secondary text-sm', p.email));
                     list.appendChild(row);
                 });

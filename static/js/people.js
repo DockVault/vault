@@ -2,7 +2,9 @@
 // time, used by every list that names people.
 //
 //   People.chip(person, options)   -> a <span class="person-chip"> with an initials avatar and the name.
-//                                     person: {id, username, display_name?, deleted?}. options: {nameless, small}.
+//                                     person: {id, username, display_name?, deleted?, photo?}. options:
+//                                     {nameless, small}. photo: the version the server gave beside the name, drawn
+//                                     over the initials (static/js/profile-photo.js); without it, the initials.
 //   People.time(iso, options)      -> a <time class="when" datetime="..."> whose text is relative within a
 //                                     week either way ("3 h ago", "in 2 days") and a date beyond; the exact
 //                                     local time and the UTC time are its tooltip. options: {fallback}.
@@ -72,6 +74,7 @@
         const avatar = el('span', 'person-avatar' + (o.small ? ' person-sm' : '') + (p.id ? ' person-c' + colourIndex(p.id) : ''));
         avatar.setAttribute('data-initials', initials(shown));
         avatar.setAttribute('aria-hidden', 'true');
+        if (p.photo && !p.deleted && window.ProfilePhoto) window.ProfilePhoto.onto(avatar, p);
         wrap.appendChild(avatar);
         if (!o.nameless) wrap.appendChild(el('span', 'person-name', shown));
         const parts = [];
@@ -129,6 +132,7 @@
             + ' data-person-name="' + attr(p.username || '') + '"'
             + (p.display_name ? ' data-person-display="' + attr(p.display_name) + '"' : '')
             + (p.deleted ? ' data-person-deleted="1"' : '')
+            + (p.photo ? ' data-person-photo="' + attr(p.photo) + '"' : '')
             + (o.nameless ? ' data-person-nameless="1"' : '')
             + (o.small ? ' data-person-small="1"' : '')
             + (o.className ? ' class="' + attr(o.className) + '"' : '')
@@ -151,6 +155,7 @@
                 username: ph.getAttribute('data-person-name') || '',
                 display_name: ph.getAttribute('data-person-display') || '',
                 deleted: ph.hasAttribute('data-person-deleted'),
+                photo: ph.getAttribute('data-person-photo') || null,
             }, { nameless: ph.hasAttribute('data-person-nameless'), small: ph.hasAttribute('data-person-small') });
             if (ph.className) ph.classList.forEach((c) => node.classList.add(c));
             ph.replaceWith(node);

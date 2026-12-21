@@ -173,6 +173,10 @@ ACTIONS: Tuple[AuditAction, ...] = (
                 automatic=True),
     # A person changed who may find them or share with them (app/core/contacts.py): the values before and after.
     AuditAction("privacy_changed", "accounts", "Own privacy changed", "info"),
+    # Profile photos (app/core/profile_photos.py): that one was added or removed, never the picture.
+    AuditAction("profile_photo_set", "accounts", "Own photo added or changed", "info"),
+    AuditAction("profile_photo_removed", "accounts", "Own photo removed", "info"),
+    AuditAction("profile_photo_admin_removed", "accounts", "Photo of another user removed", "notice"),
     AuditAction("role_changed", "accounts", "User role changed", "notice"),
     AuditAction("self_account_update", "accounts", "Own account details changed", "notice"),
     AuditAction("ssh_key_add", "accounts", "SSH key added", "notice"),

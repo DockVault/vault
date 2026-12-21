@@ -29,6 +29,7 @@ from datetime import timedelta
 from typing import NamedTuple, Optional
 
 from app.core import after_commit
+from app.core import profile_photos
 from app.core import room_settings as rs
 
 LOCK = 0x726d
@@ -635,7 +636,7 @@ def members(db, me, room_id) -> list:
             if show:
                 item["email"] = user.email
         out.append(item)
-    return out
+    return profile_photos.add_to(db, me, out)
 
 
 # --------------------------------------------------------------------------- people
@@ -753,7 +754,8 @@ def people_to_add(db, me, room_id, text: str = "", *, limit: int = PEOPLE_LISTED
                 .filter(contacts.visible(me.id, pol, strangers=_strangers(db, me, scope)),
                         or_(User.username.ilike(like, escape="\\"), User.email.ilike(like, escape="\\")), *base)
                 .order_by(User.username).limit(limit).all())
-    return {"people": [{"id": str(uid), "username": name} for uid, name in rows], "discovery": pol.discovery}
+    people = profile_photos.add_to(db, me, [{"id": str(uid), "username": name} for uid, name in rows])
+    return {"people": people, "discovery": pol.discovery}
 
 
 def _may_add_own(db, me, target) -> bool:
@@ -2890,8 +2892,9 @@ def hand_over_people(db, me, room_id, text: str = "") -> dict:
     # complete one.
     cut_short = (len(found) < HAND_OVER_LISTED and read >= HAND_OVER_SCANNED
                  and query.offset(read).limit(1).first() is not None)
-    return {"people": [{"id": str(u.id), "username": u.username, "email": u.email} for u in found],
-            "left_out": left_out, "cut_short": cut_short}
+    people = profile_photos.add_to(db, me, [{"id": str(u.id), "username": u.username, "email": u.email}
+                                            for u in found])
+    return {"people": people, "left_out": left_out, "cut_short": cut_short}
 
 
 def overview(db, me) -> list:

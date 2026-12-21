@@ -111,7 +111,15 @@
     }
 
     function avatar(person, small) {
-        return People.chip({ id: person.id, username: person.username }, { nameless: true, small: !!small });
+        return People.chip({ id: person.id, username: person.username, photo: person.photo },
+            { nameless: true, small: !!small });
+    }
+
+    // The photo of whoever sent a message, known from the conversation's own people: someone who has left keeps
+    // their initials.
+    function photoIn(c, id) {
+        const p = c && (c.members || []).find((x) => String(x.id) === String(id));
+        return (p && p.photo) || null;
     }
 
     function bytes(n) {
@@ -1342,8 +1350,9 @@
                 return t;
             };
             const gutter = el('div', 'chat-avatar');
-            if (!mine && !grouped) gutter.appendChild(avatar({ id: m.sender_id, username: m.sender_name || '?' }, true));
-            else if (grouped && timed) gutter.appendChild(stamp()).classList.add('chat-stamp');
+            if (!mine && !grouped) {
+                gutter.appendChild(avatar({ id: m.sender_id, username: m.sender_name || '?', photo: photoIn(c, m.sender_id) }, true));
+            } else if (grouped && timed) gutter.appendChild(stamp()).classList.add('chat-stamp');
             row.appendChild(gutter);
             const col = el('div', 'chat-col');
             if (!grouped) {
@@ -3329,7 +3338,7 @@
             String(a.username).localeCompare(String(b.username))).forEach((p) => {
             const li = el('li', 'chat-member');
             const chip = el('span', 'chat-member-chip');
-            chip.appendChild(People.chip({ id: p.id, username: p.username }, { small: true }));
+            chip.appendChild(People.chip({ id: p.id, username: p.username, photo: p.photo }, { small: true }));
             if (p.id !== String(S.me)) chip.appendChild(presenceDot(p.id));
             li.appendChild(chip);
             const tags = el('span', 'chat-member-tags');

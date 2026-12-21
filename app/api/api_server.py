@@ -54,6 +54,7 @@ from app.core.chunk_cleanup import fail_chunk_session
 from app.core.session_hash_utils import hash_session_token
 from app.core.paging import Page, page_of
 from app.core import paging
+from app.core import profile_photos
 from app.core.models import User, RoleEnum, PermissionEnum, VaultPermissionEnum, Vault, File, Folder, Group, user_groups, ChunkedUploadSession, UserPreference, ShareTag, Share, ShareClaim, RetiredObjectId, VaultStorageGrant, SchemaStep, NoteLinkTag, NoteLink, PublicLink, ReceiverTag, Receiver, ReceiverUploadSession, SecondFactorEnrollment, SecondFactorRecoveryCode, SecondFactorAction, PendingLogin
 from app.core import sharing_policy
 from app.core import note_link_policy
@@ -793,6 +794,11 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
             response.headers['Pragma'] = 'no-cache'
             response.headers['Expires'] = '0'
         
+        # A person's photo keeps the rule of its own route (app/api/profile_photos_router.py): its address changes with
+        # the photo, so the browser may keep it. Only the picture itself: a refusal is never kept.
+        elif path.startswith('/people/') and response.status_code == 200 and content_type == 'image/png':
+            pass
+
         # Prevent caching of API responses and non-static content
         elif not path.startswith('/static/') or path.startswith('/api/'):
             response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, private'
@@ -1102,6 +1108,8 @@ app.include_router(default_vault_router)
 # Notices of calls and messages on phones and computers, through the browsers' push services (app/api/push_router.py).
 from app.api.push_router import router as push_router  # noqa: E402
 app.include_router(push_router)
+from app.api.profile_photos_router import router as profile_photos_router  # noqa: E402
+app.include_router(profile_photos_router)
 
 @app.get("/download-sw.js", include_in_schema=False)
 async def download_service_worker():
@@ -1417,6 +1425,8 @@ class UserResponse(BaseModel):
     created_at: datetime
     last_login: Optional[datetime]
     groups: List[GroupBrief] = []
+    # The version of the person's photo, or None (app/core/profile_photos.py). Filled in by the admin users list.
+    photo: Optional[str] = None
     # Whether the account has an active second factor (TOTP) enrolled. Not an ORM column — the
     # admin users list fills it in from a batched enrollment query; elsewhere it stays False.
     second_factor_enabled: bool = False
@@ -12890,10 +12900,12 @@ async def list_users(
     confirm_wanted = sso_sign_in.confirmed_address_wanted_among(db, users)
     from app.core import sso_only
     password_notes = sso_only.password_set_notes(db, users)
+    photos = profile_photos.versions_for(db, user_ids)
     result = []
     for user in users:
         item = UserResponse.model_validate(user)
         item.password_set_note = password_notes.get(user.id)
+        item.photo = photos.get(str(user.id))
         standing = freshness.get(str(user.id))
         if standing is not None:
             # Whether the account's password and passkeys are held to the provider shown too: asked of a lapsed
@@ -15757,7 +15769,7 @@ async def search_users(
         # can't be used to enumerate a department the caller isn't in.
         query = query.filter(contacts.in_my_department(current_user.id, gid))
     rows = query.order_by(User.username).limit(contacts.SEARCH_LIMIT).all()
-    return [{"id": str(uid), "username": uname} for uid, uname in rows]
+    return profile_photos.add_to(db, current_user, [{"id": str(uid), "username": uname} for uid, uname in rows])
 
 
 def _charge_lookup(current_user, request) -> None:
@@ -15819,7 +15831,8 @@ async def _search_exact_username(request, q, group_id, current_user, db, pol):
         rows = [found] if found is not None else []
         rows += [s for s in contacts.contact_suggestions(db, current_user.id, text_.strip(), pol, narrow=narrow)
                  if found is None or s[0] != found[0]]
-        return [{"id": str(uid), "username": uname} for uid, uname in rows[:contacts.SEARCH_LIMIT]]
+        return profile_photos.add_to(db, current_user, [{"id": str(uid), "username": uname}
+                                                        for uid, uname in rows[:contacts.SEARCH_LIMIT]])
     finally:
         await contacts.answer_no_sooner(started)
 

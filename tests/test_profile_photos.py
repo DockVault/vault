@@ -1,0 +1,463 @@
+"""Profile photos (app/core/profile_photos.py, app/api/profile_photos_router.py), offline, through the whole app on a
+real database.
+
+  * a person adds, changes and removes their own photo; what is kept is written by the vault, never the file sent;
+  * a photo follows the name: a row that names a person carries their photo's version, a row that is not given
+    carries nothing, and the picture answers only to that version;
+  * the switch hides every photo at once, for everyone, and deletes none;
+  * a temporary credential gets no photo, no version and no change;
+  * an administrator removes one person's photo, and it is recorded; nobody else can;
+  * the places that hand out a version are a closed list: nothing in a notice, a compliance case or a sign-in from a
+    provider does;
+  * the picture's answer: a browser may keep it, a refusal is never kept, and it can be nothing but a picture.
+"""
+import ast
+import asyncio
+import contextlib
+import json
+import struct
+import uuid
+import zlib
+from pathlib import Path
+
+import pytest
+
+from _bare_api_env import set_bare_api_env
+
+set_bare_api_env()
+
+import _given_session  # noqa: E402
+from test_contacts import _own, town  # noqa: E402,F401
+from test_host_accounts import _insert, _person, _rows, world  # noqa: E402,F401
+from test_rooms_core import _add, _allow, _room, place  # noqa: E402,F401
+
+from app.api import api_server as api  # noqa: E402
+from app.api import user_management_api as uma  # noqa: E402
+from app.core import chat  # noqa: E402
+from app.core import models as m  # noqa: E402
+from app.core import photo_png  # noqa: E402
+from app.core import profile_photo_settings as ps  # noqa: E402
+from app.core import profile_photos as pp  # noqa: E402
+from app.core import rooms as R  # noqa: E402
+from app.core import settings_registry as reg  # noqa: E402
+
+pytestmark = pytest.mark.unit
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = ROOT / "app"
+
+
+def png(shade=90, comment=b"") -> bytes:
+    """A photo as a browser sends it: a plain square of one colour, with a comment where one is given."""
+    side = photo_png.SIZE
+    rows = (b"\0" + bytes([shade, 40, 200]) * side) * side
+    extra = photo_png._chunk(b"tEXt", b"Comment\0" + comment) if comment else b""
+    return (photo_png.SIGNATURE + photo_png._chunk(b"IHDR", struct.pack(">IIBBBBB", side, side, 8, 2, 0, 0, 0))
+            + extra + photo_png._chunk(b"IDAT", zlib.compress(rows)) + photo_png._chunk(b"IEND", b""))
+
+
+@contextlib.contextmanager
+def _as(w, user_id, *, temp=False):
+    """The whole app with ``user_id`` signed in, by a temporary credential of theirs when ``temp``."""
+    from fastapi import Depends
+
+    def db_dep():
+        s = w.factory()
+        try:
+            yield s
+        finally:
+            s.close()
+
+    def user_dep(db=Depends(api.get_db)):
+        user = db.get(m.User, user_id)
+        user._is_temp_session = temp
+        return user
+
+    overrides = {api.get_db: db_dep, api.get_current_user: user_dep, uma.get_current_user: user_dep,
+                 **_given_session.answers()}
+    api.app.dependency_overrides.update(overrides)
+    try:
+        yield
+    finally:
+        for dep in overrides:
+            api.app.dependency_overrides.pop(dep, None)
+
+
+def _send(method, path, body=b"", *, kind=b"image/png", query=b""):
+    """One request through the whole app: (status, headers, body)."""
+    sent = []
+
+    async def drive():
+        scope = {"type": "http", "http_version": "1.1", "method": method, "path": path, "raw_path": path.encode(),
+                 "query_string": query, "root_path": "", "client": ("192.0.2.10", 1234),
+                 "server": ("testserver", 80), "scheme": "https",
+                 "headers": [(b"host", b"testserver"), (b"content-type", kind),
+                             (b"authorization", b"Bearer t"), (b"x-requested-with", b"XMLHttpRequest")]}
+
+        async def receive():
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        async def send(message):
+            sent.append(message)
+        await api.app(scope, receive, send)
+    asyncio.run(drive())
+    start = next(x for x in sent if x["type"] == "http.response.start")
+    headers = {k.decode().lower(): v.decode() for k, v in start["headers"]}
+    return start["status"], headers, b"".join(x.get("body", b"") for x in sent
+                                              if x["type"] == "http.response.body")
+
+
+def _json(method, path, body=b"", **kw):
+    status, _headers, out = _send(method, path, body, **kw)
+    return status, json.loads(out)
+
+
+def _photo(w, user_id, shade=90) -> str:
+    with w.factory() as db:
+        version = pp.put(db, user_id, png(shade))
+        db.commit()
+    return version
+
+
+@pytest.fixture
+def switch(monkeypatch):
+    """The administrator's switch, as ``switch(False)`` sets it."""
+    state = {"on": True}
+    monkeypatch.setattr(ps, "enabled", lambda: state["on"])
+    return lambda on: state.update(on=on)
+
+
+def _audits(w, *actions):
+    return [r for r in _rows(w, "audit_logs") if r["action"] in actions]
+
+
+# --------------------------------------------------------------------------- one's own
+
+def test_a_person_adds_changes_and_removes_their_own_photo(town, switch):
+    w = town
+    with _as(w, w.ada):
+        assert _json("GET", "/account/photo") == (200, {"enabled": True, "photo": None, "size": 256,
+                                                        "max_bytes": 100 * 1024})
+        status, first = _json("PUT", "/account/photo", png(10, b"51.5007N 0.1246W"))
+        assert status == 200 and len(first["photo"]) == 32
+        status, second = _json("PUT", "/account/photo", png(20))
+        assert status == 200 and second["photo"] != first["photo"]
+        rows = _rows(w, "person_photos")
+        assert len(rows) == 1 and rows[0]["version"] == second["photo"]
+        assert rows[0]["png"] == photo_png.rewrite(png(20))
+        # The first address is gone with the first photo; the second answers.
+        assert _send("GET", f"/people/{w.ada}/photo/{first['photo']}")[0] == 404
+        assert _send("GET", f"/people/{w.ada}/photo/{second['photo']}")[2] == rows[0]["png"]
+        assert _json("DELETE", "/account/photo")[1]["photo"] is None
+        assert _rows(w, "person_photos") == []
+        assert _json("DELETE", "/account/photo")[0] == 200         # nothing to remove: no second record
+    recorded = _audits(w, "profile_photo_set", "profile_photo_removed")
+    assert [r["action"] for r in recorded] == ["profile_photo_set", "profile_photo_set", "profile_photo_removed"]
+    assert {str(r["resource_id"]).replace("-", "") for r in recorded} == {str(w.ada).replace("-", "")}
+    assert ("photo_change", str(w.ada)) in w.charged
+
+
+def test_the_file_sent_is_not_what_is_kept(town, switch):
+    w = town
+    with _as(w, w.ada):
+        assert _json("PUT", "/account/photo", png(10, b"51.5007N 0.1246W"))[0] == 200
+    assert b"51.5007N" not in _rows(w, "person_photos")[0]["png"]
+
+
+@pytest.mark.parametrize("body,kind,status", [
+    (b"GIF89a" + bytes(40), b"image/png", 400), (b"", b"image/png", 400),
+    (b"<svg xmlns='http://www.w3.org/2000/svg'/>", b"image/svg+xml", 415), (png(), b"text/html", 415),
+    (b"x" * (photo_png.MAX_UPLOAD_BYTES + 1), b"image/png", 413),
+], ids=["a GIF", "nothing", "an SVG", "a photo called a page", "too large"])
+def test_anything_but_a_photo_is_refused_and_changes_nothing(town, switch, body, kind, status):
+    w = town
+    kept = _photo(w, w.ada)
+    with _as(w, w.ada):
+        assert _send("PUT", "/account/photo", body, kind=kind)[0] == status
+    assert [r["version"] for r in _rows(w, "person_photos")] == [kept]
+    assert _audits(w, "profile_photo_set") == []
+
+
+def test_changes_are_held_to_a_limit_and_refused_while_it_cannot_be_read(town, switch):
+    w = town
+    with _as(w, w.ada):
+        w.refuse.add("photo_change")
+        assert _send("PUT", "/account/photo", png())[0] == 429
+        assert _send("DELETE", "/account/photo", png())[0] == 429
+        w.refuse.clear()
+        w.down.add("photo_change")
+        assert _send("PUT", "/account/photo", png())[0] == 503
+    assert _rows(w, "person_photos") == []
+
+
+def test_an_account_from_outside_may_have_one(town, switch):
+    w = town
+    with _as(w, w.eve):
+        assert _json("PUT", "/account/photo", png())[0] == 200
+
+
+def test_a_deleted_account_takes_its_photo_with_it(town, switch):
+    w = town
+    _photo(w, w.ada)
+    kept = _photo(w, w.bob)
+    with w.engine.begin() as c:
+        c.execute(w.md.tables["users"].delete().where(w.md.tables["users"].c.id == w.ada))
+    assert [r["version"] for r in _rows(w, "person_photos")] == [kept]
+
+
+# --------------------------------------------------------------------------- the photo follows the name
+
+def test_the_picture_answers_only_to_its_own_version(town, switch):
+    w = town
+    version = _photo(w, w.ada)
+    other = _photo(w, w.bob)
+    with _as(w, w.cy):
+        assert _send("GET", f"/people/{w.ada}/photo/{version}")[0] == 200
+        wrong = [f"/people/{w.ada}/photo/{v}" for v in ("0" * 32, other, version[:-1], version.upper() + "x", "latest")]
+        wrong += [f"/people/{w.dee}/photo/{version}", f"/people/{uuid.uuid4()}/photo/{version}"]
+        answers = {_send("GET", path)[::2] for path in wrong}
+    # A person who has a photo, one who has none and one who does not exist: one answer.
+    assert len(answers) == 1 and answers.pop()[0] == 404
+
+
+def test_the_pictures_answer_can_be_nothing_but_a_picture_and_a_browser_keeps_it(town, switch):
+    w = town
+    version = _photo(w, w.ada)
+    with _as(w, w.bob):
+        status, headers, _body = _send("GET", f"/people/{w.ada}/photo/{version}")
+        assert status == 200
+        assert headers["content-type"] == "image/png"
+        assert headers["x-content-type-options"] == "nosniff"
+        assert headers["content-security-policy"] == "default-src 'none'; frame-ancestors 'none'; sandbox"
+        assert headers["cross-origin-resource-policy"] == "same-origin"
+        assert headers["cache-control"] == "private, max-age=31536000, immutable"
+        assert "pragma" not in headers
+        status, headers, _body = _send("GET", f"/people/{w.ada}/photo/{'0' * 32}")
+        assert status == 404 and "no-store" in headers["cache-control"]
+        assert "no-store" in _send("GET", "/account/photo")[1]["cache-control"]
+
+
+def _chat_of(w, me, other):
+    with w.factory() as db:
+        conv, _made = chat.open_direct(db, db.get(m.User, me), other)
+        return conv.id
+
+
+def _photos(people):
+    return {p["username"]: p.get("photo") for p in people}
+
+
+def test_a_chats_people_carry_their_photos(town, switch, monkeypatch):
+    from app.core import endpoint_permissions as ep
+    monkeypatch.setattr(ep, "endpoint_permission_denial", lambda db, user, group, kwargs=None: None)
+    w = town
+    ada, bob = _photo(w, w.ada), _photo(w, w.bob)
+    cid = _chat_of(w, w.ada, w.bob)
+    other = _chat_of(w, w.ada, w.cy)
+    with w.factory() as db:
+        me = db.get(m.User, w.ada)
+        listed = {c["id"]: _photos(c["members"]) for c in chat.list_for(db, me)}
+        assert listed == {str(cid): {"ada": ada, "bob": bob}, str(other): {"ada": ada, "cy": None}}
+        found = chat.search_people(db, me, "bo")
+        assert _photos(found) == {"bob": bob}
+    with _as(w, w.ada):
+        status, one = _json("GET", f"/chat/conversations/{cid}")
+        assert status == 200 and _photos(one["conversation"]["members"]) == {"ada": ada, "bob": bob}
+
+
+def test_a_list_of_chats_reads_the_photos_once(town, switch, monkeypatch):
+    from app.core import endpoint_permissions as ep
+    monkeypatch.setattr(ep, "endpoint_permission_denial", lambda db, user, group, kwargs=None: None)
+    w = town
+    for who in (w.bob, w.cy, w.dee):
+        _photo(w, who)
+        _chat_of(w, w.ada, who)
+    asked = []
+    real = pp.versions_for
+    monkeypatch.setattr(pp, "versions_for", lambda db, ids: asked.append(set(ids)) or real(db, ids))
+    with w.factory() as db:
+        assert len(chat.list_for(db, db.get(m.User, w.ada))) == 3
+    assert asked == [{w.ada, w.bob, w.cy, w.dee}]
+
+
+def test_a_person_the_search_does_not_give_is_given_no_photo(town, switch):
+    """Someone who chose that nobody may find them, and the control: the same search gives a photo with the name."""
+    w = town
+    _insert(w, "vaults", owner_id=w.ada, name="Mine", type="standard", is_active=True, size_limit=10 ** 9,
+            total_size_bytes=0, file_count=0)
+    hidden, shown = _photo(w, w.cy), _photo(w, w.bob)
+    _own(w, w.cy, findable_by="nobody")
+    with _as(w, w.ada):
+        assert _json("GET", "/users/search", query=b"q=bo") == (
+            200, [{"id": str(w.bob), "username": "bob", "photo": shown}])
+        status, _headers, out = _send("GET", "/users/search", query=b"q=cy")
+        assert (status, json.loads(out)) == (200, []) and hidden.encode() not in out
+
+
+def test_a_rooms_people_carry_their_photos_to_those_who_are_in_it(place, switch):
+    """A person from outside sees the photo of whoever the room names to them, and one who is not in it nothing."""
+    w = place
+    rid = _room(w)
+    _allow(w, rid, "domain", "acme.example")
+    _add(w, rid, w.ada, w.eve)
+    ada, eve = _photo(w, w.ada), _photo(w, w.eve)
+    _photo(w, w.bob)
+    with w.factory() as db:
+        for who in (w.ada, w.eve):
+            assert _photos(R.members(db, db.get(m.User, who), rid)) == {"ada": ada, "eve": eve}
+        with pytest.raises(R.RoomError):
+            R.members(db, db.get(m.User, w.olga), rid)
+
+
+# --------------------------------------------------------------------------- the switch
+
+def test_the_switch_hides_every_photo_at_once_and_deletes_none(town, switch):
+    w = town
+    version = _photo(w, w.bob)
+    address = f"/people/{w.bob}/photo/{version}"
+    switch(False)
+    with w.factory() as db:
+        assert pp.versions_for(db, [w.bob]) == {}
+        assert "photo" not in pp.add_to(db, db.get(m.User, w.ada), [{"id": str(w.bob), "username": "bob"}])[0]
+    with _as(w, w.ada):
+        assert _send("GET", address)[0] == 404
+        assert _json("PUT", "/account/photo", png()) == (403, {"detail": pp.TURNED_OFF})
+        assert _json("GET", "/account/photo")[1]["enabled"] is False
+    assert len(_rows(w, "person_photos")) == 1
+    switch(True)
+    with _as(w, w.ada):
+        assert _send("GET", address)[0] == 200
+    switch(False)
+    with _as(w, w.bob):
+        # Their own can still be taken away.
+        assert _json("GET", "/account/photo")[1]["photo"] == version
+        assert _json("DELETE", "/account/photo")[0] == 200
+    assert _rows(w, "person_photos") == []
+
+
+def test_the_switch_is_a_managed_setting_on_accounts_and_access_on_by_default():
+    reg.all_specs()
+    spec = reg.spec_for(ps.ENABLED)
+    assert (spec.kind, spec.default, spec.page, spec.group, spec.step_up, spec.since) == (
+        "bool", True, "accounts", "people", "admin.people.write", "0.41.0")
+    assert spec.lockable and spec.editable == reg.ADMIN
+
+
+def test_the_switch_is_on_under_the_personal_profile_and_off_when_it_cannot_be_read(monkeypatch):
+    from app.core import deployment_profile
+    assert ps.ENABLED not in getattr(deployment_profile, "PINNED", {})
+    source = (APP / "core" / "deployment_profile.py").read_text(encoding="utf-8")
+    assert ps.ENABLED not in source
+    asked = []
+
+    def broken(key):
+        asked.append(key)
+        raise RuntimeError("no database")
+    monkeypatch.setattr(reg, "resolve", broken)
+    assert ps.enabled() is False and asked == [ps.ENABLED]
+
+
+# --------------------------------------------------------------------------- a temporary credential
+
+def test_a_temporary_credential_gets_no_photo_no_version_and_no_change(town, switch):
+    w = town
+    version = _photo(w, w.bob)
+    mine = _photo(w, w.ada)
+    with _as(w, w.ada, temp=True):
+        assert _send("GET", f"/people/{w.bob}/photo/{version}")[0] == 404
+        for method, body in (("GET", b""), ("PUT", png()), ("DELETE", b"")):
+            assert _json(method, "/account/photo", body) == (403, {"detail": pp.NOT_FOR_TEMPORARY}), method
+    with w.factory() as db:
+        me = db.get(m.User, w.ada)
+        me._is_temp_session = True
+        assert "photo" not in pp.add_to(db, me, [{"id": str(w.bob), "username": "bob"}])[0]
+    assert {r["version"] for r in _rows(w, "person_photos")} == {version, mine}
+    assert ("photo_change", str(w.ada)) not in w.charged
+
+
+# --------------------------------------------------------------------------- the administrator
+
+def test_an_administrator_removes_one_persons_photo_and_it_is_recorded(town, switch):
+    w = town
+    root = _person(w, "root", role=m.RoleEnum.ADMIN, email="root@example.com")
+    _photo(w, w.bob)
+    kept = _photo(w, w.cy)
+    switch(False)                  # also while photos are turned off
+    with _as(w, root):
+        assert _json("DELETE", f"/users/{w.bob}/photo") == (200, {"status": "removed"})
+        assert _send("DELETE", f"/users/{w.bob}/photo")[0] == 404
+        assert _send("DELETE", f"/users/{uuid.uuid4()}/photo")[0] == 404
+    assert [r["version"] for r in _rows(w, "person_photos")] == [kept]
+    rows = _audits(w, "profile_photo_admin_removed")
+    assert len(rows) == 1 and rows[0]["username"] == "root"
+    details = rows[0]["details"]
+    assert (json.loads(details) if isinstance(details, str) else details) == {"target_username": "bob"}
+
+
+def test_nobody_else_removes_another_persons_photo(town, switch):
+    w = town
+    root = _person(w, "root", role=m.RoleEnum.ADMIN, email="root@example.com")
+    _photo(w, w.bob)
+    with _as(w, w.ada):
+        assert _send("DELETE", f"/users/{w.bob}/photo")[0] == 403
+    with _as(w, root, temp=True):
+        assert _send("DELETE", f"/users/{w.bob}/photo")[0] == 403
+    assert len(_rows(w, "person_photos")) == 1
+
+
+def test_the_administrators_list_shows_who_has_one(town, switch):
+    w = town
+    root = _person(w, "root", role=m.RoleEnum.ADMIN, email="root@example.com")
+    version = _photo(w, w.bob)
+    with _as(w, root):
+        status, users = _json("GET", "/users")
+    assert status == 200
+    assert {u["username"]: u["photo"] for u in users if u["photo"]} == {"bob": version}
+
+
+# --------------------------------------------------------------------------- where a version may come from
+
+def _calls(tree, *names):
+    """The functions of a module that use one of profile_photos' ``names`` (profile_photos.add_to, ...)."""
+    found = set()
+    for fn in ast.walk(tree):
+        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for node in ast.walk(fn):
+                if (isinstance(node, ast.Attribute) and node.attr in names and isinstance(node.value, ast.Name)
+                        and node.value.id == "profile_photos"):
+                    found.add(fn.name)
+    return found
+
+
+def _using(*names):
+    out = set()
+    for path in sorted(APP.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        out |= {(path.relative_to(ROOT).as_posix(), fn) for fn in _calls(tree, *names)}
+    return out
+
+
+def test_the_lists_that_give_out_a_photo_are_these_and_each_names_its_people():
+    """A new place joins this list only with rows that name their person to that viewer. Not here, and never to be:
+    a notice sent through a push service (app/core/push_notices.py), what a compliance case shows, a vault's members
+    where a name may be withheld, the audit log and its search."""
+    assert _using("add_to", "versions_for", "own", "picture") == {
+        ("app/core/chat.py", "search_people"), ("app/core/chat.py", "conversation_dict"),
+        ("app/core/chat.py", "list_for"), ("app/core/rooms.py", "members"), ("app/core/rooms.py", "people_to_add"),
+        ("app/core/rooms.py", "hand_over_people"), ("app/api/api_server.py", "search_users"),
+        ("app/api/api_server.py", "_search_exact_username"), ("app/api/api_server.py", "list_users"),
+        ("app/api/profile_photos_router.py", "_state"), ("app/api/profile_photos_router.py", "person_photo")}
+
+
+def test_a_photo_is_written_only_by_the_person_and_never_from_a_provider():
+    assert _using("put") == {("app/api/profile_photos_router.py", "set_my_photo")}
+    readers = {}
+    for path in sorted(APP.rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        if "PersonPhoto" in text:
+            readers[path.relative_to(ROOT).as_posix()] = True
+        if "sso" in path.name or "oidc" in path.name:
+            words = {n.value for n in ast.walk(ast.parse(text))
+                     if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+            assert not words & {"picture", "avatar", "photo"}, path.name
+    assert set(readers) == {"app/core/models.py", "app/core/profile_photos.py"}

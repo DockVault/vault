@@ -39,6 +39,7 @@ from datetime import datetime, timedelta
 from typing import Iterable, NamedTuple, Optional
 
 from app.core import chat_settings as cs
+from app.core import profile_photos
 
 DIRECT = "direct"
 GROUP = "group"
@@ -338,8 +339,8 @@ def search_people(db, me, text: str, limit: int = 20) -> list:
     ids = [r[0] for r in found]
     allowed = may_message(db, me, ids)
     mine = _contact_set(db, me.id, ids)
-    return [{"id": str(r[0]), "username": r[1], "contact": str(r[0]) in mine}
-            for r in found if str(r[0]) in allowed]
+    return profile_photos.add_to(db, me, [{"id": str(r[0]), "username": r[1], "contact": str(r[0]) in mine}
+                                          for r in found if str(r[0]) in allowed])
 
 
 def _contact_set(db, me_id, ids) -> set:
@@ -859,11 +860,12 @@ def _floor(member) -> int:
 
 
 def conversation_dict(db, me, conv, member, *, members=None, last=None, unread: int = 0, shown=None,
-                      invited=None) -> dict:
-    """The conversation as ``me``'s page reads it. ``shown``: whose read marks ``me`` sees among its members, as ids
-    (chat_presence.activity_shown), and ``invited``, the people ``me`` invited to each group
-    (group_invites.people_invited), where the caller read them for many conversations at once; None: read here. Only a
-    group's owner is given whom they invited to it (``invited``)."""
+                      invited=None, photos=None) -> dict:
+    """The conversation as ``me``'s page reads it, its people with their names and the version of each one's photo
+    (app/core/profile_photos.py). ``shown``: whose read marks ``me`` sees among its members, as ids
+    (chat_presence.activity_shown), ``invited``, the people ``me`` invited to each group
+    (group_invites.people_invited), and ``photos``, those versions, where the caller read them for many conversations
+    at once; None: read here. Only a group's owner is given whom they invited to it (``invited``)."""
     from app.core import chat_presence, group_invites
     from app.core.models import ChatMember, User
     if members is None:
@@ -888,6 +890,12 @@ def conversation_dict(db, me, conv, member, *, members=None, last=None, unread: 
         if receipts and (entry["id"] == str(me.id) or entry["id"] in shown):
             entry["last_read_seq"] = int(m.last_read_seq or 0)
         people.append(entry)
+    if photos is None:
+        profile_photos.add_to(db, me, people)
+    else:
+        for entry in people:
+            if entry["id"] in photos:
+                entry["photo"] = photos[entry["id"]]
     title = unseal(conv.id, conv.enc_title, "title") if conv.kind == GROUP else None
     if conv.kind == DIRECT:
         other = next((p for p in people if p["id"] != str(me.id)), None)
@@ -945,6 +953,8 @@ def list_for(db, me, *, room_id=None) -> list:
                                          in_room=room_id is not None) if cs.value(cs.RECEIPTS) else set()
     invited = {} if room_id is not None else group_invites.people_invited(
         db, me, [c.id for c, _ in rows if c.kind == GROUP])
+    photos = {} if profile_photos.temporary(me) else profile_photos.versions_for(
+        db, {m.user_id for listed in members.values() for m, _name, _active in listed})
     out = []
     for conv, member in rows:
         msg = last.get(conv.id)
@@ -952,7 +962,7 @@ def list_for(db, me, *, room_id=None) -> list:
         if msg is not None:
             preview = _preview(msg, names, counts.get(msg.id, 0))
         out.append(conversation_dict(db, me, conv, member, members=members.get(conv.id, []), last=preview,
-                                     unread=unread.get(conv.id, 0), shown=shown, invited=invited))
+                                     unread=unread.get(conv.id, 0), shown=shown, invited=invited, photos=photos))
     return out
 
 

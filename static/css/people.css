@@ -79,3 +79,33 @@ time.when:hover { border-bottom-color: var(--text-tertiary); }
 html[data-ui="v2"] .act-who .person-avatar, html[data-ui="v2"] .act-who .person-avatar.person-sm { width: 18px; height: 18px; font-size: .55rem; border-radius: 50%; }
 html[data-ui="v2"] .act-who .person-avatar { border-radius: 5px; }
 .act-who .person-name { line-height: 1.35; }
+
+/* A photo over the initials (static/js/profile-photo.js), in every avatar of the app: people's chips, the account
+   menu, calls. It takes the avatar's own shape. */
+.has-photo { position: relative; }
+.person-photo {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    border-radius: inherit; object-fit: cover; user-select: none; pointer-events: none;
+}
+.rooms-face { margin-right: .45rem; }
+
+/* My photo, from the account menu: the square to place the picture in, shown in its round shape. */
+.my-photo-modal .modal-content { max-width: 420px; }
+.my-photo-modal .modal-body { display: flex; flex-direction: column; align-items: center; gap: var(--space-md); text-align: center; }
+.person-avatar.my-photo-now, html[data-ui="v2"] .person-avatar.my-photo-now {
+    width: 128px; height: 128px; font-size: 2.4rem;
+}
+.my-photo-crop { display: flex; flex-direction: column; align-items: center; gap: var(--space-md); max-width: 100%; }
+.my-photo-square {
+    width: min(256px, 100%); aspect-ratio: 1; border-radius: 50%; cursor: move; touch-action: none;
+    border: 1px solid var(--border-color, var(--line));
+}
+.my-photo-square:focus-visible { outline: 3px solid var(--brand-secondary); outline-offset: 3px; }
+.my-photo-zoom { display: flex; align-items: center; gap: var(--space-sm); width: min(256px, 100%); }
+.my-photo-zoom input { flex: 1 1 auto; min-width: 0; }
+.my-photo-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-sm); }
+.my-photo-said { margin: 0; }
+.my-photo-said:empty { display: none; }
+/* The Console skin's avatars are squares with round corners: so are these. */
+html[data-ui="v2"] .my-photo-square { border-radius: 78px; }
+html[data-ui="v2"] .person-avatar.my-photo-now { border-radius: 39px; }

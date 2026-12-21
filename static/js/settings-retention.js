@@ -288,6 +288,8 @@
     // deployment's profile holds that switch off, the group's settings change nothing, so they are not drawn (the
     // switch itself is listed under "Set by your provider", with the reason).
     const CHAT_GROUPS = [['chat', null], ['rooms', 'Secure rooms', 'rooms_enabled']];
+    // Accounts & Access: what people may show of themselves (app/core/profile_photo_settings.py).
+    const PEOPLE_GROUPS = [['people', null]];
 
     function renderGroups(box, groups) {
         if (!box || !S.data) return;
@@ -310,6 +312,7 @@
     function renderSettings() {
         renderGroups(byId('retention-groups'), GROUPS);
         renderGroups(byId('chat-settings-groups'), CHAT_GROUPS);
+        renderGroups(byId('people-settings-groups'), PEOPLE_GROUPS);
     }
 
     function rowOf(key) {
@@ -567,7 +570,8 @@
     }
 
     document.addEventListener('click', (e) => {
-        const tab = e.target.closest && e.target.closest('.tab-btn[data-tab="records"], .tab-btn[data-tab="chat"]');
+        const tab = e.target.closest && e.target.closest('.tab-btn[data-tab="records"], .tab-btn[data-tab="chat"], ' +
+            '.tab-btn[data-tab="accounts"]');
         if (tab) load();
     });
 

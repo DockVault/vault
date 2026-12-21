@@ -77,9 +77,9 @@ def classify_api_rate_limit(method: str, path: str) -> str:
     high-limit `upload_chunk` bucket (one upload is dozens–thousands of requests, so they must NOT
     share the small operation-level `upload` bucket used for init/complete — that throttled large
     files mid-transfer). Download covers the file-content GET. Poll covers the timer-polled read
-    endpoints. Call covers a call's signalling and keep-alive (CALL_POST_ACTIONS), counted so only for a
-    signed-in request (RateLimitMiddleware.dispatch). Everything else is default; method checks prevent lookalike
-    paths changing class.
+    endpoints and people's photos. Call covers a call's signalling and keep-alive (CALL_POST_ACTIONS),
+    counted so only for a signed-in request (RateLimitMiddleware.dispatch). Everything else is default;
+    method checks prevent lookalike paths changing class.
     """
     method = (method or "").upper()
     path = (path or "/").rstrip("/") or "/"
@@ -113,6 +113,8 @@ def classify_api_rate_limit(method: str, path: str) -> str:
             return "download"
     if method == "GET" and path in POLL_GET_PATHS:
         return "poll"
+    if method == "GET" and len(parts) == 4 and parts[0] == "people" and parts[2] == "photo":
+        return "poll"   # a person's photo: a list of people asks for one each, once, and the browser keeps them
     if (method == "POST" and len(parts) == 4 and parts[0] == "chat" and parts[1] in CALL_POST_KINDS
             and parts[2] and parts[3] in CALL_POST_ACTIONS):
         return "call"

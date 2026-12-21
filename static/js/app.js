@@ -409,6 +409,7 @@ async function loadSessionAccess() {
         updateActionButtonPermissions();
         navDecided('uploadlinks');   // not asked about: the item stays as it is
         if (window.AccountPages) AccountPages.sessionKnown(null);   // the person's own pages stay hidden
+        if (window.ProfilePhoto) ProfilePhoto.sessionKnown(null);
         return;
     }
     applyScopedNavLock();
@@ -417,6 +418,7 @@ async function loadSessionAccess() {
         // The person's own pages in the account menu (static/js/account-pages.js): offered to the account's own
         // session only.
         if (window.AccountPages) AccountPages.sessionKnown(sessionAccess);
+        if (window.ProfilePhoto) ProfilePhoto.sessionKnown(sessionAccess);
     }
     // Now that the credential's caps are known, re-gate the action buttons (the
     // earlier pass in updateUIForPermissions ran before this fetch resolved).
@@ -1546,6 +1548,7 @@ function updateProfileUI(user) {
     const avatarLarge = document.getElementById('profile-avatar-large');
     if (avatar) avatar.textContent = initials;
     if (avatarLarge) avatarLarge.textContent = initials;
+    if (window.ProfilePhoto) ProfilePhoto.redraw();   // their photo over the initials (static/js/profile-photo.js)
     
     // Update username and role
     const usernameEl = document.getElementById('profile-username');
@@ -4709,6 +4712,7 @@ function logout(how, reason) {
     showAdministrationElsewhere(null);   // the line said to this administrator goes with them
     _sfQrLargerPutAway();   // the two-factor set-up's QR code, shown larger, and its hold on Escape and Tab
     if (window.AccountPages) AccountPages.sessionKnown(null);   // and the person's own pages, emptied
+    if (window.ProfilePhoto) { try { ProfilePhoto.reset(); } catch (_) {} }   // and every photo the page held
     // What this page knew of the changes this person's browser makes to their stored data, and what shows them.
     if (typeof ClientTasks !== 'undefined') { try { ClientTasks.clear(); } catch (_) {} }
     clientTasksSession += 1;
@@ -8907,6 +8911,24 @@ function _resetEnds(u) {
     return ends ? ' ' + ends.charAt(0).toUpperCase() + ends.slice(1) : '';
 }
 
+// Remove one person's photo (static/js/profile-photo.js): they may add another.
+async function removeUserPhoto(userId, btn) {
+    const u = (usersView.users || []).find(x => x.id === userId);
+    const name = u ? u.username : 'this person';
+    if (!await showConfirm('Remove the photo of ' + name + '? Their initials are shown instead. They can add another '
+        + 'photo.', 'Remove photo', null, 'Remove')) return;
+    if (btn) btn.disabled = true;
+    try {
+        await apiRequest('/users/' + encodeURIComponent(userId) + '/photo', { method: 'DELETE' });
+        showSuccess('Photo removed.');
+        await loadUsers();
+    } catch (e) {
+        showError('Could not remove the photo: ' + (e.message || ''));
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
 async function resetUserSecondFactor(userId, btn) {
     const u = (usersView.users || []).find(x => x.id === userId);
     const name = u ? u.username : 'this user';
@@ -9258,7 +9280,7 @@ function renderUserRow(u) {
             <td class="col-toggle"><button class="exp-toggle" aria-label="Toggle details">${iconSvg('chevron-right', 'icon-sm')}</button></td>
             <td>
                 <div class="cell-user">
-                    ${People.placeholder({ id: u.id, username: u.username }, { nameless: true })}
+                    ${People.placeholder({ id: u.id, username: u.username, photo: u.photo }, { nameless: true })}
                     <div class="cell-user-text">
                         <span class="cell-user-name">${escapeHtml(u.username)}</span>
                         <span class="cell-user-sub">${escapeHtml(u.email || '')}</span>
@@ -9351,6 +9373,7 @@ function renderUserDetail(u) {
                 ${currentUser.role === 'admin' && u.email_confirm_wanted && u.username !== currentUser.username ? `<button class="btn btn-sm btn-secondary confirm-email-btn" data-user-id="${u.id}">${iconSvg('check', 'icon-sm')} Confirm address</button>` : ''}
                 ${currentUser.role === 'admin' && u.role !== 'admin' ? `<button class="btn btn-sm btn-secondary manage-perms-btn" data-user-id="${u.id}" data-username="${escapeHtml(u.username)}">${iconSvg('shield', 'icon-sm')} Permissions</button>` : ''}
                 ${currentUser.role === 'admin' && u.username !== currentUser.username ? `<button class="btn btn-sm btn-warning terminate-user-sessions-btn" data-user-id="${u.id}">${iconSvg('alert-triangle', 'icon-sm')} Terminate Sessions</button>` : ''}
+                ${currentUser.role === 'admin' && u.photo ? `<button class="btn btn-sm btn-secondary remove-photo-btn" data-user-id="${u.id}">${iconSvg('image', 'icon-sm')} Remove photo</button>` : ''}
                 ${u.username !== currentUser.username ? `<button class="btn btn-sm btn-danger delete-user-btn" data-user-id="${u.id}" data-username="${escapeHtml(u.username)}">${iconSvg('trash', 'icon-sm')} Delete</button>` : ''}
             </div>
         </div>`;
@@ -10307,6 +10330,9 @@ function attachUserListeners() {
     });
 
     // Reset second factor buttons (a credential change: may be held for a second administrator)
+    document.querySelectorAll('.remove-photo-btn').forEach(btn => {
+        btn.addEventListener('click', () => removeUserPhoto(btn.getAttribute('data-user-id'), btn));
+    });
     document.querySelectorAll('.reset-second-factor-btn').forEach(btn => {
         btn.addEventListener('click', () => resetUserSecondFactor(btn.getAttribute('data-user-id'), btn));
     });
@@ -24908,7 +24934,7 @@ function renderVaultGrantList() {
         const cb = document.createElement('input');
         cb.type = 'checkbox';
         cb.value = u.id;
-        const avatar = People.chip({ id: u.id, username: u.username }, { nameless: true });
+        const avatar = People.chip({ id: u.id, username: u.username, photo: u.photo }, { nameless: true });
         const textWrap = document.createElement('div');
         textWrap.className = 'cell-user-text';
         const nameEl = document.createElement('span');

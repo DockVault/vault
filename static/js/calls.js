@@ -103,9 +103,10 @@
         return ((parts[0] || '?')[0] + (parts[1] ? parts[1][0] : '')).toUpperCase();
     }
 
-    function bigAvatar(name, cls) {
+    function bigAvatar(person, cls) {
         const a = el('div', 'call-avatar ' + (cls || ''));
-        a.appendChild(el('span', null, initials(name)));
+        a.appendChild(el('span', null, initials(person.username)));
+        if (window.ProfilePhoto) window.ProfilePhoto.onto(a, person);
         return a;
     }
 
@@ -554,7 +555,7 @@
         card.setAttribute('aria-label', `Incoming ${info.kind === 'video' ? 'video ' : ''}call from ${peer.username}`);
         card.dataset.callId = info.id;
         const top = el('div', 'call-incoming-top');
-        top.appendChild(bigAvatar(peer.username, 'is-small is-ringing'));
+        top.appendChild(bigAvatar(peer, 'is-small is-ringing'));
         const words = el('div', 'call-incoming-words');
         words.appendChild(el('div', 'call-incoming-name', peer.username));
         const sub = el('div', 'call-incoming-sub');
@@ -1106,7 +1107,7 @@
         main.appendChild(video);
         if (video.hidden) {
             const who = el('div', 'call-who');
-            const av = bigAvatar(call.peer.username, call.state === 'ringing' || call.state === 'preparing' ? 'is-ringing' : '');
+            const av = bigAvatar(call.peer, call.state === 'ringing' || call.state === 'preparing' ? 'is-ringing' : '');
             av.id = 'call-peer-avatar';
             who.appendChild(av);
             if (call.view === 'full') who.appendChild(el('div', 'call-who-name', call.peer.username));
@@ -1270,7 +1271,7 @@
         if (why === 'quiet' || why === 'elsewhere') { r.replaceChildren(); r.className = 'call-root'; r.dataset.view = ''; returnFocus(); return; }
         const card = el('div', 'call-ended');
         card.setAttribute('role', 'status');
-        card.appendChild(bigAvatar(call.peer.username, 'is-small'));
+        card.appendChild(bigAvatar(call.peer, 'is-small'));
         const t = el('div', 'call-ended-words');
         t.appendChild(el('div', 'call-ended-title', call.startedAt ? 'Call ended' : 'Call not connected'));
         if (call.startedAt) t.appendChild(el('div', 'call-ended-sub', `${call.peer.username} · ${clock((Date.now() - startOf(call)) / 1000)}`));

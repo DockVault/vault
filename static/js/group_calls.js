@@ -151,9 +151,13 @@
         return (S && S.byId && S.byId.get(String(id))) || null;
     }
 
-    function nameOf(conversationId, userId) {
+    function memberOf(conversationId, userId) {
         const c = conversation(conversationId);
-        const p = c && (c.members || []).find((x) => String(x.id) === String(userId));
+        return (c && (c.members || []).find((x) => String(x.id) === String(userId))) || null;
+    }
+
+    function nameOf(conversationId, userId) {
+        const p = memberOf(conversationId, userId);
         return (p && p.username) || 'Someone';
     }
 
@@ -1376,6 +1380,7 @@
         video.muted = true;               // the sound plays from its own element
         const avatar = el('div', 'call-avatar group-call-avatar');
         avatar.appendChild(el('span', null, initials(self ? 'You' : nameOf(call.conversationId, userId))));
+        if (window.ProfilePhoto) window.ProfilePhoto.onto(avatar, memberOf(call.conversationId, userId));
         const cap = el('div', 'group-call-cap');
         const name = el('span', 'group-call-name', self ? 'You' : nameOf(call.conversationId, userId));
         const mic = el('span', 'group-call-mic');

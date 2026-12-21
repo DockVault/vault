@@ -246,6 +246,7 @@ CHANGES_AN_ACCOUNT = {
     ("POST", "/users/{user_id}/second-factor/reset"),
     ("DELETE", "/users/{user_id}/passkeys/{passkey_id}"),
     ("POST", "/users/{user_id}/delete"),
+    ("DELETE", "/users/{user_id}/photo"),        # an administrator removes the person's profile photo
     ("POST", "/users/{user_id}/terminate-sessions"),
     ("PUT", "/api/user-management/users/{user_id}"),
     ("POST", "/api/user-management/users/{user_id}/toggle-active"),

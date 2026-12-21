@@ -259,7 +259,7 @@
     function personRow(p) {
         const row = el('div', 'topsearch-item');
         const av = el('span', 'topsearch-item-avatar');
-        if (window.People) av.appendChild(People.chip({ id: p.id, username: p.username }, { nameless: true, small: true }));
+        if (window.People) av.appendChild(People.chip({ id: p.id, username: p.username, photo: p.photo }, { nameless: true, small: true }));
         const text = el('span', 'topsearch-item-text');
         text.appendChild(el('span', 'topsearch-item-title', p.username));
         const sub = presenceWords(p) || (p.contact ? 'Contact' : '');
@@ -361,7 +361,7 @@
         close.setAttribute('aria-label', 'Close');
         close.title = 'Close';
         const head = el('div', 'topsearch-card-head');
-        if (window.People) head.appendChild(People.chip({ id: p.id, username: p.username }, { nameless: true }));
+        if (window.People) head.appendChild(People.chip({ id: p.id, username: p.username, photo: p.photo }, { nameless: true }));
         const who = el('div', 'topsearch-card-who');
         const name = el('h3', 'topsearch-card-name', p.username);
         name.id = 'topsearch-card-name';
