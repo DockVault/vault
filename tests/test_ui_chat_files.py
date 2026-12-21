@@ -20,7 +20,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from _chat_settings_live import put_chat_setting
-from conftest import ApiClient, BASE_URL, unique
+from conftest import ApiClient, BASE_URL, personal, unique
 
 pytestmark = pytest.mark.ui
 
@@ -259,13 +259,17 @@ def test_a_drag_that_starts_in_the_page_is_never_a_file(page: Page, pair, admin,
     page.evaluate("""() => { const img = document.createElement('img'); img.id = 'from-the-page';
         document.body.appendChild(img); }""")
     page.evaluate(DROP, ["#vault-files-tab", "copied.png", "#from-the-page"])
-    page.evaluate(DROP, ["#vault-files-tab", "control.txt", None])           # a drop that counts, after it
+    # Under the personal profile the person's one vault is their main vault, so the conversation's drop above went
+    # into this vault too: the drop here gets a name of its own, or it would meet the page's question about a name
+    # already taken, and the wait below could be met by the conversation's file.
+    dropped = "control-files.txt" if personal() else "control.txt"
+    page.evaluate(DROP, ["#vault-files-tab", dropped, None])                 # a drop that counts, after it
     names, end = [], time.monotonic() + 20
-    while time.monotonic() < end and "control.txt" not in names:
+    while time.monotonic() < end and dropped not in names:
         names = [i["name"] for i in ada_c.get(f"/vaults/{vault['id']}/files").json()["items"]
                  if not i.get("system_role")]                    # not a main vault's Shared folder
         time.sleep(0.5)
-    assert sorted(names) == ["control.txt", "pixel.png"], names
+    assert sorted(names) == sorted({"control.txt", dropped, "pixel.png"}), names
     assert len(uploads) == 2, uploads                        # the two files from the computer only
     assert errors == []
 
