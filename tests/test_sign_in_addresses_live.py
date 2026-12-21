@@ -13,7 +13,7 @@ Each test runs on its side and is skipped on the other; a round runs the file on
 """
 import pytest
 
-from conftest import ApiClient, BASE_URL, unique
+from conftest import ApiClient, BASE_URL, authenticator_of_the_suites, unique
 
 pytestmark = pytest.mark.integration
 
@@ -28,6 +28,7 @@ def boss(admin):
     client = ApiClient()
     client.login(user["_username"], user["_password"])
     client.password = user["_password"]
+    client.username = user["_username"]
     client.made = []
     yield client
     for provider_id in client.made:
@@ -37,6 +38,18 @@ def boss(admin):
 
 def _receipt(client):
     r = client.post("/auth/second-factor/step-up", json={"action": ACTION, "password": client.password})
+    assert r.status_code == 200, r.text
+    return {"X-Second-Factor": r.json()["receipt"]}
+
+
+def _held_step_up(client, action):
+    """A step-up receipt where the account holds an authenticator, which asks one for a new passkey: the suite sets one
+    up for every administrator where the administration runs on demand. Elsewhere the account holds none: no header."""
+    kept = authenticator_of_the_suites(client.username)
+    if kept is None:
+        return {}
+    r = client.post("/auth/second-factor/step-up",
+                    json={"action": action, "method": "recovery", "code": client.a_code_of_the_suites_own(kept[1])})
     assert r.status_code == 200, r.text
     return {"X-Second-Factor": r.json()["receipt"]}
 
@@ -98,7 +111,8 @@ def test_with_an_address_everything_is_built_on_it_whatever_host_a_request_names
     forged = boss.get(f"/admin/sso/providers/{pid}", headers={"Host": "evil.example.org"})
     assert forged.status_code == 400 and "evil.example.org" not in forged.text
     # A passkey is asked for at the configured address.
-    r = boss.post("/users/me/passkeys/register/options", json={"current_password": boss.password})
+    r = boss.post("/users/me/passkeys/register/options", json={"current_password": boss.password},
+                  headers=_held_step_up(boss, "account.second_factor"))
     assert r.status_code == 200, r.text
     assert r.json()["options"]["publicKey"]["rp"]["id"] == base.split("://", 1)[1].split(":")[0]
     # Not turned on without a test sign-in, and that is the only thing in the way.

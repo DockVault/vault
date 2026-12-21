@@ -1292,6 +1292,10 @@ ADMINISTRATORS_KEEP_AN_AUTHENTICATOR = ("ADMIN_SURFACE=on_demand: every administ
                                        "one too: an administrator whose passkey is its only second factor, or the "
                                        "only enrolled administrator resetting its own, the case the test reads, "
                                        "does not arise")
+AUDITORS_KEEP_AN_AUTHENTICATOR = ("ADMIN_SURFACE=on_demand: the administration admits an auditor whose right is live, "
+                                  "and every account it admits may not turn its authenticator off (409, "
+                                  "admin_run.must_keep_its_authenticator), so an auditor removing their own second "
+                                  "factor, the case the test reads, does not arise")
 
 PERSONAL_SKIPS = {
     "tests/test_api_calls.py": CALLS_AND_ROOMS_PINNED,
@@ -1299,6 +1303,8 @@ PERSONAL_SKIPS = {
     "tests/test_api_passkeys_live.py::test_an_administrators_passkey_leads_to_the_password_step":
         ADMINISTRATORS_KEEP_AN_AUTHENTICATOR,
     "tests/test_api_rooms.py": CALLS_AND_ROOMS_PINNED,
+    "tests/test_auditor_liveness_live.py::test_removing_their_own_second_factor_ends_the_holders_right":
+        AUDITORS_KEEP_AN_AUTHENTICATOR,
     "tests/test_api_second_factor_forced_enroll.py::test_admin_cannot_reset_own_factor_as_last_enrolled_admin_when_"
     "required": ADMINISTRATORS_KEEP_AN_AUTHENTICATOR,
     "tests/test_compliance_step_up_live.py::test_an_account_without_totp_is_told_to_enroll":
@@ -2017,8 +2023,7 @@ PERSONAL_SKIPS = {
     "tests/test_ui_sso_settings.py::test_a_test_sign_in_leaves_for_the_provider_and_comes_back_with_what_it_sent":
         PROVIDER_TEST_COMES_BACK_TO_PEOPLE,
     "tests/test_ui_skin_switch.py::test_console_nav_sections_still_work": SECTIONS_AT_TWO_ADDRESSES,
-    "tests/test_ui_temp_cred_modal.py::test_missing_vault_password_keeps_modal_open_with_inline_error":
-        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_ui_temp_cred_modal.py": NO_TEMPORARY_CREDENTIALS,
     "tests/test_ui_temp_creds_sections.py": NO_TEMPORARY_CREDENTIALS,
     "tests/test_ui_user_pages_write_no_refusals.py::test_a_users_pages_and_vault_tabs_write_no_refused_administrator_"
     "action": NO_DEPARTMENT_ACCESS,
@@ -2196,6 +2201,8 @@ ADMINISTRATION_PAGES = {
     "tests/test_ui_dashboard_summary.py::test_the_dashboard_counts_the_accounts_without_loading_them":
         "the administrator's dashboard",
     "tests/test_ui_dashboard_system_status.py::test_admin_sees_system_status_populated":
+        "the administrator's dashboard",
+    "tests/test_ui_dashboard_system_status.py::test_admin_sees_whether_leak_detection_runs_and_why_not":
         "the administrator's dashboard",
     "tests/test_ui_department_mappings_live.py": "Users, Departments",
     "tests/test_ui_e2e.py::test_settings_sftp_temp_cred_group_picker": "Settings, SFTP and encryption",

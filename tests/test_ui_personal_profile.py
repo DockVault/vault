@@ -144,6 +144,9 @@ def test_my_plan_shows_the_persons_own_limits_from_the_account_menu(page: Page, 
     name, password = person()
     host("set-limits", "--username", name, "--confirm-username", name, "--vaults", "2")
     sign_in(page, name, password)
+    # Their main vault, made at this first sign-in, is their one vault and counts here
+    # (account_limits.main_vault_counted): the plan is read once it is there.
+    expect(page.locator("#dashboard-vaults-count")).to_have_text("1", timeout=15000)
     page.click("#profile-btn")
     item = page.locator("#my-plan-btn")
     expect(item).to_be_visible(timeout=10000)
@@ -152,7 +155,7 @@ def test_my_plan_shows_the_persons_own_limits_from_the_account_menu(page: Page, 
     expect(dialog).to_be_visible()
     expect(dialog).to_have_attribute("role", "dialog")
     expect(page.locator("#my-plan-modal-title")).to_have_text("My plan")
-    expect(dialog.locator('.plan-row[data-row="vaults"] .plan-value')).to_have_text("0 of 2")
+    expect(dialog.locator('.plan-row[data-row="vaults"] .plan-value')).to_have_text("1 of 2")
     for row in ("storage", "file-size", "zero-knowledge", "public-links"):
         expect(dialog.locator(f'.plan-row[data-row="{row}"]')).to_be_visible()
     page.keyboard.press("Escape")
@@ -275,6 +278,9 @@ def _on_the_administration_limits_are_left_to_the_host(page, manager, name, totp
     expect(page.locator("#login-screen")).to_be_visible(timeout=15000)
     page.fill("#username", manager["_username"])
     page.fill("#password", manager["_password"])
+    # The page's own set-up is what is tested: its sign-in goes to the vault as it is, not through the suite's
+    # (a page's route is asked before its context's).
+    page.route(f"{ADMIN_URL}/auth/login", lambda route: route.continue_())
     page.click("#login-form button[type=submit]")
     # The password alone signs no one in there: the set-up of an authenticator app comes first.
     expect(page.locator("#sf-enroll-secret")).to_be_visible(timeout=15000)

@@ -16,6 +16,8 @@ card at all.
 import pytest
 from playwright.sync_api import Page, expect
 
+from conftest import personal
+
 pytestmark = pytest.mark.ui
 
 CARD = "#dashboard-system-status"
@@ -125,12 +127,21 @@ def test_non_admin_does_not_see_system_status(page: Page, admin, role):
     u = admin.create_user(role=role)
     try:
         reqs = _health_requests(page)
-        _login(page, u["_username"], u["_password"])
-        if role == "external":      # given nothing outside rooms, they see the Rooms page alone: no dashboard at all
+        if role == "external" and personal():
+            # Rooms are pinned off there, so there is no Rooms page to wait for: the page has decided what the account
+            # reaches once it has the rooms' answer, and offers no rooms.
+            with page.expect_response(lambda r: "/rooms/config" in r.url, timeout=15000) as rooms:
+                _login(page, u["_username"], u["_password"])
+            assert rooms.value.ok
+            expect(page.locator("#nav-rooms")).to_be_hidden()
+            _expect_card_hidden(page)
+        elif role == "external":    # given nothing outside rooms, they see the Rooms page alone: no dashboard at all
+            _login(page, u["_username"], u["_password"])
             expect(page.locator("#rooms-section")).to_be_visible(timeout=10000)
             expect(page.locator('.sidebar-item[data-section="dashboard"]')).to_be_hidden()
             _expect_card_hidden(page)
         else:
+            _login(page, u["_username"], u["_password"])
             _expect_non_admin_dashboard(page)
         page.wait_for_timeout(1500)  # let any stray fetch fire before asserting absence
         assert not reqs, f"non-admin should not request /health, got {reqs}"
