@@ -11,6 +11,7 @@ import pytest
 import requests
 from playwright.sync_api import Page, expect
 
+from _sf_helpers import confirm_a_credential_made_in_the_page
 from conftest import BASE_URL
 from test_ui_personal_profile import host, person, sign_in  # noqa: F401
 
@@ -84,6 +85,7 @@ def test_a_standard_deployment_still_offers_them_and_says_where_to_sign_in(page:
     page.click("#generate-temp-creds-btn")
     expect(page.locator("#generate-temp-creds-modal")).to_be_visible(timeout=8000)
     page.click("#generate-temp-creds-form button[type=submit]")
+    confirm_a_credential_made_in_the_page(page, admin_creds["username"], admin_creds["password"])
     modal = page.locator("#temp-creds-modal")
     expect(modal).to_be_visible(timeout=10000)
     web = modal.locator("#tc-web-sign-in")

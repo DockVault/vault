@@ -49,6 +49,13 @@ def confirm_with_the_password(page, username, password):
     page.locator("#stepup-modal-body .btn-primary").click()
 
 
+def confirm_a_credential_made_in_the_page(page, username, password):
+    """Creating a temporary credential in the web app asks for the password again, since the page's session is in
+    the browser's cookie: answer the dialog as ``confirm_with_the_password`` does, and wait until it has gone."""
+    confirm_with_the_password(page, username, password)
+    page.locator("#stepup-modal.active").wait_for(state="detached", timeout=15000)
+
+
 def enrolled_admin(admin):
     """A throwaway role=admin account, logged in and TOTP-enrolled. Returns (user, client, secret, codes).
     Creating it is deliberately NOT gated (admin.* default require_otp off, model B). Deleted again when signing

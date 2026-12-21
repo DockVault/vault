@@ -11,6 +11,8 @@ import uuid
 import pytest
 from playwright.sync_api import Page, expect
 
+from _sf_helpers import confirm_a_credential_made_in_the_page
+
 pytestmark = pytest.mark.ui
 
 _DB_CONTAINER = os.environ.get("VAULT_DB_CONTAINER", "vault-db")
@@ -263,6 +265,7 @@ def test_allow_requires_acknowledgment_before_mint(page: Page, admin, admin_cred
         page.click("#generate-temp-creds-form button[type=submit]")
         expect(page.locator("#tc-zk-ack-modal")).to_be_visible(timeout=8000)
         page.click("#tc-zk-ack-proceed")
+        confirm_a_credential_made_in_the_page(page, admin_creds["username"], admin_creds["password"])
         expect(page.locator("#temp-creds-modal")).to_be_visible(timeout=10000)
     finally:
         _psql(f"UPDATE vaults SET type='standard' WHERE id='{vid}';")

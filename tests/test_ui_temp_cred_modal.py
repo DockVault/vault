@@ -11,6 +11,8 @@ import re
 import pytest
 from playwright.sync_api import Page, expect
 
+from _sf_helpers import confirm_a_credential_made_in_the_page
+
 pytestmark = pytest.mark.ui
 
 
@@ -65,6 +67,8 @@ def test_missing_vault_password_keeps_modal_open_with_inline_error(page: Page, a
         pw = page.locator(f'.tc-vault-pw[data-vault="{v["id"]}"]')
         expect(pw).to_have_attribute("placeholder", re.compile(r"password-protected vault"))
         page.click("#generate-temp-creds-form button[type=submit]")
+        # the page's session gives the password again first; the server then refuses the request itself
+        confirm_a_credential_made_in_the_page(page, admin_creds["username"], admin_creds["password"])
         # the modal must NOT close on the recoverable error — the error shows inline
         err = page.locator("#temp-cred-error")
         expect(err).to_be_visible(timeout=8000)

@@ -10,6 +10,8 @@ import subprocess
 import pytest
 from playwright.sync_api import Page, expect
 
+from _sf_helpers import confirm_a_credential_made_in_the_page
+
 pytestmark = pytest.mark.ui
 
 _DB_CONTAINER = os.environ.get("VAULT_DB_CONTAINER", "vault-db")
@@ -82,6 +84,7 @@ def test_generated_passcode_shown_once(page: Page, admin, admin_creds, restore_p
         sv = [x for x in body["selected_vaults"] if x["vault_id"] == v["id"]][0]
         assert sv.get("issue_passcode") is True                 # eligible vault gets a passcode
         assert body.get("passcode_same_for_all") is True        # same-for-all is the default
+        confirm_a_credential_made_in_the_page(page, admin_creds["username"], admin_creds["password"])
         # the result modal shows the once-only vault passcode
         modal = page.locator("#temp-creds-modal")
         expect(modal).to_be_visible(timeout=10000)
@@ -207,6 +210,7 @@ def test_mixed_selection_omits_zk_from_passcode_payload(page: Page, admin, admin
         by_id = {x["vault_id"]: x for x in body["selected_vaults"]}
         assert by_id[std["id"]].get("issue_passcode") is True
         assert not by_id[zk["id"]].get("issue_passcode")   # ZK never gets a passcode
+        confirm_a_credential_made_in_the_page(page, admin_creds["username"], admin_creds["password"])
         expect(page.locator("#temp-creds-modal")).to_be_visible(timeout=10000)
     finally:
         _psql(f"UPDATE vaults SET type='standard' WHERE id='{zk['id']}';")
@@ -230,6 +234,7 @@ def test_same_for_all_shares_one_secret(page: Page, admin, admin_creds, restore_
         with page.expect_request("**/auth/temp-credentials") as ri:
             page.click("#generate-temp-creds-form button[type=submit]")
         assert ri.value.post_data_json.get("passcode_same_for_all") is True
+        confirm_a_credential_made_in_the_page(page, admin_creds["username"], admin_creds["password"])
         # the result modal shows a passcode line per vault, and they are the SAME secret
         modal = page.locator("#temp-creds-modal")
         expect(modal).to_be_visible(timeout=10000)

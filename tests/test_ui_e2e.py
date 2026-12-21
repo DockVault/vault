@@ -12,6 +12,7 @@ import uuid
 import pytest
 from playwright.sync_api import Page, expect
 from _settings_ui import leave_settings, open_settings, show_advanced
+from _sf_helpers import confirm_a_credential_made_in_the_page
 from _ui_hand_over import expect_reason, replaced
 from _users_ui import search_users
 
@@ -51,7 +52,7 @@ def test_login_with_bad_password_shows_error(page: Page, admin_creds):
     expect(page.locator("#dashboard-screen")).to_be_hidden()
 
 
-def test_temp_credential_modal_applies_chosen_validity(logged_in: Page):
+def test_temp_credential_modal_applies_chosen_validity(logged_in: Page, admin_creds):
     page = logged_in
     page.click('.sidebar-item[data-section="temp-creds"]')
     page.click("#generate-temp-creds-btn")
@@ -59,6 +60,7 @@ def test_temp_credential_modal_applies_chosen_validity(logged_in: Page):
     expect(page.locator("#generate-temp-creds-modal")).to_be_visible()
     page.fill("#temp-cred-validity-minutes", "77")
     page.click("#generate-temp-creds-form button[type=submit]")
+    confirm_a_credential_made_in_the_page(page, admin_creds["username"], admin_creds["password"])
 
     # The one-time credential modal appears with the applied validity.
     modal = page.locator("#temp-creds-modal")
@@ -73,7 +75,7 @@ def test_temp_credential_modal_applies_chosen_validity(logged_in: Page):
     expect(modal).to_be_hidden()
 
 
-def test_temp_credential_end_datetime_overrides_minutes(logged_in: Page):
+def test_temp_credential_end_datetime_overrides_minutes(logged_in: Page, admin_creds):
     page = logged_in
     page.click('.sidebar-item[data-section="temp-creds"]')
     page.click("#generate-temp-creds-btn")
@@ -89,6 +91,7 @@ def test_temp_credential_end_datetime_overrides_minutes(logged_in: Page):
     )
     page.fill("#temp-cred-end-datetime", end_iso)
     page.click("#generate-temp-creds-form button[type=submit]")
+    confirm_a_credential_made_in_the_page(page, admin_creds["username"], admin_creds["password"])
 
     modal = page.locator("#temp-creds-modal")
     expect(modal).to_be_visible(timeout=10000)
@@ -150,7 +153,7 @@ def _api_upload(admin, vid, name, folder_id=None):
     admin.post(f"/vaults/{vid}/files", files=[("files", (name, b"data", "text/plain"))], params=params)
 
 
-def test_temp_cred_file_folder_restriction_picker(logged_in: Page, admin):
+def test_temp_cred_file_folder_restriction_picker(logged_in: Page, admin, admin_creds):
     """The mint modal's 'Restrict to specific files/folders' picker attaches selected_vaults[].scope_ids."""
     page = logged_in
     v = admin.create_vault(name=_u("uiscope"))
@@ -180,6 +183,7 @@ def test_temp_cred_file_folder_restriction_picker(logged_in: Page, admin):
         sv = [s for s in body["selected_vaults"] if s["vault_id"] == vid]
         assert sv, f"our vault missing from selected_vaults: {body}"
         assert sv[0].get("scope_ids") == {"files": [], "folders": [D["id"]]}, body
+        confirm_a_credential_made_in_the_page(page, admin_creds["username"], admin_creds["password"])
         expect(page.locator("#temp-creds-modal")).to_be_visible(timeout=10000)
     finally:
         admin.delete_vault(vid)

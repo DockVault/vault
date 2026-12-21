@@ -5396,6 +5396,30 @@ def _enforce_step_up(db, user, request, action):
             "methods": _sf_step_up_methods(db, user, req, has_active, action)})
 
 
+def _a_page_session(request) -> bool:
+    """Whether the request's session is the web app's page's: the one the browser's cookie carries, and not a
+    token a client sends in a header. Read as the authentication read it (session_cookie.token_of)."""
+    if request is None:
+        return False
+    from app.core.session_cookie import token_of
+    return bool(token_of(request)[1])
+
+
+def _page_step_up(check, db, user, request, *, unless_asked_for: Optional[str] = None) -> None:
+    """Ask for the fixed step-up `check` (a fixed_step_up.guard) when the request's session is the web app's page's
+    (second_factor_actions.PAGE_DEVICE_REGISTER, PAGE_TEMP_CREDENTIAL). A temporary credential's session is not
+    asked: it cannot give the account's password, and its own scope decides what it may make. Where the matrix
+    already asked this person for a second factor for the same request (`unless_asked_for`, an action of the
+    matrix), nothing more is asked: one request carries one receipt."""
+    if getattr(user, "_is_temp_session", False) or not _a_page_session(request):
+        return
+    if unless_asked_for:
+        asked, _has_active = _sf_requirement_for(db, user, unless_asked_for)
+        if asked["password"] or asked["otp"] or asked["must_enroll"]:
+            return
+    check(db, user, request)
+
+
 def require_step_up(action: str):
     """Decorator (stacks UNDER @require_endpoint_permission) enforcing the step-up policy for `action`.
     Reads current_user + db + the HTTP request from kwargs — a guarded route MUST declare a parameter
@@ -5453,6 +5477,11 @@ def _settings_changes_for_audit(existing: dict, merged: dict) -> dict:
 from app.core import fixed_step_up as _fixed_step_up  # noqa: E402 - the guard registers at import
 from app.core.second_factor_actions import AUTHENTICATOR_CHANGE as _AUTHENTICATOR_CHANGE  # noqa: E402
 _session_limits_step_up = _fixed_step_up.guard("admin.session_limits.write")
+# Registering a device, and creating a temporary credential, from the web app's page (_page_step_up, above).
+from app.core.second_factor_actions import PAGE_DEVICE_REGISTER as _PAGE_DEVICE_REGISTER  # noqa: E402
+from app.core.second_factor_actions import PAGE_TEMP_CREDENTIAL as _PAGE_TEMP_CREDENTIAL  # noqa: E402
+_page_device_step_up = _fixed_step_up.guard(_PAGE_DEVICE_REGISTER)
+_page_temp_credential_step_up = _fixed_step_up.guard(_PAGE_TEMP_CREDENTIAL)
 
 
 def _changes_second_factor_policy(stored: dict, payload: dict) -> bool:
@@ -10848,6 +10877,9 @@ async def create_temp_credentials(
         parent_vault_ids = list(parent_vault_caps.keys())
         parent_vault_scope = getattr(current_user, '_temp_vault_scope', {}) or {}
 
+    # From the web app's page: the password again (and any second factor), unless the matrix asked already.
+    _page_step_up(_page_temp_credential_step_up, db, current_user, request, unless_asked_for="temp_credential.create")
+
     temp_creds = await run_offloaded(
         auth_service.create_temporary_credential,
         current_user.id,
@@ -11781,7 +11813,8 @@ class DeviceRegisterRequest(BaseModel):
 async def register_device_endpoint(
     body: DeviceRegisterRequest,
     current_user: User = Depends(require_interactive_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """Register a device for the current account and return its sync secret ONCE.
 
@@ -11817,6 +11850,8 @@ async def register_device_endpoint(
                         f"or ask an administrator to raise the limit."))
 
     label = _validate_device_label(body.label, current_user.username)
+    # From the web app's page: the password again (and any second factor), before a secret is made.
+    _page_step_up(_page_device_step_up, db, current_user, request)
     secret = generate_device_secret()
     device = Device(
         user_id=current_user.id,
