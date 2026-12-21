@@ -603,13 +603,23 @@ const ClientTasks = (() => {
         return Object.freeze({ handlerFor, listed, at, state, subscribe, clear, answer, cannotMeet, retry });
     }
 
-    // The page's own requests: the session's token (a function gives the one in force at each request, so a renewal
-    // does not stop a run), the server's answer read as JSON when it is, nothing logged.
+    // What names the session on a request. The web app's page holds a marker of its session ("session.<...>.<id>": the
+    // token itself is in a cookie the page cannot read) and sends the marker's id with the page's own header; anything
+    // else is a token, sent as one.
+    function sessionHeaders(current) {
+        if (typeof current === 'string' && current.startsWith('session.')) {
+            return { 'X-DV-Client': 'page', 'X-DV-Session': current.slice(current.lastIndexOf('.') + 1) };
+        }
+        return { Authorization: `Bearer ${current}` };
+    }
+
+    // The page's own requests: the session's (a function gives the one in force at each request, so a renewal does
+    // not stop a run), the server's answer read as JSON when it is, nothing logged.
     function browserRequest(base, token) {
         return async (method, path, body) => {
             const current = typeof token === 'function' ? token() : token;
             if (!current) return { status: 401, data: null };
-            const init = { method, headers: { Authorization: `Bearer ${current}` }, credentials: 'same-origin' };
+            const init = { method, headers: sessionHeaders(current), credentials: 'same-origin' };
             if (body !== undefined) {
                 init.headers['Content-Type'] = 'application/json';
                 init.body = JSON.stringify(body);

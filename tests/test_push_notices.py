@@ -30,6 +30,8 @@ from datetime import datetime, timedelta, timezone
 
 import jwt
 import pytest
+from starlette.requests import Request
+from starlette.responses import Response
 
 from _bare_api_env import set_bare_api_env
 
@@ -833,7 +835,7 @@ def test_the_dialog_is_told_the_renewal_limit_in_words(push):
     with _db(w) as db:
         user = _me(db, w.bob)
         user._session_token = token
-        out = json.loads(push_router.push_config(request=SimpleNamespace(headers={}), current_user=user, db=db).body)
+        out = json.loads(push_router.push_config(request=_page_request(), current_user=user, db=db).body)
     assert out["kept_for"] == "24 hours"
 
 
@@ -876,6 +878,12 @@ class _Sent:
         return self.raw
 
 
+def _page_request():
+    """A request as a route reads it that carries no session of its own (no Authorization header, no cookie)."""
+    return Request({"type": "http", "method": "POST", "path": "/x", "raw_path": b"/x", "query_string": b"",
+                    "headers": [], "scheme": "http", "server": ("vault.test", 80), "client": None})
+
+
 def _sign_out(w, token, notices=None, *, who=None, body=b""):
     """POST /auth/sign-out with ``token`` of ``who`` (bob), saying ``notices`` ("keep": a sign-out the person did not
     ask for), or sending ``body`` as it is."""
@@ -888,7 +896,7 @@ def _sign_out(w, token, notices=None, *, who=None, body=b""):
         body = json.dumps({"notices": notices}).encode("utf-8")
     keep = run_coroutine(api._sign_out_keeps_notices(_Sent(body)))
     with _db(w) as db:
-        return api.sign_out(SimpleNamespace(headers={}, client=None),
+        return api.sign_out(_page_request(), Response(),
                             credentials=SimpleNamespace(credentials=jwt_text), db=db, keep_notices=keep)
 
 
@@ -1226,7 +1234,7 @@ def test_the_configuration_knows_the_device_of_this_sign_in_and_no_other(push):
         with _db(w) as db:
             user = _me(db, w.bob)
             user._session_token = session_token
-            out = json.loads(push_router.push_config(request=SimpleNamespace(headers={}), current_user=user,
+            out = json.loads(push_router.push_config(request=_page_request(), current_user=user,
                                                      db=db).body)
         assert (out["devices"], out["this_device"]) == (1, here), session_token == token
 

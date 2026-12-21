@@ -2065,7 +2065,7 @@ def _not_signed_in() -> HTTPException:
     )
 
 
-async def a_token_of_this_vault(credentials: HTTPAuthorizationCredentials = Depends(security)) -> None:
+async def a_token_of_this_vault(credentials: HTTPAuthorizationCredentials = Depends(session_security)) -> None:
     """For a signed-in route that takes a turn for a password hash before its database session: a request whose token
     this vault did not sign, or that has ended, is refused before it waits for a turn, as get_current_user refuses it.
     Reads no database: whether the session still stands is get_current_user's to say, after the turn."""

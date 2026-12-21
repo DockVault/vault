@@ -786,7 +786,7 @@
             try {
                 fetch(`${API_BASE}/chat/calls/${encodeURIComponent(call.id)}/end`, {
                     method: 'POST', keepalive: true,
-                    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${authToken}` },
+                    headers: { 'Content-Type': 'application/json', ...authHeaders(authToken) },
                     body: JSON.stringify({ device: DEVICE }),
                 });
             } catch (_) { /* the server ends it when it goes silent */ }

@@ -139,6 +139,24 @@ module.exports = async ({ ClientTasks }) => {
     assert out["result"]["rejected"] is False and out["result"]["state"]["tasks"] == []
 
 
+def test_the_shipped_runner_names_the_pages_session_and_sends_no_token_for_it(tmp_path):
+    # The web app's page holds a marker of its session, never the token (that is in a cookie the page cannot read):
+    # the runner sends the marker's id with the page's own header, and the cookie goes with a same-origin request.
+    out = _node(tmp_path, """
+module.exports = async ({ ClientTasks }) => {
+    const sent = [];
+    global.fetch = async (url, init) => { sent.push([init.headers, init.credentials]);
+        return { status: 200, json: async () => ({ tasks: [] }) }; };
+    await ClientTasks.at('sign-in', { base: '', token: () => 'session.eyJhIjoxfQ.0123abcd', live: () => true });
+    await ClientTasks.at('sign-in', { base: '', token: 'tok', live: () => true });
+    return sent;
+};
+""")
+    assert out["console"] == []
+    assert out["result"] == [[{"X-DV-Client": "page", "X-DV-Session": "0123abcd"}, "same-origin"],
+                             [{"Authorization": "Bearer tok"}, "same-origin"]]
+
+
 def test_the_app_asks_at_each_sign_in_and_unlock_and_loads_the_script_without_inline_code():
     app = APP.read_text(encoding="utf-8")
     assert app.count("clientTasksAt('sign-in');") == 2

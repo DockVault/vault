@@ -62,8 +62,11 @@ def test_the_invitation_token_leaves_the_address_bar_first_and_is_never_stored()
     flow = _function(_read("static", "js", "rooms.js"), "initInviteFlow")
     for store in ("localStorage.setItem", "sessionStorage.setItem", "document.cookie"):
         assert store not in flow, store
-    assert "credentials: 'omit'" in flow
-    # The session goes only with the join the person chose.
+    # No request of the card carries this browser's session (its cookie stays behind) but the one that names it...
+    assert flow.count("credentials:") == 1 and "credentials: session ? 'same-origin' : 'omit' });" in flow
+    assert "if (session) Object.assign(headers, authHeaders(session));" in flow
+    assert "Bearer" not in flow and "Authorization" not in flow
+    # ...and the session goes only with the join the person chose.
     assert flow.count(", stored)") == 1
     join = flow[flow.index("'/room-invitations/join'"):]
     assert join.index(", stored)") < join.index("\n")

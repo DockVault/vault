@@ -83,7 +83,9 @@ def _audit(db, request, user, action: str) -> None:
 
 def _token_payload(request) -> dict:
     from app.core.security import verify_access_token
-    token = request.headers.get("Authorization", "").replace("Bearer ", "").strip()
+    from app.core.session_cookie import token_of
+    # The token of the request as it was admitted: a script's Authorization header, or the web app's session cookie.
+    token = token_of(request)[0] or ""
     return verify_access_token(token) or {}
 
 

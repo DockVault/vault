@@ -1420,11 +1420,14 @@
         const body = document.getElementById('invite-card-body');
         if (!body) return;
         const say = (text, kind) => body.replaceChildren(el('div', `alert alert-${kind || 'error'}`, text));
-        const call = async (path, payload, bearer) => {
+        // ``session`` is what this browser keeps of a session signed in here (its marker; the token is in a cookie the
+        // page cannot read): only the join for that account names it and lets the cookie go with the request.
+        const call = async (path, payload, session) => {
             const headers = { 'Content-Type': 'application/json' };
-            if (bearer) headers.Authorization = `Bearer ${bearer}`;
-            const res = await fetch(`${typeof API_BASE === 'string' ? API_BASE : ''}${path}`,
-                { method: 'POST', headers, body: JSON.stringify(payload), credentials: 'omit' });
+            if (session) Object.assign(headers, authHeaders(session));
+            const res = await fetch(`${typeof API_BASE === 'string' ? API_BASE : ''}${path}`, {
+                method: 'POST', headers, body: JSON.stringify(payload),
+                credentials: session ? 'same-origin' : 'omit' });
             let data = null;
             try { data = await res.json(); } catch (_) { data = null; }
             if (!res.ok) {

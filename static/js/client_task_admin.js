@@ -406,8 +406,7 @@ const ClientTaskAdmin = (() => {
     }
 
     async function fetchCsv(receipt) {
-        const headers = {};
-        if (typeof authToken !== 'undefined' && authToken) headers.Authorization = `Bearer ${authToken}`;
+        const headers = typeof authToken !== 'undefined' && authToken ? authHeaders(authToken) : {};
         if (receipt) headers['X-Second-Factor'] = receipt;
         return fetch(`${typeof API_BASE !== 'undefined' ? API_BASE : ''}/admin/client-tasks/export`, { headers });
     }

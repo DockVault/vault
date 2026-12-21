@@ -1692,7 +1692,7 @@
                     if (!a.available || !a.thumbnail || a.vault_has_password || (a.size || 0) > THUMB_MAX) return null;
                     if (gen !== thumbGen) return null;
                     const resp = await fetch(`${API_BASE}/vaults/${encodeURIComponent(a.vault_id)}/files/${encodeURIComponent(a.file_id)}/preview`,
-                        { headers: { 'Authorization': `Bearer ${authToken}` } });
+                        { headers: authHeaders(authToken) });
                     if (!resp.ok) return null;
                     const blob = await resp.blob();
                     // Only a raster picture, re-made under its own fixed type: an SVG (which can carry script) or
@@ -1772,7 +1772,7 @@
         const password = await unlock(a, 'preview it');
         if (password === false) return;
         const inShared = a.folder_role === 'shared';
-        const headers = { 'Authorization': `Bearer ${authToken}` };
+        const headers = authHeaders(authToken);
         if (password) headers['X-Vault-Password'] = password;
         openFilePreview(a.file_id, a.name || 'file', a.mime || '', {
             vault: { id: a.vault_id, has_password: !!a.vault_has_password, type: 'standard' },
@@ -1834,7 +1834,7 @@
         }
         const password = await unlock(a, 'download it');
         if (password === false) return;
-        const headers = { 'Authorization': `Bearer ${authToken}` };
+        const headers = authHeaders(authToken);
         if (password) headers['X-Vault-Password'] = password;
         downloadHere(a, headers);
     }

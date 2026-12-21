@@ -15177,7 +15177,7 @@ async function loadImageResources() {
 async function buildImageThumb(res) {
     const item = document.createElement('div'); item.className = 'et-image-item'; item.setAttribute('role', 'listitem');
     const img = document.createElement('img'); img.alt = res.filename || '';
-    // An <img src> can't send an Authorization header, so fetch the bytes with the bearer token and
+    // An <img src> can't name the session a request is for, so fetch the bytes with the page's own headers and
     // use a blob URL for the thumbnail.
     try {
         const resp = await fetch(`${API_BASE}/email/resources/${res.id}`, { headers: { ...authHeaders(authToken) } });

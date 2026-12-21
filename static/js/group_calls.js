@@ -692,7 +692,7 @@
                 try {
                     fetch(`${API_BASE}/chat/group-calls/${encodeURIComponent(id)}/leave`, {
                         method: 'POST', keepalive: true,
-                        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${authToken}`, 'X-Requested-With': 'XMLHttpRequest' },
+                        headers: { 'Content-Type': 'application/json', ...authHeaders(authToken) },
                         body: JSON.stringify({ device: DEVICE }),
                     });
                 } catch (_) { /* the server ends the place when it goes silent */ }
