@@ -102,12 +102,18 @@ def test_admin_sees_system_status_populated(page: Page, admin_creds):
 
 def test_admin_sees_whether_leak_detection_runs_and_why_not(page: Page, admin_creds):
     """The live stack's web server beats, so the card says detection runs. A missing heartbeat, as the server reports
-    it, shows the server and since when; /health itself says only degraded."""
+    it, shows the server and since when; /health itself says only degraded. Under the personal profile the dashboard
+    is the administration's, whose process does not watch leak detection: the card says so, and not that it runs."""
     import json
     _login(page, admin_creds["username"], admin_creds["password"])
     expect(page.locator(CARD)).to_be_visible()
-    expect(page.locator("#status-detection")).to_have_text("Running", timeout=10000)
-    expect(page.locator("#status-detection-reason")).to_be_hidden()
+    if personal():
+        expect(page.locator("#status-detection")).to_have_text("Not read here", timeout=10000)
+        expect(page.locator("#status-detection-reason")).to_have_text(
+            "Leak detection is watched by the web server, not by this administration process.")
+    else:
+        expect(page.locator("#status-detection")).to_have_text("Running", timeout=10000)
+        expect(page.locator("#status-detection-reason")).to_be_hidden()
 
     missing = {"watched": True, "heartbeats": [{"server": "web", "state": "missing",
                                                 "last_seen": "2026-12-13T09:00:00Z",
