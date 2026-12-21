@@ -4,7 +4,7 @@
 // page keeps the marker where it kept the token (authToken, 'authToken' in storage; static/js/app.js). The marker
 // carries the token's times (iat, exp, auth_time), who it is for and whether it is a temporary credential's, none
 // of it secret, and is read as a token was, so "token" below means the marker. A request of the session sends
-// sessionHeaders(marker): the session's id and X-Requested-With, the cookie going along on its own.
+// sessionHeaders(marker): the session's id and X-DV-Client, the cookie going along on its own.
 //
 // The session's end is measured on this device's own clock: the token's lifetime (exp - iat) counted
 // from the moment the token arrived here, which is kept in storage so a reload measures the same way.
@@ -57,10 +57,10 @@
     function el(id) { return document.getElementById(id); }
 
     // The headers a request of the session sends, as app.js's authHeaders (kept here too, so this file needs nothing
-    // of app.js to send one): for the session's marker, the session's id and X-Requested-With, the cookie going along
+    // of app.js to send one): for the session's marker, the session's id and X-DV-Client, the cookie going along
     // on its own; for any other token, a Bearer header.
     function sessionHeaders(token) {
-        const headers = { 'X-Requested-With': 'XMLHttpRequest' };
+        const headers = { 'X-DV-Client': 'page' };
         if (typeof token === 'string' && token.startsWith('session.')) {
             const sid = token.slice(token.lastIndexOf('.') + 1);
             if (sid) headers['X-DV-Session'] = sid;

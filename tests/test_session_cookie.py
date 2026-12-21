@@ -1,18 +1,18 @@
 """The web app's session in an httpOnly cookie (app/core/session_cookie.py), without a running vault.
 
-- A sign-in from the page (X-Requested-With) answers with the session's marker in the body and the token in a cookie:
+- A sign-in from the page (X-DV-Client: page) answers with the session's marker in the body and the token in a cookie:
   httpOnly, SameSite=Strict, Path=/ and no Domain; over HTTPS Secure and named __Host-dv_session. Any other client
   gets the token in the body, as before, and no cookie.
 - The marker carries what the page reads of its session and an id for it, never the session token.
 - The cookie authenticates a request only for the session the request names (X-DV-Session; 401 for none, and for
   another, as an ended session, without Clear-Site-Data), and one that changes something only with
-  X-Requested-With (403 without it).
+  the page's header, X-DV-Client: page (403 without it).
 - A browser sends a host's cookies to every port of it: the cookie's name carries the port, and its token (marked
   as a cookie's) is refused in an Authorization header, so another vault on the same host can use nothing it reads.
 - An Authorization header is read alone; a device's secret, a pre-authentication token and a password-stage token
   are read from the header only, never from the cookie.
 - A WebSocket takes the cookie only for the session its first message names.
-- The page sends the marker's id and X-Requested-With, and a Bearer header only for a real (pre-authentication) token.
+- The page sends the marker's id and X-DV-Client, and a Bearer header only for a real (pre-authentication) token.
 """
 import base64
 import inspect
@@ -109,7 +109,7 @@ def test_a_script_gets_the_token_in_the_body_and_no_cookie():
 def test_the_page_gets_the_marker_and_a_strict_host_only_cookie_over_https():
     import jwt
     token = _token()
-    response = sc.session_answer(_request("POST", {"X-Requested-With": "XMLHttpRequest"}, scheme="https"),
+    response = sc.session_answer(_request("POST", {"X-DV-Client": "page"}, scheme="https"),
                                  {"user": {"id": "u-1"}}, token, status_code=201)
     body = json.loads(response.body)
     assert response.status_code == 201
@@ -130,13 +130,13 @@ def test_the_page_gets_the_marker_and_a_strict_host_only_cookie_over_https():
 
 
 def test_over_plain_http_the_cookie_is_not_secure_and_has_no_host_prefix():
-    response = sc.session_answer(_request("POST", {"X-Requested-With": "XMLHttpRequest"}), {}, _token())
+    response = sc.session_answer(_request("POST", {"X-DV-Client": "page"}), {}, _token())
     (cookie,) = _set_cookies(response)
     assert cookie.startswith("dv_session=") and "Secure" not in cookie and "HttpOnly" in cookie
 
 
 def test_the_cookie_is_named_for_the_port_the_vault_was_reached_on():
-    page = {"X-Requested-With": "x", "Host": "worker.example:8443"}
+    page = {"X-DV-Client": "page", "Host": "worker.example:8443"}
     (cookie,) = _set_cookies(sc.session_answer(_request("POST", page, scheme="https"), {}, _token()))
     assert cookie.startswith("__Host-dv_session_8443=")
     held = cookie.split(";")[0].split("=", 1)[1]
@@ -150,13 +150,13 @@ def test_the_cookie_is_named_for_the_port_the_vault_was_reached_on():
 
 
 def test_a_forwarded_https_counts_only_from_a_trusted_proxy():
-    request = _request("POST", {"X-Requested-With": "x", "X-Forwarded-Proto": "https"})
+    request = _request("POST", {"X-DV-Client": "page", "X-Forwarded-Proto": "https"})
     assert sc.is_https(request) is False   # TRUSTED_PROXIES is empty: anyone could send that header
 
 
 def test_a_renewal_goes_where_the_session_was():
     token = _token()
-    bearer = sc.session_answer(_request("POST", {"X-Requested-With": "x"}), {"expires_at": "z"}, token, cookie=False)
+    bearer = sc.session_answer(_request("POST", {"X-DV-Client": "page"}), {"expires_at": "z"}, token, cookie=False)
     assert bearer == {"expires_at": "z", "access_token": token, "token_type": "bearer"}
     page = sc.session_answer(_request("POST"), {"expires_at": "z"}, token, cookie=True)
     assert "access_token" not in json.loads(page.body)
@@ -176,14 +176,14 @@ def replaced(monkeypatch):
 
 def test_a_sign_in_from_the_page_ends_the_session_its_cookie_replaces(replaced):
     earlier = _cookie_token("st-earlier")
-    answer = sc.session_answer(_request("POST", {"X-Requested-With": "x"}, cookies={_NAME: earlier}),
+    answer = sc.session_answer(_request("POST", {"X-DV-Client": "page"}, cookies={_NAME: earlier}),
                                {}, _token("st-new"))
     assert len(_set_cookies(answer)) == 1
     assert replaced == [(earlier, "st-new")]
 
 
 def test_nothing_is_ended_without_a_cookie_of_this_vaults_session_or_for_a_renewal_or_a_script(replaced):
-    page = {"X-Requested-With": "x"}
+    page = {"X-DV-Client": "page"}
     sc.session_answer(_request("POST", page), {}, _token("st-new"))                           # no cookie
     sc.session_answer(_request("POST", page, cookies={_NAME: _token("st-earlier")}),  # not a cookie's
                       {}, _token("st-new"))
@@ -200,7 +200,7 @@ def test_a_failure_to_end_the_replaced_session_does_not_refuse_the_sign_in(monke
     def fails(request, previous, new):
         raise RuntimeError("the database is away")
     monkeypatch.setattr(sc, "_end_replaced_session", fails)
-    answer = sc.session_answer(_request("POST", {"X-Requested-With": "x"},
+    answer = sc.session_answer(_request("POST", {"X-DV-Client": "page"},
                                         cookies={_NAME: _cookie_token("st-earlier")}), {}, _token("st-new"))
     assert answer.status_code == 200 and len(_set_cookies(answer)) == 1
 
@@ -242,14 +242,38 @@ def test_the_cookie_alone_lets_nothing_in():
 
 
 @pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE"])
-def test_a_change_by_the_cookie_needs_x_requested_with(method):
+def test_a_change_by_the_cookie_needs_the_pages_header(method):
     token = _cookie_token()
     with pytest.raises(HTTPException) as refused:
         _read(_request(method, _named(), cookies={"__Host-dv_session": token}))
     assert refused.value.status_code == 403 and refused.value.detail == sc.PAGE_ONLY
-    creds = _read(_request(method, _named(**{"X-Requested-With": "XMLHttpRequest"}),
+    creds = _read(_request(method, _named(**{"X-DV-Client": "page"}),
                            cookies={"__Host-dv_session": token}))
     assert creds.credentials == token
+
+
+@pytest.mark.parametrize("headers", [
+    {"X-Requested-With": "XMLHttpRequest"},      # what many HTTP libraries add by themselves
+    {"X-DV-Client": "script"},
+    {"X-DV-Client": ""},
+    {"X-DV-Client": "pages"},
+])
+def test_only_the_vaults_own_header_names_the_page(headers):
+    # A sign-in: a client that only says X-Requested-With (or another value in the vault's header) is not the page,
+    # so it keeps getting its token in the body and no cookie.
+    token = _token()
+    assert not sc.wants_cookie(_request("POST", headers))
+    body = sc.session_answer(_request("POST", headers), {"user": {"id": "u-1"}}, token)
+    assert body == {"user": {"id": "u-1"}, "access_token": token, "token_type": "bearer"}
+    # A change the cookie authenticates: the same headers are not the page's, so it is refused.
+    with pytest.raises(HTTPException) as refused:
+        _read(_request("POST", _named(**headers), cookies={"__Host-dv_session": _cookie_token()}))
+    assert refused.value.status_code == 403 and refused.value.detail == sc.PAGE_ONLY
+
+
+def test_the_pages_header_is_read_whatever_its_case():
+    assert sc.wants_cookie(_request("POST", {"x-dv-client": " Page "}))
+    assert sc.PAGE_HEADER == "x-dv-client" and sc.PAGE_VALUE == "page"
 
 
 def test_a_request_for_another_session_than_the_cookie_holds_is_refused_as_ended():
@@ -364,12 +388,12 @@ def test_a_token_that_ran_out_as_it_was_made_opens_no_session_for_the_page():
     spent = create_access_token({"sub": "u-1", "username": "ann", "session_token": "st-1"},
                                 expires_delta=timedelta(seconds=-5))
     with pytest.raises(HTTPException) as refused:
-        sc.session_answer(_request("POST", {"X-Requested-With": "x"}), {}, spent)
+        sc.session_answer(_request("POST", {"X-DV-Client": "page"}), {}, spent)
     assert refused.value.status_code == 401 and refused.value.detail == sc.NOT_OPENED
     # A second-factor pending token names no session: it is never put into the cookie either.
     pending = create_access_token({"sub": "u-1", "stage": "second_factor", "pre_auth": "p-1"})
     with pytest.raises(HTTPException):
-        sc.session_answer(_request("POST", {"X-Requested-With": "x"}), {}, pending)
+        sc.session_answer(_request("POST", {"X-DV-Client": "page"}), {}, pending)
 
 
 def test_a_token_with_no_end_is_no_token():
@@ -388,7 +412,7 @@ def test_a_token_with_no_end_is_no_token():
 def test_an_untrusted_proxys_https_is_said_once_and_the_cookie_is_not_secure(capsys):
     sc._unsecured_warned.clear()
     try:
-        page = {"X-Requested-With": "x", "X-Forwarded-Proto": "https"}
+        page = {"X-DV-Client": "page", "X-Forwarded-Proto": "https"}
         for _ in range(2):
             (cookie,) = _set_cookies(sc.session_answer(_request("POST", page), {}, _token()))
             assert cookie.startswith("dv_session=") and "Secure" not in cookie
@@ -396,7 +420,7 @@ def test_an_untrusted_proxys_https_is_said_once_and_the_cookie_is_not_secure(cap
         assert said.count("WARNING") == 1 and "TRUSTED_PROXIES" in said and "203.0.113.5" in said
         # Plain HTTP with no proxy's word says nothing.
         sc._unsecured_warned.clear()
-        sc.session_answer(_request("POST", {"X-Requested-With": "x"}), {}, _token())
+        sc.session_answer(_request("POST", {"X-DV-Client": "page"}), {}, _token())
         assert capsys.readouterr().err == ""
     finally:
         sc._unsecured_warned.clear()
@@ -453,9 +477,9 @@ console.log(JSON.stringify({
     done = subprocess.run([node, "-"], input=script, capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stdout + done.stderr
     out = json.loads(done.stdout)
-    assert out["marker"] == {"X-Requested-With": "XMLHttpRequest", "X-DV-Session": "0123456789abcdef0123456789abcdef"}
-    assert out["token"] == {"X-Requested-With": "XMLHttpRequest", "Authorization": "Bearer aaa.bbb.ccc"}
-    assert out["none"] == {"X-Requested-With": "XMLHttpRequest"}
+    assert out["marker"] == {"X-DV-Client": "page", "X-DV-Session": "0123456789abcdef0123456789abcdef"}
+    assert out["token"] == {"X-DV-Client": "page", "Authorization": "Bearer aaa.bbb.ccc"}
+    assert out["none"] == {"X-DV-Client": "page"}
     assert out["isMarker"] == [True, False] and out["sid"] == "0123456789abcdef0123456789abcdef"
 
 

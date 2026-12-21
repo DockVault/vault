@@ -2,7 +2,7 @@
 
 Public: ``POST /auth/sso/{provider_id}/start`` answers the authorization URL the web app navigates to (a POST
 answering a URL rather than a redirecting GET: the session-bound variants need the page's session headers
-(X-Requested-With, its session's id; app/core/session_cookie.py), which a browser navigation does not send, and one
+(X-DV-Client, its session's id; app/core/session_cookie.py), which a browser navigation does not send, and one
 shape serves all); ``GET /auth/sso/{provider_id}/callback`` is where the provider
 sends the browser back, and it ends in a redirect to the web app with a one-time code in the fragment
 (``/#sso=<code>``), or a reason (``/#sso-error=<reason>``); the web app redeems the code at ``POST /auth/finish``.

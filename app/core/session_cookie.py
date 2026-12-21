@@ -2,8 +2,8 @@
 
 A client chooses how it carries its session when it signs in:
 
-- The web app's page says it is one by sending X-Requested-With (PAGE_HEADER) on its requests, the sign-in among
-  them. Its token goes into a cookie (cookie_name), never into the answer's body:
+- The web app's page says it is one by sending "X-DV-Client: page" (PAGE_HEADER, PAGE_VALUE) on its requests, the
+  sign-in among them. Its token goes into a cookie (cookie_name), never into the answer's body:
     - httpOnly, so no script on the page can read it;
     - SameSite=Strict, so a request another site starts never carries it;
     - Path=/ and no Domain, so it is the vault's own host's and no other's; over HTTPS it is Secure as well and named
@@ -11,7 +11,9 @@ A client chooses how it carries its session when it signs in:
   The body carries the session's marker instead (marker_for): what the page needs to know about its session (who,
   when it began and ends, whether it is a temporary credential's) and an id for it (session_id), none of it secret.
 - Every other client (a script, a temporary credential's client, any other API client) sends no such header. It keeps
-  receiving the token in the body and sends it back as an Authorization: Bearer header.
+  receiving the token in the body and sends it back as an Authorization: Bearer header. The header is the vault's
+  own on purpose: X-Requested-With, which many HTTP libraries add to every request by themselves, says nothing
+  here, so a script whose library sends it still gets its token.
 
 A browser keeps cookies by host, not by port, and sends a host's cookies to every port of it: where several vaults
 share a host name on different ports, each would receive the others' cookies. So:
@@ -21,7 +23,7 @@ share a host name on different ports, each would receive the others' cookies. So
   port), and the session's token says it is a cookie's (COOKIE_CLAIM), so it is refused as a Bearer token
   (refuse_cookie_token_as_bearer). Whoever reads the cookie on another port holds nothing it can use.
 
-A request the cookie authenticates (check_cookie_request) must also carry X-Requested-With when it changes something
+A request the cookie authenticates (check_cookie_request) must also carry the page's header when it changes something
 (any method but GET, HEAD and OPTIONS): a page of another site cannot add that header without a CORS preflight, which
 this vault answers only for CORS_ALLOW_ORIGINS. Naming the session also keeps a tab from acting for a session it no
 longer holds: the cookie is the browser's, shared by every tab, and a tab whose session another tab has replaced
@@ -58,7 +60,10 @@ COOKIE_BASE = "dv_session"
 # no Domain. Over plain HTTP a browser refuses a Secure cookie, and so a __Host- one.
 SECURE_PREFIX = "__Host-"
 
-PAGE_HEADER = "x-requested-with"
+# The header by which the web app's page says it is one, and the one value that says so. The vault's own, never
+# X-Requested-With: a library that adds that one to every request would get a cookie where its script wants a token.
+PAGE_HEADER = "x-dv-client"
+PAGE_VALUE = "page"
 SESSION_HEADER = "x-dv-session"
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
@@ -77,7 +82,7 @@ SIGN_OUT_GRACE_SECONDS = 24 * 3600
 
 ENDED = "Session has been terminated. Please login again."
 NOT_SIGNED_IN = "Not authenticated"
-PAGE_ONLY = "This request must come from the vault's page (X-Requested-With)."
+PAGE_ONLY = "This request must come from the vault's page (X-DV-Client: page)."
 NOT_OPENED = "The session ended before it could be opened. Please login again."
 
 
@@ -106,8 +111,9 @@ def marker_for(claims: Mapping) -> str:
 
 
 def wants_cookie(request: Request) -> bool:
-    """Whether the client is the web app's page (it sends X-Requested-With)."""
-    return bool(request.headers.get(PAGE_HEADER))
+    """Whether the client is the web app's page: it sends X-DV-Client: page. Any other value, and any other header
+    (X-Requested-With among them), is not the page."""
+    return (request.headers.get(PAGE_HEADER) or "").strip().lower() == PAGE_VALUE
 
 
 def is_https(conn: HTTPConnection) -> bool:
@@ -248,13 +254,13 @@ def names_this_session(named: Optional[str], token: str) -> bool:
 
 def check_cookie_request(request: Request, token: str) -> None:
     """Refuse a request the cookie would authenticate that names no session or another one than the cookie holds
-    (401, as an ended session, without Clear-Site-Data), or that changes something without X-Requested-With (403)."""
+    (401, as an ended session, without Clear-Site-Data), or that changes something without the page's header (403)."""
     named = request.headers.get(SESSION_HEADER)
     if not named:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=NOT_SIGNED_IN)
     if not names_this_session(named, token):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=ENDED)
-    if request.method.upper() not in SAFE_METHODS and not request.headers.get(PAGE_HEADER):
+    if request.method.upper() not in SAFE_METHODS and not wants_cookie(request):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=PAGE_ONLY)
 
 
@@ -338,7 +344,7 @@ def session_answer(request: Request, body: dict, access_token: str, status_code:
     the cookie (signed again with COOKIE_CLAIM; the token made for the body is never sent), as a response of
     `status_code` that sets the cookie; to any other client, the token in the body as before, as the route's own
     answer (a dict, given the route's status and response model as it was). `cookie` decides instead of the
-    request's X-Requested-With when given (a renewal goes where the session it renews was). A sign-in (`cookie`
+    request's own header (wants_cookie) when given (a renewal goes where the session it renews was). A sign-in (`cookie`
     not given) that sets the cookie ends the session the browser's cookie held before it (_end_the_session_replaced);
     a renewal ends the session it renews itself."""
     if not (wants_cookie(request) if cookie is None else cookie):

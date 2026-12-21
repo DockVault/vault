@@ -60,9 +60,9 @@ class TabSession:
 
     def headers(self, token=None):
         """The headers that send this session as the page sends it: its cookie (or `token` in its place) and its
-        id; X-Requested-With too, so a request that changes something is not refused for its want."""
+        id; X-DV-Client too, so a request that changes something is not refused for its want."""
         return {"Cookie": f"{self.cookie_name}={token or self.token}", "X-DV-Session": self.sid,
-                "X-Requested-With": "XMLHttpRequest"}
+                "X-DV-Client": "page"}
 
     def answer(self, token=None):
         """What the server answers this session now (GET /users/me): 200 signed in, 401 ended or run out."""

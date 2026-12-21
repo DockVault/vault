@@ -1040,7 +1040,7 @@ function _mayResendWith(sentToken, sentEnded) {
 // a temporary credential's) and the session's id, none of it secret. Its claims read as a token's did (_tokenClaims,
 // SessionWatch), and authToken still names the session a request is sent for. authHeaders(token) gives the headers
 // that send a session: for a marker, X-DV-Session (the session the request is sent for: the server refuses it when
-// the browser's cookie holds another one by then, as after a sign-in in another tab) and X-Requested-With (which the
+// the browser's cookie holds another one by then, as after a sign-in in another tab) and X-DV-Client (which the
 // server requires of every request the cookie authenticates that changes something); for a real token (the
 // pre-authentication token of a two-step sign-in) a Bearer header, as before.
 // Each of these three stands on its own (no shared constant), so a test can run any one of them by itself.
@@ -1053,7 +1053,7 @@ function sessionIdOf(marker) {
 }
 
 function authHeaders(token) {
-    const headers = { 'X-Requested-With': 'XMLHttpRequest' };
+    const headers = { 'X-DV-Client': 'page' };
     if (typeof token === 'string' && token.startsWith('session.')) {
         const sid = token.slice(token.lastIndexOf('.') + 1);
         if (sid) headers['X-DV-Session'] = sid;
@@ -2262,8 +2262,8 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
     _signingIn = true;
     _passwordSending = true;
     try {
-        // X-Requested-With: the session this sign-in opens goes into the browser's cookie (authHeaders).
-        const headers = { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' };
+        // X-DV-Client: the session this sign-in opens goes into the browser's cookie (authHeaders).
+        const headers = { 'Content-Type': 'application/json', 'X-DV-Client': 'page' };
         // A sign-in a passkey started, waiting for its password: the stage's token says which account.
         if (_passwordStage) Object.assign(headers, authHeaders(_passwordStage.token));
         const response = await fetch(`${API_BASE}/auth/login`, {
@@ -2633,7 +2633,7 @@ async function _ssoOnSignInScreen(back) {
     try { sessionStorage.setItem(SSO_FINISHING_KEY, JSON.stringify({ at: Date.now(), label })); } catch (_) {}
     try {
         const resp = await fetch(`${API_BASE}/auth/finish`, {
-            method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+            method: 'POST', headers: { 'Content-Type': 'application/json', 'X-DV-Client': 'page' },
             body: JSON.stringify({ code: back.value, verifier: back.flow.verifier })
         });
         const data = await resp.json().catch(() => ({}));
@@ -2861,7 +2861,7 @@ async function _passkeySignIn({ conditional = false } = {}) {
         if (!current()) return;
         if (conditional) _passkeyHoldsPage();        // a passkey picked from the field's offer: a sign-in from here
         const resp = await fetch(`${API_BASE}/auth/passkeys/sign-in/verify`, {
-            method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+            method: 'POST', headers: { 'Content-Type': 'application/json', 'X-DV-Client': 'page' },
             body: JSON.stringify({ challenge_id, credential })
         });
         const data = await resp.json().catch(() => ({}));

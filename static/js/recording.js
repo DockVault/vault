@@ -27,7 +27,7 @@
     }
 
     function sessionHeaders(marker) {
-        return { 'X-Requested-With': 'XMLHttpRequest', 'X-DV-Session': marker.slice(marker.lastIndexOf('.') + 1) };
+        return { 'X-DV-Client': 'page', 'X-DV-Session': marker.slice(marker.lastIndexOf('.') + 1) };
     }
 
     function show(id) { const n = byId(id); if (n) n.hidden = false; }

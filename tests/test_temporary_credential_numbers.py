@@ -106,7 +106,7 @@ def test_a_temporary_credentials_sign_in_answer_leaves_them_out_too(db):
     ada = _person(db, storage=5 * 1024 ** 3, vaults=2, file_size=50 * MB, zk=True, links=False)
     from starlette.requests import Request
     script = Request({"type": "http", "method": "POST", "path": "/auth/login", "headers": [], "query_string": b"",
-                      "scheme": "http", "server": ("vault", 80)})   # no X-Requested-With: the token in the body
+                      "scheme": "http", "server": ("vault", 80)})   # no X-DV-Client: the token in the body
     body = json.loads(api._login_answer(script, "t", ada, is_temporary=True).body)
     assert body["access_token"] == "t" and body["is_temporary"] is True and body["user"]["username"] == "ada"
     assert not set(api.OWNER_NUMBERS) & set(body["user"])

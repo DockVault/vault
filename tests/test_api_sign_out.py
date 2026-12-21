@@ -557,7 +557,7 @@ def test_a_session_that_has_ended_is_refused_without_clear_site_data(admin, pers
         dict(forged.headers)
 
 
-PAGE = {"X-Requested-With": "XMLHttpRequest"}
+PAGE = {"X-DV-Client": "page"}
 
 
 def _page_sign_in(browser, account, page=True):

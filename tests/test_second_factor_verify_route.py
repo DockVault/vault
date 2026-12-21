@@ -15,7 +15,7 @@ from _memory_db import MemoryDB
 
 pytestmark = pytest.mark.unit
 
-# A request from a script, not from the web app's page (no X-Requested-With): a session it makes is answered with
+# A request from a script, not from the web app's page (no X-DV-Client): a session it makes is answered with
 # the token in the body (app/core/session_cookie.py).
 SCRIPT = types.SimpleNamespace(headers={})
 

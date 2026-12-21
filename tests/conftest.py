@@ -3345,12 +3345,12 @@ def _tell_of_accounts_left(left, how):
 
 
 def page_sign_in(page, user) -> dict:
-    """Sign `user` in as the web app's page does (X-Requested-With), through the page's own browser: the session's
+    """Sign `user` in as the web app's page does (X-DV-Client: page), through the page's own browser: the session's
     cookie goes into that browser and the answer's body carries the session's marker ("session"), never its token.
     A stand-in for a server answer that opens a session for the page (a provider's finish, a passkey set up at a
     sign-in) answers with this body, so the page goes on with a session its cookie holds. Call it when the stand-in
     answers, not before the page loads: a cookie set earlier would be in the browser before the page's own sign-in."""
-    r = page.request.post("/auth/login", headers={"X-Requested-With": "XMLHttpRequest"},
+    r = page.request.post("/auth/login", headers={"X-DV-Client": "page"},
                           data={"username": user["_username"], "password": user["_password"]})
     assert r.ok, r.text()
     body = r.json()

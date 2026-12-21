@@ -466,7 +466,7 @@ def _cors_policy(configured: str, environment: str):
 
 
 # Add CORS middleware. The web app's session cookie is SameSite=Strict, and a request it authenticates that changes
-# something must carry X-Requested-With, which a page of another origin can send only after a preflight that this
+# something must carry X-DV-Client, which a page of another origin can send only after a preflight that this
 # allow-list answers (app/core/session_cookie.py). Don't bake a dev origin into a production image (_cors_policy
 # above).
 _cors_origins, _cors_credentials = _cors_policy(os.getenv('CORS_ALLOW_ORIGINS', ''), settings.environment)
