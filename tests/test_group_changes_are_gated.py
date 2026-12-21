@@ -1,0 +1,138 @@
+"""Editing and deleting a group ask for the step-up that changing its members asks for, and a group the
+second-factor requirement names is not deleted while it is named. Offline.
+
+A group decides what its members are held to (a second factor, a temporary credential for SFTP) and what they reach.
+Adding and removing a member ask for the admin.user.manage step-up; deleting the group removes every membership at
+once, so it asks for the same, and so does editing it. A member of a group that must use a second factor is held to
+one through the group: deleting the group would lift that from all its members with nothing said, so the delete is
+refused until an administrator has taken the group out of the requirement.
+"""
+import uuid
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException
+
+from _async_run import run_coroutine
+from _bare_api_env import set_bare_api_env
+
+set_bare_api_env()
+
+from app.api import api_server as api  # noqa: E402
+
+pytestmark = pytest.mark.unit
+
+
+class _Asked(Exception):
+    """Raised by the stand-in step-up: the route asked for it."""
+
+
+class _Db:
+    """A session that holds one group and records what is done to it. Read before the step-up, it fails the test."""
+
+    def __init__(self, group, seen):
+        self.group, self.seen, self.deleted, self.commits = group, seen, [], 0
+
+    def query(self, *what):
+        assert ("step_up", "admin.user.manage") in self.seen, "the database was read before the step-up was asked"
+        return self
+
+    def filter(self, *a, **k):
+        return self
+
+    def first(self):
+        return self.group
+
+    def delete(self, row):
+        self.deleted.append(row)
+
+    def commit(self):
+        self.commits += 1
+
+
+def _caller():
+    return SimpleNamespace(id=uuid.uuid4(), username="alice", role=api.RoleEnum.ADMIN)
+
+
+def _group(gid):
+    return SimpleNamespace(id=gid, name="Finance", children=[], parent_id=None)
+
+
+class _Seen(list):
+    """What the route asked for, in order; `refuses` says whether the stand-in step-up stops the route there."""
+    refuses = True
+
+
+@pytest.fixture
+def step_up(monkeypatch):
+    seen = _Seen()
+
+    def asked(db, user, request, action):
+        seen.append(("step_up", action))
+        if seen.refuses:
+            raise _Asked()
+
+    monkeypatch.setattr(api, "_enforce_step_up", asked)
+    return seen
+
+
+def _delete(db, gid):
+    return run_coroutine(api.delete_group(group_id=gid, current_user=_caller(), db=db,
+                                          request=SimpleNamespace(headers={})))
+
+
+def test_deleting_a_group_asks_for_the_step_up_first(step_up):
+    gid = uuid.uuid4()
+    db = _Db(_group(gid), step_up)
+    with pytest.raises(_Asked):
+        _delete(db, gid)
+    assert step_up == [("step_up", "admin.user.manage")] and db.deleted == [] and db.commits == 0
+
+
+def test_editing_a_group_asks_for_the_step_up_first(step_up):
+    gid = uuid.uuid4()
+    db = _Db(_group(gid), step_up)
+    with pytest.raises(_Asked):
+        run_coroutine(api.update_group(group_id=gid, payload=api.GroupUpdate(name="Treasury"), current_user=_caller(),
+                                       db=db, request=SimpleNamespace(headers={})))
+    assert step_up == [("step_up", "admin.user.manage")] and db.commits == 0 and db.group.name == "Finance"
+
+
+def test_both_routes_are_registered_with_the_step_up_and_a_request_to_read_it_from():
+    from fastapi.routing import APIRoute
+    import inspect
+    routes = {(m, r.path): r for r in api.app.routes if isinstance(r, APIRoute) for m in r.methods}
+    for method in ("PATCH", "DELETE"):
+        endpoint = routes[(method, "/groups/{group_id}")].endpoint
+        assert "request" in inspect.signature(endpoint).parameters, method
+        assert endpoint.__wrapped__ is not None, method           # the step-up's wrapper is around the route
+    assert "admin.user.manage" in api.GUARDED_STEP_UP_ACTIONS
+
+
+def test_a_group_the_second_factor_requirement_names_is_not_deleted(monkeypatch, step_up):
+    step_up.refuses = False                                      # the administrator passed the step-up
+    gid = uuid.uuid4()
+    db = _Db(_group(gid), step_up)
+    monkeypatch.setattr(api, "_global_settings_blob",
+                        lambda _db: {"mfa_mode": "optional", "mfa_required_group_ids": [str(uuid.uuid4()), str(gid)]})
+    with pytest.raises(HTTPException) as refused:
+        _delete(db, gid)
+    assert refused.value.status_code == 409 and refused.value.detail == api.GROUP_HOLDS_SECOND_FACTOR
+    assert "second factor" in refused.value.detail and db.deleted == [] and db.commits == 0
+
+
+def test_a_group_no_requirement_names_is_deleted_after_the_step_up(monkeypatch, step_up):
+    step_up.refuses = False
+    gid = uuid.uuid4()
+    group = _group(gid)
+    db = _Db(group, step_up)
+    recorded = []
+    monkeypatch.setattr(api, "_global_settings_blob",
+                        lambda _db: {"mfa_required_group_ids": [str(uuid.uuid4())]})
+    from app.services import sso_group_mappings
+    monkeypatch.setattr(sso_group_mappings, "naming", lambda _db, _gid: 0)
+    monkeypatch.setattr(api, "_audit_change", lambda *a, **k: recorded.append(a[2]))
+    out = _delete(db, gid)
+    assert out["message"] == "Group 'Finance' deleted"
+    assert db.deleted == [group] and db.commits == 1 and recorded == ["group_deleted"]
+    assert step_up == [("step_up", "admin.user.manage")]

@@ -16870,13 +16870,16 @@ async def get_group(
 
 
 @app.patch("/groups/{group_id}", response_model=GroupResponse)
+@require_step_up("admin.user.manage")
 async def update_group(
     group_id: uuid.UUID,
     payload: GroupUpdate,
     current_user: User = Depends(require_interactive_admin),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    request: Request = None,
 ):
-    """Rename / re-describe / re-color / re-parent a group (admin only)."""
+    """Rename / re-describe / re-color / re-parent a group (admin only). Under the step-up that changing its
+    members asks for: a group is what its members are held to and what they reach."""
     group = db.query(Group).filter(Group.id == group_id).first()
     if not group:
         raise HTTPException(status_code=404, detail="Group not found")
@@ -16916,17 +16919,32 @@ async def update_group(
     return out
 
 
+GROUP_HOLDS_SECOND_FACTOR = ("The members of this group must use a second factor because they are in it. Take the "
+                             "group out of that requirement in the second-factor settings first, then delete it.")
+
+
 @app.delete("/groups/{group_id}")
+@require_step_up("admin.user.manage")
 async def delete_group(
     group_id: uuid.UUID,
     current_user: User = Depends(require_interactive_admin),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """Delete a group. Children are reparented to this group's parent so the
-    tree stays connected; memberships cascade away via the FK."""
+    tree stays connected; memberships cascade away via the FK.
+
+    Deleting a group removes every membership of it at once, and what the members reached through it: it asks for
+    the step-up that removing one member asks for. A group the second-factor requirement names is not deleted
+    while it is named: its members are held to a second factor through it, and the delete would lift that from
+    all of them with nothing said (409)."""
     group = db.query(Group).filter(Group.id == group_id).first()
     if not group:
         raise HTTPException(status_code=404, detail="Group not found")
+    from app.core import second_factor_policy as _second_factor_policy
+    named = _second_factor_policy.effective_policy(_global_settings_blob(db))["mfa_required_group_ids"]
+    if str(group.id) in named:
+        raise HTTPException(status_code=409, detail=GROUP_HOLDS_SECOND_FACTOR)
     children = list(group.children)
     for child in children:
         child.parent_id = group.parent_id
