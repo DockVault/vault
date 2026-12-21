@@ -46,14 +46,17 @@ import os
 import ssl
 import struct
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
 
 DEFAULT_CERT = os.path.join("certs", "cert.pem")
 # The run's own record of the authenticator the administration set up: the account, its secret, and the last time
-# step a code was given for (the vault refuses a code of a step it has seen used).
-AUTHENTICATOR = os.environ.get("MATRIX_AUTHENTICATOR", "/tmp/matrix-authenticator.json")
+# step a code was given for (the vault refuses a code of a step it has seen used). In the runner's own folder for the
+# job, which it empties; outside a job, in the machine's folder for temporary files.
+AUTHENTICATOR = os.environ.get("MATRIX_AUTHENTICATOR") or os.path.join(
+    os.environ.get("RUNNER_TEMP") or tempfile.gettempdir(), "matrix-authenticator.json")
 
 
 def build_context(cert_path):
@@ -98,8 +101,11 @@ def _written_down():
 
 
 def _write_down(user, secret, step):
-    fd = os.open(AUTHENTICATOR, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    fd = os.open(AUTHENTICATOR, os.O_WRONLY | os.O_CREAT, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as held:
+        # The mode above is a new file's only: one already there keeps its own until it is set, before the secret.
+        os.chmod(AUTHENTICATOR, 0o600)
+        held.truncate(0)
         json.dump({"user": user, "secret": secret, "last_step": step}, held)
 
 
