@@ -78,6 +78,14 @@ def _listed(path):
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
+@pytest.fixture(autouse=True)
+def _the_session_administrator_is_put_back(monkeypatch):
+    """A run started in this process (pytester's runpytest_inprocess) signs its administrator in through this
+    process's conftest, which writes it down as the suite's (_OPEN_UPLOADS["administrator"]): it is put back after
+    each test, so a stand-in never reaches a later test."""
+    monkeypatch.setitem(conftest._OPEN_UPLOADS, "administrator", conftest._OPEN_UPLOADS["administrator"])
+
+
 @pytest.fixture
 def record(tmp_path, monkeypatch):
     """This process's record, kept under ``tmp_path``."""

@@ -974,6 +974,7 @@ def test_a_browsers_sign_in_at_the_administration_sets_the_authenticator_up_and_
     for nothing the suite holds reaches it as it came."""
     monkeypatch.setattr(conftest, "ADMIN_SURFACE_URL", "http://admin.test:8611")
     monkeypatch.setattr(conftest, "_AUTHENTICATORS", {})
+    monkeypatch.setitem(conftest._OPEN_UPLOADS, "administrator", None)      # no suite administrator signed in here
     kept_up, given_back, windows = [], [], iter(range(99))
     monkeypatch.setattr(conftest, "code_entries", lambda: next(windows))
     monkeypatch.setattr(conftest, "_give_back_the_one_new", lambda now, before: given_back.append((before, now)))
