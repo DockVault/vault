@@ -97,7 +97,8 @@ version, on `linux/amd64` and `linux/arm64`. It fails on every Critical finding 
 finding that has a fixed version, since a newer build of the same image can carry the fix; a High
 finding with no fixed version is reported and passes. `security/pinned-images-allowlist.json` lets
 findings in one image pass for at most 90 days, each entry with its reason. An entry names either one
-finding (`id`), or one package inside one file of the image (`package` and `path`, together), for the
+finding (`id`), in one package of the image when it names that too (`id` and `package`, so the same finding in
+another package still fails), or one package inside one file of the image (`package` and `path`, together), for the
 Go standard library built into one binary, which is one package with many findings. That second kind
 covers a finding of the package only when every file Grype names for it (`artifact.locations[].path`
 in its report) is that path, so the same library in another binary, or a finding Grype names no file

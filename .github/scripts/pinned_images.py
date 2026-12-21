@@ -12,8 +12,9 @@ image with the scanner the release scan uses (grype), on linux/amd64 and linux/a
 - a High finding with no fixed version is reported and passes: there is no build to move to;
 - an entry of the allow-list (security/pinned-images-allowlist.json) lets one finding in one image
   pass until the day it ends, at most 90 days after it was added; an ended entry fails, used or not.
-  An entry names either the finding (`id`), or one package inside one file of the image (`package` and
-  `path`, both together): the Go standard library built into one binary, for example, is one package with
+  An entry names either the finding (`id`), in one package of the image when it names that too (`id` and
+  `package`), or one package inside one file of the image (`package` and `path`, both together): the Go
+  standard library built into one binary, for example, is one package with
   many findings. Such an entry covers a finding of that package only when every file the scanner names
   for it (artifact.locations[].path in its report) is that path, so the same library in another binary,
   or a finding whose report names no file, still fails.
@@ -78,8 +79,9 @@ _PINNED = re.compile(r"^(?P<repo>[a-z0-9]+(?:[._/-][a-z0-9]+)*)(?::(?P<tag>[A-Za
 _FINDING_ID = re.compile(r"^(?:CVE-\d{4}-\d{4,}|GHSA(?:-[23456789cfghjmpqrvwx]{4}){3})$")
 #: A package as the scanner names it (stdlib, busybox, golang.org/x/sys): no wildcard, no space.
 _PACKAGE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+/:@-]*$")
-_ID_KEYS = frozenset({"image", "id", "reason", "added", "expires"})
-_FILE_KEYS = frozenset({"image", "package", "path", "reason", "added", "expires"})
+_COMMON_KEYS = frozenset({"image", "reason", "added", "expires"})
+#: What an entry may name: one finding, one finding in one package, or one package inside one file.
+_NAMED = (frozenset({"id"}), frozenset({"id", "package"}), frozenset({"package", "path"}))
 _SEVERITY_ORDER = {"Critical": 0, "High": 1, "Unknown": 2}
 _COUNTED = ("Critical", "High")
 
@@ -125,7 +127,8 @@ class Finding:
 
 @dataclass(frozen=True)
 class Entry:
-    """An allow-list entry: one finding (`id`), or one package inside one file (`package` and `path`)."""
+    """An allow-list entry: one finding (`id`), one finding in one package (`id` and `package`), or one package
+    inside one file (`package` and `path`)."""
     image: str
     id: str | None
     reason: str
@@ -136,8 +139,11 @@ class Entry:
 
     @property
     def what(self) -> str:
-        """What the entry names, as the summary says it: the finding, or the package and the file."""
-        return self.id if self.id is not None else f"{self.package} at {self.path}"
+        """What the entry names, as the summary says it: the finding, with its package where the entry names one,
+        or the package and the file."""
+        if self.id is None:
+            return f"{self.package} at {self.path}"
+        return self.id if self.package is None else f"{self.id} in {self.package}"
 
 
 @dataclass
@@ -240,10 +246,9 @@ def load_allowlist(path: Path | str, today: datetime.date | None = None) -> list
         if not isinstance(raw, dict):
             raise AllowlistError(f"{what}: an entry must be an object")
         named = {"id", "package", "path"} & set(raw)
-        if named not in ({"id"}, {"package", "path"}):
-            raise AllowlistError(f"{what}: name either an id, or a package and a path, not both and not one of "
-                                 "the pair alone")
-        keys = _ID_KEYS if "id" in named else _FILE_KEYS
+        if named not in _NAMED:
+            raise AllowlistError(f"{what}: name either an id (with its package, or alone), or a package and a path")
+        keys = _COMMON_KEYS | named
         if set(raw) != keys:
             raise AllowlistError(f"{what}: the keys must be exactly {sorted(keys)}")
         image, reason = raw["image"], raw["reason"]
@@ -256,6 +261,7 @@ def load_allowlist(path: Path | str, today: datetime.date | None = None) -> list
             if not isinstance(package, str) or not _PACKAGE.match(package):
                 raise AllowlistError(f"{what}: package must be one package name as the scanner reports it (for "
                                      f"example stdlib), not {package!r}")
+        if "path" in named:
             if (not isinstance(file, str) or not file.startswith("/") or file.endswith("/")
                     or posixpath.normpath(file) != file or re.search(r"[\s*?\[\]]", file)):
                 raise AllowlistError(f"{what}: path must be one file of the image, named in full from / (for "
@@ -288,7 +294,7 @@ def _covers(entry: Entry, finding: Finding) -> bool:
     if entry.image != finding.image:
         return False
     if entry.id is not None:
-        return entry.id in {finding.id, *finding.aliases}
+        return entry.id in {finding.id, *finding.aliases} and entry.package in (None, finding.package)
     # One package inside one file: every file the scanner names for the finding is that file. A finding
     # it names no file for, or one it also found in another file, is not the one reviewed.
     return (entry.package == finding.package and bool(finding.locations)
@@ -303,7 +309,7 @@ def _covering(finding: Finding, entries: Sequence[Entry]) -> Entry | None:
 
 
 def _allowed_by(entry: Entry) -> str:
-    if entry.id is not None:
+    if entry.id is not None and entry.package is None:
         return f"allowed until {entry.expires} by the allow-list"
     return f"allowed until {entry.expires} by the allow-list entry for {entry.what}"
 

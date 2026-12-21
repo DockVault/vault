@@ -64,9 +64,9 @@ def _gosu_finding(severity="Critical", vid="CVE-2025-68121", platform="linux/amd
 
 
 def _entry(image="redis", vid="CVE-2026-1000", added="2026-12-13", expires="2027-01-12",
-           reason="No build with the fix exists yet; the port is not published."):
+           reason="No build with the fix exists yet; the port is not published.", package=None):
     return pi.Entry(image=image, id=vid, reason=reason, added=datetime.date.fromisoformat(added),
-                    expires=datetime.date.fromisoformat(expires))
+                    expires=datetime.date.fromisoformat(expires), package=package)
 
 
 def _file_entry(image="postgres", package="stdlib", path=GOSU, added="2026-12-13", expires="2027-03-12",
@@ -437,6 +437,21 @@ def test_an_id_entry_still_matches_by_id_wherever_the_finding_is():
     assert not pi.decide([finding], [_entry(image="postgres", vid="CVE-2025-68121")], DAY).failed
 
 
+def test_an_entry_that_names_the_findings_package_covers_it_there_and_in_no_other():
+    entry = _entry(package="krb5-libs", vid="CVE-2026-155441")
+    here = _finding("Critical", vid="CVE-2026-155441", package="krb5-libs")
+    decision = pi.decide([here], [entry], DAY)
+    assert not decision.failed and decision.allowed == [entry]
+    assert decision.rows[0].verdict == (
+        "allowed until 2027-01-12 by the allow-list entry for CVE-2026-155441 in krb5-libs")
+    for other in ("krb5-server", "krb5", "krb5-libs-extra"):
+        assert pi.decide([dataclass_replace(here, package=other)], [entry], DAY).failed, other
+    assert pi.decide([dataclass_replace(here, id="CVE-2026-155442")], [entry], DAY).failed
+    by_alias = dataclass_replace(here, id="GHSA-aaaa-bbbb-cccc", aliases=("CVE-2026-155441",))
+    assert not pi.decide([by_alias], [entry], DAY).failed
+    assert pi.decide([dataclass_replace(by_alias, package="krb5")], [entry], DAY).failed
+
+
 # --------------------------------------------------------------------------- the allow-list file
 
 @pytest.mark.parametrize("change, words", [
@@ -493,12 +508,30 @@ def test_a_package_and_path_entry_is_read(tmp_path):
     assert (by_id.id, by_id.package, by_id.path, by_id.what) == ("CVE-2026-1000", None, None, "CVE-2026-1000")
 
 
+def test_an_entry_of_a_finding_in_one_package_is_read(tmp_path):
+    raw = {"image": "redis", "id": "CVE-2026-1000", "package": "krb5-libs", "reason": "A reason.",
+           "added": "2026-12-13", "expires": "2027-01-12"}
+    (entry,) = pi.load_allowlist(_allowlist(tmp_path, [raw]))
+    assert (entry.id, entry.package, entry.path, entry.what) == (
+        "CVE-2026-1000", "krb5-libs", None, "CVE-2026-1000 in krb5-libs")
+    for wrong in ("*", "krb5*", "", ["krb5-libs"]):
+        with pytest.raises(pi.AllowlistError, match="package must be one package name"):
+            pi.load_allowlist(_allowlist(tmp_path, [dict(raw, package=wrong)]))
+    with pytest.raises(pi.AllowlistError, match="twice"):
+        pi.load_allowlist(_allowlist(tmp_path, [raw, dict(raw)]))
+    # The same finding reviewed in two packages is two entries.
+    assert len(pi.load_allowlist(_allowlist(tmp_path, [raw, dict(raw, package="krb5-server")]))) == 2
+
+
+_WHAT = r"either an id \(with its package, or alone\), or a package and a path"
+
+
 @pytest.mark.parametrize("change, words", [
-    ({"id": "CVE-2026-1000"}, "either an id, or a package and a path"),
-    ({"path": None}, "either an id, or a package and a path"),
-    ({"package": None}, "either an id, or a package and a path"),
-    ({"package": None, "path": None}, "either an id, or a package and a path"),
-    ({"package": None, "id": "CVE-2026-1000"}, "either an id, or a package and a path"),
+    ({"id": "CVE-2026-1000"}, _WHAT),
+    ({"path": None}, _WHAT),
+    ({"package": None}, _WHAT),
+    ({"package": None, "path": None}, _WHAT),
+    ({"package": None, "id": "CVE-2026-1000"}, _WHAT),
     ({"package": ""}, "package must be one package name"),
     ({"package": "*"}, "package must be one package name"),
     ({"package": "std*"}, "package must be one package name"),
@@ -521,7 +554,7 @@ def test_a_package_and_path_entry_is_read(tmp_path):
     ({"added": "13/12/2026"}, "is not a date"),
 ])
 def test_a_package_and_path_entry_that_is_not_narrow_dated_and_explained_is_refused(tmp_path, change, words):
-    """Exactly one of `id`, or `package` and `path` together; the path is one file, named in full."""
+    """`id` (with its package, or alone), or `package` and `path` together; the path is one file, named in full."""
     entry = dict(_FILE_ENTRY)
     for key, value in change.items():
         if value is None:
@@ -556,17 +589,39 @@ def test_the_same_package_and_path_twice_in_the_allow_list_is_refused(tmp_path):
     assert len(pi.load_allowlist(_allowlist(tmp_path, [_FILE_ENTRY, other_image, other_path]))) == 3
 
 
-# At most 10 entries, raised to 35 for the call relay's reviewed entries (24, one for each finding in coturn's
-# newest Alpine build): back to 10 once the relay's pin moves to a build with the fixes.
-ALLOW_LIST_CAP = 35
+# At most 10 entries, and 25 more for the call relay alone while it is pinned to the build they were reviewed for
+# (one for each finding in coturn's 4.19.2 Alpine build): once its pin moves, 10 for everything again.
+ALLOW_LIST_CAP = 10
+RELAY_CAP = 25
+RELAY_REVIEWED_DIGEST = "974824bdefa8759b7aa4508daf5066fdd9f5411e925055b6132fb2904aecca01"
+
+
+def _over_the_cap(entries, pins):
+    """What is wrong with the length of the list, for the images as they are pinned; None when it is short."""
+    relay = [e for e in entries if e.image == "coturn/coturn"]
+    if not any(p.repository == "coturn/coturn" and p.digest == RELAY_REVIEWED_DIGEST for p in pins):
+        return f"{len(entries)} entries" if len(entries) > ALLOW_LIST_CAP else None
+    if len(relay) > RELAY_CAP or len(entries) - len(relay) > ALLOW_LIST_CAP:
+        return f"{len(relay)} for the relay, {len(entries) - len(relay)} others"
+    return None
+
+
+def test_the_relays_longer_list_ends_with_the_build_it_was_reviewed_for():
+    entries = pi.load_allowlist(_ALLOWLIST)
+    pins = pi.read_pins(sorted((ROOT / "deploy").glob("*.yml")))
+    assert _over_the_cap(entries, pins) is None
+    moved = [dataclass_replace(p, digest="f" * 64) if p.repository == "coturn/coturn" else p for p in pins]
+    assert _over_the_cap([_entry()] * 11, moved) and not _over_the_cap([_entry()] * 10, moved)
+    assert _over_the_cap([_entry()] * 11, pins) and _over_the_cap([_entry(image="coturn/coturn")] * 26, pins)
 
 
 def test_the_committed_allow_list_is_short_narrow_and_names_pinned_images():
-    """The list stays short (ALLOW_LIST_CAP: 10, raised to 35 for the call relay's reviewed entries until its pin
-    moves), names only pinned images, and each entry ends within 90 days and says why."""
+    """The list stays short (_over_the_cap), names only pinned images, and each entry ends within 90 days and says
+    why."""
     entries = pi.load_allowlist(_ALLOWLIST)
-    pinned = {p.repository for p in pi.read_pins(sorted((ROOT / "deploy").glob("*.yml")))}
-    assert len(entries) <= ALLOW_LIST_CAP
+    pins = pi.read_pins(sorted((ROOT / "deploy").glob("*.yml")))
+    pinned = {p.repository for p in pins}
+    assert _over_the_cap(entries, pins) is None
     for entry in entries:
         assert entry.image in pinned, entry
         assert (entry.expires - entry.added).days <= 90, entry
