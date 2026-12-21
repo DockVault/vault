@@ -55,17 +55,26 @@ def proposed(admin):
         r = ada_c.post("/compliance/auditor-grants", json={"user_id": uma["id"]},
                        headers=compliance_receipt(ada_c, "compliance.grant.propose", ada["_password"], ada_codes))
         assert r.status_code == 201, r.text
+        held = {"grant": r.json()["id"], "uma": uma, "uma_c": uma_c, "admins": admins,
+                "suites": admin._credentials[0], "set_aside": ""}
         try:
-            yield {"grant": r.json()["id"], "uma": uma, "uma_c": uma_c, "admins": admins}
+            yield held
         finally:
+            if held["set_aside"]:
+                psql(f"UPDATE second_factor_enrollments SET status = 'active' WHERE id = '{held['set_aside']}'")
             psql(f"DELETE FROM compliance_cases WHERE auditor_id = '{uma['id']}'")
             forget_grants(uma["id"], ada["id"], admins["bob"][0]["id"])
             admin.delete_user(uma["id"])
 
 
 def _no_independent_administrator(p):
-    """bob's authenticator removed: the approval asks for its code, so bob cannot approve, and nobody can."""
+    """bob's authenticator removed: the approval asks for its code, so bob cannot approve, and nobody can. Where the
+    administration has every administrator it admits set one up (served on demand), the suite's own administrator
+    holds one too: it is set aside (not active) until the test ends, when the fixture puts it back as it was."""
     psql(f"DELETE FROM second_factor_enrollments WHERE user_id = '{p['admins']['bob'][0]['id']}'")
+    out = psql(f"UPDATE second_factor_enrollments SET status = 'unconfirmed' WHERE status = 'active' AND method = "
+               f"'totp' AND user_id = (SELECT id FROM users WHERE username = '{p['suites']}') RETURNING id")
+    p["set_aside"] = next((line for line in out.splitlines() if not line.startswith("UPDATE")), "")
 
 
 def test_the_host_approves_a_right_only_when_no_administrator_can(admin, proposed):

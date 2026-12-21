@@ -1099,9 +1099,12 @@ def forget_requests_made(user_id, before=()):
     that are not among ``before`` (requests_made_entries() as the suite began) are taken out: the test asks for
     nothing while the suite makes a person, so the requests of the test's own stay counted."""
     new = requests_made_entries(user_id) - set(before)
+    by_key = {}
     for entry in sorted(new):
         key, member = entry.split(" ", 1)
-        done = subprocess.run(["docker", "exec", REDIS_CONTAINER, "redis-cli", "zrem", key, member],
+        by_key.setdefault(key, []).append(member)
+    for key, members in by_key.items():         # one command a window: a person made costs a few, not one an entry
+        done = subprocess.run(["docker", "exec", REDIS_CONTAINER, "redis-cli", "zrem", key, *members],
                               capture_output=True, text=True, timeout=30)
         assert done.returncode == 0, f"the requests {user_id} made were not forgotten: {done.stderr[-300:]}"
 
@@ -1277,11 +1280,32 @@ PEOPLE_AND_ADMINISTRATION_IN_ONE_TEST = ("ADMIN_SURFACE=on_demand: the test open
 HAS_SIGNED_IN = ("DEPLOYMENT_PROFILE=personal: a person arrives by a host invitation and the suite signs them in "
                  "to make them a contact of the people they share with, so no account the test makes has never "
                  "signed in, the case the test reads")
+ADMINISTRATOR_HOLDS_AN_AUTHENTICATOR = ("ADMIN_SURFACE=on_demand: a compliance step is asked at the administration "
+                                       "alone, which has every account it admits set up an authenticator and keep "
+                                       "it (admin_run.must_keep_its_authenticator), so no account that reaches one "
+                                       "holds none, the case the test reads")
+NO_SFTP_PROCESS = ("DEPLOYMENT_PROFILE=personal: SFTP is off, so the stack runs no SFTP process for the test to start "
+                   "another of")
+ADMINISTRATORS_KEEP_AN_AUTHENTICATOR = ("ADMIN_SURFACE=on_demand: every administrator sets an authenticator up at its "
+                                       "first sign-in to the administration and may not reset its own (409, "
+                                       "admin_run.must_keep_its_authenticator), so the suite's administrator holds "
+                                       "one too: an administrator whose passkey is its only second factor, or the "
+                                       "only enrolled administrator resetting its own, the case the test reads, "
+                                       "does not arise")
 
 PERSONAL_SKIPS = {
     "tests/test_api_calls.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_api_group_calls.py": CALLS_AND_ROOMS_PINNED,
+    "tests/test_api_passkeys_live.py::test_an_administrators_passkey_leads_to_the_password_step":
+        ADMINISTRATORS_KEEP_AN_AUTHENTICATOR,
     "tests/test_api_rooms.py": CALLS_AND_ROOMS_PINNED,
+    "tests/test_api_second_factor_forced_enroll.py::test_admin_cannot_reset_own_factor_as_last_enrolled_admin_when_"
+    "required": ADMINISTRATORS_KEEP_AN_AUTHENTICATOR,
+    "tests/test_compliance_step_up_live.py::test_an_account_without_totp_is_told_to_enroll":
+        ADMINISTRATOR_HOLDS_AN_AUTHENTICATOR,
+    "tests/test_data_requirements_live.py::test_the_sftp_process_refuses_to_start_too": NO_SFTP_PROCESS,
+    "tests/test_email_triggers.py::test_invitation_email_sent_on_mint_carries_the_link": INVITATIONS_FROM_HOST,
+    "tests/test_email_triggers.py::test_temp_credential_issued_delivered_to_owner": NO_TEMPORARY_CREDENTIALS,
     "tests/test_ui_call_quality.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_call_quality_pages.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_calls.py": CALLS_AND_ROOMS_PINNED,
@@ -1379,6 +1403,7 @@ PERSONAL_SKIPS = {
     "tests/test_receiver_retention.py::test_the_details_dialog_changes_the_retention": LINK_DAYS_PINNED,
     "tests/test_api_chat.py::test_an_account_with_other_vaults_is_still_refused_naming_only_those":
         VAULTS_GO_WITH_THE_ACCOUNT,
+    "tests/test_ui_temp_passcode_mint.py": NO_TEMPORARY_CREDENTIALS,
     "tests/test_ui_upload_links.py::test_receivers_toggle_and_cap_persist": RECEIVER_CAP_PINNED,
     "tests/test_api_dashboard.py::test_active_connections_forbidden_for_non_admin": NOT_SERVED_HERE,
     "tests/test_api_dashboard.py::test_security_metrics_forbidden_for_non_admin": NOT_SERVED_HERE,
@@ -1995,10 +2020,6 @@ PERSONAL_SKIPS = {
     "tests/test_ui_temp_cred_modal.py::test_missing_vault_password_keeps_modal_open_with_inline_error":
         NO_TEMPORARY_CREDENTIALS,
     "tests/test_ui_temp_creds_sections.py": NO_TEMPORARY_CREDENTIALS,
-    "tests/test_ui_temp_passcode_mint.py::test_generated_passcode_shown_once": NO_TEMPORARY_CREDENTIALS,
-    "tests/test_ui_temp_passcode_mint.py::test_mixed_selection_omits_zk_from_passcode_payload":
-        NO_TEMPORARY_CREDENTIALS,
-    "tests/test_ui_temp_passcode_mint.py::test_same_for_all_shares_one_secret": NO_TEMPORARY_CREDENTIALS,
     "tests/test_ui_user_pages_write_no_refusals.py::test_a_users_pages_and_vault_tabs_write_no_refused_administrator_"
     "action": NO_DEPARTMENT_ACCESS,
     "tests/test_ui_user_pages_write_no_refusals.py::test_a_users_own_probe_of_an_administrator_route_is_still_recorded_"
@@ -2007,6 +2028,7 @@ PERSONAL_SKIPS = {
         NO_TEMPORARY_CREDENTIALS,
     "tests/test_ui_vault_card_counts.py::test_the_card_counts_the_members_and_says_member_for_one":
         NO_DEPARTMENT_ACCESS,
+    "tests/test_ui_vault_size.py::test_settings_quota_display_is_honest": LIMITS_FROM_HOST,
     "tests/test_ui_vault_size_hint.py::test_scoped_temp_credential_is_never_promised_later": NO_TEMPORARY_CREDENTIALS,
     "tests/test_ui_view_only_preview.py::test_the_recipient_previews_in_the_browser_and_cannot_download":
         NO_SHARE_BY_LINK,
@@ -2121,6 +2143,7 @@ ADMINISTRATION_PAGES = {
     "tests/test_ui_admin_nav_role_switch.py": "the administrators' sidebar items",
     "tests/test_ui_case_chats.py": "Compliance, a case of chats",
     "tests/test_ui_case_export_download.py": "Compliance, a case export",
+    "tests/test_ui_chat.py::test_an_administrator_has_a_chat_tab_in_settings": "Settings, Chat",
     "tests/test_ui_compliance.py": "Compliance",
     "tests/test_ui_compliance_sign_out.py": "Compliance",
     "tests/test_ui_compliance_step_ups.py": "Compliance",

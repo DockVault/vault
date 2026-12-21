@@ -21,6 +21,9 @@ from conftest import ApiClient, personal, unique
 pytestmark = pytest.mark.integration
 
 PEOPLE, FILES, CHUNKS, CHUNK = 6, 5, 4, 256 * 1024
+# A personal vault is its owner's alone, so there the six are one account on six devices, and an account may have 25
+# uploads open at once (POST /uploads answers 429 past that): four files a device, 24 at once.
+OWN_DEVICE_FILES = 4
 PASSWORD = "Vault-Pass-2026!"
 RETRIES, WAIT_MOST = 4, 15                          # static/js/app.js, _fetchWhenFree
 
@@ -61,7 +64,8 @@ def six(admin, request):
 def test_six_people_upload_into_one_vault_with_a_password_at_once(admin, six):
     vault, clients = six
     root, opened = f"/vaults/{vault['id']}", {"X-Vault-Password": PASSWORD}
-    seen, failed, sent, begin = Counter(), [], {}, threading.Barrier(PEOPLE * FILES)
+    files = OWN_DEVICE_FILES if personal() else FILES
+    seen, failed, sent, begin = Counter(), [], {}, threading.Barrier(PEOPLE * files)
 
     def upload(client, name):
         body = hashlib.sha256(name.encode()).digest() * (CHUNK * CHUNKS // 32)
@@ -85,7 +89,7 @@ def test_six_people_upload_into_one_vault_with_a_password_at_once(admin, six):
             failed.append((name, repr(why)[:300]))
 
     threads = [threading.Thread(target=upload, args=(client, f"{unique('six')}-{n}.bin"))
-               for client in clients for n in range(FILES)]
+               for client in clients for n in range(files)]
     started = time.monotonic()
     for thread in threads:
         thread.start()

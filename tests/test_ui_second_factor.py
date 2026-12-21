@@ -106,6 +106,9 @@ def test_gated_action_triggers_step_up_modal_then_retries(page: Page, admin):
     c = admin.clone_anonymous()
     c.login(u["_username"], u["_password"])
     _secret, codes = enroll_totp(u, c)
+    # The person's main vault first: where a person's one vault is taken as it (DEPLOYMENT_PROFILE=personal), the
+    # vault made next would be, and a main vault is not deleted.
+    assert c.get("/vaults/default").status_code == 200
     vid = c.create_vault()["id"]
     set_action_require_otp(admin, "vault.delete", True)
     try:

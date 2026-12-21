@@ -277,4 +277,4 @@ def new_folder_through_the_page(page: Page, client, vault_id, name):
         prompt.locator("#confirm-modal-confirm-btn").click()
     assert made.value.status in (200, 201), made.value.status
     items = client.get(f"/vaults/{vault_id}/files").json()["items"]
-    assert [it["name"] for it in items if it["type"] == "folder"] == [name], items
+    assert [it["name"] for it in items if it["type"] == "folder" and not it.get("system_role")] == [name], items

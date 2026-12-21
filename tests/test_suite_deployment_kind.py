@@ -337,6 +337,15 @@ def test_the_requests_a_person_made_as_the_suite_made_them_are_forgotten_contact
         "rate_limit:api:auth:user:u-2": ["other"], "sf_step_up:web:u-1": ["s1"]}
 
 
+def test_the_requests_a_person_made_are_forgotten_with_one_command_a_window(monkeypatch):
+    windows = {"rate_limit:api:default:user:u-1": ["r1", "r2", "r3"], "contact_request_hour:u-1": ["h1", "h2"]}
+    ran = _windows(monkeypatch, windows)
+    conftest.forget_requests_made("u-1")
+    assert windows == {"rate_limit:api:default:user:u-1": [], "contact_request_hour:u-1": []}
+    assert sorted(args[args.index("zrem") + 1:] for args in ran if "zrem" in args) == [
+        ["contact_request_hour:u-1", "h1", "h2"], ["rate_limit:api:default:user:u-1", "r1", "r2", "r3"]]
+
+
 def test_the_requests_an_earlier_person_made_in_the_test_stay_counted(monkeypatch):
     windows = {"rate_limit:api:default:user:u-1": ["test-1"], "contact_request_hour:u-1": ["test-2"]}
     _windows(monkeypatch, windows)
@@ -374,8 +383,10 @@ def _windows(monkeypatch, windows):
     def run(args, **kw):
         ran.append(args)
         if "zrem" in args:
-            windows[args[-2]].remove(args[-1])
-            return conftest.subprocess.CompletedProcess(args, 0, "1\n", "")
+            key, *members = args[args.index("zrem") + 1:]
+            for member in members:
+                windows[key].remove(member)
+            return conftest.subprocess.CompletedProcess(args, 0, f"{len(members)}\n", "")
         patterns = re.findall(r"--pattern '([^']+)'", args[-1])
         listed = "".join(f"{key} {member}\n" for key, members in windows.items() for member in members
                          if any(fnmatch.fnmatchcase(key, pattern) for pattern in patterns))
