@@ -286,8 +286,9 @@ def _on_the_administration_limits_are_left_to_the_host(page, manager, name, totp
     expect(page.locator("#login-screen")).to_be_visible(timeout=15000)
     page.fill("#username", manager["_username"])
     page.fill("#password", manager["_password"])
-    # The page's own set-up is what is tested: its sign-in goes to the vault as it is, not through the suite's
-    # (a page's route is asked before its context's).
+    # The page's own set-up is what is tested: its sign-in goes to the vault as it is. Without this route the suite's
+    # context route (conftest's _finish_the_sign_in) would do the set-up itself and hand the page a finished sign-in,
+    # so the page's set-up would never be shown; a page's route is asked before its context's.
     page.route(f"{ADMIN_URL}/auth/login", lambda route: route.continue_())
     page.click("#login-form button[type=submit]")
     # The password alone signs no one in there: the set-up of an authenticator app comes first.
