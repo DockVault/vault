@@ -263,7 +263,10 @@ def test_a_drag_that_starts_in_the_page_is_never_a_file(page: Page, pair, admin,
     # into this vault too: the drop here gets a name of its own, or it would meet the page's question about a name
     # already taken, and the wait below could be met by the conversation's file.
     dropped = "control-files.txt" if personal() else "control.txt"
-    page.evaluate(DROP, ["#vault-files-tab", dropped, None])                 # a drop that counts, after it
+    # A drop that counts, after it. Its upload is begun once the page has looked at the vault, after the drop has
+    # returned: waited for here, as the listener above hears a request only while the page is being driven.
+    with page.expect_request(lambda r: r.method == "POST" and bool(started.search(r.url)), timeout=20000):
+        page.evaluate(DROP, ["#vault-files-tab", dropped, None])
     names, end = [], time.monotonic() + 20
     while time.monotonic() < end and dropped not in names:
         names = [i["name"] for i in ada_c.get(f"/vaults/{vault['id']}/files").json()["items"]
