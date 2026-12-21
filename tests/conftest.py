@@ -23,6 +23,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 import weakref
@@ -372,6 +373,29 @@ def create_zk_vault(client, name=None, wrapped_dek=None, ephemeral_public_key=No
     return r.json()
 
 
+class FreshAfterIdle(requests.Session):
+    """A session that opens a new connection when its last answer is IDLE_SECONDS old. The server closes a connection
+    idle for 5 seconds (uvicorn's keep-alive), and a request sent on one as it closes fails with RemoteDisconnected:
+    nothing the vault answered, and never tried again here, since a request may not be sent twice."""
+
+    IDLE_SECONDS = 3.0
+
+    def __init__(self):
+        super().__init__()
+        self._turn = threading.Lock()
+        self._last = time.monotonic()
+
+    def send(self, request, **kw):
+        with self._turn:                       # one of two threads after a pause closes, the other finds it done
+            if time.monotonic() - self._last > self.IDLE_SECONDS:
+                self.close()                   # its idle connections; one in use by another thread is not among them
+            self._last = time.monotonic()
+        try:
+            return super().send(request, **kw)
+        finally:
+            self._last = time.monotonic()
+
+
 class ApiClient:
     """Thin requests.Session wrapper that knows the base URL and bearer token."""
 
@@ -383,7 +407,7 @@ class ApiClient:
 
     def __init__(self, base_url: str = BASE_URL, renew_before_expiry: bool = False):
         self.base_url = base_url
-        self.session = requests.Session()
+        self.session = FreshAfterIdle()
         # Each client uses a distinct source IP so the per-IP login rate limit
         # isn't shared across the whole suite.
         self.session.headers["X-Forwarded-For"] = _random_ip()
