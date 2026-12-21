@@ -68,7 +68,7 @@
     {
       "image": "coturn/coturn",
       "id": "CVE-2026-107493",
-      "reason": "Fixed in libcrypto3 and libssl3 3.5.9-r2 of Alpine 3.24, but the newest coturn/coturn:4.19.2-alpine build (coturn 4.19.2 on Alpine 3.24.4, built 2026-11-19) is the pinned one and carries 3.5.9-r1, so there is no build to move to yet. The finding is a use-after-free when an application passes an existing stack to PEM_X509_INFO_read_bio_ex() and keeps using it after a failed read; OpenSSL itself never does. Neither turnserver nor any of the libraries it loads (ldd) imports PEM_X509_INFO_read_bio_ex or PEM_X509_INFO_read (nm), and the relay reads no certificate: its configuration has no-tls and no-dtls and names none. The container is the optional call relay (deploy/docker-compose.call-relay.yml), which runs turnserver as nobody with a read-only root. Move the pin when a build carries the fix.",
+      "reason": "Fixed in libcrypto3 and libssl3 3.5.9-r2 of Alpine 3.24, but the newest coturn/coturn:4.19.2-alpine build (coturn 4.19.2 on Alpine 3.24.4, built 2026-11-19) is the pinned one and carries 3.5.9-r1, so there is no build to move to yet. The finding is a use-after-free when an application passes an existing stack to PEM_X509_INFO_read_bio_ex() and keeps using it after a failed read; OpenSSL itself never does. Neither turnserver nor any of the libraries it loads (ldd) imports PEM_X509_INFO_read_bio_ex or PEM_X509_INFO_read (nm), and the relay reads no certificate: its configuration names no certificate and never says dtls. The container is the optional call relay (deploy/docker-compose.call-relay.yml), which runs turnserver as nobody with a read-only root. Move the pin when a build carries the fix.",
       "added": "2026-12-21",
       "expires": "2027-01-31"
     },
@@ -96,7 +96,7 @@
     {
       "image": "coturn/coturn",
       "id": "CVE-2026-84786",
-      "reason": "Fixed in libcrypto3 and libssl3 3.5.10-r0 of Alpine 3.24, but the newest coturn/coturn:4.19.2-alpine build (coturn 4.19.2 on Alpine 3.24.4, built 2026-11-19) is the pinned one and carries 3.5.9-r1, so there is no build to move to yet. The finding is a crash of a DANE-enabled TLS client. Neither turnserver nor any of the libraries it loads (ldd) imports any SSL_dane or SSL_CTX_dane function (nm), and the relay makes no TLS connection: it is a server with no-tls and no-dtls, and connects to no database. The container is the optional call relay (deploy/docker-compose.call-relay.yml), which runs turnserver as nobody with a read-only root. Move the pin when a build carries the fix.",
+      "reason": "Fixed in libcrypto3 and libssl3 3.5.10-r0 of Alpine 3.24, but the newest coturn/coturn:4.19.2-alpine build (coturn 4.19.2 on Alpine 3.24.4, built 2026-11-19) is the pinned one and carries 3.5.9-r1, so there is no build to move to yet. The finding is a crash of a DANE-enabled TLS client. Neither turnserver nor any of the libraries it loads (ldd) imports any SSL_dane or SSL_CTX_dane function (nm), and the relay makes no TLS connection: its configuration names no certificate and never says dtls, and it connects to no database. The container is the optional call relay (deploy/docker-compose.call-relay.yml), which runs turnserver as nobody with a read-only root. Move the pin when a build carries the fix.",
       "added": "2026-12-21",
       "expires": "2027-01-31"
     },

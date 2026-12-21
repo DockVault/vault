@@ -547,8 +547,10 @@ needs_sh = pytest.mark.skipif(os.name != "posix" or shutil.which("sh") is None, 
 @needs_sh
 def test_the_relay_takes_no_tls_or_dtls_and_opens_no_console(tmp_path):
     lines, _ = _relay_conf(tmp_path)
-    for line in ("no-tls", "no-dtls", "no-cli"):
+    for line in ("no-tls", "no-cli"):
         assert lines.count(line) == 1, (line, lines)
+    # DTLS is off unless a line turns it on: "no-dtls" is no option of this coturn, which warns of it at each start.
+    assert not [line for line in lines if "dtls" in line], lines
     assert not [line for line in lines if line.startswith(("cli-", "cert=", "pkey=", "cipher-list="))], lines
 
 

@@ -113,10 +113,10 @@ services:
           echo "static-auth-secret=$${CALL_TURN_SECRET}"
           if [ -n "$$ext" ]; then echo "external-ip=$$ext"; fi
           echo "fingerprint"
+          # No TLS: without this line coturn listens for it on TCP 5349. DTLS it opens only when told to (dtls), which
+          # this file never says. And no management console: coturn opens one on 127.0.0.1:5766 when it is given a
+          # password, and on the host's network that is the host's own.
           echo "no-tls"
-          # No DTLS on the relay's port either (there is no certificate for it), and no management console: coturn
-          # opens one on 127.0.0.1:5766 when it is given a password, and on the host's network that is the host's own.
-          echo "no-dtls"
           echo "no-cli"
           echo "no-tcp-relay"
           echo "no-multicast-peers"
