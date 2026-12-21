@@ -5002,6 +5002,18 @@ def _validate_settings_payload(payload: dict, db: Session) -> None:
     for _key in account_limits.ENTITLEMENT_KEYS:
         if _key in payload and not isinstance(payload[_key], bool):
             raise HTTPException(status_code=400, detail=f"{_key} must be true or false")
+    # Per-user vault-count cap (0 = unlimited).
+    if "max_vaults_per_user" in payload and payload["max_vaults_per_user"] is not None:
+        v = payload["max_vaults_per_user"]
+        if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+            raise HTTPException(status_code=400,
+                                detail="max_vaults_per_user must be a non-negative integer (0 = unlimited)")
+    # The file size, in MB (0 = the deployment's own).
+    if "max_file_size" in payload and payload["max_file_size"] is not None:
+        v = payload["max_file_size"]
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
+            raise HTTPException(status_code=400, detail="max_file_size must be a non-negative number of MB")
+    # Only a value that could be saved comes this far: one that could not is refused above, locked or not.
     # The per-person defaults the deployment locked (SETTINGS_LOCKED_KEYS naming the group person_limits or a key; *
     # does not cover them: app/core/account_limits.py) keep the value in force, the one saved. A whole-page save sends
     # each back as the page shows it (an empty file size as 0, an unset quota as its default): a value that leaves the
@@ -5015,12 +5027,6 @@ def _validate_settings_payload(payload: dict, db: Session) -> None:
                 payload.pop(_key)
                 continue
             raise HTTPException(status_code=400, detail=f"{_key} is locked by the deployment")
-    # Per-user vault-count cap (0 = unlimited).
-    if "max_vaults_per_user" in payload and payload["max_vaults_per_user"] is not None:
-        v = payload["max_vaults_per_user"]
-        if isinstance(v, bool) or not isinstance(v, int) or v < 0:
-            raise HTTPException(status_code=400,
-                                detail="max_vaults_per_user must be a non-negative integer (0 = unlimited)")
 
     # Deployment-wide limit on STORED bytes (GB). Unlike the two quotas above, 0 is a real value
     # here (accept no further bytes) and null clears the override so the deployment runs at its
@@ -5035,15 +5041,11 @@ def _validate_settings_payload(payload: dict, db: Session) -> None:
         if reason:
             raise HTTPException(status_code=400, detail=reason)
 
-    # Upload policy: allowed_file_types (extension allowlist; empty = allow all) + max_file_size (MB).
+    # Upload policy: allowed_file_types (extension allowlist; empty = allow all).
     if "allowed_file_types" in payload and payload["allowed_file_types"] is not None:
         v = payload["allowed_file_types"]
         if not isinstance(v, list) or not all(isinstance(e, str) for e in v):
             raise HTTPException(status_code=400, detail="allowed_file_types must be a list of extension strings")
-    if "max_file_size" in payload and payload["max_file_size"] is not None:
-        v = payload["max_file_size"]
-        if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
-            raise HTTPException(status_code=400, detail="max_file_size must be a non-negative number of MB")
 
     # Account-password policy: minimum length + the four complexity toggles (enforced on user
     # create/password-change; the model keeps an 8-char hard floor the stored minimum can only raise).

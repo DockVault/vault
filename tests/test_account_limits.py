@@ -333,6 +333,24 @@ def test_put_settings_takes_a_locked_default_sent_back_unchanged_and_refuses_a_n
         assert (refused.value.status_code, refused.value.detail) == (400, f"{key} is locked by the deployment")
 
 
+@pytest.mark.parametrize("key, value, said", [
+    ("max_file_size", -5, "max_file_size must be a non-negative number of MB"),
+    ("max_file_size", "5", "max_file_size must be a non-negative number of MB"),
+    ("max_vaults_per_user", -1, "max_vaults_per_user must be a non-negative integer (0 = unlimited)"),
+    ("max_vaults_per_user", True, "max_vaults_per_user must be a non-negative integer (0 = unlimited)"),
+    ("default_user_quota", -1, "default_user_quota must be a non-negative number of GB")])
+@pytest.mark.parametrize("locked", [False, True], ids=["open", "locked"])
+def test_a_value_that_could_not_be_saved_is_refused_locked_or_not(locks, monkeypatch, key, value, said, locked):
+    """A size below 0 means no limit where it is read, so where no limit is in force it once passed for that value sent
+    back unchanged."""
+    monkeypatch.setattr(api, "_settings_blob", lambda db: {"max_vaults_per_user": 0, "default_user_quota": 0})
+    if locked:
+        locks("person_limits")
+    with pytest.raises(api.HTTPException) as refused:
+        api._validate_settings_payload({key: value}, None)
+    assert (refused.value.status_code, refused.value.detail) == (400, said)
+
+
 # --------------------------------------------------------------------------- what an operator types
 
 @pytest.mark.parametrize("text, expected", [("25", 25 * GIB), ("2.5", int(2.5 * GIB)), ("0", 0), ("default", None),
