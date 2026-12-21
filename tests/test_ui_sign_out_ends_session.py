@@ -18,8 +18,9 @@ afterwards:
 - a sign-out after a two-factor sign-in;
 - a sign-out in another tab: a tab holding the same token signs out at once (told by the other tab, not by a
   refusal), sends nothing of its own, asks for the sign-in screen's policy only when it is next shown (once), and
-  leaves a session stored since by another tab (and the uploads saved since) without opening it, while a tab of
-  another account stays signed in; the tab the person signs out in asks for that policy at once; a tab never told,
+  leaves a session stored since by another tab (and the uploads saved since) without opening it, while another
+  account, signed in from a browser of its own (a browser holds one session), stays signed in; the tab the
+  person signs out in asks for that policy at once; a tab never told,
   whose request with the ended token is refused (without Clear-Site-Data), signs out and leaves the session stored
   since, its uploads and the look kept for the browser, and the tab signed in to it signed in;
 - the sign-in check of a tab being loaded: a refusal of the session (a 401, an account's 403) ends the session and
@@ -176,8 +177,9 @@ def test_a_sign_out_after_a_two_factor_sign_in_ends_that_session(page: Page, adm
         admin.delete_user(eve["id"])
 
 
-def test_a_sign_out_in_another_tab_signs_out_the_tabs_of_that_session_only(page: Page, admin, ana):
+def test_a_sign_out_in_another_tab_signs_out_the_tabs_of_that_session_only(page: Page, admin, ana, browser):
     ben = admin.create_user()
+    bens_browser = None
     try:
         sign_in_on_the_tab(page, ana)
         token = tab_session(page)
@@ -186,15 +188,19 @@ def test_a_sign_out_in_another_tab_signs_out_the_tabs_of_that_session_only(page:
         same.goto("/")
         expect(same.locator("#dashboard-screen")).to_be_visible(timeout=15000)
         assert same.evaluate("() => authToken") == token.marker
-        # ben signs in on a third tab, which finds no stored session when it loads (the other two keep theirs).
-        other = context.new_page()
-        other.add_init_script("localStorage.removeItem('authToken'); sessionStorage.removeItem('authToken');")
+        # ben signs in from a browser of his own. A browser holds one session, in its cookie: had he signed in on
+        # a third tab of ana's browser, that sign-in would have ended her session there and then, and her tabs
+        # would be signed out by it at their next request, not by the sign-out under test.
+        bens_browser = browser.new_context(base_url=BASE_URL)
+        other = bens_browser.new_page()
         sign_in_on_the_tab(other, ben)
         bens = tab_session(other)
         ben_token = bens.marker
         assert ben_token != token.marker
+        assert _refused(token) == 200, "ben's sign-in in another browser ended ana's session"
         sent = []
-        context.on("request", lambda r: _is_sign_out(r) and sent.append(r))
+        for each in (context, bens_browser):
+            each.on("request", lambda r: _is_sign_out(r) and sent.append(r))
         mark_old(page)
         mark_old(same)
         mark_old(other)
@@ -205,8 +211,7 @@ def test_a_sign_out_in_another_tab_signs_out_the_tabs_of_that_session_only(page:
         _ended(token)
         # The tab holding the same token signs out at once, told so by the first tab rather than by a refusal of
         # its next request. Both of ana's tabs are replaced, and their new pages show the sign-in screen once (the
-        # told one saying why), though the session stored for this browser is ben's (he signed in last): a tab whose
-        # own session ended does not open another one. ben's session stays in storage, where his tab left it.
+        # told one saying why), with no session left stored for this browser.
         for tab, reason in ((page, None), (same, TOLD)):
             wait_replaced(tab)
             assert tab.evaluate("() => authToken") is None
@@ -215,20 +220,25 @@ def test_a_sign_out_in_another_tab_signs_out_the_tabs_of_that_session_only(page:
             tab.wait_for_timeout(1000)                   # the moment in which a stored session would be opened
             expect(tab.locator("#dashboard-screen")).to_be_hidden()
             assert tab.evaluate("() => authToken") is None
-            assert tab.evaluate("() => localStorage.getItem('authToken')") == ben_token
-        # The told tab sent no sign-out of its own: the first tab's ended the session.
+            assert tab.evaluate("() => localStorage.getItem('authToken')") is None
+        # The told tab sent no sign-out of its own: the first tab's ended the session. ben's browser sent none.
         same.wait_for_timeout(1000)
         assert len(sent) == 1, f"{len(sent)} sign-outs sent for one session"
-        # ben's tab stays signed in, on the same page (not replaced), and so does his session.
+        # ben stays signed in, on the same page (not replaced), and so does his session.
         expect(other.locator("#dashboard-screen")).to_be_visible()
         assert still_old(other), "the tab of another account was replaced"
         assert other.evaluate("() => authToken") == ben_token
         assert _refused(bens) == 200 and _refused(token) == 401
-        # Shown once: a load of either of ana's tabs now finds the session stored for the browser, ben's.
-        page.reload()
-        expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
-        assert page.evaluate("() => authToken") == ben_token
+        # Shown once: a load of either of ana's tabs shows the sign-in screen again, saying nothing.
+        for tab in (page, same):
+            tab.reload()
+            expect(tab.locator("#login-screen")).to_be_visible(timeout=15000)
+            expect(tab.locator("#dashboard-screen")).to_be_hidden()
+            expect(tab.locator("#login-error")).to_be_hidden()
+            assert tab.evaluate("() => authToken") is None
     finally:
+        if bens_browser is not None:
+            bens_browser.close()
         admin.delete_user(ben["id"])
 
 
