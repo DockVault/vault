@@ -178,6 +178,12 @@ def _said(w) -> str:
     return json.dumps([sent[1] for sent in w.sent])
 
 
+def _words_said(w) -> str:
+    """_said with every run of eight or more hex digits and hyphens (an id, a tag made of one) put as one mark: a name
+    made of the letters a to f (ada) is found in a random id now and then, and is looked for in the words alone."""
+    return re.sub(r"[0-9a-f-]{8,}", "#", _said(w))
+
+
 def _devices(w, who=None):
     rows = _rows(w, "push_subscriptions", **({"user_id": who} if who is not None else {}))
     return sorted(r["endpoint"] for r in rows)
@@ -255,7 +261,7 @@ def test_names_hidden_leave_out_who_on_every_device_of_the_person(push):
     for browser in (one, two):
         (notice,) = _to(w, browser)
         assert (notice["title"], notice["body"]) == (BRAND, "New message")
-    assert "ada" not in _said(w)
+    assert "ada" not in _words_said(w)
 
 
 def test_hiding_names_is_the_persons_choice_with_or_without_devices(push):
@@ -319,7 +325,7 @@ def test_a_secure_rooms_notice_names_nothing_and_its_calls_ring_nobody(push):
         {"v": 1, "kind": "group_missed", "title": BRAND, "body": "Missed call in a secure room", "tag": "room-call",
          "url": "/", "ring": False},
     ]
-    assert str(w.gid) not in _said(w) and "ada" not in _said(w)
+    assert str(w.gid) not in _said(w) and "ada" not in _words_said(w)
 
 
 def test_a_room_that_asks_for_a_second_factor_notifies_only_devices_signed_in_with_one(push):
