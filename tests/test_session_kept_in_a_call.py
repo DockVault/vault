@@ -18,7 +18,10 @@ from test_session_watch_refusals import _node
 pytestmark = pytest.mark.unit
 
 # The call scripts as stand-ins that record each property read of them; the warning's own timer, fired by hand.
+# The page's clock stands still but where a test moves it (Date.now = ...): the page and the test then mean the same
+# minute by an end 61 seconds away, however slowly either runs.
 SETUP = """
+{ const at = Date.now(); Date.now = () => at; }
 const reads = [];
 const spy = (name, value) => new Proxy(value, {
     get(t, k, r) { reads.push(name + '.' + String(k)); return Reflect.get(t, k, r); },
