@@ -27,6 +27,7 @@ test_credential_change_rule.py covers the rule itself offline.
 import base64
 import os
 import struct
+import time
 import uuid
 
 import pytest
@@ -275,20 +276,32 @@ def test_a_request_nobody_decides_expires_after_seven_days(admin, temp_user, oth
     r = admin.post(f"/admin/credential-requests/{req['id']}/approve")
     assert r.status_code == 409 and "expired" in r.text, r.text
 
-    # The periodic cleanup's own call, on the real database.
+    # The periodic cleanup's own call, on the real database. The web process runs the same call every few minutes,
+    # and its rows are claimed FOR UPDATE SKIP LOCKED: either may expire the request, the other then finds nothing.
+    # Which one did is not the claim; that it expires, recorded once, and both people are told, is.
     out = in_api_container(
         "from app.core.database import get_db_context\n"
         "from app.api.api_server import _expire_held_credential_changes\n"
         "with get_db_context() as db:\n"
         "    print(_expire_held_credential_changes(db))\n").stdout.strip().splitlines()[-1]
-    assert int(out) >= 1
-    assert psql(f"SELECT status, payload IS NULL FROM credential_changes WHERE id='{req['id']}'") == "expired|t"
-    rows = admin.get("/audit/log", params={"action": "credential_change_expired", "limit": 500}).json()
-    assert [a for a in rows if a["resource_id"] == temp_user["id"]]
-    assert [n for n in notifications(other_admin[1], "credential_change_expired")
-            if temp_user["_username"] in n["body"]]
+    assert int(out) >= 0
     user_client = signed_in({**temp_user, "_password": NEW_PASSWORD})
-    assert notifications(user_client, "credential_change_expired")
+
+    def expired():
+        records = [a for a in admin.get("/audit/log", params={"action": "credential_change_expired",
+                                                              "limit": 500}).json()
+                   if (a.get("details") or {}).get("change_id") == req["id"]]
+        return (psql(f"SELECT status, payload IS NULL FROM credential_changes WHERE id='{req['id']}'"), len(records),
+                bool([n for n in notifications(other_admin[1], "credential_change_expired")
+                      if temp_user["_username"] in n["body"]]),
+                bool(notifications(user_client, "credential_change_expired")))
+
+    until = time.monotonic() + 30          # the other caller's commit and its notices, if it was the one
+    seen = expired()
+    while seen != ("expired|t", 1, True, True) and time.monotonic() < until:
+        time.sleep(1)
+        seen = expired()
+    assert seen == ("expired|t", 1, True, True), seen
 
 
 def test_with_no_other_administrator_the_second_change_is_refused(admin, temp_user, other_admin, third_admin):
