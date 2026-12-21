@@ -14556,7 +14556,9 @@ async def list_my_passkeys(
     on here, the role's requirement with its grace (the profile shows the date), how the account proves adding
     one (``first_proof``, with the providers that can confirm it when that is the way), and, for an account that
     signs in only through its provider, the sentence saying a passkey does not replace that. Each key says whether
-    anything older on the account can confirm it (``confirmable``; false for a key that is not provisional)."""
+    anything older on the account can confirm it (``confirmable``; false for a key that is not provisional), and why it
+    may not be removed now (``stays_because``, None where it may): the page says that in place of the button, which
+    would be refused only after the step-up, a recovery code spent on it perhaps."""
     from app.core import sso_only, webauthn_settings
     _passkey_refuse_temp(current_user)
     now = datetime.utcnow()
@@ -14566,6 +14568,7 @@ async def list_my_passkeys(
     for r in _passkeys_of(db, current_user.id):
         key = _passkey_public(db, r, now)
         key["confirmable"] = bool(key["provisional"]) and _passkey_vouchers(db, current_user.id, r, now)
+        key["stays_because"] = _passkey_last_factor_refusal(db, current_user, r)
         shown.append(key)
     return {"passkeys": shown, "limit": PASSKEY_LIMIT,
             "require_user_verification": webauthn_settings.require_uv(),

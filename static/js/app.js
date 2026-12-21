@@ -9707,6 +9707,8 @@ async function renderAccountPasskeys() {
                 : 'Provisional: an administrator changed your sign-in details recently, and nothing older on your '
                   + 'account can confirm it. It becomes ordinary on its own when its provisional period ends.')));
         }
+        // Removed it would be refused, after a code was asked for: said here instead, with no button.
+        if (key.stays_because) text.appendChild(_el('div', 'text-secondary text-xs passkey-stays', key.stays_because));
         row.appendChild(text);
         if (confirmable) {
             const confirm = _el('button', 'btn btn-secondary btn-sm', 'Confirm');
@@ -9748,7 +9750,7 @@ async function renderAccountPasskeys() {
             renderAccount2FA();          // the two-factor section counts the passkeys too
         });
         row.appendChild(rename);
-        row.appendChild(remove);
+        if (!key.stays_because) row.appendChild(remove);
         list.appendChild(row);
     }
     body.appendChild(list);

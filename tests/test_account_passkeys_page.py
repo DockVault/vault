@@ -260,3 +260,18 @@ out(seen);
     assert got["removed"]["asked"].index("DELETE /users/me/passkeys/new") < got["removed"]["asked"].index(
         "GET /users/me/second-factor")
     assert got["removed"]["said"].startswith("Two-factor authentication is off."), got["removed"]
+
+
+def test_a_key_that_must_stay_says_why_and_offers_no_remove():
+    """Its removal would be refused, but only after the step-up, which may cost a recovery code: the server's reason
+    stands in the row instead of the button."""
+    why = "This vault's administration asks you for a code at each sign-in, and this passkey is your last second factor."
+    got = account_node(f"""
+answers['GET /users/me/passkeys'] = LIST([KEY('stays', {{ stays_because: {json.dumps(why)} }}),
+    KEY('goes', {{ stays_because: null }}), KEY('of an older server')]);
+await renderAccountPasskeys();
+out(rows());
+""")
+    assert [row["buttons"] for row in got] == [["Rename"], ["Rename", "Remove"], ["Rename", "Remove"]], got
+    assert got[0]["lines"][-1] == why and "passkey-stays" in got[0]["classes"][-1], got[0]
+    assert all(len(row["lines"]) == 2 for row in got[1:]), got

@@ -154,3 +154,13 @@ await _addPasskey();
 out({ toasts, until: day('2026-07-01T09:00:00Z') });
 """.replace("ANSWER", __import__("json").dumps(answer)))
     assert got["toasts"] == [["success", toast.format(until=got["until"])]]
+
+
+def test_the_list_says_of_each_key_why_it_may_not_be_removed_as_the_removal_would(monkeypatch):
+    """Read from the one rule the removal asks (_passkey_last_factor_refusal), key by key."""
+    h, goes, _shown = _provisional(monkeypatch)
+    stays = _older_key(h, goes)
+    monkeypatch.setattr(h.S, "_passkey_last_factor_refusal",
+                        lambda db, user, row: "It is your last one." if row.id == stays.id else None)
+    assert _listed(h, stays)["stays_because"] == "It is your last one."
+    assert _listed(h, goes)["stays_because"] is None
