@@ -220,7 +220,8 @@ class Settings(BaseSettings):
     # The longest the administration may run on demand, in minutes (1 to 120).
     admin_on_demand_max_minutes: int = Field(default=120)
     # The address of the administration (for example https://admin.example.com), for the web app to show
-    # administrators a link to it. Empty (the default): no link. A full http or https address, with no user name,
+    # administrators a link to it, and where a provider's test sign-in started at the administration on demand comes
+    # back to. Empty (the default): no link, and no such test. A full http or https address, with no user name,
     # password, query or fragment; anything else stops the start.
     admin_surface_url: str = Field(default="")
     # Where the administration may be reached from, on every surface that serves it (combined too;

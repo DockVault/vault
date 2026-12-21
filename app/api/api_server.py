@@ -634,7 +634,17 @@ def _referrer_policy(path: str, query: str) -> str:
     its download) or an invitation's or a reset's token in the query: the routes the access log masks
     (app/core/log_redaction.py). Then a Referer carries the origin alone, to this origin as well, where a
     reverse proxy may log it, so the page's own requests (its script, its redeem, the download it starts)
-    never repeat the token. Not no-referrer: that would also send `Origin: null` on the page's own POST."""
+    never repeat the token. Not no-referrer: that would also send `Origin: null` on the page's own POST.
+
+    A provider's callback holds its code and state, and its answer only sends the browser on: no-referrer. So does the
+    administration on demand's page, where a test sign-in started there arrives with its one-time code: it posts no
+    form of its own, only fetches, whose Origin the policy leaves as it is."""
+    if path.startswith("/auth/sso/") and path.endswith("/callback"):
+        return "no-referrer"
+    if path == "/":
+        from app.core import surfaces
+        if surfaces.current_surface() == surfaces.ADMIN:
+            return "no-referrer"
     if _redact_log_path(path) != path or (query and _SECRET_QUERY_RE.search("?" + query)):
         return "strict-origin"
     return "strict-origin-when-cross-origin"

@@ -224,6 +224,37 @@ def address_refusal() -> Optional[str]:
     return "Single sign-on needs the vault's public address. " + public_url.why_not_usable()
 
 
+# What the state of a test keeps when the administration on demand started it.
+FROM_THE_ADMINISTRATION = "from_the_administration"
+NO_ADMINISTRATION_ADDRESS = "no_administration_address"
+NO_ADMINISTRATION_ADDRESS_WORDS = (
+    "A test sign-in started here has no address to come back to. Set ADMIN_SURFACE_URL in .env to the address you open "
+    "the administration at, and restart the vault.")
+
+
+def administration_address() -> str:
+    """The administration's own address as the operator set it (ADMIN_SURFACE_URL), without a slash at its end; ""
+    when none is set. Never the address a request came to."""
+    from app.core.config import settings
+    return str(settings.admin_surface_url or "").rstrip("/")
+
+
+def at_the_administration() -> bool:
+    """Whether this process is the administration on demand: it serves the Settings the web address does not, so a
+    test started here comes back here (:func:`comes_back_to`), not to the web address the provider knows."""
+    from app.core import surfaces
+    return surfaces.current_surface() == surfaces.ADMIN
+
+
+def comes_back_to(login) -> str:
+    """The address, before the path, that the callback sends the browser of ``login`` to: "" (the callback's own),
+    or the administration's for a test the administration started. The server's record of the start says so, which
+    nothing in the callback's request can."""
+    if login is None or login.purpose != sso_state.TEST or login.extras.get(FROM_THE_ADMINISTRATION) is not True:
+        return ""
+    return administration_address()
+
+
 def redirect_uri(provider_id) -> str:
     """The address a provider sends the browser back to, on the vault's configured address. Refused when the vault
     has none: a provider is never handed an address made of anything else."""

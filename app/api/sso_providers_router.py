@@ -378,11 +378,18 @@ def _refused(exc) -> HTTPException:
 
 
 def _address() -> dict:
-    """Whether the vault has an address a provider can send a browser back to, and what to change when not."""
+    """Whether the vault has an address a provider can send a browser back to, and what to change when not. At the
+    administration on demand also where a test sign-in started there comes back to (``test_returns_to``, None while no
+    address is set for it, with what to change: ``test_why_not``)."""
     from app.core import public_url
     from app.services import sso_sign_in
     why = sso_sign_in.address_refusal()
-    return {"usable": why is None, "base": public_url.public_base_url() or None, "why_not": why}
+    said = {"usable": why is None, "base": public_url.public_base_url() or None, "why_not": why}
+    if sso_sign_in.at_the_administration():
+        returns_to = sso_sign_in.administration_address() or None
+        said["test_returns_to"] = returns_to
+        said["test_why_not"] = None if returns_to else sso_sign_in.NO_ADMINISTRATION_ADDRESS_WORDS
+    return said
 
 
 @router.get("/admin/sso/providers")

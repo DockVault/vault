@@ -300,8 +300,10 @@ def _audit(db, action: str, *, user=None, ip, details: dict, status_: str = "suc
         pass
 
 
-def _redirect(fragment: str) -> RedirectResponse:
-    return RedirectResponse(url="/#" + fragment, status_code=302)
+def _redirect(fragment: str, login=None) -> RedirectResponse:
+    """Into the web app at this address, or at the administration's own for a test started there (``login``,
+    sso.comes_back_to)."""
+    return RedirectResponse(url=sso.comes_back_to(login) + "/#" + fragment, status_code=302)
 
 
 def _refused_at_the_callback(db, login, row, code: str) -> RedirectResponse:
@@ -312,7 +314,7 @@ def _refused_at_the_callback(db, login, row, code: str) -> RedirectResponse:
     for the one who can change the settings. With the reason alone the page showed a person's sentence
     ("contact your administrator") and the provider went on showing its last test."""
     if login is None or login.purpose != sso_state.TEST or row is None or not login.user_id:
-        return _redirect("sso-error=" + code)
+        return _redirect("sso-error=" + code, login)
     try:
         tester = db.query(User).filter(User.id == uuid.UUID(str(login.user_id))).first()
         record = {"purpose": sso_state.TEST, "provider_id": login.provider_id, "user_id": login.user_id,
@@ -320,10 +322,10 @@ def _refused_at_the_callback(db, login, row, code: str) -> RedirectResponse:
                   # No identity answered: the record names the provider's issuer, and nobody.
                   "subject": "-", "issuer": (getattr(row, "issuer", None) or "-"),
                   "summary": sso.failed_test_summary(row, getattr(tester, "username", None) or "", code)}
-        return _redirect("sso-test=" + sso_state.store_handover(record))
+        return _redirect("sso-test=" + sso_state.store_handover(record), login)
     except Exception as exc:  # noqa: BLE001 -- the refusal stands as a reason
         log.info("a failed test sign-in was not handed to its tab: %s", type(exc).__name__)
-        return _redirect("sso-error=" + code)
+        return _redirect("sso-error=" + code, login)
 
 
 def _invitation_for_start(db, token: str, client_ip: str):
@@ -528,7 +530,7 @@ async def sign_in_callback(
     if row is None or str(row.id) != login.provider_id:
         _audit(db, "sso_sign_in_refused", ip=client_ip, status_="failure",
                details={"provider_id": login.provider_id, "reason": sso.PROVIDER_MIX_UP, "purpose": login.purpose})
-        return _redirect("sso-error=" + sso.PROVIDER_MIX_UP)
+        return _redirect("sso-error=" + sso.PROVIDER_MIX_UP, login)
     details = {"provider_id": login.provider_id, "purpose": login.purpose}
     if error is not None or not code:
         # Unsigned: anyone can send it. A reason, a row, and nothing else.
@@ -725,7 +727,7 @@ async def sign_in_callback(
     except sso_state.Unavailable:
         return _refused_at_the_callback(db, login, row, oc.TEMPORARILY_UNAVAILABLE)
     fragment = {sso_state.LINK: "sso-linked=", sso_state.TEST: "sso-test=", sso_state.STEP_UP: "sso-stepup="}[login.purpose]
-    return _redirect(fragment + handover)
+    return _redirect(fragment + handover, login)
 
 
 def _note_refused_logout(db, scope: str, source: str, client_ip, *, reason: str) -> None:
@@ -1295,7 +1297,8 @@ async def start_test(
     """Start a test sign-in at a provider whose connection is filled in, whatever its state: the administrator signs
     in at the provider in this browser, and the callback hands what the provider sent to the tab that started it
     (``POST .../test/finish``). Nobody is signed in or linked, and nothing changes but the summary on the provider's
-    row. Asks no step-up: a test is how an administrator finds out, before anything is turned on. A temporary
+    row. Started at the administration on demand, it comes back there, at ADMIN_SURFACE_URL: refused while none is set.
+    Asks no step-up: a test is how an administrator finds out, before anything is turned on. A temporary
     administrator is refused first, as on every write of the providers (app/core/run_admins.py)."""
     from app.core import run_admins
     from app.services import sso_providers
@@ -1310,6 +1313,10 @@ async def start_test(
         raise HTTPException(status_code=409, detail={
             "reason": sso_providers.NOT_CONFIGURED,
             "message": "Enter the issuer, the client id and the client secret first."})
+    here = sso.at_the_administration()
+    if here and not sso.administration_address():
+        raise HTTPException(status_code=409, detail={
+            "reason": sso.NO_ADMINISTRATION_ADDRESS, "message": sso.NO_ADMINISTRATION_ADDRESS_WORDS})
     why = sso.usable_for(row, sso_state.TEST)
     if why is not None:
         raise _refused_start(sso.Refusal(why))
@@ -1319,7 +1326,8 @@ async def start_test(
     try:
         url = await _provider_call(sso.start, view, purpose=sso_state.TEST, source=sign_in_lockout.source_of(client_ip),
                                    client_ip=client_ip, verifier_hash=body.verifier_hash, user_id=user_id,
-                                   session_hash=session_hash, deadline=_provider_deadline())
+                                   session_hash=session_hash, deadline=_provider_deadline(),
+                                   extras={sso.FROM_THE_ADMINISTRATION: True} if here else None)
     except (sso.Refusal, oc.OidcError, sso_state.TooManyAbandoned, sso_state.Unavailable) as exc:
         raise _refused_start(exc)
     return {"authorization_url": url, "expires_in": sso_state.STATE_TTL_SECONDS}

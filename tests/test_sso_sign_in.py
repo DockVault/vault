@@ -1636,8 +1636,8 @@ def test_a_persons_refusal_still_comes_back_as_its_reason_and_a_tests_sentences_
     assert sso.test_failure_text(sso.PROVIDER_DISABLED) == "The test sign-in did not pass: " + sso.reason_text(sso.PROVIDER_DISABLED)
     # A state with nobody to hand the answer to (no account named) goes back as a reason.
     from app.api import sso_router
-    login = types.SimpleNamespace(purpose=sso_state.TEST, user_id=None, provider_id=str(p.id), session_hash="s",
-                                  verifier_hash=_h("t"))
+    login = types.SimpleNamespace(purpose=sso_state.TEST, extras={}, user_id=None, provider_id=str(p.id),
+                                  session_hash="s", verifier_hash=_h("t"))
     assert sso_router._refused_at_the_callback(h.db, login, p, "provider_error").headers["location"] == "/#sso-error=provider_error"
     assert sso_router._refused_at_the_callback(h.db, None, p, "state_unknown").headers["location"] == "/#sso-error=state_unknown"
     login.user_id = str(alice.id)

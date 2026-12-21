@@ -198,3 +198,27 @@ out(Object.assign(form, { adding: helpOf('sso-new-name') }));
                             "Empty: the name.")
     assert "notices and emails" in got["label"]
     assert got["adding"] == "For administrators. People see the button text, which you can set after adding."
+
+
+@pytest.mark.parametrize("address, disabled, says, line", [
+    # One address serves everything.
+    ({"usable": True, "base": "https://vault.example.test"}, False, None, "Changing the vault's address later means"),
+    ({"usable": False, "base": None, "why_not": "Set ALLOWED_HOSTS."}, True, "Set ALLOWED_HOSTS.", "Set ALLOWED_HOSTS."),
+    # The administration on demand, opened at its own address; at another one; with none set.
+    ({"usable": True, "base": "https://web.example.test", "test_returns_to": "https://vault.example.test/",
+      "test_why_not": None}, False, None, "A test sign-in started here comes back here."),
+    ({"usable": True, "base": "https://web.example.test", "test_returns_to": "https://admin.example.test",
+      "test_why_not": None}, True, "Open the administration there to run one.", "https://admin.example.test"),
+    ({"usable": True, "base": "https://web.example.test", "test_returns_to": None,
+      "test_why_not": "Set ADMIN_SURFACE_URL."}, True, "Set ADMIN_SURFACE_URL.", "Set ADMIN_SURFACE_URL."),
+], ids=["combined", "no address", "administration", "administration elsewhere", "administration with none set"])
+def test_the_test_button_works_only_where_the_test_would_come_back_and_says_why_not(address, disabled, says, line):
+    got = _node(f"""
+answers['/admin/sso/providers'].address = {json.dumps(address)};
+await openPage('connection');
+const why = byId('sso-test-why-not');
+out({{ disabled: !!byId('sso-test').disabled, why: why ? why.textContent : null,
+      described: byId('sso-test').getAttribute('aria-describedby'), line: byId('signin-sso-address').textContent }});
+""")
+    assert got["disabled"] is disabled and line in got["line"], got
+    assert (got["why"] is None) if says is None else (says in got["why"] and got["described"] == "sso-test-why-not"), got

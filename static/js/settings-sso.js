@@ -76,12 +76,32 @@
             + 'in .env and run python dockvault.py restart.' : '';
     }
 
+    // Why a test sign-in cannot be started on this page, or '': no address a provider sends anyone back to; at the
+    // administration on demand, no address of its own to come back to, or another one than this page was opened at,
+    // where this tab's proof of the test would not be found.
+    function testRefusal() {
+        const address = (data && data.address) || {};
+        if (!address.usable) return address.why_not || 'The vault has no address a provider can send a browser back to.';
+        if (!('test_returns_to' in address)) return '';
+        if (!address.test_returns_to) return address.test_why_not || 'A test sign-in has no address to come back to.';
+        let origin = '';
+        try { origin = new URL(address.test_returns_to).origin; } catch (_) { origin = ''; }
+        return origin === location.origin ? '' : `A test sign-in comes back to ${address.test_returns_to} `
+            + '(ADMIN_SURFACE_URL). Open the administration there to run one.';
+    }
+
     function drawAddress() {
         const line = byId('signin-sso-address');
         if (!line) return;
         const address = (data && data.address) || {};
         line.hidden = false;
-        if (address.usable && address.base && address.base !== location.origin) {
+        if (address.usable && 'test_returns_to' in address) {
+            // The administration on demand: people come back to the web address, a test started here comes back here.
+            const why = testRefusal();
+            line.className = 'alert ' + (why ? 'alert-warning' : 'alert-info') + ' mb-md';
+            line.textContent = `Providers send people back to ${address.base}, the vault's web address. `
+                + (why || 'A test sign-in started here comes back here.');
+        } else if (address.usable && address.base && address.base !== location.origin) {
             line.className = 'alert alert-warning mb-md';
             line.textContent = `Providers send people back to ${address.base}, which is not the address this page was `
                 + `opened at (${location.origin}). A sign-in, a link or a test started here does not come back here: `
@@ -445,7 +465,8 @@
         const test = _el('button', 'btn btn-secondary btn-sm mt-md', 'Test sign-in');
         test.type = 'button';
         test.id = 'sso-test';
-        test.disabled = !provider.configured || !(data && data.address && data.address.usable);
+        const noTest = testRefusal();
+        test.disabled = !provider.configured || !!noTest;
         test.addEventListener('click', async () => {
             test.disabled = true;
             try { await Sso.startTest(provider.id); }
@@ -454,6 +475,12 @@
         box.appendChild(test);
         box.appendChild(_el('p', 'text-secondary text-sm mt-xs', 'You sign in at the provider in this tab and come back here. '
             + 'Nobody is signed in or linked by a test. Save your changes first.'));
+        if (noTest) {
+            const why = _el('p', 'text-warning text-sm mt-xs', noTest);
+            why.id = 'sso-test-why-not';
+            test.setAttribute('aria-describedby', why.id);
+            box.appendChild(why);
+        }
         box.appendChild(testSummary(provider));
         return box;
     }
