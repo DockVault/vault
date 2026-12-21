@@ -684,8 +684,8 @@ def test_a_wake_just_as_a_pass_ends_gets_a_pass_of_its_own(monkeypatch, serving)
             if not LateWake.looked:
                 LateWake.looked = True
                 waker = threading.Thread(target=on.wake, daemon=True)
-                late.append(waker)
                 waker.start()
+                late.append(waker)     # once it runs: the test joins what it finds here
                 waker.join(0.2)        # the ending pass holds the drain lock, so the wake waits for it
             return answer
     monkeypatch.setattr(on, "_wake", LateWake())
