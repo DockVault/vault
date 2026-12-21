@@ -199,6 +199,16 @@ def _plan(conn: HTTPConnection) -> Tuple[str, bool]:
     return (f"{COOKIE_BASE}_{port}" if port else COOKIE_BASE), secure
 
 
+def taken_as_https(conn: HTTPConnection) -> bool:
+    """Whether this vault takes the browser behind `conn` to have used HTTPS, by the rule that makes its session
+    cookie Secure (_plan): the vault knows it, or its configured address says so. The transport-security header
+    follows the same rule. Never raises: unsure is not HTTPS."""
+    try:
+        return _plan(conn)[1]
+    except Exception:  # noqa: BLE001 -- unsure is not HTTPS
+        return False
+
+
 def _base_name(conn: HTTPConnection) -> str:
     """dv_session, with the port of this vault's address when it has one of its own (_plan)."""
     return _plan(conn)[0]

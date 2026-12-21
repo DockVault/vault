@@ -548,6 +548,30 @@ def _external_scheme(request: StarletteRequest) -> str:
     return request.url.scheme
 
 
+# Strict-Transport-Security. With the vault's own scheme https, the value it always sent. Under the configured address
+# alone, this host name and no other: nothing of a neighbour's is pinned on the word of an address or of a header.
+TRANSPORT_SECURITY = 'max-age=31536000; includeSubDomains'
+TRANSPORT_SECURITY_THIS_HOST = 'max-age=31536000'
+
+
+def _transport_security(request: StarletteRequest, external_scheme: str) -> Optional[str]:
+    """The Strict-Transport-Security header of an answer to `request`, or None for none.
+
+    It is sent when the vault's own scheme is https (its own TLS, or a trusted proxy's word: `external_scheme`), as
+    it always was. It is also sent, for this host name alone, by the rule that makes the session cookie Secure
+    (session_cookie._plan), when the browser used the host name of the vault's configured address:
+    - always, when that address was written with https://: behind a proxy TRUSTED_PROXIES does not name the vault
+      sees plain HTTP, and used to send no header at all;
+    - for a bare name, when the request's X-Forwarded-Proto says https, whoever sent it.
+    Neither can do harm. A browser ignores the header on an answer it received over plain HTTP, and a client that
+    makes the forwarded header up reaches its own browser only. A plain-HTTP request that shows no sign of HTTPS
+    under a bare name gets none, and so does every request under no configured address."""
+    if external_scheme == 'https':
+        return TRANSPORT_SECURITY
+    from app.core.session_cookie import taken_as_https
+    return TRANSPORT_SECURITY_THIS_HOST if taken_as_https(request) else None
+
+
 def _is_loopback_host(host: str) -> bool:
     """Whether a browser treats plain HTTP to this host as a secure context -- the browsers' own
     rule (a "potentially trustworthy" origin), not a shorter list of our own: ``localhost`` and any
@@ -757,11 +781,12 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
             response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, private'
             response.headers['Pragma'] = 'no-cache'
         
-        # HSTS (HTTP Strict Transport Security) - only when the external scheme is HTTPS
-        # (honours X-Forwarded-Proto from a trusted proxy, so it fires behind a TLS-terminating
-        # reverse proxy too, not only for in-process TLS).
-        if external_scheme == 'https':
-            response.headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains'
+        # HSTS (HTTP Strict Transport Security): when the external scheme is HTTPS (in-process TLS, or
+        # X-Forwarded-Proto from a trusted proxy), and when the vault's configured address says the browser
+        # used HTTPS (_transport_security).
+        transport_security = _transport_security(request, external_scheme)
+        if transport_security:
+            response.headers['Strict-Transport-Security'] = transport_security
 
         # Web log-pull access line. Only when the in-app sink is active (split/direct shape — under
         # run_combined it stays inactive and the launcher captures stdout instead, so no double-write).
