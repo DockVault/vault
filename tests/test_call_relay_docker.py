@@ -246,10 +246,11 @@ def test_the_relay_relays_to_a_public_peer_of_either_family_and_refuses_private_
 
 
 def _allocated_from_a_port_just_freed(network, secret) -> bool:
-    """Whether a client given the port of an allocation freed a moment ago is allocated, from another port: the relay
-    refuses that address and port 437 for about a second after the allocation ends, and the client starts again once
-    from a new socket (TurnClient.allocate), as a browser does. The system gives a closed socket's port out again at
-    random, so the refused peers above, each from a new client, meet this now and then."""
+    """Whether a client given the port of an allocation freed a moment ago is allocated: from another port when the
+    relay refused that one 437, which it does for about a second after the allocation ends (the client then starts
+    again once from a new socket, TurnClient.allocate, as a browser does); from the port itself when that second was
+    over by the time it asked, as on a busy machine. The system gives a closed socket's port out again at random, so
+    the refused peers above, each from a new client, meet this now and then."""
     with _client(network, secret) as first:
         assert first.allocate().ok
         port = first.sock.getsockname()[1]
@@ -257,7 +258,7 @@ def _allocated_from_a_port_just_freed(network, secret) -> bool:
     with _client(network, secret) as second:
         second.sock.bind(("0.0.0.0", port))
         allocated = second.allocate()
-        return allocated.ok and second.sock.getsockname()[1] != port
+        return allocated.ok and (second.sock.getsockname()[1] != port) is second.moved
 
 
 def _relay_to_relay(network, secret) -> bool:

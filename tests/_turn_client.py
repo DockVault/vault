@@ -92,6 +92,7 @@ class TurnClient:
         self.timeout = timeout
         self.sock = self._socket()
         self.relayed = None
+        self.moved = False             # started again from another socket (allocate)
 
     def _socket(self):
         sock = socket.socket(socket.AF_INET6 if ":" in self.server[0] else socket.AF_INET, socket.SOCK_DGRAM)
@@ -153,6 +154,7 @@ class TurnClient:
             # Allocation Mismatch to a client that holds none: the system gave this socket the port of an allocation
             # freed a moment ago, and the relay keeps that address and port to the ended allocation for about a second.
             # A browser starts again from another socket; so does this, once.
+            self.moved = True
             self.sock.close()
             self.sock = self._socket()
             answer = self._ask(ALLOCATE, lambda tid: attrs)
