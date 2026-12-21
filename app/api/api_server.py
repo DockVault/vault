@@ -34949,6 +34949,9 @@ async def _on_demand_administration_lifespan(app: FastAPI):
     except Exception as e:  # noqa: BLE001 -- never stops the start
         print(f"⚠ The audit log's integrity chain was not read at the start ({type(e).__name__})")
     await _prepare_sign_in_stand_ins()
+    # What the loops below need, before anything is opened or started: were it to fail between them, the first would
+    # be left running and the record open.
+    engine = _require_engine()
     # The record, its row and the end of the earlier sessions, in one transaction: raises (and nothing serves) when
     # any of them cannot be written, or when the launcher asked it to stop while it started (then nothing is opened).
     ended = await asyncio.to_thread(admin_run.open_unless_stopped, run, port=settings.admin_api_port)
@@ -34958,7 +34961,7 @@ async def _on_demand_administration_lifespan(app: FastAPI):
     # starts first, so the switch-off below, however long it takes, never leaves the record without a beat long enough
     # for a cleanup to take it for a stopped run's and close it.
     beat_task = asyncio.create_task(admin_run.beat_forever(run))
-    chain_task = asyncio.create_task(audit_integrity.keep_view_current(_require_engine()))
+    chain_task = asyncio.create_task(audit_integrity.keep_view_current(engine))
     try:
         # After that commit, an earlier run's temporary administrators still active are switched off. Never raises.
         await asyncio.to_thread(_switch_off_temporary_administrators_left)
@@ -34968,11 +34971,8 @@ async def _on_demand_administration_lifespan(app: FastAPI):
     finally:
         beat_task.cancel()
         chain_task.cancel()
-        for task in (beat_task, chain_task):
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
+        # Both are waited for, however each ended: one that failed must not keep the rest of the stop from being done.
+        await asyncio.gather(beat_task, chain_task, return_exceptions=True)
         try:
             closed = await asyncio.to_thread(admin_run.close_now, run)
             print(f"[OK] The administration on demand closed ({admin_run.stop_reason(run)})" if closed else

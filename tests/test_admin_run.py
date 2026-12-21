@@ -922,10 +922,95 @@ def test_the_only_tasks_the_administrations_start_runs_are_its_heartbeat_and_the
             tasks.append(ast.unparse(node.args[0]) if node.args else "")
         if name.endswith(("Thread", "run_forever", "start_background", "call_soon", "call_later", "Timer")):
             forbidden.append(name)
-    assert tasks == ["admin_run.beat_forever(run)", "audit_integrity.keep_view_current(_require_engine())"], tasks
+    assert tasks == ["admin_run.beat_forever(run)", "audit_integrity.keep_view_current(engine)"], tasks
     assert forbidden == [], forbidden
     # Each is cancelled as the process stops, before it is waited for: one that is not would hold the stop for good.
     (served,) = [n for n in ast.walk(tree) if isinstance(n, ast.Try) and any(isinstance(m, ast.Yield) for b in n.body
                                                                              for m in ast.walk(b))]
     assert [ast.unparse(s) for s in served.finalbody[:2]] == ["beat_task.cancel()", "chain_task.cancel()"]
-    assert ast.unparse(served.finalbody[2]).startswith("for task in (beat_task, chain_task):")
+    assert ast.unparse(served.finalbody[2]) == (
+        "await asyncio.gather(beat_task, chain_task, return_exceptions=True)")
+
+
+def _served(**standing_in):
+    """The administration's start from the engine its loops need to its last step at the stop, as written, with
+    stand-ins for what it calls: (a context manager that serves, the steps taken)."""
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    from app.api import api_server
+    tree = ast.parse(textwrap.dedent(inspect.getsource(api_server._on_demand_administration_lifespan)))
+    whole = tree.body[0]
+    first = next(i for i, stmt in enumerate(whole.body) if ast.unparse(stmt) == "engine = _require_engine()")
+    whole.body, whole.decorator_list = whole.body[first:], []
+    whole.args.args[0].annotation = None
+    steps = []
+
+    def step(name, answer=None):
+        def run(*args, **kw):
+            steps.append(name)
+            return answer
+        return run
+
+    async def loop(*args):
+        await asyncio.Event().wait()
+
+    async def sockets():
+        steps.append("sockets")
+    run = SimpleNamespace(until=datetime(2026, 12, 22))
+    names = {
+        "asyncio": asyncio, "run": run, "settings": SimpleNamespace(admin_api_port=8001), "_require_engine": object,
+        "admin_run": SimpleNamespace(open_unless_stopped=step("open", 0), beat_forever=loop, close_now=step("close", True),
+                                     stop_reason=lambda run: "stopped"),
+        "audit_integrity": SimpleNamespace(keep_view_current=loop), "hash_slots": SimpleNamespace(serving=lambda: None),
+        "_switch_off_temporary_administrators_left": step("switch off"), "_stop_live_sockets": sockets,
+        "owner_notices": SimpleNamespace(stop_serving_wakes=step("notices", True)),
+        "settings_registry": SimpleNamespace(stop=step("settings")), "audit_privacy": SimpleNamespace(stop=step("privacy")),
+    }
+    for name, given in standing_in.items():
+        where, _, attribute = name.partition("__")
+        if attribute:
+            setattr(names[where], attribute, given)
+        else:
+            names[where] = given
+    exec(compile(tree, "the administration's start", "exec"), names)
+    return asynccontextmanager(names[whole.name]), steps
+
+
+_STOP = ["close", "switch off", "notices", "sockets", "settings", "privacy"]
+
+
+@pytest.mark.parametrize("failing", [(), ("chain",), ("beat",), ("beat", "chain")], ids=lambda f: " ".join(f) or "none")
+def test_a_loop_that_failed_keeps_nothing_of_the_stop_from_being_done(failing):
+    """The record is closed, the temporary administrators are switched off and the rest is stopped, whichever of the
+    two loops ended with an error meanwhile."""
+    import asyncio
+
+    async def broken(*args):
+        raise RuntimeError("the database went away")
+    given = {name: broken for name, loop in (("admin_run__beat_forever", "beat"),
+                                             ("audit_integrity__keep_view_current", "chain")) if loop in failing}
+    serve, steps = _served(**given)
+
+    async def through():
+        async with serve(None):
+            await asyncio.sleep(0.01)
+            steps.append("served")
+        return len(asyncio.all_tasks())
+    assert run_coroutine(through()) == 1, "no loop is left"
+    assert steps == ["open", "switch off", "served"] + _STOP
+
+
+def test_a_start_that_cannot_have_its_engine_opens_and_starts_nothing():
+    import asyncio
+
+    def none():
+        raise RuntimeError("no database")
+    serve, steps = _served(_require_engine=none)
+
+    async def through():
+        with pytest.raises(RuntimeError, match="no database"):
+            async with serve(None):
+                pass
+        return len(asyncio.all_tasks())
+    assert run_coroutine(through()) == 1 and steps == []
