@@ -279,7 +279,8 @@ def test_what_a_stopped_run_left_half_written_is_removed_and_nothing_else(tmp_pa
     assert [p.name for p in others if not p.exists()] == []
 
 
-@pytest.mark.parametrize("code", [errno.EPERM, errno.ENOTSUP])
+# Named, not numbered: errno.ENOTSUP is 95 on Linux and 129 on Windows, and a test's id must be the same on both.
+@pytest.mark.parametrize("code", [errno.EPERM, errno.ENOTSUP], ids=["EPERM", "ENOTSUP"])
 def test_a_shared_folder_that_takes_no_mode_does_not_stop_ensure(tmp_path, monkeypatch, code):
     # Docker Desktop's file sharing may refuse a mode on a file; each is made with its mode already.
     real = os.chmod
