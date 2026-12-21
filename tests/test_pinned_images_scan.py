@@ -556,10 +556,17 @@ def test_the_same_package_and_path_twice_in_the_allow_list_is_refused(tmp_path):
     assert len(pi.load_allowlist(_allowlist(tmp_path, [_FILE_ENTRY, other_image, other_path]))) == 3
 
 
+# At most 10 entries, raised to 35 for the call relay's reviewed entries (24, one for each finding in coturn's
+# newest Alpine build): back to 10 once the relay's pin moves to a build with the fixes.
+ALLOW_LIST_CAP = 35
+
+
 def test_the_committed_allow_list_is_short_narrow_and_names_pinned_images():
+    """The list stays short (ALLOW_LIST_CAP: 10, raised to 35 for the call relay's reviewed entries until its pin
+    moves), names only pinned images, and each entry ends within 90 days and says why."""
     entries = pi.load_allowlist(_ALLOWLIST)
     pinned = {p.repository for p in pi.read_pins(sorted((ROOT / "deploy").glob("*.yml")))}
-    assert len(entries) <= 10
+    assert len(entries) <= ALLOW_LIST_CAP
     for entry in entries:
         assert entry.image in pinned, entry
         assert (entry.expires - entry.added).days <= 90, entry
@@ -568,7 +575,7 @@ def test_the_committed_allow_list_is_short_narrow_and_names_pinned_images():
 
 # The committed list is judged on the day its newest entries were written: the loader refuses an entry dated
 # after the day it judges by.
-COMMITTED_DAY = datetime.date(2026, 12, 18)
+COMMITTED_DAY = datetime.date(2026, 12, 21)
 
 
 def test_the_committed_allow_list_lets_gosu_pass_in_the_database_image_and_no_other_file():
@@ -604,8 +611,51 @@ def test_the_committed_allow_list_lets_busybox_s_findings_pass_where_each_was_re
     # Each ends within the 90 days and says to move the pin once a fixed build exists.
     for entry in entries:
         if entry.id in reviewed.get(entry.image, ()):
-            assert (entry.added, entry.expires) == (COMMITTED_DAY, datetime.date(2027, 1, 12)), entry
+            assert (entry.added, entry.expires) == (datetime.date(2026, 12, 18), datetime.date(2027, 1, 12)), entry
             assert entry.reason.endswith("Move the pin when a build carries the fix."), entry
+
+
+RELAY = "coturn/coturn:4.19.2-alpine@sha256:" + "c" * 64
+# The findings of coturn's newest Alpine build each reviewed for the call relay, with the packages each is in.
+RELAY_REVIEWED = {
+    **{vid: ("libcrypto3", "libssl3") for vid in ("CVE-2026-107493", "CVE-2026-107494", "CVE-2026-121482",
+                                                  "CVE-2026-124709", "CVE-2026-84786")},
+    **{vid: ("sqlite-libs",) for vid in ("CVE-2026-119373", "CVE-2026-119374", "CVE-2026-119379", "CVE-2026-119586")},
+    **{vid: ("libxml2",) for vid in ("CVE-2026-11979", "CVE-2026-86138", "CVE-2026-86139", "CVE-2026-86140",
+                                     "CVE-2026-86142", "CVE-2026-86143", "CVE-2026-86144")},
+    **{vid: ("krb5-libs",) for vid in ("CVE-2026-137717", "CVE-2026-144713", "CVE-2026-144714")},
+    **{vid: ("busybox", "busybox-binsh", "ssl_client") for vid in ("CVE-2026-124747", "CVE-2026-140044",
+                                                                    "CVE-2026-38753", "CVE-2026-38754",
+                                                                    "CVE-2026-38755")},
+}
+
+
+def test_the_committed_allow_list_lets_the_call_relay_s_reviewed_findings_pass_until_january():
+    """The call relay's image (coturn's newest Alpine build) carries findings fixed after it was built, each reviewed
+    against what the relay loads and runs. Each passes on both platforms, in every package it is in, through
+    31 January; a finding of the image nobody reviewed still fails, and on 1 February every entry fails."""
+    entries = pi.load_allowlist(_ALLOWLIST, COMMITTED_DAY)
+    relay = [e for e in entries if e.image == "coturn/coturn"]
+    assert sorted(e.id for e in relay) == sorted(RELAY_REVIEWED)
+    for entry in relay:
+        assert (entry.added, entry.expires) == (COMMITTED_DAY, datetime.date(2027, 1, 31)), entry
+        assert entry.path is None and entry.package is None, entry
+        assert entry.reason.endswith("Move the pin when a build carries the fix."), entry
+    findings = [_finding("High", "fixed", ("1.0-r1",), vid, "coturn/coturn", RELAY, package, platform=platform)
+                for vid, packages in RELAY_REVIEWED.items() for package in packages
+                for platform in ("linux/amd64", "linux/arm64")]
+    assert len(findings) == 78
+    assert not pi.decide(findings, entries, COMMITTED_DAY).failed
+    # The relay's own entries alone (the cache and database images' end sooner).
+    assert not pi.decide(findings, relay, datetime.date(2027, 1, 31)).failed
+    ended = pi.decide(findings, relay, datetime.date(2027, 2, 1))
+    assert sorted(e.id for e in ended.expired) == sorted(RELAY_REVIEWED)
+    assert ended.failed
+    # Nobody reviewed it: it fails, as do the reviewed ids in another image.
+    unreviewed = [_finding("High", "fixed", ("1.0-r1",), "CVE-2026-1000", "coturn/coturn", RELAY, "libcrypto3")]
+    assert pi.decide(unreviewed, entries, COMMITTED_DAY).failed
+    elsewhere = [_finding("High", "fixed", ("1.0-r1",), "CVE-2026-107493", "redis", REDIS, "libcrypto3")]
+    assert pi.decide(elsewhere, entries, COMMITTED_DAY).failed
 
 
 # --------------------------------------------------------------------------- the whole run, scanner stand-in

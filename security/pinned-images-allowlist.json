@@ -64,6 +64,174 @@
       "reason": "Fixed in busybox 1.38.0-r12 of Alpine 3.25, but the newest postgres:15-alpine build (PostgreSQL 15.20 on Alpine 3.25.1, built 2026-12-16) carries 1.38.0-r9, as the pinned one does, so there is no build to move to yet. The finding is a heap overflow in BusyBox wget when it resumes a download over FTP. Nothing in the container runs wget: the entrypoint, the health check and PostgreSQL do not call it, and no file of the image names it but the lists of BusyBox's commands kept by BusyBox and apk and PostgreSQL's build settings for extensions, which nothing in the container uses. The container runs PostgreSQL only and its port is not published; the vault speaks the PostgreSQL protocol to it, never to a shell. Move the pin when a build carries the fix.",
       "added": "2026-12-18",
       "expires": "2027-01-12"
+    },
+    {
+      "image": "coturn/coturn",
+      "id": "CVE-2026-107493",
+      "reason": "Fixed in libcrypto3 and libssl3 3.5.9-r2 of Alpine 3.24, but the newest coturn/coturn:4.19.2-alpine build (coturn 4.19.2 on Alpine 3.24.4, built 2026-11-19) is the pinned one and carries 3.5.9-r1, so there is no build to move to yet. The finding is a use-after-free when an application passes an existing stack to PEM_X509_INFO_read_bio_ex() and keeps using it after a failed read; OpenSSL itself never does. Neither turnserver nor any of the libraries it loads (ldd) imports PEM_X509_INFO_read_bio_ex or PEM_X509_INFO_read (nm), and the relay reads no certificate: its configuration has no-tls and no-dtls and names none. The container is the optional call relay (deploy/docker-compose.call-relay.yml), which runs turnserver as nobody with a read-only root. Move the pin when a build carries the fix.",
+      "added": "2026-12-21",
+      "expires": "2027-01-31"
+    },
+    {
+      "image": "coturn/coturn",
+      "id": "CVE-2026-107494",
+      "reason": "Fixed in libcrypto3 and libssl3 3.5.10-r0 of Alpine 3.24, but the newest coturn/coturn:4.19.2-alpine build (coturn 4.19.2 on Alpine 3.24.4, built 2026-11-19) is the pinned one and carries 3.5.9-r1, so there is no build to move to yet. The finding is unbounded memory in OpenSSL's QUIC stack, from a remote QUIC peer. Neither turnserver nor any of the libraries it loads (ldd) imports any QUIC function (nm): the relay speaks STUN and TURN over UDP and TCP, never QUIC. The container is the optional call relay (deploy/docker-compose.call-relay.yml), which runs turnserver as nobody with a read-only root. Move the pin when a build carries the fix.",
+      "added": "2026-12-21",
+      "expires": "2027-01-31"
+    },
+    {
+      "image": "coturn/coturn",
+      "id": "CVE-2026-124709",
+      "reason": "Fixed in libcrypto3 and libssl3 3.5.9-r2 of Alpine 3.24, but the newest coturn/coturn:4.19.2-alpine build (coturn 4.19.2 on Alpine 3.24.4, built 2026-11-19) is the pinned one and carries 3.5.9-r1, so there is no build to move to yet. The finding is stream state a QUIC server keeps after a peer resets a rejected stream. Neither turnserver nor any of the libraries it loads (ldd) imports any QUIC function (nm): the relay speaks STUN and TURN over UDP and TCP, never QUIC. The container is the optional call relay (deploy/docker-compose.call-relay.yml), which runs turnserver as nobody with a read-only root. Move the pin when a build carries the fix.",
+      "added": "2026-12-21",
+      "expires": "2027-01-31"
+    },
+    {
+      "image": "coturn/coturn",
+      "id": "CVE-2026-121482",
+      "reason": "Fixed in libcrypto3 and libssl3 3.5.10-r0 of Alpine 3.24, but the newest coturn/coturn:4.19.2-alpine build (coturn 4.19.2 on Alpine 3.24.4, built 2026-11-19) is the pinned one and carries 3.5.9-r1, so there is no build to move to yet. The finding is CPU time spent verifying a crafted CMS or PKCS#7 SignedData message with CRL checking on. Neither turnserver nor any of the libraries it loads (ldd) imports any CMS function or PKCS7_verify (nm), so the relay verifies no such message. The container is the optional call relay (deploy/docker-compose.call-relay.yml), which runs turnserver as nobody with a read-only root. Move the pin when a build carries the fix.",
+      "added": "2026-12-21",
+      "expires": "2027-01-31"
+    },
+    {
+      "image": "coturn/coturn",
+      "id": "CVE-2026-84786",
+      "reason": "Fixed in libcrypto3 and libssl3 3.5.10-r0 of Alpine 3.24, but the newest coturn/coturn:4.19.2-alpine build (coturn 4.19.2 on Alpine 3.24.4, built 2026-11-19) is the pinned one and carries 3.5.9-r1, so there is no build to move to yet. The finding is a crash of a DANE-enabled TLS client. Neither turnserver nor any of the libraries it loads (ldd) imports any SSL_dane or SSL_CTX_dane function (nm), and the relay makes no TLS connection: it is a server with no-tls and no-dtls, and connects to no database. The container is the optional call relay (deploy/docker-compose.call-relay.yml), which runs turnserver as nobody with a read-only root. Move the pin when a build carries the fix.",
+      "added": "2026-12-21",
+      "expires": "2027-01-31"
+    },
+    {
+      "image": "coturn/coturn",
+      "id": "CVE-2026-119373",
+      "reason": "Fixed in sqlite-libs 3.54.1-r0 of Alpine 3.24, but the newest coturn/coturn:4.19.2-alpine build (coturn 4.19.2 on Alpine 3.24.4, built 2026-11-19) is the pinned one and carries 3.53.4-r0, so there is no build to move to yet. The finding is a heap overflow when merging prefix doclists of an FTS5 table with detail=none, reached by someone who can fill such a table and query it. turnserver imports only sqlite3_open and sqlite3_prepare, and opens a database only when one is configured: the relay authenticates with a shared secret (use-auth-secret) and has none, so /var/lib/coturn stays empty, which tests/test_call_relay_docker.py checks after allocations. turnserver's own statements name no FTS5 table. The container is the optional call relay (deploy/docker-compose.call-relay.yml), which runs turnserver as nobody with a read-only root. Move the pin when a build carries the fix.",
+      "added": "2026-12-21",
+      "expires": "2027-01-31"
+    },
+    {
+      "image": "coturn/coturn",
+      "id": "CVE-2026-119374",
+      "reason": "Fixed in sqlite-libs 3.54.1-r0 of Alpine 3.24, but the newest coturn/coturn:4.19.2-alpine build (coturn 4.19.2 on Alpine 3.24.4, built 2026-11-19) is the pinned one and carries 3.53.4-r0, so there is no build to move to yet. The finding is a heap overflow when deleting from an FTS5 index of a crafted database file with secure-delete on. turnserver imports only sqlite3_open and sqlite3_prepare, and opens a database only when one is configured: the relay authenticates with a shared secret (use-auth-secret) and has none, so /var/lib/coturn stays empty, which tests/test_call_relay_docker.py checks after allocations. No database file reaches it from anyone else. The container is the optional call relay (deploy/docker-compose.call-relay.yml), which runs turnserver as nobody with a read-only root. Move the pin when a build carries the fix.",
+      "added": "2026-12-21",
+      "expires": "2027-01-31"
+    },
+    {
+      "image": "coturn/coturn",
+      "id": "CVE-2026-119379",
+      "reason": "Fixed in sqlite-libs 3.54.1-r0 of Alpine 3.24, but the newest coturn/coturn:4.19.2-alpine build (coturn 4.19.2 on Alpine 3.24.4, built 2026-11-19) is the pinned one and carries 3.53.4-r0, so there is no build to move to yet. The finding is a heap overflow in sqlite3changeset_apply() of the session extension, from crafted changesets. Neither turnserver nor any of the libraries it loads (ldd) imports a sqlite3changeset or sqlite3session function (nm). turnserver imports only sqlite3_open and sqlite3_prepare, and opens a database only when one is configured: the relay authenticates with a shared secret (use-auth-secret) and has none, so /var/lib/coturn stays empty, which tests/test_call_relay_docker.py checks after allocations. The container is the optional call relay (deploy/docker-compose.call-relay.yml), which runs turnserver as nobody with a read-only root. Move the pin when a build carries the fix.",
+      "added": "2026-12-21",
+      "expires": "2027-01-31"
+    },
+    {
+      "image": "coturn/coturn",
+      "id": "CVE-2026-119586",
+      "reason": "Fixed in sqlite-libs 3.54.1-r1 of Alpine 3.24, but the newest coturn/coturn:4.19.2-alpine build (coturn 4.19.2 on Alpine 3.24.4, built 2026-11-19) is the pinned one and carries 3.53.4-r0, so there is no build to move to yet. The finding is in the sqlite3 command-line shell's .recover command. The image has no sqlite3 shell, only the library, which turnserver uses. turnserver imports only sqlite3_open and sqlite3_prepare, and opens a database only when one is configured: the relay authenticates with a shared secret (use-auth-secret) and has none, so /var/lib/coturn stays empty, which tests/test_call_relay_docker.py checks after allocations. The container is the optional call relay (deploy/docker-compose.call-relay.yml), which runs turnserver as nobody with a read-only root. Move the pin when a build carries the fix.",
+      "added": "2026-12-21",
+      "expires": "2027-01-31"
+    },
+    {
+      "image": "coturn/coturn",
+      "id": "CVE-2026-11979",
+      "reason": "Fixed in libxml2 2.13.9-r5 of Alpine 3.24, but the newest coturn/coturn:4.19.2-alpine build (coturn 4.19.2 on Alpine 3.24.4, built 2026-11-19) is the pinned one and carries 2.13.9-r2, so there is no build to move to yet. The finding is in the xmlcatalog utility's --shell mode, which the image does not have. turnserver does not load libxml2 (ldd), nor does any library it loads; only bind-libs needs it, for the dig of the image's own external-address script, which the relay never runs: its setup replaces the image's entrypoint with a script of its own. The container is the optional call relay (deploy/docker-compose.call-relay.yml), which runs turnserver as nobody with a read-only root. Move the pin when a build carries the fix.",
+      "added": "2026-12-21",
+      "expires": "2027-01-31"
+    },
+    {
+      "image": "coturn/coturn",
+      "id": "CVE-2026-86138",
+      "reason": "Fixed in libxml2 2.13.9-r4 of Alpine 3.24, but the newest coturn/coturn:4.19.2-alpine build (coturn 4.19.2 on Alpine 3.24.4, built 2026-11-19) is the pinned one and carries 2.13.9-r2, so there is no build to move to yet. The finding is an integer overflow in xmlDictAddQString when libxml2 parses XML. turnserver does not load libxml2 (ldd), nor does any library it loads; only bind-libs needs it, for the dig of the image's own external-address script, which the relay never runs: its setup replaces the image's entrypoint with a script of its own. The container is the optional call relay (deploy/docker-compose.call-relay.yml), which runs turnserver as nobody with a read-only root. Move the pin when a build carries the fix.",
+      "added": "2026-12-21",
+      "expires": "2027-01-31"
+    },
+    {
+      "image": "coturn/coturn",
+      "id": "CVE-2026-86139",
+      "reason": "Fixed in libxml2 2.13.9-r4 of Alpine 3.24, but the newest coturn/coturn:4.19.2-alpine build (coturn 4.19.2 on Alpine 3.24.4, built 2026-11-19) is the pinned one and carries 2.13.9-r2, so there is no build to move to yet. The finding is an integer overflow in xmlURIEscapeStr. turnserver does not load libxml2 (ldd), nor does any library it loads; only bind-libs needs it, for the dig of the image's own external-address script, which the relay never runs: its setup replaces the image's entrypoint with a script of its own. The container is the optional call relay (deploy/docker-compose.call-relay.yml), which runs turnserver as nobody with a read-only root. Move the pin when a build carries the fix.",
+      "added": "2026-12-21",
+      "expires": "2027-01-31"
+    },
+    {
+      "image": "coturn/coturn",
+      "id": "CVE-2026-86140",
+      "reason": "Fixed in libxml2 2.13.9-r4 of Alpine 3.24, but the newest coturn/coturn:4.19.2-alpine build (coturn 4.19.2 on Alpine 3.24.4, built 2026-11-19) is the pinned one and carries 2.13.9-r2, so there is no build to move to yet. The finding is a stack overflow in xmlSnprintfElements when libxml2 validates a document. turnserver does not load libxml2 (ldd), nor does any library it loads; only bind-libs needs it, for the dig of the image's own external-address script, which the relay never runs: its setup replaces the image's entrypoint with a script of its own. The container is the optional call relay (deploy/docker-compose.call-relay.yml), which runs turnserver as nobody with a read-only root. Move the pin when a build carries the fix.",
+      "added": "2026-12-21",
+      "expires": "2027-01-31"
+    },
+    {
+      "image": "coturn/coturn",
+      "id": "CVE-2026-86142",
+      "reason": "Fixed in libxml2 2.13.9-r4 of Alpine 3.24, but the newest coturn/coturn:4.19.2-alpine build (coturn 4.19.2 on Alpine 3.24.4, built 2026-11-19) is the pinned one and carries 2.13.9-r2, so there is no build to move to yet. The finding is a heap overflow when libxml2 evaluates an XPointer expression. turnserver does not load libxml2 (ldd), nor does any library it loads; only bind-libs needs it, for the dig of the image's own external-address script, which the relay never runs: its setup replaces the image's entrypoint with a script of its own. The container is the optional call relay (deploy/docker-compose.call-relay.yml), which runs turnserver as nobody with a read-only root. Move the pin when a build carries the fix.",
+      "added": "2026-12-21",
+      "expires": "2027-01-31"
+    },
+    {
+      "image": "coturn/coturn",
+      "id": "CVE-2026-86143",
+      "reason": "Fixed in libxml2 2.13.9-r4 of Alpine 3.24, but the newest coturn/coturn:4.19.2-alpine build (coturn 4.19.2 on Alpine 3.24.4, built 2026-11-19) is the pinned one and carries 2.13.9-r2, so there is no build to move to yet. The finding is negative lengths reaching the output write callbacks of libxml2's xmlIO. turnserver does not load libxml2 (ldd), nor does any library it loads; only bind-libs needs it, for the dig of the image's own external-address script, which the relay never runs: its setup replaces the image's entrypoint with a script of its own. The container is the optional call relay (deploy/docker-compose.call-relay.yml), which runs turnserver as nobody with a read-only root. Move the pin when a build carries the fix.",
+      "added": "2026-12-21",
+      "expires": "2027-01-31"
+    },
+    {
+      "image": "coturn/coturn",
+      "id": "CVE-2026-86144",
+      "reason": "Fixed in libxml2 2.13.9-r3 of Alpine 3.24, but the newest coturn/coturn:4.19.2-alpine build (coturn 4.19.2 on Alpine 3.24.4, built 2026-11-19) is the pinned one and carries 2.13.9-r2, so there is no build to move to yet. The finding is XInclude processing that drops its parse flags (such as no network access). turnserver does not load libxml2 (ldd), nor does any library it loads; only bind-libs needs it, for the dig of the image's own external-address script, which the relay never runs: its setup replaces the image's entrypoint with a script of its own. The container is the optional call relay (deploy/docker-compose.call-relay.yml), which runs turnserver as nobody with a read-only root. Move the pin when a build carries the fix.",
+      "added": "2026-12-21",
+      "expires": "2027-01-31"
+    },
+    {
+      "image": "coturn/coturn",
+      "id": "CVE-2026-137717",
+      "reason": "Fixed in krb5-libs 1.22.4-r0 of Alpine 3.24, but the newest coturn/coturn:4.19.2-alpine build (coturn 4.19.2 on Alpine 3.24.4, built 2026-11-19) is the pinned one and carries 1.22.3-r0, so there is no build to move to yet. The finding is a crash of the Kerberos KDC from an AS-REQ with many padata elements. The image has no KDC. turnserver does not load the Kerberos libraries (ldd), nor does any library it loads; only bind-libs and bind-tools need them, for the dig of the image's own external-address script, which the relay never runs. The container is the optional call relay (deploy/docker-compose.call-relay.yml), which runs turnserver as nobody with a read-only root. Move the pin when a build carries the fix.",
+      "added": "2026-12-21",
+      "expires": "2027-01-31"
+    },
+    {
+      "image": "coturn/coturn",
+      "id": "CVE-2026-144713",
+      "reason": "Fixed in krb5-libs 1.22.4-r0 of Alpine 3.24, but the newest coturn/coturn:4.19.2-alpine build (coturn 4.19.2 on Alpine 3.24.4, built 2026-11-19) is the pinned one and carries 1.22.3-r0, so there is no build to move to yet. The finding is tickets from a connected realm matching auth_to_local rules meant for other realms, in a service that authenticates with Kerberos. The relay authenticates with a shared secret and does no Kerberos. turnserver does not load the Kerberos libraries (ldd), nor does any library it loads; only bind-libs and bind-tools need them, for the dig of the image's own external-address script, which the relay never runs. The container is the optional call relay (deploy/docker-compose.call-relay.yml), which runs turnserver as nobody with a read-only root. Move the pin when a build carries the fix.",
+      "added": "2026-12-21",
+      "expires": "2027-01-31"
+    },
+    {
+      "image": "coturn/coturn",
+      "id": "CVE-2026-144714",
+      "reason": "Fixed in krb5-libs 1.22.4-r0 of Alpine 3.24, but the newest coturn/coturn:4.19.2-alpine build (coturn 4.19.2 on Alpine 3.24.4, built 2026-11-19) is the pinned one and carries 1.22.3-r0, so there is no build to move to yet. The finding is memory a KDC spends looking for a cross-realm TGS principal. The image has no KDC. turnserver does not load the Kerberos libraries (ldd), nor does any library it loads; only bind-libs and bind-tools need them, for the dig of the image's own external-address script, which the relay never runs. The container is the optional call relay (deploy/docker-compose.call-relay.yml), which runs turnserver as nobody with a read-only root. Move the pin when a build carries the fix.",
+      "added": "2026-12-21",
+      "expires": "2027-01-31"
+    },
+    {
+      "image": "coturn/coturn",
+      "id": "CVE-2026-140044",
+      "reason": "Fixed in busybox 1.37.0-r32 of Alpine 3.24, but the newest coturn/coturn:4.19.2-alpine build (coturn 4.19.2 on Alpine 3.24.4, built 2026-11-19) is the pinned one and carries 1.37.0-r31 (busybox, busybox-binsh, ssl_client), so there is no build to move to yet. The finding is about BusyBox httpd started by the OpenRC service of busybox-extras; this image has neither OpenRC nor busybox-extras, its BusyBox has no httpd applet, and the container runs turnserver only. The container is the optional call relay (deploy/docker-compose.call-relay.yml), which runs turnserver as nobody with a read-only root. Move the pin when a build carries the fix.",
+      "added": "2026-12-21",
+      "expires": "2027-01-31"
+    },
+    {
+      "image": "coturn/coturn",
+      "id": "CVE-2026-124747",
+      "reason": "Fixed in busybox 1.37.0-r35 of Alpine 3.24, but the newest coturn/coturn:4.19.2-alpine build (coturn 4.19.2 on Alpine 3.24.4, built 2026-11-19) is the pinned one and carries 1.37.0-r31 (busybox, busybox-binsh, ssl_client), so there is no build to move to yet. The finding is a heap overflow in BusyBox wget when it resumes a download over FTP. Nothing in the container runs wget: the relay's setup script calls sh, awk, tr, sed, sort and ip; turnserver calls none; the image's own scripts (which call dig) never run; and the call benchmark (scripts/measure_call_budget.py) runs only a fixed sh command there, which writes and removes a file in /tmp. The container is the optional call relay (deploy/docker-compose.call-relay.yml), which runs turnserver as nobody with a read-only root. Move the pin when a build carries the fix.",
+      "added": "2026-12-21",
+      "expires": "2027-01-31"
+    },
+    {
+      "image": "coturn/coturn",
+      "id": "CVE-2026-38754",
+      "reason": "Fixed in busybox 1.37.0-r33 of Alpine 3.24, but the newest coturn/coturn:4.19.2-alpine build (coturn 4.19.2 on Alpine 3.24.4, built 2026-11-19) is the pinned one and carries 1.37.0-r31 (busybox, busybox-binsh, ssl_client), so there is no build to move to yet. The finding is a heap overflow in the field splitting of BusyBox's shell, ash, reached when the shell splits input an attacker crafted. The relay's only shell is its setup file's fixed script, which writes the configuration and execs turnserver; the fields it reads come from the kernel's address tables (/proc/net/fib_trie, /proc/net/if_inet6, ip route) and the operator's own settings in .env. Browsers speak STUN and TURN to turnserver, never to a shell, and turnserver runs none. A shell is otherwise run only from the host by docker exec: by someone with access to the host, on their own input, or by a maintainer's benchmark (scripts/measure_call_budget.py), with a fixed command that fills and empties a file in /tmp. The container is the optional call relay (deploy/docker-compose.call-relay.yml), which runs turnserver as nobody with a read-only root. Move the pin when a build carries the fix.",
+      "added": "2026-12-21",
+      "expires": "2027-01-31"
+    },
+    {
+      "image": "coturn/coturn",
+      "id": "CVE-2026-38755",
+      "reason": "Fixed in busybox 1.37.0-r35 of Alpine 3.24, but the newest coturn/coturn:4.19.2-alpine build (coturn 4.19.2 on Alpine 3.24.4, built 2026-11-19) is the pinned one and carries 1.37.0-r31 (busybox, busybox-binsh, ssl_client), so there is no build to move to yet. The finding is a heap overflow in the command evaluation of BusyBox's shell, ash, reached when the shell runs input an attacker crafted. The relay's only shell is its setup file's fixed script, which writes the configuration and execs turnserver; the fields it reads come from the kernel's address tables (/proc/net/fib_trie, /proc/net/if_inet6, ip route) and the operator's own settings in .env. Browsers speak STUN and TURN to turnserver, never to a shell, and turnserver runs none. A shell is otherwise run only from the host by docker exec: by someone with access to the host, on their own input, or by a maintainer's benchmark (scripts/measure_call_budget.py), with a fixed command that fills and empties a file in /tmp. The script runs only its own commands. The container is the optional call relay (deploy/docker-compose.call-relay.yml), which runs turnserver as nobody with a read-only root. Move the pin when a build carries the fix.",
+      "added": "2026-12-21",
+      "expires": "2027-01-31"
+    },
+    {
+      "image": "coturn/coturn",
+      "id": "CVE-2026-38753",
+      "reason": "Fixed in busybox 1.37.0-r34 of Alpine 3.24, but the newest coturn/coturn:4.19.2-alpine build (coturn 4.19.2 on Alpine 3.24.4, built 2026-11-19) is the pinned one and carries 1.37.0-r31 (busybox, busybox-binsh, ssl_client), so there is no build to move to yet. The finding is a use-after-free in BusyBox awk's sub() and gsub(), from a crafted awk program. The relay's setup script runs fixed awk programs only; one calls gsub() on CALL_RELAY_ALLOWED_PEERS from the operator's own .env, which is trusted: whoever can set it can already change the relay's setup file. The rest read the kernel's address tables. turnserver runs no awk, and the call benchmark runs none there (a fixed sh command that writes and removes a file in /tmp); someone with access to the host could run it by docker exec, on their own input. The container is the optional call relay (deploy/docker-compose.call-relay.yml), which runs turnserver as nobody with a read-only root. Move the pin when a build carries the fix.",
+      "added": "2026-12-21",
+      "expires": "2027-01-31"
     }
   ]
 }
