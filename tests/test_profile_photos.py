@@ -454,6 +454,37 @@ def test_the_switch_is_on_under_the_personal_profile_and_off_when_it_cannot_be_r
     assert ps.enabled() is False and asked == [ps.ENABLED]
 
 
+@pytest.mark.parametrize("who", ["its owner", "an administrator"])
+def test_a_removed_photos_address_answers_nobody_at_once_and_is_named_nowhere(town, switch, who):
+    """A browser may keep the picture it was shown for a year, so the address must never be used again: nothing names
+    it once the photo is gone, it answers 404, and the same picture added again has another."""
+    w = town
+    root = _person(w, "root", role=m.RoleEnum.ADMIN, email="root@example.com")
+    old = _photo(w, w.bob)
+
+    def seen():
+        with w.factory() as db:
+            return pp.versions_for(db, [w.bob]), pp.add_to(db, db.get(m.User, w.ada),
+                                                           [{"id": str(w.bob), "username": "bob"}])[0].get("photo")
+    versions, beside = seen()
+    assert list(versions.values()) == [old] and beside == old
+    if who == "its owner":
+        with _as(w, w.bob):
+            assert _send("DELETE", "/account/photo")[0] == 200
+    else:
+        with _as(w, root):
+            assert _send("DELETE", f"/users/{w.bob}/photo")[0] == 200
+    assert seen() == ({}, None)
+    for reader in (w.ada, w.bob):
+        with _as(w, reader):
+            assert _send("GET", f"/people/{w.bob}/photo/{old}")[0] == 404
+    new = _photo(w, w.bob)
+    assert new != old
+    with _as(w, w.ada):
+        assert _send("GET", f"/people/{w.bob}/photo/{old}")[0] == 404
+        assert _send("GET", f"/people/{w.bob}/photo/{new}")[0] == 200
+
+
 # --------------------------------------------------------------------------- a temporary credential
 
 def test_a_temporary_credential_gets_no_photo_no_version_and_no_change(town, switch, monkeypatch):
