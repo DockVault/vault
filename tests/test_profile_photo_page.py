@@ -147,6 +147,48 @@ out([shown(kept), revoked, shown(late), made, asked.length - before]);
     assert got == [["blob:1"], ["blob:1"], [], 2, 1], "the late one made no picture; the first is fetched anew"
 
 
+@pytest.mark.parametrize("session", ["{}", "null", "{ is_temp_session: true }"], ids=["own", "not known", "temporary"])
+def test_a_page_drawn_before_the_sessions_answer_keeps_its_photos(session):
+    """After a refresh the page draws its people first and learns whose session it is afterwards."""
+    got = _node(f"""
+const drawn = node({{ id: 'z', photo: V('e') }});
+await settle();
+const six = Array.from({{ length: 6 }}, (_, i) => node({{ id: 'p' + i, photo: V('b') }}));
+await P.sessionKnown({session});
+await settle();
+out([shown(drawn).length, six.map((n) => shown(n).length), revoked]);
+""")
+    assert got == [1, [1] * 6, []]
+
+
+def test_what_is_drawn_has_the_pages_own_type():
+    got = _node("""
+kind = 'image/png; charset=x';
+const types = [];
+URL.createObjectURL = (b) => { types.push(b.type); return 'blob:1'; };
+node({ id: 'a', photo: V('a') });
+await settle();
+out(types);
+""")
+    assert got == ["image/png"]
+
+
+def test_after_a_sign_out_the_menu_offers_nothing_until_the_next_sessions_answer():
+    got = _node("""
+mine = { enabled: true, photo: V('d') };
+await P.sessionKnown({});
+P.reset();
+const item = document.getElementById('my-photo-btn');
+const after = item.hidden;
+// A session found to be a temporary credential's, without a sign-out between.
+await P.sessionKnown({});
+const again = item.hidden;
+await P.sessionKnown({ is_temp_session: true });
+out([after, again, item.hidden, shown(document.getElementById('profile-avatar')).length]);
+""")
+    assert got == [True, False, True, 0]
+
+
 @pytest.mark.parametrize("session,state,offered", [
     ("{}", "{ enabled: true, photo: null }", True), ("{}", "{ enabled: false, photo: V('c') }", True),
     ("{}", "{ enabled: false, photo: null }", False), ("{ is_temp_session: true }", "{ enabled: true }", False),

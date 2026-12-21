@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.exc import StaleDataError
 
 from app.api.user_management_api import get_current_user, require_interactive_admin, require_step_up
 from app.core import photo_png
@@ -30,7 +31,8 @@ from app.core.models import User
 router = APIRouter(tags=["Profile photos"])
 
 # A photo's address changes with the photo, so a browser may keep what it got for as long as it likes. Private: no
-# cache between the vault and the person may. A sign-out empties the browser's cache of this site (app/core/site_data).
+# cache between the vault and the person may. The browser keeps it after a sign-out and after the photo is removed or
+# photos are turned off: the page then asks for that address no more, the file stays until the browser drops it.
 PICTURE_HEADERS = {
     "Cache-Control": "private, max-age=31536000, immutable",
     "X-Content-Type-Options": "nosniff",
@@ -101,18 +103,22 @@ def set_my_photo(request: Request, raw: bytes = Depends(_body), current_user: Us
         raise HTTPException(status_code=415, detail="Send the photo as a PNG picture.")
     _charge(current_user)
     user_id = current_user.id
-    try:
+    for _again in range(3):
         try:
             profile_photos.put(db, user_id, raw)
             db.commit()
-        except IntegrityError:
-            # Another request of the same person made the row first: this photo takes its place.
+            break
+        except photo_png.PhotoRefused as exc:
             db.rollback()
-            profile_photos.put(db, user_id, raw)
-            db.commit()
-    except photo_png.PhotoRefused as exc:
-        db.rollback()
-        raise HTTPException(status_code=400, detail=str(exc)) from None
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        except (IntegrityError, StaleDataError):
+            # Another request made the row first, or took it away meanwhile: this photo is put in its place. Or the
+            # account itself was deleted.
+            db.rollback()
+            if db.query(User.id).filter(User.id == user_id).first() is None:
+                raise HTTPException(status_code=401, detail="Invalid authentication credentials") from None
+    else:
+        raise HTTPException(status_code=409, detail="Your photo was being changed elsewhere. Try again.")
     _audit(db, request, current_user, "profile_photo_set")
     return _state(db, current_user)
 

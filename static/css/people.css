@@ -104,8 +104,8 @@ html[data-ui="v2"] .act-who .person-avatar { border-radius: 5px; }
 .my-photo-zoom { display: flex; align-items: center; gap: var(--space-sm); width: min(256px, 100%); }
 .my-photo-zoom input { flex: 1 1 auto; min-width: 0; }
 .my-photo-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-sm); }
-.my-photo-said { margin: 0; }
-.my-photo-said:empty { display: none; }
+/* Never hidden while empty: a screen reader hears the words arrive in an element it already knows. */
+.my-photo-said { margin: 0; padding: 0 var(--space-lg) var(--space-md); min-height: 1.5em; text-align: center; }
 /* The Console skin's avatars are squares with round corners: so are these. */
 html[data-ui="v2"] .my-photo-square { border-radius: 78px; }
 html[data-ui="v2"] .person-avatar.my-photo-now { border-radius: 39px; }

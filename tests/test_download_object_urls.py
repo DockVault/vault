@@ -148,7 +148,7 @@ def test_a_saved_file_is_handed_over_as_plain_bytes_under_its_own_name(saved, in
 
 # ---- every object address the web app makes ------------------------------------------------------------------------
 
-# By script, what each address is made from. Only four are made from a blob as it came:
+# By script, what each address is made from. Four are made from a blob as it came:
 #   activity.js   the activity export, whose type the server fixes itself (CSV or NDJSON);
 #   app.js        a picture of the mail editor, which the server types from the picture's own bytes when an
 #                 administrator uploads it, and the recovery kit, which the page builds itself as JSON;
@@ -175,6 +175,7 @@ OBJECT_ADDRESSES = {
         "new Blob([blob], { type: 'application/zip' })",
     ],
     "client_task_admin.js": ["blob"],
+    "profile-photo.js": ["blob)"],        # made image/png in picture(), whatever type the answer had
 }
 
 

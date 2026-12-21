@@ -473,6 +473,8 @@ TYPED_ANSWERS = {
     "user_management_api.py": ["'application/json'"] * 4,
     # the client tasks' export for administrators: a CSV typed by the server, an attachment
     "client_task_admin_router.py": ["'text/csv; charset=utf-8'"],
+    # a person's photo, which the server wrote itself (app/core/photo_png.py)
+    "profile_photos_router.py": ["'image/png'"],
 }
 
 
@@ -503,7 +505,7 @@ def test_no_answer_is_typed_outside_that_list_or_through_a_header_of_its_own():
     middleware reading the type of an answer, and the fixed JSON refusal of a request body that is too large.
     A third names it on a request the vault sends, not on an answer it gives: the form the single sign-on client
     posts to an identity provider's token endpoint; and a fourth, the encrypted notice the vault posts to a
-    browser's push service."""
+    browser's push service. The photo's route reads it on the request, to take a PNG only."""
     typed, named = {}, {}
     for path in sorted((ROOT / "app").rglob("*.py")):
         where = path.relative_to(ROOT / "app").as_posix()
@@ -516,6 +518,7 @@ def test_no_answer_is_typed_outside_that_list_or_through_a_header_of_its_own():
                      "routers/info.py": ["'application/manifest+json'"]}
     assert named == {
         "api/api_server.py": ["response.headers.get('content-type', '')"],
+        "api/profile_photos_router.py": ["request.headers.get('content-type', '')"],
         "core/body_limit.py": ["(b'content-type', b'application/json')"],
         "services/oidc_client.py": ["{'Content-Type': 'application/x-www-form-urlencoded'}"],
         "core/web_push.py": ["request.add_header('Content-Type', 'application/octet-stream')"],

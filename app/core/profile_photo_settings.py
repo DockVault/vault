@@ -2,9 +2,9 @@
 & Access, with its audit row, the deployment's lock and a step-up of its own.
 
 - ``profile_photos_enabled`` (on by default, under every deployment profile): whether people may give themselves a
-  photo and see each other's. Off: every photo is hidden at once, for everyone, and none can be added; nothing is
-  deleted, so turning it on again shows them again. A person can still remove their own, and an administrator
-  anyone's, while it is off.
+  photo and see each other's. Off: every photo is hidden within seconds, for everyone (a page already open keeps what
+  it drew until it is loaded again), and none can be added; nothing is deleted, so turning it on again shows them
+  again. A person can still remove their own, and an administrator anyone's, while it is off.
 """
 from __future__ import annotations
 
@@ -24,8 +24,8 @@ registry.register(registry.SettingSpec(
     help=("Whether people may add a small photo of themselves, shown beside their name to whoever may see that name: "
           "in chats, calls, rooms and the people search. Each person adds their own; the vault never takes one from "
           "a sign-in provider. Off: every photo is hidden and none can be added; the photos are kept, and shown "
-          "again when this is turned on. To delete one person's photo, open the person in Users and choose "
-          "Remove photo."),
+          "again when this is turned on. A page already open keeps what it shows until it is loaded again. To delete "
+          "one person's photo, open the person in Users and choose Remove photo."),
     step_up=STEP_UP))
 
 

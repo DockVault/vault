@@ -66,7 +66,10 @@ def test_the_managed_settings_are_on_their_page_and_the_rate_limits_on_security(
     # narrowing of the .env lists, written through its own route too).
     # The chat page holds the chat's settings and the secure rooms', written through the managed settings' route like
     # the records page's.
-    assert {spec.page for spec in reg.all_specs()} == {reg.MANAGED_PAGE, "signin", "security", "chat"}
+    assert {spec.page for spec in reg.all_specs()} == {
+        reg.MANAGED_PAGE, "signin", "security", "chat", "accounts"}
+    # Accounts & Access holds one: the switch for profile photos, written through the managed settings' route.
+    assert {spec.key for spec in reg.all_specs() if spec.page == "accounts"} == {"profile_photos_enabled"}
     assert {spec.key for spec in reg.all_specs() if spec.page == "chat"} == {
         spec.key for spec in reg.all_specs() if spec.group in ("chat", "rooms")}
     assert reg.MANAGED_PAGE == "records"
@@ -429,8 +432,8 @@ def test_no_control_of_a_settings_page_is_left_outside_a_setting(markup):
 def test_every_group_holds_settings(markup):
     assert len(markup.groups) >= 20
     empty = [page for page, inside, _ in markup.groups if not inside]
-    # The rate limits' card is a group whose rows the page draws (#rate-limit-settings).
-    assert empty == ["security"], empty
+    # Two groups' rows are drawn by the page: the rate limits' card (#rate-limit-settings) and the profile photos'.
+    assert empty == ["security", "accounts"], empty
 
 
 def test_the_pages_list_of_fields_is_the_registry_fields():

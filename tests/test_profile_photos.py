@@ -12,12 +12,12 @@ real database.
   * the picture's answer: a browser may keep it, a refusal is never kept, and it can be nothing but a picture.
 """
 import ast
-import asyncio
 import contextlib
 import json
 import struct
 import uuid
 import zlib
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -27,9 +27,10 @@ from _bare_api_env import set_bare_api_env
 set_bare_api_env()
 
 import _given_session  # noqa: E402
-from test_contacts import _own, town  # noqa: E402,F401
+from _async_run import run_coroutine  # noqa: E402
+from test_contacts import _own, _policy, town  # noqa: E402,F401
 from test_host_accounts import _insert, _person, _rows, world  # noqa: E402,F401
-from test_rooms_core import _add, _allow, _room, place  # noqa: E402,F401
+from test_rooms_core import _add, _aged, _allow, _room, place  # noqa: E402,F401
 
 from app.api import api_server as api  # noqa: E402
 from app.api import user_management_api as uma  # noqa: E402
@@ -100,7 +101,7 @@ def _send(method, path, body=b"", *, kind=b"image/png", query=b""):
         async def send(message):
             sent.append(message)
         await api.app(scope, receive, send)
-    asyncio.run(drive())
+    run_coroutine(drive())
     start = next(x for x in sent if x["type"] == "http.response.start")
     headers = {k.decode().lower(): v.decode() for k, v in start["headers"]}
     return start["status"], headers, b"".join(x.get("body", b"") for x in sent
@@ -188,6 +189,75 @@ def test_changes_are_held_to_a_limit_and_refused_while_it_cannot_be_read(town, s
         w.down.add("photo_change")
         assert _send("PUT", "/account/photo", png())[0] == 503
     assert _rows(w, "person_photos") == []
+
+
+def _meanwhile(monkeypatch, act, times=1):
+    """``act`` happens in another request after this one read the row and before it writes it, ``times`` times."""
+    real, left = pp._new_version, [times]
+
+    def version():
+        if left[0]:
+            left[0] -= 1
+            act()
+        return real()
+    monkeypatch.setattr(pp, "_new_version", version)
+
+
+def test_a_photo_taken_away_while_another_is_being_saved_does_not_lose_the_new_one(town, switch, monkeypatch):
+    w = town
+    old = _photo(w, w.ada)
+    photos = w.md.tables["person_photos"]
+
+    def removed():
+        with w.engine.begin() as c:
+            c.execute(photos.delete())
+    _meanwhile(monkeypatch, removed)
+    with _as(w, w.ada):
+        status, got = _json("PUT", "/account/photo", png(33))
+    assert status == 200 and got["photo"] != old
+    assert [(r["version"], r["png"]) for r in _rows(w, "person_photos")] == [(got["photo"],
+                                                                             photo_png.rewrite(png(33)))]
+
+
+def test_two_first_photos_at_once_leave_one(town, switch, monkeypatch):
+    w = town
+    photos = w.md.tables["person_photos"]
+
+    def first():
+        with w.engine.begin() as c:
+            c.execute(photos.insert().values(user_id=w.ada, version="1" * 32, png=b"x", updated_at=datetime.utcnow()))
+    _meanwhile(monkeypatch, first)
+    with _as(w, w.ada):
+        status, got = _json("PUT", "/account/photo", png(34))
+    assert status == 200 and [r["version"] for r in _rows(w, "person_photos")] == [got["photo"]]
+
+
+def test_a_photo_for_an_account_deleted_meanwhile_is_refused_and_kept_nowhere(town, switch, monkeypatch):
+    w = town
+    users = w.md.tables["users"]
+
+    def deleted():
+        with w.engine.begin() as c:
+            c.execute(users.delete().where(users.c.id == w.ada))
+    _meanwhile(monkeypatch, deleted)
+    with _as(w, w.ada):
+        assert _send("PUT", "/account/photo", png())[0] == 401
+    assert _rows(w, "person_photos") == []
+
+
+def test_a_photo_that_keeps_being_changed_elsewhere_is_refused_in_words(town, switch, monkeypatch):
+    w = town
+    photos = w.md.tables["person_photos"]
+
+    def other_way():
+        with w.engine.begin() as c:
+            if not c.execute(photos.delete()).rowcount:
+                c.execute(photos.insert().values(user_id=w.ada, version="1" * 32, png=b"x",
+                                                 updated_at=datetime.utcnow()))
+    _meanwhile(monkeypatch, other_way, times=9)
+    with _as(w, w.ada):
+        status, got = _json("PUT", "/account/photo", png())
+    assert status == 409 and "Try again" in got["detail"]
 
 
 def test_an_account_from_outside_may_have_one(town, switch):
@@ -294,6 +364,33 @@ def test_a_person_the_search_does_not_give_is_given_no_photo(town, switch):
         assert (status, json.loads(out)) == (200, []) and hidden.encode() not in out
 
 
+def test_the_exact_name_search_gives_a_photo_with_the_name_only(town, switch):
+    w = town
+    _insert(w, "vaults", owner_id=w.ada, name="Mine", type="standard", is_active=True, size_limit=10 ** 9,
+            total_size_bytes=0, file_count=0)
+    shown = _photo(w, w.bob)
+    _policy(w, directory_discovery="exact_username")
+    with _as(w, w.ada):
+        assert _json("GET", "/users/search", query=b"q=bob") == (
+            200, [{"id": str(w.bob), "username": "bob", "photo": shown}])
+        status, _headers, out = _send("GET", "/users/search", query=b"q=bo")
+        assert status == 200 and shown.encode() not in out
+
+
+def test_the_people_a_room_offers_to_add_or_to_be_handed_to_carry_their_photos(place, switch, monkeypatch):
+    from app.core import admin_power
+    w = place
+    rid = _room(w)
+    stan = _person(w, "stan", email="stan@vault.example")
+    sam = _person(w, "sam", role=m.RoleEnum.ADMIN, email="sam@vault.example")
+    _aged(w, stan, w.bob, w.ada)
+    monkeypatch.setattr(admin_power, "administration_served_here", lambda: True)
+    version = _photo(w, stan)
+    with w.factory() as db:
+        assert _photos(R.people_to_add(db, db.get(m.User, w.ada), rid, "st")["people"]) == {"stan": version}
+        assert _photos(R.hand_over_people(db, db.get(m.User, sam), rid)["people"]).get("stan") == version
+
+
 def test_a_rooms_people_carry_their_photos_to_those_who_are_in_it(place, switch):
     """A person from outside sees the photo of whoever the room names to them, and one who is not in it nothing."""
     w = place
@@ -359,8 +456,11 @@ def test_the_switch_is_on_under_the_personal_profile_and_off_when_it_cannot_be_r
 
 # --------------------------------------------------------------------------- a temporary credential
 
-def test_a_temporary_credential_gets_no_photo_no_version_and_no_change(town, switch):
+def test_a_temporary_credential_gets_no_photo_no_version_and_no_change(town, switch, monkeypatch):
+    from app.core import endpoint_permissions as ep
+    monkeypatch.setattr(ep, "endpoint_permission_denial", lambda db, user, group, kwargs=None: None)
     w = town
+    _chat_of(w, w.ada, w.bob)
     version = _photo(w, w.bob)
     mine = _photo(w, w.ada)
     with _as(w, w.ada, temp=True):
@@ -371,6 +471,8 @@ def test_a_temporary_credential_gets_no_photo_no_version_and_no_change(town, swi
         me = db.get(m.User, w.ada)
         me._is_temp_session = True
         assert "photo" not in pp.add_to(db, me, [{"id": str(w.bob), "username": "bob"}])[0]
+        listed = chat.list_for(db, me)
+        assert listed and [set(_photos(c["members"]).values()) for c in listed] == [{None}]
     assert {r["version"] for r in _rows(w, "person_photos")} == {version, mine}
     assert ("photo_change", str(w.ada)) not in w.charged
 
@@ -392,6 +494,31 @@ def test_an_administrator_removes_one_persons_photo_and_it_is_recorded(town, swi
     assert len(rows) == 1 and rows[0]["username"] == "root"
     details = rows[0]["details"]
     assert (json.loads(details) if isinstance(details, str) else details) == {"target_username": "bob"}
+
+
+@pytest.mark.parametrize("guard", ["permission", "step-up", "a higher account"])
+def test_an_administrators_removal_passes_every_guard_of_a_change_to_an_account(town, switch, monkeypatch, guard):
+    """The permission to manage users, the step-up of such a change, and the rule against changing an account above
+    one's own: each refuses on its own, and nothing is removed."""
+    from fastapi import HTTPException
+
+    from app.core import endpoint_permissions as ep
+    w = town
+    root = _person(w, "root", role=m.RoleEnum.ADMIN, email="root@example.com")
+    _photo(w, w.bob)
+    asked = []
+
+    def refuse(*args, **kw):
+        asked.append([a for a in args if isinstance(a, str)] + [v for v in kw.values() if isinstance(v, str)])
+        raise HTTPException(status_code=403, detail="refused by this guard")
+    where, name = {"permission": (ep, "check_endpoint_permission"), "step-up": (api, "_enforce_step_up"),
+                   "a higher account": (api, "_refuse_change_above_caller")}[guard]
+    monkeypatch.setattr(where, name, refuse)
+    with _as(w, root):
+        assert _json("DELETE", f"/users/{w.bob}/photo") == (403, {"detail": "refused by this guard"})
+    assert asked == [{"permission": ["USER_MANAGE"], "step-up": ["admin.user.manage"],
+                      "a higher account": ["profile_photo_removed"]}[guard]]
+    assert len(_rows(w, "person_photos")) == 1
 
 
 def test_nobody_else_removes_another_persons_photo(town, switch):

@@ -402,6 +402,7 @@ def test_the_users_list_says_whose_password_it_is(db, world, monkeypatch):
     from app.core import sign_in_lockout
     # What else the list reads: who has a second factor (none here), and the sign-in locks (none).
     db.execute(sa.text("CREATE TABLE second_factor_enrollments (id CHAR(32), user_id CHAR(32), status VARCHAR(16))"))
+    db.execute(sa.text("CREATE TABLE person_photos (user_id CHAR(32), version VARCHAR(32))"))     # nobody's photo
     db.commit()
     monkeypatch.setattr(sign_in_lockout, "blocks_by_user", lambda db, ids: {})
     ada, bob, carol = _user(db, "ada", RoleEnum.ADMIN), _user(db, "bob"), _user(db, "carol")

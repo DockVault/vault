@@ -19,7 +19,6 @@ a version and no address answers, and nothing is deleted.
 """
 from __future__ import annotations
 
-import hmac
 import re
 import secrets
 from datetime import datetime
@@ -87,10 +86,8 @@ def picture(db, viewer, user_id, version: str) -> Optional[bytes]:
     if temporary(viewer) or not profile_photo_settings.enabled() or not _VERSION.fullmatch(version or ""):
         return None
     from app.core.models import PersonPhoto
-    row = db.query(PersonPhoto.version, PersonPhoto.png).filter(PersonPhoto.user_id == user_id).first()
-    if row is None or not hmac.compare_digest(row[0], version):
-        return None
-    return bytes(row[1])
+    row = db.query(PersonPhoto.png).filter(PersonPhoto.user_id == user_id, PersonPhoto.version == version).first()
+    return bytes(row[0]) if row else None
 
 
 def put(db, user_id, raw: bytes) -> str:

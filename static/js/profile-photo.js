@@ -179,10 +179,11 @@
         showMine(null);
     }
 
+    // The session's own answer: whether the photo is the person's to change. A page drawn before it came keeps its
+    // photos, and those still on their way: only a sign-out forgets them (reset).
     function sessionKnown(session) {
-        reset();
         own = !!(session && typeof session === 'object' && !session.is_temp_session && !session.is_scoped_temp);
-        if (!own) return Promise.resolve();
+        if (!own) { showMine(null); return Promise.resolve(); }
         const asked = turn;
         return request('/account/photo').then((state) => { if (asked === turn) showMine(state); }, () => {});
     }
@@ -290,7 +291,11 @@
         header.append(heading, close);
         const body = el('div', 'modal-body');
         body.id = MODAL + '-body';
-        content.append(header, body);
+        // What became of a change is said in one element that stays, so that a screen reader hears it change.
+        const word = el('p', 'my-photo-said text-sm');
+        word.id = 'my-photo-said';
+        word.setAttribute('role', 'status');
+        content.append(header, body, word);
         modal.appendChild(content);
         document.body.appendChild(modal);
         return modal;
@@ -303,11 +308,11 @@
         if (opener && typeof opener.focus === 'function') opener.focus();
     }
 
+    // Opened again while a change is on its way, the dialog is as it was left: the change goes on.
     function openMine() {
         closeMenu();
-        letGo();
         const modal = dialog();
-        render();
+        if (!working) { letGo(); render(); }
         modal.classList.add('active');
     }
 
@@ -316,7 +321,7 @@
         if (node) node.textContent = text || '';
     }
 
-    function render(said) {
+    function render() {
         const body = document.getElementById(MODAL + '-body');
         if (!body) return;
         const nodes = [];
@@ -356,11 +361,9 @@
                     () => file.click()));
             }
         }
-        const word = el('p', 'my-photo-said text-sm', said || '');
-        word.id = 'my-photo-said';
-        word.setAttribute('role', 'status');
-        nodes.push(word, actions);
+        nodes.push(actions);
         body.replaceChildren(...nodes);
+        say('');
     }
 
     function cropper() {
@@ -369,7 +372,7 @@
         canvas.width = VIEW;
         canvas.height = VIEW;
         canvas.tabIndex = 0;
-        canvas.setAttribute('role', 'img');
+        canvas.setAttribute('role', 'application');    // the arrow keys are the square's own, in a screen reader too
         canvas.setAttribute('aria-label',
             'Your photo as it will be shown. Drag it, or use the arrow keys, to move it.');
         const redraw = () => paint(canvas, chosen);
@@ -418,18 +421,21 @@
         return box;
     }
 
+    let choice = 0;                       // the newest file chosen: an earlier one read later is let go
+
     async function take(file) {
         const asked = turn;
+        const which = choice += 1;
         try {
             const got = await open(file);
-            if (asked !== turn) { if (got.bitmap.close) got.bitmap.close(); return; }
+            if (asked !== turn || which !== choice || working) { if (got.bitmap.close) got.bitmap.close(); return; }
             letGo();
             chosen = got;
             render();
             const canvas = document.querySelector('.my-photo-square');
             if (canvas) canvas.focus();
         } catch (e) {
-            if (asked === turn) say(e.message || NOT_READ);
+            if (asked === turn && which === choice) say(e.message || NOT_READ);
         }
     }
 
@@ -445,7 +451,11 @@
             if (asked !== turn) return;
             letGo();
             showMine(state);
-            render(done);
+            render();
+            say(done);
+            // The button pressed is gone with the picture: the keyboard goes on from the dialog's first one.
+            const next = document.querySelector('.my-photo-actions button');
+            if (next) next.focus();
         } catch (e) {
             if (asked !== turn) return;
             working = false;
