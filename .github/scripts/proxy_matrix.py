@@ -15,7 +15,10 @@ address (ALLOWED_HOSTS) it is relative, and the page completes it from its own a
 starts with that address whatever X-Forwarded-Proto says, never with what the request carried. Each key-proof
 check creates a zero-knowledge vault and rotates its key through one proxy, both requests carrying a
 key proof: the proof is a MAC over the exact request body and travels in the X-ZK-Key-Proof header,
-so it verifies only when the proxy passes both on unchanged. The API is restarted once per trust
+so it verifies only when the proxy passes both on unchanged. Each cookie check signs in as the web
+app's page does through one set-up and reads the session cookie of the answer: its name, whether it is
+Secure with the __Host- prefix, HttpOnly and SameSite, and that the body holds no token. The API is
+restarted once per trust
 setting (nothing trusted, 127.0.0.1, the three proxies, trust all, the whole network, the gateway by
 name, and 127.0.0.1 with a public address set).
 
@@ -94,6 +97,13 @@ KEY_PROOF_PASSED = "proved"
 RELATIVE = "relative"
 PUBLIC_ADDRESS = "https://vault.example.com"
 
+# The cookie checks: the web app's page signs in through a set-up, and the answer's session cookie is read. What a
+# cookie the vault knows to be for HTTPS looks like, and what one it does not looks like (cookie_shape). The
+# proxies here drop the port from the Host header (nginx's "Host $host"), so no name carries one.
+COOKIE_ACTION = "the page signs in: the session cookie"
+COOKIE_SECURE = "__Host-dv_session; Secure; HttpOnly; SameSite=strict"
+COOKIE_PLAIN = "dv_session; HttpOnly; SameSite=strict"
+
 # Host numbers inside the test network. The API keeps .2 across restarts, so the proxies in front
 # of it never need reconfiguring.
 HOSTS = {
@@ -163,13 +173,15 @@ class Check:
     config: str
     setup: str
     action: str
-    probe: str                        # "address" | "link" | "budget" | "log" | "key-proof"
+    probe: str                        # "address" | "link" | "budget" | "log" | "key-proof" | "cookie"
     via: str                          # a key of VIA
     expect: str                       # a role ("client", "loopback", "forged", "edge", "gateway"), what a
                                       # link is built on (RELATIVE or an origin), "baseline" for the
-                                      # budget check, "warned" for a log check, or KEY_PROOF_PASSED
+                                      # budget check, "warned" for a log check, KEY_PROOF_PASSED, or what
+                                      # the session cookie looks like (COOKIE_SECURE, COOKIE_PLAIN)
     xff: Optional[str] = None         # X-Forwarded-For the client sends
     xfp: Optional[str] = None         # X-Forwarded-Proto the client sends
+    host: Optional[str] = None        # the Host header the client sends, when not the set-up's own address
     note: str = ""
     ipv6: bool = False                # needs the Docker host to relay IPv6 loopback; skipped where not
 
@@ -187,6 +199,8 @@ CHECKS = (
           "link", "local-tls", RELATIVE),
     Check("none", "no proxy", "client sends X-Forwarded-Proto: https, reset link, no public address",
           "link", "direct", RELATIVE, xfp="https"),
+    Check("none", "TLS proxy on 127.0.0.1", COOKIE_ACTION, "cookie", "local-tls", COOKIE_PLAIN,
+          note="documented: a proxy nobody named, and no address in ALLOWED_HOSTS; the log says what to set"),
     Check("none", "no proxy", f"another client signs in {LOGIN_LIMIT} times as the victim's address",
           "budget", "direct", "baseline",
           note="the victim keeps every sign-in it had without the attacker"),
@@ -194,6 +208,7 @@ CHECKS = (
           "client sends a forged X-Forwarded-For", "address", "local-append", "client", xff=FORGED),
     Check("loopback", "TLS proxy on 127.0.0.1, listed", "reset link, no public address",
           "link", "local-tls", RELATIVE),
+    Check("loopback", "TLS proxy on 127.0.0.1, listed", COOKIE_ACTION, "cookie", "local-tls", COOKIE_SECURE),
     Check("proxies", "no proxy, while proxies are listed", "client sends a forged X-Forwarded-For",
           "address", "direct", "client", xff=FORGED),
     Check("proxies", "nginx that appends, listed", "client sends a forged X-Forwarded-For",
@@ -204,6 +219,9 @@ CHECKS = (
           "address", "edge", "client", xff=FORGED),
     Check("proxies", "TLS nginx on another host, listed", "reset link, no public address",
           "link", "nginx-tls", RELATIVE),
+    Check("proxies", "TLS nginx on another host, listed", COOKIE_ACTION, "cookie", "nginx-tls", COOKIE_SECURE),
+    Check("proxies", "nginx that appends, listed", COOKIE_ACTION, "cookie", "nginx", COOKIE_PLAIN,
+          note="plain HTTP end to end: the proxy says http"),
     Check("proxies", "nginx that appends, listed", KEY_PROOF_ACTION,
           "key-proof", "nginx", KEY_PROOF_PASSED),
     Check("proxies", "TLS nginx on another host, listed", KEY_PROOF_ACTION,
@@ -250,6 +268,16 @@ CHECKS = (
           "link", "local-append", PUBLIC_ADDRESS),
     Check("public", "no proxy", "client sends X-Forwarded-Proto: http, reset link",
           "link", "direct", PUBLIC_ADDRESS, xfp="http"),
+    # The cookie under a configured address. Written with https://, it is Secure whatever the request says; a bare
+    # name is Secure on the word of a proxy nobody named, and plain without any word.
+    Check("public", "TLS proxy on 127.0.0.1, listed", COOKIE_ACTION, "cookie", "local-tls", COOKIE_SECURE),
+    Check("public", "TLS nginx on another host, not listed, its address a bare name in ALLOWED_HOSTS",
+          COOKIE_ACTION, "cookie", "nginx-tls", COOKIE_SECURE),
+    Check("public", "nginx that appends, not listed, its address a bare name in ALLOWED_HOSTS",
+          COOKIE_ACTION, "cookie", "nginx", COOKIE_PLAIN, note="the proxy says http"),
+    Check("public", "no proxy, the request names the address written with https://",
+          COOKIE_ACTION, "cookie", "direct", COOKIE_SECURE, host="vault.example.com",
+          note="the deployment said https: no word of the scheme is needed"),
 )
 
 # What the web process must say at start when a range covers the gateway (probe "log").
@@ -422,6 +450,39 @@ def link_base(body: str) -> str:
     return link.split("/?reset=", 1)[0]
 
 
+_COOKIE_NAME = re.compile(r"(__Host-)?dv_session(_[0-9]{1,5})?")
+
+
+def cookie_shape(result: dict) -> str:
+    """What a page sign-in's answer says of the session cookie, on one line: its name, then Secure when it has it,
+    then HttpOnly and SameSite=strict (COOKIE_SECURE and COOKIE_PLAIN are the two a vault sends). Anything else,
+    in brackets: the sign-in refused, the token in the body, no cookie or several, an attribute missing, a Domain."""
+    if result.get("status") != 200:
+        return f"(status {result.get('status')}: {str(result.get('body'))[:120]})"
+    try:
+        body = json.loads(result.get("body") or "")
+    except ValueError:
+        return f"(not JSON: {str(result.get('body'))[:80]})"
+    if not isinstance(body, dict) or "access_token" in body or not str(body.get("session", "")).startswith("session."):
+        return "(the body holds a token, or no session marker)"
+    lines = [line for line in (result.get("cookies") or []) if isinstance(line, str)]
+    session = [line for line in lines if _COOKIE_NAME.fullmatch(line.split("=", 1)[0])]
+    if len(session) != 1 or len(lines) != 1:
+        return f"({len(session)} session cookies among {len(lines)} Set-Cookie lines)"
+    name = session[0].split("=", 1)[0]
+    attributes = {}
+    for part in session[0].split(";")[1:]:
+        key, _, value = part.strip().partition("=")
+        attributes[key.lower()] = value
+    if "domain" in attributes or attributes.get("path") != "/":
+        return f"({name}: not for this host alone: {session[0].split(';', 1)[1][:120]})"
+    if "httponly" not in attributes or attributes.get("samesite", "").lower() != "strict":
+        return f"({name}: HttpOnly or SameSite=strict is missing)"
+    if ("secure" in attributes) != name.startswith("__Host-"):
+        return f"({name}: Secure and the __Host- prefix do not go together)"
+    return f"{name}; {'Secure; ' if 'secure' in attributes else ''}HttpOnly; SameSite=strict"
+
+
 def key_proof_outcome(stdout: str) -> str:
     """What the key-proof probe reports on its last line: KEY_PROOF_PASSED, or the step that failed."""
     lines = [line for line in (stdout or "").splitlines() if line.strip()]
@@ -540,7 +601,8 @@ for req in json.loads(sys.argv[1]):
                                headers={"Content-Type": "application/json", **req.get("headers", {})})
     try:
         with opener.open(r, timeout=20) as resp:
-            out.append({"status": resp.status, "body": resp.read(4000).decode("utf-8", "replace")})
+            out.append({"status": resp.status, "body": resp.read(4000).decode("utf-8", "replace"),
+                        "cookies": resp.headers.get_all("Set-Cookie") or []})
     except urllib.error.HTTPError as e:
         out.append({"status": e.code, "body": e.read(1000).decode("utf-8", "replace")})
     except Exception as e:
@@ -1034,6 +1096,27 @@ class Matrix:
             return f"(status {res['status']}: {res['body'][:120]})"
         return link_base(res["body"])
 
+    def probe_cookie(self, check: Check) -> str:
+        """Sign in as the web app's page does, through the check's set-up, as an account made for it alone, and
+        return what the answer's session cookie looks like (cookie_shape)."""
+        self.reset_throttles()      # the sign-in budget is not under test
+        auth = {"Authorization": f"Bearer {self.admin_token()}"}
+        name = "cookieuser" + secrets.token_hex(5)
+        password = "Cookie-User-" + secrets.token_hex(8)
+        made = self.requests("operator", [{
+            "url": f"http://{self.addr['api']}:8000/users", "headers": auth,
+            "body": {"username": name, "email": f"{name}@example.com", "password": password, "role": "user"}}])[0]
+        if made["status"] not in (200, 201):
+            raise HarnessError(f"could not create an account: {made['status']} {made['body'][:200]}")
+        headers = {"X-DV-Client": "page"}
+        if check.xfp:
+            headers["X-Forwarded-Proto"] = check.xfp
+        if check.host:
+            headers["Host"] = check.host
+        return cookie_shape(self.requests("client", [{
+            "url": f"{url_for(check, self.addr)}/auth/login", "headers": headers,
+            "body": {"username": name, "password": password}}])[0])
+
     def probe_budget(self, check: Check) -> Result:
         """Sign in as the victim (under new names each time) until refused, first on its own and
         then after an attacker has spent failed sign-ins typing the victim's address as the name."""
@@ -1101,6 +1184,8 @@ class Matrix:
                     result = judge(check, self.probe_log(check), self.addr)
                 elif check.probe == "key-proof":
                     result = judge(check, self.probe_key_proof(check), self.addr)
+                elif check.probe == "cookie":
+                    result = judge(check, self.probe_cookie(check), self.addr)
                 else:
                     result = judge(check, self.probe_address(check), self.addr)
                 results.append(result)

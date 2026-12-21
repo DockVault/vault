@@ -108,8 +108,14 @@ def test_every_check_resolves_to_a_concrete_url_and_expectation(addr):
             assert expect == "warned" and check.config == "subnet"
         elif check.probe == "key-proof":
             assert expect == pm.KEY_PROOF_PASSED and check.action == pm.KEY_PROOF_ACTION
+        elif check.probe == "cookie":
+            assert expect in (pm.COOKIE_SECURE, pm.COOKIE_PLAIN) and check.action == pm.COOKIE_ACTION
+            # Through a set-up whose Host the check admits, or under the public address itself.
+            assert check.via in ("direct", "local-tls", "nginx-tls", "nginx")
+            assert check.host in (None, pm.PUBLIC_ADDRESS.split("://")[1])
         else:
             assert check.probe == "budget" and check.expect == "baseline"
+        assert check.host is None or check.probe == "cookie"
     # every trust setting is exercised, and run in table order (the API restarts once per setting)
     seen = []
     for check in pm.CHECKS:
@@ -607,7 +613,7 @@ def test_an_unusable_key_proof_outcome_is_a_harness_error(out, message):
 # --- the run itself, with the probes stubbed --------------------------------------------------------------
 
 PROBE_METHODS = {"address": "probe_address", "link": "probe_link", "budget": "probe_budget",
-                 "log": "probe_log", "key-proof": "probe_key_proof"}
+                 "log": "probe_log", "key-proof": "probe_key_proof", "cookie": "probe_cookie"}
 
 
 def _stubbed_matrix(addr, ipv6_published):
@@ -657,3 +663,74 @@ def test_each_check_is_run_by_the_probe_its_row_names(addr, ipv6_published):
     assert results is m.results and [r.check for r in results] == ordered
     assert all(r.ok for r in results if not r.skipped)
     assert [r.check for r in results if r.skipped] == ([] if ipv6_published else [c for c in ordered if c.ipv6])
+
+
+# --------------------------------------------------------------------------- the session cookie behind a proxy
+
+def _signed_in(*cookies, body=None, status=200):
+    body = {"session": "session.abc.def", "user": {"id": "u"}} if body is None else body
+    return {"status": status, "body": json.dumps(body), "cookies": list(cookies)}
+
+
+def test_the_cookie_checks_cover_a_trusted_proxy_an_unnamed_one_and_a_configured_address():
+    table = {(c.config, c.via, c.host): c.expect for c in pm.CHECKS if c.probe == "cookie"}
+    assert table == {
+        # No address configured: only a proxy the vault trusts makes the cookie Secure.
+        ("none", "local-tls", None): pm.COOKIE_PLAIN,
+        ("loopback", "local-tls", None): pm.COOKIE_SECURE,
+        ("proxies", "nginx-tls", None): pm.COOKIE_SECURE,
+        ("proxies", "nginx", None): pm.COOKIE_PLAIN,
+        # An address configured: a bare name takes the word of a proxy nobody named, and one written with
+        # https:// needs no word at all.
+        ("public", "local-tls", None): pm.COOKIE_SECURE,
+        ("public", "nginx-tls", None): pm.COOKIE_SECURE,
+        ("public", "nginx", None): pm.COOKIE_PLAIN,
+        ("public", "direct", "vault.example.com"): pm.COOKIE_SECURE,
+    }
+    public = next(c for c in pm.CONFIGS if c.key == "public")
+    assert public.trusted == "127.0.0.1" and public.allowed_hosts == pm.PUBLIC_ADDRESS + ",{api},{nginx}"
+    # The proxies drop the port from the Host header, so neither name carries one.
+    assert "proxy_set_header Host $host;" in pm.nginx_server(80, "x", "y")
+
+
+_PLAIN = "dv_session=tok; HttpOnly; Max-Age=90000; Path=/; SameSite=strict"
+
+
+def test_the_two_shapes_a_vault_sends_are_read_as_such():
+    secure, plain = "__Host-" + _PLAIN + "; Secure", _PLAIN
+    assert pm.cookie_shape(_signed_in(secure)) == pm.COOKIE_SECURE
+    assert pm.cookie_shape(_signed_in(plain)) == pm.COOKIE_PLAIN
+    # A name with a port is another shape than the two the matrix expects.
+    assert pm.cookie_shape(_signed_in(plain.replace("dv_session=", "dv_session_8443="))) \
+        == "dv_session_8443; HttpOnly; SameSite=strict"
+
+
+@pytest.mark.parametrize("answer, said", [
+    (_signed_in(status=401, body={"detail": "no"}), "(status 401"),
+    ({"status": 200, "body": "<html>", "cookies": []}, "(not JSON"),
+    (_signed_in(_PLAIN, body={"access_token": "t", "session": "session.a.b"}), "(the body holds a token"),
+    (_signed_in(_PLAIN, body={"user": {}}), "(the body holds a token"),
+    (_signed_in(), "(0 session cookies among 0"),
+    (_signed_in("other=1; Path=/"), "(0 session cookies among 1"),
+    (_signed_in(_PLAIN, "theme=dark"), "(1 session cookies among 2"),
+    (_signed_in(_PLAIN.replace("dv_session=", "dv_session_x=")), "(0 session cookies among 1"),
+    (_signed_in(_PLAIN + "; Domain=example.com"), "(dv_session: not for this host"),
+    (_signed_in(_PLAIN.replace("Path=/", "Path=/api")), "(dv_session: not for this host"),
+    (_signed_in(_PLAIN.replace("HttpOnly; ", "")), "(dv_session: HttpOnly or SameSite=strict is missing"),
+    (_signed_in(_PLAIN.replace("strict", "lax")), "(dv_session: HttpOnly or SameSite=strict is missing"),
+    (_signed_in(_PLAIN + "; Secure"), "(dv_session: Secure and the __Host-"),
+    (_signed_in("__Host-" + _PLAIN), "(__Host-dv_session: Secure and the __Host-"),
+])
+def test_anything_else_is_said_and_matches_neither_shape(answer, said):
+    got = pm.cookie_shape(answer)
+    assert got.startswith(said), got
+    assert got not in (pm.COOKIE_SECURE, pm.COOKIE_PLAIN)
+
+
+def test_the_probe_signs_in_as_the_page_and_the_client_hands_back_the_cookies():
+    import inspect
+    probe = inspect.getsource(pm.Matrix.probe_cookie)
+    assert '{"X-DV-Client": "page"}' in probe and '/auth/login' in probe and 'headers["Host"] = check.host' in probe
+    assert '"cookies": resp.headers.get_all("Set-Cookie") or []' in pm.CLIENT_SCRIPT
+    run = inspect.getsource(pm.Matrix.run_checks)
+    assert 'check.probe == "cookie"' in run and "self.probe_cookie(check)" in run

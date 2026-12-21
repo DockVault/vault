@@ -139,7 +139,11 @@ in a chain, HAProxy with `option forwardfor`, and an nginx inside the API's own 
 under each `TRUSTED_PROXIES` / `TRUST_ALL_PROXIES` setting, with clients at fixed addresses on a
 private Docker network. It checks the client address the audit log records, that a reset link
 follows no request (relative with no public address, on `ALLOWED_HOSTS`'s address whatever `X-Forwarded-Proto` says), and that a client cannot spend another client's sign-in allowance by typing its
-address. With the API also published on the Docker host's loopback, it checks the connections Docker
+address. It also signs in as the web app's page does and reads the session cookie of the answer: Secure
+with the `__Host-` prefix behind a TLS proxy the vault trusts or under an address `ALLOWED_HOSTS` gives
+with `https://`, plain behind a proxy nobody named, and HttpOnly, `SameSite=Strict` and host-only in
+every case, with no token in the answer's body. With the API also published on the Docker host's
+loopback, it checks the connections Docker
 relays through the network's gateway (a client on the host, over IPv4 and IPv6, and an nginx on the
 host): a range that contains the gateway does not trust it, the token `gateway` does, and the web
 process says at start what to change. An IPv6 check is reported as skipped where the Docker host

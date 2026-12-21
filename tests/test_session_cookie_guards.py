@@ -6,6 +6,7 @@ now fails a test here. Offline.
 - The rate limiter counts a cookie session by its account, as it counts a script's token.
 - A sign-in from the page leaves the token out of the answer's body.
 - A download over SFTP asks again whether its session stands after 15 seconds, by the clock and not by the constant.
+- Behind a proxy that TRUSTED_PROXIES names, the cookie is Secure and carries the __Host- prefix.
 
 (The body limit reading the session cookie is held by tests/test_session_cookie.py, through the limit itself.)
 """
@@ -176,6 +177,59 @@ def test_a_sign_in_from_the_page_leaves_the_token_out_of_a_body_that_held_it():
     assert sent["session"].startswith(sc.MARKER_PREFIX)
     # A script gets the token in the body: the route's own answer, which sets no cookie.
     assert sc.session_answer(_request("POST"), {"user": {"id": "u-1"}}, token) == body
+
+
+# --------------------------------------------------------------------------- behind a trusted proxy
+
+@pytest.fixture
+def trusted(monkeypatch):
+    """Name the proxies the vault trusts, as TRUSTED_PROXIES does."""
+    from app.core import net_utils
+
+    def name(proxies):
+        monkeypatch.setattr(net_utils.settings, "trusted_proxies", proxies)
+        net_utils._trusted_networks.cache_clear()
+    yield name
+    monkeypatch.undo()
+    net_utils._trusted_networks.cache_clear()
+
+
+def _through(proxy, forwarded="https", host="vault.example:8443"):
+    raw = [(b"host", host.encode()), (b"x-dv-client", b"page"), (b"x-forwarded-proto", forwarded.encode())]
+    return Request({"type": "http", "method": "POST", "path": "/x", "raw_path": b"/x", "query_string": b"",
+                    "headers": raw, "scheme": "http", "server": ("10.0.0.5", 8000), "client": (proxy, 50000)})
+
+
+def test_behind_a_proxy_trusted_proxies_names_the_cookie_is_secure_and_host_only(trusted):
+    """The usual HTTPS deployment: TLS ends at a proxy the vault trusts, which says the browser used HTTPS."""
+    trusted("10.0.0.2, 10.9.0.0/24")
+    for proxy in ("10.0.0.2", "10.9.0.77"):
+        request = _through(proxy)
+        assert sc.is_https(request) is True
+        answer = sc.session_answer(request, {}, _token())
+        (line,) = [v.decode("latin-1") for k, v in answer.raw_headers if k == b"set-cookie"]
+        assert line.startswith("__Host-dv_session_8443=")
+        attributes = {part.strip().split("=")[0].lower() for part in line.split(";")[1:]}
+        assert attributes == {"httponly", "max-age", "path", "samesite", "secure"}
+        assert "Path=/" in line and "SameSite=strict" in line
+        # Read back under that name alone.
+        held = line.split(";")[0].split("=", 1)[1]
+        again = Request({**request.scope, "headers": request.scope["headers"] + [
+            (b"cookie", f"__Host-dv_session_8443={held}; dv_session_8443=planted".encode())]})
+        assert sc.cookie_token(again) == held
+
+
+def test_a_trusted_proxy_that_says_http_and_a_proxy_nobody_named_get_a_plain_cookie(trusted):
+    trusted("10.0.0.2")
+    sc._unsecured_warned.set()                               # what the log says is another test's
+    try:
+        for request in (_through("10.0.0.2", forwarded="http"), _through("10.0.0.3")):
+            assert sc.is_https(request) is False
+            (line,) = [v.decode("latin-1") for k, v in sc.session_answer(request, {}, _token()).raw_headers
+                       if k == b"set-cookie"]
+            assert line.startswith("dv_session_8443=") and "secure" not in line.lower()
+    finally:
+        sc._unsecured_warned.clear()
 
 
 # --------------------------------------------------------------------------- the download over SFTP
