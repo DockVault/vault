@@ -881,6 +881,9 @@ class ApiClient:
         ``email or f"{username}@example.com"``, so a test asking for an email-less account by
         passing ``email=None`` silently got a generated address instead -- and would have passed
         just as happily with optional-email support removed entirely.
+
+        Where the administration is served on demand, an administrator made here has signed in there, and so holds the
+        authenticator the suite set up for it: administrator_without_an_authenticator makes one that holds none.
         """
         if deployment_kind() == PERSONAL:
             return invite_person(self, username, email, password, role)
@@ -1349,18 +1352,8 @@ PEOPLE_AND_ADMINISTRATION_IN_ONE_TEST = ("ADMIN_SURFACE=on_demand: the test open
 HAS_SIGNED_IN = ("DEPLOYMENT_PROFILE=personal: a person arrives by a host invitation and the suite signs them in "
                  "to make them a contact of the people they share with, so no account the test makes has never "
                  "signed in, the case the test reads")
-ADMINISTRATOR_HOLDS_AN_AUTHENTICATOR = ("ADMIN_SURFACE=on_demand: a compliance step is asked at the administration "
-                                       "alone, which has every account it admits set up an authenticator and keep "
-                                       "it (admin_run.must_keep_its_authenticator), so no account that reaches one "
-                                       "holds none, the case the test reads")
 NO_SFTP_PROCESS = ("DEPLOYMENT_PROFILE=personal: SFTP is off, so the stack runs no SFTP process for the test to start "
                    "another of")
-ADMINISTRATORS_KEEP_AN_AUTHENTICATOR = ("ADMIN_SURFACE=on_demand: every administrator sets an authenticator up at its "
-                                       "first sign-in to the administration and may not reset its own (409, "
-                                       "admin_run.must_keep_its_authenticator), so the suite's administrator holds "
-                                       "one too: an administrator whose passkey is its only second factor, or the "
-                                       "only enrolled administrator resetting its own, the case the test reads, "
-                                       "does not arise")
 AUDITORS_KEEP_AN_AUTHENTICATOR = ("ADMIN_SURFACE=on_demand: the administration admits an auditor whose right is live, "
                                   "and every account it admits may not turn its authenticator off (409, "
                                   "admin_run.must_keep_its_authenticator), so an auditor removing their own second "
@@ -1369,15 +1362,9 @@ AUDITORS_KEEP_AN_AUTHENTICATOR = ("ADMIN_SURFACE=on_demand: the administration a
 PERSONAL_SKIPS = {
     "tests/test_api_calls.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_api_group_calls.py": CALLS_AND_ROOMS_PINNED,
-    "tests/test_api_passkeys_live.py::test_an_administrators_passkey_leads_to_the_password_step":
-        ADMINISTRATORS_KEEP_AN_AUTHENTICATOR,
     "tests/test_api_rooms.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_auditor_liveness_live.py::test_removing_their_own_second_factor_ends_the_holders_right":
         AUDITORS_KEEP_AN_AUTHENTICATOR,
-    "tests/test_api_second_factor_forced_enroll.py::test_admin_cannot_reset_own_factor_as_last_enrolled_admin_when_"
-    "required": ADMINISTRATORS_KEEP_AN_AUTHENTICATOR,
-    "tests/test_compliance_step_up_live.py::test_an_account_without_totp_is_told_to_enroll":
-        ADMINISTRATOR_HOLDS_AN_AUTHENTICATOR,
     "tests/test_data_requirements_live.py::test_the_sftp_process_refuses_to_start_too": NO_SFTP_PROCESS,
     "tests/test_email_triggers.py::test_invitation_email_sent_on_mint_carries_the_link": INVITATIONS_FROM_HOST,
     "tests/test_email_triggers.py::test_temp_credential_issued_delivered_to_owner": NO_TEMPORARY_CREDENTIALS,
@@ -2867,6 +2854,29 @@ def invite_person(maker, username=None, email=GENERATE_EMAIL, password=None, rol
     out["_password"] = password
     out["_username"] = username
     return out
+
+
+def administrator_without_an_authenticator(admin):
+    """(account, client): an administrator who holds no authenticator, and a client signed in as it at the web address
+    alone. Where the administration is served on demand its sign-in sets one up, so there the account is a person made
+    administrator who has not signed in there since, and every request of the client stays at the web address.
+    Elsewhere it is any new administrator. The caller deletes the account."""
+    account = admin.create_user(role="user" if personal() else "admin")
+    try:
+        if personal():
+            side = admin.administration()
+            assert side is not None, "the administration did not let the maker in"
+            given = side.patch(f"/users/{account['id']}", json={"role": "admin"})
+            assert given.status_code == 200, f"not made an administrator: {given.text[:300]}"
+            account["role"] = "admin"
+        client = ApiClient()
+        client.admin_url = ""                   # of the web address alone: never signed in at the administration
+        client.login(account["_username"], account["_password"])
+        assert client.get("/users/me/second-factor").json()["enrolled"] is False
+    except BaseException:
+        admin.delete_user(account["id"])
+        raise
+    return account, client
 
 
 def chosen_by_its_maker(maker, account, *clients):

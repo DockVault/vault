@@ -9,7 +9,7 @@ import uuid
 import pytest
 
 from _webauthn_softauth import SoftAuthenticator
-from conftest import ApiClient, BASE_URL
+from conftest import administrator_without_an_authenticator, ApiClient, BASE_URL
 
 pytestmark = pytest.mark.integration
 
@@ -207,10 +207,8 @@ def test_an_administrators_passkey_leads_to_the_password_step(admin):
     """A second administrator (made for this test, so the stack's own stays untouched) registers a key with the
     password, signs in with it, lands on the password step, and finishes with the password: both kinds in amr, no
     code asked. The stack's administrator then resets that account's second factor, which retires the key."""
-    other = admin.create_user(role="admin")
+    other, client = administrator_without_an_authenticator(admin)
     try:
-        client = ApiClient()
-        client.login(other["_username"], other["_password"])
         client.password = other["_password"]
         r = _skip_unless_ready(client)
         assert r.status_code == 200, r.text

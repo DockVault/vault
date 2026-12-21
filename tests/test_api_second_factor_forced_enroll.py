@@ -5,11 +5,14 @@ Setting mfa_mode=required is global, so every test restores it to 'optional' in 
 needs the account.second_factor step-up (an enrolled actor + a recovery-code receipt).
 """
 import os
+import re
 import sys
+from contextlib import contextmanager
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from conftest import ApiClient, BASE_URL                             # noqa: E402
+from conftest import ApiClient, BASE_URL, personal                   # noqa: E402
+from _account_change_helpers import psql                              # noqa: E402
 from _sf_helpers import enrolled_admin, enroll_totp, step_up_receipt, totp   # noqa: E402
 
 
@@ -115,16 +118,38 @@ def test_admin_reset_clears_enrollment_and_revokes_sessions(admin, temp_user, te
     assert again.json()["enrollment_required"] is False and again.json()["methods"], again.text
 
 
+@contextmanager
+def _the_only_enrolled_administrator(account):
+    """Every other administrator's authenticator set aside for the block (on the administration on demand the suite's
+    own holds one), and put back after it."""
+    others = psql("UPDATE second_factor_enrollments e SET status = 'unconfirmed' FROM users u WHERE u.id = e.user_id "
+                  f"AND e.status = 'active' AND u.role = 'ADMIN' AND u.id <> '{account['id']}' RETURNING e.id")
+    ids = [line for line in others.splitlines() if re.fullmatch(r"[0-9a-f-]{36}", line)]
+    try:
+        yield
+    finally:
+        if ids:
+            psql("UPDATE second_factor_enrollments SET status = 'active' WHERE id IN ("
+                 + ", ".join(f"'{i}'" for i in ids) + ")")
+
+
 def test_admin_cannot_reset_own_factor_as_last_enrolled_admin_when_required(admin):
-    ta, c, _secret, codes = enrolled_admin(admin)   # c is the (only) enrolled admin on a fresh stack
+    ta, c, _secret, codes = enrolled_admin(admin)
     try:
         _set_mfa_mode(c, codes, "required")
         try:
-            # Own reset is refused while MFA is required and c is the only enrolled admin.
-            assert c.post(f"/users/{ta['id']}/second-factor/reset").status_code == 400
+            with _the_only_enrolled_administrator(ta):
+                r = c.post(f"/users/{ta['id']}/second-factor/reset")
+            assert r.status_code == 400 and "only enrolled administrator" in r.json()["detail"], r.text
         finally:
             _set_mfa_mode(c, codes, "optional")
-        # With MFA optional the guard does not apply -> own reset succeeds (and revokes c's session).
-        assert c.post(f"/users/{ta['id']}/second-factor/reset").status_code == 200
+        # With MFA optional that guard does not apply: the own reset succeeds (and revokes c's session), but where
+        # the administration is served on demand, which has every administrator keep an authenticator.
+        r = c.post(f"/users/{ta['id']}/second-factor/reset")
+        if personal():
+            assert r.status_code == 409, r.text
+            assert c.get("/users/me/second-factor").json()["enrolled"] is True
+        else:
+            assert r.status_code == 200, r.text
     finally:
         admin.delete_user(ta["id"])
