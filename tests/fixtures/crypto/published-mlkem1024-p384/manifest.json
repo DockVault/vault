@@ -1,0 +1,120 @@
+{
+  "schema": "dockvault-published-vectors-v1",
+  "test_only": true,
+  "notice": "PUBLIC TEST VECTORS - NOT SECRETS - NEVER USED BY A DEPLOYMENT",
+  "made_by": "scripts/pq_vectors.py",
+  "files": [
+    {
+      "path": "hpke-pq-mlkem1024-p384.json",
+      "source": {
+        "repo": "hpkewg/hpke-pq",
+        "commit": "6433c8fce0b8b749dfc86c1095081a88698ccfab",
+        "tag": "draft-ietf-hpke-pq-05",
+        "path": "test-vectors.json",
+        "sha256": "35c59f4a0132e5631e50ac039d8ca3a72e99f5e92dfd94d45338d6ae243f613c"
+      },
+      "licence": "IETF Trust Legal Provisions (code components: Revised BSD License)",
+      "extract": "the entries whose kem_id is 81 (0x0051, MLKEM1024-P384)",
+      "gzip": false,
+      "sha256": "13cb2668f35f85ad0b2efec3f10de6a8d11f240227e31704d26c5013575a0b4e"
+    },
+    {
+      "path": "concrete-mlkem1024-p384.json",
+      "source": {
+        "repo": "cfrg/draft-irtf-cfrg-concrete-hybrid-kems",
+        "commit": "e76e1939fb5bec71d3d6c206de20ca2c008f1f80",
+        "tag": "draft-irtf-cfrg-concrete-hybrid-kems-04",
+        "path": "test-vectors.json",
+        "sha256": "08b47d9fe5c827f7ceb20dd10a59bc853a949d6eaf0ad835405e86d833f92bad"
+      },
+      "licence": "IETF Trust Legal Provisions (code components: Revised BSD License)",
+      "extract": "the list under the key mlkem1024_p384",
+      "gzip": false,
+      "sha256": "0343185c38dbf26d8aecbbce4fe14c0ac5693a125cd73fa754bddbe0151d4141"
+    },
+    {
+      "path": "acvp-mlkem1024-keygen.json.gz",
+      "source": {
+        "repo": "usnistgov/ACVP-Server",
+        "commit": "3adf0837732eab0f801b387692b2db2166687208",
+        "tag": null,
+        "path": "gen-val/json-files/ML-KEM-keyGen-FIPS203/internalProjection.json",
+        "sha256": "1708c2d54d17a53577cd56694c002ef7a6687baaf05d567a077fee770a56d713"
+      },
+      "licence": "NIST software: not subject to copyright in the United States",
+      "extract": "the test groups whose parameterSet is ML-KEM-1024",
+      "gzip": true,
+      "sha256": "bc00189a15d4431d959dfe0171b19c539d9b9e53481e5fbc6ce29957fae49c54"
+    },
+    {
+      "path": "acvp-mlkem1024-encapdecap.json.gz",
+      "source": {
+        "repo": "usnistgov/ACVP-Server",
+        "commit": "3adf0837732eab0f801b387692b2db2166687208",
+        "tag": null,
+        "path": "gen-val/json-files/ML-KEM-encapDecap-FIPS203/internalProjection.json",
+        "sha256": "42d4cf0816c9998fd43259ffd28773944be096a94dff2140346fa3f6de75f055"
+      },
+      "licence": "NIST software: not subject to copyright in the United States",
+      "extract": "the test groups whose parameterSet is ML-KEM-1024",
+      "gzip": true,
+      "sha256": "dadb02ada274b226e679eb372fe7433a22bbd4c459ec5d8a56b4b0b24e986f02"
+    },
+    {
+      "path": "wycheproof-mlkem_1024_test.json.gz",
+      "source": {
+        "repo": "C2SP/wycheproof",
+        "commit": "cb2308fa39a7451e03405ef4796d62dc9924d82d",
+        "tag": null,
+        "path": "testvectors_v1/mlkem_1024_test.json",
+        "sha256": "17c5b764d78c05522f1980fcb41d82add573f11de5d13004ae0b83bf46d9c43a"
+      },
+      "licence": "Apache License 2.0 (LICENSE-wycheproof)",
+      "extract": "the file as published",
+      "gzip": true,
+      "sha256": "17c5b764d78c05522f1980fcb41d82add573f11de5d13004ae0b83bf46d9c43a"
+    },
+    {
+      "path": "wycheproof-mlkem_1024_keygen_seed_test.json.gz",
+      "source": {
+        "repo": "C2SP/wycheproof",
+        "commit": "cb2308fa39a7451e03405ef4796d62dc9924d82d",
+        "tag": null,
+        "path": "testvectors_v1/mlkem_1024_keygen_seed_test.json",
+        "sha256": "cd9241bf5d65a78e005866ea2c660615c17f50caa9afc2b96fd1573cc65617b5"
+      },
+      "licence": "Apache License 2.0 (LICENSE-wycheproof)",
+      "extract": "the file as published",
+      "gzip": true,
+      "sha256": "cd9241bf5d65a78e005866ea2c660615c17f50caa9afc2b96fd1573cc65617b5"
+    },
+    {
+      "path": "wycheproof-mlkem_1024_encaps_test.json.gz",
+      "source": {
+        "repo": "C2SP/wycheproof",
+        "commit": "cb2308fa39a7451e03405ef4796d62dc9924d82d",
+        "tag": null,
+        "path": "testvectors_v1/mlkem_1024_encaps_test.json",
+        "sha256": "da41e8daf57e40a6b334a722e3f56067817352f5583fdb2434da1a2cd611358e"
+      },
+      "licence": "Apache License 2.0 (LICENSE-wycheproof)",
+      "extract": "the file as published",
+      "gzip": true,
+      "sha256": "da41e8daf57e40a6b334a722e3f56067817352f5583fdb2434da1a2cd611358e"
+    },
+    {
+      "path": "LICENSE-wycheproof",
+      "source": {
+        "repo": "C2SP/wycheproof",
+        "commit": "cb2308fa39a7451e03405ef4796d62dc9924d82d",
+        "tag": null,
+        "path": "LICENSE",
+        "sha256": "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd"
+      },
+      "licence": "Apache License 2.0",
+      "extract": "the file as published",
+      "gzip": false,
+      "sha256": "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd"
+    }
+  ]
+}

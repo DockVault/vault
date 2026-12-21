@@ -246,6 +246,22 @@ def named_p384_scalar(name: str) -> bytes:
     return (wide % (P384_ORDER - 1) + 1).to_bytes(P384_SCALAR_BYTES, "big")
 
 
+def expand_seed(seed: bytes) -> tuple:
+    """The draft's expansion of a 32-byte hybrid seed into its two halves (draft-irtf-cfrg-concrete-hybrid-kems,
+    MLKEM1024-P384: PRG SHAKE-256, P-384 Nseed 48): (the ML-KEM-1024 seed d || z, the P-384 scalar).
+
+    SHAKE-256 gives 64 + 48 bytes. The last 48 are the scalar as a big-endian integer; P-384's Nseed equals its
+    Nscalar, so RandomScalar has no second try: a scalar of 0 or of the order or above is a failure (a chance below
+    2^-192), and the seed is refused rather than used."""
+    if len(seed) != HYBRID_SEED_BYTES:
+        raise ValueError("a hybrid seed is 32 bytes")
+    out = hashlib.shake_256(seed).digest(MLKEM1024_SEED_BYTES + P384_SCALAR_BYTES)
+    scalar = out[MLKEM1024_SEED_BYTES:]
+    if not 0 < int.from_bytes(scalar, "big") < P384_ORDER:
+        raise ValueError("this seed gives no P-384 scalar (rejection sampling failed); draw another")
+    return out[:MLKEM1024_SEED_BYTES], scalar
+
+
 def p384_private(scalar: bytes) -> ec.EllipticCurvePrivateKey:
     if len(scalar) != P384_SCALAR_BYTES or not 0 < int.from_bytes(scalar, "big") < P384_ORDER:
         raise ValueError("a P-384 scalar is 48 bytes, from 1 to the order less one")
@@ -279,6 +295,11 @@ class HybridKey:
     @classmethod
     def named(cls, name: str) -> HybridKey:
         return cls(*named_key_material(name))
+
+    @classmethod
+    def from_seed(cls, seed: bytes) -> HybridKey:
+        """The key a 32-byte hybrid seed gives, by the draft's expansion (``expand_seed``)."""
+        return cls(*expand_seed(seed))
 
     def library_key(self) -> hpke.MLKEM1024P384PrivateKey:
         return hpke.MLKEM1024P384PrivateKey(self.mlkem, self.p384)

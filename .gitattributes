@@ -23,8 +23,10 @@ Dockerfile.* text eol=lf
 .dockerignore text eol=lf
 LICENSE text eol=lf
 NOTICE text eol=lf
+LICENSE-* text eol=lf
 VERSION text eol=lf
 
 # Shipped binary assets must never be line-ending normalized.
 *.png binary
 *.woff2 binary
+*.gz binary
