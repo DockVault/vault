@@ -627,6 +627,35 @@ def _status_tool(monkeypatch, tmp_path, env):
     return tool, printed
 
 
+@pytest.mark.parametrize("in_front, trusted, trust_all, said", [
+    ("a note", "", None, True), ("a note", None, "false", True), ("a note", "  ", "0", True),
+    (None, "", None, False),                    # nothing in front that the tool can see
+    ("a note", "gateway", None, False), ("a note", "10.0.0.2", "false", False),
+    ("a note", "", "true", False), ("a note", "", "TRUE", False), ("a note", "", "1", False),
+])
+def test_something_in_front_and_no_trusted_proxy_is_said_with_what_holds_for_each(in_front, trusted, trust_all, said):
+    note = dv.proxy_trust_note(in_front, trusted, trust_all)
+    assert (note is not None) is said
+    if said:
+        assert note.startswith("TRUSTED_PROXIES is empty. If a reverse proxy is in front of the vault, ")
+        assert "X-Forwarded-Proto" in note and "first in ALLOWED_HOSTS" in note and "session cookie Secure" in note
+        assert note.endswith("With port forwarding alone there is nothing to set.")
+
+
+def test_status_says_the_proxy_note_after_the_address_note_and_only_with_it(monkeypatch, tmp_path):
+    env = {"ALLOWED_HOSTS": "vault.example.com", "WEB_HOST_PORT": "8443"}
+    tool, printed = _status_tool(monkeypatch, tmp_path, env)
+    tool._print_status("combined")
+    lines = [line for line in printed if line.startswith(("  Address: ", "  Proxy: "))]
+    assert lines == ["  Address: " + dv.allowed_hosts_port_note("vault.example.com", "8443"),
+                     "  Proxy: " + dv.proxy_trust_note(True, "")], printed
+    for more in ({"TRUSTED_PROXIES": "gateway"}, {"TRUST_ALL_PROXIES": "true"}, {"WEB_HOST_PORT": "443"}):
+        printed.clear()
+        monkeypatch.setattr(tool, "_load_env", lambda more=more: {**env, **more})
+        tool._print_status("combined")
+        assert not [line for line in printed if line.startswith("  Proxy: ")], (more, printed)
+
+
 def test_status_says_when_the_first_address_names_another_port(monkeypatch, tmp_path):
     tool, printed = _status_tool(monkeypatch, tmp_path, {"ALLOWED_HOSTS": "vault.example.com", "WEB_HOST_PORT": "8443"})
     tool._print_status("combined")

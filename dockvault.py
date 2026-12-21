@@ -1606,6 +1606,23 @@ def allowed_hosts_port_note(allowed_hosts, web_host_port):
             "first address is the proxy's, and this note does not apply." % (base, published, opened))
 
 
+def proxy_trust_note(in_front, trusted_proxies, trust_all_proxies=None):
+    """What status adds when something is in front of the vault (``in_front``: the first address in ALLOWED_HOSTS is
+    on another port than the published one) and the vault takes no proxy's word (TRUSTED_PROXIES empty, and
+    TRUST_ALL_PROXIES not on), or None. The tool cannot tell a reverse proxy from port forwarding, so it says what
+    holds for each."""
+    if not in_front or str(trusted_proxies or "").strip():
+        return None
+    if str(trust_all_proxies or "").strip().lower() in ("1", "true", "yes", "on"):
+        return None
+    return ("TRUSTED_PROXIES is empty. If a reverse proxy is in front of the vault, the vault records the proxy's "
+            "address as every client's (in Activity, in the sign-in limits, in ADMIN_ALLOWED_NETWORKS), and it takes "
+            "the proxy's X-Forwarded-Proto only to make the web app's session cookie Secure under the https address "
+            "that is first in ALLOWED_HOSTS: so have the proxy send X-Forwarded-Proto, and name the proxy in "
+            "TRUSTED_PROXIES (.env.example says how), then run python dockvault.py restart. With port forwarding "
+            "alone there is nothing to set.")
+
+
 # The key exchange an SFTP connection uses, as the vault takes SFTP_KEX_POLICY (app/core/config.py,
 # app/sftp/kex_policy.py): each policy with what status says of it and the colour it is said in. Its keys are the
 # two values of SFTP_KEX_POLICIES below.
@@ -8077,6 +8094,9 @@ class DockVault:
         port_note = allowed_hosts_port_note(allowed, env.get("WEB_HOST_PORT"))
         if port_note:
             print(pal.paint("  Address: " + port_note, "yellow"))
+        proxy_note = proxy_trust_note(port_note, env.get("TRUSTED_PROXIES"), env.get("TRUST_ALL_PROXIES"))
+        if proxy_note:
+            print(pal.paint("  Proxy: " + proxy_note, "cyan"))
 
     def setup(self, args=None):
         """Configure + start the standalone HTTPS vault: author (or reuse) .env, provision a TLS

@@ -14,6 +14,9 @@ full origin (``https://vault.example.com:8443``, ``http://name:port``).
   (``problems``; app/core/config._validate_runtime_settings). IPv6 literals and ``0.0.0.0`` are not host names the
   check can match: the Host check then refuses every request but the health probe's.
 
+- The web app's session cookie is named, and made Secure, from the entry that names the host the browser used
+  (``origins``; app/core/session_cookie.py), so that neither follows what a request says of itself.
+
 Pure, so both readers and the host tool's documentation can be held to it offline (tests/test_allowed_hosts.py).
 """
 from typing import List, Optional, Tuple
@@ -88,3 +91,36 @@ def link_base(raw) -> str:
         if host_name(entry) and not _is_wildcard(bare):
             return f"https://{bare}"
     return ""
+
+
+_DEFAULT_PORT = {"https": 443, "http": 80}
+
+
+def _port_of(netloc: str, scheme: str) -> Optional[int]:
+    """The port a network location names when it is not the scheme's own, or None. ValueError for one unreadable."""
+    port = urlsplit("//" + netloc).port
+    return None if port in (None, _DEFAULT_PORT.get(scheme)) else port
+
+
+def origins(raw) -> List[Tuple[str, str, Optional[int]]]:
+    """Every address the entries give the vault, in their order, as (scheme, host name, port): a full origin as
+    written, a bare name as https. The port is None for the scheme's own (443 for https, 80 for http). Wildcards,
+    entries of another scheme and entries whose host or port cannot be read give none. The first is link_base's."""
+    found: List[Tuple[str, str, Optional[int]]] = []
+    for entry in entries(raw):
+        if "://" in entry:
+            origin = _origin(entry)
+            if not origin or origin[0] not in _DEFAULT_PORT or _is_wildcard(origin[1]) or "*" in origin[2]:
+                continue
+            scheme, host, netloc = origin
+        else:
+            netloc = _bare(entry)
+            host = host_name(entry)
+            if not host or _is_wildcard(netloc):
+                continue
+            scheme = "https"
+        try:
+            found.append((scheme, host, _port_of(netloc, scheme)))
+        except ValueError:
+            continue
+    return found

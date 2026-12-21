@@ -17,7 +17,9 @@ A client chooses how it carries its session when it signs in:
 
 A browser keeps cookies by host, not by port, and sends a host's cookies to every port of it: where several vaults
 share a host name on different ports, each would receive the others' cookies. So:
-- the cookie's name carries the port the vault was reached on (dv_session_8443), and each vault reads only its own;
+- the cookie's name carries the port of the vault's address (dv_session_8443), and each vault reads only its own.
+  The port is the one configuration gives the address the browser used (ALLOWED_HOSTS; ADMIN_SURFACE_URL where only
+  the administration is served), and the Host header's only on a deployment that names no such address (_plan);
 - the cookie alone lets nothing in. A request the cookie authenticates must name the session it was sent for
   (SESSION_HEADER, the marker's id), which only the vault's own page holds (in its origin's storage, kept apart by
   port), and the session's token says it is a cookie's (COOKIE_CLAIM), so it is refused as a Bearer token
@@ -48,7 +50,7 @@ import json
 import sys
 import threading
 import time
-from typing import Callable, Iterable, Mapping, Optional, Tuple, Union
+from typing import Callable, Iterable, List, Mapping, Optional, Tuple, Union
 
 from fastapi import HTTPException, Request, status
 from fastapi.responses import JSONResponse
@@ -132,18 +134,72 @@ def is_https(conn: HTTPConnection) -> bool:
         return False
 
 
-def _base_name(conn: HTTPConnection) -> str:
-    """dv_session, with the port the browser reached the vault on when it named one (its Host header's)."""
+def _says_https(conn: HTTPConnection) -> bool:
+    """Whether the request's X-Forwarded-Proto says the browser used HTTPS, whoever sent it."""
+    return (conn.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower() == "https"
+
+
+def _host_and_port(conn: HTTPConnection) -> Tuple[str, Optional[int]]:
+    """The host name and the port of the request's Host header; ("", None) for one that cannot be read."""
     try:
-        port = conn.url.port
-    except Exception:  # noqa: BLE001 -- an unreadable Host header names no port
-        port = None
-    return f"{COOKIE_BASE}_{port}" if port else COOKIE_BASE
+        return (conn.url.hostname or "").lower(), conn.url.port
+    except Exception:  # noqa: BLE001 -- an unreadable Host header names neither
+        return "", None
+
+
+def _own_addresses() -> List[Tuple[str, str, Optional[int]]]:
+    """The addresses configuration gives the surface that serves this process, as (scheme, host name, port): the
+    entries of ALLOWED_HOSTS, or, where only the administration is served, ADMIN_SURFACE_URL. [] for none."""
+    try:
+        from app.core import allowed_hosts, surfaces
+        settings = _settings()
+        if surfaces.current_surface() == surfaces.ADMIN:
+            return allowed_hosts.origins(getattr(settings, "admin_surface_url", "") or "")
+        return allowed_hosts.origins(getattr(settings, "allowed_hosts", "") or "")
+    except Exception:  # noqa: BLE001 -- unreadable configuration names no address
+        return []
+
+
+def _own_address(conn: HTTPConnection) -> Optional[Tuple[str, str, Optional[int]]]:
+    """The configured address the browser used: the one that names the request's host name, and among several of
+    that name the one of the request's port, else the first. None when configuration names no such host: the cookie
+    then follows the request, as it must on a deployment that says nothing of its address."""
+    host, port = _host_and_port(conn)
+    named = [address for address in _own_addresses() if host and address[1] == host]
+    if not named:
+        return None
+    return next((address for address in named if address[2] == port), named[0])
+
+
+def _plan(conn: HTTPConnection) -> Tuple[str, bool]:
+    """The session cookie of this vault for the browser behind `conn`, as (its name without the prefix, whether it
+    is Secure and carries the prefix).
+
+    Both come from the vault's configured address when the browser used its host name. The name then carries the
+    port configuration gives (none for the scheme's own), whatever port the Host header names: a proxy that drops
+    the port, and a request that makes one up, change nothing, and two vaults on one host name keep two names.
+    The cookie is then Secure when the vault knows the browser used HTTPS (is_https), and also when the address is
+    an https one and the request's X-Forwarded-Proto says https from a proxy TRUSTED_PROXIES does not name: that
+    word is taken here only because it can make the cookie stricter, never looser. With no configured address of
+    that host name, the name carries the Host header's port and Secure follows is_https alone."""
+    own = _own_address(conn)
+    if own is None:
+        port = _host_and_port(conn)[1]
+        secure = is_https(conn)
+    else:
+        scheme, _host, port = own
+        secure = is_https(conn) or (scheme == "https" and _says_https(conn))
+    return (f"{COOKIE_BASE}_{port}" if port else COOKIE_BASE), secure
+
+
+def _base_name(conn: HTTPConnection) -> str:
+    """dv_session, with the port of this vault's address when it has one of its own (_plan)."""
+    return _plan(conn)[0]
 
 
 def cookie_name(conn: HTTPConnection) -> str:
-    base = _base_name(conn)
-    return SECURE_PREFIX + base if is_https(conn) else base
+    base, secure = _plan(conn)
+    return SECURE_PREFIX + base if secure else base
 
 
 def cookie_token(conn: HTTPConnection) -> Optional[str]:
@@ -157,9 +213,9 @@ def cookie_token(conn: HTTPConnection) -> Optional[str]:
 
 def _held(conn: HTTPConnection) -> Tuple[Optional[str], Optional[str]]:
     """This vault's session cookie on a request, as (the name it came under, its token); (None, None) for none."""
-    base = _base_name(conn)
+    base, secure = _plan(conn)
     cookies = conn.cookies
-    names = (SECURE_PREFIX + base,) if is_https(conn) else (SECURE_PREFIX + base, base)
+    names = (SECURE_PREFIX + base,) if secure else (SECURE_PREFIX + base, base)
     for name in names:
         if cookies.get(name):
             return name, cookies[name]
@@ -203,37 +259,39 @@ _unsecured_warned = threading.Event()
 
 def _note_https_from_an_untrusted_proxy(conn: HTTPConnection) -> None:
     """Once per process: a session cookie is being set without Secure for a request whose X-Forwarded-Proto says
-    the browser used HTTPS, from a peer TRUSTED_PROXIES does not name. Say what to change, at the moment it
-    matters."""
+    the browser used HTTPS, from a peer TRUSTED_PROXIES does not name, under a host name that is not an https
+    address of this vault's in ALLOWED_HOSTS. Say what to change, at the moment it matters."""
     if _unsecured_warned.is_set():
         return
-    forwarded = (conn.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
-    if forwarded != "https":
+    if not _says_https(conn):
         return
     _unsecured_warned.set()
     peer = conn.client.host if conn.client else "an unknown address"
     print(f"WARNING: a sign-in arrived through a proxy at {peer} that says the browser used HTTPS "
-          f"(X-Forwarded-Proto), but TRUSTED_PROXIES does not name that proxy, so its word is not taken: the "
-          f"session cookie was set without Secure and without the __Host- prefix. Name the proxy in "
-          f"TRUSTED_PROXIES (see .env.example) so that sessions get a Secure cookie.",
+          f"(X-Forwarded-Proto), but TRUSTED_PROXIES does not name that proxy and ALLOWED_HOSTS does not give "
+          f"the host name people used as an https address of this vault, so the proxy's word is not taken: the "
+          f"session cookie was set without Secure and without the __Host- prefix. Put the address people open "
+          f"first in ALLOWED_HOSTS, or name the proxy in TRUSTED_PROXIES (see .env.example), so that sessions "
+          f"get a Secure cookie.",
           file=sys.stderr, flush=True)
 
 
 def set_session_cookie(response, request: Request, token: str, claims: Mapping) -> None:
     exp = claims.get("exp")
     left = int(exp - time.time()) if isinstance(exp, (int, float)) else 0
-    secure = is_https(request)
+    base, secure = _plan(request)
     if not secure:
         _note_https_from_an_untrusted_proxy(request)
-    response.set_cookie(cookie_name(request), token, max_age=max(left, 0) + SIGN_OUT_GRACE_SECONDS, path="/",
+    response.set_cookie(SECURE_PREFIX + base if secure else base, token,
+                        max_age=max(left, 0) + SIGN_OUT_GRACE_SECONDS, path="/",
                         secure=secure, httponly=True, samesite="strict")
 
 
 def clear_session_cookie(response, request: Request) -> None:
     """Remove this vault's session cookie from the browser, under either of its names."""
-    base = _base_name(request)
+    base, secure = _plan(request)
     response.delete_cookie(SECURE_PREFIX + base, path="/", secure=True, httponly=True, samesite="strict")
-    response.delete_cookie(base, path="/", secure=is_https(request), httponly=True, samesite="strict")
+    response.delete_cookie(base, path="/", secure=secure, httponly=True, samesite="strict")
 
 
 def cookie_removal(conn: Optional[HTTPConnection], token: Optional[str]) -> Optional[str]:
