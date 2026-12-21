@@ -9046,11 +9046,12 @@ async def get_reset(token: str, request: Request, db: Session = Depends(get_db))
     return {"username": (user.username if user else None)}
 
 
-def _remind_of_ssh_keys(db, user) -> None:
-    """After a password reset: tell the account, in the app, of the SSH keys it keeps. A new password ends the
-    account's sessions and leaves its keys, and a key signs in to SFTP without the password; someone who reset
-    theirs because another person may have had the account should look at them. Nothing is said to an account
-    with no key. Best-effort, after the commit: it never undoes the reset."""
+def _remind_of_ssh_keys(db, user, *, changed: bool = False) -> None:
+    """After a password reset by link, or the person's own change of their password (``changed``): tell the
+    account, in the app, of the SSH keys it keeps. A new password ends the account's sessions and leaves its keys,
+    and a key signs in to SFTP without the password; someone who set a new one because another person may have had
+    the account should look at them. Nothing is said to an account with no key. Best-effort, after the commit: it
+    never undoes the reset or the change."""
     try:
         from app.core.models import UserSSHKey
         kept = db.query(UserSSHKey.id).filter(UserSSHKey.user_id == user.id).count()
@@ -9058,7 +9059,8 @@ def _remind_of_ssh_keys(db, user) -> None:
             return
         keys, still = (("1 SSH key", "It still signs") if kept == 1 else (f"{kept} SSH keys", "They still sign"))
         _notify_users([str(user.id)], "account_changed", title="Your account keeps its SSH keys",
-                      body=(f"Your password was reset. Your account has {keys}. {still} in to SFTP as you: a "
+                      body=(f"Your password was {'changed' if changed else 'reset'}. Your account has {keys}. "
+                            f"{still} in to SFTP as you: a "
                             "new password does not remove an SSH key. Look at them under Your account, and "
                             "remove any you do not recognise."),
                       target="#profile")
@@ -12902,7 +12904,11 @@ async def update_own_account(
                                     ip_address=get_client_ip(request), details={"fields": changes})
         except Exception:  # noqa: BLE001
             pass
-        return UserResponse.model_validate(user)
+        answer = UserResponse.model_validate(user)
+        if "password" in changes:
+            # As after a reset by link: the new password left the account's SSH keys where they were.
+            _remind_of_ssh_keys(db, user, changed=True)
+        return answer
 
     # With no current password nothing is checked, hashed or spent (a password or an address is changed only with it).
     return await _off_the_loop_if(body.current_password, _change)
