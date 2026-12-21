@@ -322,6 +322,193 @@ def test_token_of_reads_without_checks():
     assert sc.token_of(_request("POST")) == (None, False)
 
 
+# --- a refused session's cookie -----------------------------------------------------------------------------------
+
+def _ran_out_cookie_token(session_token="st-1"):
+    from datetime import timedelta
+    from app.core.security import verify_access_token_for_sign_out
+    old = create_access_token({"sub": "u-1", "username": "ann", "session_token": session_token,
+                               "is_temporary": False}, expires_delta=timedelta(seconds=-30))
+    return sc.for_the_cookie(verify_access_token_for_sign_out(old))
+
+
+def _attributes(set_cookie):
+    name_value, *rest = [part.strip() for part in set_cookie.split(";")]
+    return name_value, {part.split("=")[0].lower(): part.partition("=")[2] for part in rest}
+
+
+def test_a_refused_session_has_this_vaults_cookie_removed_by_its_name():
+    token = _cookie_token()
+    # Over HTTPS: the cookie of the __Host- name, with the attributes a browser needs to take the removal.
+    removal = sc.cookie_removal(_request("GET", _named(), cookies={"__Host-dv_session": token}, scheme="https"), token)
+    name_value, attributes = _attributes(removal)
+    assert name_value in ('__Host-dv_session=""', "__Host-dv_session=")
+    assert attributes["max-age"] == "0" and attributes["path"] == "/" and "domain" not in attributes
+    assert {"secure", "httponly"} <= set(attributes) and attributes["samesite"] == "strict"
+    # Over plain HTTP: the plain name, and not Secure (a browser would refuse the removal otherwise).
+    name_value, attributes = _attributes(sc.cookie_removal(_request("GET", _named(), cookies={"dv_session": token}),
+                                                           token))
+    assert name_value in ('dv_session=""', "dv_session=") and "secure" not in attributes
+    assert attributes["max-age"] == "0" and attributes["path"] == "/" and "domain" not in attributes
+
+
+def test_the_removal_names_the_cookie_of_this_vaults_port_and_no_other():
+    token = _cookie_token()
+    request = _request("GET", {"Host": "worker.example:8443", **_named()},
+                       cookies={"dv_session_8443": token, "dv_session_9443": "another-vaults", "theme": "dark"})
+    removal = sc.cookie_removal(request, token)
+    assert removal.startswith(("dv_session_8443=;", 'dv_session_8443="";')) and "9443" not in removal
+
+
+@pytest.mark.parametrize("case", ["a script's header", "another session in the cookie", "ran out", "no cookie",
+                                  "no request", "no token"])
+def test_the_cookie_stays_when_the_refusal_is_not_of_the_session_it_holds(case):
+    token = _cookie_token()
+    if case == "a script's header":
+        # The header is read alone: the cookie beside it was not what the request was refused for.
+        request = _request("GET", {"Authorization": f"Bearer {_token('st-h')}"}, cookies={"dv_session": token})
+    elif case == "another session in the cookie":
+        # A sign-in in another tab since: the cookie holds that session now, and a late refusal of the old one
+        # must not sign the new one out.
+        request = _request("GET", _named(), cookies={"dv_session": _cookie_token("st-new")})
+    elif case == "ran out":
+        # The page answers this refusal with a sign-out, which needs the cookie to name the session it ends.
+        token = _ran_out_cookie_token()
+        assert not verify_token_now(token)
+        request = _request("GET", _named(), cookies={"dv_session": token})
+    elif case == "no cookie":
+        request = _request("GET", _named())
+    elif case == "no request":
+        request = None
+    else:
+        request, token = _request("GET", _named(), cookies={"dv_session": token}), None
+    assert sc.cookie_removal(request, token) is None
+    refusal = HTTPException(status_code=401, detail="x", headers={"Clear-Site-Data": '"cache", "storage"'})
+    assert sc.without_its_cookie(request, token, refusal) is refusal
+
+
+def verify_token_now(token):
+    from app.core.security import verify_access_token
+    return verify_access_token(token)
+
+
+def test_a_401_carries_the_removal_beside_its_own_headers_and_any_other_refusal_none():
+    from app.core.site_data import CLEAR_SITE_DATA
+    token = _cookie_token()
+    request = _request("GET", _named(), cookies={"dv_session": token})
+    refusal = HTTPException(status_code=401, detail="Session has been terminated. Please login again.",
+                            headers={"WWW-Authenticate": "Bearer", "Clear-Site-Data": CLEAR_SITE_DATA})
+    told = sc.without_its_cookie(request, token, refusal)
+    assert told.status_code == 401 and told.detail == refusal.detail
+    assert told.headers["WWW-Authenticate"] == "Bearer" and told.headers["Clear-Site-Data"] == CLEAR_SITE_DATA
+    assert told.headers["Set-Cookie"] == sc.cookie_removal(request, token)
+    # The cookie is removed by its name. Clear-Site-Data never says "cookies": a browser applies that to every
+    # site of the registrable domain and every port of the host, the vault beside this one among them.
+    assert "cookies" not in CLEAR_SITE_DATA and "cookies" not in told.headers["Clear-Site-Data"]
+    for status_code in (403, 423, 503):
+        other = HTTPException(status_code=status_code, detail="x")
+        assert sc.without_its_cookie(request, token, other) is other
+
+
+def test_get_current_user_removes_the_cookie_of_a_session_it_refuses_as_over(monkeypatch):
+    from app.api import api_server
+    from fastapi.security import HTTPAuthorizationCredentials
+
+    def over(token, db):
+        raise api_server._not_signed_in()
+
+    monkeypatch.setattr(api_server, "_user_for_token", over)
+
+    def refused(request, token):
+        credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+        with pytest.raises(HTTPException) as caught:
+            run_coroutine(api_server.get_current_user(credentials=credentials, db=None, request=request))
+        return caught.value
+
+    token = _cookie_token()
+    told = refused(_request("GET", _named(), cookies={"dv_session": token}), token)
+    assert told.status_code == 401 and told.headers["Set-Cookie"].startswith("dv_session=")
+    assert "Max-Age=0" in told.headers["Set-Cookie"] and told.headers["WWW-Authenticate"] == "Bearer"
+    # A script's token, and a session that only ran out: refused as before, and no cookie is touched.
+    script = _token("st-script")
+    assert "Set-Cookie" not in refused(_request("GET", {"Authorization": f"Bearer {script}"}), script).headers
+    ran_out = _ran_out_cookie_token()
+    assert "Set-Cookie" not in refused(_request("GET", _named(), cookies={"dv_session": ran_out}), ran_out).headers
+    # A caller with no request at hand (a test, a call from other code) is refused as before.
+    credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+    with pytest.raises(HTTPException) as caught:
+        run_coroutine(api_server.get_current_user(credentials=credentials, db=None))
+    assert "Set-Cookie" not in caught.value.headers
+
+
+def test_the_body_limit_removes_the_cookie_of_an_ended_session_and_keeps_one_that_ran_out():
+    from app.core import body_limit as bl
+    token = _cookie_token()
+    request = _request("POST", {"Host": "worker.example:8443", **_named()}, cookies={"dv_session_8443": token})
+    headers = bl._session_ended_headers(request.scope, token)
+    assert headers[:len(bl.SESSION_ENDED_HEADERS)] == bl.SESSION_ENDED_HEADERS
+    (removal,) = [v.decode("latin-1") for k, v in headers if k == b"set-cookie"]
+    assert removal == sc.cookie_removal(request, token) and removal.startswith("dv_session_8443=")
+    assert b"cookies" not in dict(headers)[b"clear-site-data"]
+    ran_out = _ran_out_cookie_token()
+    request = _request("POST", _named(), cookies={"dv_session": ran_out})
+    assert bl._session_ended_headers(request.scope, ran_out) == bl.SESSION_ENDED_HEADERS
+    # A script's token (no cookie carried it): the answer as it was.
+    assert bl._session_ended_headers(_request("POST").scope, None) == bl.SESSION_ENDED_HEADERS
+
+
+def _through_the_body_limit(headers, state):
+    """A 512 KiB JSON body announced to a signed-in route, through the body limit itself: (status, the answer's
+    headers as sent, what the limit asked about the caller)."""
+    from app.core import body_limit as bl
+    asked, sent = [], []
+
+    async def caller(authorization):
+        asked.append(authorization)
+        return state
+
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    body = [{"type": "http.request", "body": b"x" * (512 * 1024), "more_body": False}]
+
+    async def receive():
+        return body.pop(0) if body else {"type": "http.disconnect"}
+
+    async def send(message):
+        sent.append(message)
+
+    raw = [(k.lower().encode("latin-1"), v.encode("latin-1")) for k, v in headers.items()]
+    raw.append((b"content-length", str(512 * 1024).encode()))
+    scope = {"type": "http", "method": "POST", "path": "/x", "raw_path": b"/x", "query_string": b"", "headers": raw,
+             "scheme": "http", "server": ("vault.example", 80), "client": ("203.0.113.5", 50000)}
+    limit = bl.BodyLimitMiddleware(app, classify=lambda method, path: bl.JSON, caller=caller)
+    run_coroutine(limit(scope, receive, send))
+    start = next(m for m in sent if m["type"] == "http.response.start")
+    return start["status"], start["headers"], asked
+
+
+def test_through_the_body_limit_an_ended_cookie_session_is_asked_about_and_loses_its_cookie():
+    from app.core import live_session
+    token = _cookie_token()
+    cookie = {"Cookie": f"theme=dark; dv_session={token}", **_named()}
+    # The limit asks about the session the cookie carries (the page sends no Authorization header)...
+    status, headers, asked = _through_the_body_limit(cookie, live_session.ENDED)
+    assert status == 401 and asked == [b"Bearer " + token.encode()]
+    # ...and its refusal removes that cookie, by name, beside the headers every such refusal has.
+    removals = [v.decode("latin-1") for k, v in headers if k == b"set-cookie"]
+    assert removals == [sc.cookie_removal(_request("POST", _named(), cookies={"dv_session": token}), token)]
+    assert removals[0].startswith("dv_session=") and "Max-Age=0" in removals[0]
+    assert dict(headers)[b"clear-site-data"] == b'"cache", "storage"'
+    # A script's ended token: refused the same, and no cookie is named.
+    status, headers, asked = _through_the_body_limit({"Authorization": "Bearer aaa.bbb.ccc"}, live_session.ENDED)
+    assert status == 401 and asked == [b"Bearer aaa.bbb.ccc"] and b"set-cookie" not in dict(headers)
+    # A live session by the cookie is let through.
+    status, headers, asked = _through_the_body_limit(cookie, live_session.LIVE)
+    assert status == 200 and asked == [b"Bearer " + token.encode()]
+
+
 def test_the_body_limit_reads_this_vaults_cookie_from_the_scope():
     token = _cookie_token()
     request = _request("POST", {"Host": "worker.example:8443"},

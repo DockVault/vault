@@ -152,11 +152,18 @@ def cookie_token(conn: HTTPConnection) -> Optional[str]:
     named with the __Host- prefix is read: a browser keeps that one only as this host set it (Secure, Path=/, no
     Domain), while a cookie of the plain name can be set for this host by a page of a neighbouring name or by
     anything that answers on it over plain HTTP."""
+    return _held(conn)[1]
+
+
+def _held(conn: HTTPConnection) -> Tuple[Optional[str], Optional[str]]:
+    """This vault's session cookie on a request, as (the name it came under, its token); (None, None) for none."""
     base = _base_name(conn)
     cookies = conn.cookies
-    if is_https(conn):
-        return cookies.get(SECURE_PREFIX + base) or None
-    return cookies.get(SECURE_PREFIX + base) or cookies.get(base) or None
+    names = (SECURE_PREFIX + base,) if is_https(conn) else (SECURE_PREFIX + base, base)
+    for name in names:
+        if cookies.get(name):
+            return name, cookies[name]
+    return None, None
 
 
 def cookie_token_of_scope(scope) -> Optional[str]:
@@ -227,6 +234,50 @@ def clear_session_cookie(response, request: Request) -> None:
     base = _base_name(request)
     response.delete_cookie(SECURE_PREFIX + base, path="/", secure=True, httponly=True, samesite="strict")
     response.delete_cookie(base, path="/", secure=is_https(request), httponly=True, samesite="strict")
+
+
+def cookie_removal(conn: Optional[HTTPConnection], token: Optional[str]) -> Optional[str]:
+    """The Set-Cookie value with which the refusal of `token` takes this vault's session cookie out of the browser,
+    or None when the cookie stays.
+
+    A refused session's cookie is removed by name, this vault's own and no other. Never by asking the browser to
+    clear cookies with Clear-Site-Data (app/core/site_data.py): a browser applies that to every site of the
+    registrable domain and to every port of the host, so one vault's refusal would sign the browser out of the vault
+    beside it, whose session then stays open on its server with nothing left in the browser to end it.
+
+    The cookie stays when the request did not carry `token` in it (a script's Authorization header; a cookie that
+    holds another session by now), and when the token is refused only because it ran out: the page answers that
+    with a sign-out, which needs the cookie to name the session it ends and removes the cookie itself."""
+    if conn is None or not token:
+        return None
+    try:
+        if bearer_of(conn.headers):
+            return None
+        name, held = _held(conn)
+        if not name or not hmac.compare_digest(held.encode("utf-8", "surrogatepass"),
+                                               token.encode("utf-8", "surrogatepass")):
+            return None
+        from app.core.security import token_ran_out
+        if token_ran_out(token):
+            return None
+        from starlette.responses import Response
+        gone = Response()
+        gone.delete_cookie(name, path="/", secure=name.startswith(SECURE_PREFIX), httponly=True, samesite="strict")
+        return gone.headers["set-cookie"]
+    except Exception:  # noqa: BLE001 -- a refusal is never held up by its cookie
+        return None
+
+
+def without_its_cookie(conn: Optional[HTTPConnection], token: Optional[str], refusal: HTTPException) -> HTTPException:
+    """`refusal` (a 401 for the session of `token`), with the removal of this vault's session cookie added when
+    cookie_removal says the cookie goes. Any other refusal is returned as it is."""
+    if refusal.status_code != status.HTTP_401_UNAUTHORIZED:
+        return refusal
+    removal = cookie_removal(conn, token)
+    if not removal:
+        return refusal
+    return HTTPException(status_code=refusal.status_code, detail=refusal.detail,
+                         headers={**(refusal.headers or {}), "Set-Cookie": removal})
 
 
 def bearer_of(headers: Mapping) -> Optional[str]:
