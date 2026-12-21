@@ -25,11 +25,17 @@ mode, so a deployment that cannot answer /health still fails here.
 certificate, a sign-in of its own there): a deployment that serves the administration only on demand never
 serves /users at the web address, so the list is read where the administration runs while it runs. The
 administration asks every sign-in for the password and a code from an authenticator app: an administrator that
-holds none sets one up there after the password, as the page does, finishes the sign-in with it, and turns it off
-again with one of its recovery codes, so the account is left as it was (sign_in_at_the_administration).
+holds none sets one up there after the password, as the page does, and finishes the sign-in with it
+(sign_in_at_the_administration). The account keeps it: while the administration is served on demand the vault
+does not let an account it admits turn its authenticator off. So the set-up's secret is written down for the run
+(AUTHENTICATOR, outside the repository), and every later sign-in that asks for a code, at either address, is
+answered from it with a code of a time step not used before (sign_in).
+
+``--token-only`` prints a token of a sign-in at <base-url> and nothing else, for the shell helpers.
 
 Usage:  deployment_state.py [--identity-only] [--admin-base=<url>] <base-url> <admin-user> <admin-password>
         [cert-path]
+        deployment_state.py --token-only <base-url> <admin-user> <admin-password> [cert-path]
 Exits non-zero (with the reason on stderr) if the deployment cannot be read.
 """
 import base64
@@ -45,6 +51,9 @@ import urllib.error
 import urllib.request
 
 DEFAULT_CERT = os.path.join("certs", "cert.pem")
+# The run's own record of the authenticator the administration set up: the account, its secret, and the last time
+# step a code was given for (the vault refuses a code of a step it has seen used).
+AUTHENTICATOR = os.environ.get("MATRIX_AUTHENTICATOR", "/tmp/matrix-authenticator.json")
 
 
 def build_context(cert_path):
@@ -69,47 +78,85 @@ def call(base, path, ctx, payload=None, token=None, method=None, headers=None):
         return json.load(resp)
 
 
-def totp(secret, at=None):
-    """An authenticator app's code for ``secret`` at ``at`` (now by default): RFC 6238, HMAC-SHA1, 6 digits, 30
-    seconds, as the vault checks it."""
+def totp(secret, at=None, step=None):
+    """An authenticator app's code for ``secret`` at ``at`` (now by default), or at time step ``step``: RFC 6238,
+    HMAC-SHA1, 6 digits, 30 seconds, as the vault checks it."""
     key = base64.b32decode(secret.upper() + "=" * (-len(secret) % 8))
-    step = int((time.time() if at is None else at) // 30)
+    if step is None:
+        step = int((time.time() if at is None else at) // 30)
     digest = hmac.new(key, struct.pack(">Q", step), hashlib.sha1).digest()
     offset = digest[-1] & 0x0F
     return str((struct.unpack(">I", digest[offset:offset + 4])[0] & 0x7FFFFFFF) % 10 ** 6).zfill(6)
 
 
+def _written_down():
+    try:
+        with open(AUTHENTICATOR, encoding="utf-8") as held:
+            return json.load(held)
+    except FileNotFoundError:
+        return None
+
+
+def _write_down(user, secret, step):
+    fd = os.open(AUTHENTICATOR, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as held:
+        json.dump({"user": user, "secret": secret, "last_step": step}, held)
+
+
+def _next_code(user):
+    """A code of the authenticator written down for ``user``, of a time step after the last one given: now's, or the
+    next one (the vault takes a code one step either side of now); when both are used, it waits for the next step."""
+    held = _written_down()
+    if not held or held.get("user") != user:
+        raise KeyError(f"the vault asks {user} for a code, and no authenticator of {user} was set up in this run")
+    now = int(time.time() // 30)
+    step = max(now, held["last_step"] + 1)
+    if step > now + 1:
+        time.sleep((step - 1) * 30 - time.time() + 0.5)
+    _write_down(user, held["secret"], step)
+    return totp(held["secret"], step=step)
+
+
+def sign_in(base, ctx, user, password, held=None):
+    """A token for ``user`` at ``base`` (``held``: the password's answer there, when already asked); a sign-in that
+    asks for a code is answered from the authenticator written down (_next_code)."""
+    if held is None:
+        held = call(base, "/auth/login", ctx, {"username": user, "password": password})
+    if held.get("access_token"):
+        return held["access_token"]
+    if not held.get("second_factor_required") or held.get("enrollment_required"):
+        raise KeyError(f"the sign-in at {base} asks for more than a code: {sorted(held)}")
+    done = call(base, "/auth/second-factor/verify", ctx, {"method": "totp", "code": _next_code(user)},
+                token=held["pre_auth_token"])
+    return done["access_token"]
+
+
 def sign_in_at_the_administration(admin_base, ctx, user, password):
     """A token for ``user`` at the administration's own address. The administration holds the sign-in after the
     password: an account that holds no authenticator sets one up there (the set-up's three requests, as the page
-    sends them), which finishes the sign-in, and then turns it off again (its step-up answered with one of the
-    set-up's recovery codes), so the account holds none afterwards, as before. One that holds an authenticator is
-    asked for its code, which this script does not have: that is a failure (KeyError)."""
+    sends them), which finishes the sign-in, and the secret is written down for the run's later sign-ins. One that
+    holds an authenticator is asked for its code (sign_in)."""
     held = call(admin_base, "/auth/login", ctx, {"username": user, "password": password})
-    if held.get("access_token"):
-        return held["access_token"]
-    if not held.get("enrollment_required"):
-        raise KeyError("the administration asks for a code of an authenticator the account holds")
+    if held.get("access_token") or not held.get("enrollment_required"):
+        return sign_in(admin_base, ctx, user, password, held)
     pending = held["pre_auth_token"]
     secret = call(admin_base, "/users/me/second-factor/totp/enroll", ctx, {"current_password": password},
                   token=pending)["secret"]
-    codes = call(admin_base, "/users/me/second-factor/totp/confirm", ctx, {"code": totp(secret)},
-                 token=pending)["recovery_codes"]
-    token = call(admin_base, "/users/me/second-factor/recovery/acknowledge", ctx, {}, token=pending)["access_token"]
-    receipt = call(admin_base, "/auth/second-factor/step-up", ctx,
-                   {"action": "account.second_factor", "method": "recovery", "code": codes[0]}, token=token)["receipt"]
-    call(admin_base, "/users/me/second-factor", ctx, token=token, method="DELETE",
-         headers={"X-Second-Factor": receipt})
-    return token
+    step = int(time.time() // 30)
+    call(admin_base, "/users/me/second-factor/totp/confirm", ctx, {"code": totp(secret, step=step)}, token=pending)
+    _write_down(user, secret, step)           # the vault records the confirm's step as used
+    return call(admin_base, "/users/me/second-factor/recovery/acknowledge", ctx, {}, token=pending)["access_token"]
 
 
 def main(argv):
     flags = [a for a in argv[1:] if a.startswith("--")]
     positional = [a for a in argv if not a.startswith("--")]
     identity_only = "--identity-only" in flags
+    token_only = "--token-only" in flags
     admin_flags = [a for a in flags if a.startswith("--admin-base=")]
     admin_base = admin_flags[-1].split("=", 1)[1].rstrip("/") if admin_flags else None
-    if set(flags) - {"--identity-only"} - set(admin_flags) or admin_base == "" or not 4 <= len(positional) <= 5:
+    if (set(flags) - {"--identity-only", "--token-only"} - set(admin_flags) or admin_base == ""
+            or not 4 <= len(positional) <= 5 or (token_only and len(flags) > 1)):
         print(__doc__, file=sys.stderr)
         return 2
     base, user, password = positional[1].rstrip("/"), positional[2], positional[3]
@@ -120,8 +167,11 @@ def main(argv):
         return 1
     ctx = build_context(cert_path)
     try:
+        if token_only:
+            print(sign_in(base, ctx, user, password))
+            return 0
         health = call(base, "/health", ctx)
-        token = call(base, "/auth/login", ctx, {"username": user, "password": password})["access_token"]
+        token = sign_in(base, ctx, user, password)
         vaults = sorted(v["id"] for v in call(base, "/vaults", ctx, token=token))
         if admin_base:
             admin_token = sign_in_at_the_administration(admin_base, ctx, user, password)

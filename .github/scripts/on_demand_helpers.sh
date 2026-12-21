@@ -54,11 +54,10 @@ admin_word() {
     | python3 -c 'import json,sys; print(json.load(sys.stdin).get("admin_surface", "-"))'
 }
 
-# A bearer token for the first administrator, signed in at <base>.
+# A bearer token for the first administrator, signed in at <base>: a code is given when the vault asks for one, from
+# the authenticator the administration set up in this run (deployment_state.py).
 sign_in() {
-  curl -sS --cacert certs/cert.pem "${@:2}" -X POST "$1/auth/login" -H 'Content-Type: application/json' \
-    -d "{\"username\":\"$ADMIN_USER\",\"password\":\"$ADMIN_PASS\"}" \
-    | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])'
+  python3 .github/scripts/deployment_state.py --token-only "$1" "$ADMIN_USER" "$ADMIN_PASS"
 }
 
 # This deployment's volumes (the prefix .env names), sorted, one a line.
