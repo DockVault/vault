@@ -15,7 +15,9 @@ full origin (``https://vault.example.com:8443``, ``http://name:port``).
   check can match: the Host check then refuses every request but the health probe's.
 
 - The web app's session cookie is named, and made Secure, from the entry that names the host the browser used
-  (``origins``; app/core/session_cookie.py), so that neither follows what a request says of itself.
+  (``origins``; app/core/session_cookie.py), so that neither follows what a request says of itself. An entry
+  written with ``https://`` says the vault is reached over HTTPS, and the cookie is Secure whatever a request
+  says; a bare name is read as https for links, and for the cookie only with a sign of HTTPS on the request.
 
 Pure, so both readers and the host tool's documentation can be held to it offline (tests/test_allowed_hosts.py).
 """
@@ -102,25 +104,27 @@ def _port_of(netloc: str, scheme: str) -> Optional[int]:
     return None if port in (None, _DEFAULT_PORT.get(scheme)) else port
 
 
-def origins(raw) -> List[Tuple[str, str, Optional[int]]]:
-    """Every address the entries give the vault, in their order, as (scheme, host name, port): a full origin as
-    written, a bare name as https. The port is None for the scheme's own (443 for https, 80 for http). Wildcards,
-    entries of another scheme and entries whose host or port cannot be read give none. The first is link_base's."""
-    found: List[Tuple[str, str, Optional[int]]] = []
+def origins(raw) -> List[Tuple[str, str, Optional[int], bool]]:
+    """Every address the entries give the vault, in their order, as (scheme, host name, port, whether the entry
+    wrote its scheme): a full origin as written, a bare name as https. The port is None for the scheme's own (443
+    for https, 80 for http). Wildcards, entries of another scheme and entries whose host or port cannot be read
+    give none. The first is link_base's."""
+    found: List[Tuple[str, str, Optional[int], bool]] = []
     for entry in entries(raw):
         if "://" in entry:
             origin = _origin(entry)
             if not origin or origin[0] not in _DEFAULT_PORT or _is_wildcard(origin[1]) or "*" in origin[2]:
                 continue
             scheme, host, netloc = origin
+            written = True
         else:
             netloc = _bare(entry)
             host = host_name(entry)
             if not host or _is_wildcard(netloc):
                 continue
-            scheme = "https"
+            scheme, written = "https", False
         try:
-            found.append((scheme, host, _port_of(netloc, scheme)))
+            found.append((scheme, host, _port_of(netloc, scheme), written))
         except ValueError:
             continue
     return found

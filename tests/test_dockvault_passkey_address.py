@@ -638,7 +638,8 @@ def test_something_in_front_and_no_trusted_proxy_is_said_with_what_holds_for_eac
     assert (note is not None) is said
     if said:
         assert note.startswith("TRUSTED_PROXIES is empty. If a reverse proxy is in front of the vault, ")
-        assert "X-Forwarded-Proto" in note and "first in ALLOWED_HOSTS" in note and "session cookie Secure" in note
+        assert "X-Forwarded-Proto: https" in note and "written with https://" in note
+        assert "session cookie is Secure" in note
         assert note.endswith("With port forwarding alone there is nothing to set.")
 
 

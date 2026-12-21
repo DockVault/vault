@@ -147,9 +147,10 @@ def _host_and_port(conn: HTTPConnection) -> Tuple[str, Optional[int]]:
         return "", None
 
 
-def _own_addresses() -> List[Tuple[str, str, Optional[int]]]:
-    """The addresses configuration gives the surface that serves this process, as (scheme, host name, port): the
-    entries of ALLOWED_HOSTS, or, where only the administration is served, ADMIN_SURFACE_URL. [] for none."""
+def _own_addresses() -> List[Tuple[str, str, Optional[int], bool]]:
+    """The addresses configuration gives the surface that serves this process, as allowed_hosts.origins reads
+    them: the entries of ALLOWED_HOSTS, or, where only the administration is served, ADMIN_SURFACE_URL. [] for
+    none."""
     try:
         from app.core import allowed_hosts, surfaces
         settings = _settings()
@@ -160,7 +161,7 @@ def _own_addresses() -> List[Tuple[str, str, Optional[int]]]:
         return []
 
 
-def _own_address(conn: HTTPConnection) -> Optional[Tuple[str, str, Optional[int]]]:
+def _own_address(conn: HTTPConnection) -> Optional[Tuple[str, str, Optional[int], bool]]:
     """The configured address the browser used: the one that names the request's host name, and among several of
     that name the one of the request's port, else the first. None when configuration names no such host: the cookie
     then follows the request, as it must on a deployment that says nothing of its address."""
@@ -178,17 +179,23 @@ def _plan(conn: HTTPConnection) -> Tuple[str, bool]:
     Both come from the vault's configured address when the browser used its host name. The name then carries the
     port configuration gives (none for the scheme's own), whatever port the Host header names: a proxy that drops
     the port, and a request that makes one up, change nothing, and two vaults on one host name keep two names.
-    The cookie is then Secure when the vault knows the browser used HTTPS (is_https), and also when the address is
-    an https one and the request's X-Forwarded-Proto says https from a proxy TRUSTED_PROXIES does not name: that
-    word is taken here only because it can make the cookie stricter, never looser. With no configured address of
-    that host name, the name carries the Host header's port and Secure follows is_https alone."""
+    The cookie is then Secure:
+    - when the vault knows the browser used HTTPS (is_https);
+    - always, when the address was written with https:// (ADMIN_SURFACE_URL always is): the deployment said the
+      vault is reached over HTTPS, and a request that shows no sign of it must not make the cookie weaker;
+    - when the address is a bare name, which reads as https, and the request's X-Forwarded-Proto says https from
+      a proxy TRUSTED_PROXIES does not name: that word is taken here only because it can make the cookie stricter,
+      never looser. A bare name with no such sign is left plain: a vault opened over plain HTTP under a bare name
+      would otherwise be given a cookie its browser drops.
+    With no configured address of that host name, the name carries the Host header's port and Secure follows
+    is_https alone."""
     own = _own_address(conn)
     if own is None:
         port = _host_and_port(conn)[1]
         secure = is_https(conn)
     else:
-        scheme, _host, port = own
-        secure = is_https(conn) or (scheme == "https" and _says_https(conn))
+        scheme, _host, port, written = own
+        secure = is_https(conn) or (scheme == "https" and (written or _says_https(conn)))
     return (f"{COOKIE_BASE}_{port}" if port else COOKIE_BASE), secure
 
 
@@ -257,22 +264,37 @@ def is_cookie_token(token: Optional[str]) -> bool:
 _unsecured_warned = threading.Event()
 
 
-def _note_https_from_an_untrusted_proxy(conn: HTTPConnection) -> None:
-    """Once per process: a session cookie is being set without Secure for a request whose X-Forwarded-Proto says
-    the browser used HTTPS, from a peer TRUSTED_PROXIES does not name, under a host name that is not an https
-    address of this vault's in ALLOWED_HOSTS. Say what to change, at the moment it matters."""
+def _is_this_computer(host: str) -> bool:
+    """Whether a browser treats plain HTTP to this host as secure: localhost, a name under .localhost, a loopback
+    address."""
+    import ipaddress
+    name = (host or "").strip().lower().rstrip(".")
+    if name == "localhost" or name.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(name.strip("[]")).is_loopback
+    except ValueError:
+        return False
+
+
+def _note_a_cookie_without_secure(conn: HTTPConnection) -> None:
+    """Once per process: a session cookie is being set without Secure for a browser that did not open the vault on
+    this computer. Say what to change when the vault is in fact reached over HTTPS, at the moment it matters."""
     if _unsecured_warned.is_set():
         return
-    if not _says_https(conn):
+    host = _host_and_port(conn)[0]
+    if _is_this_computer(host):
         return
     _unsecured_warned.set()
     peer = conn.client.host if conn.client else "an unknown address"
-    print(f"WARNING: a sign-in arrived through a proxy at {peer} that says the browser used HTTPS "
-          f"(X-Forwarded-Proto), but TRUSTED_PROXIES does not name that proxy and ALLOWED_HOSTS does not give "
-          f"the host name people used as an https address of this vault, so the proxy's word is not taken: the "
-          f"session cookie was set without Secure and without the __Host- prefix. Put the address people open "
-          f"first in ALLOWED_HOSTS, or name the proxy in TRUSTED_PROXIES (see .env.example), so that sessions "
-          f"get a Secure cookie.",
+    sign = ("the request's X-Forwarded-Proto says https, but TRUSTED_PROXIES does not name the proxy it came "
+            f"from ({peer}), so its word is not taken" if _says_https(conn)
+            else f"the request (from {peer}) shows no sign of HTTPS")
+    print(f"WARNING: a session cookie was set without Secure and without the __Host- prefix for a sign-in at "
+          f"{host[:100]!r}: {sign}. If people reach the vault over HTTPS, do one of these (see .env.example): "
+          f"write that address with https:// in ALLOWED_HOSTS; or name the proxy in TRUSTED_PROXIES; or write "
+          f"the address as a bare name in ALLOWED_HOSTS and have the proxy send X-Forwarded-Proto: https. If the "
+          f"vault is served over plain HTTP on purpose, there is nothing to change.",
           file=sys.stderr, flush=True)
 
 
@@ -281,7 +303,7 @@ def set_session_cookie(response, request: Request, token: str, claims: Mapping) 
     left = int(exp - time.time()) if isinstance(exp, (int, float)) else 0
     base, secure = _plan(request)
     if not secure:
-        _note_https_from_an_untrusted_proxy(request)
+        _note_a_cookie_without_secure(request)
     response.set_cookie(SECURE_PREFIX + base if secure else base, token,
                         max_age=max(left, 0) + SIGN_OUT_GRACE_SECONDS, path="/",
                         secure=secure, httponly=True, samesite="strict")

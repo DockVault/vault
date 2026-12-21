@@ -1616,11 +1616,11 @@ def proxy_trust_note(in_front, trusted_proxies, trust_all_proxies=None):
     if str(trust_all_proxies or "").strip().lower() in ("1", "true", "yes", "on"):
         return None
     return ("TRUSTED_PROXIES is empty. If a reverse proxy is in front of the vault, the vault records the proxy's "
-            "address as every client's (in Activity, in the sign-in limits, in ADMIN_ALLOWED_NETWORKS), and it takes "
-            "the proxy's X-Forwarded-Proto only to make the web app's session cookie Secure under the https address "
-            "that is first in ALLOWED_HOSTS: so have the proxy send X-Forwarded-Proto, and name the proxy in "
-            "TRUSTED_PROXIES (.env.example says how), then run python dockvault.py restart. With port forwarding "
-            "alone there is nothing to set.")
+            "address as every client's (in Activity, in the sign-in limits, in ADMIN_ALLOWED_NETWORKS). The web "
+            "app's session cookie is Secure all the same when the address in ALLOWED_HOSTS is written with https://, "
+            "or is a bare name and the proxy sends X-Forwarded-Proto: https. Name the proxy in TRUSTED_PROXIES "
+            "(.env.example says how), then run python dockvault.py restart. With port forwarding alone there is "
+            "nothing to set.")
 
 
 # The key exchange an SFTP connection uses, as the vault takes SFTP_KEX_POLICY (app/core/config.py,

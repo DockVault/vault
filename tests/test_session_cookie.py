@@ -605,10 +605,20 @@ def test_an_untrusted_proxys_https_is_said_once_and_the_cookie_is_not_secure(cap
             assert cookie.startswith("dv_session=") and "Secure" not in cookie
         said = capsys.readouterr().err
         assert said.count("WARNING") == 1 and "TRUSTED_PROXIES" in said and "203.0.113.5" in said
-        # Plain HTTP with no proxy's word says nothing.
+        assert "X-Forwarded-Proto says https" in said and "https:// in ALLOWED_HOSTS" in said
+        # Plain HTTP with no proxy's word, off this computer: said once too, with the same three ways out.
         sc._unsecured_warned.clear()
-        sc.session_answer(_request("POST", {"X-DV-Client": "page"}), {}, _token())
-        assert capsys.readouterr().err == ""
+        for _ in range(2):
+            sc.session_answer(_request("POST", {"X-DV-Client": "page"}), {}, _token())
+        said = capsys.readouterr().err
+        assert said.count("WARNING") == 1 and "shows no sign of HTTPS" in said and "'vault.example'" in said
+        assert all(way in said for way in ("https:// in ALLOWED_HOSTS", "TRUSTED_PROXIES", "X-Forwarded-Proto: https"))
+        # On this computer a browser treats plain HTTP as secure, and nothing is said.
+        for host in ("localhost:8200", "vault.localhost", "127.0.0.1:8200", "[::1]:8200"):
+            sc._unsecured_warned.clear()
+            (cookie,) = _set_cookies(sc.session_answer(_request("POST", {"X-DV-Client": "page", "Host": host}), {},
+                                                       _token()))
+            assert "Secure" not in cookie and capsys.readouterr().err == "", host
     finally:
         sc._unsecured_warned.clear()
 

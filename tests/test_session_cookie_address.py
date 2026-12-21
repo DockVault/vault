@@ -10,8 +10,9 @@ does not name it never did.
 Now both come from the address configuration gives the vault (ALLOWED_HOSTS; ADMIN_SURFACE_URL where only the
 administration is served) when the browser used that address's host name:
 - the name carries the configured port, whatever port the Host header names;
-- the cookie is Secure, with the __Host- prefix, when the address is an https one and the request's
-  X-Forwarded-Proto says https, whoever sent it: that word can only make the cookie stricter.
+- the cookie is Secure, with the __Host- prefix, always when the address was written with https://, and for a
+  bare name (which reads as https) when the request's X-Forwarded-Proto says https, whoever sent it: that word
+  can only make the cookie stricter.
 A deployment that names no address for the host keeps the request's port, and a Host header still cannot put
 anything but digits into the name.
 """
@@ -75,13 +76,15 @@ def _set(request):
     "vault.example.com:1", "vault.example.com:65535", "VAULT.Example.COM:9",   # a request that makes one up
 ])
 def test_the_name_carries_the_configured_port_whatever_port_the_host_header_names(configured, host):
-    configured("https://vault.example.com:8443")
+    configured("vault.example.com:8443")
     assert sc.cookie_name(_request(host)) == "dv_session_8443"
     assert sc.cookie_name(_request(host, HTTPS)) == "__Host-dv_session_8443"
+    configured("https://vault.example.com:8443")
+    assert sc.cookie_name(_request(host)) == "__Host-dv_session_8443"
 
 
 def test_two_vaults_on_one_host_name_keep_two_names_behind_a_proxy_that_drops_the_port(configured):
-    through_the_proxy = _request("vault.example.com", HTTPS)
+    through_the_proxy = _request("vault.example.com")        # no port, and no word of the scheme either
     configured("https://vault.example.com:8785")
     first = sc.cookie_name(through_the_proxy)
     configured("https://vault.example.com:8787")
@@ -94,8 +97,8 @@ def test_two_vaults_on_one_host_name_keep_two_names_behind_a_proxy_that_drops_th
 
 @pytest.mark.parametrize("entry, name", [
     ("vault.example.com", "dv_session"),                    # a bare name is https on its own port: no port in the name
-    ("https://vault.example.com", "dv_session"),
-    ("https://vault.example.com:443", "dv_session"),
+    ("https://vault.example.com", "__Host-dv_session"),
+    ("https://vault.example.com:443", "__Host-dv_session"),
     ("http://vault.example.com:80", "dv_session"),
     ("vault.example.com:8443", "dv_session_8443"),
     ("http://vault.example.com:8200", "dv_session_8200"),
@@ -133,7 +136,7 @@ HOSTILE = ["vault.example.com;Domain=example.com", "vault.example.com:80;Domain=
            "vault.example.com:0x50", "vault.example.com:８０"]
 
 
-@pytest.mark.parametrize("allowed", ["", "https://vault.example.com:8443"])
+@pytest.mark.parametrize("allowed", ["", "vault.example.com:8443", "https://vault.example.com:8443"])
 @pytest.mark.parametrize("host", HOSTILE)
 def test_a_crafted_host_header_puts_nothing_but_a_port_number_into_the_name(configured, allowed, host):
     configured(allowed)
@@ -169,11 +172,44 @@ def test_behind_a_proxy_trusted_proxies_does_not_name_the_cookie_is_secure_under
     assert sc.cookie_token(_request("vault.example.com", HTTPS, cookies={"dv_session": "tossed"})) is None
 
 
-def test_without_a_sign_of_https_the_cookie_is_plain_under_the_same_name(configured):
-    configured("vault.example.com")
-    for headers in ({}, {"X-Forwarded-Proto": "http"}, {"X-Forwarded-Proto": "http, https"}):
-        line = _set(_request("vault.example.com:8200", headers))
-        assert line.startswith("dv_session=tok; ") and "secure" not in line.lower(), line
+NO_SIGN = ({}, {"X-Forwarded-Proto": "http"}, {"X-Forwarded-Proto": "http, https"})
+
+
+def test_under_a_bare_name_with_no_sign_of_https_the_cookie_is_plain_and_the_log_says_so_once(configured, capsys):
+    """A bare name reads as https, but a vault opened over plain HTTP under it must still get a cookie its browser
+    keeps."""
+    sc._unsecured_warned.clear()
+    try:
+        configured("vault.example.com")
+        for headers in NO_SIGN:
+            line = _set(_request("vault.example.com:8200", headers))
+            assert line.startswith("dv_session=tok; ") and "secure" not in line.lower(), line
+        said = capsys.readouterr().err
+        assert said.count("WARNING") == 1 and "'vault.example.com'" in said and "shows no sign of HTTPS" in said
+        assert all(way in said for way in ("https:// in ALLOWED_HOSTS", "TRUSTED_PROXIES", "X-Forwarded-Proto: https"))
+    finally:
+        sc._unsecured_warned.clear()
+
+
+@pytest.mark.parametrize("entry, name", [("https://vault.example.com", "__Host-dv_session"),
+                                         ("HTTPS://Vault.Example.com:8443/", "__Host-dv_session_8443")])
+def test_an_address_written_with_https_is_secure_whatever_the_request_says(configured, capsys, entry, name):
+    """The deployment said the vault is reached over HTTPS: a proxy that sends no X-Forwarded-Proto, or a wrong
+    one, does not make the cookie weaker."""
+    sc._unsecured_warned.clear()
+    configured(entry)
+    for headers in NO_SIGN + (HTTPS,):
+        request = _request("vault.example.com", headers)
+        line = _set(request)
+        assert line.startswith(name + "=tok; ") and "; Secure" in line and "HttpOnly" in line, line
+        assert sc.cookie_token(_request("vault.example.com", headers, cookies={name: "mine"})) == "mine"
+        assert sc.cookie_token(_request("vault.example.com", headers, cookies={name[len("__Host-"):]: "x"})) is None
+    assert capsys.readouterr().err == ""
+    # Another address of the same name, written as plain http, is still its own.
+    configured(entry + ", http://vault.example.com:8200")
+    line = _set(_request("vault.example.com:8200"))
+    assert line.startswith("dv_session_8200=tok; ") and "secure" not in line.lower()
+    sc._unsecured_warned.clear()
 
 
 def test_an_http_address_is_not_made_secure_by_a_proxy_nobody_trusts_and_the_log_names_both_ways_out(
@@ -185,9 +221,9 @@ def test_an_http_address_is_not_made_secure_by_a_proxy_nobody_trusts_and_the_log
         assert line.startswith("dv_session_8200=tok; ") and "secure" not in line.lower()
         said = capsys.readouterr().err
         assert said.count("WARNING") == 1 and "TRUSTED_PROXIES" in said and "ALLOWED_HOSTS" in said and PROXY in said
-        # A host name configuration does not give: the same.
+        # A host name configuration does not give: the same, even beside an address written with https.
         sc._unsecured_warned.clear()
-        configured("vault.example.com")
+        configured("https://vault.example.com")
         line = _set(_request("other.example.com", HTTPS))
         assert line.startswith("dv_session=tok; ") and "secure" not in line.lower()
         assert capsys.readouterr().err.count("WARNING") == 1
@@ -221,7 +257,7 @@ def test_where_only_the_administration_is_served_its_own_address_names_the_cooki
     # With an address of its own, that address names it; ALLOWED_HOSTS does not.
     configured("admin.example.com:8443, vault.example.com", admin_url="https://admin.example.com:9443",
                surface=surfaces.ADMIN)
-    assert sc.cookie_name(_request("admin.example.com", HTTPS)) == "__Host-dv_session_9443"
+    assert sc.cookie_name(_request("admin.example.com")) == "__Host-dv_session_9443"   # written with https
     assert sc.cookie_name(_request("vault.example.com:8001")) == "dv_session_8001"
     # On a combined deployment ALLOWED_HOSTS names it, the administration's address nothing.
     configured("admin.example.com:8443", admin_url="https://admin.example.com:9443", surface=surfaces.COMBINED)
@@ -233,12 +269,12 @@ def test_where_only_the_administration_is_served_its_own_address_names_the_cooki
 @pytest.mark.parametrize("raw, found", [
     ("", []),
     ("*", []),
-    ("vault.example.com", [("https", "vault.example.com", None)]),
+    ("vault.example.com", [("https", "vault.example.com", None, False)]),
     ("Vault.Example.com:8443, http://LOCALHOST:8200/, *.example.com, https://*.example.com",
-     [("https", "vault.example.com", 8443), ("http", "localhost", 8200)]),
+     [("https", "vault.example.com", 8443, False), ("http", "localhost", 8200, True)]),
     ("https://a.example:443, http://b.example:80, http://c.example:443",
-     [("https", "a.example", None), ("http", "b.example", None), ("http", "c.example", 443)]),
-    ("ftp://files.example, https://bad.example:99999, https://ok.example", [("https", "ok.example", None)]),
+     [("https", "a.example", None, True), ("http", "b.example", None, True), ("http", "c.example", 443, True)]),
+    ("ftp://files.example, https://bad.example:99999, https://ok.example", [("https", "ok.example", None, True)]),
 ])
 def test_every_address_the_entries_give_is_read_with_its_scheme_and_port(raw, found):
     assert allowed_hosts.origins(raw) == found
@@ -256,4 +292,5 @@ def test_the_first_address_is_the_one_emailed_links_are_built_on(raw):
         return
     parts = urlsplit(base)
     own = {"https": 443, "http": 80}[parts.scheme]
-    assert first == (parts.scheme, parts.hostname, None if parts.port in (None, own) else parts.port)
+    assert first[:3] == (parts.scheme, parts.hostname, None if parts.port in (None, own) else parts.port)
+    assert first[3] is ("://" in next(e for e in allowed_hosts.entries(raw) if "*" not in e))
