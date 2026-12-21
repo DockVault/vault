@@ -1,6 +1,8 @@
 """The suite's client opens a new connection after a pause (conftest.FreshAfterIdle): the server closes one that is idle
 for five seconds, and a request sent on it as it closes fails with RemoteDisconnected. Against a server of the test's
-own."""
+own; and several host commands run by one process are answered one by one (conftest.host_commands)."""
+import json
+import subprocess
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -71,3 +73,23 @@ def test_a_request_longer_than_the_pause_is_not_cut_by_another_threads(server, m
     assert client.get("/quick").text == "ok"
     slow.join(10)
     assert answers == ["ok"]
+
+
+def test_several_host_commands_run_in_one_process_and_each_is_answered(monkeypatch):
+    ran = []
+
+    def run(argv, input=None, **_kw):
+        ran.append(argv)
+        lines = ["a start-up note"] + [json.dumps({"ok": True, "did": args}) for args in json.loads(input)]
+        return subprocess.CompletedProcess(argv, 0, "\n".join(lines) + "\n", "")
+    monkeypatch.setattr(conftest.subprocess, "run", run)
+    assert conftest.host_commands([["invite", "--ttl-hours", 24], ["list"]]) == [
+        {"ok": True, "did": ["invite", "--ttl-hours", "24"]}, {"ok": True, "did": ["list"]}]
+    assert len(ran) == 1
+
+
+def test_a_host_process_that_stopped_part_way_is_a_failure_that_says_so(monkeypatch):
+    monkeypatch.setattr(conftest.subprocess, "run", lambda argv, **_kw: subprocess.CompletedProcess(
+        argv, 1, json.dumps({"ok": True}) + "\n", "out of memory"))
+    with pytest.raises(AssertionError, match="1 answers to 2 host commands.*out of memory"):
+        conftest.host_commands([["list"], ["list"]])

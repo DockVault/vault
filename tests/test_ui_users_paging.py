@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from playwright.sync_api import Page, expect
 
-from conftest import unique
+from conftest import make_people, remove_people, unique
 
 pytestmark = pytest.mark.ui
 
@@ -56,17 +56,15 @@ MANY = 55
 
 @pytest.fixture
 def many_people(admin):
-    """MANY accounts made through the API, their names sharing a prefix of their own so the page's search finds
-    them alone; removed afterwards, whatever the test did."""
+    """MANY accounts, their names sharing a prefix of their own so the page's search finds them alone; removed
+    afterwards, whatever the test did."""
     prefix = unique("pp")
-    made = []
+    names, made = [f"{prefix}{i:03d}" for i in range(MANY)], []
     try:
-        for i in range(MANY):
-            made.append(admin.create_user(username=f"{prefix}{i:03d}"))
+        make_people(admin, names, made)
         yield prefix, made
     finally:
-        for u in made:
-            admin.delete_user(u["id"])
+        remove_people(admin, names, made)
 
 
 def test_the_users_page_asks_for_a_page_of_what_its_filters_show(page: Page, admin, admin_creds, three_people):

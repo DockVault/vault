@@ -1104,6 +1104,69 @@ def host_command(*args):
     return done.returncode, answer
 
 
+# Several host commands in one process: each prints its answer, one line, as it does alone.
+_HOST_COMMANDS = """
+import json, sys
+from app.core import host_operator
+for args in json.load(sys.stdin):
+    sys.stdout = sys.__stdout__
+    host_operator.run(args)
+"""
+
+
+def host_commands(commands) -> list:
+    """The answers of several host commands (each a list of arguments, as host_command takes them) run one after the
+    other by one process in the web container: starting it is most of what one command costs."""
+    commands = [[str(part) for part in command] for command in commands]
+    done = subprocess.run(["docker", "exec", "-i", API_CONTAINER, "python", "-c", _HOST_COMMANDS],
+                          input=json.dumps(commands), capture_output=True, text=True, timeout=300)
+    answers = [json.loads(line) for line in (done.stdout or "").splitlines() if line.startswith("{")]
+    assert len(answers) == len(commands), (f"{len(answers)} answers to {len(commands)} host commands "
+                                           f"(exit {done.returncode}): {(done.stderr or '')[-800:]}")
+    return answers
+
+
+def make_people(admin, usernames, made):
+    """An account of the role user for each of ``usernames``, as create_user answers them, added to the list ``made``
+    one by one (so remove_people finds those made before a failure), for a test that lists many and signs in as none:
+    on a personal deployment all are invited by one host process and only accept, with no sign-in and no contacts."""
+    usernames, password = list(usernames), "TestPassw0rd!123"
+    if deployment_kind() != PERSONAL:
+        for name in usernames:
+            made.append(admin.create_user(username=name, password=password))
+        return
+    invited = host_commands([["invite", "--username", name, "--email", f"{name}@example.com", "--ttl-hours",
+                              HOST_INVITE_HOURS, "--entitlements", *HOST_GRANTS] for name in usernames])
+    for name, invitation in zip(usernames, invited):
+        assert invitation.get("token"), f"the host did not invite {name}: {invitation}"
+        accepted = ApiClient(admin.base_url).session.post(
+            f"{admin.base_url}/invites/{invitation['token']}/accept", json={"password": password}, timeout=30)
+        assert accepted.status_code in (200, 201), f"{name} could not accept: {accepted.text[:300]}"
+        found = admin.get("/users", params={"search": name, "limit": 50})
+        found.raise_for_status()
+        out = next(user for user in found.json()["users"] if user["username"] == name)
+        _INVITED[str(out["id"])] = name
+        _record_made_account(admin, out["id"], name)
+        made.append({**out, "_username": name, "_password": password})
+
+
+def remove_people(admin, usernames, made):
+    """Delete the accounts named ``usernames``, whatever became of making them; ``made``: those make_people answered."""
+    if deployment_kind() != PERSONAL:
+        for user in made:
+            admin.delete_user(user["id"])
+        return
+    answers = host_commands([["delete-person", "--username", name, "--confirm-username", name, "--with-data"]
+                             for name in usernames])
+    gone = {name for name, answer in zip(usernames, answers) if answer.get("ok")}
+    for user in made:
+        if user["_username"] in gone:
+            _INVITED.pop(str(user["id"]), None)
+            made_accounts().discard(user["id"])
+    left = [user["_username"] for user in made if user["_username"] not in gone]
+    assert not left, f"not deleted: {left}: {[a for a in answers if not a.get('ok')][:3]}"
+
+
 def step_up_entries(user_id) -> set:
     """The entries of the account ``user_id``'s sf_step_up windows (app/api/api_server.py), as "<key> <member>":
     each step-up charged adds one, under a name of its own. Empty for no account."""
