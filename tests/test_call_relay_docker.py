@@ -227,9 +227,8 @@ def _udp_ports_bound(container, relay_range=(49160, 49199)) -> set:
 def test_the_relay_relays_to_a_public_peer_of_either_family_and_refuses_private_ones(network):
     print("the test network has IPv6:", bool(network["v6"]))
     with relay(network) as (secret, logs):
-        # Over UDP, its own port and no other: no DTLS on 5349. What keeps DTLS off is that it is given no
-        # certificate (coturn opens no TLS or DTLS listener without one), so a certificate that ever reached it would
-        # show here.
+        # Over UDP, its own port and no other: no DTLS on 5349. This coturn opens DTLS listeners only when told to
+        # (dtls), which the file never says, so a line that ever did would show here (as no-tls keeps TLS off, below).
         assert _udp_ports_bound(logs.container) == {PORT}
         assert _delivered(network, secret, network["gateway"]), logs()[-1500:]
         # Its own port and nothing else (no console on 5766), and no database file: the shared secret is all it
@@ -243,6 +242,22 @@ def test_the_relay_relays_to_a_public_peer_of_either_family_and_refuses_private_
             assert _delivered(network, secret, network["gateway6"], v6=True), logs()[-1500:]
             for peer in (*IPV6_REFUSED, network["relay6"]):
                 assert _refused(network, secret, peer, v6=True), peer
+        assert _allocated_from_a_port_just_freed(network, secret), logs()[-1500:]
+
+
+def _allocated_from_a_port_just_freed(network, secret) -> bool:
+    """Whether a client given the port of an allocation freed a moment ago is allocated, from another port: the relay
+    refuses that address and port 437 for about a second after the allocation ends, and the client starts again once
+    from a new socket (TurnClient.allocate), as a browser does. The system gives a closed socket's port out again at
+    random, so the refused peers above, each from a new client, meet this now and then."""
+    with _client(network, secret) as first:
+        assert first.allocate().ok
+        port = first.sock.getsockname()[1]
+        assert first.refresh(0).ok
+    with _client(network, secret) as second:
+        second.sock.bind(("0.0.0.0", port))
+        allocated = second.allocate()
+        return allocated.ok and second.sock.getsockname()[1] != port
 
 
 def _relay_to_relay(network, secret) -> bool:

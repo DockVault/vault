@@ -89,9 +89,14 @@ class TurnClient:
         self.server = (server, port)
         self.username, self.password = username.encode(), password.encode()
         self.realm = self.nonce = None
-        self.sock = socket.socket(socket.AF_INET6 if ":" in server else socket.AF_INET, socket.SOCK_DGRAM)
-        self.sock.settimeout(timeout)
+        self.timeout = timeout
+        self.sock = self._socket()
         self.relayed = None
+
+    def _socket(self):
+        sock = socket.socket(socket.AF_INET6 if ":" in self.server[0] else socket.AF_INET, socket.SOCK_DGRAM)
+        sock.settimeout(self.timeout)
+        return sock
 
     def close(self):
         self.sock.close()
@@ -144,6 +149,13 @@ class TurnClient:
         if lifetime is not None:
             attrs += _attr(LIFETIME, struct.pack("!I", lifetime))
         answer = self._ask(ALLOCATE, lambda tid: attrs)
+        if answer.code == 437 and self.relayed is None:
+            # Allocation Mismatch to a client that holds none: the system gave this socket the port of an allocation
+            # freed a moment ago, and the relay keeps that address and port to the ended allocation for about a second.
+            # A browser starts again from another socket; so does this, once.
+            self.sock.close()
+            self.sock = self._socket()
+            answer = self._ask(ALLOCATE, lambda tid: attrs)
         if answer.ok:
             self.relayed = answer.relayed
         return answer
