@@ -5,6 +5,7 @@ import math
 import re
 
 import pytest
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page, expect
 
 from _activity_ui import (PANELS_READ, activity_admin, failed_sign_in, filter_by_person, login,  # noqa: F401
@@ -27,14 +28,25 @@ def test_numbered_pages_and_their_counts(page: Page, activity_admin):
     login(page, activity_admin)
     open_activity(page)
     _size(page, "25")
-    expect(page.locator("#activity-summary")).to_have_text(re.compile(r"^1–25 of [\d,]+$"), timeout=10000)
-    n = total_of(summary(page))
-    assert n > 50, "the log should hold more than two pages of events by now"
     # With no time picked on the chart, the band counts what the list counts. The band's counts can be a
     # few seconds old (shared for up to the range's CACHE_SECONDS, 15 s for 7 days), so a row written just
-    # after they were counted is in the list's total first; the page then reads the band again.
-    expect(page.locator("#act-p-time .act-key-btn[data-fkey=key-all] .act-num")).to_have_text(
-        f"{n:,}", timeout=20000)
+    # after they were counted is in the list's total first; the page then reads the band again. On a live
+    # stack a row can also be written after the list counted, and the band then moves past the list: the
+    # list is read again, until the two agree.
+    band = page.locator("#act-p-time .act-key-btn[data-fkey=key-all] .act-num")
+    for attempt in range(4):
+        if attempt:
+            page.reload()
+            open_activity(page)
+        expect(page.locator("#activity-summary")).to_have_text(re.compile(r"^1–25 of [\d,]+$"), timeout=10000)
+        n = total_of(summary(page))
+        try:
+            expect(band).to_have_text(f"{n:,}", timeout=20000)
+            break
+        except (AssertionError, PlaywrightError):
+            if attempt == 3:
+                raise
+    assert n > 50, "the log should hold more than two pages of events by now"
     last = math.ceil(n / 25)
     pager = page.locator("#act-pager")
     expect(pager.locator(".act-pager-info")).to_have_text(f"Showing 1–25 of {n:,}")
