@@ -627,10 +627,11 @@ six times in a minute, and none was stored. Now each takes a place before its bo
 - One that would not fit with everything here given back stands behind the others. At the end of its wait it is
   answered `413` with the size that would fit, or `503` while a password is being checked, or if it would have fitted
   a moment before.
-- A large one that would be alone is let in at the end of its wait without the hash's share, if 32 MiB stay free
-  beside it and nobody's password is being checked. It does not where the vault holds more than usual, for example
-  while the administration on demand is open: in 544 MiB with it and the SFTP server, files of 34 and 36 MB were
-  stored and files of 50 to 60 MB were told a limit, mostly 34 to 36 MiB. In 30 such requests nothing was restarted.
+- A large one that would be alone is let in without the hash's share once it has waited ten seconds, if 32 MiB stay
+  free beside it and nobody's password is being checked. It does not where the vault holds more than usual, for
+  example while the administration on demand is open: in 544 MiB with it and the SFTP server, files of 34 and 36 MB
+  were stored and files of 50 to 60 MB were told a limit, mostly 34 to 36 MiB. In 30 such requests nothing was
+  restarted.
 - One that can never fit is refused at once with `413`, the limit and the reason: "This server's memory has room for no
   more in one request." That limit is below the cap on a small server alone:
 

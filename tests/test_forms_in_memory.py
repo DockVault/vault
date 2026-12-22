@@ -211,22 +211,33 @@ def test_other_work_that_took_the_memory_is_waited_for_a_hash_to_spare(clock):
     run_coroutine(go())
 
 
-@pytest.mark.parametrize("free,in_the_end", [(108, True), (107, False)])
-def test_one_alone_is_let_in_at_the_end_of_its_wait_with_a_smaller_spare(clock, free, in_the_end):
+@pytest.mark.parametrize("free,fits", [(108, True), (107, False)])
+def test_one_alone_is_let_in_with_a_smaller_spare_once_it_has_waited(clock, free, fits):
     """A vault that has grown for good refuses nobody for ever, but with 84 MiB free a file of 52 ended the web server.
-    Mutations: refused all the same; let in without any spare: caught."""
+    Mutations: refused all the same; let in without any spare; at once; at the end of its wait only: caught."""
     forms = fm.FormsInMemory(130 * MiB, free=lambda: free * MiB)
     began = clock[0]
 
     async def go():
-        if in_the_end:
+        if fits:
             (await forms.take(60 * MiB)).let_go()
         else:
             with pytest.raises(fm.TooMuch) as said:
                 await forms.take(60 * MiB)
             assert said.value.limit == 59 * MiB, "and is told what would fit"
     run_coroutine(go())
-    assert clock[0] - began == pytest.approx(fm.WAIT_SECONDS, abs=0.5)
+    assert clock[0] - began == pytest.approx(10 if fits else 20, abs=0.5)
+
+
+def test_one_alone_goes_in_as_soon_as_nobody_signs_in(clock):
+    """It had one look, at the end of its wait: a password checked in that second, and it was refused. Mutation: that
+    look alone: caught."""
+    forms = fm.FormsInMemory(130 * MiB, free=lambda: 108 * MiB, hashing=lambda: not 1013 <= clock[0] < 1014)
+
+    async def go():
+        (await forms.take(60 * MiB)).let_go()
+    run_coroutine(go())
+    assert clock[0] == pytest.approx(1013, abs=0.5)
 
 
 def test_one_alone_is_not_let_in_while_passwords_are_checked(clock):
@@ -690,9 +701,10 @@ def test_a_small_one_that_waited_for_a_large_one_is_told_to_try_again(clock):
         forms._give(1, "a").let_go()
         beside = forms._give(47 * MiB, "c", 7 * MiB, fm.SMALL_ONES)
         note = asyncio.ensure_future(forms.take(5 * MiB, "a", fm.TEXT))
-        await asyncio.sleep(0.005)
+        while clock[0] < 1012:
+            await asyncio.sleep(0.001)
         large = asyncio.ensure_future(forms.take(20 * MiB, "b"))
-        while clock[0] < 1009:
+        while clock[0] < 1018.5:
             await asyncio.sleep(0.001)
         assert not note.done() and not large.done()
         beside.let_go()
@@ -815,7 +827,7 @@ def test_what_a_place_is_that_got_the_room_there_was(clock):
 
 def test_a_file_that_would_fit_but_for_a_moments_work_is_not_told_that_it_is_too_large(clock):
     """A preview took the memory just at its last look. Mutation: what would fit at that look told: caught."""
-    forms = fm.FormsInMemory(134 * MiB, free=lambda: (84 if clock[0] < 1015 else 60) * MiB)
+    forms = fm.FormsInMemory(134 * MiB, free=lambda: (84 if clock[0] < 1005 else 60) * MiB)
 
     async def go():
         with pytest.raises(fm.NoRoom) as said:

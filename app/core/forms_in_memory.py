@@ -10,12 +10,12 @@ times its own size while it is stored: 24 of 7.4 MB at once did the same.
 So each of them takes a place here before its body is read. It counts as its body and what its kind takes beside it
 (``Kind``, each measured).
 
-  * a **large** one (a body over SMALLEST_CAP): together they take at most what the vault has beyond itself at rest and
-    its password hashes (``budget_for``), and a place is given only while that much is free now
-    (app/core/memory_limit.py, free_now) with one hash's worth to spare (BESIDE_LARGE), so files that arrive do not cost
-    somebody their sign-in. One that would be alone is let in at the end of its wait without a hash's worth, where
-    SPARE_ALONE is left and no password is being checked: a vault that has grown for good would refuse everybody for
-    ever;
+  * a **large** one (a body over SMALLEST_CAP): together they take at most what the vault has beyond itself at rest
+    and its password hashes (``budget_for``), and a place is given only while that much is free now
+    (app/core/memory_limit.py, free_now) with one hash's worth to spare (BESIDE_LARGE), so files that arrive do not
+    cost somebody their sign-in. One that would be alone is let in without a hash's worth, where SPARE_ALONE is left
+    and no password is being checked, once it has waited ALONE_AFTER_SECONDS: a vault that has grown for good would
+    refuse everybody for ever;
   * a **small** one (an email image, a note) stands in a line of its own and is let in beside the large ones, since it
     is through in a moment. One that is the only small one needs no hash's worth once it saw for QUIET_SECONDS that no
     password is being checked: a vault at its least memory never has one to spare, and it would wait for nothing. It
@@ -97,6 +97,7 @@ BESIDE_LARGE = hash_slots.PER_HASH_BYTES + 16 * MiB
 # What stays free beside a large body that is let in without a hash's worth: measured with the administration open,
 # one of 52 MiB ended the web server where 84 were free.
 SPARE_ALONE = 32 * MiB
+ALONE_AFTER_SECONDS = 10.0
 # Of small ones that need no more than their own room: each at most, and all of them together.
 TINY = 8 * MiB
 TINY_TOGETHER = 16 * MiB
@@ -309,7 +310,8 @@ class FormsInMemory:
         if left is None or size + beside <= left:
             return True
         if line == LARGE_ONES:
-            return at_the_end and not self._large() and size + SPARE_ALONE <= left and not self._hashing()
+            may = at_the_end or _clock() - me.since >= ALONE_AFTER_SECONDS
+            return may and not self._large() and size + SPARE_ALONE <= left and not self._hashing()
         if size > left:
             return False
         alike = sum(p.size for p in self._held if p.line == line)
