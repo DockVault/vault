@@ -1658,6 +1658,9 @@ PERSONAL_SKIPS = {
     "tests/test_api_share_claim.py::test_claim_refused_for_temp_session_and_sharing_off": NO_TEMPORARY_CREDENTIALS,
     "tests/test_api_share_direct_push.py::test_department_push_available_to_member": NO_SHARE_BY_LINK,
     "tests/test_api_share_direct_push.py::test_claim_by_id_temp_session_denied": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_email_change_verification.py::test_direct_email_change_allowed_when_policy_off":
+        EMAIL_CHANGE_PINNED,
+    "tests/test_api_email_change_verification.py::test_request_refused_when_policy_off": EMAIL_CHANGE_PINNED,
     "tests/test_api_email_change_verification.py::test_temp_credential_cannot_request_or_confirm":
         NO_TEMPORARY_CREDENTIALS,
     "tests/test_api_login_identifier.py::test_temp_credential_logs_in_in_every_mode": NO_TEMPORARY_CREDENTIALS,
