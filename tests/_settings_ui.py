@@ -77,6 +77,34 @@ def leave_settings(page: Page) -> None:
     close_drawer(page)
 
 
+def settings_put_back(admin, **unset):
+    """The body of a fixture (``yield from settings_put_back(admin, copyright_holder="")``): the settings named are
+    saved again as they were once the test ends, so that no later test finds them changed. Each names the value that
+    stands for one never saved."""
+    def read():
+        now = admin.get("/settings").json()
+        return {key: now.get(key) if now.get(key) is not None else empty for key, empty in unset.items()}
+
+    before = read()
+    yield
+    now = read()
+    changed = {key: value for key, value in before.items() if now[key] != value}
+    if changed:
+        answer = admin.put("/settings", json=changed)
+        assert answer.status_code == 200, answer.text
+
+
+def change_something(page: Page) -> str:
+    """Put a new value into a field nothing else reads (Branding's copyright holder), Settings being open, so that
+    "Save All Changes" has something to send: it sends only what was changed. The value, for a check of the save. A
+    file that saves it puts it back (settings_put_back)."""
+    return page.evaluate("""() => {
+        const field = document.getElementById('setting-brand-copyright-holder');
+        field.value = `Changed ${Math.random().toString(36).slice(2, 10)}`;
+        return field.value;
+    }""")
+
+
 def show_advanced(page: Page, tab: str = "") -> None:
     """Turn the Advanced switch on (it shows the advanced settings on every page), Settings being open. A switch
     already on is left as it is. ``tab``, a page's data-tab name, is kept for the callers that name the page

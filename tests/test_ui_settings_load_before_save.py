@@ -1,7 +1,7 @@
 """Settings: nothing can be saved until the settings have loaded, and every handler on the page is wired once.
 
-Save sends every field of the form. The form holds blanks and defaults until the settings are on the page,
-so a Save after a failed load (a timeout, a 5xx) wrote those blanks over every setting: the password rule back
+The form holds blanks and defaults until the settings are on the page, and a Save sent every field of it, so one
+after a failed load (a timeout, a 5xx) wrote those blanks over every setting: the password rule back
 to its floor, sharing and the public links off. Save was disabled while the load ran and enabled whether it
 succeeded or not. Now it is enabled only by a successful load; a failed load says so and offers Retry.
 

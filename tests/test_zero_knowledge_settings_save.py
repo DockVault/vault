@@ -266,10 +266,10 @@ def test_the_settings_page_leaves_a_locked_switch_out_of_a_save():
     assert re.search(r"fzkEl\.checked = zkLock \? settings\.force_zero_knowledge_in_effect === true", shown)
     assert re.search(r"fzkEl\.disabled = !!zkLock;", shown)
     assert "zk-switches-locked-note" in shown
-    save = js[js.index("A zero-knowledge switch the page locked"):js.index("// Branding: send the brand overrides.")]
+    save = js[js.index("function _settingsToSave(now)"):js.index("// Without the list of departments the two")]
     assert "['setting-zero-knowledge-enabled', 'zero_knowledge_enabled']" in save
     assert "['setting-force-zero-knowledge', 'force_zero_knowledge']" in save
-    assert "if (!el || el.disabled) delete settings[key];" in save
+    assert "if (!el || el.disabled) delete changes[key];" in save
     html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
     assert html.count('id="zk-switches-locked-note"') == 1
 

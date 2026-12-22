@@ -11961,6 +11961,30 @@ let settingsAllGroups = [];          // all departments, backing the policy pick
 let sftpRequireTempCredGroups = [];  // selected department ids (string UUIDs); persisted on Save
 let standardVaultAllowedGroups = []; // departments exempt from force-zero-knowledge
 let settingsGroupsLoaded = false;    // did GET /groups succeed? guards against wiping the policy
+// What the Settings form held when the settings were put on the page, or last saved from it. Save sends only the
+// fields that differ from it, so a setting another administrator changed meanwhile keeps their value. Null while no
+// settings are on the page: then nothing is saved.
+let settingsAsLoaded = null;
+
+// The fields of `now` that are not as they were in `before`. A field `before` does not know was never shown, so it
+// was not changed either. The lists on these forms (departments, domains, people) have no order.
+function changedFields(now, before) {
+    const text = (v) => JSON.stringify(Array.isArray(v) ? v.slice().sort() : v);
+    const changes = {};
+    Object.keys(now).forEach((k) => {
+        if (k in before && text(now[k]) !== text(before[k])) changes[k] = now[k];
+    });
+    return changes;
+}
+const NOTHING_CHANGED = 'Nothing was changed, so nothing was saved.';
+const SETTINGS_NOT_LOADED = 'The settings are not loaded, so nothing can be saved yet.';
+// A number field with no answer for "empty" (the server takes a number there and nothing else): emptied, it is named
+// and nothing is saved, rather than the save going through without it.
+const _cannotBeEmpty = (label) => `"${label}" cannot be empty. Enter a number and save again.`;
+function _numberOrNull(id) {
+    const n = parseInt((document.getElementById(id) || {}).value, 10);
+    return Number.isNaN(n) ? null : n;
+}
 
 // Initialize Settings
 async function initSettings() {
@@ -11988,8 +12012,7 @@ async function initSettings() {
     const retry = document.getElementById('settings-load-retry');
     if (retry && !retry.dataset.wired) { retry.dataset.wired = '1'; retry.addEventListener('click', () => initSettings()); }
     // Save is enabled only once the settings are on the page. The form holds blanks and defaults until
-    // then, and Save sends every field, so a Save after a failed load would write those blanks over
-    // every setting (the password rule, sharing, the links). A failed load says so and offers Retry.
+    // then, and there is nothing to tell a change from (settingsAsLoaded). A failed load says so and offers Retry.
     const loaded = await loadSettings();
     const failed = document.getElementById('settings-load-error');
     if (failed) failed.hidden = loaded;
@@ -12373,8 +12396,8 @@ function renderLogFlags(data) {
 
 async function saveLogFlag(component, enabled) {
     try {
-        const cur = (window._logSettings && window._logSettings.flags) || {};
-        const flags = { ...cur, [component]: enabled };
+        // The one switched: the others stay as the server has them, not as they were when this page read them.
+        const flags = { [component]: enabled };
         const res = await apiRequest('/settings/logs', { method: 'PUT', body: JSON.stringify({ flags }) });
         if (res && res.flags && window._logSettings) { window._logSettings.flags = res.flags; }
         showSuccess('Log access updated');
@@ -12819,7 +12842,6 @@ function setupUpdateControls() {
 // controls honest. The server (PUT /settings) is authoritative and re-validates everything.
 let accountsDomains = [];
 let accountsSmtpConfigured = false;
-let accountsEmailCodeDefault = null;     // what GET /settings said is in force while nobody has chosen, else null
 // Whether this server has a public address (ALLOWED_HOSTS): every emailed link is built on it.
 let accountsPublicAddress = true;
 let _accountsPolicyWired = false;
@@ -13007,7 +13029,6 @@ function populateAccountsPolicy(settings) {
     setVal('setting-email-requirement', settings.email_requirement || 'required');
     setVal('setting-login-identifier', settings.login_identifier || 'username');
     setChk('setting-email-change-verification', settings.email_change_requires_verification);
-    accountsEmailCodeDefault = settings.email_change_verification_default;
     setVal('setting-email-change-otp-ttl-minutes', settings.email_change_otp_ttl_minutes != null ? settings.email_change_otp_ttl_minutes : 5);
     setChk('setting-password-reset-enabled', settings.password_reset_enabled);
     setVal('setting-password-reset-ttl-minutes', settings.password_reset_ttl_minutes != null ? settings.password_reset_ttl_minutes : 5);
@@ -13025,27 +13046,15 @@ function collectAccountsPolicy(settings) {
     const on = id => { const el = document.getElementById(id); return el ? el.checked : undefined; };
     settings.invite_enabled = on('setting-invite-enabled');
     settings.signup_enabled = on('setting-signup-enabled');
-    const ttl = parseInt(val('setting-invite-ttl-hours'), 10);
-    if (!Number.isNaN(ttl)) settings.invite_ttl_hours = ttl;
+    settings.invite_ttl_hours = _numberOrNull('setting-invite-ttl-hours');
     settings.signup_email_domain_mode = val('setting-signup-domain-mode');
     settings.email_requirement = val('setting-email-requirement');
     settings.login_identifier = val('setting-login-identifier');
     settings.signup_email_domains = accountsDomains.slice();
-    // Only send the verification flag when SMTP is configured (the only state in which it's
-    // settable). Otherwise omit it so a whole-object save can't trip the server's SMTP gate and
-    // can't silently flip a stored value.
-    if (accountsSmtpConfigured) {
-        settings.email_change_requires_verification = on('setting-email-change-verification');
-        // With the default the page was shown, when nobody has chosen: sent back unchanged, it stays a default.
-        if (typeof accountsEmailCodeDefault === 'boolean') {
-            settings.email_change_verification_default = accountsEmailCodeDefault;
-        }
-    }
-    const otpTtl = parseInt(val('setting-email-change-otp-ttl-minutes'), 10);
-    if (!Number.isNaN(otpTtl)) settings.email_change_otp_ttl_minutes = otpTtl;
+    settings.email_change_requires_verification = on('setting-email-change-verification');
+    settings.email_change_otp_ttl_minutes = _numberOrNull('setting-email-change-otp-ttl-minutes');
     settings.password_reset_enabled = on('setting-password-reset-enabled');
-    const prTtl = parseInt(val('setting-password-reset-ttl-minutes'), 10);
-    if (!Number.isNaN(prTtl)) settings.password_reset_ttl_minutes = prTtl;
+    settings.password_reset_ttl_minutes = _numberOrNull('setting-password-reset-ttl-minutes');
 }
 
 // A single sign-on provider with "Also hold people to the sign-up domain list" ticked counts as saying who may sign
@@ -13107,6 +13116,17 @@ function _showMfaSftpWarning(warn, policy) {
     warn.classList.toggle('text-secondary', !singleFactor);
 }
 
+// The card as it was read, or last saved from here: a save sends only what differs from it.
+let _mfaPolicyAsLoaded = null;
+
+function _mfaPolicyOnThePage() {
+    return {
+        mfa_mode: document.getElementById('setting-mfa-mode').value,
+        mfa_sftp_policy: document.getElementById('setting-mfa-sftp-policy').value,
+        mfa_email_code_ttl_minutes: _numberOrNull('setting-mfa-email-ttl'),
+    };
+}
+
 function loadMfaPolicy(settings) {
     const mode = document.getElementById('setting-mfa-mode');
     const sftp = document.getElementById('setting-mfa-sftp-policy');
@@ -13115,6 +13135,7 @@ function loadMfaPolicy(settings) {
     if (mode) mode.value = (settings.mfa_mode === 'required') ? 'required' : 'optional';
     if (sftp) sftp.value = (settings.mfa_sftp_policy === 'temp_credential_only') ? 'temp_credential_only' : 'allow';
     if (ttl) ttl.value = settings.mfa_email_code_ttl_minutes || 5;
+    _mfaPolicyAsLoaded = (mode && sftp && ttl) ? _mfaPolicyOnThePage() : null;
     if (warn && sftp) _showMfaSftpWarning(warn, sftp.value);
     if (sftp && !sftp.dataset.wired) {
         sftp.dataset.wired = '1';
@@ -13131,14 +13152,17 @@ function _mfaMsg(id, cls, text) {
 
 async function saveMfaPolicy() {
     document.getElementById('mfa-policy-msg').style.display = 'none';
-    const body = {
-        mfa_mode: document.getElementById('setting-mfa-mode').value,
-        mfa_sftp_policy: document.getElementById('setting-mfa-sftp-policy').value,
-    };
-    const ttl = parseInt(document.getElementById('setting-mfa-email-ttl').value, 10);
-    if (!isNaN(ttl)) body.mfa_email_code_ttl_minutes = ttl;
+    const loaded = _mfaPolicyAsLoaded;
+    if (!loaded) { _mfaMsg('mfa-policy-msg', 'alert-error', SETTINGS_NOT_LOADED); return; }
+    const body = changedFields(_mfaPolicyOnThePage(), loaded);
+    if (!Object.keys(body).length) { _mfaMsg('mfa-policy-msg', 'alert-info', NOTHING_CHANGED); return; }
+    if (body.mfa_email_code_ttl_minutes === null) {
+        _mfaMsg('mfa-policy-msg', 'alert-error', _cannotBeEmpty('Email code lifetime (minutes)'));
+        return;
+    }
     try {
         await apiRequest('/settings', { method: 'PUT', body: JSON.stringify(body) });
+        if (_mfaPolicyAsLoaded === loaded) _mfaPolicyAsLoaded = { ...loaded, ...body };
         _mfaMsg('mfa-policy-msg', 'alert-success', 'MFA policy saved.');
     } catch (e) {
         _mfaMsg('mfa-policy-msg', 'alert-error', (e && e.message) || 'Could not save the MFA policy.');
@@ -13183,10 +13207,10 @@ function renderMfaActions(actions) {
         const otpWrap = _el('div'); otpWrap.style.width = '110px'; otpWrap.style.textAlign = 'center';
         const pwWrap = _el('div'); pwWrap.style.width = '140px'; pwWrap.style.textAlign = 'center';
         const otp = _el('input'); otp.type = 'checkbox'; otp.checked = !!a.require_otp;
-        otp.dataset.mfaKey = a.key; otp.dataset.mfaField = 'require_otp';
+        otp.dataset.mfaKey = a.key; otp.dataset.mfaField = 'require_otp'; otp.dataset.mfaWas = String(otp.checked);
         otp.setAttribute('aria-label', 'Require OTP for ' + (a.name || a.key));
         const pw = _el('input'); pw.type = 'checkbox'; pw.checked = !!a.require_password;
-        pw.dataset.mfaKey = a.key; pw.dataset.mfaField = 'require_password';
+        pw.dataset.mfaKey = a.key; pw.dataset.mfaField = 'require_password'; pw.dataset.mfaWas = String(pw.checked);
         pw.setAttribute('aria-label', 'Require password for ' + (a.name || a.key));
         otp.addEventListener('change', () => _setMfaActionsDirty(true));
         pw.addEventListener('change', () => _setMfaActionsDirty(true));
@@ -13202,9 +13226,15 @@ async function saveMfaActions() {
     document.getElementById('mfa-actions-msg').style.display = 'none';
     const byKey = {};
     document.querySelectorAll('#mfa-actions-table input[data-mfa-key]').forEach(inp => {
+        if (String(inp.checked) === inp.dataset.mfaWas) return;   // as it was read: left as the server has it now
         const k = inp.dataset.mfaKey, f = inp.dataset.mfaField;
         (byKey[k] = byKey[k] || { key: k })[f] = inp.checked;
     });
+    if (!Object.keys(byKey).length) {
+        _setMfaActionsDirty(false);
+        _mfaMsg('mfa-actions-msg', 'alert-info', NOTHING_CHANGED);
+        return;
+    }
     if (btn) btn.disabled = true;
     try {
         // One request, one step-up (the modal appears once), applies every toggle.
@@ -13220,8 +13250,9 @@ async function saveMfaActions() {
 // ---- Rate limits (login / lockout / vault-unlock / SFTP / API) --------------------------------
 // Rendered from GET /settings' structured `rate_limit_settings` feed. Each row shows the read-only
 // deployment value and an optional custom override (gated by an "Override" checkbox). Saving sends the
-// custom int for overridden rows and 0 (clear) for the rest — the server bounds + fail-safes every
-// value, so nothing here can turn a limit off. All text is set via textContent (XSS-safe).
+// rows changed here only: the custom int for an overridden row and 0 (clear) for one no longer overridden — the
+// server bounds + fail-safes every value, so nothing here can turn a limit off. All text is set via textContent
+// (XSS-safe).
 const _RL_GROUP_LABELS = {
     login: 'Login & lockout',
     vault: 'Vault unlock',
@@ -13282,6 +13313,7 @@ function renderRateLimitSettings(rows, apiEnabled) {
 function _rlBuildRow(row) {
     const wrap = _el('div', 'rl-row');
     wrap.dataset.key = row.key;
+    wrap.dataset.was = String(row.custom != null ? row.custom : 0);   // as read: a save leaves it out while it is this
     wrap.dataset.setting = row.key;   // its level, "New" and the provider's lock (settings-levels.js)
     wrap.style.cssText = 'border:1px solid var(--border, #e5e7eb); border-radius:8px; padding:10px 12px; margin-bottom:8px;';
 
@@ -13369,8 +13401,12 @@ async function saveRateLimits() {
         const key = rowEl.dataset.key;
         const ov = rowEl.querySelector('.rl-override');
         const input = rowEl.querySelector('.rl-custom');
-        if (!ov.checked) { payload[key] = 0; continue; }   // untick = clear override -> deployment
-        const n = parseInt(input.value, 10);
+        const was = rowEl.dataset.was, n = parseInt(input.value, 10);
+        if (!ov.checked) {                               // untick = clear override -> deployment
+            if (was !== '0') payload[key] = 0;
+            continue;
+        }
+        if (was !== '0' && String(n) === was) continue;
         const min = parseInt(input.min, 10), max = parseInt(input.max, 10);
         if (!Number.isInteger(n) || n < min || n > max) {
             input.focus();
@@ -13378,6 +13414,11 @@ async function saveRateLimits() {
             return;
         }
         payload[key] = n;
+    }
+    if (!Object.keys(payload).length) {
+        _setRateLimitsDirty(false);
+        _mfaMsg(msgId, 'alert-info', NOTHING_CHANGED);
+        return;
     }
     if (btn) btn.disabled = true;
     try {
@@ -13393,9 +13434,12 @@ async function saveRateLimits() {
 }
 
 async function loadSettings() {
+    settingsAsLoaded = null;
     try {
         const settings = await apiRequest('/settings', { silent: true });
         currentSettings = settings;
+        // Every field is filled in one go, before anything else is waited for, and what the form holds then is kept
+        // (settingsAsLoaded): a field someone changes while the reads below run is a change, and is never filled over.
         loadMfaPolicy(settings);   // populate the MFA policy card
         loadMfaActions();          // load the step-up action matrix
         
@@ -13423,13 +13467,6 @@ async function loadSettings() {
             }
         }
         document.getElementById('setting-allowed-types').value = (settings.allowed_file_types || []).join(', ');
-
-        // App version (read-only; from the public /version endpoint)
-        try {
-            const ver = await apiRequest('/version', { silent: true });
-            const vEl = document.getElementById('setting-app-version');
-            if (vEl && ver && ver.version) vEl.textContent = 'v' + ver.version;
-        } catch (e) { /* version display is non-essential */ }
 
         // Update-available banner + check-now/interval controls (opt-in, admin-only endpoint;
         // fail-soft). Fire-and-forget so a slow/unreachable GitHub never delays the settings form.
@@ -13519,32 +13556,11 @@ async function loadSettings() {
         if (tpMaxEl) tpMaxEl.value = (settings.temp_passcode_max_lifetime_minutes > 0) ? settings.temp_passcode_max_lifetime_minutes : '';
         const mtcEl = document.getElementById('setting-max-temp-creds-per-user');
         if (mtcEl) mtcEl.value = (settings.max_temp_creds_per_user > 0) ? settings.max_temp_creds_per_user : '';
-        // When the PLAN mandates zero-knowledge (Enterprise tier), the local toggles can't
-        // lower that floor — show ZK as allowed + required, checked and LOCKED, with an
-        // explanatory note, so an unchecked-but-forced box isn't contradictory. Best-effort:
-        // if the plan state can't be read, leave the local toggles as-is.
-        try {
-            const zk = await apiRequest('/zk-enabled', { silent: true });
-            const planForced = !!(zk && zk.plan_force_zero_knowledge);
-            const zkAllowEl = document.getElementById('setting-zero-knowledge-enabled');
-            const note = document.getElementById('force-zk-plan-note');
-            if (planForced) {
-                if (zkAllowEl) { zkAllowEl.checked = true; zkAllowEl.disabled = true; }
-                if (fzkEl) { fzkEl.checked = true; fzkEl.disabled = true; }
-            } else if (!zkLock) {
-                if (zkAllowEl) zkAllowEl.disabled = false;
-                if (fzkEl) fzkEl.disabled = false;
-            }
-            if (note) note.style.display = planForced ? '' : 'none';
-            // One note at a time: the plan's own note says it when the plan requires zero-knowledge.
-            if (planForced && zkLockNote) zkLockNote.style.display = 'none';
-        } catch (_) { /* plan state unavailable — the switches stay as GET /settings set them */ }
         sftpRequireTempCredGroups = (settings.sftp_require_temp_cred_groups || []).map(String);
         standardVaultAllowedGroups = (settings.standard_vault_allowed_groups || []).map(String);
-        await loadSftpPolicyGroups();
 
-        // Branding: stored overrides -> values, effective /branding -> placeholders
-        await applyBrandFields(settings);
+        // Branding: stored overrides -> values now; effective /branding -> placeholders, waited for below.
+        const branding = applyBrandFields(settings);
 
         // Sharing: master switch + the Share Tags manager
         const shEl = document.getElementById('setting-sharing-enabled');
@@ -13577,6 +13593,37 @@ async function loadSettings() {
 
         // Accounts & Access: the org-onboarding policy block.
         populateAccountsPolicy(settings);
+        settingsAsLoaded = _settingsOnThePage();
+
+        // App version (read-only; from the public /version endpoint)
+        try {
+            const ver = await apiRequest('/version', { silent: true });
+            const vEl = document.getElementById('setting-app-version');
+            if (vEl && ver && ver.version) vEl.textContent = 'v' + ver.version;
+        } catch (e) { /* version display is non-essential */ }
+
+        // When the PLAN mandates zero-knowledge (Enterprise tier), the local toggles can't
+        // lower that floor — show ZK as allowed + required, checked and LOCKED, with an
+        // explanatory note, so an unchecked-but-forced box isn't contradictory. Best-effort:
+        // if the plan state can't be read, leave the local toggles as-is.
+        try {
+            const zk = await apiRequest('/zk-enabled', { silent: true });
+            const planForced = !!(zk && zk.plan_force_zero_knowledge);
+            const zkAllowEl = document.getElementById('setting-zero-knowledge-enabled');
+            const note = document.getElementById('force-zk-plan-note');
+            if (planForced) {
+                if (zkAllowEl) { zkAllowEl.checked = true; zkAllowEl.disabled = true; }
+                if (fzkEl) { fzkEl.checked = true; fzkEl.disabled = true; }
+            } else if (!zkLock) {
+                if (zkAllowEl) zkAllowEl.disabled = false;
+                if (fzkEl) fzkEl.disabled = false;
+            }
+            if (note) note.style.display = planForced ? '' : 'none';
+            // One note at a time: the plan's own note says it when the plan requires zero-knowledge.
+            if (planForced && zkLockNote) zkLockNote.style.display = 'none';
+        } catch (_) { /* plan state unavailable — the switches stay as GET /settings set them */ }
+        await loadSftpPolicyGroups();
+        await branding;
 
         console.log('✓ Settings loaded');
         return true;
@@ -13584,142 +13631,183 @@ async function loadSettings() {
         console.log('Settings endpoint not available');
         // Load default values
         currentSettings = {};
+        settingsAsLoaded = null;
         return false;
     }
 }
 
-// Save all settings
+// Every setting the page's "Save All Changes" covers, as the form holds it now. The cards with a Save of their own
+// (the second-factor policy, the rate limits, the tags, email, records) are not among them.
+function _settingsOnThePage() {
+    const settings = {
+        // General
+        app_name: document.getElementById('setting-app-name').value,
+        app_description: document.getElementById('setting-app-description').value,
+        // Blank -> 0 (use the deployment's MAX_FILE_SIZE_MB cap); the backend ignores 0.
+        max_file_size: parseInt(document.getElementById('setting-max-file-size').value) || 0,
+        allowed_file_types: document.getElementById('setting-allowed-types').value
+            .split(',')
+            .map(t => t.trim())
+            .filter(t => t),
+        
+        // Security
+        password_min_length: parseInt(document.getElementById('setting-password-min-length').value) || 8,
+        require_uppercase: document.getElementById('setting-require-uppercase').checked,
+        require_lowercase: document.getElementById('setting-require-lowercase').checked,
+        require_numbers: document.getElementById('setting-require-numbers').checked,
+        require_special: document.getElementById('setting-require-special').checked,
+        // Blank -> 0 (keep the deployment's env value); the backend ignores 0. NEVER substitute
+        // the shipped default here — that is what silently overrode a configured .env limit.
+        session_timeout: parseInt(document.getElementById('setting-session-timeout').value) || 0,
+        session_renewal_max_hours: parseInt(document.getElementById('setting-session-renewal-max').value) || 0,
+        // Rate limits (login / lockout / vault-unlock / SFTP / API) are saved by their own
+        // "Save rate limits" button (see saveRateLimits), not by this one.
+
+        // Storage
+        // Blank -> 0 (unlimited); the backend enforces a positive value and ignores 0.
+        default_user_quota: parseInt(document.getElementById('setting-default-quota').value) || 0,
+        max_vaults_per_user: parseInt(document.getElementById('setting-max-vaults-per-user').value) || 0,
+        max_vault_size: parseInt(document.getElementById('setting-max-vault-size').value) || 0,
+        // The deployment limit is the one field where 0 is a real answer (accept no more
+        // bytes), so blank must send null — "run at the deployment maximum" — rather than
+        // collapsing to 0 the way the two quotas above do.
+        deployment_storage_limit_gb: (function () {
+            const raw = (document.getElementById('setting-deployment-storage') || {}).value;
+            if (raw === undefined || raw === null || String(raw).trim() === '') return null;
+            const n = Number(raw);
+            return Number.isFinite(n) ? n : null;
+        })(),
+
+        // Email SMTP config now lives in sending profiles (Settings → Email), managed on their
+        // own, so it is no longer part of the central settings save.
+
+        // SFTP & Encryption
+        zero_knowledge_enabled: document.getElementById('setting-zero-knowledge-enabled').checked,
+        force_zero_knowledge: document.getElementById('setting-force-zero-knowledge').checked,
+        directory_search_scope: (document.getElementById('setting-directory-search-scope') || {}).value || 'deployment',
+        force_no_remember_vault_password: document.getElementById('setting-force-no-remember-vault-password').checked,
+        zk_idle_lock_minutes: parseInt(document.getElementById('setting-zk-idle-lock-minutes').value) || 0,
+
+        // Temporary Vault Passcodes
+        temp_passcodes_enabled: document.getElementById('setting-temp-passcodes-enabled').checked,
+        temp_passcode_allow_custom: document.getElementById('setting-temp-passcode-allow-custom').checked,
+        temp_passcode_one_time_default: document.getElementById('setting-temp-passcode-one-time-default').checked,
+        temp_passcode_single_vault_only: document.getElementById('setting-temp-passcode-single-vault-only').checked,
+        temp_passcode_require_uppercase: document.getElementById('setting-temp-passcode-require-uppercase').checked,
+        temp_passcode_require_lowercase: document.getElementById('setting-temp-passcode-require-lowercase').checked,
+        temp_passcode_require_numbers: document.getElementById('setting-temp-passcode-require-numbers').checked,
+        temp_passcode_require_special: document.getElementById('setting-temp-passcode-require-special').checked,
+        temp_passcode_min_length: parseInt(document.getElementById('setting-temp-passcode-min-length').value) || 16,
+        temp_passcode_max_lifetime_minutes:
+            parseInt(document.getElementById('setting-temp-passcode-max-lifetime').value) || 0,
+        max_temp_creds_per_user: parseInt(document.getElementById('setting-max-temp-creds-per-user').value) || 0,
+        temp_cred_allow_zk_vaults: document.getElementById('setting-temp-cred-allow-zk-vaults').checked
+    };
+    // Branding: the brand overrides. An empty value clears that override server-side (reverts to the env default).
+    // app_name/app_description are already collected above from the General tab.
+    for (const [elId, key] of Object.entries(BRAND_SETTING_FIELDS)) {
+        const el = document.getElementById(elId);
+        if (el) settings[key] = el.value;
+    }
+    // The name switch. The deployment's own value keeps no override server-side.
+    const showName = brandShowNameValue();
+    if (showName !== null) settings.show_name_beside_logo = showName;
+
+    // The department-scoped policies.
+    settings.sftp_require_temp_cred_groups = sftpRequireTempCredGroups.slice();
+    settings.standard_vault_allowed_groups = standardVaultAllowedGroups.slice();
+
+    // Sharing master switch (the per-tag policy lives in the Share Tags manager, not here), then the note-link, file
+    // link and upload-link switches, the one for links used from a terminal, and the caps (their tag policy lives in the
+    // tag managers).
+    for (const [elId, key] of [['setting-sharing-enabled', 'sharing_enabled'],
+                               ['setting-public-note-links-enabled', 'public_note_links_enabled'],
+                               ['setting-public-file-links-enabled', 'public_file_links_enabled'],
+                               ['setting-public-receivers-enabled', 'public_receivers_enabled'],
+                               ['setting-link-terminal-enabled', 'link_terminal_enabled']]) {
+        const el = document.getElementById(elId);
+        if (el) settings[key] = el.checked;
+    }
+    for (const [elId, key] of [['setting-public-note-link-user-cap', 'public_note_link_user_cap'],
+                               ['setting-public-receiver-user-cap', 'public_receiver_user_cap'],
+                               ['setting-receiver-max-open-days', 'receiver_max_open_days'],
+                               ['setting-receiver-keep-days-after-close', 'receiver_keep_days_after_close'],
+                               ['setting-note-max-chars', 'note_max_chars']]) {
+        if (document.getElementById(elId)) settings[key] = _numberOrNull(elId);
+    }
+
+    // Accounts & Access: the org-onboarding policy block.
+    collectAccountsPolicy(settings);
+    return settings;
+}
+
+// What a save sends: the fields changed here, and of them only those this page may change now.
+function _settingsToSave(now) {
+    const changes = changedFields(now, settingsAsLoaded);
+    // A zero-knowledge switch the page locked (it could not be changed here) shows what is in force, not a choice.
+    for (const [elId, key] of [['setting-zero-knowledge-enabled', 'zero_knowledge_enabled'],
+                               ['setting-force-zero-knowledge', 'force_zero_knowledge']]) {
+        const el = document.getElementById(elId);
+        if (!el || el.disabled) delete changes[key];
+    }
+    // Without the list of departments the two pickers are read-only. With it they leave out a department that is
+    // gone, and that alone is not a change made here.
+    const known = new Set(settingsAllGroups.map(g => String(g.id)));
+    for (const key of ['sftp_require_temp_cred_groups', 'standard_vault_allowed_groups']) {
+        const before = { [key]: settingsAsLoaded[key].filter(id => known.has(id)) };
+        if (!settingsGroupsLoaded || !(key in changedFields({ [key]: now[key] }, before))) delete changes[key];
+    }
+    // The server takes the email-change verification only once mail is set up; until then its switch is disabled.
+    if (!accountsSmtpConfigured) delete changes.email_change_requires_verification;
+    return changes;
+}
+
+// The number fields that have no answer for "empty", by the words the page calls them.
+const SETTINGS_NEVER_EMPTY = {
+    public_note_link_user_cap: 'Maximum active links per user (note links)',
+    public_receiver_user_cap: 'Maximum active links per user (upload links)',
+    note_max_chars: 'Maximum note size (characters)',
+    invite_ttl_hours: 'Invitation link lifetime (hours)',
+    email_change_otp_ttl_minutes: 'Verification code lifetime (minutes)',
+    password_reset_ttl_minutes: 'Reset link lifetime (minutes)',
+};
+
+// Why the changes cannot be saved as they are, in a sentence, or '' when they can. The server checks everything
+// again, but it names an empty number by its key, and compares the two session limits only when both are sent.
+function _whyNotSaved(changes, now) {
+    const empty = Object.keys(SETTINGS_NEVER_EMPTY).find((k) => changes[k] === null);
+    if (empty) return _cannotBeEmpty(SETTINGS_NEVER_EMPTY[empty]);
+    if (('session_timeout' in changes || 'session_renewal_max_hours' in changes)
+        && now.session_renewal_max_hours > 0 && now.session_renewal_max_hours * 60 < now.session_timeout) {
+        return '"Stay signed in for at most (hours)" must be at least as long as "Session Timeout (minutes)".';
+    }
+    return '';
+}
+
+// Save what was changed on the page, and nothing else: a setting another administrator changed since this page was
+// loaded keeps their value.
 async function saveAllSettings() {
     try {
-        // Collect all settings
-        const settings = {
-            // General
-            app_name: document.getElementById('setting-app-name').value,
-            app_description: document.getElementById('setting-app-description').value,
-            // Blank -> 0 (use the deployment's MAX_FILE_SIZE_MB cap); the backend ignores 0.
-            max_file_size: parseInt(document.getElementById('setting-max-file-size').value) || 0,
-            allowed_file_types: document.getElementById('setting-allowed-types').value
-                .split(',')
-                .map(t => t.trim())
-                .filter(t => t),
-            
-            // Security
-            password_min_length: parseInt(document.getElementById('setting-password-min-length').value) || 8,
-            require_uppercase: document.getElementById('setting-require-uppercase').checked,
-            require_lowercase: document.getElementById('setting-require-lowercase').checked,
-            require_numbers: document.getElementById('setting-require-numbers').checked,
-            require_special: document.getElementById('setting-require-special').checked,
-            // Blank -> 0 (keep the deployment's env value); the backend ignores 0. NEVER substitute
-            // the shipped default here — that is what silently overrode a configured .env limit.
-            session_timeout: parseInt(document.getElementById('setting-session-timeout').value) || 0,
-            session_renewal_max_hours: parseInt(document.getElementById('setting-session-renewal-max').value) || 0,
-            // Rate limits (login / lockout / vault-unlock / SFTP / API) are saved by their own
-            // "Save rate limits" button (see saveRateLimits) — not bundled into this whole-page save.
-
-            // Storage
-            // Blank -> 0 (unlimited); the backend enforces a positive value and ignores 0.
-            default_user_quota: parseInt(document.getElementById('setting-default-quota').value) || 0,
-            max_vaults_per_user: parseInt(document.getElementById('setting-max-vaults-per-user').value) || 0,
-            max_vault_size: parseInt(document.getElementById('setting-max-vault-size').value) || 0,
-            // The deployment limit is the one field where 0 is a real answer (accept no more
-            // bytes), so blank must send null — "run at the deployment maximum" — rather than
-            // collapsing to 0 the way the two quotas above do.
-            deployment_storage_limit_gb: (function () {
-                const raw = (document.getElementById('setting-deployment-storage') || {}).value;
-                if (raw === undefined || raw === null || String(raw).trim() === '') return null;
-                const n = Number(raw);
-                return Number.isFinite(n) ? n : null;
-            })(),
-
-            // Email SMTP config now lives in sending profiles (Settings → Email), managed on their
-            // own, so it is no longer part of the central settings save.
-
-            // SFTP & Encryption
-            zero_knowledge_enabled: document.getElementById('setting-zero-knowledge-enabled').checked,
-            force_zero_knowledge: document.getElementById('setting-force-zero-knowledge').checked,
-            directory_search_scope: (document.getElementById('setting-directory-search-scope') || {}).value || 'deployment',
-            force_no_remember_vault_password: document.getElementById('setting-force-no-remember-vault-password').checked,
-            zk_idle_lock_minutes: parseInt(document.getElementById('setting-zk-idle-lock-minutes').value) || 0,
-
-            // Temporary Vault Passcodes
-            temp_passcodes_enabled: document.getElementById('setting-temp-passcodes-enabled').checked,
-            temp_passcode_allow_custom: document.getElementById('setting-temp-passcode-allow-custom').checked,
-            temp_passcode_one_time_default: document.getElementById('setting-temp-passcode-one-time-default').checked,
-            temp_passcode_single_vault_only: document.getElementById('setting-temp-passcode-single-vault-only').checked,
-            temp_passcode_require_uppercase: document.getElementById('setting-temp-passcode-require-uppercase').checked,
-            temp_passcode_require_lowercase: document.getElementById('setting-temp-passcode-require-lowercase').checked,
-            temp_passcode_require_numbers: document.getElementById('setting-temp-passcode-require-numbers').checked,
-            temp_passcode_require_special: document.getElementById('setting-temp-passcode-require-special').checked,
-            temp_passcode_min_length: parseInt(document.getElementById('setting-temp-passcode-min-length').value) || 16,
-            temp_passcode_max_lifetime_minutes: parseInt(document.getElementById('setting-temp-passcode-max-lifetime').value) || 0,
-            max_temp_creds_per_user: parseInt(document.getElementById('setting-max-temp-creds-per-user').value) || 0,
-            temp_cred_allow_zk_vaults: document.getElementById('setting-temp-cred-allow-zk-vaults').checked
-        };
-        // A zero-knowledge switch the page locked (it could not be changed here) is not sent, so its saved
-        // value is kept rather than overwritten with what was shown.
-        for (const [elId, key] of [['setting-zero-knowledge-enabled', 'zero_knowledge_enabled'],
-                                   ['setting-force-zero-knowledge', 'force_zero_knowledge']]) {
-            const el = document.getElementById(elId);
-            if (!el || el.disabled) delete settings[key];
-        }
-
-        // Branding: send the brand overrides. An empty value clears that
-        // override server-side (reverts to the env default). app_name/app_description
-        // are already collected above from the General tab.
-        for (const [elId, key] of Object.entries(BRAND_SETTING_FIELDS)) {
-            const el = document.getElementById(elId);
-            if (el) settings[key] = el.value;
-        }
-        // The name switch. The deployment's own value keeps no override server-side.
-        const showName = brandShowNameValue();
-        if (showName !== null) settings.show_name_beside_logo = showName;
-
-        // Persist the department-scoped policies ONLY when the department list
-        // actually loaded. If GET /groups failed, the pickers are read-only and the
-        // selection may have been pruned — omitting the keys here lets PUT /settings
-        // keep the stored policies instead of overwriting live controls with [].
-        if (settingsGroupsLoaded) {
-            settings.sftp_require_temp_cred_groups = sftpRequireTempCredGroups.slice();
-            settings.standard_vault_allowed_groups = standardVaultAllowedGroups.slice();
-        }
-
-        // Sharing master switch (the per-tag policy lives in the Share Tags manager, not here)
-        const shEnEl = document.getElementById('setting-sharing-enabled');
-        if (shEnEl) settings.sharing_enabled = shEnEl.checked;
-
-        // Note Links master switch + per-user cap (tag policy lives in the Note-link tag manager)
-        const nlEnEl = document.getElementById('setting-public-note-links-enabled');
-        if (nlEnEl) settings.public_note_links_enabled = nlEnEl.checked;
-        const nlCapEl = document.getElementById('setting-public-note-link-user-cap');
-        if (nlCapEl && nlCapEl.value !== '') settings.public_note_link_user_cap = parseInt(nlCapEl.value, 10);
-        const pflEnEl = document.getElementById('setting-public-file-links-enabled');
-        if (pflEnEl) settings.public_file_links_enabled = pflEnEl.checked;
-        const ltEnEl = document.getElementById('setting-link-terminal-enabled');
-        if (ltEnEl) settings.link_terminal_enabled = ltEnEl.checked;
-        const rcEnEl = document.getElementById('setting-public-receivers-enabled');
-        if (rcEnEl) settings.public_receivers_enabled = rcEnEl.checked;
-        const rcCapEl = document.getElementById('setting-public-receiver-user-cap');
-        if (rcCapEl && rcCapEl.value !== '') settings.public_receiver_user_cap = parseInt(rcCapEl.value, 10);
-        const rcOpenEl = document.getElementById('setting-receiver-max-open-days');
-        if (rcOpenEl) settings.receiver_max_open_days = rcOpenEl.value !== '' ? parseInt(rcOpenEl.value, 10) : null;
-        const rcKeepEl = document.getElementById('setting-receiver-keep-days-after-close');
-        if (rcKeepEl) settings.receiver_keep_days_after_close = rcKeepEl.value !== '' ? parseInt(rcKeepEl.value, 10) : null;
-        const nMaxEl = document.getElementById('setting-note-max-chars');
-        if (nMaxEl && nMaxEl.value !== '') settings.note_max_chars = parseInt(nMaxEl.value, 10);
-
-        // Accounts & Access: the org-onboarding policy block.
-        collectAccountsPolicy(settings);
+        const loaded = settingsAsLoaded;
+        if (!loaded) { showError(SETTINGS_NOT_LOADED); return; }
+        const now = _settingsOnThePage();
+        const changes = _settingsToSave(now);
+        if (!Object.keys(changes).length) { showInfo(NOTHING_CHANGED); return; }
+        const why = _whyNotSaved(changes, now);
+        if (why) { showError(why); return; }
         // A single sign-on provider may make or link accounts only because of the sign-up allow-list: asked first.
-        if (!(await _confirmSignUpListChange(settings))) return;
+        if (!(await _confirmSignUpListChange({ ...currentSettings, ...changes }))) return;
 
         // Save to API
         await apiRequest('/settings', {
             method: 'PUT',
-            body: JSON.stringify(settings)
+            body: JSON.stringify(changes)
         });
-        
+
         showSuccess('Settings saved successfully');
-        currentSettings = settings;
+        currentSettings = { ...currentSettings, ...changes };
+        // Unless the page was loaded again meanwhile: then the form holds what that load read.
+        if (settingsAsLoaded === loaded) settingsAsLoaded = { ...loaded, ...changes };
     } catch (error) {
         console.error('Failed to save settings:', error);
         showError('Failed to save settings: ' + error.message);
@@ -14112,6 +14200,10 @@ function updateShareTagLifetimeHints() {
     });
 }
 
+// What the tag held when the editor was opened on it. A save of an existing tag sends only the fields changed since:
+// the server leaves every field it is not sent, so what another administrator saved meanwhile stays.
+let _shareTagAsOpened = null;
+
 function openShareTagEditor(tag) {
     const editor = _stEl('share-tag-editor');
     if (!editor) return;
@@ -14157,6 +14249,7 @@ function openShareTagEditor(tag) {
             .then(() => { _renderTagAllowChips(); _renderTagBlockChips(); });
     }
     _stSyncViewOnly();
+    _shareTagAsOpened = tag ? _shareTagForm() : null;
     editor.style.display = '';
     editor.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
@@ -14166,44 +14259,22 @@ function closeShareTagEditor() {
     if (editor) editor.style.display = 'none';
 }
 
-async function saveShareTag() {
-    const id = _stEl('share-tag-editor-id').value;
+// The share tag as the editor holds it now.
+function _shareTagForm() {
     const aud = [];
     if (_stChecked('share-tag-aud-users')) aud.push('users');
     if (_stChecked('share-tag-aud-departments')) aud.push('departments');
     if (_stChecked('share-tag-aud-anyone')) aud.push('anyone_internal');
-    // Validate client-side with inline errors — no server round-trip on an obvious mistake, and
-    // NEVER coerce an empty/0 lifetime to 1 (the old `|| 1` silently expired every share in a minute).
-    const _err = _stEl('share-tag-editor-error');
-    const _fail = (msg, focusId) => {
-        if (_err) { _err.textContent = msg; _err.style.display = ''; }
-        if (focusId && _stEl(focusId)) _stEl(focusId).focus();
-        return true;
-    };
-    if (_err) { _err.textContent = ''; _err.style.display = 'none'; }
-    const name = _stEl('share-tag-name').value.trim();
-    const maxLife = _stNumOrNull('share-tag-max-lifetime');
-    const defLife = _stNumOrNull('share-tag-default-lifetime');
-    const maxRcp = _stNumOrNull('share-tag-max-recipients-cap');
-    const defRcp = _stNumOrNull('share-tag-max-recipients-default');
-    const maxDl = _stNumOrNull('share-tag-max-downloads-cap');
-    const defDl = _stNumOrNull('share-tag-max-downloads-default');
-    if (!name && _fail('A tag name is required.', 'share-tag-name')) return;
-    if ((!maxLife || maxLife < 1) && _fail('Maximum lifetime must be at least 1 minute.', 'share-tag-max-lifetime')) return;
-    if ((!defLife || defLife < 1) && _fail('Default lifetime must be at least 1 minute.', 'share-tag-default-lifetime')) return;
-    if (defLife > maxLife && _fail('Default lifetime cannot exceed the maximum.', 'share-tag-default-lifetime')) return;
-    if (maxRcp != null && defRcp != null && defRcp > maxRcp && _fail('Default recipients cannot exceed the maximum.', 'share-tag-max-recipients-default')) return;
-    if (maxDl != null && defDl != null && defDl > maxDl && _fail('Default downloads cannot exceed the maximum.', 'share-tag-max-downloads-default')) return;
-    const body = {
-        name: name,
+    return {
+        name: _stEl('share-tag-name').value.trim(),
         description: _stEl('share-tag-description').value.trim() || null,
         color: _stEl('share-tag-color').value.trim() || null,
-        max_lifetime_minutes: maxLife,
-        default_lifetime_minutes: defLife,
-        max_recipients_cap: maxRcp,
-        max_recipients_default: defRcp,
-        max_downloads_cap: maxDl,
-        max_downloads_default: defDl,
+        max_lifetime_minutes: _stNumOrNull('share-tag-max-lifetime'),
+        default_lifetime_minutes: _stNumOrNull('share-tag-default-lifetime'),
+        max_recipients_cap: _stNumOrNull('share-tag-max-recipients-cap'),
+        max_recipients_default: _stNumOrNull('share-tag-max-recipients-default'),
+        max_downloads_cap: _stNumOrNull('share-tag-max-downloads-cap'),
+        max_downloads_default: _stNumOrNull('share-tag-max-downloads-default'),
         allowed_audiences: aud,
         allow_view_only: _stChecked('share-tag-allow-view-only'),
         default_view_only: _stChecked('share-tag-default-view-only'),
@@ -14215,10 +14286,38 @@ async function saveShareTag() {
         allowed_user_ids: shareTagEditorAllowUserIds.slice(),
         blocked_user_ids: shareTagEditorBlockUserIds.slice(),
     };
+}
+
+async function saveShareTag() {
+    const id = _stEl('share-tag-editor-id').value;
+    // Validate client-side with inline errors — no server round-trip on an obvious mistake, and
+    // NEVER coerce an empty/0 lifetime to 1 (the old `|| 1` silently expired every share in a minute).
+    const _err = _stEl('share-tag-editor-error');
+    const _fail = (msg, focusId) => {
+        if (_err) { _err.textContent = msg; _err.style.display = ''; }
+        if (focusId && _stEl(focusId)) _stEl(focusId).focus();
+        return true;
+    };
+    if (_err) { _err.textContent = ''; _err.style.display = 'none'; }
+    const body = _shareTagForm();
+    const name = body.name, maxLife = body.max_lifetime_minutes, defLife = body.default_lifetime_minutes;
+    const maxRcp = body.max_recipients_cap, defRcp = body.max_recipients_default;
+    const maxDl = body.max_downloads_cap, defDl = body.max_downloads_default;
+    if (!name && _fail('A tag name is required.', 'share-tag-name')) return;
+    if ((!maxLife || maxLife < 1) && _fail('Maximum lifetime must be at least 1 minute.', 'share-tag-max-lifetime')) return;
+    if ((!defLife || defLife < 1) && _fail('Default lifetime must be at least 1 minute.', 'share-tag-default-lifetime')) return;
+    if (defLife > maxLife && _fail('Default lifetime cannot exceed the maximum.', 'share-tag-default-lifetime')) return;
+    if (maxRcp != null && defRcp != null && defRcp > maxRcp && _fail('Default recipients cannot exceed the maximum.', 'share-tag-max-recipients-default')) return;
+    if (maxDl != null && defDl != null && defDl > maxDl && _fail('Default downloads cannot exceed the maximum.', 'share-tag-max-downloads-default')) return;
     try {
         if (id) {
-            await apiRequest(`/share-tags/${id}`, { method: 'PATCH', body: JSON.stringify(body) });
-            showSuccess('Tag updated');
+            const changes = changedFields(body, _shareTagAsOpened || {});
+            if (Object.keys(changes).length) {
+                await apiRequest(`/share-tags/${id}`, { method: 'PATCH', body: JSON.stringify(changes) });
+                showSuccess('Tag updated');
+            } else {
+                showInfo(NOTHING_CHANGED);
+            }
         } else {
             await apiRequest('/share-tags', { method: 'POST', body: JSON.stringify(body) });
             showSuccess('Tag created');
@@ -14496,6 +14595,7 @@ async function loadStorageStats() {
 // Email Studio — sending profiles (Settings → Email)
 // ============================================================================
 let _editingEmailProfileId = null;
+let _emailProfileAsOpened = null;    // what the form held when it was opened on a profile (see _emailProfileToSave)
 
 async function loadEmailProfiles() {
     const grid = document.getElementById('email-profiles-grid');
@@ -14599,6 +14699,7 @@ function openEmailProfileModal(profile) {
         password.dataset.refusalWired = '1';
         password.addEventListener('input', () => _emailProfilePasswordRefusal(''));
     }
+    _emailProfileAsOpened = profile ? { ..._collectEmailProfileForm(), smtp_password: '' } : null;
     document.getElementById('email-profile-modal').classList.add('active');
     document.getElementById('ep-name').focus();
 }
@@ -14660,21 +14761,45 @@ function _collectEmailProfileForm() {
     return body;
 }
 
+// The fields of a sending profile that say where its password goes. They are saved together, as the form shows them,
+// whenever one of them or the password was changed here: a password is never sent to a server nobody saw beside it.
+const _EMAIL_RELAY_FIELDS = ['smtp_server', 'smtp_port', 'smtp_username', 'smtp_allow_insecure_tls'];
+
+// A sending profile is saved whole. It is read again first, and only the fields changed in this form are put over it,
+// so what another administrator saved since the form was opened stays. Null when nothing was changed.
+async function _emailProfileToSave(id, form) {
+    const changes = changedFields(form, _emailProfileAsOpened || {});
+    if (!Object.keys(changes).length) return null;
+    if (_EMAIL_RELAY_FIELDS.concat('smtp_password').some((k) => k in changes)) {
+        _EMAIL_RELAY_FIELDS.forEach((k) => { changes[k] = form[k]; });
+    }
+    const data = await apiRequest('/email/profiles', { silent: true });
+    const saved = ((data && data.profiles) || []).find((p) => p.id === id);
+    if (!saved) throw new Error('This sending profile was deleted. Close the form to see the list as it is now.');
+    const whole = {};
+    Object.keys(form).forEach((k) => { if (k !== 'smtp_password') whole[k] = saved[k]; });
+    return { ...whole, ...changes };
+}
+
 async function saveEmailProfile() {
     const btn = document.getElementById('ep-save');
-    const result = document.getElementById('email-profile-result');
-    const body = _collectEmailProfileForm();
+    const form = _collectEmailProfileForm();
     try {
         btn.disabled = true;
+        let any = true;
         if (_editingEmailProfileId) {
-            await apiRequest('/email/profiles/' + _editingEmailProfileId,
-                             { method: 'PUT', body: JSON.stringify(body) });
+            const body = await _emailProfileToSave(_editingEmailProfileId, form);
+            any = !!body;
+            if (any) {
+                await apiRequest('/email/profiles/' + _editingEmailProfileId,
+                                 { method: 'PUT', body: JSON.stringify(body) });
+            }
         } else {
-            await apiRequest('/email/profiles', { method: 'POST', body: JSON.stringify(body) });
+            await apiRequest('/email/profiles', { method: 'POST', body: JSON.stringify(form) });
         }
         closeEmailProfileModal();
         await loadEmailProfiles();
-        showSuccess('Sending profile saved');
+        if (any) showSuccess('Sending profile saved'); else showInfo(NOTHING_CHANGED);
     } catch (e) {
         _emailProfileFailed(e, 'Save failed');
     } finally {
@@ -14726,6 +14851,7 @@ async function deleteEmailProfile(p) {
 // Email Studio — templates (grid + inline code/render/split editor + send)
 // ============================================================================
 let _editingTemplateId = null;
+let _templateAsOpened = null;    // what the editor held when it was opened on a template (see _templateToSave)
 let _sendTemplateId = null;
 let _etPreviewTimer = null;
 let _loadFromDefaults = null;   // cached GET /email/default-templates payload
@@ -15031,6 +15157,7 @@ async function openTemplateEditor(t) {
         body = full.body_html || '';
     }
     document.getElementById('et-body').value = body;
+    _templateAsOpened = t ? _templateForm() : null;
     setEditorView('code');
     const ed = document.getElementById('email-template-editor');
     ed.hidden = false;
@@ -15088,32 +15215,53 @@ function _clientMaliciousCheck(html) {
     return /<\s*script\b/i.test(html) || /<[a-z][^>]*?[\s/]on[a-z]+\s*=/i.test(html) || /javascript\s*:/i.test(html);
 }
 
-async function saveTemplate() {
-    const msg = document.getElementById('et-editor-msg');
-    const body = document.getElementById('et-body').value;
-    if (_clientMaliciousCheck(body)) {
-        msg.textContent = '✗ The template contains scripts or event handlers, which are not allowed. Remove them before saving.';
-        msg.style.color = 'var(--error)';
-        return;
-    }
-    const payload = {
+// The template as the editor holds it now.
+function _templateForm() {
+    return {
         name: document.getElementById('et-name').value.trim(),
         description: document.getElementById('et-description').value.trim() || null,
         profile_id: document.getElementById('et-profile').value || null,
         subject: document.getElementById('et-subject').value,
-        body_html: body,
+        body_html: document.getElementById('et-body').value,
     };
+}
+
+// A template is saved whole: it is read again first, and only the fields changed in this editor are put over it, so
+// what another administrator saved since it was opened stays. Null when nothing was changed.
+async function _templateToSave(id, form) {
+    const changes = changedFields(form, _templateAsOpened || {});
+    if (!Object.keys(changes).length) return null;
+    const saved = await apiRequest('/email/templates/' + id, { silent: true });
+    const whole = {};
+    Object.keys(form).forEach((k) => { whole[k] = saved[k]; });
+    return { ...whole, ...changes };
+}
+
+async function saveTemplate() {
+    const msg = document.getElementById('et-editor-msg');
+    const form = _templateForm();
+    if (_clientMaliciousCheck(form.body_html)) {
+        msg.textContent = '✗ The template contains scripts or event handlers, which are not allowed. Remove them before saving.';
+        msg.style.color = 'var(--error)';
+        return;
+    }
     const btn = document.getElementById('et-save');
     try {
         btn.disabled = true;
+        let any = true;
         if (_editingTemplateId) {
-            await apiRequest('/email/templates/' + _editingTemplateId, { method: 'PUT', body: JSON.stringify(payload) });
+            const body = await _templateToSave(_editingTemplateId, form);
+            any = !!body;
+            if (any) {
+                await apiRequest('/email/templates/' + _editingTemplateId,
+                                 { method: 'PUT', body: JSON.stringify(body) });
+            }
         } else {
-            await apiRequest('/email/templates', { method: 'POST', body: JSON.stringify(payload) });
+            await apiRequest('/email/templates', { method: 'POST', body: JSON.stringify(form) });
         }
         closeTemplateEditor();
         await loadEmailTemplates();
-        showSuccess('Template saved');
+        if (any) showSuccess('Template saved'); else showInfo(NOTHING_CHANGED);
     } catch (e) {
         msg.textContent = '✗ ' + (e.message || 'Save failed');
         msg.style.color = 'var(--error)';
@@ -25838,6 +25986,9 @@ function renderNoteLinkTagsList() {
     });
 }
 
+// What the tag held when the editor was opened on it: a save sends only what was changed since (as the share tags do).
+let _noteLinkTagAsOpened = null;
+
 function openNoteLinkTagEditor(tag) {
     const ed = _nlEl('nl-tag-editor');
     if (!ed) return;
@@ -25864,6 +26015,7 @@ function openNoteLinkTagEditor(tag) {
     _nlEl('nl-tag-target-note').checked = targets.indexOf('note') !== -1;
     _nlEl('nl-tag-target-file').checked = targets.indexOf('file') !== -1;
     _nlEl('nl-tag-target-folder').checked = targets.indexOf('folder') !== -1;
+    _noteLinkTagAsOpened = tag ? _nlEditorPayload() : null;
     const err = _nlEl('nl-tag-editor-error'); if (err) err.style.display = 'none';
     ed.style.display = '';
 }
@@ -25897,10 +26049,12 @@ async function saveNoteLinkTag() {
     if (!payload.name) { if (err) { err.textContent = 'Name is required'; err.style.display = ''; } return; }
     if (!payload.allowed_targets.length) { if (err) { err.textContent = 'Choose at least one thing this tag can link to (notes, files or folders).'; err.style.display = ''; } return; }
     try {
-        if (id) await apiRequest('/note-link-tags/' + id, { method: 'PATCH', body: JSON.stringify(payload) });
-        else await apiRequest('/note-link-tags', { method: 'POST', body: JSON.stringify(payload) });
+        const changes = id ? changedFields(payload, _noteLinkTagAsOpened || {}) : payload;
+        const any = Object.keys(changes).length > 0;
+        if (id && any) await apiRequest('/note-link-tags/' + id, { method: 'PATCH', body: JSON.stringify(changes) });
+        else if (!id) await apiRequest('/note-link-tags', { method: 'POST', body: JSON.stringify(payload) });
         const ed = _nlEl('nl-tag-editor'); if (ed) ed.style.display = 'none';
-        showSuccess('Note-link tag saved');
+        if (any) showSuccess('Note-link tag saved'); else showInfo(NOTHING_CHANGED);
         await loadNoteLinkTags();
     } catch (e) {
         if (err) { err.textContent = (e && e.message) || 'Could not save the tag'; err.style.display = ''; }
@@ -27974,6 +28128,9 @@ function setReceiverTagIcon(icon) {
     document.querySelectorAll('#rt-tag-icon-grid .icon-choice').forEach(c => { c.classList.toggle('selected', (c.getAttribute('data-icon') || '') === (icon || '')); });
 }
 
+// What the tag held when the editor was opened on it: a save sends only what was changed since (as the share tags do).
+let _receiverTagAsOpened = null;
+
 function openReceiverTagEditor(tag) {
     const ed = _rtEl('rt-tag-editor'); if (!ed) return;
     const t = tag || {};
@@ -27998,6 +28155,7 @@ function openReceiverTagEditor(tag) {
     _rtEl('rt-tag-retention-default').value = t.retention_default_days != null ? t.retention_default_days : '';
     _rtEl('rt-tag-auto-enroll').checked = tag ? (t.auto_enroll_new_users === true) : true;
     _rtEl('rt-tag-active').checked = tag ? (t.is_active !== false) : true;
+    _receiverTagAsOpened = tag ? _rtEditorPayload() : null;
     const err = _rtEl('rt-tag-editor-error'); if (err) err.style.display = 'none';
     showFileExpiryNotice('rt-tag-retention-not-enforced');
     ed.style.display = '';
@@ -28034,10 +28192,12 @@ async function saveReceiverTag() {
     const payload = _rtEditorPayload();
     if (!payload.name) { if (err) { err.textContent = 'Name is required'; err.style.display = ''; } return; }
     try {
-        if (id) await apiRequest('/receiver-tags/' + id, { method: 'PATCH', body: JSON.stringify(payload) });
-        else await apiRequest('/receiver-tags', { method: 'POST', body: JSON.stringify(payload) });
+        const changes = id ? changedFields(payload, _receiverTagAsOpened || {}) : payload;
+        const any = Object.keys(changes).length > 0;
+        if (id && any) await apiRequest('/receiver-tags/' + id, { method: 'PATCH', body: JSON.stringify(changes) });
+        else if (!id) await apiRequest('/receiver-tags', { method: 'POST', body: JSON.stringify(payload) });
         const ed = _rtEl('rt-tag-editor'); if (ed) ed.style.display = 'none';
-        showSuccess('Upload-link tag saved');
+        if (any) showSuccess('Upload-link tag saved'); else showInfo(NOTHING_CHANGED);
         await loadReceiverTags();
     } catch (e) { if (err) { err.textContent = (e && e.message) || 'Could not save the tag'; err.style.display = ''; } }
 }

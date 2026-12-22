@@ -282,6 +282,21 @@ def test_a_save_writes_the_next_version_and_its_audit_row_together(db, step_up):
     assert [h["version"] for h in out["history"]] == [2, 1]
 
 
+def test_a_kind_left_out_keeps_the_level_another_save_gave_it_meanwhile(db, monkeypatch):
+    """The page sends the kinds changed on it. Another administrator's save can end while the password is asked for."""
+    user, other = _admin(db), _admin(db, "bob")
+
+    def meanwhile(db_, user_, request):
+        latest = ap.read_latest(db_)
+        ap.write_version(db_, {**latest.levels, "ip": "shortened"}, previous=latest, reason="admin", by_id=other.id,
+                         by_name="bob", user=other)
+        db_.commit()
+
+    monkeypatch.setattr(routes, "_step_up", meanwhile)
+    assert _put(db, user, signin_names="fingerprint")["version"] == 3
+    assert ap.read_latest(db).levels == {**ap.POLICY_ONE, "ip": "shortened", "signin_names": "fingerprint"}
+
+
 def test_the_same_levels_again_write_nothing(db, step_up):
     user = _admin(db)
     assert _put(db, user, names="none")["status"] == "unchanged"

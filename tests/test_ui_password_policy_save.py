@@ -5,11 +5,11 @@ toggle is `undefined`, and `undefined !== false` is true, so a deployment that h
 a policy showed all four CHECKED -- claiming a policy the server was not enforcing, because
 `password_policy_errors` treats a missing toggle as off.
 
-That alone would be a display bug. What made it a real one is "Save All Changes": it submits the
-rendered state, so an admin who opened Settings to change the session timeout also switched on
-uppercase, lowercase, digit and symbol requirements for every account password, without seeing a
-prompt about it. The next person who tried to create a user with a simple password got a rejection
-nobody had asked for.
+That alone would be a display bug. What made it a real one is "Save All Changes": it submitted the
+rendered state (now it sends only what was changed), so an admin who opened Settings to change the
+session timeout also switched on uppercase, lowercase, digit and symbol requirements for every
+account password, without seeing a prompt about it. The next person who tried to create a user with
+a simple password got a rejection nobody had asked for.
 
 It also broke the test suite in a way that looked like something else: the browser lane left the
 policy on, and a later UI test that creates a user with a lowercase password failed -- reported as
@@ -23,6 +23,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from _settings_rows import ensure_row, set_json
+from _settings_ui import change_something, settings_put_back
 
 pytestmark = pytest.mark.ui
 
@@ -34,6 +35,11 @@ POLICY_KEYS = ("require_uppercase", "require_lowercase", "require_numbers", "req
 # in the side rail, and the form is populated
 # asynchronously -- so a click before it has loaded reads the empty page, not the settings.
 SAVE_BTN = "#save-all-settings-btn"
+
+
+@pytest.fixture(autouse=True)
+def _copyright_holder_put_back(admin):
+    yield from settings_put_back(admin, copyright_holder="")
 
 
 def _open_settings(page, admin):
@@ -131,7 +137,7 @@ def test_an_unset_policy_renders_unchecked(page: Page, admin, admin_creds, polic
 
 def test_saving_settings_does_not_switch_the_policy_on(page: Page, admin, admin_creds,
                                                        policy_absent):
-    """The half that bit: Save submits the rendered state.
+    """The half that bit: Save submitted the rendered state.
 
     Nothing here touches the Security tab. An admin saving an unrelated change must not come away
     with a password policy they never chose.
@@ -143,9 +149,11 @@ def test_saving_settings_does_not_switch_the_policy_on(page: Page, admin, admin_
 
     _login(page, admin_creds["username"], admin_creds["password"])
     _open_settings(page, admin)
+    changed = change_something(page)
     _save_all(page)
 
     after = admin.get("/settings").json()
+    assert after.get("copyright_holder") == changed, "the save did not reach the server"
     switched_on = [key for key in POLICY_KEYS if after.get(key)]
     assert not switched_on, (
         "opening Settings and pressing Save turned on %s. An operator who changed the session "
@@ -167,6 +175,7 @@ def test_a_policy_that_was_configured_is_still_preserved(page: Page, admin, admi
     expect(page.locator("#setting-require-numbers")).to_be_checked()
     expect(page.locator("#setting-require-lowercase")).not_to_be_checked()
 
+    change_something(page)
     _save_all(page)
 
     after = admin.get("/settings").json()
@@ -174,7 +183,7 @@ def test_a_policy_that_was_configured_is_still_preserved(page: Page, admin, admi
     assert not after.get("require_lowercase"), after
 
 
-def test_saving_without_touching_anything_changes_nothing(page: Page, admin, admin_creds):
+def test_a_save_changes_nothing_but_the_field_that_was_changed(page: Page, admin, admin_creds):
     """The general form of the bug, rather than four named keys.
 
     Every field the form renders with a fallback is a candidate for the same mistake: show a
@@ -183,25 +192,14 @@ def test_saving_without_touching_anything_changes_nothing(page: Page, admin, adm
     idiom and are correct, because there the server's own default points the same way.
 
     Rather than pin those three relationships and hope the next field added gets it right, this
-    asserts the property they all have to satisfy: opening Settings and pressing Save is a no-op.
-    Anything the page invents shows up as a difference, whatever key it is under.
-
-    Saves TWICE and compares the second pair, which is what makes it deterministic. On a
-    deployment that has never saved, the first save legitimately materialises the form -- and the
-    question worth asking is not whether anything was written, but whether what the page renders
-    round-trips. A field whose rendered default differs from what it just stored will differ here
-    however many times it is saved.
-
-    The fresh-deployment case, where the page invents a value the server was not enforcing, is
-    covered by the targeted tests above; this catches the same mistake in any other field.
+    asserts the property they all have to satisfy: a save writes the field that was changed and
+    nothing else. Anything the page invents shows up as a difference, whatever key it is under, on a
+    deployment that has never saved too.
     """
     _login(page, admin_creds["username"], admin_creds["password"])
     _open_settings(page, admin)
-    _save_all(page)
-
     before = admin.get("/settings").json()
-    page.reload()
-    _open_settings(page, admin)
+    before["copyright_holder"] = change_something(page)
     _save_all(page)
     after = admin.get("/settings").json()
 
@@ -209,8 +207,7 @@ def test_saving_without_touching_anything_changes_nothing(page: Page, admin, adm
                 for key in set(before) | set(after)
                 if before.get(key) != after.get(key)}
     assert not invented, (
-        "a second save with nothing touched changed %d setting(s): %s. Each is a field whose "
-        "rendered value does not round-trip -- the page shows one thing and stores another, so "
-        "every visit to Settings drifts the deployment further."
+        "a save of one changed field changed %d other setting(s): %s. Each is a field whose "
+        "rendered value the page stored though nobody touched it."
         % (len(invented), ", ".join("%s %r -> %r" % (k, v[0], v[1])
                                     for k, v in sorted(invented.items()))))

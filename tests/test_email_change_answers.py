@@ -452,17 +452,14 @@ def test_an_invitations_typed_address_is_refused_in_one_set_of_words_with_a_few_
     assert _accept(w, held["token"], None) == {"ok": True, "username": "fay"} and len(w.tries) == count
 
 
-def test_the_page_sends_the_default_back_with_the_box():
-    """What tells a default sent back from an answer is the default beside it, and only the page can send it.
-    Mutations: not kept from GET /settings; not sent: caught."""
+def test_the_page_never_sends_the_box_unless_it_was_changed():
+    """The page saves only what was changed on it (tests/test_settings_save_only_changes.py), so a box shown at its
+    default is not sent and stays a default. A change of it is an answer, and goes without the default beside it."""
     from pathlib import Path
     script = (Path(__file__).resolve().parent.parent / "static" / "js" / "app.js").read_text(encoding="utf-8")
-    box = "setChk('setting-email-change-verification', settings.email_change_requires_verification);"
-    fill = script.split(box, 1)[1]
-    assert fill.lstrip().startswith("accountsEmailCodeDefault = settings.email_change_verification_default;")
-    collect = script.split("function collectAccountsPolicy(settings) {", 1)[1].split("\n}\n", 1)[0]
-    sent = collect.split("settings.email_change_requires_verification = on('setting-email-change-verification');", 1)[1]
-    assert "settings.email_change_verification_default = accountsEmailCodeDefault;" in sent[:400]
+    assert "email_change_verification_default" not in script
+    save = script.split("async function saveAllSettings() {", 1)[1].split("\n}\n", 1)[0]
+    assert "_settingsToSave(now)" in save and "body: JSON.stringify(changes)" in save
 
 
 def test_the_settings_page_says_what_off_means():

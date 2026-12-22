@@ -235,12 +235,15 @@ def test_user_allowlist_and_blocklist_pickers(page: Page, admin, fresh_admin):
         expect(page.locator("#share-tag-editor")).to_be_visible()
         expect(page.locator("#share-tag-allow-user-chips")).to_contain_text(u_allow["_username"])
         expect(page.locator("#share-tag-block-user-chips")).to_contain_text(u_block["_username"])
+        page.fill("#share-tag-name", name + " again")
         with page.expect_response(
             lambda r: f"/share-tags/{tid}" in r.url and r.request.method == "PATCH"
         ) as resp:
             page.click("#share-tag-save-btn")
         assert resp.value.ok
+        assert resp.value.request.post_data_json == {"name": name + " again"}
         after = next(t for t in admin.get("/share-tags").json() if t["id"] == tid)
+        assert after["name"] == name + " again"
         assert u_allow["id"] in after["allowed_user_ids"] and u_block["id"] in after["blocked_user_ids"]
     finally:
         admin.delete_user(u_allow["id"])

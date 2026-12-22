@@ -196,6 +196,8 @@ def put_recording_levels(body: RecordingLevels, request: Request,
     try:
         ap.lock_policies(db)
         latest = ap.read_latest(db) or ap.DEFAULT_POLICY
+        # A kind left out keeps the level it has now: another save may have ended while the password was asked for.
+        asked = {key: body.levels.get(key, latest.levels.get(key)) for key in ap.POLICY_KEYS}
         if dict(latest.levels) == asked:
             db.rollback()
             limit_statements(db)

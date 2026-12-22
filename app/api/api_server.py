@@ -15503,7 +15503,7 @@ async def update_second_factor_action(
     db: Session = Depends(get_db),
 ):
     """Set an action's require_otp / require_password toggle. Only cataloged keys are configurable."""
-    from app.core.second_factor_actions import ACTION_KEYS
+    from app.core.second_factor_actions import ACTION_KEYS, ACTION_META
     if key not in ACTION_KEYS:
         raise HTTPException(status_code=404, detail="Unknown second-factor action.")
     # account.second_factor is the gate that protects the two-factor policy itself. Refuse to disable
@@ -15516,7 +15516,8 @@ async def update_second_factor_action(
                                    "protects the two-factor policy itself.")
     row = db.query(SecondFactorAction).filter(SecondFactorAction.key == key).first()
     if not row:
-        row = SecondFactorAction(key=key)
+        # A toggle this request leaves out stays at the action's own default, which the matrix shows for it.
+        row = SecondFactorAction(key=key, require_otp=bool(ACTION_META[key]["default_require_otp"]))
         db.add(row)
     if body.require_otp is not None:
         row.require_otp = bool(body.require_otp)
@@ -15574,7 +15575,8 @@ async def update_second_factor_actions_bulk(
         k = it["key"]
         row = db.query(SecondFactorAction).filter(SecondFactorAction.key == k).first()
         if row is None:
-            row = SecondFactorAction(key=k)
+            # A toggle an entry leaves out stays at the action's own default, which the matrix shows for it.
+            row = SecondFactorAction(key=k, require_otp=bool(ACTION_META[k]["default_require_otp"]))
             db.add(row)
         if it.get("require_otp") is not None:
             row.require_otp = bool(it["require_otp"])

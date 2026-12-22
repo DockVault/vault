@@ -15,7 +15,7 @@ Two surfaces enforce this:
 """
 import pytest
 from playwright.sync_api import Page, expect
-from _settings_ui import show_advanced
+from _settings_ui import change_something, settings_put_back, show_advanced
 from _sf_helpers import put_settings_allowing_longer_sessions
 
 pytestmark = pytest.mark.ui
@@ -86,6 +86,11 @@ def _save_rate_limits(page: Page):
     assert resp.value.ok, f"PUT /settings failed: {resp.value.status}"
 
 
+@pytest.fixture(autouse=True)
+def _copyright_holder_put_back(admin):
+    yield from settings_put_back(admin, copyright_holder="")
+
+
 @pytest.fixture
 def fresh_admin(admin):
     u = admin.create_user(role="admin")
@@ -130,6 +135,7 @@ def test_stored_zero_renders_blank_and_no_spurious_custom(page: Page, admin, adm
         assert dep != "" and int(dep) >= 0
         assert row.locator(".rl-effective-val").inner_text().strip() == dep
 
+    change_something(page)
     _save_all(page)   # whole-page save must not persist any rate limit (they are decoupled now)
 
     stored = admin.get("/settings").json()

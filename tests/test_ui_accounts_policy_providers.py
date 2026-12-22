@@ -5,8 +5,9 @@ A provider with "Also hold people to the sign-up domain list" ticked counts as s
 list is an allow-list with a domain on it (app/core/sso_policy.py, is_restricted). Where it has no tenant, domain or
 required group of its own, and makes accounts at a first sign-in or links accounts by email, a save that turns the
 allow-list off, into a deny-list or empty stops it doing that. The save asks first, naming the providers, and sends
-nothing on a no. Nothing is asked where no enabled provider relies on the list, where the list was not an allow-list,
-or where the providers cannot be read.
+nothing on a no. A save sends the fields changed on the page, so the list as it will be is what the page loaded with
+the changes over it. Nothing is asked where no enabled provider relies on the list, where the list was not an
+allow-list, or where the providers cannot be read.
 
 Driven in Node against the page's own functions, on the small document of tests/js/mini_dom.js, with the server's
 answers stood in for (the server's side has its own tests: tests/test_sso_policy.py). Offline."""
@@ -57,8 +58,12 @@ async function apiRequest(path, options) {
 async function showConfirm(message, title, input, label) { confirms.push({ message, title, label }); return confirmAnswer; }
 function showSuccess(m) { toasts.push(['success', m]); }
 function showError(m) { toasts.push(['error', m]); }
+function showInfo(m) { toasts.push(['info', m]); }
 const BRAND_SETTING_FIELDS = {};
+const SETTINGS_NEVER_EMPTY = {}, NOTHING_CHANGED = 'Nothing was changed.', SETTINGS_NOT_LOADED = 'Not loaded.';
+let settingsAsLoaded = null;
 let settingsGroupsLoaded = false;
+const settingsAllGroups = [], sftpRequireTempCredGroups = [], standardVaultAllowedGroups = [];
 let accountsSmtpConfigured = false;
 let accountsDomains = [];
 let currentSettings = {};
@@ -68,6 +73,7 @@ function loaded(mode, domains) {
     currentSettings = { signup_email_domain_mode: mode, signup_email_domains: domains.slice() };
     accountsDomains = domains.slice();
     document.getElementById('setting-signup-domain-mode').value = mode;
+    settingsAsLoaded = _settingsOnThePage();
 }
 function changed(mode, domains) {
     document.getElementById('setting-signup-domain-mode').value = mode;
@@ -83,8 +89,11 @@ function provider(name, policy, state) {
 """
 
 
-def _node(scenario, names=("collectAccountsPolicy", "_confirmSignUpListChange", "brandShowNameValue", "saveAllSettings"),
-          report=None):
+SAVE = ("changedFields", "_numberOrNull", "collectAccountsPolicy", "_confirmSignUpListChange", "brandShowNameValue",
+        "_settingsOnThePage", "_settingsToSave", "_whyNotSaved", "saveAllSettings")
+
+
+def _node(scenario, names=SAVE, report=None):
     node = shutil.which("node")
     assert node, "Node is required: the page's own code must not be skipped"
     helpers = "\n".join(_function(n) for n in names)
@@ -128,7 +137,7 @@ changed('off', ['example.com']);
 await saveAllSettings();
 """)
     assert len(got["confirms"]) == 1
-    assert got["sent"] == [["off", ["example.com"]]]
+    assert got["sent"] == [["off", None]]                 # the domains were left alone, and are not sent
     assert got["toasts"] == [["success", "Settings saved successfully"]]
 
 
@@ -225,7 +234,8 @@ await saveAllSettings();
 """)
         assert PROVIDERS_ASKED not in got["asked"], (before, after)
         assert got["confirms"] == [], (before, after)
-        assert got["sent"] == [[after[0], after[1]]], (before, after)
+        sent = [new if new != old else None for old, new in zip(before, after)]
+        assert got["sent"] == ([sent] if any(part is not None for part in sent) else []), (before, after)
 
 
 def test_after_a_save_the_list_saved_is_the_one_compared():
@@ -235,10 +245,11 @@ loaded('allowlist', ['example.com']);
 answers[PROVIDERS] = { providers: [provider('Contoso')] };
 changed('off', []);
 await saveAllSettings();
+document.getElementById('setting-app-name').value = 'Acme';
 await saveAllSettings();
 """)
     assert len(got["confirms"]) == 1
-    assert got["sent"] == [["off", []], ["off", []]]
+    assert got["sent"] == [["off", []], [None, None]]
 
 
 def test_the_domain_gate_stays_editable_with_self_signup_off():

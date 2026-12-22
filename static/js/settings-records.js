@@ -8,7 +8,11 @@
  * password every time, which apiRequest (app.js) prompts for and retries with. The versions saved are listed
  * below, newest first.
  *
- * Uses app.js's helpers (apiRequest, showToast). Builds the page with createElement and textContent only.
+ * A save sends only the levels, and the lines of the notice, changed here: the server leaves the others as they are,
+ * so what another administrator saved meanwhile stays.
+ *
+ * Uses app.js's helpers (apiRequest, showToast, changedFields). Builds the page with createElement and textContent
+ * only.
  */
 (function () {
     'use strict';
@@ -20,7 +24,7 @@
         limit: 'Brought within a lowered .env limit',
         locked: 'Set to the .env limits (locked by the deployment)',
     };
-    const S = { data: null, chosen: {}, loading: false };
+    const S = { data: null, chosen: {}, loading: false, notice: null };
 
     function el(tag, cls, text) {
         const node = document.createElement(tag);
@@ -162,22 +166,39 @@
         loadNotice();
     }
 
-    // The legal basis and the contact the public notice states (general settings, saved on their own).
+    function noticeOnThePage() {
+        return {
+            recording_notice_legal_basis: byId('recording-notice-basis').value.trim(),
+            recording_notice_contact: byId('recording-notice-contact').value.trim(),
+        };
+    }
+
+    // The legal basis and the contact the public notice states (general settings, saved on their own). S.notice is
+    // what the two lines held when they were read; while they could not be, nothing is saved over them.
     async function loadNotice() {
+        S.notice = null;
         try {
             const all = await apiRequest('/settings', { silent: true });
             byId('recording-notice-basis').value = all.recording_notice_legal_basis || '';
             byId('recording-notice-contact').value = all.recording_notice_contact || '';
+            S.notice = noticeOnThePage();
         } catch (_) { /* left empty */ }
     }
 
     async function saveNotice() {
-        const body = {
-            recording_notice_legal_basis: byId('recording-notice-basis').value.trim(),
-            recording_notice_contact: byId('recording-notice-contact').value.trim(),
-        };
+        const read = S.notice;
+        if (!read) {
+            showToast('The notice could not be read, so it cannot be saved yet. Open this page again.', 'error');
+            return;
+        }
+        const body = changedFields(noticeOnThePage(), read);
+        if (!Object.keys(body).length) {
+            showToast('Nothing was changed, so nothing was saved.', 'info');
+            return;
+        }
         try {
             await apiRequest('/settings', { method: 'PUT', body: JSON.stringify(body), silent: true });
+            if (S.notice === read) S.notice = { ...read, ...body };
             showToast('The notice is saved', 'success');
         } catch (e) {
             showToast(e.message || 'The notice was not saved', 'error');
@@ -188,9 +209,11 @@
         if (!S.data || !changed()) return;
         S.loading = true;
         renderTable();
+        const read = {};
+        S.data.kinds.forEach((k) => { read[k.key] = k.level; });
         try {
             const out = await apiRequest('/settings/recording', {
-                method: 'PUT', body: JSON.stringify({ levels: S.chosen }), silent: true,
+                method: 'PUT', body: JSON.stringify({ levels: changedFields(S.chosen, read) }), silent: true,
             });
             show(out);
             showToast(out.status === 'saved' ? `Recording levels saved as version ${out.version}`

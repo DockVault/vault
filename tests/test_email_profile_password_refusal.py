@@ -24,7 +24,8 @@ APP_JS = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
 INDEX = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
 SENTENCE = "Re-enter the SMTP password to use a different server, port or username, or to stop checking the server's certificate."
 _SHIPPED = ("openEmailProfileModal", "closeEmailProfileModal", "_emailProfilePasswordRefusal", "_emailProfileFailed",
-            "_collectEmailProfileForm", "saveEmailProfile", "sendEmailProfileTest")
+            "_collectEmailProfileForm", "changedFields", "_emailProfileToSave", "saveEmailProfile",
+             "sendEmailProfileTest")
 
 
 def _function(name):
@@ -60,14 +61,15 @@ const document = { getElementById: (id) => (nodes[id] = nodes[id] || new Node(id
 const calls = [];
 let ANSWER = null;          // what apiRequest does: a value to return, or an error to throw
 const apiRequest = async (path, opts) => {
+    if (path === '/email/profiles' && !opts.method) return { profiles: [PROFILE] };     // read again before a save
     calls.push({ path, method: opts.method, body: JSON.parse(opts.body) });
     if (ANSWER instanceof Error) throw ANSWER;
     return ANSWER;
 };
 const refusal = (message, status, reason) => Object.assign(new Error(message), { status, reason });
 const loadEmailProfiles = async () => {};
-const showSuccess = () => {};
-let _editingEmailProfileId = null;
+const showSuccess = () => {}, showInfo = () => {};
+let _editingEmailProfileId = null, _emailProfileAsOpened = null;
 const field = (id) => document.getElementById(id);
 const state = () => ({
     said: field('ep-password-error').textContent, hidden: field('ep-password-error').hidden,
@@ -82,7 +84,8 @@ const PROFILE = { id: 'p-1', name: 'Relay', smtp_server: 'mail.example.test', sm
 def _run(scenario):
     node = shutil.which("node")
     assert node, "Node is required: the shipped page code must not be skipped"
-    harness = (STUBS + _constant("_SMTP_PASSWORD_REQUIRED") + "".join(_function(n) for n in _SHIPPED)
+    constants = "".join(_constant(n) for n in ("_SMTP_PASSWORD_REQUIRED", "_EMAIL_RELAY_FIELDS", "NOTHING_CHANGED"))
+    harness = (STUBS + constants + "".join(_function(n) for n in _SHIPPED)
                + "(async () => { const out = {};\n" + scenario + "\nprocess.stdout.write(JSON.stringify(out)); })()"
                + ".catch((e) => { console.error(e); process.exit(1); });\n")
     done = subprocess.run([node, "-"], input=harness, capture_output=True, text=True, encoding="utf-8", timeout=60)
@@ -116,6 +119,7 @@ out.path = calls[0].path;
 def test_any_other_failure_stays_on_the_result_line(action, fallback):
     out = _run(f"""
 openEmailProfileModal(PROFILE);
+field('ep-from-email').value = 'nobody';
 ANSWER = refusal('From address must be a valid email address.', 400, undefined);
 await {action}();
 out.other = state();
@@ -131,6 +135,7 @@ out.empty = state().result;
 def test_typing_a_password_or_opening_the_form_again_takes_the_sentence_away():
     out = _run(f"""
 openEmailProfileModal(PROFILE);
+field('ep-server').value = 'elsewhere.example';
 ANSWER = refusal({json.dumps(SENTENCE)}, 400, 'smtp_password_required');
 await saveEmailProfile();
 field('ep-password').value = 'the-relay-password';

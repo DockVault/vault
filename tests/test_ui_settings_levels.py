@@ -26,13 +26,19 @@ import uuid
 import pytest
 from playwright.sync_api import Page, expect
 
-from _settings_ui import SWITCH, close_drawer, is_phone, leave_settings, open_drawer, open_settings_page
+from _settings_ui import (SWITCH, change_something, close_drawer, is_phone, leave_settings, open_drawer,
+                          open_settings_page, settings_put_back)
 
 pytestmark = pytest.mark.ui
 
 WIDE = {"width": 1440, "height": 900}
 PHONE = {"width": 390, "height": 844}
 ALL_ADVANCED = "Every setting on this page is advanced. Turn on Advanced to see them."
+
+
+@pytest.fixture(autouse=True)
+def _copyright_holder_put_back(admin):
+    yield from settings_put_back(admin, copyright_holder="")
 
 
 @pytest.fixture
@@ -412,11 +418,13 @@ def test_save_all_keeps_the_values_of_settings_it_hides(page: Page, levels_admin
         page.wait_for_function("m => document.getElementById('setting-app-description').value === m", arg=marker,
                                timeout=15000)
         expect(_setting(page, "app_description")).to_be_hidden()
+        changed = change_something(page)
         with page.expect_response(lambda r: r.url.rstrip("/").endswith("/settings") and r.request.method == "PUT") \
                 as response:
             page.click("#save-all-settings-btn")
         assert response.value.ok, response.value.status
-        assert admin.get("/settings").json().get("app_description") == marker
+        now = admin.get("/settings").json()
+        assert (now.get("copyright_holder"), now.get("app_description")) == (changed, marker)
     finally:
         admin.put("/settings", json={"app_description": before})
 
