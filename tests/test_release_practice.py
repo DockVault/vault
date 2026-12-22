@@ -38,10 +38,11 @@ def _step(job, name):
 # --- which jobs run ---------------------------------------------------------------------------------------------
 
 
-def _runs(event, outcomes=None):
+def _runs(event, outcomes=None, npm_packages=""):
     """The jobs that run for an event, each job's `if` worked out as GitHub does it. `outcomes` gives the jobs that
     end otherwise than well. success() is false when any job before this one, however far back, did not end well,
-    a skipped one included; an `if` that names no status function has success() added to it."""
+    a skipped one included; an `if` that names no status function has success() added to it. `npm_packages` is the
+    repository variable of that name, nothing when it is not set."""
     results, ran = {}, []
 
     def before(name):
@@ -55,7 +56,8 @@ def _runs(event, outcomes=None):
             said = f"success() && ({said})"
         ends = {n: results[n] for n in before(name)}
         python = re.sub(r"needs\.([\w-]+)\.result", lambda m: repr(ends[m[1]]), said)
-        python = (python.replace("github.event_name", repr(event)).replace("&&", " and ").replace("||", " or ")
+        python = (python.replace("github.event_name", repr(event)).replace("vars.NPM_PACKAGES", repr(npm_packages))
+                  .replace("&&", " and ").replace("||", " or ")
                   .replace("!cancelled()", repr("cancelled" not in ends.values()))
                   .replace("success()", repr(all(e == "success" for e in ends.values()))))
         assert "!" not in python.replace("!=", ""), said
@@ -70,6 +72,21 @@ def _runs(event, outcomes=None):
 def test_a_tag_runs_the_release_and_a_run_by_hand_only_the_practice():
     assert _runs("push") == ["validate", "tests", "setup", "build", "sign-web-files", "publish"]
     assert _runs("workflow_dispatch") == ["validate", "build", "practice"]
+
+
+@pytest.mark.parametrize("variable, by_tag, by_hand", [
+    ("", [], []), ("off", [], []), ("true", [], []), ("build", ["packages"], ["packages"]),
+    ("publish", ["packages", "publish-packages"], ["packages"])])
+def test_the_npm_packages_run_as_their_variable_says_and_beside_the_release(variable, by_tag, by_hand):
+    ours = {"packages", "publish-packages"}
+    for event, expected in (("push", by_tag), ("workflow_dispatch", by_hand)):
+        ran = _runs(event, npm_packages=variable)
+        assert [name for name in ran if name in ours] == expected
+        assert [name for name in ran if name not in ours] == _runs(event)
+    # A package that does not build stops nothing but itself, and one goes out only with a finished release.
+    failed = _runs("push", {"packages": "failure"}, variable)
+    assert "publish" in failed and "publish-packages" not in failed
+    assert "publish-packages" not in _runs("push", {"publish": "failure"}, variable)
 
 
 @pytest.mark.parametrize("failing", ["validate", "tests", "setup", "build", "sign-web-files"])

@@ -536,6 +536,8 @@ jobs:
     if: ${{ github.event_name == 'push' && success() }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    outputs:
+      make_latest: ${{ steps.auth_gate.outputs.make_latest }}
     permissions:
       contents: write
       packages: write
@@ -862,6 +864,133 @@ jobs:
             dockvault-${{ needs.validate.outputs.tag }}-webfiles.json.sig
             dockvault-verify-status.json
             dockvault-verify-status.json.sig
+
+  # The two npm packages for apps (docs/design/shared-packages.md). Off until the repository variable
+  # NPM_PACKAGES says `build` or `publish`. Neither job is one the vault's own release waits for: a
+  # package that does not build never holds back an image.
+  packages:
+    name: Build and test the npm packages
+    needs: validate
+    if: ${{ vars.NPM_PACKAGES == 'build' || vars.NPM_PACKAGES == 'publish' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.validate.outputs.sha }}
+          persist-credentials: false
+
+      - name: Verify the packages' checkout
+        env:
+          EXPECTED_SHA: ${{ needs.validate.outputs.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+
+      # The API's types are made from the app's own routes, which loads the app; the tests need Python too.
+      - name: Set up Python 3.14
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      # The oldest Node the packages support is the one they are tested on.
+      - name: Set up Node 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+
+      - name: Install the locked tools
+        run: |
+          python -m pip install -r tests/requirements-test.lock
+          python -m pip install --force-reinstall --require-hashes -r requirements.lock
+          python -m playwright install chromium
+          npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Build both and check their types
+        run: |
+          npm run build
+          npm run typecheck
+
+      - name: Test the built packages in Node and in Chromium
+        run: |
+          python packages/run_vectors.py packages/crypto/dist/index.js
+          python -m pytest tests/test_shared_packages.py tests/test_ui_shared_packages.py -rs \
+            --junitxml="$RUNNER_TEMP/packages.xml"
+          # A test that was skipped proved nothing.
+          python - "$RUNNER_TEMP/packages.xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          suite = ET.parse(sys.argv[1]).getroot().find("testsuite")
+          sys.exit(0 if int(suite.get("tests")) and not int(suite.get("skipped")) else "a test was skipped")
+          PY
+
+      - name: Pack what was tested
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/npm"
+          npm pack ./packages/crypto/dist ./packages/api/dist --ignore-scripts --pack-destination "$RUNNER_TEMP/npm"
+          test -s "$RUNNER_TEMP/npm/dockvault-crypto-${VERSION}.tgz"
+          test -s "$RUNNER_TEMP/npm/dockvault-api-${VERSION}.tgz"
+          (cd "$RUNNER_TEMP/npm" && sha256sum -- *.tgz) | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-packages
+          path: ${{ runner.temp }}/npm/*.tgz
+          if-no-files-found: error
+
+  # Stages the tested tarballs at npm, where a maintainer approves them. npm trusts this workflow by
+  # its file name (trusted publishing), so there is no npm token here to hold or to lose. One job for
+  # each package: npm takes a version once, and a re-run of failed jobs repeats only the one that failed.
+  publish-packages:
+    name: Stage the npm package ${{ matrix.package }}
+    needs: [validate, publish, packages]
+    if: ${{ github.event_name == 'push' && success() && vars.NPM_PACKAGES == 'publish' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [crypto, api]
+
+    steps:
+      # Staging and trusted publishing need the npm that comes with Node 24.
+      - name: Set up Node 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+
+      - name: Fetch the tested packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-packages
+          path: ${{ runner.temp }}/npm
+
+      # The npm tag follows the image's: `latest` only for the highest version there is.
+      - name: Stage the package
+        env:
+          PACKAGE: ${{ matrix.package }}
+          VERSION: ${{ needs.validate.outputs.version }}
+          IS_LATEST: ${{ needs.publish.outputs.make_latest }}
+        run: |
+          set -euo pipefail
+          case "$IS_LATEST" in
+            true) tag=latest ;;
+            false) tag="release-${VERSION%.*}" ;;
+            *) echo "::error::the release did not say whether it is the latest"; exit 1 ;;
+          esac
+          npm stage publish "$RUNNER_TEMP/npm/dockvault-${PACKAGE}-${VERSION}.tgz" --ignore-scripts --tag "$tag"
+          echo "@dockvault/${PACKAGE} ${VERSION} is staged under ${tag}: approve it at npm." >> "$GITHUB_STEP_SUMMARY"
 
   # A practice run's last job: what `sign-web-files` and `publish` do, with their own steps, as far as it
   # can be done without the key and without publishing. It names no environment and reads no secret, its

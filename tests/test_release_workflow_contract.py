@@ -208,9 +208,9 @@ def test_default_permissions_are_read_only_and_only_publish_can_write():
     assert "packages: write" not in before_publish
     assert "contents: write" in publish
     assert "packages: write" in publish
-    # validate, build, sign-web-files, publish and practice, none keeping its token in the checkout
-    assert _WORKFLOW.count("actions/checkout@") == 5
-    assert _WORKFLOW.count("persist-credentials: false") == 5
+    # validate, build, sign-web-files, publish, packages and practice, none keeping its token in the checkout
+    assert _WORKFLOW.count("actions/checkout@") == 6
+    assert _WORKFLOW.count("persist-credentials: false") == 6
 
 
 def test_publish_waits_for_both_same_commit_reusable_gates():
