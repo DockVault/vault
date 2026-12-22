@@ -821,6 +821,15 @@ def test_rounds_that_do_not_finish_are_told(page):
     assert ada.do("suspicious") is True, "a new round breaks off the one before"
 
 
+def test_rounds_that_begin_at_once_are_each_counted(page):
+    ada, ben = page.join("ada"), page.join("ben")
+    members = shown(ada, ben)
+    begun = page.do("together", steps=[{"do": "begin", "tab": "ada", "round": n, "people": members}
+                                       for n in (1, 2, 3, 4)])
+    assert all(begun)
+    assert ada.do("suspicious") is True
+
+
 # ---- What the file promises about itself ----------------------------------------------------------------------------
 
 def test_the_module_has_no_cryptography_and_no_way_out_of_its_own():

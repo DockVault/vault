@@ -255,7 +255,9 @@ const CallKeys = (() => {
             });
         }
 
-        /** The other one speaks first. 'new' comes with the pair secret and the answer; 'same' with the same answer. */
+        /** The other one speaks first. 'new' comes with the pair secret and the answer; 'same' with the same answer.
+         *  When both speak at once the page decides whose offer counts, and calls this only on the side whose own offer
+         *  does not: hearing theirs ends it. */
         offered(message) {
             return this.turns.take(async () => {
                 const half = this.halfOf(message);
@@ -486,6 +488,7 @@ const CallKeys = (() => {
             this.rounds = 0;
             this.unfinished = 0;
             this.now = null;
+            this.turns = new Turns();
         }
 
         /** Whether so many rounds in a row did not finish that somebody may be breaking them off until one suits them.
@@ -496,17 +499,19 @@ const CallKeys = (() => {
 
         /** A round begins, with everybody who holds a key as this page shows them: [{ person, shown, name }]. It gives
          *  a Check, or null for a malformed list, a round that was before, or more rounds than a call has. */
-        async begin(round, people) {
-            if (!isNumber(round) || round <= this.round || this.rounds >= ROUNDS_AT_MOST) return null;
-            if (this.now) this.now.stop();
-            this.round = round;
-            this.rounds += 1;
-            const list = await peopleHash(this.tab.primitives, people);
-            if (!list || people.length < 2 || !people.some(one => one.name === this.tab.name)) return null;
-            const check = new Check(this, round, list, people.map(one => one.name));
-            this.now = check;
-            await check.draw();
-            return check;
+        begin(round, people) {
+            return this.turns.take(async () => {
+                if (!isNumber(round) || round <= this.round || this.rounds >= ROUNDS_AT_MOST) return null;
+                if (this.now) this.now.stop();
+                this.round = round;
+                this.rounds += 1;
+                const list = await peopleHash(this.tab.primitives, people);
+                if (!list || people.length < 2 || !people.some(one => one.name === this.tab.name)) return null;
+                const check = new Check(this, round, list, people.map(one => one.name));
+                this.now = check;
+                await check.draw();
+                return check;
+            });
         }
     }
 
