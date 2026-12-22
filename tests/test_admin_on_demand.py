@@ -913,9 +913,31 @@ def test_the_commands_own_memory_counts_as_free(monkeypatch):
     from app.core import host_operator, memory_limit
     monkeypatch.setattr(memory_limit, "free_now", lambda: 100)
     monkeypatch.setattr(memory_limit, "own_use", lambda: 45)
+    monkeypatch.setattr(memory_limit, "for_the_vault", lambda: memory_limit.Reading(1 << 40, "a test"))
     assert host_operator._free_memory() == 145
     monkeypatch.setattr(memory_limit, "free_now", lambda: None)
     assert host_operator._free_memory() is None
+
+
+@pytest.mark.parametrize("run_sftp,mib,starts", [
+    ("true", 544, False), ("true", 565, False), ("true", 566, True), ("1", 544, False), ("false", 452, True),
+    (None, 452, True), ("false", 451, False)])
+def test_just_after_the_start_the_sftp_server_is_counted_before_it_has_taken_its_memory(monkeypatch, run_sftp, mib,
+                                                                                       starts):
+    """Opened in that moment in 512 and 544 MiB, the administration ended at the first sign-in to it. Mutations: what
+    is free now alone; the SFTP server counted where none runs: caught."""
+    from app.core import host_operator, memory_limit
+    if run_sftp is None:
+        monkeypatch.delenv("RUN_SFTP", raising=False)
+    else:
+        monkeypatch.setenv("RUN_SFTP", run_sftp)
+    monkeypatch.setattr(memory_limit, "for_the_vault", lambda: memory_limit.Reading(mib << 20, "a test"))
+    monkeypatch.setattr(memory_limit, "free_now", lambda: (mib - 204) << 20)       # the web server alone is up
+    monkeypatch.setattr(memory_limit, "own_use", lambda: 45 << 20)
+    now = [0.0]
+    refusal = host_operator._memory_problem(aod, lambda: now[0], lambda s: now.__setitem__(0, now[0] + s),
+                                            host_operator._free_memory)
+    assert (refusal is None) is starts
 
 
 def test_the_actions_answer_before_the_web_app_is_loaded(tmp_path):

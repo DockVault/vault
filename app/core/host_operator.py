@@ -255,6 +255,7 @@ after the answer.
 """
 import argparse
 import json
+import os
 import re
 import secrets
 import string
@@ -1112,10 +1113,17 @@ def _memory_problem(aod, clock, sleep, free):
 
 
 def _free_memory():
-    """What the vault can still take now. What this command itself uses it gives back as it ends, so that is free."""
-    from app.core import memory_limit
-    free = memory_limit.free_now()
-    return None if free is None else free + memory_limit.own_use()
+    """What the vault can still take now. What this command itself uses it gives back as it ends, so that is free. But
+    never more than its servers leave at rest: just after the start the SFTP server has not taken its memory yet, and
+    an administration that was opened then ended at the first sign-in to it."""
+    from app.core import hash_slots, memory_limit
+    free, limit = memory_limit.free_now(), memory_limit.for_the_vault().limit
+    if free is None or limit is None:
+        return None
+    # As the launcher reads it (run_combined.py); its own mark is not in the environment of a command in the container.
+    sftp = "on" if (os.environ.get("RUN_SFTP") or "").strip().lower() in ("1", "true", "yes", "on") else "off"
+    at_rest = hash_slots.at_rest({hash_slots.COMBINED_SFTP_ENV: sftp}, administration=False)
+    return max(0, min(free + memory_limit.own_use(), limit - at_rest))
 
 
 def _surface_answer(view, port) -> dict:
