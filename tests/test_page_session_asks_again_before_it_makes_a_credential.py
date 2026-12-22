@@ -1,5 +1,5 @@
-"""From the web app's page, registering a device and creating a temporary credential ask for the password again.
-Offline.
+"""From the web app's page, registering a device, creating a temporary credential and creating a log access token ask
+for the password again. Offline.
 
 The page's session is in a cookie no script can read, so a script that runs on the page cannot take the session away
 with it. A device's secret and a temporary credential sign in on their own, from anywhere, after the page has signed
@@ -8,7 +8,10 @@ gives the password again (and any second factor the account has enrolled) before
 
 - POST /devices, before a secret is generated;
 - POST /auth/temp-credentials, before the credential is created; where the step-up matrix already asked this person
-  for a second factor for the same request, nothing more is asked.
+  for a second factor for the same request, nothing more is asked;
+- POST /settings/logs, before a token is made: it reads the server's log from anywhere until it is disabled.
+
+A device registered or restored is told to the account's owner as well, whoever asked.
 
 A client that signed in itself and sends its token in an Authorization header is not asked: it holds what signs in
 already. A temporary credential's session is not asked either: it cannot give the account's password, and its own
@@ -48,8 +51,9 @@ pytestmark = pytest.mark.unit
 
 DEVICE = "account.device.register_from_page"
 CREDENTIAL = "account.temp_credential.create_from_page"
+LOG_TOKEN = "admin.log_token.create_from_page"
 SSH_KEY = "account.ssh_key.add"                    # asked of every session, the page's and a script's alike
-every_action = pytest.mark.parametrize("action", [DEVICE, CREDENTIAL, SSH_KEY])
+every_action = pytest.mark.parametrize("action", [DEVICE, CREDENTIAL, LOG_TOKEN, SSH_KEY])
 
 
 def _token():
@@ -163,14 +167,16 @@ def test_the_matrix_is_not_read_for_a_script(monkeypatch, asked):
 # --------------------------------------------------------------------------- the two step-ups
 
 @pytest.mark.parametrize("action, guard", [(DEVICE, "_page_device_step_up"),
-                                           (CREDENTIAL, "_page_temp_credential_step_up")])
+                                           (CREDENTIAL, "_page_temp_credential_step_up"),
+                                           (LOG_TOKEN, "_page_log_token_step_up")])
 def test_each_is_a_fixed_step_up_that_asks_for_the_password_every_time(action, guard):
     """No toggle of the matrix switches either off, and a route guards each (the boot contract's check)."""
     assert acts.fixed_policy(action) == pol.POLICY_PASSWORD_WHERE_POSSIBLE
     assert action not in acts.ACTION_KEYS
     assert action in fixed_step_up.GUARDED
     assert getattr(api, guard).action == action
-    assert {acts.PAGE_DEVICE_REGISTER, acts.PAGE_TEMP_CREDENTIAL} == {DEVICE, CREDENTIAL}
+    assert {acts.PAGE_DEVICE_REGISTER, acts.PAGE_TEMP_CREDENTIAL, acts.PAGE_LOG_TOKEN} == {
+        DEVICE, CREDENTIAL, LOG_TOKEN}
 
 
 @pytest.mark.parametrize("enrolled, passkey, possible, wants", [
@@ -266,6 +272,45 @@ def test_a_label_the_route_refuses_is_refused_before_the_password_is_asked(devic
         run_coroutine(api.register_device_endpoint(
             body=api.DeviceRegisterRequest(label="ann"), current_user=_person(), db=None, request=_from_the_page()))
     assert refused.value.status_code == 400
+    assert seen == []
+
+
+@pytest.fixture
+def log_token_route(monkeypatch):
+    from app.core import run_admins
+    from app.services import log_pull
+    seen = []
+    monkeypatch.setattr(api, "_page_log_token_step_up", _refusing(seen, LOG_TOKEN))
+    monkeypatch.setattr(run_admins, "is_one", lambda user: False)
+
+    def minted():
+        raise _Made()
+
+    monkeypatch.setattr(log_pull, "mint_token", minted)
+
+    def create(request, name="siem"):
+        return run_coroutine(api.create_log_token(payload={"name": name, "scope": ["web"]}, request=request,
+                                                  current_user=_person(), db=SimpleNamespace()))
+
+    return seen, create
+
+
+def test_a_log_access_token_from_the_page_asks_before_one_is_made(log_token_route):
+    """Mutation: the step-up left out: caught."""
+    seen, create = log_token_route
+    with pytest.raises(HTTPException) as refused:
+        create(_from_the_page())
+    assert refused.value.status_code == 403 and refused.value.detail["action"] == LOG_TOKEN
+    assert seen == [LOG_TOKEN]
+    with pytest.raises(HTTPException) as nameless:
+        create(_from_the_page(), name="")
+    assert nameless.value.status_code == 400 and seen == [LOG_TOKEN], "a request that is refused anyway asks nothing"
+
+
+def test_a_log_access_token_with_a_token_of_ones_own_is_not_asked(log_token_route):
+    seen, create = log_token_route
+    with pytest.raises(_Made):
+        create(_from_a_script())
     assert seen == []
 
 
@@ -419,7 +464,8 @@ def _check(action, db, user, request):  # noqa: F811
     """The check the action's route makes."""
     if action == SSH_KEY:
         return api._own_ssh_key_step_up(db, user, request)
-    guard = {DEVICE: api._page_device_step_up, CREDENTIAL: api._page_temp_credential_step_up}[action]
+    guard = {DEVICE: api._page_device_step_up, CREDENTIAL: api._page_temp_credential_step_up,
+             LOG_TOKEN: api._page_log_token_step_up}[action]
     return api._page_step_up(guard, db, user, request)
 
 

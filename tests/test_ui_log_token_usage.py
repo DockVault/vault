@@ -9,6 +9,7 @@ from playwright.sync_api import Page, expect
 
 from conftest import skip_for_older_deployment
 from _settings_ui import show_advanced
+from _sf_helpers import confirm_with_the_password
 
 pytestmark = pytest.mark.ui
 
@@ -36,6 +37,8 @@ def test_log_token_reveal_shows_usage_curl(page: Page, admin_creds, admin):
     page.fill("#log-token-name", "usage-doc-test")
     # the component scope checkboxes default to checked; mint the token
     page.click("#log-token-create-btn")
+    # The token reads the log from anywhere: the page is asked for the password first.
+    confirm_with_the_password(page, admin_creds["username"], admin_creds["password"])
     reveal = page.locator("#log-token-reveal")
     expect(reveal).to_be_visible(timeout=8000)
     curl = reveal.locator("code", has_text="curl -H").first

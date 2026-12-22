@@ -9,6 +9,7 @@ from playwright.sync_api import Page, expect
 
 from conftest import skip_for_older_deployment
 from _settings_ui import show_advanced
+from _sf_helpers import confirm_with_the_password
 
 
 def _endpoint_present(admin):
@@ -57,6 +58,8 @@ def test_log_access_tab_generate_and_disable(page: Page, admin_creds, admin):
     page.fill("#log-token-name", unique_name)
     # scope checkboxes default checked (web/sftp) — leave as-is
     page.click("#log-token-create-btn")
+    # The token reads the log from anywhere: the page is asked for the password first.
+    confirm_with_the_password(page, admin_creds["username"], admin_creds["password"])
 
     # the plaintext is revealed exactly once
     reveal = page.locator("#log-token-value")
@@ -188,6 +191,8 @@ def test_log_gating_ceiling_on_component_hint_and_reveal_warning(page: Page, adm
         name = "logtok-" + page.evaluate("() => String(Date.now())")
         page.fill("#log-token-name", name)
         page.click("#log-token-create-btn")
+        # The token reads the log from anywhere: the page is asked for the password first.
+        confirm_with_the_password(page, admin_creds["username"], admin_creds["password"])
         reveal = page.locator("#log-token-reveal")
         expect(reveal.locator("#log-token-value")).to_be_visible(timeout=10000)
         expect(reveal).to_contain_text("not enabled")

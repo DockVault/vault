@@ -65,6 +65,7 @@ AUTHENTICATOR_CHANGE = "account.authenticator.change"
 OWN_SSH_KEY_ADD = "account.ssh_key.add"
 PAGE_DEVICE_REGISTER = "account.device.register_from_page"
 PAGE_TEMP_CREDENTIAL = "account.temp_credential.create_from_page"
+PAGE_LOG_TOKEN = "admin.log_token.create_from_page"
 FIXED_STEP_UP_ACTIONS: dict = {
     # A zero-knowledge vault owner's key reset (app/api/ecc_router.py, rekey_vault): whenever the owner has a
     # second factor enrolled, the reset needs it; an account without one is not asked.
@@ -145,6 +146,9 @@ FIXED_STEP_UP_ACTIONS: dict = {
     # (second_factor_policy.POLICY_PASSWORD_WHERE_POSSIBLE).
     PAGE_DEVICE_REGISTER: ("Register or restore a device from the web app", "password_where_possible"),
     PAGE_TEMP_CREDENTIAL: ("Create a temporary credential in the web app", "password_where_possible"),
+    # A log-pull token (POST /settings/logs) from the page, for the same reason: it reads the server's log from
+    # anywhere until somebody disables it.
+    PAGE_LOG_TOKEN: ("Create a log access token in the web app", "password_where_possible"),
 }
 
 # The steps of compliance access (app/api/compliance_router.py), each under the compliance policy: the password

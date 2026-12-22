@@ -5648,10 +5648,10 @@ def _a_page_session(request) -> bool:
 
 def _page_step_up(check, db, user, request, *, unless_asked_for: Optional[str] = None) -> None:
     """Ask for the fixed step-up `check` (a fixed_step_up.guard) when the request's session is the web app's page's
-    (second_factor_actions.PAGE_DEVICE_REGISTER, PAGE_TEMP_CREDENTIAL). A temporary credential's session is not
-    asked: it cannot give the account's password, and its own scope decides what it may make. Where the matrix
-    already asked this person for a second factor for the same request (`unless_asked_for`, an action of the
-    matrix), nothing more is asked: one request carries one receipt."""
+    (second_factor_actions.PAGE_DEVICE_REGISTER, PAGE_TEMP_CREDENTIAL, PAGE_LOG_TOKEN). A temporary credential's
+    session is not asked: it cannot give the account's password, and its own scope decides what it may make. Where the
+    matrix already asked this person for a second factor for the same request (`unless_asked_for`, an action of
+    the matrix), nothing more is asked: one request carries one receipt."""
     if getattr(user, "_is_temp_session", False) or not _a_page_session(request):
         return
     if unless_asked_for:
@@ -5720,9 +5720,11 @@ from app.core.second_factor_actions import AUTHENTICATOR_CHANGE as _AUTHENTICATO
 _session_limits_step_up = _fixed_step_up.guard("admin.session_limits.write")
 # Registering or restoring a device, and creating a temporary credential, from the web app's page (_page_step_up).
 from app.core.second_factor_actions import PAGE_DEVICE_REGISTER as _PAGE_DEVICE_REGISTER  # noqa: E402
+from app.core.second_factor_actions import PAGE_LOG_TOKEN as _PAGE_LOG_TOKEN  # noqa: E402
 from app.core.second_factor_actions import PAGE_TEMP_CREDENTIAL as _PAGE_TEMP_CREDENTIAL  # noqa: E402
 _page_device_step_up = _fixed_step_up.guard(_PAGE_DEVICE_REGISTER)
 _page_temp_credential_step_up = _fixed_step_up.guard(_PAGE_TEMP_CREDENTIAL)
+_page_log_token_step_up = _fixed_step_up.guard(_PAGE_LOG_TOKEN)
 
 
 def _changes_second_factor_policy(stored: dict, payload: dict) -> bool:
@@ -6421,7 +6423,8 @@ async def create_log_token(
 ):
     """Mint a log-pull token. Returns the plaintext EXACTLY ONCE (only the hash is stored). The
     audit row records the name/scope/prefix — NEVER the plaintext. Never for a temporary administrator: a token
-    outlives its run (app/core/run_admins.py)."""
+    outlives its run (app/core/run_admins.py). From the web app's page it takes the password again (_page_step_up),
+    as the other credentials that go on signing in after the page has signed out."""
     from app.core import run_admins
     from app.core.models import LogPullToken
     run_admins.refuse_log_token(current_user)
@@ -6431,6 +6434,7 @@ async def create_log_token(
         raise HTTPException(status_code=400, detail="a token name (1-100 chars) is required")
     if not scope:
         raise HTTPException(status_code=400, detail="scope must include at least one known component")
+    _page_step_up(_page_log_token_step_up, db, current_user, request)
     plaintext, prefix = log_pull.mint_token()
     tok = LogPullToken(name=name, token_prefix=prefix, token_hash=_hash_log_token(plaintext),
                        scope=scope, created_by=current_user.id)
