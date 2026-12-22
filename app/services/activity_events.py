@@ -94,7 +94,7 @@ def build_events_query(q, AuditLog, *, categories: Sequence[str] = (), channels:
                        no_account: bool = False, vault_id: Optional[str] = None,
                        start: Optional[datetime] = None, end: Optional[datetime] = None,
                        case_id=None, case_vaults: Sequence[str] = (), hidden_cases=None,
-                       words_kept: bool = False):
+                       words_kept: bool = False, own_refusals: Optional[str] = None):
     """Apply the Events filters to a query over AuditLog. Unknown choices are ignored, never errors. A case
     selected (``case_id``, with ``case_vaults`` its vaults' ids, app/services/activity_case.py) keeps its own rows
     and the events on its vaults.
@@ -105,8 +105,11 @@ def build_events_query(q, AuditLog, *, categories: Sequence[str] = (), channels:
 
     ``words_kept``: whoever asks is not shown what people named their devices (app/core/run_admins.py details_shown),
     so the searched text is not looked for in the details of such a row: a search would tell the name letter by
-    letter."""
-    from sqlalchemy import String, and_, case, cast, false, literal, or_, select
+    letter.
+
+    ``own_refusals`` is the auditor whose own refused requests for a case are shown as they were answered
+    (cases.own_refusals): a searched text is looked for in what those rows show of their details."""
+    from sqlalchemy import String, and_, case, cast, false, literal, not_, or_, select
 
     # The searched text is left to its own condition below, which matches the words a hidden row shows.
     if hidden_cases and reads_hidden(dict(
@@ -201,6 +204,11 @@ def build_events_query(q, AuditLog, *, categories: Sequence[str] = (), channels:
         if words_kept:
             from app.core.run_admins import NAMED_BY_PEOPLE
             in_details = and_(AuditLog.action.notin_(tuple(NAMED_BY_PEOPLE)), in_details)
+        if own_refusals:
+            from app.core.case_rows import answered_text, refusals_of
+            own = refusals_of(AuditLog, own_refusals)
+            in_details = or_(and_(not_(own), in_details),
+                             and_(own, answered_text(AuditLog).ilike(like, escape="\\")))
         found = or_(
             AuditLog.action.in_(labelled) if labelled else false(),
             AuditLog.action.ilike(like, escape="\\"),
@@ -260,7 +268,7 @@ def is_empty_filter(value) -> bool:
 # row is of this category (app/core/audit_catalog.py), so the counts by category stay as they are.
 HIDDEN_LABEL = "Compliance event"
 HIDDEN_CATEGORY = "compliance"
-SHOWN_OF_HIDDEN = frozenset({"categories", "start", "end", "ids", "hidden_cases", "words_kept"})
+SHOWN_OF_HIDDEN = frozenset({"categories", "start", "end", "ids", "hidden_cases", "words_kept", "own_refusals"})
 
 
 def reads_hidden(filters: dict) -> bool:
@@ -280,7 +288,7 @@ def aggregate_countable(filters: dict) -> bool:
     if not is_empty_filter(filters.get("hidden_cases")) and reads_hidden(filters):
         return False
     return all(key in AGGREGATE_FILTERS for key, value in filters.items()
-               if key not in ("hidden_cases", "words_kept") and not is_empty_filter(value))
+               if key not in ("hidden_cases", "words_kept", "own_refusals") and not is_empty_filter(value))
 
 
 def aggregate_match(categories: Sequence[str] = (), channels: Sequence[str] = (), statuses: Sequence[str] = (),
@@ -575,17 +583,32 @@ def hidden_among(db, viewer, rows):
     return hidden_from(db, viewer)
 
 
-def withhold(db, viewer, rows, events: List[dict], known=None, words_kept: Optional[bool] = None) -> List[dict]:
+def _as_answered(event: dict) -> dict:
+    """``event``, a refused request for a case, for the auditor who asked: the reason the answer gave, and nothing
+    beside the id they sent. A name, or why none is shown, would say whether there is such a vault or file."""
+    from app.core.case_rows import as_answered
+    return {**event, "details": as_answered(event["details"]), "names": {}, "recorded_names": None}
+
+
+def withhold(db, viewer, rows, events: List[dict], known=None, words_kept: Optional[bool] = None,
+             own_refusals: Optional[str] = None) -> List[dict]:
     """``events``, the views of ``rows`` with the names ``viewer`` may read, with hidden_view in the place of each
-    row about a case they may not see. Looked up after the rows were read, so a case begun meanwhile counts.
-    ``known`` is what is already known to be hidden from them: an export looks once while it answers the request, and
-    streams after it. What people named their devices is left out for a temporary administrator of a personal deployment
-    (app/core/run_admins.py details_shown); ``words_kept``: whether it is, where that was asked before the stream
-    began."""
+    row about a case they may not see, and an auditor's own refused requests as they were answered. Looked up after
+    the rows were read, so a case begun meanwhile counts. ``known`` is what is already known to be hidden from them: an
+    export looks once while it answers the request, and streams after it. What people named their devices is left out
+    for a temporary administrator of a personal deployment (app/core/run_admins.py details_shown). ``words_kept``:
+    whether it is, and ``own_refusals``: whose refused requests are shown so ("" for nobody's), where that was asked
+    before the stream began."""
     from app.core import run_admins
     if run_admins.kept_from_people(viewer) if words_kept is None else words_kept:
         for event in events:
             event["details"] = run_admins.without_names(event["action"], event["details"])
+    if own_refusals is None:
+        from app.core.cases import own_refusals as whose
+        own_refusals = whose(viewer)
+    if own_refusals:
+        from app.core.case_rows import is_refusal_of
+        events = [_as_answered(event) if is_refusal_of(r, own_refusals) else event for r, event in zip(rows, events)]
     hidden = [h for h in (hidden_among(db, viewer, rows), known) if h]
     if not hidden:
         return events

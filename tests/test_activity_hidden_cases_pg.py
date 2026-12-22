@@ -5,7 +5,8 @@ tests/test_activity_hidden_cases.py).
 The band counts the rows about the case in its total, its categories and its chart as everybody's does, and in
 nothing else: not that one failed, nor that one had no account, and it names neither the people nor the addresses of
 those rows among the most active; a filter that reads what is not shown leaves them out of every block, as it leaves
-them out of the list. Two of these rows have no case and are found by the vault they name.
+them out of the list. Two of these rows have no case and are found by the vault they name. An auditor's own refused
+requests for a case are counted, and searched, as they were answered.
 
 A throwaway container of its own, removed by its name. Run: `pytest tests/test_activity_hidden_cases_pg.py`.
 """
@@ -189,3 +190,40 @@ def test_a_filter_counts_in_the_band_what_the_list_shows(log, reader, filters, o
         assert all(e["withheld"] and e["label"] == "Compliance event" for e in listed["events"])
     else:
         assert not {e["id"] for e in listed["events"]} & log.ids
+
+
+def test_an_auditors_own_refused_requests_are_searched_as_they_were_answered(log):
+    """otto asked for the case about him, for another auditor's, and for one that is not there; uma for a file outside
+    her case. (The search compares the text PostgreSQL makes of the details.)"""
+    db = log.db
+
+    def refused(by, reason, of=None, number="C-2026-0002"):
+        entry = AuditLogger(db).build_row(
+            action="case_access_refused", status="failure", user=by, resource_type="file",
+            resource_id=str(uuid.uuid4()), details={"reason": reason, **({"case_number": number} if number else {})})
+        entry.case_id = of
+        db.add(entry)
+        db.commit()
+        return entry
+    ottos = [refused(log.otto, "not_your_case", log.case.id, log.case.number), refused(log.otto, "not_your_case"),
+             refused(log.otto, "no_case", number=None)]
+    umas = refused(log.uma, "out_of_scope", log.case.id, log.case.number)
+    try:
+        db.expire_all()
+        own = {str(r.id) for r in ottos}
+        for asked, by_otto, by_ada in (("no_case", own, {str(ottos[2].id)}), ("not_your_case", set(), None),
+                                       ("C-2026-000", set(), None), ('"reason": "no', own, None)):
+            summary._cache.clear()
+            listed = events(db, log.otto, q=asked, limit=200)
+            assert {e["id"] for e in listed["events"]} & own == by_otto, asked
+            assert band(log, log.otto, q=asked)["total"] == listed["total"], asked
+            if by_ada is not None:
+                assert {e["id"] for e in events(db, log.ada, q=asked, limit=200)["events"]} == by_ada
+        for asked, found in (("out_of_scope", False), ("no_such_file", True), (log.case.number, True)):
+            assert (str(umas.id) in {e["id"] for e in events(db, log.uma, q=asked, limit=200)["events"]}) == found
+        details = {e["id"]: e["details"] for e in events(db, log.otto, limit=200)["events"]}
+        assert [details[i] for i in own] == [{"reason": "no_case"}] * 3
+    finally:
+        for entry in (*ottos, umas):
+            db.delete(entry)
+        db.commit()

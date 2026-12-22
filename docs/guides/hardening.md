@@ -477,15 +477,16 @@ hold also tells the owner). The purpose "Regulator or authority request" does no
   event of that case says only "Compliance event" and its time: no case number, person, details or address, and no
   filter or search finds more (0.41.0; before, they read these rows whole). The same goes for the events about a
   vault or a chat of the case that are recorded without its number: what its hold kept and what was deleted when the
-  hold had ended, and a name an auditor revealed there. An auditor still reads what they revealed themselves. The
-  summary above the list counts all of these in the total, the category and the chart only, and says of none whether
-  it failed. The number of events is the same for everyone who reads the page, so a person who counts them can tell
-  that some case about them exists, even one not yet approved. The screen of an administrator or an auditor the case
-  does not concern shows the rows whole, and so does the database. Outside Activity the same rule holds for such an
-  administrator (0.41.0): the analysis of a person's actions (`GET /api/security/user-activity`) leaves the case's
-  events out, the security alert about an email to a vault's owner that could not be sent names no case to anybody, and
-  no line of the container's log says which case it is about. These kinds of event belong to no case and stay as
-  they are, for every reader of the page:
+  hold had ended, and a name an auditor revealed there. An auditor still reads what they revealed themselves, and
+  their own refused requests as they were answered: in the same words for a case that is not there and for another
+  auditor's, whether or not it is about them. The summary above the list counts all of these in the total, the
+  category and the chart only, and says of none whether it failed. The number of events is the same for everyone who
+  reads the page, so a person who counts them can tell that some case about them exists, even one not yet approved.
+  The screen of an administrator or an auditor the case does not concern shows the rows whole, and so does the
+  database. Outside Activity the same rule holds for such an administrator (0.41.0): the analysis of a person's
+  actions (`GET /api/security/user-activity`) leaves the case's events out, the security alert about an email to a
+  vault's owner that could not be sent names no case to anybody, and no line of the container's log says which case it
+  is about. These kinds of event belong to no case and stay as they are, for every reader of the page:
   - an auditor's look at the vault picker, with the id of the account whose vaults were listed;
   - a right given to or taken from an auditor;
   - a step that was refused before there was a case, such as a request for a case, for a hold or for a revealed name;

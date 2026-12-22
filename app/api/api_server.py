@@ -3613,12 +3613,13 @@ def _case_filters(selection) -> dict:
 
 def _hidden_cases(db, viewer) -> dict:
     """The Events filters that keep ``viewer``'s own from reading what they are not shown: rows about a case that
-    concerns them, though an administrator or an auditor (cases.hidden_from), and what people named their devices, for
-    a temporary administrator of a personal deployment (run_admins.details_shown). Empty for nearly everybody."""
+    concerns them, though an administrator or an auditor (cases.hidden_from), what an auditor's own refused requests
+    hold beyond the answer (cases.own_refusals), and what people named their devices, for a temporary administrator of
+    a personal deployment (run_admins.details_shown). Empty for nearly everybody."""
     from app.core import run_admins
-    from app.core.cases import hidden_from
-    hidden = hidden_from(db, viewer)
-    return {**({"hidden_cases": hidden} if hidden else {}),
+    from app.core.cases import hidden_from, own_refusals
+    hidden, own = hidden_from(db, viewer), own_refusals(viewer)
+    return {**({"hidden_cases": hidden} if hidden else {}), **({"own_refusals": own} if own else {}),
             **({"words_kept": True} if run_admins.kept_from_people(viewer) else {})}
 
 
@@ -4087,7 +4088,7 @@ def activity_export(
             view["recorded_names"] = recorded
         # Asked before the stream began: the viewer's account can be gone while it runs.
         return ev.withhold(s, viewer, got, views, known=filters.get("hidden_cases"),
-                           words_kept=filters.get("words_kept", False))
+                           words_kept=filters.get("words_kept", False), own_refusals=filters.get("own_refusals", ""))
 
     def from_search(after):
         got = ev.export_page(src.db.query(src.entity), src.entity, filters, after).all()

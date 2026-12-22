@@ -32,8 +32,9 @@ and shared by everyone who asks for the same range and filters: they are the sam
 administrator, since they name nothing that depends on who is looking. The one exception is an administrator
 or an auditor whom a compliance case concerns (`hidden_cases`, a filter like the others): the rows about the case count
 in their total, their categories and their chart as in everyone's, and in nothing else. Whether one of them failed or
-had no account is not said, and they name nobody and no address among the most active. The "now" figures are never
-kept.
+had no account is not said, and they name nobody and no address among the most active. An auditor's counts are kept for
+that auditor alone (`own_refusals`): a search looks in what their own refused requests for a case show them. The "now"
+figures are never kept.
 """
 import bisect
 import threading

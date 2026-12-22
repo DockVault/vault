@@ -8,8 +8,9 @@ person's own list leaves it out. So does a row that has no case and is about a v
 hold kept and its purge, and a name revealed (app/core/case_rows.py). The number of rows stays what another
 administrator counts. An auditor the case
 concerns read all of it until 0.41.0, in the list and the export they reach. An administrator the case does not
-concern, its auditor and an auditor it does not concern read what they always did. The look-up is one for a page of
-rows, however many it has. test_activity_hidden_cases_pg.py counts the summary band on PostgreSQL.
+concern, its auditor and an auditor it does not concern read what they always did, but for one thing: an auditor's own
+refused requests for a case, which say what the answer said (app/core/case_rows.py: as_answered). The look-up is one
+for a page of rows, however many it has. test_activity_hidden_cases_pg.py counts the summary band on PostgreSQL.
 """
 # ruff: noqa: F811 -- the fixtures of _case_access_helpers are imported by name and used as parameters
 import inspect
@@ -27,14 +28,15 @@ from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
 
-from _case_access_helpers import TEXT, db, people, quiet, settings  # noqa: E402,F401
+from _case_access_helpers import TEXT, db, people, quiet, settings, storage  # noqa: E402,F401
 from _case_access_helpers import case as _case  # noqa: E402
 from _case_access_helpers import user as _user  # noqa: E402
 from _case_access_helpers import vault as _vault  # noqa: E402
 from _case_access_helpers import vaults as _vaults  # noqa: E402
 from app.api import api_server as api  # noqa: E402
 from app.api import compliance_router, dashboard_api, user_management_api  # noqa: E402
-from app.core import audit_catalog, case_eligibility, case_rows, cases  # noqa: E402
+from app.core import (audit_catalog, case_access, case_eligibility, case_rows, cases,  # noqa: E402
+                      endpoint_permissions)
 from app.core import models as m  # noqa: E402
 from app.services import activity_events as ev  # noqa: E402
 from app.services import activity_summary as summary  # noqa: E402
@@ -584,6 +586,149 @@ def test_the_other_lists_say_no_more_of_them(db, people, log, about, monkeypatch
     assert mine.count("held_file_kept") == 1 and "file_deleted" in mine, "the one that is about no case"
 
 
+# --------------------------------------------------------------------------- an auditor's own refused requests
+
+def _asks(db, who, case_id, **kw):
+    """``who`` asks to read a case and is refused; the row, recorded as the routes do (compliance_router.py)."""
+    with pytest.raises(case_access.Refused) as refused:
+        case_access.case_for(db, case_id, who)
+    before = {row[0] for row in db.query(m.AuditLog.id)}
+    case_access.record_refused(db, case_id, who, refused.value, **kw)
+    (row,) = [r for r in db.query(m.AuditLog).filter_by(action=case_rows.REFUSED) if r.id not in before]
+    return row
+
+
+@pytest.fixture
+def refused(db, people, log, storage):
+    """mallory, an auditor, asked for three cases: one about her, another auditor's, and one that is not there; for a
+    file that is there in the first two, and for one that is not in the last; and once more for each with a temporary
+    credential. bob, an administrator, asked for the second too, and so did for the first two somebody whose account
+    is gone; and somebody without an account is in the log."""
+    from _case_access_helpers import file
+    db.add(m.ComplianceCasePerson(case_id=log.case.id, user_id=people.mallory.id, why="named"))
+    db.commit()
+    other = _case(db, people, _vaults(people.v1))
+    there = file(db, storage, people.v1)
+    asked = [(log.case.id, there.id), (other.id, there.id), (uuid.uuid4(), uuid.uuid4())]
+    rows = [_asks(db, people.mallory, c, resource_type="file", resource_id=f) for c, f in asked]
+    people.mallory._is_temp_session = True
+    temporary = [_asks(db, people.mallory, c, resource_type="file", resource_id=f) for c, f in asked]
+    people.mallory._is_temp_session = False
+    db.add(AuditLogger(db).build_row(action="login_failure", status="failure", user=None, username="nobody",
+                                     details={"reason": "not_your_case"}))
+    gone = [AuditLogger(db).build_row(action=case_rows.REFUSED, status="failure", user=None, username="gone",
+                                      details={"reason": "not_your_case"}) for _ in range(2)]
+    gone[0].case_id, gone[1].case_id = log.case.id, other.id
+    db.add_all(gone)
+    endpoint_permissions.grant_default_permissions_for_role(str(people.mallory.id), people.mallory.role, db)
+    db.commit()
+    return SimpleNamespace(rows=rows, temporary=temporary, other=other, gone=gone, bobs=_asks(db, people.bob, other.id),
+                           said=({"reason": "no_case"}, {"reason": "temporary_credential"}))
+
+
+def _alike(views):
+    """Each view without what is every row's own, and without the id its asker sent."""
+    return {json.dumps({k: v for k, v in view.items() if k not in SHOWN and k != "resource_id"}, sort_keys=True)
+            for view in views}
+
+
+def test_an_auditor_reads_their_own_refused_requests_as_they_were_answered(db, people, refused, monkeypatch):
+    """The answer is the same whether the case is not there, is another auditor's or is about them; the event said
+    which. Mutations: the reason, the number or the names left as recorded; the row of the case about her withheld;
+    the export left out: caught."""
+    assert [r.details["reason"] for r in refused.rows] == ["not_your_case", "not_your_case", "no_case"]
+    assert ["case_number" in r.details for r in refused.rows + refused.temporary] == [True, True, False] * 2
+    listed = {e["id"]: e for e in events(db, people.mallory, limit=200)["events"]}
+    text, _ = _exported(db, monkeypatch, people.mallory, "ndjson")
+    lines = {line["id"]: line for line in map(json.loads, text.splitlines()) if "id" in line}
+    for rows, said in zip((refused.rows, refused.temporary), refused.said):
+        ids = [str(r.id) for r in rows]
+        for views in ([listed[i] for i in ids], [lines[i] for i in ids],
+                      [call(api.activity_event, event_id=i, current_user=people.mallory, db=db) for i in ids]):
+            assert len(_alike(views)) == 1, views
+            assert views[0]["details"] in (said, json.dumps(said)) and views[0]["status"] == "failure"
+        assert [listed[i]["resource_id"] for i in ids] == [r.resource_id for r in rows], "what she sent"
+
+
+def test_no_filter_finds_more_in_them(db, people, refused):
+    """Mutations: the searched text looked for in what is recorded; a row of nobody's left out with them: caught."""
+    own = {str(r.id) for r in refused.rows + refused.temporary}
+
+    def found(who, **filters):
+        return {e["id"] for e in events(db, who, limit=200, **filters)["events"]}
+    for text in ("not_your_case", "your_c", refused.other.number, "case_number"):
+        assert not found(people.mallory, q=text) & own, text
+    for text, shown in (("no_case", refused.rows), ('"reason": "no_case"', refused.rows),
+                        ("temporary_credential", refused.temporary)):
+        assert found(people.mallory, q=text) & own == {str(r.id) for r in shown}, text
+    assert len(found(people.mallory, q="not_your_case")) == 3, ("bob's, one of no account, and one of an account that "
+                                                                "is gone, are found as before")
+    for filters in (dict(q="Case access refused"), dict(action=["case_access_refused"]), dict(status=["failed"]),
+                    dict(user="mallory"), dict(category=["compliance"]), dict(ids=sorted(own))):
+        assert found(people.mallory, **filters) & own == own, filters
+    assert events(db, people.mallory, q="not_your_case", count_only=True, ids=sorted(own))["count"] == 0
+
+
+def test_a_file_outside_ones_own_case_is_shown_and_found_as_one_that_is_not_there(db, people, log, storage):
+    """The auditor of the case: the answer was the same for a file outside it and for none, and so is the event; the
+    case is their own, so its number stays. Mutation: searched as it is recorded: caught."""
+    from _case_access_helpers import file
+    outside = file(db, storage, people.v2)
+    rows = []
+    for file_id in (outside.id, uuid.uuid4()):
+        with pytest.raises(case_access.Refused) as refused:
+            case_access.open_file(db, log.case.id, file_id, people.uma)
+        case_access.record_refused(db, log.case.id, people.uma, refused.value, resource_type="file",
+                                   resource_id=file_id)
+        rows += db.query(m.AuditLog).filter_by(action=case_rows.REFUSED, resource_id=str(file_id)).all()
+    assert [r.details["reason"] for r in rows] == ["out_of_scope", "no_such_file"]
+    ids = {str(r.id) for r in rows}
+    shown = {e["id"]: e for e in events(db, people.uma, limit=200)["events"]}
+    for i in ids:
+        assert shown[i]["details"] == {"reason": "no_such_file", "case_number": log.case.number}
+    for text, there in (("out_of_scope", set()), ('"out_of', set()), ("no_such_file", ids), (log.case.number, ids)):
+        assert {e["id"] for e in events(db, people.uma, q=text, limit=200)["events"]} & ids == there, text
+
+
+def test_everybody_else_reads_them_as_they_were_recorded(db, people, log, refused):
+    """An administrator, and the auditor whose case it is; and an administrator who asked is told which it was."""
+    for who in (people.bob, people.uma):
+        shown = {e["id"]: e for e in events(db, who, limit=200)["events"]}
+        for row in refused.rows + refused.temporary + [refused.bobs]:
+            assert shown[str(row.id)]["details"] == row.details
+        assert events(db, who, q="not_your_case")["total"] == 6
+    # An administrator a case concerns: withheld, their own request for it as well.
+    mine = _asks(db, log.olga2, log.case.id)
+    shown = {e["id"]: e for e in events(db, log.olga2, limit=200)["events"]}
+    assert shown[str(mine.id)]["withheld"] and shown[str(refused.rows[0].id)]["withheld"]
+    assert shown[str(refused.rows[1].id)]["details"] == refused.rows[1].details
+
+
+def test_the_question_to_the_database_answers_for_them_as_the_one_of_a_row(db, people, log, refused):
+    for who in (people.mallory, log.olga2):
+        hidden = cases.hidden_from(db, who)
+        rows = db.query(m.AuditLog).all()
+        asked = {r.id for r in db.query(m.AuditLog).filter(hidden.rows(m.AuditLog))}
+        assert asked == {r.id for r in rows if hidden.holds(r)}
+        assert (refused.rows[0].id in asked) == (who is log.olga2)
+        assert refused.gone[0].id in asked and refused.gone[1].id not in asked, "nobody's own"
+        assert {r.id for r in db.query(m.AuditLog).filter(ev.shown_rows(m.AuditLog, hidden))} == {
+            r.id for r in rows} - asked
+
+
+def test_a_persons_own_lists_hold_none_of_them(db, people, refused):
+    """The dashboard's recent events and a person's activity, for who is no administrator: the one for a case that is
+    not there was in them, and the others were not. Mutation: left in: caught."""
+    for body in (_answer(call(dashboard_api.get_recent_events, request=_request(), limit=100,
+                              current_user=people.mallory, db=db)),
+                 _answer(call(user_management_api.get_user_activity, user_id=people.mallory.id, request=_request(),
+                              current_user=people.mallory, db=db))):
+        assert "case_access" not in body and "no_case" not in body
+    theirs = _answer(call(user_management_api.get_user_activity, user_id=people.mallory.id, request=_request(),
+                          current_user=people.bob, db=db))
+    assert theirs.count("case_access_refused") == 6, "an administrator reads them all"
+
+
 # --------------------------------------------------------------------------- whom a case concerns, asked both ways
 
 def _room(db, admins, others=()):
@@ -668,6 +813,8 @@ def test_the_archives_counts_answer_only_what_every_administrator_may_count():
     assert ev.aggregate_countable({**hidden}) and ev.aggregate_countable({**hidden, "categories": ["compliance"]})
     for filters in (dict(statuses=["failed"]), dict(channels=["web"]), dict(actions=["case_search"])):
         assert ev.aggregate_countable(filters) and not ev.aggregate_countable({**hidden, **filters})
+        assert ev.aggregate_countable({"own_refusals": str(uuid.uuid4()), **filters}), "shown, but for their details"
+    assert ev.aggregate_countable({**hidden, "own_refusals": str(uuid.uuid4())}), "an auditor whom a case concerns"
 
 
 def test_the_bands_kept_counts_are_not_shared_between_the_two_views():

@@ -1069,16 +1069,25 @@ def hidden_from(db, viewer):
     """What of the audit log ``viewer`` does not read, though an administrator or an auditor (case_rows.Hidden, empty
     for nearly everybody): the rows about the cases that concern them, but for one they are the auditor of. The log
     says nothing more of these rows to them than that there was a compliance event
-    (app/services/activity_events.py, hidden_view). An auditor
-    reads the rows of every other case, though its pages are for its own auditor and the administrators (may_see).
-    Anybody else reads their own rows alone, with none of a case among them (hold_refusals.hidden_from_their_own)."""
+    (app/services/activity_events.py, hidden_view). An auditor reads the rows of every other case, though its pages are
+    for its own auditor and the administrators (may_see), and their own refused requests, of any case, as they were
+    answered (own_refusals). Anybody else reads their own rows alone, with none of a case among them
+    (hold_refusals.hidden_from_their_own)."""
     from app.core import case_eligibility, case_rows
     from app.core.models import ComplianceCase
     pid = getattr(viewer, "id", None)
     found = case_eligibility.concerning(db, pid) if pid is not None else set()
     if found:
         found -= {row[0] for row in db.query(ComplianceCase.id).filter(ComplianceCase.auditor_id == pid)}
-    return case_rows.of_cases(db, pid, found)
+    return case_rows.of_cases(db, pid, found, by_right=own_refusals(viewer) is not None)
+
+
+def own_refusals(viewer) -> Optional[str]:
+    """Whose refused requests ``viewer`` reads in the audit log as they were answered, not as they were recorded: an
+    auditor's own (their id). None for an administrator, who is told which cases there are."""
+    if acts_as_admin(viewer) or getattr(viewer, "id", None) is None:
+        return None
+    return str(viewer.id)
 
 
 def _open(case, column: str, field: str) -> Optional[str]:

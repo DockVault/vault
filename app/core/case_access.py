@@ -48,17 +48,14 @@ from sqlalchemy.orm.exc import ObjectDeletedError
 from app.core import case_rules as rules
 from app.core import compliance_settings as cs
 from app.core.case_context import acting_for
+from app.core.case_rows import (NO_CASE, NO_SUCH_FILE, NOT_AUDITOR, OUT_OF_RANGE,  # noqa: F401 -- named here too
+                                OUT_OF_SCOPE, SAID, TEMPORARY)
 
 # --------------------------------------------------------------------------- why a read is refused
 
-NO_CASE = "no_case"
-NOT_AUDITOR = "not_your_case"
-TEMPORARY = "temporary_credential"
-NO_SUCH_FILE = "no_such_file"
+# (The others, and what each is answered as: app/core/case_rows.py.)
 NO_SUCH_VAULT = "no_such_vault"
 NO_SUCH_FOLDER = "no_such_folder"
-OUT_OF_SCOPE = "out_of_scope"
-OUT_OF_RANGE = "out_of_range"
 ZERO_KNOWLEDGE = "zero_knowledge"
 PASSWORD_REFUSED = rules.PASSWORD_VAULT_REFUSED
 LOCKED = "vault_locked"
@@ -93,12 +90,6 @@ TEXTS = {
 # What each refusal answers. A refusal not listed answers 403.
 STATUS = {NO_CASE: 404, NOT_AUDITOR: 404, NO_SUCH_FILE: 404, NO_SUCH_VAULT: 404, NO_SUCH_FOLDER: 404,
           OUT_OF_SCOPE: 404, OUT_OF_RANGE: 404, VIEW_RATE: 429, RECORD_FAILED: 503, TOO_LARGE: 413}
-
-# Another auditor's case, and a file the case does not cover, answered as ones that do not exist: their own reason
-# would tell the auditor that a case with that id is there, or a file outside the case. The record
-# (case_access_refused) keeps the reason itself. An administrator, who has a list of the cases, is told NOT_AUDITOR
-# (case_for).
-SAID = {NOT_AUDITOR: NO_CASE, OUT_OF_SCOPE: NO_SUCH_FILE, OUT_OF_RANGE: NO_SUCH_FILE}
 
 # A listing, a view: recorded once per folder, per file, in this long.
 QUIET = timedelta(minutes=10)
