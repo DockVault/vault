@@ -27,6 +27,8 @@ Kept free of the application's imports at module level (the rate limiter and the
 imported only when first needed) so it is unit-testable offline.
 """
 import re
+import threading
+import time
 from typing import Callable, Optional
 
 from uvicorn.protocols.websockets.websockets_sansio_impl import WebSocketsSansIOProtocol
@@ -34,8 +36,10 @@ from uvicorn.protocols.websockets.websockets_sansio_impl import WebSocketsSansIO
 KiB = 1024
 # Where the guard keeps, in a connection's scope, what it allows; larger_messages changes it.
 _LIMITS = "vault.message_limits"
-# The one route that counts its connects itself, once it knows the session (app/api/media_passage_router.py): an
-# office behind one address comes back to a call together. Without a session's cookie it is counted as any other.
+# The one route that counts its connects itself, for each session and each account (app/api/media_passage_router.py):
+# an office behind one address comes back to a call together. Here its address is only held to CALL_TIMES the usual
+# number. Without the cookie of a session that stands it is counted as any other. Which of the two applies is decided
+# from the cookie's signature and its end alone, before anything is asked of Redis or the database.
 _COUNTS_ITSELF = re.compile(r"/chat/group-calls/[0-9a-fA-F-]{36}/media/rtc")
 
 # The largest message the server accepts on any WebSocket. The application's own limit below is
@@ -56,6 +60,15 @@ CLOSE_POLICY = 1008      # policy violation: a connect refused before it is acce
 CLOSE_TOO_BIG = 1009     # message too big
 
 CONNECT_PREFIX = "rate_limit:ws_connect"
+CALL_PREFIX = "rate_limit:ws_connect_call"
+# Fifty people who lost a call try some 14 times a minute each: 700. The usual 120 times this is 1,200.
+CALL_TIMES = 10
+
+# Sessions the route found ended, by their id, for a while: their cookies are still signed and not yet past their end,
+# and without this each connect with one would cost the look at the session again.
+_ENDED_SECONDS, _ENDED_KEPT = 600.0, 10_000
+_ENDED = {}
+_ENDED_LOCK = threading.Lock()
 
 
 def server_options() -> dict:
@@ -194,8 +207,8 @@ def connect_source(scope) -> str:
     return throttle_subject(client_ip(HTTPConnection(scope)))
 
 
-def connect_allowed(source: str) -> bool:
-    """Count one connect from `source`; False when it is over RATE_LIMIT_WS_CONNECT in the window.
+def connect_allowed(source: str, times: int = 1, prefix: str = CONNECT_PREFIX) -> bool:
+    """Count one connect from `source`; False when it is over RATE_LIMIT_WS_CONNECT (`times` it) in the window.
     Fails open on a Redis error, like the general API limiter: a Redis outage must not end every
     live page's socket."""
     from app.core.config import settings
@@ -205,8 +218,26 @@ def connect_allowed(source: str) -> bool:
     window = max(1, int(getattr(settings, "rate_limit_ws_connect_window", 60) or 60))
     from app.core.rate_limiter import rate_limiter
     allowed, _remaining, _reset = rate_limiter.check_rate_limit(
-        f"ip:{source}", limit, window, prefix=CONNECT_PREFIX, fail_open=True)
+        f"ip:{source}", limit * times, window, prefix=prefix, fail_open=True)
     return bool(allowed)
+
+
+def call_connect_allowed(source: str) -> bool:
+    """Count one connect to a call from `source`, with a session's cookie: the loose count."""
+    return connect_allowed(source, CALL_TIMES, CALL_PREFIX)
+
+
+def session_ended(scope, sid: Optional[str]) -> None:
+    """The route found the session ``sid`` ended: this connect counts for its address as any other after all, and so
+    does every later one with that cookie, before the session is looked at. Blocking (Redis)."""
+    now = time.monotonic()
+    if sid:
+        with _ENDED_LOCK:
+            if len(_ENDED) >= _ENDED_KEPT:
+                for old in [s for s, until in _ENDED.items() if until <= now] or list(_ENDED)[:_ENDED_KEPT // 10]:
+                    del _ENDED[old]
+            _ENDED[sid] = now + _ENDED_SECONDS
+    connect_allowed(connect_source(scope))
 
 
 class WebSocketGuardMiddleware:
@@ -214,9 +245,11 @@ class WebSocketGuardMiddleware:
     reads (see the module docstring). HTTP and lifespan pass through untouched."""
 
     def __init__(self, app, allow_connect: Optional[Callable[[str], bool]] = None,
-                 source: Callable = connect_source, message_limit: int = WS_MESSAGE_LIMIT):
+                 source: Callable = connect_source, message_limit: int = WS_MESSAGE_LIMIT,
+                 allow_call_connect: Optional[Callable[[str], bool]] = None):
         self.app = app
         self.allow_connect = allow_connect   # None: connect_allowed, looked up when used
+        self.allow_call_connect = allow_call_connect   # None: call_connect_allowed
         self.source = source
         self.message_limit = message_limit
 
@@ -255,18 +288,26 @@ class WebSocketGuardMiddleware:
     async def _admitted(self, scope) -> bool:
         from starlette.concurrency import run_in_threadpool
         try:
+            allow = self.allow_connect or connect_allowed
             if _COUNTS_ITSELF.fullmatch(scope.get("path") or "") and _has_a_session(scope):
-                return True
+                allow = self.allow_call_connect or call_connect_allowed
             source = self.source(scope)
-            return bool(await run_in_threadpool(self.allow_connect or connect_allowed, source))
+            return bool(await run_in_threadpool(allow, source))
         except Exception:  # noqa: BLE001 -- fail open, as connect_allowed does on a Redis error
             return True
 
 
 def _has_a_session(scope) -> bool:
-    """Whether the connection came with the cookie of a session this server signed. Whether that session still
-    stands, the route asks."""
+    """Whether the connection came with the cookie of a session this server signed, not past its end and not one the
+    route found ended (session_ended). Read from the cookie and this process's memory; the route asks the rest."""
     from starlette.requests import HTTPConnection
-    from app.core.session_cookie import _sid_of_token, cookie_token
+    from app.core.security import verify_access_token
+    from app.core.session_cookie import cookie_token, session_id
     token = cookie_token(HTTPConnection(scope))
-    return bool(token and _sid_of_token(token))
+    claims = verify_access_token(token) if token else None
+    sid = session_id(claims.get("session_token")) if isinstance(claims, dict) else None
+    if not sid:
+        return False
+    with _ENDED_LOCK:
+        until = _ENDED.get(sid)
+    return until is None or until <= time.monotonic()

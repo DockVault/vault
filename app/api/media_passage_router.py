@@ -43,8 +43,10 @@ STUCK_SECONDS = 10.0
 OPEN_SECONDS = 5.0
 # How many connections to the media server this process opens in a second: more at once, and joins get lost there.
 OPENED_PER_SECOND = 10
-# How often one session may open a passage: (limit, seconds, prefix). A page that lost it tries at 1, 2, 4, then 5 s.
+# How often one session, and one account over all its sessions, may open a passage: (limit, seconds, prefix). A page
+# that lost it tries at 1, 2, 4, then 5 s. How often one address may: app/core/websocket_guard.py.
 OPEN_LIMIT = (20, 60, "rate_limit:call_media")
+ACCOUNT_LIMIT = (60, 60, "rate_limit:call_media_account")
 MAX_DOWN = 1024 * 1024
 
 
@@ -81,23 +83,32 @@ def _claims(conn, token: Optional[str]) -> dict:
     return claims
 
 
-def _place(claims: dict, call_id, device: str, *, count: bool) -> group_calls.Passage:
-    """This tab's place in the call, for the media server; Refused when it has none. Blocking (Redis and SQL)."""
+def _count(who: str, limit: int, window: int, prefix: str) -> None:
+    from app.core.rate_limiter import rate_limiter
+    allowed, _, _ = rate_limiter.check_rate_limit(who, limit, window, prefix=prefix, fail_open=True)
+    if not allowed:
+        raise Refused(429, "Too many tries. Wait a moment.")
+
+
+def _place(claims: dict, call_id, device: str, *, connecting=None) -> group_calls.Passage:
+    """This tab's place in the call, for the media server; Refused when it has none. ``connecting`` (the connection's
+    scope) counts the try: for the session before anything else is asked, for the account only once the session is
+    known to stand, so that an ended one cannot use up its account's tries. Blocking (Redis and SQL)."""
     from app.api.api_server import _ws_handshake_check
     from app.core import chat
     from app.core.database import SessionLocal
-    from app.core.rate_limiter import rate_limiter
     from app.core.session_cookie import session_id
+    sid = session_id(claims["session_token"])
+    if connecting is not None:
+        _count(sid, *OPEN_LIMIT)
     try:
         _ws_handshake_check(claims["session_token"], False, claims["sub"])
     except ValueError:
+        if connecting is not None:
+            websocket_guard.session_ended(connecting, sid)
         raise Refused(401, "Not signed in.") from None
-    if count:
-        limit, window, prefix = OPEN_LIMIT
-        allowed, _, _ = rate_limiter.check_rate_limit(session_id(claims["session_token"]), limit, window,
-                                                      prefix=prefix, fail_open=True)
-        if not allowed:
-            raise Refused(429, "Too many tries. Wait a moment.")
+    if connecting is not None:
+        _count(str(claims["sub"]), *ACCOUNT_LIMIT)
     db = SessionLocal()
     try:
         me = db.get(User, uuid.UUID(str(claims["sub"])))
@@ -312,7 +323,7 @@ def why_refused(call_id: uuid.UUID, request: Request, access_token: Optional[str
     try:
         if media_server.server() is None:
             raise Refused(404, group_calls.NOT_FOUND)
-        _place(_claims(request, access_token), call_id, _named(access_token)[1], count=False)
+        _place(_claims(request, access_token), call_id, _named(access_token)[1])
     except Refused as exc:
         raise HTTPException(status_code=exc.status, detail=exc.detail) from None
     return {"status": "ok"}
@@ -366,12 +377,13 @@ async def passage(websocket: WebSocket, call_id: uuid.UUID):
             raise Refused(404, group_calls.NOT_FOUND)
         claims = _claims(websocket, token)
         device = _named(token)[1]
-        place = await loop.run_in_executor(WATCH.pool, lambda: _place(claims, call_id, device, count=True))
+        place = await loop.run_in_executor(
+            WATCH.pool, lambda: _place(claims, call_id, device, connecting=websocket.scope))
         await WATCH.pace()
         await loop.run_in_executor(WATCH.pool, media_server.open_room, at, place.room, place.people)
         upstream = await _connect(at, place, websocket)
         # Again, now that it stands: whoever was taken out meanwhile does not come in behind the one who took them out.
-        await loop.run_in_executor(WATCH.pool, lambda: _place(claims, call_id, device, count=False))
+        await loop.run_in_executor(WATCH.pool, lambda: _place(claims, call_id, device))
         held = Open(str(call_id), place.room, place.name, claims)
         WATCH.add(held)
         websocket_guard.larger_messages(websocket.scope, media_passage.LARGE)

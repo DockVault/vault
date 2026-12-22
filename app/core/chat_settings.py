@@ -117,8 +117,8 @@ _spec(GROUP_CALLS, "bool", False, "Group calls (preview)",
       "Off until an administrator turns it on.")
 _spec(CALL_SERVER_PEOPLE, "int", 10, "Most people in a group call through the media server",
       "Applies while the deployment runs a media server (CALL_MEDIA in .env). Every person more costs its host "
-      "network traffic and memory, so raise it with care when it runs beside the vault. Without a media server a "
-      "group call holds 6.", minimum=2, maximum=50, unit="people", level=registry.ADVANCED, since="0.42.0")
+      "network traffic and memory, so raise it with care when it runs beside the vault. Above 25, a server with "
+      "one processor core is busy while people join and leave. Without a media server a group call holds 6.", minimum=2, maximum=50, unit="people", level=registry.ADVANCED, since="0.42.0")
 _spec(CALL_SOUNDS, "enum", SOUND_SETS[0], "Sounds of calls",
       "What a call sounds like when it rings, loses its connection and has it back. Each person may pick another "
       "set, and hear them, under Your account.", choices=SOUND_SETS, level=registry.ADVANCED,

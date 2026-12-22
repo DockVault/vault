@@ -91,9 +91,9 @@ def world(monkeypatch):
     monkeypatch.setattr(r, "_claims", lambda conn, token: {"sub": "u", "session_token": token, "exp": None})
     asked = []
 
-    def place(claims, call_id, device, *, count):
+    def place(claims, call_id, device, *, connecting=None):
         asked.append(device)
-        state.counted += count
+        state.counted += connecting is not None
         refused = state.place(len(asked))
         if refused is not None:
             raise refused
@@ -344,3 +344,50 @@ def test_while_the_media_server_is_away_the_list_still_counts_and_the_room_is_ke
     room = _Room(monkeypatch, ["a"], None, away=("close",))
     assert r.follow(CALL) == set()
     assert ("closed", "room1") not in room.did
+
+
+# --------------------------------------------------------------------------- how often
+
+def test_what_a_try_counts_for_and_what_it_may_cost_before(monkeypatch):
+    """The session's count comes before anything else is asked; the account's only once the session stands, so an ended
+    one cannot use its account's tries up; and an ended one counts for the address, as any other connect."""
+    from app.api import api_server as api
+    from app.core import database, rate_limiter
+    from app.core.session_cookie import session_id
+    steps, full, stands = [], set(), [True]
+
+    def check(who, limit, window, prefix, fail_open):
+        steps.append((prefix.rsplit(":", 1)[-1], who, limit))
+        return prefix not in full, 0, 0
+
+    def session(token, temporary, user):
+        steps.append("session")
+        if not stands[0]:
+            raise ValueError("Session terminated")
+
+    def sql():
+        steps.append("database")
+        raise LookupError
+    monkeypatch.setattr(rate_limiter.rate_limiter, "check_rate_limit", check)
+    monkeypatch.setattr(api, "_ws_handshake_check", session)
+    monkeypatch.setattr(database, "SessionLocal", sql)
+    monkeypatch.setattr(guard, "session_ended", lambda scope, sid: steps.append(("ended", scope, sid)))
+    claims = {"sub": "ann", "session_token": "st-1"}
+    sid = session_id("st-1")
+    mine, account = ("call_media", sid, 20), ("call_media_account", "ann", 60)
+
+    def tried(error, **kw):
+        steps.clear()
+        with pytest.raises(error) as why:
+            r._place(claims, CALL, "tab", **kw)
+        return list(steps), getattr(why.value, "status", None)
+    assert tried(LookupError, connecting="here") == ([mine, "session", account, "database"], None)
+    assert tried(LookupError) == (["session", "database"], None)                # the second look counts nothing
+    full.add(r.ACCOUNT_LIMIT[2])
+    assert tried(r.Refused, connecting="here") == ([mine, "session", account], 429)
+    full.add(r.OPEN_LIMIT[2])
+    assert tried(r.Refused, connecting="here") == ([mine], 429)
+    full.clear()
+    stands[0] = False
+    assert tried(r.Refused, connecting="here") == ([mine, "session", ("ended", "here", sid)], 401)
+    assert tried(r.Refused) == (["session"], 401)

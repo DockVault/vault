@@ -197,6 +197,86 @@ def test_connect_allowed_counts_per_address_in_its_own_bucket_and_fails_open(mon
     assert wg.connect_allowed("203.0.113.9") and not calls, "a limit of 0 still counted"
 
 
+CALL_PATH = "/chat/group-calls/11111111-2222-3333-4444-555555555555/media/rtc"
+
+
+@pytest.fixture
+def connects(monkeypatch):
+    """``connects(cookie, path)``: which of the two counts of the address one connect took, and nothing else asked."""
+    from datetime import timedelta
+    set_bare_api_env()
+    from app.core import rate_limiter as rl
+    from app.core.config import settings
+    from app.core.security import create_access_token
+    from app.core.session_cookie import cookie_name
+    from starlette.requests import HTTPConnection
+    monkeypatch.setattr(settings, "rate_limit_ws_connect", 120, raising=False)
+    monkeypatch.setattr(wg, "_ENDED", {})
+    counted, refuse = [], set()
+
+    def check(who, limit, window, prefix="rate_limit", fail_open=True):
+        counted.append((prefix, limit))
+        return prefix not in refuse, 0, 0
+    monkeypatch.setattr(rl.rate_limiter, "check_rate_limit", check)
+
+    def cookie(session="st-1", minutes=5):
+        return create_access_token({"sub": "u-1", "username": "ann", "session_token": session},
+                                   expires_delta=timedelta(minutes=minutes))
+
+    def scope(token, path=CALL_PATH):
+        made = {"type": "websocket", "path": path, "headers": [(b"host", b"localhost")], "query_string": b"",
+                "scheme": "ws", "client": ("198.51.100.7", 1), "server": ("localhost", 80)}
+        name = cookie_name(HTTPConnection(made))
+        if token:
+            made["headers"].append((b"cookie", f"{name}={token}".encode()))
+        return made
+
+    def connect(token, path=CALL_PATH):
+        counted.clear()
+        came = run_coroutine(wg.WebSocketGuardMiddleware(None)._admitted(scope(token, path)))
+        return came, list(counted)
+    connect.cookie, connect.scope, connect.refuse, connect.counted = cookie, scope, refuse, counted
+    return connect
+
+
+USUAL, LOOSE = [("rate_limit:ws_connect", 120)], [("rate_limit:ws_connect_call", 1200)]
+
+
+def test_a_connect_to_a_call_with_a_session_has_a_loose_count_for_its_address(connects):
+    """An office of fifty that lost its call at once stays below it (14 tries a minute each); a flood does not."""
+    good = connects.cookie()
+    assert connects(good) == (True, LOOSE) and 50 * 14 < LOOSE[0][1]
+    connects.refuse.add(LOOSE[0][0])
+    assert connects(good) == (False, LOOSE)
+    assert connects(good, "/ws/monitor") == (True, USUAL)                       # every other socket as before
+    assert connects(good, CALL_PATH + "/more") == (True, USUAL)
+
+
+def test_a_cookie_that_opens_nothing_counts_as_none(connects):
+    good = connects.cookie()
+    head, _, sign = good.rpartition(".")
+    for bad in (None, "x", head + "." + ("A" if sign[0] != "A" else "B") + sign[1:], connects.cookie(minutes=-5)):
+        assert connects(bad) == (True, USUAL), bad
+
+
+def test_an_ended_session_counts_for_its_address_from_then_on(connects, monkeypatch):
+    from app.core.session_cookie import session_id
+    ended, other = connects.cookie("st-1"), connects.cookie("st-2")
+    assert connects(ended) == (True, LOOSE)
+    wg.session_ended(connects.scope(ended), session_id("st-1"))
+    assert connects.counted == LOOSE + USUAL                                    # this one too, after all
+    connects.refuse.add(USUAL[0][0])
+    assert connects(ended) == (False, USUAL)                                    # refused before its session is asked
+    assert connects(other) == (True, LOOSE)
+    now = time.monotonic()
+    monkeypatch.setattr(wg.time, "monotonic", lambda: now + wg._ENDED_SECONDS + 1)
+    assert connects(ended) == (True, LOOSE)
+    monkeypatch.setattr(wg, "_ENDED_KEPT", 20)
+    for n in range(100):
+        wg.session_ended(connects.scope(None), f"s{n}")
+    assert len(wg._ENDED) <= 20 and "s99" in wg._ENDED
+
+
 def test_the_shipped_default_leaves_room_for_many_tabs_behind_one_address():
     set_bare_api_env()
     from app.core.config import Settings
