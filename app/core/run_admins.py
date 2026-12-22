@@ -391,7 +391,7 @@ SETTINGS_OPEN = {
         "rate_limit_api_upload_window", "rate_limit_api_upload_chunk", "rate_limit_api_upload_chunk_window",
         "rate_limit_api_download", "rate_limit_api_download_window", "rate_limit_api_poll",
         "rate_limit_api_poll_window", "rate_limit_api_call", "rate_limit_api_call_window"),
-    "when it looks for a new version": ("update_check_interval",),
+    "when it looks for a new version, and whether people are told of one": ("update_check_interval", "tell_whats_new"),
 }
 _OPEN = frozenset(chain.from_iterable(SETTINGS_OPEN.values()))
 
