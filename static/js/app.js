@@ -13651,7 +13651,7 @@ function _settingsOnThePage() {
             .filter(t => t),
         
         // Security
-        password_min_length: parseInt(document.getElementById('setting-password-min-length').value) || 8,
+        password_min_length: _numberOrNull('setting-password-min-length'),
         require_uppercase: document.getElementById('setting-require-uppercase').checked,
         require_lowercase: document.getElementById('setting-require-lowercase').checked,
         require_numbers: document.getElementById('setting-require-numbers').checked,
@@ -13697,7 +13697,7 @@ function _settingsOnThePage() {
         temp_passcode_require_lowercase: document.getElementById('setting-temp-passcode-require-lowercase').checked,
         temp_passcode_require_numbers: document.getElementById('setting-temp-passcode-require-numbers').checked,
         temp_passcode_require_special: document.getElementById('setting-temp-passcode-require-special').checked,
-        temp_passcode_min_length: parseInt(document.getElementById('setting-temp-passcode-min-length').value) || 16,
+        temp_passcode_min_length: _numberOrNull('setting-temp-passcode-min-length'),
         temp_passcode_max_lifetime_minutes:
             parseInt(document.getElementById('setting-temp-passcode-max-lifetime').value) || 0,
         max_temp_creds_per_user: parseInt(document.getElementById('setting-max-temp-creds-per-user').value) || 0,
@@ -13764,6 +13764,8 @@ function _settingsToSave(now) {
 
 // The number fields that have no answer for "empty", by the words the page calls them.
 const SETTINGS_NEVER_EMPTY = {
+    password_min_length: 'Minimum Password Length',
+    temp_passcode_min_length: 'Minimum passcode length',
     public_note_link_user_cap: 'Maximum active links per user (note links)',
     public_receiver_user_cap: 'Maximum active links per user (upload links)',
     note_max_chars: 'Maximum note size (characters)',
@@ -14784,20 +14786,18 @@ async function _emailProfileToSave(id, form) {
 async function saveEmailProfile() {
     const btn = document.getElementById('ep-save');
     const form = _collectEmailProfileForm();
+    const id = _editingEmailProfileId;                  // the one on the form: another may be opened while this is saved
     try {
         btn.disabled = true;
         let any = true;
-        if (_editingEmailProfileId) {
-            const body = await _emailProfileToSave(_editingEmailProfileId, form);
+        if (id) {
+            const body = await _emailProfileToSave(id, form);
             any = !!body;
-            if (any) {
-                await apiRequest('/email/profiles/' + _editingEmailProfileId,
-                                 { method: 'PUT', body: JSON.stringify(body) });
-            }
+            if (any) await apiRequest('/email/profiles/' + id, { method: 'PUT', body: JSON.stringify(body) });
         } else {
             await apiRequest('/email/profiles', { method: 'POST', body: JSON.stringify(form) });
         }
-        closeEmailProfileModal();
+        if (_editingEmailProfileId === id) closeEmailProfileModal();
         await loadEmailProfiles();
         if (any) showSuccess('Sending profile saved'); else showInfo(NOTHING_CHANGED);
     } catch (e) {
@@ -15246,20 +15246,18 @@ async function saveTemplate() {
         return;
     }
     const btn = document.getElementById('et-save');
+    const id = _editingTemplateId;                      // the one on the form: another may be opened while this is saved
     try {
         btn.disabled = true;
         let any = true;
-        if (_editingTemplateId) {
-            const body = await _templateToSave(_editingTemplateId, form);
+        if (id) {
+            const body = await _templateToSave(id, form);
             any = !!body;
-            if (any) {
-                await apiRequest('/email/templates/' + _editingTemplateId,
-                                 { method: 'PUT', body: JSON.stringify(body) });
-            }
+            if (any) await apiRequest('/email/templates/' + id, { method: 'PUT', body: JSON.stringify(body) });
         } else {
             await apiRequest('/email/templates', { method: 'POST', body: JSON.stringify(form) });
         }
-        closeTemplateEditor();
+        if (_editingTemplateId === id) closeTemplateEditor();
         await loadEmailTemplates();
         if (any) showSuccess('Template saved'); else showInfo(NOTHING_CHANGED);
     } catch (e) {

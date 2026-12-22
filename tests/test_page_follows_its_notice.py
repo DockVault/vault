@@ -20,7 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 PAGE = r"""
 (async () => {
 const { document, print } = require('./tests/js/whole_page.js').load(
-    { scripts: ['people.js', 'tables.js', 'live.js', 'follow.js', 'account-pages.js', 'compliance.js'], missing: ['cmp-body'] });
+    { scripts: ['people.js', 'tables.js', 'live.js', 'follow.js', 'account-pages.js', 'compliance.js'],
+      missing: ['cmp-body'] });
 
 const { Element } = require('./tests/js/mini_dom.js');
 global.Node = Object.getPrototypeOf(Element);
@@ -365,6 +366,29 @@ out.after = since();
 out.shown = rows('shared-list', '.vault-name').map((n) => n.textContent);
 """)
     assert got == {"meanwhile": 2, "after": sorted([BELL, "/shares/shared-with-me"]), "shown": ["Atlas"]}
+
+
+def test_a_page_left_during_its_read_is_not_drawn():
+    got = _page(r"""
+state.sharedWithMe = [share('a', 'Atlas')]; renderShared(); open('shared');
+answers['/shares/shared-with-me'] = [share('a', 'Atlas'), share('b', 'Beta')];
+let go; held = new Promise((r) => { go = r; });
+frame('#shared'); await pass(0);
+open('vaults'); held = null; go(); await pass(20000);
+out.drawn = rows('shared-list', '[data-share-id]').length;
+""")
+    assert got == {"drawn": 1}
+
+
+def test_a_sign_out_ends_the_reads_that_wait():
+    got = _page(r"""
+state.sharedWithMe = [share('a', 'Atlas')]; renderShared(); open('shared');
+frame('#shared'); await pass(10); frame('#shared'); await pass(10);
+out.before = since().length;
+_sessionsEnded += 1; await pass(30000);
+out.after = since();
+""")
+    assert got["before"] > 0 and got["after"] == []
 
 
 def test_what_was_done_on_the_page_meanwhile_is_not_undone_by_an_older_answer():

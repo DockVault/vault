@@ -28,6 +28,7 @@ function load(options) {
                          href: 'https://vault.example/', protocol: 'https:' });
     define('history', { state: null, replaceState: quiet, pushState: quiet });
     define('addEventListener', quiet);
+    define('dispatchEvent', () => true);
     define('matchMedia', () => ({ matches: false, addEventListener: quiet }));
     const print = console.log.bind(console);
     ['log', 'warn', 'error', 'info', 'debug'].forEach((k) => { console[k] = quiet; });

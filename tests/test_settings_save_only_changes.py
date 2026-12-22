@@ -193,6 +193,8 @@ await saveAllSettings();
 
 
 @pytest.mark.parametrize("field, words", [
+    ("setting-password-min-length", "Minimum Password Length"),
+    ("setting-temp-passcode-min-length", "Minimum passcode length"),
     ("setting-public-note-link-user-cap", "Maximum active links per user (note links)"),
     ("setting-public-receiver-user-cap", "Maximum active links per user (upload links)"),
     ("setting-note-max-chars", "Maximum note size (characters)"),
@@ -578,6 +580,37 @@ await saveTemplate();
     assert got == {"saves": [{"name": "Welcome", "description": None, "profile_id": "p9", "subject": "Hello there",
                               "body_html": "<p>Welcome</p>"}],
                    "said": ["info: Nothing was changed, so nothing was saved.", "ok: Template saved"]}
+
+
+@pytest.mark.parametrize("path, opens, saves, more", [
+    ("/email/templates/", "openTemplateEditor", "saveTemplate",
+     {"description": None, "profile_id": None, "subject": "Hello", "body_html": "<p>Hi</p>"}),
+    ("/email/profiles", "openEmailProfileModal", "saveEmailProfile",
+     {k: v for k, v in PROFILE.items() if k not in ("id", "name")}),
+])
+def test_another_one_opened_during_a_save_is_neither_written_over_nor_closed(path, opens, saves, more):
+    """A save reads what the server holds first. The next template's or profile's Edit, pressed meanwhile, used to take
+    the first one's text."""
+    single = path.endswith("/")
+    got = _node(f"const more = {json.dumps(more)}, path = {json.dumps(path)}, single = {json.dumps(single)};" + r"""
+const one = Object.assign({ id: 'a', name: 'First' }, more), two = Object.assign({ id: 'b', name: 'Second' }, more);
+server['/email/profiles'] = { profiles: single ? [] : [one, two] };
+server['/email/templates'] = { templates: [] };
+if (single) { server[path + 'a'] = one; server[path + 'b'] = two; }
+server.write = () => ({ html: '' });
+const name = single ? 'et-name' : 'ep-name', id = () => (single ? _editingTemplateId : _editingEmailProfileId);
+await OPENS(one);
+$(name).value = 'First, renamed';
+let go; hold[single ? path + 'a' : path] = new Promise((r) => { go = r; });
+const saving = SAVES();
+await settle();
+const open = OPENS(two);
+await settle();
+go(); await saving; await open;
+""".replace("OPENS", opens).replace("SAVES", saves),
+                "{ wrote: sent.filter((s) => s[0].startsWith('PUT')).map((s) => [s[0], s[1].name]), open: id(), "
+                "shown: $(name).value }")
+    assert got == {"wrote": [[f"PUT {path.rstrip('/')}/a", "First, renamed"]], "open": "b", "shown": "Second"}
 
 
 # ----------------------------------------------------------------------- the server: a field left out is left alone

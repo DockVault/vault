@@ -25120,23 +25120,23 @@ async def get_vault(
 
 def _note_share_opening(db: Session, request: Request, user: User, vault_id: uuid.UUID, *, asking_again: bool) -> None:
     """Write "Shared vault opened" for someone who reaches the vault only through a share. The open page's own question
-    whether the access still stands (``asking_again``) writes it only where this sign-in's opening is not on record
-    (app/core/share_openings.py)."""
+    whether the access still stands (``asking_again``) writes it only where this sign-in's opening from this address is
+    not on record (app/core/share_openings.py)."""
     from app.core import share_openings
-    session_hash = _current_session_hash(request)
-    if not share_openings.to_record(session_hash, vault_id, asking_again=asking_again):
+    session_hash, address = _current_session_hash(request), get_client_ip(request)
+    if not share_openings.to_record(session_hash, vault_id, address, asking_again=asking_again):
         return
     try:
         AuditLogger(db).log_action(
             action="share_opened", status="success", user=user,
-            ip_address=get_client_ip(request), details={"vault_id": str(vault_id)})
+            ip_address=address, details={"vault_id": str(vault_id)})
     except Exception:
         # A failed audit commit leaves the session in a pending-rollback state; roll it back so the
         # same-request reads that follow (e.g. _is_vault_favorite) don't raise PendingRollbackError and turn an
         # authorized open into a 500. Losing the audit row is acceptable; failing the open is not.
         db.rollback()
         return
-    share_openings.on_record(session_hash, vault_id)
+    share_openings.on_record(session_hash, vault_id, address)
 
 
 def _stamp_vault_view(db: Session, user: User, vault_id: uuid.UUID) -> None:

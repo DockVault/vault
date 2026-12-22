@@ -6,6 +6,7 @@ those questions left a row, 180 an hour. The route itself runs here, against sta
 same thing in a browser, against a running vault: test_ui_page_follows_its_notice.py.
 """
 import inspect
+import re
 import uuid
 from datetime import datetime
 from types import SimpleNamespace
@@ -45,6 +46,7 @@ class Cache:
 class World:
     def __init__(self, monkeypatch):
         self.rows, self.views, self.session, self.reach = [], [], "session-1", "share"
+        self.address, self.places = "192.0.2.7", []
         self.cache, self.audit_fails, self.rollbacks = Cache(), False, 0
         self.user = SimpleNamespace(id=uuid.uuid4(), username="reader", role="user")
         now = datetime(2026, 12, 1)
@@ -79,13 +81,14 @@ class World:
                 if world.audit_fails:
                     raise RuntimeError("the row could not be written")
                 world.rows.append((row["action"], row["user"].username, row["details"]["vault_id"]))
+                world.places.append(row["ip_address"])
 
         query = SimpleNamespace(filter=lambda *a: SimpleNamespace(first=lambda: None))
         self.db = SimpleNamespace(query=lambda *a: query, rollback=self._rollback)
         monkeypatch.setattr(api, "PermissionService", Permissions)
         monkeypatch.setattr(api, "VaultService", Vaults)
         monkeypatch.setattr(api, "AuditLogger", Log)
-        monkeypatch.setattr(api, "get_client_ip", lambda request: "192.0.2.7")
+        monkeypatch.setattr(api, "get_client_ip", lambda request: self.address)
         monkeypatch.setattr(api, "_force_no_remember_vault_password", lambda db: False)
         monkeypatch.setattr(api, "_is_vault_favorite", lambda *a: False)
         monkeypatch.setattr(api, "_vault_view_times", lambda *a: {})
@@ -116,9 +119,9 @@ def world(monkeypatch):
     return World(monkeypatch)
 
 
-def test_a_vault_left_open_for_an_hour_leaves_one_row(world):
+def test_a_vault_left_open_for_almost_an_hour_leaves_one_row(world):
     assert world.get().via_share == {"view_only": False, "preview": True}
-    for _ in range(180):
+    for _ in range(179):
         world.cache.now += 20
         world.get(check="1")
     assert world.opened() == 1
@@ -148,12 +151,22 @@ def test_another_sign_in_and_another_vault_are_on_record_for_themselves(world):
     assert [row[2] for row in world.rows] == [str(first), str(first), str(world.vault.id)]
 
 
-def test_a_vault_left_open_for_days_leaves_a_row_a_day(world):
+def test_a_vault_left_open_for_long_leaves_a_row_an_hour(world):
     world.get()
-    for _ in range(3 * 24 * 60):
+    for _ in range(5 * 60):
         world.cache.now += 60
         world.get(check="1")
-    assert world.opened() == 1 + 3
+    assert world.opened() == 1 + 5
+
+
+def test_a_sign_in_used_from_another_address_leaves_a_row_that_says_so(world):
+    world.get()
+    world.address = "198.51.100.9"
+    world.get(check="1")
+    world.get(check="1")
+    world.address = "192.0.2.7"
+    world.get(check="1")
+    assert world.opened() == 2 and world.places == ["192.0.2.7", "198.51.100.9"]
 
 
 def test_while_the_cache_cannot_be_asked_every_question_leaves_its_row(world):
@@ -188,6 +201,8 @@ def test_a_member_leaves_no_row_and_is_not_looked_up(world):
     assert world.rows == [] and world.cache.kept == {}
 
 
-def test_the_record_names_the_sign_in_by_its_hash_only(world):
+def test_the_record_names_neither_the_sign_in_nor_the_address(world):
     world.get()
-    assert list(world.cache.kept) == [f"{share_openings.KEY}session-1:{world.vault.id}"]
+    (key,) = world.cache.kept
+    assert re.fullmatch(re.escape(share_openings.KEY) + "[0-9a-f]{64}:" + str(world.vault.id), key)
+    assert "session-1" not in key and "192.0.2.7" not in key
