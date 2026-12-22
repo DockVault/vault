@@ -1,0 +1,290 @@
+// The types of @dockvault/crypto. Written by hand beside the code they describe (static/js of the vault); a test holds
+// them to the built module, name by name.
+
+/** Base64 text, standard alphabet, padded. */
+export type Base64 = string;
+/** A PEM block. */
+export type Pem = string;
+/** Bytes as the platform's crypto takes them. */
+export type Bytes = ArrayBuffer | ArrayBufferView;
+
+/** Why an operation failed. Branch on these, never on a message. */
+export type CryptoErrorCode =
+    | 'CRYPTO_UNAVAILABLE' | 'ENVELOPE_INVALID' | 'ENVELOPE_UNSUPPORTED' | 'WORK_FACTOR_REJECTED' | 'AUTH_FAILED'
+    | 'CONTENT_AUTH_FAILED' | 'CONTENT_UNSUPPORTED' | 'CONTENT_INVALID' | 'WRAP_UNSUPPORTED' | 'WRAP_INVALID'
+    | 'KEY_UNUSABLE' | 'KEY_MISMATCH' | 'WRAP_FAILED' | 'RECOVERY_KIT_INVALID' | 'RECOVERY_KIT_UNSUPPORTED'
+    | 'INVALID_INPUT' | 'CRYPTO_OPERATION_FAILED';
+export const CODES: { readonly [Code in CryptoErrorCode]: Code };
+
+export class CryptoError extends Error {
+    constructor(code: CryptoErrorCode, operation: string, cause?: unknown);
+    readonly code: CryptoErrorCode;
+    /** Which operation failed, for a log. */
+    readonly operation: string;
+    /** Test this rather than `instanceof`. */
+    readonly isCryptoError: true;
+}
+
+/** What a wrap of a vault's key is bound to. */
+export interface DirectWrapContext { vaultId: string; recipientUserId: string; dekEpoch: number; }
+export interface TeamDekContext { vaultId: string; dekEpoch: number; }
+/** Opening a data key sealed to a team: the caller says so, whatever the wrap says of itself. */
+export interface TeamDekOpenContext extends TeamDekContext { teamMode: true; }
+export interface TeamKeyContext { vaultId: string; recipientUserId: string; }
+export interface NameIndexKeyContext { vaultId: string; recipientUserId: string; }
+export interface LinkTokenContext { linkId: string; ownerId: string; }
+/** What a file is bound to. */
+export interface ContentContext { vaultId: string; objectId: string; dekEpoch: number; }
+
+export interface WrappedDek { wrappedDEK: Base64; ephemeralPublicKey: Base64; }
+export interface WrappedKey { wrappedKey: Base64; ephemeralPublicKey: Base64; }
+
+/** A private-key envelope as the vault stores it: an object of one of its formats. */
+export type PrivateKeyEnvelope = { [member: string]: unknown };
+export interface LegacyPrivateKeyEnvelope { encrypted: Base64; salt: Base64; iterations: number; }
+export type ParsedPrivateEnvelope =
+    | { format: 'v1' | 'legacy'; iter: number; salt: Uint8Array; iv: Uint8Array; ct: Uint8Array;
+        aad: Uint8Array | null }
+    | { format: 'v2'; iter: number; binary: Uint8Array; outer: unknown[]; slot: object; bodyAt: number };
+
+export type KeyMode = 'direct' | 'hierarchical';
+export type KeyProofOperation = 'rekey' | 'share' | 'index_key' | 'bootstrap' | 'create' | 'owner_reset';
+
+export interface KeyLineageFields {
+    vaultId: string;
+    prevEpoch: number;
+    mode: KeyMode;
+    nextTeamEpoch: number;
+    /** The next epoch's verifier; for a hierarchical vault, its team public key at that epoch. */
+    nextVerifierPem: Pem;
+    /** Direct mode: the next key's check. */
+    nextDekCheck?: Base64;
+    /** Hierarchical mode: the next key's team wrap. */
+    nextTeamWrap?: Base64;
+}
+
+export interface KeyProofFields {
+    op: KeyProofOperation;
+    userId: string;
+    vaultId: string;
+    mode: KeyMode;
+    dekEpoch: number;
+    teamEpoch: number;
+    identityPem?: Pem | null;
+    currentPem?: Pem | null;
+    newPem?: Pem | null;
+    /** The request's body exactly as it is sent. */
+    bodyString: string;
+}
+export interface KeyProofChallenge { challenge_id: string; nonce: Base64; server_ephemeral_public_key: Pem; }
+
+export interface ContentOptions { chunkSize?: number; }
+export interface ContentResumeState {
+    v: 1; blobId: string; chunkSize: number; totalPlaintext: number; totalChunks: number;
+}
+/** An encryption whose frames are sealed one by one, as they are sent. Holds no plaintext and no ciphertext. */
+export interface ContentSession {
+    readonly blobId: string;
+    readonly chunkSize: number;
+    readonly totalChunks: number;
+    readonly totalPlaintext: number;
+    /** The exact length of the whole encrypted file. */
+    readonly ciphertextLength: number;
+    header(): Uint8Array;
+    frameLength(index: number): number;
+    sealFrame(index: number): Promise<{ frame: Uint8Array; mac: string }>;
+    frameMac(index: number): Promise<string>;
+    resumeState(): ContentResumeState;
+}
+
+/** Every operation of the web app's cryptography. A failure rejects with a CryptoError, unless one says so. */
+export class ECCCryptoLibrary {
+    constructor();
+    static readonly CryptoError: typeof CryptoError;
+    static readonly CODES: typeof CODES;
+
+    /** Prints the cause of a failure too, not only its code. Off unless you set it. */
+    DEBUG?: boolean;
+    readonly ZK_NAME_PREFIX: string;
+    readonly ZK_NAME_PREFIX_V2: string;
+
+    // An account's key pair (P-384).
+    generateKeypair(): Promise<{ privateKey: CryptoKey; publicKey: CryptoKey }>;
+    exportPublicKeyPEM(publicKey: CryptoKey): Promise<Pem>;
+    exportPrivateKeyPEM(privateKey: CryptoKey): Promise<Pem>;
+    importPublicKeyPEM(pem: Pem): Promise<CryptoKey>;
+    importPrivateKeyPEM(pem: Pem, extractable?: boolean): Promise<CryptoKey>;
+    derivePublicKeyPEMFromPrivatePEM(privateKeyPEM: Pem): Promise<Pem>;
+    privateKeyMatchesRegisteredPublicKey(privateKeyPEM: Pem, registeredPublicKeyPEM: Pem): Promise<boolean>;
+    calculateFingerprint(publicKey: CryptoKey): Promise<string>;
+
+    // The private key under a passphrase, and the recovery kit.
+    encryptPrivateKey(privateKeyPEM: Pem, password: string): Promise<LegacyPrivateKeyEnvelope>;
+    encryptPrivateKeyV1(privateKeyPEM: Pem, password: string): Promise<PrivateKeyEnvelope>;
+    /** @deprecated The oldest format only; decryptPrivateEnvelope reads every one. */
+    decryptPrivateKey(encryptedBase64: Base64, password: string, saltBase64: Base64, iterations?: number): Promise<Pem>;
+    parsePrivateEnvelope(raw: object | string): ParsedPrivateEnvelope;
+    decryptPrivateEnvelope(envelope: object | string, password: string, registeredPublicKeyPEM?: Pem): Promise<Pem>;
+    parseRecoveryKitFile(text: string): {
+        kit: { [member: string]: unknown }; envelope: PrivateKeyEnvelope; format: ParsedPrivateEnvelope['format'];
+    };
+
+    // A vault's key, and its wraps to people and to a team.
+    generateVaultDEK(): Promise<CryptoKey>;
+    /** The first format of a wrap. Write wrapVaultDEKV2. */
+    wrapVaultDEK(vaultDEK: CryptoKey, recipientPublicKey: CryptoKey): Promise<WrappedDek>;
+    wrapVaultDEKV2(vaultDEK: CryptoKey, recipientPublicKey: CryptoKey, context: DirectWrapContext): Promise<WrappedDek>;
+    wrapTeamDEKV2(vaultDEK: CryptoKey, teamPublicKey: CryptoKey, context: TeamDekContext): Promise<WrappedDek>;
+    /** Opens a wrap of any format; `context` is needed from version 2 on. */
+    unwrapVaultDEK(wrappedDEKBase64: Base64, ephemeralPublicKeyBase64: Base64, userPrivateKey: CryptoKey,
+        context?: DirectWrapContext | TeamDekOpenContext): Promise<CryptoKey>;
+    /** The first format of a team key's wrap. Write wrapTeamPrivateKeyV2. */
+    wrapPrivateKeyToPublic(teamPrivateKey: CryptoKey, recipientPublicKey: CryptoKey): Promise<WrappedKey>;
+    wrapTeamPrivateKeyV2(teamPrivateKey: CryptoKey, recipientPublicKey: CryptoKey,
+        context: TeamKeyContext): Promise<WrappedKey>;
+    unwrapPrivateKeyFromWrapped(wrappedKeyBase64: Base64, ephemeralPublicKeyBase64: Base64,
+        memberPrivateKey: CryptoKey, extractable?: boolean, context?: TeamKeyContext | null): Promise<CryptoKey>;
+    unwrapTeamPrivateKeyWithCheck(wrappedKeyBase64: Base64, ephemeralPublicKeyBase64: Base64,
+        memberPrivateKey: CryptoKey, context: TeamKeyContext, teamPublicKeyPem: Pem):
+        Promise<{ privateKey: CryptoKey; matchesPublic: boolean | null }>;
+    teamPrivateKeyMatchesPublic(teamPrivatePkcs8: Bytes, teamPublicKeyPem: Pem): Promise<boolean>;
+    /** Null when the comparison could not be made. */
+    compareTeamPrivateKeyToPublic(teamPrivatePkcs8: Bytes, teamPublicKeyPem: Pem): Promise<boolean | null>;
+
+    // A link's token, kept for its owner.
+    wrapLinkTokenV2(token: string, ownerPublicKey: CryptoKey, context: LinkTokenContext): Promise<Base64>;
+    unwrapLinkTokenV2(containerBase64: Base64, userPrivateKey: CryptoKey, context: LinkTokenContext): Promise<string>;
+
+    // Proofs a request carries.
+    computeRegistrationPoP(serverEphemeralPublicKeyPem: Pem, nonceBase64: Base64, publicKeyPem: Pem,
+        userPrivateKey: CryptoKey): Promise<Base64>;
+    computeKeyUpdatePoP(serverEphemeralPublicKeyPem: Pem, nonceBase64: Base64, challengeId: string, userId: string,
+        registeredPublicKeyPem: Pem, envelopeJson: string, userPrivateKey: CryptoKey): Promise<Base64>;
+    sealKeyProofKey(dek: CryptoKey, vaultId: string, dekEpoch: number):
+        Promise<{ publicKeyPem: Pem; sealedKey: Base64; dekCheck: Base64; privateKey: CryptoKey }>;
+    openKeyProofKey(sealedB64: Base64, publicKeyPem: Pem, dek: CryptoKey, vaultId: string,
+        dekEpoch: number): Promise<CryptoKey>;
+    dekCheck(dek: CryptoKey, vaultId: string, dekEpoch: number): Promise<Base64>;
+    keyLineageTag(prevDek: CryptoKey, fields: KeyLineageFields): Promise<Base64>;
+    verifyKeyLineageTag(prevDek: CryptoKey, fields: KeyLineageFields, tagB64: Base64): Promise<boolean>;
+    keyProofTranscript(params: KeyProofFields & { challengeId: string; nonce: Base64 }): Promise<Uint8Array>;
+    /** The value of the X-ZK-Key-Proof header of one request. */
+    computeKeyProof(params: KeyProofFields & { challenge: KeyProofChallenge },
+        keys: { identityKey: CryptoKey; currentKey?: CryptoKey | null; newKey?: CryptoKey | null }): Promise<string>;
+
+    // A file's content.
+    /** The first format of content. Write one of the version-2 methods. */
+    encryptFile(fileContent: Bytes, vaultDEK: CryptoKey): Promise<ArrayBuffer>;
+    encryptFileV2(fileContent: Bytes, vaultDEK: CryptoKey, context: ContentContext, options?: ContentOptions):
+        Promise<{ bytes: Uint8Array; blobId: string }>;
+    encryptBlobV2(blob: Blob, vaultDEK: CryptoKey, context: ContentContext, options?: ContentOptions):
+        Promise<{ blob: Blob; blobId: string }>;
+    startContentV2Encryption(blob: Blob, vaultDEK: CryptoKey, context: ContentContext,
+        options?: ContentOptions): Promise<ContentSession>;
+    /** Only for the same plaintext: `frameMacs` holds what sealFrame answered, null for a frame not yet sealed. */
+    resumeContentV2Encryption(blob: Blob, vaultDEK: CryptoKey, context: ContentContext,
+        state: ContentResumeState & { frameMacs: (string | null)[] }): Promise<ContentSession>;
+    /** Reads content of any format; `context` is needed from version 2 on. */
+    decryptFile(encryptedContent: Bytes, vaultDEK: CryptoKey, context?: ContentContext): Promise<ArrayBuffer>;
+    decryptFileV2(encryptedContent: Bytes, vaultDEK: CryptoKey, context: ContentContext): Promise<ArrayBuffer>;
+    /** Keep what `write` got only once this resolves: a file cut short fails at its end. */
+    decryptBlobV2(blob: Blob, vaultDEK: CryptoKey, context: ContentContext,
+        write: (plaintext: Uint8Array) => void | Promise<void>): Promise<{ totalPlaintext: number }>;
+    /** As decryptBlobV2, from a response's body. A read that broke off rejects with `isTransportError`. */
+    decryptStreamV2(stream: ReadableStream<Uint8Array>, totalLength: number, vaultDEK: CryptoKey,
+        context: ContentContext, write: (plaintext: Uint8Array) => void | Promise<void>,
+        options?: { startRecord?: number; header?: Uint8Array }): Promise<{ totalPlaintext: number }>;
+    v2ContentResumeOffset(header: Uint8Array, totalLength: number, recordsDone: number):
+        { offset: number; records: number; done: boolean; totalPlaintext: number };
+    refuseNewerContent(head: Uint8Array, stream?: ReadableStream<Uint8Array>): void;
+
+    // Names, and the index the server matches them by.
+    encryptName(plaintext: string, vaultDEK: CryptoKey, vaultId: string, field: 'name' | 'mime', epoch: number,
+        objId: string): Promise<string>;
+    decryptName(token: string, vaultDEK: CryptoKey, vaultId: string, field: 'name' | 'mime', epoch: number,
+        objId?: string): Promise<string>;
+    nameBlindIndex(name: string, vaultDEK: CryptoKey, vaultId: string, epoch: number): Promise<string>;
+    nameBlindIndexCandidates(name: string, vaultId: string,
+        epochDeks: { epoch: number; dek: CryptoKey }[]): Promise<string[]>;
+    wrapNameIndexKeyV2(indexKey: CryptoKey, recipientPublicKey: CryptoKey,
+        context: NameIndexKeyContext): Promise<WrappedKey>;
+    unwrapNameIndexKeyV2(wrappedBase64: Base64, ephemeralPublicKeyBase64: Base64, userPrivateKey: CryptoKey,
+        context: NameIndexKeyContext): Promise<CryptoKey>;
+    nameIndexKeyBlindIndex(name: string, indexKey: CryptoKey, vaultId: string): Promise<string>;
+}
+
+/** A suite of the registry (docs/crypto-suites.json), read-only. More members than these are there. */
+export interface CryptoSuite {
+    readonly id: string;
+    readonly name: string;
+    readonly kind: string;
+    readonly status: 'preferred' | 'allowed' | 'legacy-read-only' | 'deprecated' | 'disabled' | 'experimental'
+        | 'reserved';
+    readonly summary: string;
+    /** False for a reserved suite: no reader and no writer of it exists. */
+    readonly usable: boolean;
+}
+export interface CryptoSuiteRegistry { readonly suites: readonly CryptoSuite[]; }
+export const CryptoSuites: {
+    readonly SCHEMA_VERSION: number;
+    readonly STATUSES: readonly CryptoSuite['status'][];
+    readonly RegistryError: new (message: string) => Error & { readonly isRegistryError: true };
+    /** The registry this package was built with. */
+    readonly registry: CryptoSuiteRegistry;
+    parse(text: string): CryptoSuiteRegistry;
+};
+
+export type CryptoFamily = 'kem' | 'kdf' | 'mac' | 'aead' | 'key-wrap' | 'hash';
+/** What the platform gave for one family, and whether its known answers came out right. */
+export interface ProviderReport {
+    family: CryptoFamily; name: string; library: string; result: 'passed' | 'failed' | 'unavailable';
+}
+/** The providers behind the library. An app needs `createSet(...).report()` at most: the library uses the rest. */
+export const CryptoProviders: {
+    readonly INTERFACES: { readonly [Family in CryptoFamily]: readonly string[] };
+    readonly USES: { readonly [use: string]: { readonly suite: string } };
+    readonly KNOWN_ANSWERS: object;
+    readonly SelfTestFailed: new (...args: never[]) => Error;
+    webCrypto(...args: never[]): object;
+    createSet(platform: {
+        subtle: () => SubtleCrypto; unavailable: (operation: string, cause?: unknown) => Error;
+    }): { report(): Promise<ProviderReport[]> };
+};
+
+/** The `key_proof` object the vault answers for an epoch; absent from an older vault. */
+export interface KeyProofView {
+    state?: string; source?: string; dek_check?: string; public_key?: string; lineage_tag?: string | null;
+}
+export type WriteVerdict =
+    | { verdict: 'ok' | 'not-verifiable' }
+    | { verdict: 'mismatch'; finding: 'team_key' | 'dek_check' };
+export type LineageState = 'verified' | 'not-verifiable' | 'reset-by-owner' | 'failed' | 'first';
+/** The checks a member's app makes on the vault key it holds. Do not write under a key whose verdict is 'mismatch'. */
+export const ZkKeyChecks: {
+    readonly WRITE_OK: 'ok';
+    readonly WRITE_MISMATCH: 'mismatch';
+    readonly WRITE_UNCHECKED: 'not-verifiable';
+    readonly LINEAGE_VERIFIED: 'verified';
+    readonly LINEAGE_UNVERIFIABLE: 'not-verifiable';
+    readonly LINEAGE_RESET: 'reset-by-owner';
+    readonly LINEAGE_FAILED: 'failed';
+    readonly LINEAGE_FIRST: 'first';
+    /** What the web app says of each state, in English. */
+    readonly LINEAGE_TEXT: { readonly [State in LineageState]: string };
+    teamKeyAnswer(matchesPublic: unknown): boolean | null;
+    writeVerdict(lib: Pick<ECCCryptoLibrary, 'dekCheck'>, opts:
+        | { mode: 'direct'; view?: KeyProofView | null; dek: CryptoKey; vaultId: string; epoch: number }
+        | { mode: 'hierarchical'; isCurrent: boolean; teamKeyMatches?: boolean | null }): Promise<WriteVerdict>;
+    lineageState(lib: Pick<ECCCryptoLibrary, 'verifyKeyLineageTag'>, opts: {
+        mode: KeyMode; vaultId: string; epoch: number; view?: KeyProofView | null; prevDek?: CryptoKey | null;
+        teamEpoch?: number; teamPublicKeyPem?: Pem; teamWrap?: Base64;
+    }): Promise<LineageState>;
+};
+
+/** The rule for a new zero-knowledge passphrase. */
+export const ZkPassphrase: {
+    readonly MIN_LENGTH: number;
+    /** Why a new passphrase is refused, as a sentence in English, or null when it is not. */
+    problem(passphrase: string, account?: { username?: string; email?: string }): string | null;
+    weakForUnlock(passphrase: string, account?: { username?: string; email?: string }): boolean;
+};

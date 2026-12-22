@@ -1,0 +1,33 @@
+{
+  "name": "@dockvault/api",
+  "version": "0.0.0",
+  "private": true,
+  "description": "A typed client of the DockVault vault's HTTP API, its types made from the vault's own routes.",
+  "license": "Apache-2.0",
+  "author": "DockVault",
+  "homepage": "https://dockvault.io",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/DockVault/vault.git",
+    "directory": "packages/api"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "types": "./dist/index.d.ts",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "node build.mjs"
+  }
+}

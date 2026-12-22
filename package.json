@@ -1,0 +1,20 @@
+{
+  "name": "dockvault-packages",
+  "private": true,
+  "description": "The npm packages the vault publishes for its apps (docs/design/shared-packages.md). Not part of the vault itself: nothing here is served or enters the image.",
+  "type": "commonjs",
+  "workspaces": [
+    "packages/crypto",
+    "packages/api"
+  ],
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "build": "npm run build --workspaces",
+    "typecheck": "tsc -p packages/tsconfig.json"
+  },
+  "devDependencies": {
+    "typescript": "6.0.3"
+  }
+}

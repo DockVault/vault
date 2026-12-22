@@ -39,6 +39,7 @@ AGENTS.md
 tsconfig.json
 package.json
 package-lock.json
+packages/
 node_modules/
 **/__pycache__/
 **/*.py[cod]

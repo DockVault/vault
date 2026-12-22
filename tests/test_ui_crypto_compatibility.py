@@ -5,7 +5,6 @@ therefore proves compatibility at the deployed browser boundary, while the indep
 the vector suite provide a second implementation of the same pinned formats.
 """
 
-import base64
 import hashlib
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -14,15 +13,14 @@ import uuid
 import pytest
 from playwright.sync_api import Page, expect
 
+from browser_crypto_vectors import READ_PINNED_FORMATS, expected_readings, load_browser_vectors
 from conftest import ADMIN_PASS, ADMIN_USER, ApiClient, BASE_URL
-from crypto_reference_vectors import load_vector, p384_private_der, p384_private_pem
 from test_live_crypto_compatibility import _inspect_exact_candidate
 
 
 pytestmark = [pytest.mark.ui, pytest.mark.crypto_compatibility]
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
-_VECTOR_DIR = Path(__file__).resolve().parent / "fixtures" / "crypto" / "v0.10.0"
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -51,40 +49,6 @@ def _exact_admin_client() -> ApiClient:
 @pytest.fixture(scope="module")
 def admin():
     return _exact_admin_client()
-
-
-def _load_browser_vectors() -> dict:
-    names = {
-        "content": "zk-content-unversioned.json",
-        "private_envelope": "zk-private-envelope-legacy.json",
-        "direct_wrap": "zk-direct-dek-wrap-legacy.json",
-        "team_wrap": "zk-team-private-wrap-v1.json",
-        "name_zk1": "zk-name-zk1.json",
-        "name_zk2": "zk-name-zk2.json",
-    }
-    missing = [
-        filename
-        for filename in names.values()
-        if not (_VECTOR_DIR / filename).is_file()
-    ]
-    if missing:
-        pytest.fail(f"required browser crypto vectors are absent: {missing}")
-    vectors = {
-        key: load_vector(_VECTOR_DIR / filename) for key, filename in names.items()
-    }
-    vectors["private_envelope"]["private_key_pem"] = p384_private_pem(
-        vectors["private_envelope"]["inputs"]["identity_private_scalar_hex"]
-    ).removesuffix("\n")
-    vectors["direct_wrap"]["recipient_private_pem"] = p384_private_pem(
-        vectors["direct_wrap"]["inputs"]["recipient_private_scalar_hex"]
-    )
-    vectors["team_wrap"]["member_private_pem"] = p384_private_pem(
-        vectors["team_wrap"]["inputs"]["member_private_scalar_hex"]
-    )
-    vectors["team_wrap"]["team_private_pkcs8_b64"] = base64.b64encode(
-        p384_private_der(vectors["team_wrap"]["inputs"]["team_private_scalar_hex"])
-    ).decode("ascii")
-    return vectors
 
 
 def _unique(prefix: str) -> str:
@@ -296,7 +260,7 @@ def _complete_first_key_prompts(page: Page, passphrase: str) -> None:
 
 def test_candidate_served_browser_reads_all_pinned_zero_knowledge_formats(browser):
     """Read every pinned browser format through the exact JavaScript served by the candidate."""
-    vectors = _load_browser_vectors()
+    vectors = load_browser_vectors()
     context = browser.new_context(base_url=BASE_URL)
     try:
         served = context.request.get(
@@ -319,123 +283,9 @@ def test_candidate_served_browser_reads_all_pinned_zero_knowledge_formats(browse
             "typeof ECCCryptoLibrary !== 'undefined' && typeof eccLib === 'function'",
             timeout=10_000,
         )
-        results = page.evaluate(
-            """
-            async vectors => {
-                const lib = eccLib();
-                const fromB64 = value => Uint8Array.from(atob(value), c => c.charCodeAt(0));
-                const toB64 = value => {
-                    const bytes = value instanceof Uint8Array ? value : new Uint8Array(value);
-                    let binary = '';
-                    for (const byte of bytes) binary += String.fromCharCode(byte);
-                    return btoa(binary);
-                };
-                const toHex = value => Array.from(new Uint8Array(value))
-                    .map(byte => byte.toString(16).padStart(2, '0')).join('');
-                const importDek = hex => window.crypto.subtle.importKey(
-                    'raw',
-                    Uint8Array.from(hex.match(/../g), byte => parseInt(byte, 16)),
-                    { name: 'AES-GCM', length: 256 },
-                    true,
-                    ['encrypt', 'decrypt'],
-                );
+        results = page.evaluate(READ_PINNED_FORMATS, vectors)
 
-                const contentKey = await importDek(vectors.content.inputs.dek_hex);
-                const contentPlaintext = await lib.decryptFile(
-                    fromB64(vectors.content.encoded_b64), contentKey);
-
-                const envelope = vectors.private_envelope.expected.envelope;
-                const privatePem = await lib.decryptPrivateKey(
-                    envelope.encrypted,
-                    vectors.private_envelope.inputs.password,
-                    envelope.salt,
-                    envelope.iterations,
-                );
-
-                const recipientPrivate = await lib.importPrivateKeyPEM(
-                    vectors.direct_wrap.recipient_private_pem, false);
-                const directKey = await lib.unwrapVaultDEK(
-                    vectors.direct_wrap.expected.wrapped_dek_b64,
-                    vectors.direct_wrap.expected.ephemeral_public_key_b64,
-                    recipientPrivate,
-                );
-                const directRaw = await window.crypto.subtle.exportKey('raw', directKey);
-
-                const memberPrivate = await lib.importPrivateKeyPEM(
-                    vectors.team_wrap.member_private_pem, false);
-                const teamPrivate = await lib.unwrapPrivateKeyFromWrapped(
-                    vectors.team_wrap.expected.wrapped_key_b64,
-                    vectors.team_wrap.expected.ephemeral_public_key_b64,
-                    memberPrivate,
-                    true,
-                );
-                const teamPkcs8 = await window.crypto.subtle.exportKey('pkcs8', teamPrivate);
-
-                const nameOneKey = await importDek(vectors.name_zk1.inputs.dek_hex);
-                const nameOne = await lib.decryptName(
-                    vectors.name_zk1.expected.token,
-                    nameOneKey,
-                    vectors.name_zk1.inputs.vault_id,
-                    vectors.name_zk1.inputs.field,
-                    vectors.name_zk1.inputs.epoch,
-                );
-                const prefixlessNameOne = await lib.decryptName(
-                    vectors.name_zk1.encoded_b64,
-                    nameOneKey,
-                    vectors.name_zk1.inputs.vault_id,
-                    vectors.name_zk1.inputs.field,
-                    vectors.name_zk1.inputs.epoch,
-                );
-                const nameOneBlind = await lib.nameBlindIndex(
-                    nameOne,
-                    nameOneKey,
-                    vectors.name_zk1.inputs.vault_id,
-                    vectors.name_zk1.inputs.epoch,
-                );
-
-                const nameTwoKey = await importDek(vectors.name_zk2.inputs.dek_hex);
-                const nameTwo = await lib.decryptName(
-                    vectors.name_zk2.expected.token,
-                    nameTwoKey,
-                    vectors.name_zk2.inputs.vault_id,
-                    vectors.name_zk2.inputs.field,
-                    vectors.name_zk2.inputs.epoch,
-                    vectors.name_zk2.inputs.object_id,
-                );
-                const nameTwoBlind = await lib.nameBlindIndex(
-                    nameTwo,
-                    nameTwoKey,
-                    vectors.name_zk2.inputs.vault_id,
-                    vectors.name_zk2.inputs.epoch,
-                );
-
-                return {
-                    content_plaintext_b64: toB64(contentPlaintext),
-                    private_pem: privatePem,
-                    direct_dek_hex: toHex(directRaw),
-                    team_private_pkcs8_b64: toB64(teamPkcs8),
-                    name_zk1: nameOne,
-                    name_zk1_prefixless: prefixlessNameOne,
-                    name_zk1_blind: nameOneBlind,
-                    name_zk2: nameTwo,
-                    name_zk2_blind: nameTwoBlind,
-                };
-            }
-            """,
-            vectors,
-        )
-
-        assert results == {
-            "content_plaintext_b64": vectors["content"]["expected"]["plaintext_b64"],
-            "private_pem": vectors["private_envelope"]["private_key_pem"],
-            "direct_dek_hex": vectors["direct_wrap"]["inputs"]["dek_hex"],
-            "team_private_pkcs8_b64": vectors["team_wrap"]["team_private_pkcs8_b64"],
-            "name_zk1": vectors["name_zk1"]["inputs"]["plaintext"],
-            "name_zk1_prefixless": vectors["name_zk1"]["inputs"]["plaintext"],
-            "name_zk1_blind": vectors["name_zk1"]["expected"]["blind_index"],
-            "name_zk2": vectors["name_zk2"]["inputs"]["plaintext"],
-            "name_zk2_blind": vectors["name_zk2"]["expected"]["blind_index"],
-        }
+        assert results == expected_readings(vectors)
     finally:
         context.close()
 

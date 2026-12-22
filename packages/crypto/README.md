@@ -1,0 +1,34 @@
+# @dockvault/crypto
+
+The cryptography of the [DockVault](https://dockvault.io) web app as an ES module with TypeScript types, for apps that
+read and write zero-knowledge vaults: account key pairs, key wraps to people and teams, private-key envelopes and
+recovery kits, file content, names, and the proofs a request carries.
+
+It is the web app's own code, built from the same files ([`static/js`](https://github.com/DockVault/vault/tree/main/static/js)),
+and passes the same pinned test vectors, in Node and in a browser. It uses the platform's WebCrypto, has no
+dependencies, and makes no network request.
+
+```js
+import { ECCCryptoLibrary } from '@dockvault/crypto';
+
+const crypto = new ECCCryptoLibrary();
+const { privateKey, publicKey } = await crypto.generateKeypair();
+const dek = await crypto.generateVaultDEK();
+const context = { vaultId, recipientUserId, dekEpoch: 1 };
+const wrap = await crypto.wrapVaultDEKV2(dek, publicKey, context);
+const opened = await crypto.unwrapVaultDEK(wrap.wrappedDEK, wrap.ephemeralPublicKey, privateKey, context);
+```
+
+- A failure rejects with a `CryptoError`. Branch on its `code` (`CODES`), never on its message: a code that ends in
+  `_UNSUPPORTED` means that a newer version wrote the data, and nothing is wrong with it.
+- Before you write under a vault key someone gave you, check it with `ZkKeyChecks.writeVerdict`.
+- Members whose names start with `_` are not part of the package's interface.
+- It needs WebCrypto: Node 22 or later, or a browser page served over HTTPS or from this machine.
+
+The version is the vault's: `0.41.0` of this package is the code vault 0.41.0 serves. What may change between versions,
+and which versions are supported: [Shared packages](https://github.com/DockVault/vault/blob/main/docs/design/shared-packages.md).
+
+Report a vulnerability as the [security policy](https://github.com/DockVault/vault/blob/main/.github/SECURITY.md) says,
+not in a public issue.
+
+Licensed under the Apache License, Version 2.0. The vault itself is licensed under AGPL-3.0.

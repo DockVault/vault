@@ -8,6 +8,9 @@ Dockerfile text eol=lf
 Dockerfile.* text eol=lf
 *.md text eol=lf
 *.js text eol=lf
+*.mjs text eol=lf
+*.ts text eol=lf
+*.mts text eol=lf
 *.css text eol=lf
 *.json text eol=lf
 *.html text eol=lf
@@ -19,6 +22,7 @@ Dockerfile.* text eol=lf
 .gitignore text eol=lf
 .dockerignore text eol=lf
 LICENSE text eol=lf
+NOTICE text eol=lf
 VERSION text eol=lf
 
 # Shipped binary assets must never be line-ending normalized.
