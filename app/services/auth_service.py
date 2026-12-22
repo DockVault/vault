@@ -1454,11 +1454,8 @@ class AuthService:
                         detail="Too many vault password attempts. Please try again later.",
                     )
                 supplied = plan['request'].get('password')
-                _attempt = vault_attempt_throttle.mark(_rl_key, supplied, vault.password_hash)
-                if not supplied or vault_attempt_throttle.refused_before(_rl_key, _attempt) or not verify_password(
-                        supplied, vault.password_hash):
-                    # Burn one failed attempt on the shared (vault, account) counter.
-                    vault_attempt_throttle.burn(_rl_key, _rl_window, _attempt)
+                # A wrong one is counted there, on the shared (vault, account) counter.
+                if vault_attempt_throttle.wrong_password(_rl_key, _rl_window, supplied, vault.password_hash):
                     self.db.rollback()  # release the cap advisory lock before raising (offload thread)
                     raise HTTPException(
                         status_code=status.HTTP_400_BAD_REQUEST,

@@ -12041,7 +12041,7 @@ async def grant_device_vault_endpoint(
     Fail-closed and oracle-free: a vault the owner cannot READ is indistinguishable from a
     nonexistent one (both 404), so the password proof is unreachable for a non-member and cannot
     become a by-id password oracle. A zero-knowledge vault is refused (never SFTP-syncable)."""
-    from app.core.security import verify_password, vault_password_fingerprint
+    from app.core.security import vault_password_fingerprint
     from app.core.database import redis_client
     from app.core import rate_limit_settings
     from app.core.models import Device, DeviceGrant
@@ -12080,10 +12080,8 @@ async def grant_device_vault_endpoint(
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 detail="Too many vault password attempts. Please try again later.")
-        _attempt = vault_attempt_throttle.mark(_rl_key, body.vault_password, vault.password_hash)
-        if (not body.vault_password or vault_attempt_throttle.refused_before(_rl_key, _attempt)
-                or not await _hash_off_the_loop(verify_password, body.vault_password, vault.password_hash)):
-            vault_attempt_throttle.burn(_rl_key, _rl_window, _attempt)
+        if await _hash_off_the_loop(vault_attempt_throttle.wrong_password, _rl_key, _rl_window,
+                                    body.vault_password, vault.password_hash):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=("This vault is password-protected — its correct password is required to "

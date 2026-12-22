@@ -23,7 +23,7 @@ from app.core.safe_log import safe_event
 from app.core.security import (
     encrypt_file_content, decrypt_file_content,
     calculate_file_checksum, verify_file_integrity,
-    hash_password, verify_password, sanitize_filename
+    hash_password, sanitize_filename
 )
 from app.core.authorization import PermissionService, PermissionDeniedError
 from app.core.config import settings
@@ -809,12 +809,11 @@ class VaultService:
         
         return vault
     
-    def _redeem_temp_passcode(self, user, vault, passcode, refused_before, burn) -> bool:
+    def _redeem_temp_passcode(self, user, vault, passcode, wrong) -> bool:
         """Redeem a temp-credential passcode as an alternative to the real vault password on a
         password-protected STANDARD vault. Returns True when a valid passcode was redeemed; False when
         no passcode applies (caller falls through to the real-password path). Raises InvalidPasswordError
-        (recording a rate-limit failure via ``burn`` on a wrong/absent-verifier passcode; one that was
-        ``refused_before`` is refused again without a hash) when a passcode
+        (``wrong(passcode, its hash)`` checks it and counts a wrong/absent-verifier one) when a passcode
         was supplied but is wrong, expired, or used up. The passcode is a second server-side access
         gate — it does NOT re-encrypt content; caps/scope are still enforced independently."""
         if not passcode:
@@ -848,7 +847,7 @@ class VaultService:
             TempCredentialVaultAccess.vault_id == vault.id,
         ).first()
         if grant is None or not grant.passcode_hash:
-            _fail("no_passcode", "Invalid vault passcode", burn(passcode, None))
+            _fail("no_passcode", "Invalid vault passcode", wrong(passcode, None))
         # Expiry (stored naive-UTC or tz-aware).
         exp = grant.passcode_expires_at
         if exp is not None:
@@ -859,8 +858,9 @@ class VaultService:
         # Use cap (one-time = max_uses 1; NULL = multi-use).
         if grant.passcode_max_uses is not None and (grant.passcode_use_count or 0) >= grant.passcode_max_uses:
             _fail("used_up", "This vault passcode has already been used")
-        if refused_before(passcode, grant.passcode_hash) or not verify_password(passcode, grant.passcode_hash):
-            _fail("wrong", "Invalid vault passcode", burn(passcode, grant.passcode_hash))
+        times = wrong(passcode, grant.passcode_hash)
+        if times:
+            _fail("wrong", "Invalid vault passcode", times)
         # Success: count the use. For a capped passcode do an ATOMIC conditional increment so two
         # concurrent redemptions can't both burn a one-time passcode (row-count guards the race).
         if grant.passcode_max_uses is not None:
@@ -965,38 +965,28 @@ class VaultService:
             if vault_attempt_throttle.over_limit(rate_key, limit, window):
                 raise RateLimitExceededError("Too many vault access attempts. Please try again later.")
 
-            def _mark(supplied, stored):
-                return vault_attempt_throttle.mark(rate_key, supplied, stored)
-
-            def _refused_before(supplied, stored):
-                return vault_attempt_throttle.refused_before(rate_key, _mark(supplied, stored))
-
-            def _burn(supplied, stored):
-                # One failed attempt on the inline, failure-only, fixed-window counter (shared by the
+            def _wrong(supplied, stored):
+                # 0 for the right one. One failed attempt on the inline, failure-only, fixed-window counter (shared by the
                 # real-password and passcode checks so neither is an unthrottled bypass of the other).
                 # The bucket is keyed by (vault, account); a temp session runs AS the owning account, so
                 # a temp holder's wrong-passcode guesses share the owner's bucket — an intentional
                 # trade-off (a separate bucket would grant an attacker 2x total guesses). The same wrong one
                 # again counts nothing. Returns how many times this one was refused.
-                return vault_attempt_throttle.burn(rate_key, window, _mark(supplied, stored))
+                return vault_attempt_throttle.wrong_password(rate_key, window, supplied, stored)
 
             if require_password:
                 # A temp-credential passcode opens the vault in place of the real vault password. When a
                 # passcode is supplied (X-Vault-Passcode, via the request contextvar) it must be valid;
                 # otherwise fall through to the real-password check.
-                if not self._redeem_temp_passcode(user, vault, current_vault_passcode(), _refused_before, _burn):
+                if not self._redeem_temp_passcode(user, vault, current_vault_passcode(), _wrong):
                     if not vault_password:
                         raise PasswordRequiredError("Vault password is required", vault_id)
-                    if _refused_before(vault_password, vault.password_hash) or not verify_password(
-                            vault_password, vault.password_hash):
-                        _burn(vault_password, vault.password_hash)
+                    if _wrong(vault_password, vault.password_hash):
                         raise InvalidPasswordError("Invalid vault password", vault_id)
             elif vault_password:
                 # Soft-verify: a password supplied on a metadata read — verify it and rate-limit
                 # failures (no passcode path here; the passcode is a file-access gate).
-                if _refused_before(vault_password, vault.password_hash) or not verify_password(
-                        vault_password, vault.password_hash):
-                    _burn(vault_password, vault.password_hash)
+                if _wrong(vault_password, vault.password_hash):
                     raise InvalidPasswordError("Invalid vault password", vault_id)
 
         # When the vault was opened: written at most once a minute, by a thread of its own, never by the
@@ -1448,7 +1438,8 @@ class VaultService:
         and rate_limit_vault_window_seconds) and the same fail-closed, failure-only counter
         (app/core/vault_attempt_throttle.py), counted per file or folder and account. At the limit every attempt
         is refused before any password is read, the right one included, until the window ends; only a wrong
-        password counts, and the same wrong one again counts nothing. A temporary session runs as its account and shares the account's count."""
+        password counts, and the same wrong one again counts nothing. A temporary session runs as its account and
+        shares the account's count."""
         from app.core import rate_limit_settings
         from app.core import vault_attempt_throttle
         rate_key = f"rate_limit:{kind}:{item.id}:{user.id}"
@@ -1458,10 +1449,7 @@ class VaultService:
             raise RateLimitExceededError(f"Too many {kind} password attempts. Please try again later.")
         if not supplied:
             raise PasswordRequiredError(f"{kind.capitalize()} password is required")
-        attempt = vault_attempt_throttle.mark(rate_key, supplied, item.password_hash)
-        if vault_attempt_throttle.refused_before(rate_key, attempt) or not verify_password(
-                supplied, item.password_hash):
-            vault_attempt_throttle.burn(rate_key, window, attempt)
+        if vault_attempt_throttle.wrong_password(rate_key, window, supplied, item.password_hash):
             raise InvalidPasswordError(f"Invalid {kind} password")
 
     def get_folder(

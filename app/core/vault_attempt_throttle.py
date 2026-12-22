@@ -11,8 +11,9 @@ Failure-only semantics are preserved by splitting the count into a read-only CHE
 and an increment-only BURN (``burn``) -- only a wrong attempt burns, exactly as the Redis path does.
 Every check of a vault's, a file's or a folder's password and of a temporary passcode shares this one
 helper: the vault-access gate, a file's and a folder's own password, the device-grant proof, the
-temp-credential mint proof, and the unlock of a vault's names (app/core/vault_unlock_receipts.py). It reads the shared guard but, like every read-through consumer, records a
-failure only to the guard's PRIVATE memory, never the limiter's breaker.
+temp-credential mint proof, and the unlock of a vault's names (app/core/vault_unlock_receipts.py). It
+reads the shared guard but, like every read-through consumer, records a failure only to the guard's
+PRIVATE memory, never the limiter's breaker.
 
 The Redis counter and the RateLimitRecord DB counter are SEPARATE stores with independent windows, so
 across an outage transition (a live Redis count, then the breaker opens and counting moves to the DB)
@@ -29,10 +30,13 @@ equal attempts at the same moment count one and five different ones count five. 
 hash it was refused against, so one from before a password change says nothing about the password now. It
 is four bytes under a key of its own: it confirms no guess for someone who can read the store without the
 deployment's secret, and a different password shares it once in four thousand million times (refused until
-the window ends). In the DB fallback there are no marks, and every wrong attempt counts.
+the window ends). An attempt that could not be checked (no memory for the hash at that moment) is counted and
+leaves no mark: the same password may be right. In the DB fallback there are no marks, and every wrong attempt
+counts. All of it is one call, ``wrong_password``.
 """
 import hashlib
 import hmac
+import os
 import time
 import uuid
 from datetime import datetime, timedelta
@@ -42,7 +46,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.core.database import redis_client, get_db_context
 from app.core.models import RateLimitRecord
-from app.core import redis_guard
+from app.core import redis_guard, security
 
 _ACTION = "vault_attempt"
 
@@ -93,6 +97,24 @@ def refused_before(rate_key: str, attempt: str) -> bool:
         return False
 
 
+def wrong_password(rate_key: str, window: int, supplied, stored) -> int:
+    """Check ``supplied`` against the hash ``stored``: 0 when it is right, else counted here, and how many times it
+    was refused in the window, this one included. None for either is a wrong attempt without a hash. Asked after
+    ``over_limit``. It takes a password hash's time, so on the event loop it is called through a thread."""
+    attempt = os.urandom(_MARK_BYTES).hex()                 # of no password: counted, and never met again
+    if supplied is None or isinstance(supplied, str):
+        its_mark = mark(rate_key, supplied, stored)
+        if not supplied or stored is None or refused_before(rate_key, its_mark):
+            attempt = its_mark
+        else:
+            matches = security.password_matches(supplied, stored)
+            if matches:
+                return 0
+            if matches is False:
+                attempt = its_mark
+    return burn(rate_key, window, attempt)
+
+
 def worth_a_row(times: int) -> bool:
     """Whether the refusal that is the ``times``-th of one attempt is written to the audit log: the first, then
     the tenth, the hundredth and so on. A repeat is no longer stopped by the limit, so a row for each would let
@@ -126,8 +148,8 @@ def over_limit(rate_key: str, limit: int, window: int) -> bool:
 def burn(rate_key: str, window: int, attempt: str) -> int:
     """Count one WRONG attempt, unless ``attempt`` (its ``mark``) was counted in this window already. Returns how
     many times it was refused in the window, this one included. Redis while the guard is closed; the DB
-    increment when it is open or on a Redis error. A lost burn cannot unthrottle on its own -- ``over_limit`` fail-closes when the
-    DB is unreachable -- so a DB burn error is swallowed."""
+    increment when it is open or on a Redis error. A lost burn cannot unthrottle on its own -- ``over_limit``
+    fail-closes when the DB is unreachable -- so a DB burn error is swallowed."""
     now = time.time()
     if not redis_guard.guard_is_open(now):
         try:

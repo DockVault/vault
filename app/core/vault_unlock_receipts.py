@@ -174,14 +174,11 @@ def check_password(user, vault, password: str) -> None:
     """Check ``password`` against the vault's, on the shared throttle. Raises UnlockRefused (429 when the
     throttle is spent, 403 for a wrong password, which it counts)."""
     from app.core import rate_limit_settings, vault_attempt_throttle
-    from app.core.security import verify_password
     key = throttle_key(vault.id, user.id)
     limit = rate_limit_settings.vault_attempts_limit(user)
     window = rate_limit_settings.effective("rate_limit_vault_window_seconds")
     if vault_attempt_throttle.over_limit(key, limit, window):
         raise UnlockRefused(429, "Too many vault access attempts. Please try again later.")
-    attempt = vault_attempt_throttle.mark(key, password, vault.password_hash)
-    if not password or vault_attempt_throttle.refused_before(key, attempt) or not verify_password(
-            password, vault.password_hash):
-        times = vault_attempt_throttle.burn(key, window, attempt)
+    times = vault_attempt_throttle.wrong_password(key, window, password, vault.password_hash)
+    if times:
         raise UnlockRefused(403, "The vault password is not right.", times)

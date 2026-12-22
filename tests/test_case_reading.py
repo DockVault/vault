@@ -425,7 +425,7 @@ def attempts(monkeypatch):
 @pytest.fixture
 def vault_password(monkeypatch):
     from app.core import security
-    monkeypatch.setattr(security, "verify_password", lambda given, stored: given == "right-password")
+    monkeypatch.setattr(security, "password_matches", lambda given, stored: given == "right-password")
 
 
 def _unlock(db, people, case, vault, password, who=None):

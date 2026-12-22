@@ -9,6 +9,7 @@ import threading
 
 import pytest
 
+from _device_boundary_helpers import register_device
 from conftest import ApiClient, put_back_or_stop, skip_if_container_absent, unique
 
 pytestmark = pytest.mark.integration
@@ -113,3 +114,36 @@ def test_the_request_limit_still_stops_one_that_repeats_for_ever(admin, member):
     assert codes[0] == 401 and codes[-1] == 429, codes
     assert "vault access attempts" not in seen[-1].text, "stopped by the vault's limit, not by the requests'"
     assert _count(key) == 1
+
+
+@pytest.mark.parametrize("place", ["a device", "a temporary credential"])
+def test_a_vault_given_to_a_device_or_a_temporary_credential_counts_the_same_way(admin, request, place):
+    """Both ask for the vault's password again, and count in the same place as opening the vault."""
+    skip_if_container_absent(_redis("ping"), REDIS)
+    vault = admin.create_vault(name=unique("repeat"), password=PASSWORD)["id"]
+    key = f"rate_limit:vault:{vault}:{admin.get('/auth/me').json()['id']}"
+
+    def clean():
+        _redis("del", key, f"{key}:refused")
+        admin.delete_vault(vault, vault_password=PASSWORD)
+    request.addfinalizer(clean)
+    if place == "a device":
+        device = register_device(admin)["device_id"]
+
+        def give(password):
+            return admin.post(f"/devices/{device}/grants", json={"vault_id": vault, "vault_password": password})
+    else:
+        def give(password):
+            return admin.post("/auth/temp-credentials", json={
+                "validity_minutes": 30, "vault_access_mode": "selected",
+                "scope": {"v": 1, "pages": ["vaults"], "caps": [], "vault_caps_default": ["vault.see_info"],
+                          "temp": {}},
+                "selected_vaults": [{"vault_id": vault, "caps": ["vault.see_info"], "password": password}]})
+    said = [give(password) for password in ("the old one", "the old one", "the old one", "another", "the old one")]
+    assert {r.status_code for r in said} == {400} and len({r.text for r in said}) == 1, [r.text for r in said]
+    assert _count(key) == 2
+    given = give(PASSWORD)
+    assert given.status_code in (200, 201), given.text
+    if place == "a temporary credential":
+        admin.post(f"/temp-creds/{given.json()['temp_username']}/delete")
+    assert _count(key) == 2

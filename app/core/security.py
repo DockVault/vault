@@ -17,7 +17,7 @@ from typing import Optional, Tuple
 import uuid
 
 from argon2 import PasswordHasher, extract_parameters
-from argon2.exceptions import VerifyMismatchError, VerificationError, InvalidHash
+from argon2.exceptions import VerifyMismatchError, InvalidHash
 from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives import hashes
@@ -1385,6 +1385,13 @@ def verify_password(password: str, password_hash: str) -> bool:
     Returns:
         True if password matches, False otherwise
     """
+    return password_matches(password, password_hash) is True
+
+
+def password_matches(password: str, password_hash: str) -> Optional[bool]:
+    """True when ``password`` is the one hashed, False when it is another, and None when that could not be told:
+    no memory for the hash at that moment, a stored hash that cannot be read, something sent that is no text. A
+    caller that keeps a refusal keeps False only; None may be True a moment later."""
     # Its turn (app/core/hash_slots.py) is taken outside the try: a turn that did not come is the busy answer, never
     # a wrong password.
     with hash_slots.turn():
@@ -1398,10 +1405,10 @@ def verify_password(password: str, password_hash: str) -> bool:
                 pass
 
             return True
-        except (VerifyMismatchError, VerificationError, InvalidHash):
+        except VerifyMismatchError:
             return False
-        except Exception:
-            return False
+        except Exception:  # noqa: BLE001 -- not a mismatch: it says nothing about the password
+            return None
 
 
 def rehash_raises_cost(stored_hash: str, *, time_cost: int, memory_cost: int, memory_floor: int) -> bool:

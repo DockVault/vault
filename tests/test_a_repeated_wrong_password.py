@@ -72,8 +72,7 @@ def hashed(monkeypatch):
     def check(given, stored):
         seen.append(given)
         return stored.split(":", 1)[1] == given
-    monkeypatch.setattr(VS, "verify_password", check)
-    monkeypatch.setattr(security, "verify_password", check)
+    monkeypatch.setattr(security, "password_matches", check)
     return seen
 
 
@@ -200,9 +199,7 @@ def test_a_wrong_passcode_again_counts_once_and_fills_no_log(store, hashed, monk
     key = f"rate_limit:vault:{vault.id}:{user.id}"
 
     def redeem(passcode):
-        return svc._redeem_temp_passcode(
-            user, vault, passcode, lambda s, h: V.refused_before(key, V.mark(key, s, h)),
-            lambda s, h: V.burn(key, WINDOW, V.mark(key, s, h)))
+        return svc._redeem_temp_passcode(user, vault, passcode, lambda s, h: V.wrong_password(key, WINDOW, s, h))
     for _ in range(25):
         with pytest.raises(VS.InvalidPasswordError, match="^Invalid vault passcode$"):
             redeem("wrong")
@@ -219,20 +216,51 @@ def test_a_wrong_passcode_again_counts_once_and_fills_no_log(store, hashed, monk
         {"reason": "no_passcode", "temp_credential_id": "7"}]
 
 
-def test_every_place_that_counts_a_wrong_password_first_asks_whether_it_was_refused_before():
-    """A place that burned without asking would hash a repeat for nothing; one that asked and never burned would let
-    a guess go uncounted. Each function that counts does both, with the same mark."""
-    counting = {}
+def test_a_check_that_failed_is_counted_and_does_not_refuse_the_right_password_after_it(store, monkeypatch):
+    """No memory for the hash at that moment is no wrong password: the same one is checked again."""
+    from argon2.exceptions import VerificationError
+    hasher, stored = security.password_hasher, security.hash_password("the right one")
+
+    class _NoMemory:
+        def verify(self, *a):
+            raise VerificationError("Memory allocation error")
+    monkeypatch.setattr(security, "password_hasher", _NoMemory())
+    assert security.password_matches("the right one", stored) is None
+    assert security.verify_password("the right one", stored) is False
+    assert [V.wrong_password("k", WINDOW, "the right one", stored) for _ in range(3)] == [1, 1, 1]
+    assert store.counts == {"k": 3}
+    monkeypatch.setattr(security, "password_hasher", hasher)
+    assert V.wrong_password("k", WINDOW, "the right one", stored) == 0
+    assert security.password_matches("another", stored) is False
+    assert [V.wrong_password("k", WINDOW, "another", stored) for _ in range(2)] == [1, 2]
+
+
+def test_what_is_no_text_is_counted_each_time_and_marks_no_text(store):
+    stored, deep = security.hash_password("123456"), []
+    for _ in range(100_000):
+        deep = [deep]
+    for sent in (123456, ["123456"], {"password": "123456"}, True, deep):
+        assert V.wrong_password("k", WINDOW, sent, stored) == 1
+    assert V.wrong_password("k", WINDOW, 123456, stored) == 1
+    assert store.counts == {"k": 6}
+    assert V.wrong_password("k", WINDOW, "123456", stored) == 0
+
+
+def test_every_check_of_such_a_password_is_the_one_call():
+    """A place of its own could hash a repeat for nothing, or let a guess go uncounted. Each function that asks for
+    the limit checks and counts with ``wrong_password``, the limit first, and with nothing else."""
+    found = {}
     for path in sorted((ROOT / "app").rglob("*.py")):
         if path.name == "vault_attempt_throttle.py":
             continue
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
-            named = [c.func for c in ast.walk(node) if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)]
-            calls = [f.attr for f in named if getattr(f.value, "id", "") == "vault_attempt_throttle"]
-            if "burn" in calls and "over_limit" in calls:
-                counting[node.name] = {n: calls.count(n) for n in ("over_limit", "mark", "refused_before", "burn")}
-    once = {"over_limit": 1, "mark": 1, "refused_before": 1, "burn": 1}
-    assert counting == {"get_vault": once, "_check_own_password": once, "check_password": once,
-                        "grant_device_vault_endpoint": once, "create_temporary_credential": once}, counting
+            used = sorted((a.lineno, a.attr) for a in ast.walk(node) if isinstance(a, ast.Attribute)
+                          and getattr(a.value, "id", "") == "vault_attempt_throttle")
+            names = [name for _line, name in used if name != "worth_a_row"]
+            if names and node.name != "_wrong":
+                found[node.name] = names
+    assert found == dict.fromkeys(
+        ("get_vault", "_check_own_password", "check_password", "grant_device_vault_endpoint",
+         "create_temporary_credential"), ["over_limit", "wrong_password"]), found
