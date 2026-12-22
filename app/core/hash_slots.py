@@ -89,6 +89,7 @@ _POLL_SECONDS = 0.02
 # A process that took the same turn this many times running, others of its own waiting behind each, leaves it free for
 # this long: longer than the pause between two looks of another process that waits for it.
 IN_A_ROW = 4
+JUST_NOW_SECONDS = 1.0
 LEFT_FREE_SECONDS = _POLL_SECONDS * 1.25
 
 BUSY_WORDS = "The vault is busy with this right now. Try again in a moment."
@@ -185,6 +186,7 @@ class _Turns:
         self._files = {}
         self._running = {}                         # index -> (times taken running, when last given back)
         self._pid = os.getpid()
+        self._last_ended = float("-inf")
 
     def _file(self, index: int) -> Optional[int]:
         fd = self._files.get(index)
@@ -231,10 +233,11 @@ class _Turns:
         return None
 
     def in_use(self) -> bool:
-        """Whether this process runs a hash now, or one waits for a turn."""
+        """Whether this process runs a hash now, or ran one in the last JUST_NOW_SECONDS, or one waits for a turn:
+        people who sign in at the same time have a moment between them."""
         with self._lock:
             self._this_process()
-            return bool(self._held or self._line)
+            return bool(self._held or self._line) or time.monotonic() - self._last_ended < JUST_NOW_SECONDS
 
     def _wake_the_first(self) -> None:
         """Under self._lock."""
@@ -328,6 +331,7 @@ class _Turns:
                 except OSError:
                     pass
             self._held.discard(index)
+            self._last_ended = time.monotonic()
             self._running[index] = (self._running.get(index, (0, 0.0))[0], time.monotonic())
             self._wake_the_first()
 

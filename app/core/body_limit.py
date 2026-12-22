@@ -48,8 +48,8 @@ its bytes are counted, never held here.
 
 A form the framework writes to /tmp whole (``spooled``) also takes a place among those that are on their way, before
 it is read, so that together they never take more memory than the server has (app/core/forms_in_memory.py): with no
-place yet it waits a while, then it is answered 503 with Retry-After. So does a JSON body of more than 1 MiB, which is
-held here until it is whole.
+place yet it waits a while, then it is answered 503 with Retry-After, or 413 with what would fit; and one that comes too
+slowly, or no more, is answered 408. So does a JSON body of more than 1 MiB, which is held here until it is whole.
 
 Kept free of the application's imports at module level (live_session imports the database only when
 it is first asked) so it is unit-testable offline.
@@ -379,19 +379,23 @@ class BodyTooSlow(HTTPException):
         super().__init__(status_code=408, detail=f"{forms_in_memory.TOO_SLOW} {hint}")
 
 
-# How often a body that stands still is looked at, while it holds memory others may wait for.
-_SLOW_LOOK_SECONDS = 5.0
+# How often a body that stands still is looked at, while it holds memory others may wait for: more often than
+# forms_in_memory.COUNTED_AT_ONCE.
+_SLOW_LOOK_SECONDS = 1.0
 
 
 async def _next_of(receive, place):
-    """The client's next message, while its body holds ``place``: BodyTooSlow once it is waited for no longer. The
-    seconds it is silent are those it is waited for, not those the application takes with what came."""
-    waiting, since = asyncio.ensure_future(receive()), forms_in_memory._clock()
+    """The client's next message, while its body holds ``place``: BodyTooSlow once it is waited for no longer."""
+    waiting = asyncio.ensure_future(receive())
     try:
-        while not (await asyncio.wait({waiting}, timeout=_SLOW_LOOK_SECONDS))[0]:
-            if place.gives_up(forms_in_memory._clock() - since):
+        while True:
+            since = forms_in_memory._clock()
+            done, _ = await asyncio.wait({waiting}, timeout=_SLOW_LOOK_SECONDS)
+            place.waited(forms_in_memory._clock() - since)
+            if done:
+                return waiting.result()
+            if place.gives_up():
                 raise BodyTooSlow()
-        return waiting.result()
     finally:
         waiting.cancel()
 
@@ -493,35 +497,41 @@ class BodyLimitMiddleware:
                 await link_terminal.take_the_first(receive)
             await _refuse_too_large(send, limit, rule)
             return
-        if forms is not None:
+        places = []
+
+        async def ask():
+            """A place for this body, given back when the request ends; None: there was none, and that was answered.
+            One that declares no length may be as long as the limit lets it."""
             try:
-                # A body that declares no length may be as long as the limit lets it.
                 claims = live_session.session_claims(authorization) or {}
-                place = await forms.take(length if length is not None else limit, str(claims.get("sub", "")),
-                                         rule.kind)
+                places.append(await forms.take(length if length is not None else limit, str(claims.get("sub", "")),
+                                               rule.kind, declared=length is not None))
+                return places[0]
             except forms_in_memory.TooMuch as much:
                 await _refuse_too_large(send, much.limit, _for_want_of_memory(asked))
-                return
             except forms_in_memory.NoRoom:
                 await _answer(send, 503, forms_in_memory.BUSY_BODY if rule.largest_file else forms_in_memory.BUSY_WORDS,
                               forms_in_memory.BUSY_HEADERS)
-                return
-            try:
-                if rule.stream:
-                    await self._counted(scope, receive, send, limit, rule, place)
-                else:
-                    await self._buffered(scope, receive, send, limit, rule, place)
-            finally:
-                place.let_go()
-        elif rule.stream:
-            await self._counted(scope, receive, send, limit, rule)
-        else:
-            await self._buffered(scope, receive, send, limit, rule)
+            return None
 
-    async def _buffered(self, scope, receive, send, limit, rule, place=None):
+        try:
+            if forms is None:
+                await (self._counted if rule.stream else self._buffered)(scope, receive, send, limit, rule)
+            elif not rule.stream and length is None:
+                await self._buffered(scope, receive, send, limit, rule, ask=ask)
+            elif (place := await ask()) is not None:
+                if place.limit is not None:
+                    limit, rule = place.limit, _for_want_of_memory(asked)
+                await (self._counted if rule.stream else self._buffered)(scope, receive, send, limit, rule, place)
+        finally:
+            for place in places:
+                place.let_go()
+
+    async def _buffered(self, scope, receive, send, limit, rule, place=None, ask=None):
         """Read the whole body (at most `limit` bytes) before the application runs, then hand it on
         as one message. The application would have read it whole anyway; this way a body over the
-        limit never reaches it, and a handler that swallows read errors cannot act on half a body."""
+        limit never reaches it, and a handler that swallows read errors cannot act on half a body.
+        ``ask``: for a body that declared no length, asked for a place once more of it came than is counted."""
         parts, received = [], 0
         while True:
             try:
@@ -533,13 +543,20 @@ class BodyLimitMiddleware:
                 return   # the client went away mid-body; there is no one to answer
             chunk = message.get("body") or b""
             received += len(chunk)
+            count = len(chunk)
+            if ask is not None and place is None and received > forms_in_memory.UNCOUNTED_TEXT:
+                place, count = await ask(), received
+                if place is None:
+                    return
+                if place.limit is not None:
+                    limit, rule = place.limit, _for_want_of_memory(rule)
             if place is not None:
-                place.came(len(chunk))
+                place.came(count)
                 if message.get("more_body", False) and place.too_slow():
                     await _answer(send, 408, _too_slow_body(rule))
                     return
             if received > limit:
-                await _answer(send, 413, too_large_body(limit))
+                await _answer(send, 413, too_large_body(limit, rule.hint))
                 return
             if chunk:
                 parts.append(chunk)

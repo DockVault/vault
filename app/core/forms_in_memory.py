@@ -13,32 +13,40 @@ So each of them takes a place here before its body is read. It counts as its bod
   * a **large** one (a body over SMALLEST_CAP): together they take at most what the vault has beyond itself at rest and
     its password hashes (``budget_for``), and a place is given only while that much is free now
     (app/core/memory_limit.py, free_now) with one hash's worth to spare, so files that arrive do not cost somebody
-    their sign-in. One that would be alone is let in at the end of its wait without a hash's worth, where SPARE_ALONE is
-    left: a vault that has grown for good would refuse everybody for ever. Where even that is not free it is told what
-    would fit (``TooMuch``);
+    their sign-in. One that would be alone is let in at the end of its wait without a hash's worth, where SPARE_ALONE
+    is left: a vault that has grown for good would refuse everybody for ever;
   * a **small** one (an email image, a note) stands in a line of its own and is let in beside the large ones, since it
-    is through in a moment. One that is the only small one needs no hash's worth while no password is being checked: a
-    vault at its least memory never has one to spare, and it would wait for nothing;
-  * a **tiny** one (a logo: TINY with what it takes beside its body) needs no more than its own room, and stands behind
-    nobody but others like it;
+    is through in a moment. One that is the only small one needs no hash's worth once it saw for QUIET_SECONDS that no
+    password is being checked: a vault at its least memory never has one to spare, and it would wait for nothing. It
+    looks that long since a file and a sign-in often come at the same moment, and both together do not fit there;
+  * a **tiny** one (a logo up to 1.7 MiB: TINY with what it takes beside its body) needs no more than its own room, and
+    stands behind nobody but others like it;
   * what does not fit yet waits, its body unread, at most WAIT_SECONDS. Then it is answered 503 with Retry-After:
-    nothing was stored;
+    nothing was stored. One that did not fit with nothing else here is told what would (``TooMuch``, 413): waiting
+    again would not help it;
   * the next is the one whose account holds no place, or held one the longest ago; among equals, the first to come.
     So nobody keeps the others out by sending one file after the other, and one account has at most
-    MOST_WAITING_OF_ONE in a line;
+    MOST_WAITING_OF_ONE in a line. One that would not fit with every place given back stands behind the others: it is
+    never served, so it would stand first for good;
+  * small ones go in beside large ones, but not for ever before them: once a large one has waited LARGE_FIRST_SECONDS,
+    an account that had a turn since that one's last holds its next small ones back;
   * a body of which nothing comes for STILL_SECONDS gives its place up (408), whoever waits, also nobody: its sender may
     be gone without a word (a laptop put to sleep, a line cut), and its own account could send nothing any more;
   * a body that comes slower than SLOW_BYTES_A_SECOND over the last SLOW_WINDOW_SECONDS, after SLOW_AFTER_SECONDS,
     gives its place up when somebody else waits for one, but only to one whose last turn was not after the sender's own:
     two on slow lines would end each other in turn, and neither would ever store anything. And no body takes longer than
-    its length needs at that speed while anybody waits, its own account too;
-  * what can never fit is told so at once: ``largest`` is the limit its body is held to. A body up to SMALLEST_CAP is
-    never refused for its size here.
+    its length needs at that speed while anybody waits, its own account too. All these seconds are those in which its
+    sender is waited for (``Place.waited``): a server that is held up itself ends nobody;
+  * a file that is larger than the budget lets any be is told so at once: ``largest`` is the limit its body is held to,
+    never less than SMALLEST_CAP;
+  * a file that declares no length counts as the largest it may be, and at the end of its wait gets the room there is,
+    its body held to that.
 
-Where the memory cannot be read, or the temporary directory is not in memory, nothing is held back. What the vault may
-use is read once, as it starts: one that starts on a host short of memory at that moment keeps the small budget until
-it starts again. And each server process counts its own: the administration on demand (app/api/admin_server.py) has a
-budget beside the web server's, and only what is free now is common to both.
+Where the memory cannot be read nothing is held back, and where the temporary directory is not in memory no file is.
+What the vault may use is read once, as it starts: one that starts on a host short of memory at that moment keeps the
+small budget until it starts again. And each server process counts its own (also the passwords it is asked to check):
+the administration on demand (app/api/admin_server.py) has a budget beside the web server's, and only what is free now
+is common to both.
 """
 import asyncio
 import collections
@@ -63,6 +71,11 @@ class Kind(NamedTuple):
         beside = self.always + int(self.times * body)
         return body + (beside if self.most is None else min(beside, self.most))
 
+    def body_in(self, room: int) -> int:
+        """The largest body that takes no more than ``room`` with what it takes beside itself."""
+        body = int((room - self.always) / (1 + self.times))
+        return max(0, body if self.most is None else max(body, room - self.most))
+
 
 # A file, a logo: 1.5 MiB beside 100 KiB, 1.8 beside 1 MiB, 13.5 beside 5, 16 beside 8, and no more beside larger ones.
 FILE = Kind(2 * MiB, 2.5, 16 * MiB)
@@ -79,6 +92,7 @@ SPARE_ALONE = 32 * MiB
 # Of small ones that need no more than their own room: each at most, and all of them together.
 TINY = 8 * MiB
 TINY_TOGETHER = 16 * MiB
+QUIET_SECONDS = 1.0
 LARGE_ONES, SMALL_ONES, TINY_ONES = "large", "small", "tiny"
 # How much more than right after its start a vault takes once it has worked for a while: measured, up to 25 MiB.
 GROWN_SINCE_THE_START = 28 * MiB
@@ -91,6 +105,10 @@ SLOW_BYTES_A_SECOND = 64 * 1024
 SLOW_AFTER_SECONDS = 30.0
 SLOW_WINDOW_SECONDS = 10.0
 STILL_SECONDS = 60.0
+# Of one wait for the sender at most this much counts: the body is looked at more often, so one that took longer was
+# held up by the server.
+COUNTED_AT_ONCE = 2.0
+LARGE_FIRST_SECONDS = 5.0
 # How many accounts are remembered as served, the latest: more than can wait at once.
 _REMEMBERED = 256
 _LOOK_AGAIN_SECONDS = 0.25
@@ -103,7 +121,7 @@ BUSY_BODY = json.dumps({"detail": "The server has no room for another file sent 
 BUSY_WORDS = json.dumps({"detail": "The server has no memory for this right now. Nothing was stored. Try again in a "
                                    "few seconds."}).encode()
 BUSY_HEADERS = [(b"retry-after", str(RETRY_AFTER_SECONDS).encode())]
-TOO_SLOW = "What you sent came too slowly, or stopped coming, and the server needs the room. Nothing was stored."
+TOO_SLOW = "What you sent came too slowly, or stopped coming. Nothing was stored."
 IN_PARTS = "Send it in parts, with the resumable uploader (POST /vaults/{vault_id}/uploads)."
 TRY_AGAIN = "Try again."
 
@@ -113,7 +131,7 @@ class NoRoom(Exception):
 
 
 class TooMuch(NoRoom):
-    """Nor would one come: with nothing else there, bodies up to ``limit`` fit."""
+    """Nor would one come: with nothing else here, bodies up to ``limit`` fit."""
 
     def __init__(self, limit: int):
         super().__init__()
@@ -121,36 +139,53 @@ class TooMuch(NoRoom):
 
 
 class _Waiting:
-    """One request that waits, in the ``line`` of its size."""
+    """One request that waits, in the ``line`` of its size. ``could``: whether it would fit with every place given back,
+    as it was when it last looked."""
 
-    def __init__(self, account: str, line: str = LARGE_ONES):
+    def __init__(self, account: str, line: str = LARGE_ONES, size: int = 0):
         self.account = account
         self.line = line
+        self.size = size
+        self.since = _clock()
+        self.could = True
         self.woken = asyncio.Event()
 
 
 class Place:
     """The memory one request of ``account`` may take, until it is let go. ``before``: the count of its account's last
-    turn before this one (0: none remembered)."""
+    turn before this one (0: none remembered). ``limit``: what its body is held to, where it got less room than it asked
+    for."""
 
     def __init__(self, owner: "FormsInMemory", size: int, account: str = "", body: int = 0, line: str = LARGE_ONES,
-                 before: int = 0):
+                 before: int = 0, limit: Optional[int] = None):
         self._owner = owner
         self.size = size
         self.account = account
         self.line = line
         self.before = before
+        self.limit = limit
         self.arrived = 0
         self._longest = SLOW_AFTER_SECONDS + body / SLOW_BYTES_A_SECOND
-        self._since = _clock()
-        self._marks = collections.deque([(self._since, 0)])   # when, and how much had come: the last window
+        self._waited = 0.0                                    # the seconds its sender was waited for,
+        self._silent = 0.0                                    # and those since something of it came
+        self._marks = collections.deque([(0.0, 0)])           # after how many, and how much had come: the last window
+
+    def waited(self, seconds: float) -> None:
+        """Its sender was waited for once more, ``seconds`` long. What the application takes with what came is not
+        counted, nor a wait that the server was too busy to end."""
+        seconds = min(seconds, COUNTED_AT_ONCE)
+        self._waited += seconds
+        self._silent += seconds
+        self._mark()
 
     def came(self, count: int) -> None:
+        if count:
+            self._silent = 0.0
         self.arrived += count
         self._mark()
 
     def _mark(self) -> None:
-        now = _clock()
+        now = self._waited
         while len(self._marks) > 1 and self._marks[1][0] <= now - SLOW_WINDOW_SECONDS:
             self._marks.popleft()
         if now - self._marks[-1][0] >= 1.0:
@@ -162,20 +197,19 @@ class Place:
 
     def too_slow(self) -> bool:
         """Whether it keeps somebody waiting with a body that hardly comes."""
-        self._mark()
-        now = _clock()
-        if now - self._since < SLOW_AFTER_SECONDS or not self._owner.anyone_waits():
+        now = self._waited
+        if now < SLOW_AFTER_SECONDS or not self._owner.anyone_waits():
             return False
-        if now - self._since > self._longest:
+        if now > self._longest:
             return True
         if not self._owner.others_wait(self):
             return False
         at, had = self._marks[0]
         return self.arrived - had < (now - at) * SLOW_BYTES_A_SECOND
 
-    def gives_up(self, silent: float) -> bool:
-        """Whether its body is waited for no longer. ``silent``: the seconds since something of it came."""
-        return silent >= STILL_SECONDS or self.too_slow()
+    def gives_up(self) -> bool:
+        """Whether its body is waited for no longer."""
+        return self._silent >= STILL_SECONDS or self.too_slow()
 
     def let_go(self) -> None:
         self._owner._let_go(self)
@@ -203,24 +237,44 @@ class FormsInMemory:
         return min(cap, max(SMALLEST_CAP, self.budget - BESIDE_THE_BODY))
 
     def anyone_waits(self) -> bool:
-        return bool(self._line)
+        return any(w.could for w in self._line)
 
     def others_wait(self, place: Place) -> bool:
         """Whether somebody else waits who had no turn since ``place``'s account had its last one before this."""
-        return any(w.account != place.account and self._served.get(w.account, 0) <= place.before for w in self._line)
+        return any(w.could and w.account != place.account and self._served.get(w.account, 0) <= place.before
+                   for w in self._line)
 
     def _left(self) -> Optional[int]:
         """What is free now beside all that is still on its way; None when it cannot be read."""
         free = self._free()
         return None if free is None else free - sum(p.to_come() for p in self._held)
 
+    def _could(self, me: _Waiting) -> bool:
+        """Whether it would fit with every place here given back."""
+        free = self._free()
+        spare = SPARE_ALONE if me.line == LARGE_ONES else 0
+        return free is None or me.size + spare <= free + sum(min(p.arrived, p.size) for p in self._held)
+
     def _large(self) -> list:
         return [p for p in self._held if p.line == LARGE_ONES]
 
-    def _fits(self, size: int, line: str) -> bool:
+    def _after_a_large_one(self, me: _Waiting) -> bool:
+        """Whether a small one lets a large one go first, which small ones alone would keep out for ever. A tiny one
+        does while its account has another one here."""
+        large = None if me.line == LARGE_ONES or self._large() else self._next(LARGE_ONES)
+        if large is None or not large.could or _clock() - large.since < LARGE_FIRST_SECONDS:
+            return False
+        if self._served.get(me.account, 0) <= self._served.get(large.account, 0):
+            return False
+        return me.line == SMALL_ONES or any(p.account == me.account for p in self._held)
+
+    def _fits(self, me: _Waiting) -> bool:
+        size, line = me.size, me.line
+        if self._after_a_large_one(me):
+            return False
         if line == LARGE_ONES:
             large = self._large()
-            if large and sum(p.size for p in large) + size > self.budget:
+            if large and self.budget is not None and sum(p.size for p in large) + size > self.budget:
                 return False
         left = self._left()
         if left is None or size + hash_slots.PER_HASH_BYTES <= left:
@@ -230,52 +284,66 @@ class FormsInMemory:
         alike = sum(p.size for p in self._held if p.line == line)
         if line == TINY_ONES:
             return size + alike <= TINY_TOGETHER
-        return not alike and not self._hashing()
+        return not alike and _clock() - me.since >= QUIET_SECONDS and not self._hashing()
 
-    def _next(self, line: str) -> _Waiting:
+    def _next(self, line: str) -> Optional[_Waiting]:
         """Whose turn it is in this line: ``min`` keeps the first to come among equals."""
         holding = {p.account for p in self._held}
-        return min((w for w in self._line if w.line == line),
-                   key=lambda w: (w.account in holding, self._served.get(w.account, 0)))
+        return min((w for w in self._line if w.line == line), default=None,
+                   key=lambda w: (not w.could, w.account in holding, self._served.get(w.account, 0)))
 
-    async def take(self, body: int, account: str = "", kind: Kind = FILE) -> Place:
+    async def take(self, body: int, account: str = "", kind: Kind = FILE, declared: bool = True) -> Place:
         """A place for a request of ``account`` with a body of ``body`` bytes, waiting for it at most WAIT_SECONDS;
-        else NoRoom, or TooMuch where it could not have come."""
+        else NoRoom, or TooMuch where it could not have come. One that is not ``declared`` has up to ``body``: rather
+        than TooMuch it gets the room there is (Place.limit)."""
         size = kind.with_its_body(body)
         line = LARGE_ONES if body > SMALLEST_CAP else SMALL_ONES if size > TINY else TINY_ONES
         if self.budget is None and kind is not TEXT:
-            return self._give(size, account, body, line)
+            return self._give(size - body, account, body, line)       # its body goes to the disk
         waiting = [w.account for w in self._line if w.line == line]
         if len(waiting) >= MOST_WAITING or waiting.count(account) >= MOST_WAITING_OF_ONE:
             raise NoRoom()
-        me = _Waiting(account, line)
+        me = _Waiting(account, line, size)
+        me.could = self._could(me)
         self._line.append(me)
-        deadline = _clock() + WAIT_SECONDS
         try:
             while True:
                 me.woken.clear()
                 mine = self._next(line) is me
-                if mine and self._fits(size, line):
+                if mine and self._fits(me):
                     return self._give(size, account, body, line)
-                left = deadline - _clock()
+                if mine or not me.could:
+                    me.could = self._could(me)
+                left = me.since + WAIT_SECONDS - _clock()
                 if left <= 0:
-                    if mine and line == LARGE_ONES and not self._large():
-                        return self._alone(size, account, body)
-                    raise NoRoom()
+                    if not mine:
+                        raise NoRoom()
+                    return self._at_the_end(me, body, kind, declared)
                 await _wait_for(me.woken, min(_LOOK_AGAIN_SECONDS, left))
         finally:
             self._line.remove(me)
             self._wake_the_next()
 
-    def _alone(self, size: int, account: str, body: int) -> Place:
-        """The last look of a large one that would be the only one."""
+    def _at_the_end(self, me: _Waiting, body: int, kind: Kind, declared: bool) -> Place:
+        """The last look of the next in its line."""
         left = self._left()
-        if left is None or size + SPARE_ALONE <= left:
-            return self._give(size, account, body)
-        raise TooMuch(max(SMALLEST_CAP, (left - SPARE_ALONE - BESIDE_THE_BODY) // MiB * MiB))
+        if me.line == LARGE_ONES and not self._large() and (left is None or me.size + SPARE_ALONE <= left):
+            return self._give(me.size, me.account, body)
+        if left is None or self._held or self._hashing():
+            raise NoRoom()                                    # it may fit once these are done
+        # Nothing here takes the memory: this much is what the vault has room for.
+        fits = max(kind.body_in(left - SPARE_ALONE), min(SMALLEST_CAP, kind.body_in(left))) // MiB * MiB
+        if not fits:
+            raise NoRoom()
+        if declared:
+            raise TooMuch(fits)
+        fits = min(fits, body)
+        return self._give(kind.with_its_body(fits), me.account, fits,
+                          LARGE_ONES if fits > SMALLEST_CAP else SMALL_ONES, limit=fits)
 
-    def _give(self, size: int, account: str, body: int = 0, line: str = LARGE_ONES) -> Place:
-        place = Place(self, size, account, body, line, self._served.get(account, 0))
+    def _give(self, size: int, account: str, body: int = 0, line: str = LARGE_ONES,
+              limit: Optional[int] = None) -> Place:
+        place = Place(self, size, account, body, line, self._served.get(account, 0), limit)
         self._held.add(place)
         self._given += 1
         self._served[account] = self._given
