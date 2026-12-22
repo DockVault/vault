@@ -4,7 +4,7 @@
 // list, keys and connections (static/js/call_list.js, call_keys.js, group_call_crypto.js) are the real ones, with the
 // cryptography of the browser tests. Pretended are the browser's connections, which only exchange their texts and
 // notice when two of them name each other's certificate, and the frame worker, of which only the secrets it was given
-// are kept. tests/test_group_call_crypto.py drives it.
+// are kept. tests/test_group_call_crypto.py drives it; tests/test_group_call_sign.py drives the page's sign and check.
 //
 //   const vault = new Vault();
 //   const ada = await vault.tab('ada');        joins (the first one begins the call)
@@ -25,6 +25,8 @@ globalThis.CallKeys = require(path.join(ROOT, 'static/js/call_keys.js'));
 globalThis.CallList = require(path.join(ROOT, 'static/js/call_list.js'));
 run('static/js/call_crypto.js');
 run('static/js/group_call_crypto.js');
+require('./mini_dom.js').install();
+run('static/js/group_call_sign.js');
 
 const realTimeout = setTimeout;
 const realInterval = setInterval;
@@ -145,11 +147,13 @@ class Tab {
         Object.assign(this, {
             vault, who, id, device: `${who}-${++vault.windows}`, books: new Map(), made: 0, stopped: null, asked: 0,
             sound: `${who}'s voice`, picture: null, shows: 'camera', again: 0, line: Promise.resolve(),
+            tiles: new Map(), sign: new window.GroupCallSign.People((data) => vault.checks(this, data)),
         });
     }
     page() {
         const tab = this;
         const { vault } = this;
+        const tells = () => { if (tab.mesh) tab.sign.stands(tab.mesh.each); };
         return {
             me: this.id, device: this.device,
             readList: async () => { await rest(1); return vault.reads(tab); },
@@ -162,7 +166,7 @@ class Tab {
                 const peer = {
                     userId: person, device, offerer: offers, connected: false, tries: 0, gen: 0, pc, stream,
                 };
-                pc.up = () => { peer.connected = true; };
+                pc.up = () => { peer.connected = true; tells(); };
                 peer.flush = () => {
                     tab.sends(peer, { type: 'candidates', candidates: [{ candidate: pc.fingerprint }] });
                 };
@@ -188,14 +192,24 @@ class Tab {
                 tab.mesh.offersAgain(peer, peer.tries);
             },
             asks: () => { tab.asked += 1; },
-            changed: () => {},
-            listed: () => {},
+            changed: tells,
+            listed: () => {
+                tab.sign.listed(tab.mesh.shown());
+                tab.mesh.shown().forEach(({ person }) => {
+                    if (person !== tab.id) tab.sign.dress(tab.tile(person), person);
+                });
+            },
             stop(why) {
                 tab.stopped = why;
                 tab.books.forEach((peer) => tab.close(peer));
                 tab.books.clear();
             },
         };
+    }
+    // The tile of one person on this page.
+    tile(person) {
+        if (!this.tiles.has(person)) this.tiles.set(person, document.createElement('div'));
+        return this.tiles.get(person);
     }
     close(peer) {
         peer.link.close();
@@ -219,7 +233,7 @@ class Vault {
     constructor() {
         Object.assign(this, {
             id: '00000000-1111-2222-3333-444444444444', n: 0, places: [], windows: 0, busy: 0, log: [], down: false,
-            order: [], change: (to, ev) => ev,
+            order: [], round: 0, runs: false, change: (to, ev) => ev,
         });
     }
     // The ids are in the order in which they are first asked for, so a test says whose is the larger one.
@@ -250,6 +264,8 @@ class Vault {
         this.tells({ joined: [tab], left: before ? [before] : [] });
         if (before) before.mesh.close();
         setInterval(() => { if (!this.down && this.places.includes(tab)) tab.mesh.word(this.info()); }, 10000);
+        tab.sign.ready(tab.mesh.tab, () => tab.mesh.settled());
+        tab.sign.dressOwn(tab.tile(tab.id));
         await tab.mesh.begin(this.info(), this.change(tab, { whole: this.whole() }).whole);
         return tab;
     }
@@ -269,6 +285,22 @@ class Vault {
             this.gives(p, { call_event: 'change', about_keys: told });
         });
     }
+    // A step of the check: a press begins a round, or joins the one that runs unless that is over for its page.
+    async checks(tab, { type, ...data }) {
+        await rest(1);
+        if (!this.places.includes(tab)) throw new Error('not in the call');
+        const from = tab.mesh.tab.name;
+        if (data.kind === 'begin') {
+            if (this.runs && data.after !== this.round) return { round: this.round, status: 'runs' };
+            this.round += 1;
+            this.runs = true;
+            this.places.forEach((p) => this.says_check(p, { kind: 'round', round: this.round, from }));
+            return { round: this.round, status: 'begun' };
+        }
+        this.places.filter((p) => p !== tab).forEach((p) => this.says_check(p, { ...data, from }));
+        return { status: 'sent' };
+    }
+    says_check(tab, told) { this.gives(tab, { call_event: 'check', about_keys: told }); }
     passes(ev) {
         const to = this.places.find((p) => p.id === ev.to && p.device === ev.to_device);
         if (to) this.gives(to, ev);
@@ -284,13 +316,15 @@ class Vault {
         }).finally(() => { this.busy -= 1; });
     }
     says(tab, ev) {
+        if (ev.call_event === 'check') return tab.sign.hear(ev.about_keys);
         if (ev.call_event === 'joined') return tab.mesh.joined(ev.actor_id, ev.device);
         return ev.call_event === 'change' ? tab.mesh.change(ev.about_keys) : tab.mesh.signal(ev);
     }
     async quiet() {
         for (let still = 0; still < 8;) {
             const busy = this.busy;
-            await Promise.all(this.places.flatMap((p) => [p.mesh.list && p.mesh.list.turns,
+            await Promise.all(this.places.flatMap((p) => [p.mesh.list && p.mesh.list.turns, p.sign.turns,
+                p.sign.rounds && p.sign.rounds.turns,
                 ...Array.from(p.mesh.ones.values(), (one) => one.turns.last)]));
             await rest(3);
             still = busy || this.busy ? 0 : still + 1;

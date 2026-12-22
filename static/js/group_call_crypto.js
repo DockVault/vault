@@ -120,7 +120,8 @@
                 // The key has to be the one of the name on the list, for that name is what people check.
                 fits: async (key, name) => !!(await this.tab.meet('direct', key, name)),
                 changed: (change) => this.listed(change),
-                failed: () => this.stop('list'),
+                // Without an answer of this page's own the list is as good as any: it is this device that hangs.
+                failed: (why) => this.stop(why === 'slow' ? 'worker' : 'list'),
             });
             this.heardAt = this.beatAt = performance.now();
             this.timer = setInterval(() => this.beat(), BEAT_MS);
@@ -175,6 +176,12 @@
 
         /** Everybody in the call as this page shows them, this person with them. */
         shown() { return this.all.map(({ person, shown, name }) => ({ person, shown, name })); }
+
+        /** The same, once every change that has come was taken. */
+        async settled() {
+            await this.list.turns;
+            return this.shown();
+        }
 
         nameOf(person) {
             const one = this.all.find((o) => o.person === person);
