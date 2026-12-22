@@ -351,6 +351,18 @@ def ask(call, places, place, n, now, since=None) -> Tagged:
     return Tagged(_take_over(call, places, now, since, sends=True, alone=alone), ())
 
 
+def agrees(call, keeper, place, n, value) -> bool:
+    """Whether ``place`` only says what the keeper has said already, the same mark for ``n``: noted then, on its own
+    row and nowhere else, just as ``tag`` would. That is nearly every mark of a call, so they need not wait for one
+    another; whatever else a mark may be, ``tag`` looks at all the places for."""
+    if (keeper is None or place is None or place is keeper or keeper.key_name != call.keeper or not current(call, n)
+            or keeper.tag_n != n or keeper.tag != value or place.stopped or place.out_under or place.out_cause
+            or (place.tag_n or 0) >= n):
+        return False
+    place.tag_n, place.tag, place.confirmed, place.asks_spent = n, value, n, None
+    return True
+
+
 def tag(call, places, place, n, value, now, since=None) -> Tagged:
     """``place`` holds, for number ``n``, the secret with this mark. Compared with the keeper's, whichever of the two
     comes first; only a page's first mark for a number counts. A page out of step says the same one again until that is

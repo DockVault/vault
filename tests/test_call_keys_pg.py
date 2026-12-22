@@ -7,6 +7,8 @@ app/core/group_calls.py carry, keys_of, join and leave; app/core/call_list.py).
   * two pages ask at once with a silent keeper: one change of keeper, not two;
   * two pages ask at once with a keeper that sends: each finds the other's ask, so the two of them change it;
   * the keeper's mark and another page's, at once: the page is found out of step;
+  * two pages that hold the keeper's secret say so at once: neither waits for the other; one that says it while the
+    keeper changes waits, and is not noted under the new one;
   * the keeper is noted at work while another is being named: the new one is not taken for at work;
   * two people press for the check at once: one round, which both are in;
   * the account of the one who began the call is deleted while the call's row is held: it waits for the row before it
@@ -14,7 +16,8 @@ app/core/group_calls.py carry, keys_of, join and leave; app/core/call_list.py).
 
 In each the first request holds its transaction open until the second is seen waiting for the call's row, and the
 result is what the second made of what the first committed. Without the lock the second does not wait, and each of
-these comes out wrong. Run as processes of their own, as two web workers would. Offline: tests/test_call_keys_server.py.
+these comes out wrong (but two pages that agree with the keeper, which share it). Run as processes of their own, as
+two web workers would. Offline: tests/test_call_keys_server.py.
 """
 import json
 import os
@@ -247,6 +250,49 @@ def test_the_keepers_mark_and_another_at_once_are_compared(call):
     assert a["sent"] == [] and a["change"] is None
     assert [m["step"] for event, m in b["sent"] if event == "step"] == ["out"]
     assert b["change"]["keeper"] == kn("ben") and how == "waiting"
+
+
+def _place(c, who):
+    return c.sql("SELECT tag_n, confirmed FROM chat_group_call_participants WHERE call_id = :call AND user_id = :u",
+                 u=str(c.ids[who]))
+
+
+def test_two_pages_that_hold_the_keepers_secret_do_not_wait_for_each_other(call):
+    c = call("ann", "ben", "cy", "dee")
+    c.run(c.step("ann", "say", type="tag", n=4, tag=TAG))
+    a, b, how = c.at_once(*[c.step(n, "say", type="tag", n=4, tag=TAG) for n in ("cy", "dee")])
+    assert how == "went on"
+    for said, who in ((a, "cy"), (b, "dee")):
+        assert said == {"change": None, "answer": {"n": 4}, "sent": []}
+        assert dict(_place(c, who)) == {"tag_n": 4, "confirmed": 4}
+
+
+def test_a_page_that_says_what_it_holds_while_the_keeper_changes_waits_for_that(call):
+    c = call("ann", "ben", "cy", "dee")
+    c.run(c.step("ann", "say", type="tag", n=4, tag=TAG))
+    a, b, how = c.at_once(c.step("ann", "leave"), c.step("cy", "say", type="tag", n=4, tag=TAG))
+    assert a["change"]["keeper"] == kn("ben") and how == "waiting"
+    assert b == {"change": None, "answer": {"n": 5}, "sent": []}
+    assert dict(_place(c, "cy")) == {"tag_n": None, "confirmed": None}
+
+
+def test_somebody_who_leaves_waits_for_a_page_that_says_what_it_holds(call):
+    c = call("ann", "ben", "cy", "dee")
+    c.run(c.step("ann", "say", type="tag", n=4, tag=TAG))
+    a, b, how = c.at_once(c.step("cy", "say", type="tag", n=4, tag=TAG), c.step("dee", "leave"))
+    assert a["answer"] == {"n": 4} and b["change"]["n"] == 5 and how == "waiting"
+
+
+def test_a_commit_that_does_not_wait_for_the_disk_is_that_one_alone(call):
+    from sqlalchemy.orm import Session
+    c = call("ann", "ben")
+    now = text("SELECT current_setting('synchronous_commit')")
+    with Session(c.engine) as db:
+        assert db.execute(now).scalar() == "on"
+        gc.not_awaited(db)
+        assert db.execute(now).scalar() == "off"
+        db.commit()
+        assert db.execute(now).scalar() == "on"
 
 
 def test_a_keeper_replaced_meanwhile_is_not_noted_as_at_work(call):

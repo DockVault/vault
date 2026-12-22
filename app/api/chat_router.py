@@ -1461,6 +1461,8 @@ def group_call_alive(call_id: uuid.UUID, body: GroupAlive, request: Request,
             except HTTPException as exc:
                 screen, limited = None, ("limit", exc.detail)
         out = group_calls.alive(db, current_user, call_id, body.device or "", sharing=body.sharing, screen=screen)
+        if not (out.change or out.gone or out.left_now or out.ended_now or out.outsider):
+            group_calls.not_awaited(db)
         db.commit()
     except chat.ChatError as exc:
         _rollback(db)
@@ -1524,6 +1526,8 @@ def group_call_keys_message(call_id: uuid.UUID, body: CallSignal, current_user: 
         try:
             out = group_calls.carry(db, current_user, call_id, body.device, body.data)
             tell = _group_carried(db, out)
+            if out.change is None and "round" not in (out.answer or {}):
+                group_calls.not_awaited(db)
             db.commit()
             break
         except chat.ChatError as exc:
@@ -1544,6 +1548,8 @@ def _group_carried(db, out):
     this returns once that is done."""
     from types import SimpleNamespace
     from app.core.models import ChatGroupCallParticipant as P
+    if out.change is None and not out.sends:
+        return lambda: None                      # most messages: a tab says that it holds what it should
     inside = [r[0] for r in db.query(P.user_id).filter(P.call_id == out.call.id, P.left_at.is_(None)).all()]
     everyone = group_calls.told(db, out.call.conversation_id, inside)
     guarded = chat.asks_second_factor(db, out.call.conversation_id)

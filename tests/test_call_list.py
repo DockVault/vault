@@ -682,6 +682,44 @@ def test_a_page_with_another_mark_is_out_of_step_and_gets_a_new_number(keeper_fi
     assert cl.listed(r.call, r.places.values())["out"] == []
 
 
+def test_a_mark_that_agrees_with_the_keepers_is_noted_the_same_without_looking_at_the_others():
+    """``agrees`` is the short way for what ``tag`` does then, in calls gone through at random; where it is not that,
+    it writes nothing."""
+    import copy
+    import random
+    seen = {True: 0, False: 0}
+    for seed in range(60):
+        rnd = random.Random(seed)
+        r = Room("ada", "ben", "cy", "dee", "eve")
+        for _ in range(40):
+            who, n = rnd.choice(list(r.places)), max(1, r.call.number - rnd.choice((0, 0, 0, 1, 3)))
+            keeper = next(w for w, p in r.places.items() if p.key_name == r.call.keeper)
+            what = rnd.random()
+            if what < 0.5:
+                value = RIGHT if rnd.random() < 0.85 else OTHER
+                before, by_tag = copy.deepcopy((vars(r.call), r.places)), copy.deepcopy(r)
+                short = cl.agrees(r.call, r.places[keeper], r.places[who], n, value)
+                seen[short] += 1
+                if short:
+                    told = by_tag.tag(who, value, n)
+                    if told[0] is None:                      # else another page's mark, there before, was due by now
+                        assert told == (None, {}) and vars(by_tag.call) == vars(r.call)
+                        assert by_tag.places == r.places
+                else:
+                    assert (vars(r.call), r.places) == before
+                    r.tag(who, value, n)
+            elif what < 0.7:
+                r.tag(keeper, n=n)
+            elif what < 0.8:
+                r.ask(who, n)
+            elif what < 0.85:
+                r.stop(who)
+            elif what < 0.95:
+                r.join(who, key=who + str(rnd.random())[2:8])
+            r.wait(rnd.choice((0.1, 1, 3)))
+    assert min(seen.values()) > 100
+
+
 def test_out_of_step_under_two_keepers_the_page_is_the_cause_and_no_keeper_goes_for_it_again():
     r = Room("ada", "ben", "cy", "dee", "eve")
     r.secret("ada", "ben", "cy", "eve")

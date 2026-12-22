@@ -264,6 +264,70 @@ def refused(fn, *a, **kw):
     return e.value.status_code, e.value.detail
 
 
+def _asked(net, who, **data):
+    """What ``who``'s message reads from the database: [(statement, how many values it was given)]."""
+    from sqlalchemy import event
+    from sqlalchemy.engine import Engine
+    seen = []
+
+    def note(conn, cursor, statement, parameters, context, many):
+        if statement.startswith("SELECT"):
+            seen.append((" ".join(statement.split()), len(parameters)))
+    event.listen(Engine, "before_cursor_execute", note)
+    try:
+        net.say(who, **data)
+    finally:
+        event.remove(Engine, "before_cursor_execute", note)
+    return seen
+
+
+def test_saying_what_one_holds_asks_no_more_of_the_database_when_more_people_are_in_the_call(server):
+    """Each of 50 people says it for every change, one after the other under the call's lock. When one of them read
+    all 50 people twice, a server with one core fell behind and nobody got a secret any more."""
+    seen = {}
+    server.start("ada")
+    for who in ("bob", "cy", "dee", "fay", "gus", "hal"):
+        server.join(who)
+        if who not in ("cy", "hal"):
+            continue
+        n = server.list("ada")["n"]
+        server.say("ada", type="secrets", n=n, sealed=[[kn("bob"), sealed("bob")]])
+        server.say("ada", type="tag", n=n, tag=TAG)
+        seen[who] = [_asked(server, "bob", type="tag", n=n, tag=TAG), _asked(server, "bob", type="no-secret", n=n)]
+        assert not server.got, "nothing changed, so nobody is told anything"
+    for few, many in zip(seen["cy"], seen["hal"]):
+        assert many == few
+        places = [s for s, _ in many if "FROM chat_group_call_participants" in s]
+        assert places and not [s for s in places if "chat_group_call_participants.key " in s + " "]
+        assert "chat_group_call_participants.key_name" in places[0]
+    # The keeper's own place and one's own, looked at before and after the row is shared; for an ask everybody's, once.
+    of_all = [sum("FROM chat_group_call_participants" in s and " OR " not in s for s, _ in one) for one in seen["hal"]]
+    assert of_all == [0, 1]
+
+
+def test_only_what_changes_nothing_is_not_waited_for_on_the_disk(server, monkeypatch):
+    seen = []
+    monkeypatch.setattr(gc, "not_awaited", lambda db: seen.append(1))
+
+    def soon(fn, *a, **kw):
+        del seen[:]
+        out = fn(*a, **kw)
+        assert not (seen and server.changes()), "a change to the list is on the disk before anybody is told"
+        return bool(seen)
+    assert not soon(server.start, "ada")
+    for who in ("bob", "cy", "dee", "fay"):
+        assert not soon(server.join, who)
+    assert soon(server.say, "bob", type="pair", to=kn("ada"), kind="offer", number=5, key=key("bob"), half=HALF)
+    assert soon(server.say, "ada", type="secrets", n=5, sealed=[[kn("bob"), sealed("bob")]])
+    assert soon(server.say, "ada", type="tag", n=5, tag=TAG) and soon(server.say, "bob", type="tag", n=5, tag=TAG)
+    assert soon(server.alive, "cy")
+    assert not soon(server.say, "ada", type="check", kind="begin"), "a round's number is used once"
+    assert not soon(server.say, "dee", type="no-secret", n=5) and server.changes()       # another keeper for it
+    assert soon(server.say, "cy", type="no-secret", n=5) and not server.changes()        # about the one before
+    assert not soon(server.say, "bob", type="stopped") and server.changes()
+    assert not soon(server.leave, "cy") and server.changes()
+
+
 def test_pages_with_keys_and_pages_without_never_meet_in_one_call(net):
     net.start("ada")
     assert refused(net.join, "bob", media=None) == (409, ck.OLD_PAGE)

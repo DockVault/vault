@@ -240,13 +240,17 @@ def _conversation(db, me, conversation_id):
     return conv
 
 
-def _live_places(db, call_id):
+def _live_places(db, call_id, *, keys: bool = True):
     """The places of ``call_id`` not left, read again from the database (over any copy this session holds) after
-    what this session changed is written, so a change made in this request is never read over."""
+    what this session changed is written, so a change made in this request is never read over. Without ``keys`` a
+    place's full key is read only when it is asked for: 2 KB each, and most messages need none."""
+    from sqlalchemy.orm import defer
     from app.core.models import ChatGroupCallParticipant as P
     db.flush()
-    return (db.query(P).filter(P.call_id == call_id, P.left_at.is_(None))
-            .populate_existing().order_by(P.joined_at).all())
+    q = db.query(P).filter(P.call_id == call_id, P.left_at.is_(None))
+    if not keys:
+        q = q.options(defer(P.key))
+    return q.populate_existing().order_by(P.joined_at).all()
 
 
 def _keyed(places) -> list:
@@ -866,6 +870,18 @@ def _row(db, call_id, *, read: bool = False):
     return q.first()
 
 
+def not_awaited(db) -> None:
+    """This transaction's commit does not wait until the disk has it (PostgreSQL). For what the pages of a call say
+    again and again and what nobody was promised: that a tab is there, that it holds the secret, that the keeper is at
+    work. They come one after the other under the call's lock, fifty for each change: on a disk that takes a tenth of
+    a second, waiting for it left a call of 50 without a secret for good. What a server that loses its power forgets
+    is less than a second of it, and it is said again. Never for a change to the list: two of those with one number
+    would be two secrets with one number."""
+    if db.get_bind().dialect.name == "postgresql":
+        from sqlalchemy import text
+        db.execute(text("SET LOCAL synchronous_commit TO off"))
+
+
 def _encrypted(db, me, call_id, *, lock=None):
     """The encrypted call ``me`` may reach, going on, with the row's lock when asked ("read", "write")."""
     from app.core.models import ChatGroupCall
@@ -906,10 +922,16 @@ def carry(db, me, call_id, device: str, data) -> Carried:
     device = calls._device(device)
     message = call_keys.clean(data)
     kind = message["type"]
+    if kind == "tag":
+        agreed = _agrees(db, me, call_id, device, message)
+        if agreed is not None:
+            return agreed
     begin = kind == "check" and message["kind"] == "begin"
     changes = "write" if begin or kind in ("secrets", "tag", "no-secret", "stopped") else None
     call = _encrypted(db, me, call_id, lock=changes)
     now = datetime.utcnow()
+    if kind in ("tag", "no-secret", "stopped"):
+        return _holds(db, call, me, device, message, now)
     present = _keyed(_present(db, call, now))
     mine = _from(present, me, device)
     if kind == "check":
@@ -919,9 +941,52 @@ def carry(db, me, call_id, device: str, data) -> Carried:
         raise chat.ChatError(409, NOT_THROUGH_SERVER)
     if kind == "pair":
         return _pair(db, call, mine, present, message, now)
-    if kind == "secrets":
-        return _secrets(call, mine, present, message, now)
-    places = _keyed(_live_places(db, call.id))
+    return _secrets(call, mine, present, message, now)
+
+
+def _agrees(db, me, call_id, device, message) -> Optional[Carried]:
+    """A tab says that it holds the keeper's secret (call_list.agrees), else None and nothing is written. The call's
+    row is only shared with the others who say so, so fifty of them do not wait for one another; whatever changes the
+    call waits for them, and they for it. Looked at first without the lock: when the keeper has not said its own mark
+    yet, this one is for ``_holds``, which must not find the row shared by itself."""
+    from sqlalchemy import and_, or_
+    from sqlalchemy.orm import defer
+    from app.core.models import ChatGroupCallParticipant as P
+
+    def look(call, note):
+        if call is None or call.state != ACTIVE or call.media is None or call.path != call_list.SERVER:
+            return False
+        rows = (db.query(P).options(defer(P.key)).populate_existing()
+                .filter(P.call_id == call.id, P.left_at.is_(None), P.key_name.isnot(None),
+                        or_(P.key_name == call.keeper, and_(P.user_id == me.id, P.device == device))).all())
+        keeper = next((p for p in rows if p.key_name == call.keeper), None)
+        mine = next((p for p in rows if p.user_id == me.id and p.device == device), None)
+        if keeper is None or mine is None or _stale(mine, datetime.utcnow()):
+            return False
+        if not note:
+            return mine is not keeper and keeper.tag_n == message["n"] and keeper.tag == message["tag"]
+        return bool(_members(db, call, [mine])) and call_list.agrees(call, keeper, mine, message["n"], message["tag"])
+
+    if not look(_encrypted(db, me, call_id), False):
+        return None
+    call = _row(db, call_id, read=True)
+    if look(call, True):
+        return Carried(call, (), None, {"n": call.number})
+    db.rollback()                        # lets go of the shared row, or two of these would wait for each other
+    return None
+
+
+def _holds(db, call, me, device, message, now) -> Carried:
+    """What this tab holds, or that it holds nothing. Everyone in the call sends one for every change, one after the
+    other under the call's lock: with 50 people that is what a call costs most, so the places are read once, and of
+    the people only the sender is asked whether they still count (_present asks it of all)."""
+    places = _keyed(_live_places(db, call.id, keys=False))
+    mine = _from([p for p in places if str(p.user_id) == str(me.id) and not _stale(p, now)], me, device)
+    if not _members(db, call, [mine]):
+        raise chat.ChatError(409, NOT_FROM_HERE)
+    if call.path != call_list.SERVER:
+        raise chat.ChatError(409, NOT_THROUGH_SERVER)
+    kind = message["type"]
     if kind == "stopped":
         return Carried(call, (), call_list.stopped(call, places, mine, now, _since()), {"n": call.number})
     if kind == "tag":
