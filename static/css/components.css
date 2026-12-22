@@ -2190,11 +2190,17 @@ details summary:hover {
     display: inline-flex; align-items: center; gap: 4px;
     font-size: 0.7rem; font-weight: 600; letter-spacing: .01em;
     padding: 2px 8px; border-radius: 999px; line-height: 1.35;
-    border: 1px solid transparent; width: fit-content; margin: 2px 0 4px;
+    border: 1px solid transparent; width: fit-content; margin: 2px 0 4px; vertical-align: middle;
 }
 .vault-badge .icon { width: 12px; height: 12px; flex-shrink: 0; }
 .vault-badge-zk  { background: color-mix(in srgb, var(--info) 14%, transparent);          color: var(--info);            border-color: color-mix(in srgb, var(--info) 34%, transparent); }
 .vault-badge-std { background: color-mix(in srgb, var(--text-tertiary) 14%, transparent); color: var(--text-secondary);  border-color: color-mix(in srgb, var(--text-tertiary) 26%, transparent); }
+/* The person's own main vault: the word, and a soft ring in the accent colour round its card. Both stand still. */
+.vault-badge-main { background: color-mix(in srgb, var(--brand-secondary) 14%, transparent); color: var(--text-primary); border-color: color-mix(in srgb, var(--brand-secondary) 45%, transparent); }
+.vault-card.is-main, .vault-card.is-main:hover {
+    border-color: color-mix(in srgb, var(--brand-secondary) 60%, var(--surface-3));
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand-secondary) 18%, transparent);
+}
 
 /* Settings description/hint paragraphs fill their card width. The global p{max-width:70ch} reading
    cap otherwise renders them as a narrow left column inside a wide settings card (e.g. the link-tag

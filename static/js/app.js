@@ -5679,7 +5679,7 @@ function renderVaults() {
         const membersLabel = ((!locked && vault.member_count === 1) ? 'member' : 'members')
             + (departments ? ` · ${departments} ${departments === 1 ? 'department' : 'departments'}` : '');
         return `
-        <div class="card card-interactive vault-card ${locked ? 'vault-zk-locked' : ''}" data-vault-id="${vault.id}"${isZk ? ' data-zk="1"' : ''}>
+        <div class="card card-interactive vault-card ${locked ? 'vault-zk-locked' : ''}${vault.is_default ? ' is-main' : ''}" data-vault-id="${vault.id}"${isZk ? ' data-zk="1"' : ''}>
             <button class="vault-fav ${vault.is_favorite ? 'is-fav' : ''}" data-vault-id="${vault.id}"
                     title="${vault.is_favorite ? 'Remove from favorites' : 'Add to favorites'}" aria-label="Toggle favorite">
                 ${iconSvg('star')}
@@ -5689,6 +5689,7 @@ function renderVaults() {
                 <div class="vault-tile${locked ? ' vault-tile-locked' : ''}">${locked ? iconSvg('lock') : iconSvg('vault')}</div>
                 <div class="vault-card-main">
                     <h3 class="vault-name"><span class="zk-field" data-zk-field="name">${nameHtml}</span></h3>
+                    ${vault.is_default ? '<span class="vault-badge vault-badge-main" title="Your main vault">Main</span>' : ''}
                     <span class="vault-badge ${isZk ? 'vault-badge-zk' : 'vault-badge-std'}">${iconSvg(isZk ? 'shield' : 'vault', 'icon-xs')}${isZk ? 'Zero-knowledge' : 'Standard'}</span>
                     <p class="vault-desc"><span class="zk-field${locked ? ' zk-hidden' : ''}" data-zk-field="desc">${descHtml}</span></p>
                     <div class="vault-meta">
