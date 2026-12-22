@@ -781,7 +781,8 @@ docker exec -i vault python -m app.core.host_operator settings set < rules.json
 - `mail-server show` prints the server without its password (`has_password` says whether there is one), every other
   sending profile and the messages that go through it instead (`others`, `sends`), and the address that links in emails
   are built on (`public_address`, the first of `ALLOWED_HOSTS`; without one no link is emailed).
-- `mail-server test` sends one short message and says `sent`, or why it could not, within 20 seconds.
+- `mail-server test` sends one short message and says `sent`, or why it could not. It waits at most 20
+  seconds for the mail server; the command itself takes a few seconds more to start.
 - `mail-server clear` removes the server and every other sending profile. The vault then sends no email.
 - `password-reset on` lets a person ask for a reset link by email on the sign-in page. It is refused while no mail
   server is set, and when the server's stored password cannot be opened (after a restore under another

@@ -181,24 +181,25 @@ providers stand.
 
 ``mail-server`` and ``password-reset`` are the vault's mail server and the self-service password reset
 (app/core/host_mail.py). They work on every deployment. On a personal one without an administrator of its own they are
-the only way to change either: a temporary administrator reads these settings there and changes none. ``mail-server set`` reads one JSON object from
-standard input: ``host`` and ``from_address``, and as needed ``port`` (587, or 465 with ``security`` ``tls``),
-``security`` (``starttls`` or ``tls``: the vault speaks TLS from the start on port 465 and STARTTLS on every other),
-``username`` with ``password``, ``from_name`` and ``allow_unverified_certificate`` (``true`` for a mail server of your
-own with a certificate nobody signed). It writes the default sending profile whole: nothing of the server before is
-kept, its password least of all, nor of the mail settings of the time before there were sending profiles. An address
-is one address, with nothing beside it. ``mail-server show`` answers ``mail_server`` (null while none is set) with
-everything but the password (``has_password`` says whether there is one, ``problem`` why it cannot be used), ``others``
-(every other sending profile, with the keys of the messages that go through it instead in ``sends``) and
-``public_address`` (the address links in a message are built on, the first of ALLOWED_HOSTS: null, and none is sent).
-``mail-server clear`` removes every sending profile, so the vault sends no mail; it answers how many went (``profiles``) and
-``password_reset_on``. ``mail-server test --to ADDRESS`` sends one short message and answers ``sent``, or the reason it
-could not: within 20 seconds, or a second before the caller's alarm when that is sooner, also from a server that takes
-the connection and says nothing. ``password-reset on`` lets a person ask the sign-in page for a reset link by email, and
-is refused while no mail server is set, or while its stored password does not open (it is given again with
-``mail-server set``); ``off`` ends it; ``status`` answers ``on``, ``works`` (whether a person who asks is sent a link
-now), what that needs (``mail_server``: one is set, ``problem``: why its password cannot be used, given only then, and
-``public_address``) and ``link_minutes``. Each change is recorded under ``operator@host``, as an administrator's is.
+the only way to change either: a temporary administrator reads these settings there and changes none. ``mail-server
+set`` reads one JSON object from standard input: ``host`` and ``from_address``, and as needed ``port`` (587, or 465
+with ``security`` ``tls``), ``security`` (``starttls`` or ``tls``: the vault speaks TLS from the start on port 465 and
+STARTTLS on every other), ``username`` with ``password``, ``from_name`` and ``allow_unverified_certificate`` (``true``
+for a mail server of your own with a certificate nobody signed). It writes the default sending profile whole: nothing
+of the server before is kept, its password least of all, nor of the mail settings of the time before there were
+sending profiles. An address is one address, with nothing beside it. ``mail-server show`` answers ``mail_server``
+(null while none is set) with everything but the password (``has_password`` says whether there is one, ``problem`` why
+it cannot be used), ``others`` (every other sending profile, with the keys of the messages that go through it instead
+in ``sends``) and ``public_address`` (the address links in a message are built on, the first of ALLOWED_HOSTS: null,
+and none is sent). ``mail-server clear`` removes every sending profile, so the vault sends no mail; it answers how
+many went (``profiles``) and ``password_reset_on``. ``mail-server test --to ADDRESS`` sends one short message and
+answers ``sent``, or the reason it could not. It waits for the server at most 20 seconds, or until a second before the
+caller's alarm when that is sooner, also for one that takes the connection and says nothing. ``password-reset on``
+lets a person ask the sign-in page for a reset link by email, and is refused while no mail server is set, or while its
+stored password does not open (it is given again with ``mail-server set``); ``off`` ends it; ``status`` answers
+``on``, ``works`` (whether a person who asks is sent a link now), what that needs (``mail_server``: one is set,
+``problem``: why its password cannot be used, given only then, and ``public_address``) and ``link_minutes``. Each
+change is recorded under ``operator@host``, as an administrator's is.
 
 ``settings show`` and ``settings set`` are people's sign-in rules (app/core/host_settings.py), which a temporary
 administrator of a personal deployment does not change: the password rules (``password_min_length``,
@@ -469,7 +470,8 @@ def build_parser():
                         "the account's audit row")
     p.add_argument("--link-taken", dest="link_taken", action="store_true",
                    help="admin-account remove --username: the account's link was used by someone else")
-    p.add_argument("--to", help="mail-server test: the address the test email goes to. It answers within 20 seconds")
+    p.add_argument("--to", help="mail-server test: the address the test email goes to. It waits at most 20 "
+                                "seconds for the mail server")
     return p
 
 

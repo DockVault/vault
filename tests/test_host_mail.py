@@ -396,7 +396,7 @@ def test_the_command_ends_though_the_mail_server_still_holds_the_line(vault, cap
     assert joined.count("mail-test") == 1, "waited for once, before the answer"
     assert "an-email-of-a-change" in joined
     said = " ".join(next(a.help for a in host_operator.build_parser()._actions if a.dest == "to").split())
-    assert "answers within 20 seconds" in said
+    assert "waits at most 20 seconds for the mail server" in said
 
 
 # --------------------------------------------------------------------------- the self-service password reset
