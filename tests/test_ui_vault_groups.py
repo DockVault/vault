@@ -8,6 +8,8 @@ import re
 import pytest
 from playwright.sync_api import Page, expect
 
+from _account_change_helpers import psql
+from _ui_hand_over import ON_ITS_WAY, sign_out, sign_out_as
 from conftest import ApiClient, unique
 from test_ui_accessibility import _findings, _said
 
@@ -251,6 +253,27 @@ def test_the_list_a_menu_and_a_dialog_have_no_serious_finding(page: Page, person
     assert found == [], _said(found)
 
 
+def test_with_many_groups_the_menu_shows_the_one_the_vault_is_in(page: Page, person):
+    """Mutation: the ticked group given the focus alone: it stands below the menu's edge, caught."""
+    def many(route):
+        rows = route.fetch().json()
+        one = next(r for r in rows if r["id"] == person["mmm"])
+        rows += [{**one, "id": f"more-{i}", "group": f"Group {i}"} for i in range(10, 30)]
+        one["group"] = "Group 28"
+        route.fulfill(json=rows)
+    page.route(re.compile(r"/vaults$"), many)
+    page.set_viewport_size({"width": 1280, "height": 500})
+    _sign_in(page, person["_username"], person["_password"])
+    _vaults(page, cards=24)
+    menu = _menu_of(page, person, "mmm")
+    ticked = menu.get_by_role("menuitemradio", name="Group 28")
+    expect(ticked).to_be_focused()
+    expect(ticked).to_have_attribute("aria-checked", "true")
+    box, item = menu.bounding_box(), ticked.bounding_box()
+    assert menu.evaluate("(m) => m.scrollHeight > m.clientHeight"), "the menu does not scroll, so this proves nothing"
+    assert box["y"] <= item["y"] and item["y"] + item["height"] <= box["y"] + box["height"], (box, item)
+
+
 def test_the_menu_stays_at_its_button(page: Page, person):
     """An answer that draws the list again, or a page still moving, leaves the menu open and at its button."""
     _put(person, aaa="Alpha", mmm="Beta")
@@ -389,6 +412,245 @@ def test_a_folded_group_stays_folded_here_and_its_word_is_not_left_in_the_browse
     expect(_card(page, person, "aaa")).to_be_visible()
 
 
+def test_a_vault_just_made_is_seen_though_no_group_was_folded(page: Page, person):
+    """Mutation: "No group" left folded after a vault is made: its card is out of sight, caught."""
+    _put(person, aaa="Finance")
+    _open(page, person)
+    none = page.locator(GROUPS).last.locator(".vault-group-toggle")
+    none.click()
+    expect(none).to_have_attribute("aria-expanded", "false")
+    name = unique("made")
+    page.click("#create-vault-btn")
+    page.fill("#vault-name", name)
+    page.click("#create-vault-form button[type=submit]")
+    card = page.locator("#vaults-list .vault-card", has_text=name)
+    try:
+        expect(card).to_be_visible(timeout=15000)
+        expect(none).to_have_attribute("aria-expanded", "true")
+    finally:
+        for v in person["client"].get("/vaults").json():
+            if v["name"] == name:
+                person["client"].delete_vault(v["id"])
+
+
+def test_a_folded_group_is_folded_for_the_one_who_folded_it(page: Page, person, admin):
+    """Two people of one browser, each with a group by the same name. Mutation: the account left out of what is kept
+    of a folded group: it is folded for both, caught."""
+    other = admin.create_user(role="user")
+    client = ApiClient()
+    client.login(other["_username"], other["_password"])
+    vault = client.create_vault(name=unique("other"))
+    try:
+        assert client.put(f"/vaults/{vault['id']}/group", json={"group": "Finance"}).status_code == 200
+        _put(person, aaa="Finance")
+        _open(page, person)
+        heading = page.get_by_role("button", name="Finance 1 vault")
+        heading.click()
+        expect(heading).to_have_attribute("aria-expanded", "false")
+        sign_out(page)
+        _sign_in(page, other["_username"], other["_password"])
+        page.evaluate("() => navigateToSection('vaults')")
+        expect(heading).to_have_attribute("aria-expanded", "true", timeout=15000)
+        sign_out(page)
+        _open(page, person)
+        expect(heading).to_have_attribute("aria-expanded", "false")
+    finally:
+        client.delete_vault(vault["id"])
+        admin.delete_user(other["id"])
+
+
+def test_the_main_vaults_older_word_makes_no_group(page: Page, person):
+    """A word given to a vault before it became the main one. Mutation: the page asks only for the word: a group
+    without a vault is offered, caught."""
+    psql(f"INSERT INTO personal_vault_groups (user_id, vault_id, name) "
+         f"VALUES ('{person['id']}', '{person['main']}', 'Old')")
+    _open(page, person)
+    expect(page.locator(GROUPS)).to_have_count(0)
+    expect(page.locator("#vault-groups-switch")).to_be_hidden()
+    menu = _menu_of(page, person, "aaa")
+    assert [i.strip() for i in menu.locator("button").all_inner_texts()] == ["New group\u2026"]
+    page.keyboard.press("Escape")
+    # The word is free: a group by it is a new one, without the main vault.
+    _put(person, aaa="old")
+    page.reload()
+    _vaults(page)
+    assert page.evaluate(READ) == {"above": [person["main"]], "groups": [
+        {"name": "old", "open": "true", "cards": [person["aaa"]]},
+        {"name": "No group", "open": "true", "cards": [person["mmm"], person["zzz"]]}]}
+
+
+# ---- the list read again quietly as somebody's access changes (static/js/follow.js) --------------------------------
+
+@pytest.fixture
+def given(admin, person):
+    """given(page, word) gives the person access to a vault of the administrator's that carries their word ``word``
+    from an earlier time (None: no word), and waits until the open list has it. Returns the vault's id."""
+    made = []
+
+    def one(page, word=None):
+        vault = admin.create_vault(name=unique("given"))
+        made.append(vault["id"])
+        if word:
+            psql(f"INSERT INTO personal_vault_groups (user_id, vault_id, name) "
+                 f"VALUES ('{person['id']}', '{vault['id']}', '{word}')")
+        r = admin.post(f"/vaults/{vault['id']}/permissions", json={"user_id": person["id"], "level": "read"})
+        assert r.status_code in (200, 201), r.text
+        expect(page.locator(f'#vaults-list .vault-card[data-vault-id="{vault["id"]}"]')).to_have_count(1, timeout=15000)
+        return vault["id"]
+    yield one
+    for vault in made:
+        admin.delete_vault(vault)
+
+
+def _followed(page: Page, person):
+    """The list open and at rest, its page listening, and its cards marked, so that a card drawn again is told apart.
+    A sign-in may load the list more than once: at rest means that no answer to it has been waited for in a while."""
+    asked = set()
+    page.on("request", lambda r: asked.add(r) if r.url.endswith("/vaults") else None)
+    page.on("requestfinished", lambda r: asked.discard(r))
+    page.on("requestfailed", lambda r: asked.discard(r))
+    _open(page, person)
+    page.wait_for_function("() => window.dockvaultSocketState === 'open'", timeout=15000)
+    rest = 0
+    while rest < 10:
+        page.wait_for_timeout(50)
+        rest = 0 if asked else rest + 1
+    page.evaluate("() => document.querySelectorAll('.vault-card').forEach((c) => { c.dataset.mine = '1'; })")
+
+
+def _same_cards(page: Page, count=4):
+    expect(page.locator("#vaults-list .vault-card[data-mine]")).to_have_count(count)
+
+
+def test_a_vault_that_comes_stands_in_its_group_and_a_folded_group_stays_folded(page: Page, person, given):
+    _put(person, aaa="Travel", mmm="Beta")
+    _followed(page, person)
+    travel = page.get_by_role("button", name=re.compile("^Travel"))
+    travel.click()
+    grouped, alone = given(page, "Alpha"), given(page)
+    read = page.evaluate(READ)
+    assert [g["name"] for g in read["groups"]] == ["Alpha", "Beta", "Travel", "No group"]
+    assert read["above"] == [person["main"]]
+    assert [g["open"] for g in read["groups"]] == ["true", "true", "false", "true"]
+    assert [sorted(g["cards"]) for g in read["groups"]] == [[grouped], [person["mmm"]], [person["aaa"]],
+                                                            sorted([person["zzz"], alone])]
+    expect(_card(page, person, "aaa")).to_be_hidden()
+    _same_cards(page)
+    given(page, "Travel")
+    expect(page.get_by_role("button", name="Travel 2 vaults")).to_have_attribute("aria-expanded", "false")
+
+
+def test_an_open_menu_stays_as_a_vault_comes(page: Page, person, given):
+    """The card is the same element after the list was read again, and so is the menu's button. Mutation: the button
+    looked for only as the list is drawn, not as the menu closes: the focus is lost and the button stays marked as
+    open, caught."""
+    _put(person, mmm="Beta")
+    _followed(page, person)
+    menu = _menu_of(page, person, "mmm")
+    page.keyboard.press("End")
+    last = menu.get_by_role("menuitem", name="New group")
+    expect(last).to_be_focused()
+    given(page, "Alpha")
+    expect(page.get_by_role("region", name="Alpha 1 vault")).to_be_visible()
+    _same_cards(page)
+    expect(menu).to_be_visible()
+    expect(last).to_be_focused()
+    opener = _card(page, person, "mmm").locator(".vault-more")
+    expect(opener).to_have_attribute("aria-expanded", "true")
+    at, box = opener.bounding_box(), menu.bounding_box()
+    assert abs(box["x"] + box["width"] - at["x"] - at["width"]) < 2, (at, box)
+    page.keyboard.press("Escape")
+    expect(menu).to_have_count(0)
+    expect(opener).to_be_focused()
+    expect(page.locator('.vault-more[aria-expanded="true"]')).to_have_count(0)
+    # A second press on the button closes it all the same.
+    _menu_of(page, person, "mmm")
+    given(page)
+    opener.click()
+    expect(menu).to_have_count(0)
+
+
+def test_the_menu_of_a_button_pushed_out_of_the_window_stays(page: Page, person, given):
+    """A group that comes above pushes the menu's button below the window: nobody moved the page, so the menu stays,
+    in sight. Mutation: closed as when the page is scrolled, caught."""
+    _put(person, zzz="Beta")
+    page.set_viewport_size({"width": 375, "height": 700})
+    _followed(page, person)
+    opener = _card(page, person, "zzz").locator(".vault-more")
+    # The window ends right under the button.
+    down = opener.evaluate("(b) => { window.scrollTo(0, 0); return b.getBoundingClientRect().bottom; }")
+    page.set_viewport_size({"width": 375, "height": int(down) + 6})
+    menu = _menu_of(page, person, "zzz")
+    assert page.evaluate("() => window.scrollY") == 0
+    given(page, "Alpha")
+    assert opener.bounding_box()["y"] > int(down) + 6, "the button is still in the window, so this proves nothing"
+    expect(menu).to_be_visible()
+    box = menu.bounding_box()
+    assert box["y"] >= 0 and box["y"] + box["height"] <= int(down) + 6, box
+
+
+@pytest.mark.parametrize("control", ["Beta 1 vault", "Rename the group Beta", "Delete the group Beta"])
+def test_the_focus_stays_on_a_headings_control_as_a_group_comes_before_it(page: Page, person, given, control):
+    """Mutation: the control looked for by its place among all the headings' controls: the one of the group that came
+    has the focus, caught."""
+    _put(person, mmm="Beta")
+    _followed(page, person)
+    at = page.get_by_role("button", name=control)
+    at.focus()
+    given(page, "Alpha")
+    expect(page.get_by_role("region", name="Alpha 1 vault")).to_be_visible()
+    expect(at).to_be_focused()
+
+
+@pytest.mark.parametrize("what", ["a new group", "another name"])
+def test_a_half_typed_name_stays_as_a_vault_comes(page: Page, person, given, what):
+    """And Cancel leaves the focus where the question was asked, though that heading is drawn anew by then. Mutation:
+    the focus left to the dialog alone: after another name it is nowhere, caught."""
+    _put(person, mmm="Beta")
+    _followed(page, person)
+    if what == "a new group":
+        _menu_of(page, person, "mmm").get_by_role("menuitem", name="New group").click()
+    else:
+        page.get_by_role("button", name="Rename the group Beta").click()
+    name = page.locator("#vault-group-name")
+    name.fill("Half a na")
+    given(page, "Alpha")
+    expect(name).to_have_value("Half a na")
+    expect(name).to_be_focused()
+    page.keyboard.type("me")
+    expect(name).to_have_value("Half a name")
+    page.locator(DIALOG).get_by_role("button", name="Cancel").click()
+    expect(page.locator(DIALOG)).to_have_count(0)
+    back = (_card(page, person, "mmm").locator(".vault-more") if what == "a new group"
+            else page.get_by_role("button", name="Beta 1 vault"))
+    expect(back).to_be_focused()
+
+
+def test_an_answer_of_no_leaves_the_focus_on_its_group_as_a_vault_comes(page: Page, person, given):
+    """Mutation: the focus left to the question alone: its button was drawn anew meanwhile, so it is nowhere,
+    caught."""
+    _put(person, mmm="Beta")
+    _followed(page, person)
+    page.get_by_role("button", name="Delete the group Beta").click()
+    ask = page.locator("#confirm-modal")
+    expect(ask).to_be_visible()
+    given(page, "Alpha")
+    expect(ask).to_be_visible()
+    ask.get_by_role("button", name="Cancel").click()
+    expect(ask).to_be_hidden()
+    expect(page.get_by_role("button", name="Beta 1 vault")).to_be_focused()
+
+
+def test_the_cards_headings_follow_the_first_group_that_comes(page: Page, person, given):
+    """Without a group a card's heading is of the third level, under a group's heading of the fourth. Mutation: the
+    unchanged cards put back as they were: theirs stays the third, caught."""
+    _followed(page, person)
+    expect(page.locator("#vaults-list h3:not([aria-level])")).to_have_count(4)
+    given(page, "Alpha")
+    expect(page.locator(GROUPS)).to_have_count(2)
+    expect(page.locator('.vault-group-cards h3[aria-level="4"]')).to_have_count(4)
+
+
 def test_a_name_is_text_and_none_is_left_after_a_sign_out(page: Page, person):
     word = "<img src=x onerror=alert(1)>"
     _put(person, aaa=word)
@@ -400,11 +662,9 @@ def test_a_name_is_text_and_none_is_left_after_a_sign_out(page: Page, person):
     page.keyboard.press("Escape")
     page.get_by_role("button", name=f"Rename the group {word}").click()
     expect(page.locator("#vault-group-name")).to_have_value(word)
-    page.evaluate("() => logout()")
-    expect(page.locator("#login-screen")).to_be_visible(timeout=15000)
+    held = sign_out_as(page, ON_ITS_WAY, markers=["onerror"])
     assert page.locator(f"{DIALOG}, {GROUPS}, {MENU}").count() == 0
-    assert "onerror" not in page.evaluate(
-        "() => document.body.innerHTML + Array.from(document.querySelectorAll('input'), (i) => i.value).join()")
+    held.release()
 
 
 def test_nobody_else_sees_a_group_and_a_temporary_credential_has_none(page: Page, person, admin, new_context):

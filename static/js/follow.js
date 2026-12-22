@@ -40,7 +40,8 @@
 
     // ---- drawing a list again ---------------------------------------------------------------------------------
     // A view says where a list is: `boxes` (the elements it is drawn in, or their ids), `row` (a selector of its rows)
-    // and `id` (a row's own id, from the element).
+    // and `id` (a row's own id, from the element). A list whose rows stand under headings also says `part` (a selector
+    // of a heading with its rows) and `partId`.
 
     const CONTROLS = 'button, a[href], input, select, textarea, summary, [tabindex]';
     const FIELD = 'input:not([type="checkbox"]):not([type="radio"]):not([type="button"]), textarea, select';
@@ -76,7 +77,7 @@
         return top && { id: view.id(top), y: top.getBoundingClientRect().top, pane };
     }
 
-    // The controls of a row, or those of the list that stand in no row.
+    // The controls of a row, or those of the list (or a part of it) that stand in no row.
     function controls(view, box, row) {
         return Array.from((row || box).querySelectorAll(CONTROLS)).filter((c) => row || !c.closest(view.row));
     }
@@ -89,10 +90,12 @@
             const rows = Array.from(box.querySelectorAll(view.row));
             const at = box.contains(document.activeElement) ? document.activeElement : null;
             const row = at && at.closest(view.row);
+            const part = at && !row && view.part ? at.closest(view.part) : null;
             const pane = scroller(box);
             return {
                 box, rows, at,
-                focus: at && { id: row ? view.id(row) : null, nth: controls(view, box, row).indexOf(at) },
+                focus: at && { id: row ? view.id(row) : null, part: part && view.partId(part),
+                    nth: controls(view, part || box, row).indexOf(at) },
                 top: pane && pane.scrollTop > 0 && firstSeen(view, rows, pane),
                 narrowed: Array.from(box.querySelectorAll(NARROWED)).map((f) => [f.id, f.value]),
             };
@@ -113,7 +116,10 @@
             });
             if (h.at && document.activeElement !== h.at) {
                 const row = h.focus.id === null ? null : find(h.focus.id);
-                const again = h.focus.id === null || row ? controls(view, h.box, row)[h.focus.nth] : null;
+                // A heading's own control, wherever its heading stands now: never the same one of another heading.
+                const around = h.focus.part === null ? h.box
+                    : Array.from(h.box.querySelectorAll(view.part)).find((p) => view.partId(p) === h.focus.part);
+                const again = around && (h.focus.id === null || row) ? controls(view, around, row)[h.focus.nth] : null;
                 const to = h.at.isConnected ? h.at : (again || row);
                 if (to) to.focus({ preventScroll: true });
             }
@@ -207,12 +213,16 @@
     };
     const VAULTS = {
         shows: () => shows('vaults'), boxes: ['vaults-list'], row: '.vault-card', id: data('vaultId'),
+        // The person's own groups (static/js/vault-groups.js).
+        part: '.vault-group', partId: (el) => el.dataset.group || '',
         have: () => state.allVaults,
         read: async () => {
             const now = list(await ask('/vaults')).filter((v) => !v.is_receiver);
             try { await zkDecryptVaultNames(now); } catch (_) { /* their labels stay */ }
             return now;
         },
+        // A card's heading is a level lower under a group's.
+        rest: (all) => list(all).some((v) => v.group && !v.is_default),
         draw: (now) => { state.allVaults = now; renderVaults(); },
     };
     const USERS = {

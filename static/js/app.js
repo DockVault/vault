@@ -7013,6 +7013,7 @@ document.getElementById('create-vault-form').addEventListener('submit', async (e
 
         closeModal();
         document.getElementById('create-vault-form').reset();
+        window.VaultGroups?.unfold(created && created.group);      // so that the vault just made is seen
         loadVaults();
     } catch (error) {
         showError(isCodedCryptoError(error)

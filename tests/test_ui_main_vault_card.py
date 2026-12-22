@@ -86,9 +86,10 @@ def test_a_ring_and_the_word(page: Page, person, skin, theme, size):
     for view in ("grid", "list"):
         page.click(f'[data-vaults-view="{view}"]')
         expect(label).to_be_visible()
-        box, card = label.bounding_box(), main.bounding_box()
+        # Read together: the list may be drawn again between two readings.
+        card, box, kind = main.evaluate("""(card) => [card, card.querySelector('.vault-badge-main'),
+            card.querySelector('.vault-badge:not(.vault-badge-main)')].map((e) => e.getBoundingClientRect().toJSON())""")
         assert card["x"] <= box["x"] and box["x"] + box["width"] <= card["x"] + card["width"], (view, box, card)
-        kind = main.locator(".vault-badge:not(.vault-badge-main)").bounding_box()
         assert abs(box["y"] - kind["y"]) < 1 and abs(box["height"] - kind["height"]) < 1, (view, box, kind)
         assert "0px 0px 0px 3px" in main.evaluate(ring), main.evaluate(ring)
         assert "0px 0px 0px 3px" not in plain.evaluate(ring)

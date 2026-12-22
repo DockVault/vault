@@ -12,8 +12,12 @@
  *   there is a group.
  * - Which groups are folded is kept in this browser, as marks made from the names, never the names.
  *
+ * The list may be drawn again at any moment without the person asking (static/js/follow.js), some of its cards new and
+ * some the very same as before: an open menu, an open dialog and the focus are kept through that.
+ *
  * A temporary credential is told no groups and may change none, so it has none of this. Built with createElement and
- * textContent only. Uses app.js's apiRequest, renderVaults, saveUserPreference, showConfirm and showToast.
+ * textContent only. Uses app.js's apiRequest, renderVaults, saveUserPreference, showConfirm and showToast, and
+ * Dialogs.build (static/js/dialogs.js).
  */
 window.VaultGroups = (function () {
     'use strict';
@@ -91,6 +95,9 @@ window.VaultGroups = (function () {
         if (on) kept.push(mark(name));
         try { localStorage.setItem(FOLDED_KEY, JSON.stringify(kept.slice(-MOST_FOLDED))); } catch (_) { /* not kept */ }
     }
+
+    // The group `name` (null: the vaults in no group) is open when the list is next drawn.
+    function unfold(name) { keepFolded(name || '', false); }
 
     // ---- the page -------------------------------------------------------------------------------------------------
 
@@ -187,9 +194,20 @@ window.VaultGroups = (function () {
         card.querySelector('.vault-fav').after(b);
     }
 
+    // The button of the open menu: where the list was drawn again, the one that stands on the vault's card now.
+    function menuButton() {
+        if (!menu.opener.isConnected) {
+            const now = Array.from(document.querySelectorAll('#vaults-list .vault-more'))
+                .find((b) => b.dataset.vaultId === menu.vaultId);
+            if (now) { menu.opener = now; now.setAttribute('aria-expanded', 'true'); }
+        }
+        return menu.opener;
+    }
+
     function closeMenu(restore) {
         if (!menu) return;
-        const { node, opener, away } = menu;
+        const opener = menuButton();
+        const { node, away } = menu;
         menu = null;
         document.removeEventListener('pointerdown', away, true);
         document.removeEventListener('scroll', follow, true);
@@ -201,32 +219,32 @@ window.VaultGroups = (function () {
 
     // Under its button, its right edge on the button's; over it where there is no room below.
     function place() {
-        const { node, opener } = menu;
-        const at = opener.getBoundingClientRect();
+        const { node } = menu;
+        const at = menuButton().getBoundingClientRect();
         const room = 8;
         const most = window.innerHeight - node.offsetHeight - room;
         const top = at.bottom + 4 > most ? at.top - node.offsetHeight - 4 : at.bottom + 4;
         const left = Math.min(at.right - node.offsetWidth, window.innerWidth - node.offsetWidth - room);
         node.style.top = Math.max(room, Math.min(top, most)) + 'px';
         node.style.left = Math.max(room, left) + 'px';
-        return at.width > 0 && at.bottom > 0 && at.top < window.innerHeight;
+        return at;
     }
 
     // The menu stays at its button while the page moves or the list is loaded and drawn again under it, and goes with
-    // the button: `event` is the page's move, and without one the list has just been drawn.
+    // the button: `event` is the page's move, and without one the list has just been drawn. A new card may push the
+    // button out of the window then, before the list is scrolled back to where it was: that alone closes nothing.
     function follow(event) {
         if (!menu) return;
-        if (!menu.opener.isConnected) {
-            const now = Array.from(document.querySelectorAll('#vaults-list .vault-more'))
-                .find((b) => b.dataset.vaultId === menu.opener.dataset.vaultId);
-            if (now) { menu.opener = now; now.setAttribute('aria-expanded', 'true'); }
+        if (!menuButton().isConnected) {
+            if (!event) closeMenu(false);
+            return;
         }
-        if (!menu.opener.isConnected && event) return;
-        if (!menu.opener.isConnected || !place()) closeMenu(false);
+        const at = place();
+        if (!at.width || (event && (at.bottom <= 0 || at.top >= window.innerHeight))) closeMenu(false);
     }
 
     function openMenu(opener, vaultId) {
-        const again = menu && menu.opener === opener;
+        const again = menu && menu.vaultId === vaultId;
         closeMenu(false);
         const vault = vaults().find((v) => v.id === vaultId);
         if (again || !vault) return;
@@ -272,14 +290,16 @@ window.VaultGroups = (function () {
             e.preventDefault();
             e.stopPropagation();
         });
-        const away = (e) => { if (!node.contains(e.target) && !menu.opener.contains(e.target)) closeMenu(false); };
+        const away = (e) => { if (!node.contains(e.target) && !menuButton().contains(e.target)) closeMenu(false); };
         document.addEventListener('pointerdown', away, true);
         document.addEventListener('scroll', follow, true);
         window.addEventListener('resize', follow);
         opener.setAttribute('aria-expanded', 'true');
-        menu = { node, opener, away };
+        menu = { node, opener, vaultId, away };
         place();
-        (items.find((b) => b.getAttribute('aria-checked') === 'true') || items[0]).focus({ preventScroll: true });
+        const first = items.find((b) => b.getAttribute('aria-checked') === 'true') || items[0];
+        first.focus({ preventScroll: true });
+        first.scrollIntoView({ block: 'nearest' });          // with many groups the menu scrolls
     }
 
     // ---- the changes ---------------------------------------------------------------------------------------------
@@ -302,6 +322,12 @@ window.VaultGroups = (function () {
             || (group && group.querySelector('.vault-group-toggle'))
             || find('.vault-group-toggle, .vault-more', () => true);
         if (to) to.focus();
+    }
+
+    // The same after a question that changed nothing, where the list was drawn again meanwhile and what had the focus
+    // before the question is gone.
+    function landIfLost(vaultId, name) {
+        if (!document.activeElement || document.activeElement === document.body) land(vaultId, name);
     }
 
     async function putInto(vaultId, name) {
@@ -334,7 +360,10 @@ window.VaultGroups = (function () {
     async function remove(name) {
         const n = vaults().filter((v) => groupOf(v) === name).length;
         const stay = n === 1 ? 'Its vault stays, in no group.' : `Its ${n} vaults stay, in no group.`;
-        if (!await showConfirm(`Delete the group "${name}"? ${stay}`, 'Delete group', null, 'Delete group')) return;
+        if (!await showConfirm(`Delete the group "${name}"? ${stay}`, 'Delete group', null, 'Delete group')) {
+            setTimeout(() => landIfLost(null, name), 0);     // once the question has given the focus back
+            return;
+        }
         try {
             await send('/vault-groups/delete', 'POST', { group: name });
             keepFolded(name, false);
@@ -347,30 +376,15 @@ window.VaultGroups = (function () {
 
     // ---- the name of a group: a new one for a vault, or another one for a group ----------------------------------
 
-    let onName = null;                            // what the dialog's button does: it is asked for one name at a time
+    let asking = null;                            // the open dialog
 
-    function nameDialog() {
-        let modal = document.getElementById('vault-group-modal');
-        if (modal) return modal;
-        modal = el('div', 'modal');
-        modal.id = 'vault-group-modal';
-        const content = el('form', 'modal-content vault-group-form');
-        content.noValidate = true;
-        content.addEventListener('submit', (e) => {
-            e.preventDefault();
-            if (onName) onName();
-        });
-        const header = el('div', 'modal-header');
-        const close = el('button', 'modal-close', '\u00d7');
-        close.type = 'button';
-        close.setAttribute('aria-label', 'Close');
-        header.append(el('h3'), close);
-        const body = el('div', 'modal-body');
+    function askName(name, vaultId) {
         const label = el('label', null, 'Name');
         const input = el('input', 'form-control');
         input.id = 'vault-group-name';
         label.htmlFor = input.id;
-        Object.assign(input, { type: 'text', maxLength: MAX_NAME, autocomplete: 'off', placeholder: 'Finance' });
+        Object.assign(input, { type: 'text', maxLength: MAX_NAME, autocomplete: 'off', placeholder: 'Finance',
+            value: name || '' });
         input.setAttribute('aria-describedby', 'vault-group-note vault-group-error');
         const note = el('p', 'text-sm text-secondary vault-group-note', 'Only you see this group and its name. '
             + 'The name is stored as plain text, so administrators of the server could read it.');
@@ -379,59 +393,44 @@ window.VaultGroups = (function () {
         error.id = 'vault-group-error';
         error.setAttribute('role', 'alert');
         error.hidden = true;
-        body.append(label, input, note, error);
-        const footer = el('div', 'modal-footer');
-        const cancel = el('button', 'btn btn-secondary', 'Cancel');
-        cancel.type = 'button';
-        const save = el('button', 'btn btn-primary');
-        save.type = 'submit';
-        footer.append(cancel, save);
-        content.append(header, body, footer);
-        modal.appendChild(content);
-        [close, cancel].forEach((b) => b.addEventListener('click', () => modal.classList.remove('active')));
-        document.body.appendChild(modal);
-        return modal;
-    }
-
-    function askName(name, vaultId) {
-        const modal = nameDialog();
-        const input = modal.querySelector('input');
-        const error = modal.querySelector('[role="alert"]');
-        const save = modal.querySelector('[type="submit"]');
-        modal.querySelector('h3').textContent = name ? 'Rename group' : 'New group';
-        save.textContent = name ? 'Rename' : 'Create group';
-        save.disabled = false;
-        input.value = name || '';
-        error.hidden = true;
+        const dialog = Dialogs.build({
+            id: 'vault-group-modal', title: name ? 'Rename group' : 'New group', body: [label, input, note, error],
+            size: 'sm', form: true, focus: input,
+            actions: [{ label: 'Cancel' },
+                { label: name ? 'Rename' : 'Create group', primary: true, run: () => { save(); } }],
+        });
+        asking = dialog;
+        if (name) input.select();
         const say = (text) => { error.textContent = text; error.hidden = false; input.focus(); };
-        onName = async () => {
+
+        // The dialog stays open, with what was typed, until the change is made.
+        async function save() {
             const typed = input.value.trim();
-            if (save.disabled) return;
+            const button = dialog.buttons[1];
+            if (button.disabled) return;
             if (!typed) { say('Type a name for the group.'); return; }
-            save.disabled = true;
+            button.disabled = true;
             error.hidden = true;
             try {
-                const word = name ? await rename(name, typed) : await putInto(vaultId, typed);
-                modal.classList.remove('active');
-                // Once the dialog has given the focus back to a button that is drawn anew by now.
-                setTimeout(() => land(vaultId, word), 0);
+                dialog.close(name ? await rename(name, typed) : await putInto(vaultId, typed));
             } catch (failure) {
-                const why = (failure && failure.message) || 'That did not work. Try again.';
-                if (modal.classList.contains('active')) say(why);
-            } finally { save.disabled = false; }
-        };
-        modal.classList.add('active');
-        if (name) input.select();
+                if (dialog.modal.isConnected) say((failure && failure.message) || 'That did not work. Try again.');
+            } finally { button.disabled = false; }
+        }
+
+        dialog.result.then((word) => {
+            asking = null;
+            if (word) land(vaultId, word);
+            else landIfLost(vaultId, name);
+        });
     }
 
     // The session ended: no name of this person's is left on the page.
     function reset() {
         closeMenu(false);
-        const modal = document.getElementById('vault-group-modal');
-        if (modal) modal.remove();
-        onName = null;
+        if (asking) asking.close(null);
         drawSwitch(false);
     }
 
-    return { arrange, reset };
+    return { arrange, unfold, reset };
 })();
