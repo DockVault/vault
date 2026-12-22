@@ -46,7 +46,7 @@ POOL_SIZE = 10
 # LOOP_RESERVE connections more are left for everything else together, which this does not count and nothing
 # bounds below the pool:
 # - the requests the event loop answers, each holding one while it queries;
-# - the synchronous routes (82), which the framework runs in its own thread pool, up to 40 at once, each holding
+# - the synchronous routes, which the framework runs in its own thread pool, up to 40 at once, each holding
 #   its session's connection while it runs (the activity search and export, the compliance cases' reads, file
 #   contents and exports);
 # - the mail sent without the request waiting for it (a password reset, an email action), one thread per mail,

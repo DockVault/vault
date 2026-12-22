@@ -312,7 +312,7 @@ In memory only with the shipped compose files. Every key below expires on its ow
 | `rate_limit:login_user:<name key>\|<address>`, `rate_limit:login_ip:<address>` | Failed sign-ins per name and address, and per address. **Changed in 0.34.0:** the address is its throttle subject (an IPv6 address as its /64, an IPv4 address written as IPv6 as the IPv4 one), as in every per-address count. **Changed in 0.33.0:** the name is a keyed stand-in, 128 bits of an HMAC of it under the deployment's secret (`LOG_TOKEN_PEPPER`, else one derived from `JWT_SECRET_KEY`), which cannot be reversed or confirmed without that secret; it was the name as typed. **Changed in 0.40.0:** the name as typed with its letters A to Z made small, as the sign-in's lookup folds it, whether or not it is an account's; where the sign-in method takes an email address and one was typed, the address trimmed and folded the same way. Any other letter is kept as typed. | The login window (`RATE_LIMIT_LOGIN_WINDOW_SECONDS`, 5 minutes by default). |
 | `login_phantom:<address>\|<name key>`, `login_phantom:*\|<name key>` **New in 0.33.0** | Failed sign-ins for a name that is no account, counted and paused exactly like an account's so a refusal does not reveal whether it exists. The name is a keyed stand-in, as above. **Changed in 0.40.0:** of the name folded as the sign-in throttle's is (a username with its letters A to Z made small; an address trimmed and its letters A to Z made small, app/core/email_identity.py normalize_email), as a sign-in takes a username with those letters in any case. | Like the database's rows for an account: the address count, a day after its last failure or its lock's end; the account-wide count, about a day, or until its pause ends if later. A lock with no end (`ACCOUNT_LOCKOUT_MINUTES` of 0): 30 days. |
 | `security:failed_login:<name key>:<address>` | Failed sign-ins, for alerts. The name is the account's username when the sign-in found an account, whatever form or case of its name or address was typed, else the name as the sign-in counts it (its letters A to Z made small; an address trimmed and folded). **Changed in 0.34.0:** the address is its throttle subject, as above. **Changed in 0.33.0:** the name is a keyed stand-in, as above; it was the name as typed. | `SECURITY_FAILED_LOGIN_WINDOW` (10 minutes by default). |
-| `rate_limit:sftp_pk:<address>:<name>`, `rate_limit:device_sync:*`, `rate_limit:vault:*`, `rate_limit:file:*` (**new in 0.35.1**: wrong file passwords, per file and account; `rate_limit:folder:*` is the folder's counterpart, written only once a route checks a folder password, which none does today; **new in 0.41.0:** `rate_limit:vault:<vault>:<account>:<credential>:<reason>`, how often a temporary credential's passcode was refused because it is off, expired or used up), `rate_limit:api:*`, `rate_limit:ws_connect:ip:<address>` (**new in 0.33.0**), `security:file_deletion:*` | Throttles keyed by address, the name as typed (an SFTP key sign-in; **changed in 0.40.0:** its letters A to Z made small), account or device. **Changed in 0.34.0:** an address is its throttle subject, as above. **New in 0.34.0:** the web app's sign-outs are counted in `rate_limit:api:auth_sign_out:*`, by the session each ends (the hash of it `denylist:session:*` holds), or by address when the token names no session. | Their windows: seconds to minutes. |
+| `rate_limit:sftp_pk:<address>:<name>`, `rate_limit:device_sync:*`, `rate_limit:vault:*`, `rate_limit:file:*` (**new in 0.35.1**: wrong file passwords, per file and account; `rate_limit:folder:*` is the folder's counterpart, written only once a route checks a folder password, which none does today; **new in 0.41.0:** `rate_limit:vault:<vault>:<account>:<credential>:<reason>`, how often a temporary credential's passcode was refused because it is off, expired or used up; and `rate_limit:vault:<vault>:<account>:refused`, a short keyed mark of each different wrong password tried on a vault, so that the same one sent again counts once: kept as long as the count, and it confirms no guess without the server's secret), `rate_limit:api:*`, `photo_change:<account>`, `person_card:<account>` and `step_up_not_possible:<account>:<action>` (**new in 0.41.0**: how often an account changed its photo, opened people's cards, or was refused an action it has nothing to confirm with), `rate_limit:ws_connect:ip:<address>` (**new in 0.33.0**), `security:file_deletion:*` | Throttles keyed by address, the name as typed (an SFTP key sign-in; **changed in 0.40.0:** its letters A to Z made small), account or device. **Changed in 0.34.0:** an address is its throttle subject, as above. **New in 0.34.0:** the web app's sign-outs are counted in `rate_limit:api:auth_sign_out:*`, by the session each ends (the hash of it `denylist:session:*` holds), or by address when the token names no session. | Their windows: seconds to minutes. |
 | `publiclink:grant:<grant hash>` | A public file or folder link's download grant, stored under a hash of the grant (the grant itself goes only to the browser that redeemed the link): the link's id, the address that redeemed it, and when it was minted. | 60 seconds, or until the download it was minted for uses it. |
 | `publiclink:wrong:<link hash>`, `notelink:wrong:<link hash>`, `receiver:wrong:<link hash>` | Wrong PINs or passwords given for a file, note or upload link, under a hash of the link's token: a count for each address they came from. Five from all addresses together lock the link, for every address, until the key expires. The address is its throttle subject, as above. **Changed in 0.41.0:** counted by address, under a new name; it was one count for the link, under `publiclink:fail:`, `notelink:fail:` and `receiver:fail:`. | 15 minutes from the first wrong one; the right one, given before the link is locked, deletes the count of its own address. |
 | `publiclink_redeem:<address>:<link hash>`, `notelink_redeem:<address>:<link hash>`, `receiver_open:<address>:<link hash>`, `publiclink_redeem_ip:<address>`, `notelink_redeem_ip:<address>`, `receiver_open_ip:<address>`, `receiver_page:<address>`, `publiclink_download_ip:<address>` | The times of the last minute's requests to open a link (per address and link, and per address), and to download through a file link (per address). The address is its throttle subject, as above. **New in 0.35.0:** `receiver_page:<address>`, the requests to load an upload link's page. | A minute. |
@@ -515,9 +515,10 @@ basic details in the browser's local storage (session storage in a private windo
 state in session storage, and
 display choices (theme, skin, layout; and a copy of the table sorts and the density the account keeps, see
 `user_preferences`). While a renewal the vault refused during a call runs the session to its end, it also
-keeps the vault's sentence for that refusal and the token's last 24 characters, so that a tab opened in those
-seconds does not offer to stay signed in. Signing out removes the token, the account details, that refusal
-and the unlock state. **New in 0.34.0:** it also ends the session on the server at once (its row in
+keeps the vault's sentence for that refusal and the last 24 characters of the session's marker, so that a tab opened
+in those seconds does not offer to stay signed in. Signing out removes the cookie, the marker, the account details,
+that refusal and the unlock state. The browser keeps the cookie up to 24 hours after the session's end, where it
+opens nothing. **New in 0.34.0:** it also ends the session on the server at once (its row in
 `active_sessions` is marked ended, and its token is refused everywhere from then on), and signs out the
 other tabs of the same browser that hold the same token; before, a session signed out of in the web app
 stayed valid on the server until it expired. Theme, skin and layout are kept; the copies of the table sorts
@@ -535,9 +536,10 @@ answer and send it in an Authorization header. Signing out removes the cookie as
 closed, so the tour does not open by itself again in that browser. The next sign-in sends the time again, and the
 note is removed once the server has it. Signing out leaves it.
 
-**New in 0.41.0:** the browser keeps whether its sound for something new is turned off (`dockvault.sound`) and when a
-tab last played it (`dockvault.sound.played`, a time, so that several tabs make one sound). Neither names a person or
-a conversation, and signing out leaves both.
+**New in 0.41.0:** the browser keeps whether its sound for something new is turned off (`dockvault.sound`), when a
+tab last played it (`dockvault.sound.played`, a time, so that several tabs make one sound), and where the person put
+the tab of a call made small on a touch screen (`callTabPlace`) and its small window elsewhere (`callWindowPlace`).
+None names a person or a conversation, and signing out leaves them.
 
 **New in 0.40.0:** a browser on which the person turned on notices holds the push subscription its push service
 gave it (the browser keeps it, not the page), and the page keeps `dockvault.push.owner`, the id of the account it
@@ -568,12 +570,14 @@ one. Signing out removes it. Which of a person's own groups are folded on the Va
 
 A sign-out the server did not answer (the browser offline, the sign-out's rate limit, a server error) is
 sent again while the page stays open: when the browser is back online, after the wait the server asks
-for, or after a wait that grows from 15 seconds to 5 minutes, until the server answers it or the token
-expires. The page keeps the token for that in memory only, never in the browser's storage. **The limit
+for, or after a wait that grows from 15 seconds to 5 minutes, until the server answers it or the session
+ends. The page keeps the session's marker for that in memory only, and the browser its cookie, which nothing but the
+server's answer takes away before its time. **The limit
 that remains:** when the page is closed or reloaded before the server has answered (or within the 3
 seconds the sign-out waits for a preference being saved), nothing sends it again, and that session stays
 valid on the server until its token expires (the session timeout an administrator sets; a person who kept
-choosing "Stay signed in" holds a token that ends at the renewal limit at the latest). Signing in
+choosing "Stay signed in" holds one that ends at the renewal limit at the latest). Its cookie stays in the browser,
+where the page no longer has the marker that must go with it. Signing in
 again and signing out on another page does not end it either; an administrator can end it with the
 account's other sessions (Terminate Sessions, on the Users page).
 

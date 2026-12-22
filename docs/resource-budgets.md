@@ -289,7 +289,7 @@ and every other request then waited for one, up to 30 seconds. A request now wai
 a thread; on the event loop it is answered busy at once (see Signing in, below).
 
 Those 10 are for everything else together, which the pool does not count: the requests the server
-answers meanwhile, its 82 synchronous routes (run up to 40 at once, each holding a connection while
+answers meanwhile, its synchronous routes (run up to 40 at once, each holding a connection while
 it runs: the activity search and export, the compliance cases' reads, file contents and exports),
 the mail it sends
 without the request waiting for it (one thread per mail, each holding a connection while it sends;
@@ -521,6 +521,8 @@ is answered `413` without the rest being read (`app/core/body_limit.py`):
 | Sign-in, second factor, signup, invitation and reset acceptance, forgot-password, the public note, file and upload link endpoints, device sync | 64 KiB |
 | Every other route, unless listed below | 1 MiB, signed in only |
 | A resumable chunk, signed in or through an upload link | 64 MiB (the chunk size cap) |
+| A file sent to an upload link from a terminal (`POST /u/{token}`) | 1 GiB, plus 64 KiB for the form; written to disk in pieces as it arrives, after the link is checked |
+| A person's own photo (`PUT /account/photo`) | 256 KiB, signed in only |
 | A note, an email template | 8 MiB, signed in only |
 | Sealing zero-knowledge names | 4 MiB, signed in only |
 | A logo or favicon; an email image | 3 MiB; 6 MiB, signed in only |
@@ -529,7 +531,8 @@ is answered `413` without the rest being read (`app/core/body_limit.py`):
 "Signed in only" means the larger limit needs a session that is signed in right now: the token is
 signed and unexpired, and the session, the account and any temporary credential behind it pass the
 checks the route's own authentication makes (`app/core/live_session.py`). Anyone else meets the
-64 KiB limit on every route: a caller with no token is held to it, and a token whose session has ended
+64 KiB limit on every route but the two an upload link opens (a chunk, and a file from a terminal,
+each read only once the link is checked): a caller with no token is held to it, and a token whose session has ended
 (signed out or revoked, a deactivated account or one an administrator locked, a temporary credential
 switched off, finished or past its time) is answered `401` before any of its body is read. A body
 that declares no more than 64 KiB goes in without the check. Measured on this change: a 20 MB chunked
@@ -555,7 +558,9 @@ resumable path, whose chunks are checked before they are read. The web app (also
 the desktop app, which carries the 0.27.0 web app) and the upload-link page always use that path,
 whatever the file's size, so no shipped client sends a multipart file upload at all; the cap only
 meets a script that sends one, which is answered `413` with a pointer to the resumable uploader. The
-default matches the resumable chunk cap, so no single request carries more than a chunk may.
+default matches the resumable chunk cap, so no single request to a vault carries more than a chunk may.
+A file sent to an upload link from a terminal is the exception: one request of up to 1 GiB, which is
+never held in memory or in `/tmp` whole but written to the upload's own place on disk as it arrives.
 Requests made at the same time each hold up to the cap until their handlers run; the upload rate
 limit (`RATE_LIMIT_API_UPLOAD`, 60 a minute by default) bounds how many one caller can start. Raise the cap only for a script of your own that needs
 it; `0` turns it off, leaving the file-size ceiling alone.

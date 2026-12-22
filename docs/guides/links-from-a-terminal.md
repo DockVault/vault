@@ -7,7 +7,7 @@ The checks, the limits and the records are the same as on the link's page. A dow
 wrong password counts as a wrong try, and the owner sees the same rows in Activity, marked `via: terminal`. Opening the
 link in a browser, or a preview of it in a chat app, still spends nothing.
 
-An administrator can turn this off: Settings, Links, "Links work with curl and wget". It is on by default.
+An administrator can turn this off: Settings, Public Links, "Links work with curl and wget". It is on by default.
 
 ## The commands
 
@@ -31,7 +31,7 @@ the finished commands under "From a terminal", with a Copy button.
   which curl calls the host password. Type the link's password or PIN there. Never write it in the command: other
   people of the computer could see it, and it would stay in your shell's history.
 - **An upload worked only if you see "Received".** The answer names the size and a reference, for example
-  `Received, 1.2 MB. Reference 3f2a91c4.` Nothing is shown while the file is sent, and for a large file there are some
+  `Received, 1.2 MB. Reference 3F2A91C4.` Nothing is shown while the file is sent, and for a large file there are some
   more seconds of silence at the end, while the vault encrypts it.
 - **Text you send without a name is named after the time it came**, for example `text-20261222-1530.txt`. The answer
   says so.
