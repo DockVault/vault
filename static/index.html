@@ -3330,12 +3330,12 @@
                                     <p class="text-secondary text-sm mt-sm">What people type to sign in. “Email only” is refused only if it would lock out every administrator; anyone without an email is warned below.</p>
                                     <div id="login-identifier-warning" class="mt-sm" style="display:none;"></div>
                                 </div>
-                                <div data-setting="email_change_verification">
+                                <div data-setting="email_change_requires_verification">
                                     <label class="flex items-center gap-sm mt-md">
                                         <input type="checkbox" id="setting-email-change-verification">
                                         <span>Require a verification code to change one’s own email</span>
                                     </label>
-                                    <p class="text-secondary text-sm mt-sm" id="accounts-email-verify-help">A user changing their own email must confirm a one-time code sent to the new address; administrators setting an email are exempt. Requires email (SMTP) to be configured — set it up on the Email tab first.</p>
+                                    <p class="text-secondary text-sm mt-sm" id="accounts-email-verify-help">A user changing their own email must confirm a one-time code sent to the new address; administrators setting an email are exempt. Requires email (SMTP) to be configured — set it up on the Email tab first; it is then on unless an administrator turns it off.</p>
                                 </div>
                                 <div data-setting="email_change_code_lifetime" class="form-group mt-md">
                                     <label for="setting-email-change-otp-ttl-minutes">Verification code lifetime (minutes)</label>
@@ -4677,7 +4677,7 @@
     <script src="/static/js/client_tasks.js?v=20261217a" integrity="sha384-Y0umSD6OIGBMish9mTEg9IrfPW7R4bfkgaxpTPjf+3ATdmymob9C2VdFG3FaO+xa"></script>
     <script src="/static/js/client_task_views.js?v=20261221a" integrity="sha384-hTVnY5f1QzpVFd8ShgHPdY6fzKlqyRxJF9G0BmUNQQWesaQzLEPxU1pvU77Edp7F"></script>
     <script src="/static/js/client_task_admin.js?v=20261217a" integrity="sha384-b70F5idToe/iekSH6TEFKE40OAItN53t8QZOH0kIv7JoQVXEvwkZl72L8tRzIgyg"></script>
-    <script src="/static/js/app.js?v=20261221a" integrity="sha384-fc6asJRGEWoWreaHVy/TroWUdNDQ9LtK7Tkys2CpCczoYEF2fQm0Rk8IGi0/fyPS"></script>
+    <script src="/static/js/app.js?v=20261221a" integrity="sha384-jSw3xoNC+RmKaMhvC008rq+wBaqGQ+tv5W4XA7xNH2mU0IX5ySLV6wqvVufXruDM"></script>
     <script src="/static/js/dashboard-actions.js?v=20261213a" integrity="sha384-HtF0pfVKPxGp84lh1uHrRVEXU+cR6YtNMi2GaHdpaJXI/bA1Pz/wqmIL5oTEL/or"></script>
     <script src="/static/js/session-watch.js?v=20261222a" integrity="sha384-r4KGwl6/mc14e6OSkVdVeD6HpjxHGqn7SrcLjUUfrYi+k6nAzuX+CZnjGkt14KZ0"></script>
     <script src="/static/js/settings-help.js?v=20261207a" integrity="sha384-gvthdrdHyiU9iwpq7PrNdT3YcxAp67FQ8o5fu2a/yQsegNOq7IhiT6ubza68rP2c"></script>

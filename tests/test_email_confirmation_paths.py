@@ -74,6 +74,7 @@ def test_an_administrators_change_confirms_the_address_and_the_persons_own_chang
     monkeypatch.setattr(security, "verify_password", lambda given, stored: given == "the-password")
     monkeypatch.setattr(api, "_enforce_step_up", lambda *a, **k: None)
     monkeypatch.setattr(api, "_email_change_requires_verification", lambda db: False)
+    monkeypatch.setattr(api, "_count_address_try", lambda who: None)
     monkeypatch.setattr(api, "get_client_ip", lambda request: "192.0.2.9")
     monkeypatch.setattr(api.UserResponse, "model_validate", classmethod(lambda cls, user: {"email": user.email}))
     run_coroutine(api.update_own_account(

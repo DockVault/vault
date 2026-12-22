@@ -119,5 +119,8 @@ def entries(*, current: str, seen: Optional[str] = None, settings=None) -> list[
             _lock(row, group.shown() if group.shown else "", reason(group.env) if group.env else group_reason())
         rows.append(row)
     for field in registry.all_fields():
-        rows.append(_row(field.key, field, current, seen, "field"))
+        row = _row(field.key, field, current, seen, "field")
+        if deployment_profile.pins(field.key, settings):
+            _lock(row, deployment_profile.shown(field.key), deployment_profile.REASON)
+        rows.append(row)
     return rows

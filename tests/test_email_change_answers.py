@@ -1,0 +1,328 @@
+"""Changing one's own email address: what the vault answers, and when it asks for a code, offline on a real database.
+
+  * The code is the default wherever the vault can send mail. "Never set" is a settings store without the key; an
+    administrator's off or on is the key with false or true, and stands whatever the mail settings say. A whole-page
+    save that sends the default back leaves it unset. The personal profile pins it on.
+  * Without the code the answer cannot be the same for a taken and a free address (a free one is written), so a taken
+    or invited address is refused without saying why, an account has a few tries an hour, counted before the address
+    is looked up, and each refusal is recorded.
+  * With the code everything the person can see is the same for every address: the answer, the code minted (which ends
+    an earlier one), and the mail server's own trouble.
+  * An invitation that carries no address is accepted with one the person types: refused in one set of words whatever
+    the reason, with a few tries for each invitation.
+"""
+from contextlib import contextmanager
+from types import SimpleNamespace
+
+import pytest
+
+from _bare_api_env import set_bare_api_env
+
+set_bare_api_env()
+
+from test_host_accounts import PASSWORD, _person, _rows, world  # noqa: E402,F401
+from test_account_places import _as, _audit_reasons, _quiet, _refused, _req  # noqa: E402
+from test_answers_alike_whoever_exists import _accept, people  # noqa: E402,F401
+from test_deployment_profile import _get, _put, _save, _stored, deployment  # noqa: E402,F401
+
+from app.api import api_server as api  # noqa: E402
+from app.core import account_policy as AP, deployment_profile as P, surfaces  # noqa: E402
+from app.core import email_actions, email_send, models as m, otp_service, rate_limiter, security  # noqa: E402
+
+pytestmark = pytest.mark.unit
+
+KEY = "email_change_requires_verification"
+MAIL = {"smtp_server": "mail.example.test", "from_email": "vault@example.test"}
+OWN = (400, api.OWN_ADDRESS_REFUSED)
+INVITED = (400, api.INVITED_ADDRESS_REFUSED)
+NEEDS_CODE = "Changing your email requires verification."
+
+
+def _asks(w) -> bool:
+    with w.factory() as db:
+        return api._email_change_requires_verification(db)
+
+
+# --------------------------------------------------------------------------- when a code is asked for
+
+def test_never_set_asks_for_a_code_where_mail_works_and_an_answer_given_stands(deployment):
+    """Mutations: the default off with mail; on without it; a stored off read as unset; the pin left out: caught."""
+    w = deployment
+    for stored, asks in (({}, False), (MAIL, True), ({KEY: False}, False), ({**MAIL, KEY: False}, False),
+                         ({KEY: True}, True), ({**MAIL, KEY: True}, True)):
+        _save(w, **stored)
+        assert _asks(w) is asks, stored
+    w.profile(P.PERSONAL)
+    for stored in ({}, MAIL, {**MAIL, KEY: False}):
+        _save(w, **stored)
+        assert _asks(w) is True, stored
+
+
+@pytest.mark.parametrize("mail", [{}, MAIL])
+def test_a_whole_page_save_leaves_a_choice_nobody_made_unmade(deployment, mail):
+    """Mutation: the default sent back saved as an answer: with no mail a stored off, which would outlive the day mail
+    is set up; caught."""
+    w = deployment
+    root = _person(w, "root", role=m.RoleEnum.ADMIN)
+    _save(w, **mail)
+    page = _get(w, root)
+    assert page[KEY] is bool(mail) and page[AP.EMAIL_CHANGE_DEFAULT_KEY] is bool(mail)
+    sent = {k: page[k] for k in (KEY, AP.EMAIL_CHANGE_DEFAULT_KEY)}
+    status, out = _put(w, root, {**sent, "app_name": "After"})
+    assert status == 200, out
+    assert _stored(w) == {**mail, "app_name": "After"}
+    # The page read before mail was set up, saved after: still nobody's answer.
+    _save(w, **MAIL)
+    assert _put(w, root, sent)[0] == 200 and KEY not in _stored(w)
+
+
+def test_an_administrators_off_is_saved_and_kept(deployment):
+    """The upgrade from a release where off was the default: a stored off is an answer. Mutations: an off sent alone,
+    or changed on the page, left out as the default: caught."""
+    w = deployment
+    root = _person(w, "root", role=m.RoleEnum.ADMIN)
+    _save(w, **MAIL, **{KEY: False})
+    page = _get(w, root)
+    assert page[KEY] is False and page[AP.EMAIL_CHANGE_DEFAULT_KEY] is None
+    assert _put(w, root, {k: page[k] for k in (KEY, AP.EMAIL_CHANGE_DEFAULT_KEY)})[0] == 200
+    assert _stored(w)[KEY] is False and _asks(w) is False
+    _save(w, **MAIL)
+    page = _get(w, root)
+    assert _put(w, root, {KEY: False, AP.EMAIL_CHANGE_DEFAULT_KEY: page[AP.EMAIL_CHANGE_DEFAULT_KEY]})[0] == 200
+    assert _stored(w)[KEY] is False, "turned off on the page"
+    _save(w)
+    assert _put(w, root, {KEY: False})[0] == 200
+    assert _stored(w) == {KEY: False}, "sent alone, it is an answer though it is the default's value"
+
+
+def test_the_personal_profile_takes_only_on_and_saves_nothing(deployment):
+    """Mutations: another value taken; the pinned value refused for want of mail: caught."""
+    w = deployment
+    root = _person(w, "root", role=m.RoleEnum.ADMIN)
+    _save(w, **{KEY: False})
+    w.profile(P.PERSONAL)
+    surfaces.serve_as(surfaces.ADMIN)
+    page = _get(w, root)
+    assert page[KEY] is True and page[AP.EMAIL_CHANGE_DEFAULT_KEY] is None and page["smtp_configured"] is False
+    assert _put(w, root, {KEY: True, "app_name": "After"})[0] == 200
+    status, out = _put(w, root, {KEY: False})
+    assert status == 400 and "is locked by the deployment" in str(out)
+    assert _stored(w) == {KEY: False, "app_name": "After"}
+
+
+# --------------------------------------------------------------------------- without a code
+
+@pytest.fixture
+def direct(people, monkeypatch):
+    """The people of test_answers_alike_whoever_exists, on a vault without mail; w.tries is what the limiter was asked
+    and w.left how many it still allows."""
+    w = people
+    w.tries, w.left = [], 100
+
+    def limit(identifier, limit, window, prefix="rate_limit", fail_open=True, entry_id=None):
+        if prefix == "address_try":
+            w.tries.append((identifier, limit, window, fail_open))
+            return len(w.tries) <= w.left, 0, 0
+        return True, 0, 0
+    monkeypatch.setattr(rate_limiter.rate_limiter, "check_rate_limit", limit)
+    monkeypatch.setattr(security, "verify_password", lambda given, stored: given == PASSWORD)
+    monkeypatch.setattr(api, "_enforce_step_up", lambda *a, **k: None)
+    monkeypatch.setattr(api.UserResponse, "model_validate", classmethod(lambda cls, user: {"email": user.email}))
+    return w
+
+
+def _change(w, who, **body):
+    return _as(w, who, api.update_own_account, request=_req(), body=api.SelfUpdate(current_password=PASSWORD, **body))
+
+
+def test_a_taken_and_an_invited_address_are_refused_alike_and_recorded(direct):
+    """Mutations: either said to be in use; the record left out, or naming the address: caught."""
+    w = direct
+    for email in ("carol@example.com", "CAROL@example.com", "ivy@example.com"):
+        assert _refused(lambda: _change(w, w.bob, email=email)) == OWN
+    assert "use." not in api.OWN_ADDRESS_REFUSED and "taken" not in api.OWN_ADDRESS_REFUSED
+    rows = _rows(w, "audit_logs", action="self_account_update")
+    assert [(r["status"], r["details"]) for r in rows] == [
+        ("failure", {"fields": ["email"], "reason": "email_not_available"})] * 3
+    assert {str(r["user_id"]) for r in rows} == {str(w.bob)}
+    assert _rows(w, "users", username="bob")[0]["email"] == "bob@example.com"
+    assert _change(w, w.bob, email="new@example.com") == {"email": "new@example.com"}
+
+
+def test_an_account_has_a_few_tries_whatever_the_address(direct, monkeypatch):
+    """Mutations: only a taken address counted (the answer past the limit then tells them apart); the limiter out of
+    reach letting a try through: caught."""
+    w = direct
+    w.left = 2
+    assert _refused(lambda: _change(w, w.bob, email="carol@example.com")) == OWN
+    assert _change(w, w.bob, email="new@example.com") == {"email": "new@example.com"}
+    past = {email: _refused(lambda: _change(w, w.bob, email=email))[0]
+            for email in ("carol@example.com", "free@example.com")}
+    assert set(past.values()) == {429}
+    assert set(w.tries) == {(f"account:{w.bob}", *api.ADDRESS_TRIES, False)} and api.ADDRESS_TRIES == (5, 3600)
+    w.left = 100
+    assert _change(w, w.bob, email=None) == {"email": None}
+    assert len(w.tries) == 4, "taking the address away asks nothing of anybody"
+
+    def down(*a, **k):
+        raise rate_limiter.RateLimiterUnavailable("down")
+    monkeypatch.setattr(rate_limiter.rate_limiter, "check_rate_limit", down)
+    assert _refused(lambda: _change(w, w.bob, email="free@example.com"))[0] == 503
+
+
+def test_a_password_sent_beside_a_refused_address_does_not_change(direct, monkeypatch):
+    """The record commits. Mutation: no rollback before it: the new password is written though the change is refused;
+    caught."""
+    w = direct
+    monkeypatch.setattr(api, "_validate_password_policy", lambda db, password: None)
+    before = _rows(w, "users", username="bob")[0]["password_hash"]
+    assert _refused(lambda: _change(w, w.bob, email="carol@example.com", new_password="Another-Passw0rd!9")) == OWN
+    assert _rows(w, "users", username="bob")[0]["password_hash"] == before
+
+
+def test_an_address_taken_in_the_same_moment_is_refused_in_the_same_words(direct, monkeypatch):
+    """Mutation: the database's own refusal not caught (an error page): caught."""
+    w = direct
+    monkeypatch.setattr(api, "email_in_use", lambda *a, **k: False)
+    assert _refused(lambda: _change(w, w.bob, email="carol@example.com")) == OWN
+    assert _rows(w, "users", username="bob")[0]["email"] == "bob@example.com"
+    assert [r["status"] for r in _rows(w, "audit_logs", action="self_account_update")] == ["failure"]
+
+
+# --------------------------------------------------------------------------- with a code
+
+@pytest.fixture
+def coded(direct, monkeypatch):
+    """Mail configured. w.minted: the codes; w.sent: the messages; w.checked: the times the mail server was tried
+    before the answer; w.later: what runs after it."""
+    w = direct
+    w.minted, w.sent, w.checked, w.later = [], [], [], []
+    monkeypatch.setattr(email_send, "smtp_configured", lambda db: True)
+    monkeypatch.setattr(email_send, "resolve_default_config", lambda db: dict(MAIL))
+    monkeypatch.setattr(otp_service, "issue", lambda db, **kw: w.minted.append(kw["destination"]) or "c0de")
+    monkeypatch.setattr(email_send, "smtp_send", lambda cfg, msg: w.checked.append(msg))
+    monkeypatch.setattr(email_actions, "send_action_email",
+                        lambda db, key, *, recipient, action_context=None: w.sent.append(
+                            (key, recipient["email"], action_context["code"])))
+    thread = api.threading.Thread
+
+    def held(*args, target=None, **kw):
+        if getattr(target, "__qualname__", "").startswith("_send_email_change_code"):
+            return SimpleNamespace(start=lambda: w.later.append(target))
+        return thread(*args, target=target, **kw)       # the workers the handler itself waits for
+    monkeypatch.setattr(api.threading, "Thread", held)
+    from app.core import database
+
+    @contextmanager
+    def session():
+        with w.factory() as db:
+            yield db
+    monkeypatch.setattr(database, "get_db_context", session)
+    return w
+
+
+def _ask(w, who, email):
+    out = _as(w, who, api.request_email_change, request=_req(),
+              body=api.EmailChangeRequest(new_email=email, current_password=PASSWORD))
+    return out.status_code, out.body
+
+
+ADDRESSES = ("free@example.com", "carol@example.com", "bob@example.com")     # free, taken, their own
+
+
+def test_a_code_asked_for_is_answered_alike_and_sent_only_to_a_free_address(coded):
+    """Mutations: the address looked up before the answer; no code minted for a taken one (an earlier code would go on
+    working, which shows it); the code sent to a taken address: caught."""
+    w = coded
+    before = None
+    for email in ADDRESSES:
+        seen = (_ask(w, w.bob, email), len(w.minted), len(w.checked), len(w.later), len(w.sent))
+        assert before is None or seen == (before[0], *(n + 1 for n in before[1:4]), 0), email
+        before = seen
+    assert before[0][0] == 202 and w.minted == list(ADDRESSES) and w.checked == [None] * 3
+    for run in w.later:
+        run()
+    assert w.sent == [("email_change", "free@example.com", "c0de")]
+    rows = _rows(w, "audit_logs", action="email_change_requested")
+    assert len(rows) == 3 and len({str(r["details"]) for r in rows}) == 1
+
+
+def test_a_mail_server_in_trouble_is_said_for_every_address(coded, monkeypatch):
+    """Mutation: the server tried only for a free address: caught."""
+    w = coded
+
+    def broken(cfg, msg):
+        raise email_send.EmailSendError("transport", "Could not reach the SMTP server.")
+    monkeypatch.setattr(email_send, "smtp_send", broken)
+    answers = {email: _refused(lambda: _ask(w, w.bob, email)) for email in ADDRESSES}
+    assert set(answers.values()) == {(502, "Could not reach the SMTP server.")}
+    assert w.later == [] and w.minted == list(ADDRESSES)
+
+
+def test_trying_the_mail_server_signs_in_and_sends_nothing(monkeypatch):
+    """Mutation: a message sent all the same: caught."""
+    did = []
+
+    class Server:
+        def __init__(self, host, port, **kw):
+            did.append((host, port))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            did.append("quit")
+
+        def ehlo(self):
+            pass
+
+        def has_extn(self, name):
+            return True
+
+        def starttls(self, context):
+            did.append("tls")
+
+        def login(self, user, password):
+            did.append("login")
+
+        def send_message(self, msg):
+            did.append("sent")
+    monkeypatch.setattr(email_send.smtplib, "SMTP", Server)
+    email_send.smtp_check({**MAIL, "smtp_username": "u", "smtp_password": "p"})
+    assert did == [("mail.example.test", 587), "tls", "login", "quit"]
+
+
+def test_a_code_whose_address_was_taken_meanwhile_is_refused_in_the_same_words(direct, monkeypatch):
+    w = direct
+    monkeypatch.setattr(otp_service, "verify", lambda db, **kw: SimpleNamespace(
+        ok=True, destination="carol@example.com"))
+    assert _refused(lambda: _as(w, w.bob, api.confirm_email_change, request=_req(),
+                                body=api.EmailChangeConfirm(code="c0de"))) == OWN
+
+
+# --------------------------------------------------------------------------- an invitation
+
+def test_an_invitations_typed_address_is_refused_in_one_set_of_words_with_a_few_tries(direct, monkeypatch):
+    """Mutations: a taken address said to be in use; tries not counted, or counted only for a taken one: caught."""
+    w = direct
+    policy = {**api._account_policy(None), "signup_email_domain_mode": "denylist",
+              "signup_email_domains": ["example.org"]}
+    monkeypatch.setattr(api, "_account_policy", lambda db: dict(policy))
+    made = _as(w, w.root, api.create_invite, payload=api.InviteCreate(username="erin"), request=_req())
+    answers = {email: _refused(lambda: _accept(w, made["token"], email))
+               for email in ("carol@example.com", "erin@example.org", "erin@ex\u00e4mple.com")}
+    assert set(answers.values()) == {INVITED}, answers
+    assert _audit_reasons(w, "account_invitation_accept_failed") == ["email_in_use", "email_domain", "email_non_ascii"]
+    (inv,) = _rows(w, "account_invitations", username="erin")
+    assert w.tries == [(f"invitation:{inv['id']}", *api.ADDRESS_TRIES, False)]
+    w.left = 1
+    assert {_refused(lambda: _accept(w, made["token"], email))[0]
+            for email in ("carol@example.com", "erin@example.com")} == {429}
+    assert not _rows(w, "users", username="erin")
+    w.left = 100
+    assert _accept(w, made["token"], "erin@example.com") == {"ok": True, "username": "erin"}
+    # An invitation that carries its address asks nothing of the person, and counts no try.
+    held = _as(w, w.root, api.create_invite, payload=api.InviteCreate(username="fay", email="fay@example.com"),
+               request=_req())
+    count = len(w.tries)
+    assert _accept(w, held["token"], None) == {"ok": True, "username": "fay"} and len(w.tries) == count

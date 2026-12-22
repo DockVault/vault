@@ -53,7 +53,7 @@ OTHER = {"signup_enabled": True, "invite_enabled": True, "sharing_enabled": Fals
          "default_user_quota": 7, "max_vaults_per_user": 9, "max_file_size": 300, "storage_counts_stored_bytes": False,
          "default_zero_knowledge_entitled": True, "default_public_links_entitled": True,
          "directory_discovery": "prefix", "share_with_contacts_only": False, "default_findable_by": "nobody",
-         "default_reachable_by": "anyone"}
+         "default_reachable_by": "anyone", "email_change_requires_verification": False}
 
 
 def _save(w, **values):
@@ -79,13 +79,15 @@ def _in_force(w) -> dict:
         blob = account_limits.stored_settings(db)
     d = account_limits.defaults(blob)
     pol = C.policy(blob=blob)
+    from app.core.account_policy import effective_account_policy
     return {**{k: policy_settings.in_force(k, blob) for k in policy_settings.KEYS},
             "default_user_quota": d["storage"], "max_vaults_per_user": d["vaults"],
             "max_file_size": d["file_size_bytes"] // MIB, "storage_counts_stored_bytes": d["stored_counted"],
             "default_zero_knowledge_entitled": d["zero_knowledge_entitled"],
             "default_public_links_entitled": d["public_links_entitled"],
             "directory_discovery": pol.discovery, "share_with_contacts_only": pol.contacts_only,
-            "default_findable_by": pol.findable, "default_reachable_by": pol.reachable}
+            "default_findable_by": pol.findable, "default_reachable_by": pol.reachable,
+            "email_change_requires_verification": effective_account_policy(blob)["email_change_requires_verification"]}
 
 
 @pytest.fixture
@@ -292,13 +294,20 @@ def test_a_locked_policy_keeps_its_saved_value_and_takes_it_back(deployment):
 
 # --------------------------------------------------------------------------- the preset
 
+# Pinned, and a choice on a page rather than a listed setting: SETTINGS_LOCKED_KEYS does not take it, and the save
+# itself refuses another value (account_policy.settle_email_change, tests/test_email_change_answers.py).
+PINNED_FIELDS = {"email_change_requires_verification"}
+
+
 def test_personal_reads_the_preset_whatever_is_saved_and_leaves_the_saved_row(deployment):
     _save(deployment, **OTHER)
     deployment.profile(P.PERSONAL)
     assert _in_force(deployment) == _preset_in_force()
     assert _stored(deployment) == OTHER, "nothing is written"
-    assert {k for k in P.PINNED if settings_registry._LISTED.get(k)} == P.PINNED, "every pinned key is listed"
-    assert all(settings_registry.listed_locked(k) for k in P.PINNED)
+    assert {k for k in P.PINNED if settings_registry._LISTED.get(k)} == P.PINNED - PINNED_FIELDS, \
+        "the others are listed"
+    assert PINNED_FIELDS <= {f.key for f in settings_registry.all_fields()}, "and these are on a page"
+    assert all(settings_registry.listed_locked(k) for k in P.PINNED - PINNED_FIELDS)
     assert P.DISCOVERY["default_findable_by"] == P.FINDABLE_DEFAULT == "contacts"
     assert (P.STORED["default_user_quota"], P.STORED["max_vaults_per_user"], P.STORED["max_file_size"]) == (1, 1, 0)
 
@@ -306,7 +315,7 @@ def test_personal_reads_the_preset_whatever_is_saved_and_leaves_the_saved_row(de
 def test_the_union_with_settings_locked_keys(deployment):
     deployment.profile(P.PERSONAL)
     deployment.lock("rate_limits, audit_levels")
-    assert all(settings_registry.listed_locked(k) for k in P.PINNED)
+    assert all(settings_registry.listed_locked(k) for k in P.PINNED - PINNED_FIELDS)
     listed_rate = [e.key for e in settings_registry.all_listed() if e.group == "rate_limits"]
     assert listed_rate and all(settings_registry.listed_locked(k) for k in listed_rate), "what the operator lists holds"
     deployment.lock("")
@@ -1117,6 +1126,7 @@ READS_AS_SAVED = {
     ("api/api_server.py", "_validate_settings_payload"): "the body of a save, checked before it is stored",
     ("api/api_server.py", "update_settings"): "the body of a save",
     ("core/account_policy.py", "validate_account_policy"): "the body of a save",
+    ("core/account_policy.py", "settle_email_change"): "the body of a save",
     ("core/note_link_policy.py", "validate_settings"): "the body of a save",
     ("core/receiver_policy.py", "validate_settings"): "the body of a save",
     ("api/api_server.py", "_seed_default_share_tags"):

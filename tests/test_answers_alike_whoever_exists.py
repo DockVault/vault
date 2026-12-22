@@ -7,12 +7,10 @@
   * An invitation's acceptance with an address typed (the invitation carries none) judges the invitation's username
     first: one taken since the invitation was made is answered "This invitation cannot be completed." whatever the
     address, as the account's write would answer it; the invitation stays usable and nothing is written. With its
-    username free, a taken address is still refused and nothing is written (in its own words, which this file does
-    not pin: whether they should be the generic ones sign-up gives is not settled here).
+    username free, a taken address is still refused and nothing is written, in the words of any address not taken
+    there.
 
-PATCH /users/me with email-change verification off still answers a taken address in words: the direct change has no
-answer that is the same for a taken and a free address (a free one is written and shown back), and the flow that
-can answer alike is the verified change, which a deployment turns on.
+A person's own change of address is held by tests/test_email_change_answers.py.
 """
 import pytest
 

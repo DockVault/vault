@@ -4779,7 +4779,8 @@ def _fire_action_email(db: Session, key: str, *, email, username=None, action_co
 def _email_change_requires_verification(db: Session) -> bool:
     """Effective org policy: does a self-service email change require an emailed one-time code?"""
     from app.core.account_policy import effective_account_policy
-    return bool(effective_account_policy(settings_store.global_settings(db))["email_change_requires_verification"])
+    return bool(effective_account_policy(settings_store.global_settings(db), mail_configured=_smtp_configured(db))[
+        "email_change_requires_verification"])
 
 
 def _email_change_otp_ttl_minutes(db: Session) -> int:
@@ -4861,7 +4862,12 @@ def _validate_settings_payload(payload: dict, db: Session) -> None:
     # What GET /settings computes beside the settings (what is in force or locked, what is configured:
     # settings_registry.COMPUTED_KEYS, the list of what GET adds) is no setting: a whole-page save sends it back, and
     # it is left out here, so the store never holds a copy that would look as if it had changed something.
-    from app.core import settings_registry as _registry
+    from app.core import account_policy as _account_policies, settings_registry as _registry
+    # Before them, the one default a save must not turn into an answer: it is told by a value GET computes.
+    try:
+        _account_policies.settle_email_change(payload)
+    except _account_policies.AccountPolicyError as _pinned:
+        raise HTTPException(status_code=400, detail=str(_pinned))
     for _computed in _registry.COMPUTED_KEYS & set(payload):
         payload.pop(_computed)
     # The settings registry's keys have their own store and route (app/core/settings_registry.py), and
@@ -5268,9 +5274,13 @@ async def get_settings(
     # posture and a whole-object save can't persist an unchecked default.
     # Under the deployment's self-signup ceiling, like every other reader; `signup_locked` tells the
     # tab to show the switch as unavailable rather than as an admin choice.
-    from app.core.account_policy import effective_account_policy, apply_signup_ceiling
-    data.update(apply_signup_ceiling(effective_account_policy(stored),
+    from app.core.account_policy import apply_signup_ceiling, effective_account_policy, email_change_default
+    _mail_ready = _smtp_configured(db)
+    data.update(apply_signup_ceiling(effective_account_policy(stored, mail_configured=_mail_ready),
                                      _signup_allowed()))
+    # The default of email_change_requires_verification while nobody has set it (else null): a whole-page save that
+    # sends both back unchanged leaves it unset.
+    data["email_change_verification_default"] = email_change_default(stored, _mail_ready)
     data["signup_locked"] = not _signup_allowed()
     # Effective MFA policy (mode / required groups + users / allowed methods / email TTL / sftp policy),
     # defaults filled in, so the Accounts & Access -> Two-factor tab renders the real posture.
@@ -5290,7 +5300,7 @@ async def get_settings(
     # Whether the deployment can send mail — the default sending profile (or the legacy global SMTP
     # config) is usable. The Accounts tab gates email-change verification on this rather than on the
     # now-removed inline SMTP fields.
-    data["smtp_configured"] = _smtp_configured(db)
+    data["smtp_configured"] = _mail_ready
     # Whether a public address is configured (ALLOWED_HOSTS): every emailed link is built on it, and with none
     # the self-service reset sends nothing (Settings says so beside its switch) and invitations are copied
     # rather than emailed.
@@ -6720,6 +6730,31 @@ async def accept_invite(token: str, payload: InviteAccept, request: Request,
         raise sign_in.busy() from waited
 
 
+# What a person who types an address is told when it is not taken, whatever the reason: never that it has an account.
+INVITED_ADDRESS_REFUSED = ("That email address cannot be used here. This vault may not take addresses of its domain: "
+                           "try another, or ask whoever invited you.")
+OWN_ADDRESS_REFUSED = "That email address cannot be used for your account. Try another, or ask an administrator."
+# (how many, in how many seconds): the addresses one account, or one invitation, may try where the answer shows
+# whether the address was taken.
+ADDRESS_TRIES = (5, 3600)
+
+
+def _count_address_try(who: str) -> None:
+    """Count one try at an address by ``who`` (an account or an invitation). Refused (429) past ADDRESS_TRIES, and for
+    the moment (503) while the limiter cannot be asked: no try goes uncounted."""
+    from app.core.rate_limiter import rate_limiter as _rl, RateLimiterUnavailable
+    limit, window = ADDRESS_TRIES
+    try:
+        allowed, _, reset = _rl.check_rate_limit(identifier=who, limit=limit, window=window, prefix="address_try",
+                                                 fail_open=False)
+    except RateLimiterUnavailable:
+        raise HTTPException(status_code=503, detail="This is not available for the moment. Try again shortly.")
+    if not allowed:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                            detail="Too many email addresses were tried; wait a while and try again.",
+                            headers={"Retry-After": str(retry_after_seconds(reset, window))})
+
+
 async def _accept_invite(token: str, payload, request: Request, db: Session):
     """accept_invite's work, with the session it was given."""
     import time as _t
@@ -6806,11 +6841,11 @@ async def _accept_invite(token: str, payload, request: Request, db: Session):
             # a unicode IDN domain would otherwise slip the ASCII/punycode allow/deny gate.
             if not signup_email_is_ascii(body_email):
                 _audit_accept_failure(db, prefix, client_ip, reason="email_non_ascii")
-                raise HTTPException(status_code=400, detail="That email domain is not permitted.")
+                raise HTTPException(status_code=400, detail=INVITED_ADDRESS_REFUSED)
             if not email_allowed_by_domain_gate(body_email, pol.get("signup_email_domain_mode"),
                                                 pol.get("signup_email_domains")):
                 _audit_accept_failure(db, prefix, client_ip, reason="email_domain")
-                raise HTTPException(status_code=400, detail="That email domain is not permitted.")
+                raise HTTPException(status_code=400, detail=INVITED_ADDRESS_REFUSED)
             # Whether the typed address is taken is judged at (f2), after the username.
         acct_email = body_email
 
@@ -6853,9 +6888,13 @@ async def _accept_invite(token: str, payload, request: Request, db: Session):
             db.query(User.id).filter(User.username == account_username).first() is not None:
         _audit_accept_failure(db, prefix, client_ip, reason="username_taken")
         raise HTTPException(status_code=409, detail="This invitation cannot be completed.")
-    if not inv.email and acct_email and email_in_use(db, acct_email):
-        _audit_accept_failure(db, prefix, client_ip, reason="email_in_use")
-        raise HTTPException(status_code=400, detail="That email address is already in use.")
+    # An address in use is refused in the words of any address not taken here, and one invitation has a few tries at an
+    # address, counted before it is looked up and whatever it is.
+    if not inv.email and acct_email:
+        _count_address_try(f"invitation:{inv.id}")
+        if email_in_use(db, acct_email):
+            _audit_accept_failure(db, prefix, client_ip, reason="email_in_use")
+            raise HTTPException(status_code=400, detail=INVITED_ADDRESS_REFUSED)
     try:
         role = RoleEnum(inv.role)
     except ValueError:
@@ -12896,15 +12935,28 @@ async def update_own_account(
     TEMPORARY/external credential cannot touch the owning account, and a password/email change
     requires re-proving the current password so a hijacked live session can't take the account over."""
     from app.core.security import hash_password, verify_password
+    from sqlalchemy.exc import IntegrityError
     if getattr(current_user, "_is_temp_session", False):
         raise HTTPException(status_code=403, detail="Temporary credentials cannot change account settings.")
 
     # A step-up's receipt is spent (committed) before the new password is hashed and the change written: all of it runs
     # in one thread, where a database connection is waited for, so a spent receipt is never followed by a busy answer.
+    def refuse_address(user_id):
+        # Rolled back first: the record commits, and a password sent beside the address must not go with it.
+        db.rollback()
+        try:
+            AuditLogger(db).log_action(action="self_account_update", status="failure", user=db.get(User, user_id),
+                                       ip_address=get_client_ip(request),
+                                       details={"fields": ["email"], "reason": "email_not_available"})
+        except Exception:  # noqa: BLE001
+            pass
+        raise HTTPException(status_code=400, detail=OWN_ADDRESS_REFUSED)
+
     def _change():
         user = db.query(User).filter(User.id == current_user.id).first()
         if user is None:
             raise HTTPException(status_code=404, detail="User not found")
+        user_id = user.id
 
         audit_logger = AuditLogger(db)
         changes = []
@@ -12951,15 +13003,15 @@ async def update_own_account(
                     status_code=400,
                     detail="Changing your email requires verification. Request a code sent to the new "
                            "address from account settings.")
-            # Case-insensitive, so a clash cannot be slipped through by changing only the case. The
-            # previous check compared against str(body.email), which would have matched the literal
-            # string "None" once an address could legitimately be absent.
-            if new_email is not None and email_in_use(db, new_email, exclude_user_id=user.id):
-                raise HTTPException(status_code=400, detail="That email address is already in use.")
-            # An address reserved by a live invitation belongs to whoever was invited — don't let a
-            # different account claim it via an email change (generic message: don't reveal it's invited).
-            if new_email is not None and _email_has_pending_invite(db, new_email):
-                raise HTTPException(status_code=400, detail="That email address is already in use.")
+            # The change shows whether the address was taken, so an account has a few tries (counted before the
+            # address is looked up), the refusal says no more than that it cannot be used, and it is recorded. An
+            # address reserved by a live invitation belongs to whoever was invited, and is refused alike.
+            # Case-insensitive, so a clash cannot be slipped through by changing only the case.
+            if new_email is not None:
+                _count_address_try(f"account:{user.id}")
+                if (email_in_use(db, new_email, exclude_user_id=user.id)
+                        or _email_has_pending_invite(db, new_email)):
+                    refuse_address(user.id)
             # Under email-only login the address IS the sign-in identifier. Clearing it used to be allowed
             # unconditionally (a username still identified the account) — but that let an admin remove the
             # last email-resolvable admin's address AFTER the policy switch, reaching the exact total
@@ -12995,7 +13047,12 @@ async def update_own_account(
             # cost than the hasher's, never failing the change (app/core/password_rehash.py).
             from app.core import password_rehash
             password_rehash.rehash_upward(db, user, body.current_password)
-        db.commit()
+        try:
+            db.commit()
+        except IntegrityError:
+            if "email" not in changes:
+                raise
+            refuse_address(user_id)     # taken by another account in the same moment
         db.refresh(user)
         try:
             audit_logger.log_action(action="self_account_update", status="success", user=user,
@@ -13026,6 +13083,26 @@ class EmailChangeConfirm(BaseModel):
     code: str
 
 
+def _send_email_change_code(user_id, new_email: str, code: str, ttl: int) -> None:
+    """Send ``code`` to ``new_email`` when it is a new address no account holds, on a daemon thread in its own
+    session: neither the time the request takes nor its answer says whether the address was free. The
+    admin-customizable "email_change" template is used; a failure is logged (send_action_email)."""
+    def _run():
+        try:
+            from app.core.database import get_db_context
+            from app.core.email_actions import send_action_email
+            with get_db_context() as s:
+                u = s.query(User).filter(User.id == user_id).first()
+                if u is None or new_email == u.email or email_in_use(s, new_email, exclude_user_id=user_id):
+                    return
+                send_action_email(s, "email_change", recipient={"email": new_email, "username": u.username},
+                                  action_context={"code": code, "expires": f"in {ttl} minutes"})
+        except Exception as exc:  # noqa: BLE001 — the answer has been given
+            print(f"[email] the code for an address change was not sent: {type(exc).__name__}")
+
+    threading.Thread(target=_run, daemon=True).start()
+
+
 @app.post("/users/me/request-email-change")
 async def request_email_change(
     body: EmailChangeRequest,
@@ -13038,7 +13115,9 @@ async def request_email_change(
 ):
     """Start a verified change of the caller's OWN email: re-prove the current password, then send a
     one-time code to the NEW address. The account email is not touched until the code is confirmed.
-    Enumeration-safe: an address already in use (or unchanged) gets the same 202 and no usable code."""
+    Enumeration-safe: for any address the same is done before the answer (a code minted, which ends an earlier one,
+    and the mail server tried), and the answer is the same. Whether the address is free is looked up after it, off
+    the request (_send_email_change_code): an address already in use (or unchanged) is sent nothing."""
     from app.core.security import verify_password
     from app.core import otp_service
     from app.core.rate_limiter import rate_limiter as _rl
@@ -13066,30 +13145,23 @@ async def request_email_change(
                             detail="Too many email-change requests; please wait a few minutes.",
                             headers={"Retry-After": str(retry_after_seconds(reset, 300))})
     new_email = normalize_email(body.new_email)
-    # Mint + send only for a genuinely new, unused address; otherwise return the same 202 with no
-    # usable code, so this endpoint can't be used to probe which addresses are registered.
-    if new_email and new_email != user.email and not email_in_use(db, new_email, exclude_user_id=user.id):
-        # Mint a one-time code bound to (email_change, this user, the new address). Redis-primary with a
-        # durable DB fallback; issuing invalidates any prior code (one pending change at a time). TTL is
-        # org-configurable (default 5 minutes).
-        ttl = _email_change_otp_ttl_minutes(db)
-        code = otp_service.issue(db, purpose="email_change", user_id=user.id, destination=new_email,
-                                 ttl_minutes=ttl, pepper=settings.jwt_secret_key)
-        # Route through the central action helper so this uses the admin-customizable "email_change"
-        # template (its {{action.code}} / {{action.expires}} tokens). raise_errors preserves the prior
-        # behavior: a clean 400/502 on a config/transport failure rather than a silent miss.
-        from app.core.email_actions import send_action_email
-        from app.core import email_send as _es
-        try:
-            send_action_email(
-                db, "email_change",
-                recipient={"email": new_email, "username": user.username},
-                action_context={"code": code, "expires": f"in {ttl} minutes"},
-                raise_errors=True)
-        except _es.EmailSendError as e:
-            code_status = (status.HTTP_400_BAD_REQUEST if e.category == "config"
-                           else status.HTTP_502_BAD_GATEWAY)
-            raise HTTPException(status_code=code_status, detail=e.message)
+    # A one-time code bound to (email_change, this user, the new address), whatever the address: minting one ends any
+    # earlier code, so one minted only for a free address would show, by an earlier code still working, that this one
+    # is taken. Redis-primary with a durable DB fallback; the TTL is org-configurable (default 5 minutes).
+    ttl = _email_change_otp_ttl_minutes(db)
+    code = otp_service.issue(db, purpose="email_change", user_id=user.id, destination=new_email,
+                             ttl_minutes=ttl, pepper=settings.jwt_secret_key)
+    # A mail server that cannot be reached or refuses the vault is said here, before anything depends on the address:
+    # a clean 400/502 rather than a code that never arrives.
+    from app.core import email_actions, email_send as _es
+    try:
+        cfg = email_actions.sending_config(db, "email_change")
+        await asyncio.to_thread(_es.smtp_check, cfg or {})
+    except _es.EmailSendError as e:
+        code_status = (status.HTTP_400_BAD_REQUEST if e.category == "config"
+                       else status.HTTP_502_BAD_GATEWAY)
+        raise HTTPException(status_code=code_status, detail=e.message)
+    _send_email_change_code(user.id, new_email, code, ttl)
     try:
         AuditLogger(db).log_action(action="email_change_requested", status="success", user=user,
                                    ip_address=get_client_ip(request), details={})
@@ -13248,7 +13320,7 @@ async def confirm_email_change(
     new_email = result.destination
     # Re-check uniqueness at apply time — the address may have been taken since the request.
     if email_in_use(db, new_email, exclude_user_id=user.id):
-        raise HTTPException(status_code=400, detail="That email address is now in use.")
+        raise HTTPException(status_code=400, detail=OWN_ADDRESS_REFUSED)
     old_email = user.email
     user.email = new_email
     email_confirmation.confirm(user)            # the person typed the code the vault sent to this address

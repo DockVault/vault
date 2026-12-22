@@ -42,7 +42,8 @@ DEFAULTS = {
     "login_identifier": "username",
     # A self-service email change proves ownership of the NEW address with a one-time code emailed
     # to it. That needs SMTP, so this can only be turned on once email sending is configured (the
-    # PUT /settings handler supplies that fact). Off by default. Admin-set emails are exempt.
+    # PUT /settings handler supplies that fact). Admin-set emails are exempt. Where nobody has set it, it is on while
+    # mail is configured and off while it is not (email_change_default below); this is its value without mail.
     "email_change_requires_verification": False,
     # How long the email-change verification code stays valid, in minutes (bounded 1..60). Short by
     # default so a code read from an inbox can't be replayed hours later.
@@ -64,8 +65,40 @@ class AccountPolicyError(ValueError):
     """A policy value failed validation. The message is safe to show the admin (no internals)."""
 
 
-def effective_account_policy(stored: dict | None) -> dict:
-    """The seven keys with defaults filled in for anything unset.
+EMAIL_CHANGE_KEY = "email_change_requires_verification"
+# What GET /settings adds beside it: the default in force while nobody has set it, else None.
+EMAIL_CHANGE_DEFAULT_KEY = "email_change_verification_default"
+
+
+def email_change_default(stored: dict | None, mail_configured: bool) -> bool | None:
+    """The default of email_change_requires_verification in force: on where the vault can send mail, off where it
+    cannot. None when it does not apply: the stored settings hold an answer (the key with true or false, which is how
+    "set to off" is told from "never set": a vault where nobody chose holds no such key), or the profile pins one."""
+    from app.core import deployment_profile
+    stored = deployment_profile.overlay(stored if isinstance(stored, dict) else {})
+    return None if isinstance(stored.get(EMAIL_CHANGE_KEY), bool) else bool(mail_configured)
+
+
+def settle_email_change(payload: dict) -> None:
+    """Take email_change_requires_verification out of the settings ``payload`` where nobody chose it, so that a save
+    never turns its default into an answer: under the personal profile, which pins it on, when it is sent as on (any
+    other value raises AccountPolicyError); elsewhere when the payload is a whole page (it carries the default GET
+    /settings showed) and sends that default back unchanged."""
+    from app.core import deployment_profile
+    if EMAIL_CHANGE_KEY not in payload:
+        return
+    if deployment_profile.pins(EMAIL_CHANGE_KEY):
+        if payload[EMAIL_CHANGE_KEY] is not deployment_profile.STORED[EMAIL_CHANGE_KEY]:
+            raise AccountPolicyError(f"{EMAIL_CHANGE_KEY} is locked by the deployment")
+        payload.pop(EMAIL_CHANGE_KEY)
+    elif isinstance(payload.get(EMAIL_CHANGE_DEFAULT_KEY), bool) and \
+            payload[EMAIL_CHANGE_KEY] is payload[EMAIL_CHANGE_DEFAULT_KEY]:
+        payload.pop(EMAIL_CHANGE_KEY)
+
+
+def effective_account_policy(stored: dict | None, *, mail_configured: bool = False) -> dict:
+    """The seven keys with defaults filled in for anything unset. ``mail_configured`` decides one default
+    (email_change_default): a caller that reads email_change_requires_verification passes it.
 
     GET /settings must report EFFECTIVE values so a whole-object save cannot silently persist an
     unchecked default (the same reason zero_knowledge_enabled / directory_search_scope are overlaid).
@@ -83,6 +116,9 @@ def effective_account_policy(stored: dict | None) -> dict:
     out = {}
     for key, default in DEFAULTS.items():
         out[key] = stored[key] if key in stored else default
+    unset = email_change_default(stored, mail_configured)
+    if unset is not None:
+        out[EMAIL_CHANGE_KEY] = unset
     # Read path: LENIENT. A legacy or hand-edited stored row may hold invalid entries; drop them and
     # render clean rather than 500 the whole settings page. The write path stays strict.
     out["signup_email_domains"] = normalize_domains_lenient(out.get("signup_email_domains"))

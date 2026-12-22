@@ -409,6 +409,7 @@ def account_api(monkeypatch):
     from app.core.models import AccountInvitation, PasswordResetToken, SystemSetting
     monkeypatch.setattr(api, "_enforce_step_up", lambda *a, **k: None)
     monkeypatch.setattr(api, "_email_change_requires_verification", lambda db: False)
+    monkeypatch.setattr(api, "_count_address_try", lambda who: None)
     monkeypatch.setattr(api, "get_client_ip", lambda request: "192.0.2.9")
     monkeypatch.setattr(api.UserResponse, "model_validate", classmethod(lambda cls, user: {"email": user.email}))
     request = SimpleNamespace(headers={}, client=SimpleNamespace(host="192.0.2.9"), cookies={},

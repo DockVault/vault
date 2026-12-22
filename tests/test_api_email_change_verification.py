@@ -226,9 +226,10 @@ def test_request_for_in_use_address_is_enumeration_safe(admin, restore_settings)
         c = _client_for(admin, u)
         r = c.post("/users/me/request-email-change",
                    json={"new_email": victim["email"], "current_password": u["_password"]})
-        # in-use -> same 202, and NO code minted (can't be used to probe who is registered, no send either)
-        assert r.status_code == 202, r.text
-        assert _code_count(u["id"]) == 0
+        # in-use -> the answer a free address gets (here the closed mail port, tried for either), with a code minted for
+        # either, so neither the answer nor an earlier code says which it was; nothing is sent to it
+        assert r.status_code in (502, 400), r.text
+        assert _code_count(u["id"]) == 1
     finally:
         _purge(u["id"])
         admin.delete_user(u["id"])
@@ -238,7 +239,7 @@ def test_request_for_in_use_address_is_enumeration_safe(admin, restore_settings)
 def test_request_is_rate_limited(admin, restore_settings):
     _enable(admin)
     u = admin.create_user(role="user")
-    other = admin.create_user(role="user")          # its email is in-use -> 202 with no send, still counts
+    other = admin.create_user(role="user")          # its email is in use: counted like any other
     inuse = other["email"]
     try:
         c = _client_for(admin, u)

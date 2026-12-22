@@ -110,6 +110,7 @@ STORED = {
     "storage_counts_stored_bytes": True,
     "default_zero_knowledge_entitled": False,
     "default_public_links_entitled": False,
+    "email_change_requires_verification": True,
 }
 
 # The pinned values of the discovery settings (app/core/contacts.py), each an .env setting of the same name upper case.

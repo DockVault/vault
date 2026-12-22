@@ -1258,3 +1258,7 @@ Who may add a person to a group chat:
   `chat_invitation_declined`, `chat_invitation_withdrawn`), and how many people were invited where a group was made or
   added to (`invited`). An administrator's rows of a conversation started or people added now hold the account ids of
   those people (`user_ids`); nobody else's do.
+- The audit log records a person's own change of address that was refused because the address cannot be used
+  (`self_account_update`, failed, with the reason `email_not_available`): never the address.
+- The cache counts, for an hour, how many addresses an account, or an invitation that carries none, has tried
+  (`address_try:`, by the account's or the invitation's id): never which.

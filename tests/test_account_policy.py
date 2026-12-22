@@ -349,8 +349,11 @@ def test_non_dict_payload_rejected():
 def test_email_change_verification_in_defaults_and_effective():
     assert DEFAULTS["email_change_requires_verification"] is False
     assert effective_account_policy(None)["email_change_requires_verification"] is False
+    assert effective_account_policy(None, mail_configured=True)["email_change_requires_verification"] is True
     assert effective_account_policy(
         {"email_change_requires_verification": True})["email_change_requires_verification"] is True
+    assert effective_account_policy({"email_change_requires_verification": False},
+                                    mail_configured=True)["email_change_requires_verification"] is False
 
 
 def test_email_change_verification_must_be_bool():

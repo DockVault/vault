@@ -125,7 +125,11 @@ minted by an admin cannot manage them). The bulk live in `email_studio_router.py
 The public, non-admin automated-email surfaces live in `api_server.py`: `POST /auth/forgot-password`
 and `GET`/`POST /reset/{token}` (rate-limited, gated, enumeration-safe — §9), the admin
 `POST /users/{id}/send-reset-link` (`USER_MANAGE`), and the email-change verify/confirm endpoints (now
-on the OTP service — §8).
+on the OTP service — §8). A request for an email-change code does the same work for every address before it answers (it
+mints a code and tries the mail server); whether the address is free is looked up afterwards, off the request, and an
+address already in use is sent nothing. The code is asked for by default wherever mail is configured; an administrator
+may turn it off, and the direct change that is then allowed refuses a taken address without saying why, allows an
+account five tries an hour, and records each refusal.
 
 `_send_email`/`_smtp_configured` in `api_server.py` read the **default profile** (with a legacy blob
 fallback) so the vault's automated mail keeps sending.

@@ -230,8 +230,15 @@ def _smtp_tls_context(cfg: dict) -> "ssl.SSLContext":
     return ctx
 
 
-def smtp_send(cfg: dict, msg: EmailMessage) -> None:
-    """Send ``msg`` using ``cfg`` (server/port/username/password). Connect over SSL (465) or STARTTLS,
+def smtp_check(cfg: dict) -> None:
+    """Connect and sign in to the mail server as smtp_send does, and send nothing: raises the EmailSendError a send
+    would, and says nothing of any recipient."""
+    smtp_send(cfg, None)
+
+
+def smtp_send(cfg: dict, msg: Optional[EmailMessage]) -> None:
+    """Send ``msg`` (None: nothing, smtp_check) using ``cfg`` (server/port/username/password). Connect over SSL (465)
+    or STARTTLS,
     NEVER send credentials over an unencrypted connection (STARTTLS-strip defense), and translate
     every failure into an EmailSendError — never leaking the password."""
     host = (cfg.get("smtp_server") or "").strip()
@@ -265,7 +272,8 @@ def smtp_send(cfg: dict, msg: EmailMessage) -> None:
                     "The SMTP server does not offer STARTTLS; refusing to send credentials over an unencrypted connection.")
             if username:
                 server.login(username, password)
-            server.send_message(msg)
+            if msg is not None:
+                server.send_message(msg)
     except EmailSendError:
         raise
     except smtplib.SMTPAuthenticationError:

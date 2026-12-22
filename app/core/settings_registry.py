@@ -138,7 +138,8 @@ COMPUTED_KEYS: frozenset[str] = frozenset({
     "deployment_profile", "access_policy_locked", "zero_knowledge_in_effect", "force_zero_knowledge_in_effect",
     "zero_knowledge_switches_locked", "deployment_storage_max_gb", "deployment_storage_limit_bytes",
     "deployment_storage_used_bytes", "person_limits_locked", "discovery_locked", "sftp_effective_max_file_mb",
-    "signup_locked", "smtp_configured", "public_address_configured", "brand_assets_missing"})
+    "signup_locked", "smtp_configured", "public_address_configured", "brand_assets_missing",
+    "email_change_verification_default"})
 
 # How prominently the Settings pages show a setting: essential ones on the page, advanced ones behind "Show
 # advanced settings (N)". The rule: essential is what most administrators change in their first month.

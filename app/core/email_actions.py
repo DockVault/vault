@@ -824,6 +824,26 @@ def _fallback_body_if_missing_required_token(category, body_tpl, spec):
 # --------------------------------------------------------------------------------------------------
 # Central send helper
 # --------------------------------------------------------------------------------------------------
+def _sending_config(db: Session, template) -> Optional[dict]:
+    """What an email with ``template`` is sent through: the template's profile if usable, else the default profile."""
+    from app.core.models import EmailProfile
+    from app.core import email_send
+    if template is not None and template.profile_id:
+        p = db.get(EmailProfile, template.profile_id)
+        if p is not None:
+            cand = email_send._profile_to_cfg(p)          # decrypts the password
+            if (cand.get("smtp_server") or "").strip() and (cand.get("from_email") or "").strip():
+                return cand
+    return email_send.resolve_default_config(db)
+
+
+def sending_config(db: Session, key: str) -> Optional[dict]:
+    """What the email of the cataloged action ``key`` is sent through, or None while no mail is configured."""
+    from app.core.models import EmailAction
+    action = db.get(EmailAction, key)
+    return _sending_config(db, action.template if action is not None else None)
+
+
 def send_action_email(db: Session, key: str, *, recipient: dict,
                       action_context: Optional[dict] = None, force: bool = False,
                       raise_errors: bool = False, subject_prefix: str = "",
@@ -835,7 +855,7 @@ def send_action_email(db: Session, key: str, *, recipient: dict,
     unconfigured/transport failure raises :class:`email_send.EmailSendError` instead (a critical flow
     like email-change verification maps it to a clean HTTP error). Delivery + token injection are
     centralized here."""
-    from app.core.models import EmailAction, EmailProfile
+    from app.core.models import EmailAction
     from app.core import email_sanitize, email_send
 
     to_addr = ((recipient or {}).get("email") or "").strip()
@@ -878,16 +898,7 @@ def send_action_email(db: Session, key: str, *, recipient: dict,
     # drop that still reports success. Fall back to the built-in body so the payload is never lost.
     body_tpl = _fallback_body_if_missing_required_token(category, body_tpl, spec)
 
-    # Resolve the sending config: the template's profile if usable, else the default profile.
-    cfg = None
-    if template is not None and template.profile_id:
-        p = db.get(EmailProfile, template.profile_id)
-        if p is not None:
-            cand = email_send._profile_to_cfg(p)          # decrypts the password
-            if (cand.get("smtp_server") or "").strip() and (cand.get("from_email") or "").strip():
-                cfg = cand
-    if cfg is None:
-        cfg = email_send.resolve_default_config(db)
+    cfg = _sending_config(db, template)
     if cfg is None:                                        # no SMTP configured
         if raise_errors:
             raise email_send.EmailSendError(

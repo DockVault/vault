@@ -107,7 +107,7 @@ FIELDS: dict[str, tuple] = {
         ("signup_domains", A, "0.13.0"),
         ("email_requirement", A, "0.13.0"),
         ("login_identifier", A, "0.13.0"),
-        ("email_change_verification", A, "0.13.0"),
+        ("email_change_requires_verification", A, "0.13.0"),
         ("email_change_code_lifetime", A, "0.16.0"),
         ("password_reset_enabled", E, "0.16.0"),
         ("password_reset_link_lifetime", A, "0.16.0"),
