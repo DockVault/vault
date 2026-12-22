@@ -155,8 +155,8 @@ async function zkHybridSetUp(passphrase) {
     const flows = zkHybrid();
     try {
         if (await step(() => flows.mayChooseEarly()) && await step(() => showConfirm(
-            'DockVault can add a post-quantum key now, which protects your vaults against future quantum computers, if '
-            + 'you use DockVault only in the browser. The DockVault desktop preview will not unlock your vaults until '
+            'DockVault can add a post-quantum key now, if you use DockVault only in the browser. Your vaults need it to '
+            + 'be protected against future quantum computers. The DockVault desktop preview will not unlock your vaults until '
             + 'its next version. The web app keeps working. Nothing is lost.',
             'Do you use DockVault only in the browser?', null, 'Only in the browser'))) {
             await step(() => flows.chooseEarly(passphrase));
