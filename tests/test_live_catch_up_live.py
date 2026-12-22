@@ -54,9 +54,9 @@ _SUBSCRIPTION_BACK = "[WS] the live sockets' subscription stands again"
 # script only listens: it records the moment, in the page's clock, which is this machine's.
 _HEAR_CATCH_UP = ("window.__caughtUp = [];"
                   "window.addEventListener('dockvault:catch-up', () => window.__caughtUp.push(Date.now() / 1000));")
-# Where the page's read lies around its catch-up moment: the bell reads its count in the same call, just before the
-# event; the Activity page reads its rows when it hears the event, just after. A read is timed here when the browser
-# reports it, which can only be later than it was made.
+# Where the page's read lies around its catch-up moment: the bell reads its list, with the count, in the same call,
+# around the event; the Activity page reads its rows when it hears the event, just after. A read is timed here when
+# the browser reports it, which can only be later than it was made.
 _BELL_READ_WINDOW = (-1.5, 1.0)
 _ACTIVITY_READ_WINDOW = (0.0, 1.5)
 
@@ -90,7 +90,7 @@ class _Person:
         self.sockets = []      # (when it was made, the socket): every try, open or not
         self.frames = []       # (when, which socket, the frame as sent)
         self.closes = []       # (when, which socket)
-        self.reads = []        # (when, the address, the request): the bell's count and the Activity page's rows
+        self.reads = []        # (when, the address, the request): the bell's list and the Activity page's rows
         self.page.on("websocket", self._socket)
         self.page.on("request", self._request)
 
@@ -110,7 +110,7 @@ class _Person:
         self.frames.append((time.time(), number, frame))
 
     def _request(self, request):
-        if "/notifications/unread-count" in request.url or "/activity/events" in request.url:
+        if "/notifications?" in request.url or "/activity/events" in request.url:
             self.reads.append((time.time(), request.url, request))
 
     def connected(self):
@@ -276,9 +276,9 @@ def two_pages(browser: Browser, admin, anon):
 
 def _shows_the_change(bell, activity, expected_unread, caught_up_at, changed_at):
     """The page read again at its catch-up, the read brought the change, and the page shows it: the bell's count,
-    and the newer row."""
-    counts = bell.answers_near(caught_up_at["bell"], "/notifications/unread-count", _BELL_READ_WINDOW)
-    assert {"count": expected_unread} in counts, (
+    and the newer row. Returns the ids of the newer rows."""
+    counts = bell.answers_near(caught_up_at["bell"], "/notifications?", _BELL_READ_WINDOW)
+    assert expected_unread in [answer and answer.get("unread_count") for answer in counts], (
         f"the bell's read at its catch-up did not bring the new count {expected_unread}: {counts}, "
         f"reads {[(at, url) for at, url, _ in bell.reads[-5:]]}")
     pages = activity.answers_near(caught_up_at["activity"], "/activity/events", _ACTIVITY_READ_WINDOW)
@@ -288,6 +288,13 @@ def _shows_the_change(bell, activity, expected_unread, caught_up_at, changed_at)
                    f"reads {[(at, url) for at, url, _ in activity.reads[-5:]]}")
     expect(bell.page.locator("#notif-badge")).to_have_text(str(expected_unread), timeout=5000)
     expect(rows(activity.page)).to_have_count(2, timeout=5000)
+    return {e["id"] for e in newer}
+
+
+def _told_by_a_frame(activity, ids, since):
+    """Which of these rows a frame named: the vault may write another row meanwhile, and tell of that one."""
+    told = {e["id"] for _at, _n, frame in activity.frames_of("activity", since=since) for e in frame["events"]}
+    return ids & told
 
 
 def _epoch(iso):
@@ -343,7 +350,7 @@ def test_a_redis_outage_ends_in_a_catch_up_on_every_open_page(two_pages, admin, 
             seen = _wait(each.page, each.caught_up, spread + 3, "the page to catch up after the frame")
             caught_up_at[key] = seen[0]
             assert 0 <= seen[0] - frame_at[key] <= spread + 1, (key, seen[0] - frame_at[key])
-        _shows_the_change(bell, activity, unread_before + 1, caught_up_at, changed_at)
+        missed = _shows_the_change(bell, activity, unread_before + 1, caught_up_at, changed_at)
         # No socket looped: each page opened its one socket, and it stayed open through the outage.
         bell.page.wait_for_timeout(10000)
         for each in (bell, activity):
@@ -353,7 +360,7 @@ def test_a_redis_outage_ends_in_a_catch_up_on_every_open_page(two_pages, admin, 
             assert len(each.caught_up()) == 1, each.caught_up()
         # What was published while Redis was down was lost, not sent later: the pages learnt of it only by reading.
         assert not bell.frames_of("notification", since=paused_at), bell.frames
-        assert not activity.frames_of("activity", since=changed_at), activity.frames
+        assert not _told_by_a_frame(activity, missed, changed_at), activity.frames
         # The web process logged both. Its output reaches the container's log when Python flushes it, which may be
         # some seconds after the line was written, so the log is read last and waited for.
         _wait(bell.page, lambda: _logged_since(paused_at, _SUBSCRIPTION_FAILED)
@@ -407,7 +414,7 @@ def test_an_unplanned_close_ends_in_a_catch_up_on_every_open_page(two_pages, adm
             seen = _wait(each.page, each.caught_up, spread + 3, "the page to catch up after it opened again")
             caught_up_at[key] = seen[0]
             assert 0 <= seen[0] - opened_at <= spread + 1, (key, seen[0] - opened_at)
-        _shows_the_change(bell, activity, unread_before + 1, caught_up_at, changed_at)
+        missed = _shows_the_change(bell, activity, unread_before + 1, caught_up_at, changed_at)
         bell.page.wait_for_timeout(10000)
         offline_for = online_at - offline_at
         for each in (bell, activity):
@@ -423,7 +430,7 @@ def test_an_unplanned_close_ends_in_a_catch_up_on_every_open_page(two_pages, adm
             assert 1 <= tries <= int(math.log2(offline_for / (first / 2) + 1)) + 1, (tries, offline_for)
         # The changes reached the pages only through their reads: no frame carried them.
         assert not bell.frames_of("notification", since=offline_at), bell.frames
-        assert not activity.frames_of("activity", since=changed_at), activity.frames
+        assert not _told_by_a_frame(activity, missed, changed_at), activity.frames
         print(f"[catch-up timings] offline {offline_for:.1f} s (web container restarted); tries while offline "
               f"{[len([a for a, _ in p.sockets if offline_at <= a <= online_at]) for p in (bell, activity)]}; "
               f"reopened {bell.connected()[1][0] - online_at:.1f} s / "
