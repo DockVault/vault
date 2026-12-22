@@ -843,6 +843,60 @@ def test_more_people_than_a_mesh_holds_wait_for_the_media_server(server, monkeyp
         assert db.get(m.ChatGroupCall, server.call_id).path == "server"
 
 
+def test_a_page_that_hears_nothing_moves_the_call_only_when_the_media_server_does_not_answer(server, monkeypatch):
+    from app.api import media_passage_router as passages
+    net, answers, followed = server, [True], []
+    monkeypatch.setattr(passages.media_server, "server", lambda settings=None: "there")
+    monkeypatch.setattr(passages.media_server, "healthy_now", lambda at: answers[0])
+    monkeypatch.setattr(passages.WATCH, "changed", lambda call_id, room=None: followed.append(str(call_id)))
+    net.start("ada")
+    net.join("bob")
+    followed.clear()
+
+    def silent(who):
+        return net.route(passages.nothing_heard, who, net.call_id, routes.CallDevice(device=tab(who)), request=False)
+    assert silent("bob") == {"alive": True, "path": "server"} and net.got == []
+    assert refused(silent, "cy")[0] in (404, 409)                                # not in the call
+    answers[0] = False
+    monkeypatch.setattr(gc, "MAX_PEOPLE", 1)                                     # more than the browsers hold: it waits
+    assert silent("bob") == {"alive": False, "path": "server"} and net.got == []
+    monkeypatch.setattr(gc, "MAX_PEOPLE", 6)
+    assert silent("bob") == {"alive": False, "path": "mesh"}
+    who, change = net.changes()
+    assert who == ["ada", "bob"] and (change["path"], change["n"]) == ("mesh", 3)
+    assert followed == [str(net.call_id)]                                        # and its room is closed when it can be
+    assert silent("ada") == {"alive": False, "path": "mesh"} and net.got == []   # a moment later: said, not refused
+
+
+def test_what_the_media_server_is_told_of_a_place(server):
+    """A room and a name that say nothing, what the settings let it send, and only while the place is held."""
+    net = server
+    net.start("ada")
+    net.join("bob")
+    with _db(net.w) as db:
+        me, call = _me(db, net.ids["bob"]), db.get(m.ChatGroupCall, net.call_id)
+        place = gc.passage(db, me, str(net.call_id), tab("bob"))
+        assert place.name == kn("bob") and place.room == call.room and str(net.call_id) not in place.room
+        assert place.people == gc.most(call) + 1 > gc.MAX_PEOPLE and "microphone" in place.sources
+        assert gc.names_there(db, net.call_id) == {kn("ada"), kn("bob")}
+        with pytest.raises(chat.ChatError, match="this window"):                 # another tab of the same person
+            gc.passage(db, me, str(net.call_id), tab("cy"))
+    net.leave("bob")
+    with _db(net.w) as db:
+        with pytest.raises(chat.ChatError):
+            gc.passage(db, _me(db, net.ids["bob"]), str(net.call_id), tab("bob"))
+        assert gc.names_there(db, net.call_id) == {kn("ada")}
+    net.leave("ada")
+    with _db(net.w) as db:
+        room = gc.room_of(db, net.call_id)
+        assert room and gc.names_there(db, net.call_id) is None and str(net.call_id) in gc.rooms_there(db)
+        gc.room_closed(db, net.call_id, "another")
+        assert gc.room_of(db, net.call_id) == room
+        gc.room_closed(db, net.call_id, room)
+        db.commit()
+        assert gc.room_of(db, net.call_id) is None and gc.rooms_there(db) == []
+
+
 # --------------------------------------------------------------------------- the check
 
 def test_a_check_is_numbered_told_to_all_and_joined_by_a_second_press(net):

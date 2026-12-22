@@ -343,7 +343,7 @@ def nothing_heard(call_id: uuid.UUID, body: CallDevice, current_user: User = Dep
             return {"alive": True, "path": call_list.SERVER}
         out = group_calls.fall_back(db, call_id)
         tell = _group_carried(db, out) if out is not None else None
-        path = group_calls.path_of(db, call_id)
+        path = call_list.MESH if out is not None else group_calls.path_of(db, call_id)
         db.commit()
     except chat.ChatError as exc:
         db.rollback()

@@ -184,15 +184,14 @@ def test_each_request_may_do_only_its_own():
     with control(lambda path, *_: (200, json.dumps(people if "List" in path else {}).encode())) as (at, asked):
         ms.open_room(at, "r", 11)
         assert ms.there(at, "r") == ["a", "b"]
-        assert ms.not_on_the_list(at, "r", ["b", "c"]) == ["a"]
         ms.take_out(at, "r", "a")
         ms.close_room(at, "r")
-    assert [path.rsplit("/", 1)[1] for path, _, _ in asked] == ["CreateRoom", "ListParticipants", "ListParticipants",
+    assert [path.rsplit("/", 1)[1] for path, _, _ in asked] == ["CreateRoom", "ListParticipants",
                                                                 "RemoveParticipant", "DeleteRoom"]
-    assert asked[0][1]["max_participants"] == 11 and asked[3][1] == {"room": "r", "identity": "a"}
+    assert asked[0][1]["max_participants"] == 11 and asked[2][1] == {"room": "r", "identity": "a"}
     assert [claims["video"] for _, _, claims in asked] == [
         {"roomCreate": True, "room": "r"}, {"roomAdmin": True, "room": "r"}, {"roomAdmin": True, "room": "r"},
-        {"roomAdmin": True, "room": "r"}, {"roomCreate": True, "room": "r"}]
+        {"roomCreate": True, "room": "r"}]
 
 
 def test_what_is_gone_already_is_as_good_and_everything_else_is_not():
@@ -223,6 +222,26 @@ def test_a_server_that_hangs_or_says_its_pulse_stopped_counts_as_gone():
         began = time.monotonic()
         assert ms.healthy(ms.Server("127.0.0.1", silent.getsockname()[1], "vault", SECRET)) is False
         assert time.monotonic() - began < 2
+
+
+def test_the_lookup_of_a_name_that_is_gone_is_not_waited_for(monkeypatch):
+    """A stopped container's name: the answer that there is none took 5 s, and everybody in the call asks."""
+    asked, go = [], threading.Event()
+
+    def slow(host, *rest, **more):
+        asked.append(host)
+        go.wait(5)
+        raise socket.gaierror("no such name")
+    monkeypatch.setattr(ms.socket, "getaddrinfo", slow)
+    gone, began = ms.Server("call-media", 7880, "vault", SECRET), time.monotonic()
+    threads = [threading.Thread(target=ms.healthy, args=(gone,)) for _ in range(10)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert time.monotonic() - began < 2 and asked == ["call-media"]
+    go.set()
+    while ms._LOOKING:
+        time.sleep(0.01)
+    assert ms.healthy(gone) is False and len(asked) == 2                         # and asked again the next time
 
 
 def test_one_that_answers_a_byte_at_a_time_is_not_waited_for():

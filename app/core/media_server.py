@@ -18,9 +18,11 @@ from __future__ import annotations
 import http.client
 import json
 import secrets
+import socket
 import threading
 import time
-from typing import Iterable, List, NamedTuple, Optional
+from concurrent.futures import Future
+from typing import List, NamedTuple, Optional
 
 import jwt
 
@@ -99,15 +101,46 @@ def new_room() -> str:
 
 # --------------------------------------------------------------------------- requests
 
+# Lookups of the media server's name that go on, for all who wait for the same one.
+_LOOK = threading.Lock()
+_LOOKING = {}
+
+
+def _look_up(host: str, found: Future) -> None:
+    try:
+        out, why = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)[0][4][0], None
+    except Exception as exc:  # noqa: BLE001 -- told to whoever waits for it
+        out, why = None, exc
+    with _LOOK:
+        _LOOKING.pop(host, None)
+    if why is None:
+        found.set_result(out)
+    else:
+        found.set_exception(why)
+
+
+def _address(host: str, seconds: float) -> str:
+    """The network address of ``host``. When its container is gone, the answer that there is none takes seconds, and
+    no time limit of a connection counts for it: so it is looked up apart, once for all, and waited for only so long."""
+    with _LOOK:
+        found = _LOOKING.get(host)
+        if found is None:
+            found = _LOOKING[host] = Future()
+            threading.Thread(target=_look_up, args=(host, found), name="call-media-name", daemon=True).start()
+    return found.result(seconds)
+
+
 def _request(at: Server, method: str, path: str, *, body: Optional[dict] = None, bearer: Optional[str] = None,
              seconds: float = ANSWER_SECONDS) -> tuple:
     """(status, bytes) of one request, all of it within ``seconds``; Unreachable when none came."""
     deadline = time.monotonic() + seconds
-    connection = http.client.HTTPConnection(at.host, at.port, timeout=seconds)
-    headers = {"Content-Type": "application/json"}
+    headers = {"Content-Type": "application/json", "Host": f"{at.host}:{at.port}"}
     if bearer:
         headers["Authorization"] = "Bearer " + bearer
+    connection = None
     try:
+        address = _address(at.host, seconds)
+        connection = http.client.HTTPConnection(address, at.port, timeout=max(0.01, deadline - time.monotonic()))
         connection.request(method, path, body=json.dumps(body) if body is not None else None, headers=headers)
         # One read can wait no longer than what is left; the answer is small, so there are few.
         connection.sock.settimeout(max(0.01, deadline - time.monotonic()))
@@ -127,7 +160,8 @@ def _request(at: Server, method: str, path: str, *, body: Optional[dict] = None,
     except (OSError, http.client.HTTPException, ValueError) as exc:
         raise Unreachable(type(exc).__name__) from None
     finally:
-        connection.close()
+        if connection is not None:
+            connection.close()
 
 
 def _ask(at: Server, what: str, room: str, body: dict, *, video: dict, missing_ok: bool = False) -> dict:
@@ -166,12 +200,6 @@ def there(at: Server, room: str) -> List[str]:
 def take_out(at: Server, room: str, name: str) -> None:
     """End ``name``'s connection. Gone already is as good."""
     _ask(at, "RemoveParticipant", room, {"room": room, "identity": name}, video={"roomAdmin": True}, missing_ok=True)
-
-
-def not_on_the_list(at: Server, room: str, listed: Iterable[str]) -> List[str]:
-    """The names in the room that are not among ``listed``."""
-    listed = set(listed)
-    return [name for name in there(at, room) if name not in listed]
 
 
 def healthy(at: Server) -> bool:
