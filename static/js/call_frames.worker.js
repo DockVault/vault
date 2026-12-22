@@ -33,7 +33,9 @@
  *                                                    what one sender or receiver carries; a source or a line of null
  *                                                    drops its frames
  *     forget  stream | line                          that stream or that line is over; its keys go
- *     alive                                          a sign of life, with the counts of every stream
+ *     alive                                          a sign of life, with the counts of every stream: how many frames
+ *                                                    were sealed or opened, their bytes as sent, and why others were
+ *                                                    dropped
  *
  * What it sends by itself: 'opened' (the first frame of a stream opened, or its source changed), 'paused' and
  * 'resumed' (sending stopped for want of a new secret, and went on), 'ended' (a stream's frames stopped coming).
@@ -492,7 +494,8 @@ const CallFrames = (() => {
                 || (sends && source !== null && !SOURCES_OF[media].includes(SOURCES[source]))
                 || (!sends && line !== null && !isName(from))) throw new Refusal('malformed');
             const stream = this.streams.get(id) || {
-                id, side, media, sealed: 0, opened: 0, spent: 0, dropped: {}, asked: -Infinity,
+                id, side, media, sealed: 0, opened: 0, bytes: 0, spent: 0, dropped: {},
+                asked: -Infinity,
             };
             if (stream.side !== side || stream.media !== media) throw new Refusal('another stream');
             if (sends) {
@@ -522,7 +525,7 @@ const CallFrames = (() => {
             const out = {};
             for (const [id, s] of this.streams) {
                 out[id] = {
-                    sealed: s.sealed, opened: s.opened, dropped: { ...s.dropped }, spent: s.spent,
+                    sealed: s.sealed, opened: s.opened, bytes: s.bytes, dropped: { ...s.dropped }, spent: s.spent,
                     shows: s.side === 'receive' && s.shows !== null ? SOURCE_NAMES[s.shows] || null : null,
                 };
             }
@@ -539,8 +542,11 @@ const CallFrames = (() => {
         }
 
         /** The sealed bytes of a frame, or the reason why it is not sent. */
-        async seal(stream, data) {
+        async seal(stream, data, ask) {
             if (!data.length) return 'empty';
+            // A picture that builds on one that did not leave shows nothing to the others, so the camera is asked for
+            // one that stands alone.
+            if (stream.media === 'video' && !stream.whole && !standsAlone(data)) this.askFor(stream, ask);
             // A line of pictures starts with one that stands alone, and only VP8's has VP8's start code. So pictures of
             // any other codec never leave, which would have other bytes in the clear.
             if (stream.media === 'video' && (standsAlone(data) || !stream.vp8)) stream.vp8 = startsVp8(data);
@@ -566,7 +572,8 @@ const CallFrames = (() => {
             const line = this.lines.get(stream.line);
             if (!line) return 'no key';
             const { from } = stream;
-            if (!data.length) return 'not sealed';
+            // A browser that measures the line sends packets with nothing in them, and hands them on as frames.
+            if (!data.length) return 'empty';
             const clearBytes = clearOf(stream.media, data);
             const clear = data.slice(0, clearBytes);
             const rest = data.subarray(clearBytes);
@@ -606,21 +613,25 @@ const CallFrames = (() => {
                 stream.lost = false;
                 return true;
             }
-            const now = performance.now();
-            if ((!stream.whole || stream.lost) && now - stream.asked >= ASK_EVERY) {
-                stream.asked = now;
-                ask();
-            }
+            if (!stream.whole || stream.lost) this.askFor(stream, ask);
             return stream.whole;
+        }
+
+        askFor(stream, ask) {
+            const now = performance.now();
+            if (now - stream.asked < ASK_EVERY) return;
+            stream.asked = now;
+            ask();
         }
 
         /** One sender's or receiver's frames, from here to the end of the stream. */
         carry(transformer) {
             const id = transformer.options && transformer.options.stream;
-            const ask = () => {
+            // For a picture that stands alone: a sender asks its own camera, a receiver asks the sender.
+            const ask = name => () => {
                 try {
-                    Promise.resolve(transformer.sendKeyFrameRequest()).catch(() => {});
-                } catch (e) { /* the next lost picture asks again */ }
+                    Promise.resolve(transformer[name]()).catch(() => {});
+                } catch (e) { /* the next picture asks again */ }
             };
             const each = new TransformStream({
                 transform: async (frame, controller) => {
@@ -628,21 +639,28 @@ const CallFrames = (() => {
                     const stream = this.streams.get(id);
                     // The page has not said what this is: nothing goes through.
                     if (!stream) return;
+                    const sends = stream.side === 'send';
                     let made = 'failed';
+                    let whole = false;
                     try {
                         const data = new Uint8Array(frame.data);
-                        made = await (stream.side === 'send' ? this.seal(stream, data) : this.open(stream, data, ask));
+                        whole = sends && data.length > 0 && standsAlone(data);
+                        made = await (sends ? this.seal(stream, data, ask('generateKeyFrame'))
+                            : this.open(stream, data, ask('sendKeyFrameRequest')));
+                        stream.bytes += sends ? made instanceof Uint8Array && made.length : data.length;
                         if (made instanceof Uint8Array) frame.data = made.buffer;
                     } catch (e) {
                         made = 'failed';
                     }
                     stream.spent += performance.now() - started;
                     if (made instanceof Uint8Array) {
-                        stream[stream.side === 'send' ? 'sealed' : 'opened'] += 1;
+                        if (whole) stream.whole = true;
+                        stream[sends ? 'sealed' : 'opened'] += 1;
                         controller.enqueue(frame);
                     } else {
                         stream.dropped[made] = (stream.dropped[made] || 0) + 1;
-                        if (stream.whole && made !== 'repeat' && made !== 'old') stream.lost = true;
+                        if (sends) stream.whole = stream.whole && made === 'empty';
+                        else if (stream.whole && !['repeat', 'old', 'empty'].includes(made)) stream.lost = true;
                     }
                 },
             });

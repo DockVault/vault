@@ -663,6 +663,42 @@ def test_pictures_wait_for_one_that_stands_alone_and_ask_for_it_once_a_second():
     assert out(results[10]) == [LATER] and results[11] == 2, "nothing was lost, so nothing is asked"
 
 
+def test_a_sender_asks_its_own_camera_when_a_picture_did_not_leave():
+    asked = {"do": "asked", "stream": "cam"}
+    results = run(sends("cam", "camera"), attach("cam"), frames("cam", WHOLE, LATER), asked, direct(),
+                  frames("cam", LATER, LATER), wait(1000), frames("cam", LATER), asked,
+                  frames("cam", WHOLE), wait(1000), frames("cam", LATER, b"", LATER), asked)
+    assert out(results[2]) == [None, None] and results[3] == 1
+    assert None not in out(results[5]) and None not in out(results[7]) and results[8] == 2
+    assert [item is None for item in results[11]] == [False, True, False]
+    assert results[12] == 2, "all left since the last one that stands alone, so nothing is asked"
+    # The camera is off for one picture, and the browser does not know that the others miss it.
+    results = run(direct(), sends("cam", "camera"), attach("cam"), frames("cam", WHOLE), sends("cam", None),
+                  frames("cam", LATER), sends("cam", "camera"), asked, frames("cam", LATER), asked)
+    assert (results[7], results[9]) == (0, 1) and None not in out(results[8])
+
+
+def test_a_sender_that_starts_in_the_middle_of_a_line_of_pictures_asks_for_a_whole_one():
+    """After a worker that ended, the next one gets a camera that is already running."""
+    asked = {"do": "asked", "stream": "cam"}
+    results = run(direct(), sends("cam", "camera"), attach("cam"), frames("cam", LATER, LATER), asked,
+                  frames("cam", WHOLE, LATER), asked)
+    assert out(results[3]) == [None, None] and results[4] == 1
+    assert None not in out(results[5]) and results[6] == 1
+
+
+def test_the_counts_tell_the_bytes_that_were_sent():
+    ben = from_ben()
+    good, bad = ben.seal(0, 0, SOUND[0]), b"\x00short"
+    results = run(direct(), sends("mic"), attach("mic"), hears(), attach("in"),
+                  frames("mic", SOUND[0], b"", SOUND[1]), frames("in", good, bad, b""), tell("alive"))
+    counts = results[7]["streams"]
+    left = [item for item in out(results[5]) if item is not None]
+    assert len(left) == 2 and counts["mic"]["bytes"] == sum(map(len, left)) > len(SOUND[0]) + len(SOUND[1])
+    assert counts["in"]["bytes"] == len(good) + len(bad)
+    assert counts["in"]["dropped"] == {"not sealed": 1, "empty": 1}, "a browser that measures the line sends empty ones"
+
+
 def test_a_picture_lost_here_is_asked_for_and_the_others_go_on():
     ben = from_ben()
     asked = {"do": "asked", "stream": "see"}

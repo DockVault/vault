@@ -19,7 +19,8 @@
 //   {"do": "begin", "stream", "data"}      puts one frame in and stops where the platform seals or opens it
 //   {"do": "finish"}                       lets that frame go on, and gives what came out
 //   {"do": "said"}                         what the worker sent by itself since the last time
-//   {"do": "asked", "stream"}              how often the worker asked this stream's sender for a whole picture
+//   {"do": "asked", "stream"}              how often the worker asked for a whole picture: a receiver asks the sender,
+//                                          a sender asks its own camera
 //   {"do": "held", "line"}                 the numbers of the secrets a line still holds
 //   {"do": "headers", "read", "write"}     the SFrame headers, alone: hex to [key number, counter] or null, and back
 //   {"do": "sframe", ...}                  one SFrame frame from a base key, sealed and opened
@@ -120,6 +121,7 @@ async function main(request) {
         return counts ? counts.sealed + counts.opened + Object.values(counts.dropped).reduce((a, b) => a + b, 0) : null;
     };
 
+    const receives = id => frames.streams.get(id).side === 'receive';
     function attach(id) {
         const stream = { asked: 0, out: [] };
         const readable = new ReadableStream({ start(controller) { stream.put = frame => controller.enqueue(frame); } });
@@ -128,7 +130,15 @@ async function main(request) {
         scope.onrtctransform({
             transformer: {
                 options: { stream: id }, readable, writable,
-                sendKeyFrameRequest: async () => { stream.asked += 1; },
+                // As in a browser: each has one of the two, and the other one refuses.
+                sendKeyFrameRequest: async () => {
+                    if (!receives(id)) throw new Error('not a receiver');
+                    stream.asked += 1;
+                },
+                generateKeyFrame: async () => {
+                    if (receives(id)) throw new Error('not a sender');
+                    stream.asked += 1;
+                },
             },
         });
     }
