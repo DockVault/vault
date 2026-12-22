@@ -16047,7 +16047,14 @@ function vaultOriginSection() {
     return VAULT_ORIGIN_SECTIONS.includes(state.vaultOpenedFrom) ? state.vaultOpenedFrom : 'vaults';
 }
 
+// Counts the vaults asked for. Its details may take a while to come, and the person may have opened another vault by
+// then, with its file picker open: the late one stays closed, or the files chosen would go into it.
+let vaultOpenings = 0;
+
+// ``options.from``: the page it is opened from. ``options.still()``: false once the person has gone on from there.
 async function openVault(vaultId, options) {
+    const opening = ++vaultOpenings;
+    const cameFrom = state.vaultOpenedFrom;
     // Record where this open came from BEFORE anything can fail: the early returns below (cancelled
     // unlock, wrong password) leave the person on the page they were already looking at, and that
     // page is the one this names.
@@ -16062,7 +16069,9 @@ async function openVault(vaultId, options) {
         
         // Fetch vault details (metadata only, no password required)
         const vault = await apiRequest(`/vaults/${vaultId}`);
-        
+        if (opening !== vaultOpenings) return;
+        if (options && options.still && !options.still()) { state.vaultOpenedFrom = cameFrom; return; }
+
         // Validate vault data
         if (!vault || !vault.id) {
             console.error('Invalid vault data received');
@@ -16183,6 +16192,14 @@ async function openVault(vaultId, options) {
             changed = !!e && VAULT_PASSWORD_REFUSED.test(e.message || '');
             return changed;
         } } : undefined);
+        if (opening !== vaultOpenings) return;
+        if (options && options.still && !options.still()) {
+            state.currentVault = null;
+            state.currentVaultId = null;
+            state.setVaultPassword(null);
+            state.vaultOpenedFrom = cameFrom;
+            return;
+        }
         if (changed) {
             // The password remembered for this vault is not its password any more: the new one is asked for.
             const typed = await showPrompt("This vault's password was changed. Enter the new one to unlock it.",
@@ -16247,6 +16264,7 @@ async function openVault(vaultId, options) {
         console.log('✓ Opened vault:', vault.name);
 
     } catch (error) {
+        if (opening !== vaultOpenings) return;          // another vault is open, or opening: that one's state stays
         // Do NOT log the raw error object: this path now performs zero-knowledge decryption, and a
         // crypto error object can carry sensitive detail. The user-facing message is shown below.
         console.error('Failed to open vault');
@@ -29518,13 +29536,19 @@ document.addEventListener('DOMContentLoaded', () => {
     const uploadFileBtn = document.getElementById('upload-file-btn');
     const fileUploadInput = document.getElementById('file-upload-input');
     if (uploadFileBtn && fileUploadInput) {
+        // What is chosen goes into the folder the picker was opened in, or nowhere.
+        const place = () => `${state.currentVaultId} ${state.currentFolderId || ''}`;
+        let pickedFor = null;
         uploadFileBtn.addEventListener('click', () => {
+            pickedFor = place();
             fileUploadInput.click();
         });
-        
+
         fileUploadInput.addEventListener('change', (e) => {
             if (e.target.files.length > 0) {
-                uploadFiles(e.target.files);
+                if (pickedFor === null || pickedFor === place()) uploadFiles(e.target.files);
+                else showError('Another folder is open now, so the files were not added. Choose Upload again.');
+                pickedFor = null;
                 // Reset input so same file can be uploaded again
                 e.target.value = '';
             }

@@ -12,7 +12,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from test_ui_room_changes import LINE, _add, _open, _ours
-from test_ui_room_own_page import NAME, ROW, _admin_of, _role, _tab
+from test_ui_room_own_page import NAME, ROW, _admin_of, _held, _role, _tab, _wait_for
 from test_ui_rooms import (_channel, _channel_bar_button, _domain, _ok, _pair,
                            _signed_in_and_listening, _write, errors, people)  # noqa: F401 -- two are fixtures
 
@@ -149,3 +149,43 @@ def test_leave_a_channel_asks_first(page: Page, people, errors, answer):  # noqa
     there = [c for c in _ok(ada.get(f"/rooms/{room['id']}/channels"))["channels"] if c["id"] == quay]
     assert (bob_u["id"] in [p["id"] for p in there[0]["members"]]) is not answer
     assert _ours(errors) == []
+
+
+def test_a_late_vault_does_not_come_under_an_open_picker(page: Page, people, errors):  # noqa: F811
+    """Add files in Quay is slow; the files of Berths are opened instead, and its picker. Quay's answer came then, and
+    the files chosen went into Quay's vault. Mutation: the order of the openings not looked at (openVault): caught."""
+    ada, _bob_u, room, quay, berths = _quay_and_berths(page, people)
+    vaults = {c: _ok(ada.post(f"/rooms/{room['id']}/channels/{c}/vault", json={}))["id"] for c in (quay, berths)}
+    held = _held(page, rf"/vaults/{vaults[quay]}$")
+    _channel_bar_button(page, "Files").click()
+    _wait_for(page, lambda: held)
+    page.evaluate("(id) => { openVault(id, { from: 'vaults' }); }", vaults[berths])
+    expect(page.locator("#vault-view-section")).to_be_visible(timeout=10000)
+    with page.expect_file_chooser() as chooser:
+        page.click("#upload-file-btn")
+    _go(held)
+    page.wait_for_timeout(1500)
+    chooser.value.set_files({"name": "terms.txt", "mimeType": "text/plain", "buffer": b"terms"})
+
+    def names(vault):
+        return [f["name"] for f in _ok(ada.get(f"/vaults/{vault}/files"))["items"]]
+    _wait_for(page, lambda: names(vaults[berths]) == ["terms.txt"], 15)
+    assert names(vaults[quay]) == []
+
+
+def test_files_chosen_for_another_folder_are_not_added(page: Page, people, errors):  # noqa: F811
+    """The picker was opened for one vault and another is open as the files are chosen: they go nowhere, and that is
+    said. Mutation: the place not looked at as they are chosen: caught."""
+    ada, _bob_u, room, quay, berths = _quay_and_berths(page, people)
+    vaults = {c: _ok(ada.post(f"/rooms/{room['id']}/channels/{c}/vault", json={}))["id"] for c in (quay, berths)}
+    page.evaluate("(id) => openVault(id)", vaults[quay])
+    expect(page.locator("#vault-view-section")).to_be_visible(timeout=10000)
+    with page.expect_file_chooser() as chooser:
+        page.click("#upload-file-btn")
+    page.evaluate("(id) => openVault(id)", vaults[berths])
+    page.wait_for_function("(id) => state.currentVaultId === id && state.unlockedVaultId === id", arg=vaults[berths])
+    chooser.value.set_files({"name": "terms.txt", "mimeType": "text/plain", "buffer": b"terms"})
+    expect(page.locator(TOAST, has_text="Another folder is open now")).to_be_visible(timeout=5000)
+    page.wait_for_timeout(1500)
+    for vault in vaults.values():
+        assert _ok(ada.get(f"/vaults/{vault}/files"))["items"] == []
