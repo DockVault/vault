@@ -77,15 +77,16 @@ POLL_GET_PATHS = frozenset({
 })
 
 
-# A call's signalling and its keep-alive, for a two-person call and a group call: POST /chat/calls/{id}/signal and
-# /alive, POST /chat/group-calls/{id}/signal and /alive. A group call is a mesh: each person negotiates with each other
+# A call's signalling, the messages about its keys and its keep-alive, for a two-person call and a group call: POST
+# /chat/calls/{id}/signal, /keys and /alive, POST /chat/group-calls/{id}/signal, /keys and /alive. A group call is a mesh: each person negotiates with each other
 # one (a description and a dozen or so network candidates each way, again at each renegotiation), so a six-person call
-# sends a few hundred signals a person in its first minute. In the default class, at one hundred a minute for each
+# sends a few hundred signals a person in its first minute, and where people come and go the page that makes the call's
+# secret sends one for each change. In the default class, at one hundred a minute for each
 # account and shared with everything else the page asks, they were refused (429) and the call never connected. They
 # get a class of their own, for signed-in requests only (RateLimitMiddleware.dispatch counts one without a valid
 # token in the default class, by address, as before), and each route still counts its own requests for each account
 # (app/core/calls.py: SIGNAL_LIMIT, ALIVE_LIMIT), refusing past them.
-CALL_POST_ACTIONS = frozenset({"signal", "alive"})
+CALL_POST_ACTIONS = frozenset({"signal", "keys", "alive"})
 CALL_POST_KINDS = frozenset({"calls", "group-calls"})
 
 
@@ -141,7 +142,7 @@ def classify_api_rate_limit(method: str, path: str) -> str:
     share the small operation-level `upload` bucket used for init/complete — that throttled large
     files mid-transfer). Download covers the file-content GET. Poll covers the timer-polled read
     endpoints. Photo covers the picture of a person (PHOTO_RULE, a fixed budget). Call covers a
-    call's signalling and keep-alive (CALL_POST_ACTIONS), counted so only for a signed-in request
+    call's signalling, keys and keep-alive (CALL_POST_ACTIONS), counted so only for a signed-in request
     (RateLimitMiddleware.dispatch). Everything else is default; method checks prevent lookalike
     paths changing class.
     """

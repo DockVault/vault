@@ -590,7 +590,7 @@ s, or while the server itself could not hear the tabs, changes nothing.
 **Who makes the secret.** In a call through a media server one page, the keeper, makes the secret of each list and
 seals it for the others, and one stands next in line. They stay until they leave, move to another window or are passed
 over. The order for a new one: who confirmed the last secret, then who has not yet, then who was passed over (the
-longest ago first), then who has not been heard from for 20 s, last whose page says it has stopped; the longest in the
+longest ago first), then who has not been heard from for 35 s, last whose page says it has stopped; the longest in the
 call first in each. A keeper or next of the last two kinds is replaced as soon as somebody else can do it (a keeper
 only silent, once it owes a secret). A page stops when the vault was out of its reach for 75 s: it throws its secret
 away and waits for its person. It keeps its place meanwhile, since a call ends with its last one. A next that has not
@@ -600,15 +600,17 @@ secret says so; the keeper is replaced
 - on one page's word, when the keeper sent nothing for 2 s after a change (5 s while it is making a secret with
   someone);
 - on two pages' word, when it did send;
-- on one page's word alone once in 30 s in the whole call, and never twice for such words within 2 s.
+- on one page's word alone once in 30 s in the whole call, and never twice for such words within 2 s. A next in line
+  that asks alone does not become keeper by it while somebody else holds the secret.
 
 A keeper that sends is changed ever more slowly: 2.5 s after the change before, then 5, 10 and so on, until a minute
 went by without one. A page that has changed two such keepers and still has no secret is itself the cause: it is told
-so, and counts no more until it holds the right one, unless most of the call is without a secret too. A silent keeper
-has none of this protection, so a call where several people's phones sleep is not kept waiting.
+so, and counts no more until it holds the right one. Neither holds while most of the call is without a secret. A silent
+keeper has none of this protection, so a call where several people's phones sleep is not kept waiting.
 
-A page whose mark is not the keeper's is out of step: everyone is told, and the keeper is replaced once for it. Out of
-step under two keepers it is itself the cause, and nobody is replaced for it again. When more than half of the others,
+A page whose mark is not the keeper's is out of step: everyone is told, and the keeper is replaced once for it. The
+page says its mark again until it is in step, since the first may have come too soon for another keeper. Out of step
+under two keepers it is itself the cause, and nobody is replaced for it again. When more than half of the others,
 and two at least, hold something else than the keeper, it is the keeper that is replaced.
 
 Counted from the first change the keeper has not answered, not from the last one: while people join one after another
@@ -621,9 +623,12 @@ one change for everyone and for good; what asks the media server whether it is g
 
 **The check that nobody is in the middle.** The vault numbers its rounds and passes the steps on; it keeps no result.
 A press while a round runs (10 s) joins it, unless the page says that this round is over there (`after`), and a round
-ends with the list it was begun on. In a group call of at most
-six; each person begins five in one call, so nobody uses up the others', and leaving and joining again begins no new
-count. In a call between two, 30 in all.
+ends with the list it was begun on. In a group call of at most six; each person begins five in one call, and leaving
+and joining again begins no new count. In a call between two, 30 in all. Somebody in the call can keep a check from
+finishing (they come and go, or begin one after another): then nobody counts as checked.
+
+**Limits.** Messages about keys count with a call's other messages (900 a minute for each account). What goes from one
+page to many has a limit of its own: 60 steps of the check and 120 messages with secrets for more than five people.
 
 **Locks.** Everything that changes the list holds the call's row (a join, a leave and a sweep also the conversation's,
 as before); reading it holds the row against changes only. Fifty pages confirming a secret do not hold up the
@@ -634,7 +639,8 @@ of the keys last told, the keeper and the next, and when each last did what is a
 they hold it: the public key and its name, the name shown, the mark of the secret they confirmed (it says nothing of
 the secret) and whether they are out of step; until the call ends, how many checks they began. In a call between two:
 the answering tab's public key while the call goes on. All of it is cleared with the place or the call, so an ended
-call's row says no more than before. No secret, no sealed message and no result of a check is ever stored or logged.
+call's row says no more than before; the pruner clears what a call left by both its browsers, or one ended under an
+older release, still holds. No secret, no sealed message and no result of a check is ever stored or logged.
 
 ## 6. Not built, and why
 

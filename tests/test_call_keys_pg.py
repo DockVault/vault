@@ -80,6 +80,9 @@ _RUN = textwrap.dedent('''
             return {{}}
         if step["do"] == "after":                                       # what the route does once that is committed
             return {{"change": group_calls.take_out(db, arg).change}}
+        if step["do"] == "back":                                        # the media server is gone
+            back = group_calls.fall_back(db, arg)
+            return {{"change": back and back.change}}
         if step["do"] == "list":
             return group_calls.keys_of(db, user, arg, tab)
         c = group_calls.carry(db, user, arg, tab, step["data"])
@@ -261,6 +264,38 @@ def test_two_presses_for_the_check_at_once_are_one_round(call):
     a, b, how = c.at_once(*[c.step(n, "say", type="check", kind="begin") for n in ("ann", "ben")])
     assert a["answer"] == b["answer"] == {"round": 1}
     assert len(a["sent"]) == 1 and b["sent"] == [] and how == "waiting"
+
+
+def test_two_pages_that_stop_at_once_are_two_changes_and_neither_is_named(call):
+    c = call("ann", "ben", "cy", "dee")
+    a, b, how = c.at_once(c.step("ben", "say", type="stopped"), c.step("cy", "say", type="stopped"))
+    assert (a["change"]["n"], a["change"]["next"]) == (5, kn("cy")) and how == "waiting"
+    assert (b["change"]["n"], b["change"]["next"]) == (6, kn("dee")) and c.row()["number"] == 6
+
+
+def test_somebody_who_joins_while_the_call_goes_back_to_the_browsers_is_told_the_new_way(call):
+    c = call("ann", "ben", outside=("cy",))
+    a, b, how = c.at_once(c.step("ann", "back"), c.step("cy", "join"))
+    assert (a["change"]["n"], a["change"]["path"]) == (3, "mesh") and how == "waiting"
+    assert (b["listed"]["n"], b["listed"]["path"]) == (4, "mesh") and len(b["listed"]["keys"]) == 3
+    assert c.run(c.step("ben", "back"))["change"] is None
+
+
+def test_an_account_deleted_while_the_keeper_marks_its_secret_costs_one_more_try(call):
+    c = call("ann", "ben", "cy", "dee")
+    c.run(c.step("dee", "say", type="tag", n=4, tag=TAG))
+    go, mark = c.tmp / "go-deleted", c.step("ann", "say", type="tag", n=4, tag=TAG)
+    gone = c.spawn([c.step("dee", "delete")], str(go))
+    _until(lambda: Path(str(go) + ".held").exists() or gone.poll() is not None, "the deletion holds")
+    keeper = c.spawn([mark])
+    _until(lambda: _waiting(c.url, _ROW_WAIT) or keeper.poll() is not None, "the keeper waits for the place")
+    assert keeper.poll() is None
+    go.write_text("go")
+    assert _out(gone) == {}
+    # What the route answers by carrying the message once more.
+    assert "StaleDataError" in keeper.communicate(timeout=120)[1]
+    assert c.row()["confirmed"] is None
+    assert c.run(mark)["change"] is None and c.row()["confirmed"] == 4
 
 
 def test_an_account_deleted_meanwhile_waits_for_the_call_before_it_touches_the_place(call):

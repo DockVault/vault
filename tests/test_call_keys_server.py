@@ -551,6 +551,153 @@ def test_a_page_that_has_stopped_says_so_and_another_makes_the_secret(server):
     assert net.got == [] and [p[2] for p in net.list("ada")["people"]] == [kn("ada"), kn("bob"), kn("cy")]
 
 
+def test_each_page_is_told_after_the_commit_and_the_change_before_the_steps(server, monkeypatch):
+    from app.api import api_server as api
+    net, stored = server, []
+    plain = api._guarded_publish_many
+
+    def publish(channel, frames):
+        with _db(net.w) as other:                                        # what somebody else can read by now
+            stored.append(other.get(m.ChatGroupCall, net.call_id).number)
+        plain(channel, frames)
+    net.start("ada")
+    for who in ("bob", "cy", "dee"):
+        net.join(who)
+    monkeypatch.setattr(api, "_guarded_publish_many", publish)
+    net.secret("bob", "cy")
+    del stored[:]
+    net.say("dee", type="tag", n=4, tag=OTHER_TAG)
+    assert net.changes()[1]["n"] == 5 and stored and set(stored) == {5}
+    said = [json.dumps(raw) for _, raw in net.got]
+    assert max(i for i, s in enumerate(said) if '"change"' in s) < min(i for i, s in enumerate(said) if '"step"' in s)
+
+
+def test_where_a_second_factor_is_asked_every_frame_says_so(server, monkeypatch):
+    from app.core import chat as chat_core
+    net = server
+    monkeypatch.setattr(chat_core, "asks_second_factor", lambda db, cid: True)
+    seen = {}
+
+    def note(what):
+        assert net.got, what
+        for _, raw in net.got:
+            assert raw["event"][socket_frames.SECOND_FACTOR_KEY] is True, (what, raw)
+            seen.setdefault(raw["event"]["call_event"], what)
+    net.start("ada"), note("start")
+    for who in ("bob", "cy", "dee"):
+        net.join(who), note("join")
+    net.say("bob", type="pair", to=kn("ada"), kind="offer", number=1, key=key("bob"), half=HALF), note("pair")
+    net.say("ada", type="secrets", n=4, sealed=[[kn("bob"), sealed("bob")]]), note("secrets")
+    net.say("ada", type="check", kind="begin"), note("check")
+    for who in ("ada", "bob", "cy"):
+        net.say(who, type="tag", n=4, tag=TAG)
+    net.say("dee", type="tag", n=4, tag=OTHER_TAG), note("tag")
+    net.leave("dee"), note("leave")
+    assert {"change", "pair", "secret", "check", "step"} <= set(seen)
+
+
+def test_somebody_taken_out_of_the_conversation_is_told_nothing_more(server):
+    net = server
+    net.start("ada")
+    for who in ("bob", "cy"):
+        net.join(who)
+    with _db(net.w) as db:
+        db.query(m.ChatMember).filter_by(conversation_id=net.cid, user_id=net.ids["cy"]).delete()
+        db.commit()
+    net.say("ada", type="check", kind="begin")
+    assert sorted(f[0] for f in net.frames("check")) == ["ada", "bob"]
+    net.say("bob", type="stopped")
+    assert "cy" not in (net.changes() or ([],))[0]
+
+
+def test_messages_that_go_to_many_have_limits_of_their_own(net, monkeypatch):
+    charged = []
+    monkeypatch.setattr(routes, "_charge", lambda user, limits, **kw: charged.append(limits[2]) or True)
+    net.start("ada")
+    net.join("bob")
+    del charged[:]
+    net.say("ada", type="check", kind="begin")
+    assert charged == ["chat_signal", "chat_call_check"]
+    rows = [[kn(str(i)), sealed(i)] for i in range(6)]
+    assert calls.limit_of_many({"type": "secrets", "n": 1, "sealed": rows}) == calls.SECRETS_LIMIT
+    for other in ({"type": "secrets", "sealed": rows[:5]}, {"type": "tag", "sealed": rows}, {"type": "secrets"},
+                  {"type": ["check"]}, {}, None, "check", [1]):
+        assert calls.limit_of_many(other) is None
+
+
+def test_a_message_whose_place_beside_it_went_away_is_carried_once_more(server, monkeypatch):
+    from sqlalchemy.orm.exc import StaleDataError
+    net, real, tries = server, gc.carry, []
+
+    def carry(*a, **kw):
+        out = real(*a, **kw)
+        tries.append(1)
+        if len(tries) == 1:
+            raise StaleDataError("expected to update 1 row(s); 0 were matched")
+        return out
+    net.start("ada")
+    net.join("bob")
+    monkeypatch.setattr(gc, "carry", carry)
+    assert net.say("ada", type="tag", n=2, tag=TAG) == {"n": 2, "status": "sent"} and len(tries) == 2
+    assert net.rows(m.ChatGroupCall)[0].confirmed == 2
+
+
+def test_the_pruner_clears_the_keys_that_nothing_else_did(server):
+    net = server
+    net.start("ada")
+    net.join("bob")
+    with _db(net.w) as db:                                               # as an older release leaves a place and a call
+        db.query(m.ChatGroupCallParticipant).filter_by(user_id=net.ids["bob"]).update({"left_at": datetime.utcnow()})
+        db.commit()
+        gc.forget_leftovers(db, datetime.utcnow())
+        db.commit()
+    ada, bob = sorted(net.rows(m.ChatGroupCallParticipant), key=lambda p: p.user_id != net.ids["ada"])
+    assert ada.key_name == kn("ada") and all(getattr(bob, f) is None for f in PLACE_FIELDS)
+    assert net.rows(m.ChatGroupCall)[0].told_names
+    with _db(net.w) as db:
+        db.query(m.ChatGroupCall).filter_by(id=net.call_id).update({"state": "ended"})
+        db.commit()
+        gc.forget_leftovers(db, datetime.utcnow())
+        db.commit()
+    assert all(getattr(net.rows(m.ChatGroupCall)[0], f) is None for f in cl._CALL)
+
+
+def test_the_key_of_a_call_between_two_goes_when_both_browsers_vanished(two, monkeypatch):
+    two.start()
+    two.answer()
+
+    def kept(minutes):
+        with _db(two.net.w) as db:
+            gc.forget_leftovers(db, datetime.utcnow() + timedelta(minutes=minutes))
+            db.commit()
+            return db.query(m.ChatCall).one().callee_key is not None
+    assert kept(9)
+    with _db(two.net.w) as db:
+        db.query(m.ChatCall).update({f: datetime.utcnow() - timedelta(hours=1)
+                                     for f in ("created_at", "answered_at", "caller_seen_at", "callee_seen_at")})
+        db.commit()
+    monkeypatch.setattr(gc, "_STARTED", datetime.utcnow())
+    assert kept(9)                                                       # the server is back: it heard nobody before
+    monkeypatch.setattr(gc, "_STARTED", datetime.utcnow() - timedelta(minutes=11))
+    assert not kept(0)
+
+
+def test_while_the_server_could_hear_nobody_nobody_counts_as_silent(server, monkeypatch):
+    net = server
+    net.start("ada")
+    for who in ("bob", "cy"):
+        net.join(who)
+    net.secret()
+    net.wait(40)
+    now = gc.datetime.utcnow()
+    monkeypatch.setattr(gc, "_STARTED", now - timedelta(seconds=5))      # it started again just now
+    net.alive("cy")
+    assert net.changes() is None and net.list("cy")["next"] == kn("bob")
+    monkeypatch.setattr(gc, "_STARTED", now - timedelta(seconds=300))
+    net.alive("cy")
+    assert net.changes()[1]["next"] == kn("cy")
+
+
 def test_a_page_whose_asks_changed_two_keepers_is_told_that_it_is_the_cause(server):
     net = server
     net.start("ada")
@@ -562,8 +709,9 @@ def test_a_page_whose_asks_changed_two_keepers_is_told_that_it_is_the_cause(serv
         db.commit()
     net.wait(4)
     net.say("dee", type="no-secret", n=4)
-    assert net.frames("step") == [(o, {"n": 4, "name": kn("dee"), "step": "cause"}, None)
-                                  for o in ("ada", "bob", "cy", "dee")] and net.changes() is None
+    assert sorted(net.frames("step"), key=lambda f: f[0]) == [
+        (o, {"n": 4, "name": kn("dee"), "step": "cause"}, None)
+        for o in ("ada", "bob", "cy", "dee")] and net.changes() is None
     assert net.list("ada")["out"] == [kn("dee")]
 
 
@@ -628,10 +776,10 @@ def test_the_way_back_to_the_mesh_is_one_change_for_everyone_and_for_good(server
         net.join(who)
     names = [p[2] for p in net.list("ada")["people"]]
     with _db(net.w) as db:
-        out = gc.fall_back(db, net.call_id)
+        tell = routes._group_carried(db, gc.fall_back(db, net.call_id))
         db.commit()
         net.got.clear()
-        routes._group_carried(db, out)
+        tell()
     who, change = net.changes()
     assert who == ["ada", "bob", "cy"]
     assert change == {"n": 4, "path": "mesh", "joined": [], "left": [], "keeper": None, "next": None, "keys": {}}

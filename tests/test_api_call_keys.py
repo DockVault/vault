@@ -2,7 +2,8 @@
 
   * a group call: the answer to a join has the numbered list with everyone's key; each change reaches the live socket of
     everyone in the call once and in order, and nobody else's; an offer of full length arrives with its key and half; a
-    page without keys is told to reload; a check has one number for all; a leave is a change;
+    page without keys is told to reload; a check has one number for all, and one begun after it is over there the next;
+    a leave is a change;
   * a call between two: the answer brings the caller the other's key, the word that a browser cannot take the call
     arrives while it rings, and the steps of the check pass from tab to tab;
   * nothing of the keys is left in the database after either.
@@ -115,6 +116,10 @@ def test_the_keys_of_a_group_call_reach_the_people_in_it_and_nobody_else(tabs):
     assert begun["round"] == 1
     [step] = bob.heard("group_call", "check", until=lambda f: True)
     assert step["about_keys"] == {"kind": "round", "round": 1, "from": ada.name}
+    again = {"type": "check", "kind": "begin", "after": 1}
+    assert _ok(bob.c.post(f"{call}/keys", json={"device": bob.device, "data": again}))["round"] == 2
+    assert ada.heard("group_call", "check", until=lambda f: f["about_keys"]["round"] == 2)[-1]["about_keys"] == {
+        "kind": "round", "round": 2, "from": bob.name}
     r = ada.c.post(f"{call}/keys", json={"device": ada.device, "data": {"type": "check", "kind": "begin", "x": 1}})
     assert r.status_code == 400
 
@@ -158,6 +163,9 @@ def test_the_keys_of_a_call_between_two(tabs):
     step = {"type": "check", "kind": "value", "round": 1, "value": _short(32)}
     _ok(ada.c.post(f"{call}/keys", json={"device": ada.device, "data": step}))
     bob.heard("call", "check", until=lambda f: f["about_keys"].get("value") == step["value"])
+
+    again = {"type": "check", "kind": "begin", "after": 1}
+    assert _ok(ada.c.post(f"{call}/keys", json={"device": ada.device, "data": again}))["round"] == 2
 
     _ok(ada.c.post(f"{call}/end", json={"device": ada.device}))
     assert psql(f"SELECT callee_key IS NULL AND round_at IS NULL FROM chat_calls WHERE id = '{call_id}'").strip() == "t"

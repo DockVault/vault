@@ -1499,28 +1499,49 @@ def group_call_keys_message(call_id: uuid.UUID, body: CallSignal, current_user: 
                             db: Session = Depends(get_db)):
     """A message about the keys of an encrypted group call from this tab, checked for form and size and passed on to
     whom it is for (group_calls.carry). Answers the list's newest number, or the number of a check begun."""
+    from sqlalchemy.orm.exc import StaleDataError
     _group_ready(current_user)
     _charge(current_user, calls.SIGNAL_LIMIT)
-    try:
-        out = group_calls.carry(db, current_user, call_id, body.device, body.data)
-    except chat.ChatError as exc:
-        db.rollback()
-        _raise(exc)
-    db.commit()
-    _group_carried(db, out)
+    told_to_all = calls.limit_of_many(body.data)
+    if told_to_all is not None:
+        _charge(current_user, told_to_all)
+    for again in (False, True):
+        try:
+            out = group_calls.carry(db, current_user, call_id, body.device, body.data)
+            tell = _group_carried(db, out)
+            db.commit()
+            break
+        except chat.ChatError as exc:
+            db.rollback()
+            _raise(exc)
+        except StaleDataError:
+            # Somebody else's place went away under it, with their account. The message is still good: once more.
+            db.rollback()
+            if again:
+                raise
+    tell()
     return dict(out.answer or {}, status="sent")
 
 
-def _group_carried(db, out) -> None:
-    """After a message about keys was committed: each part to whom it is for, then the change it brought about."""
+def _group_carried(db, out):
+    """What tells each page what a message about keys brought: first the change to the list, then each part to whom it
+    is for. Everything it needs is read here, before the commit (the call may be gone after it); the caller calls what
+    this returns once that is done."""
+    from types import SimpleNamespace
     from app.core.models import ChatGroupCallParticipant as P
-    everyone = [r[0] for r in db.query(P.user_id).filter(P.call_id == out.call.id, P.left_at.is_(None)).all()]
+    inside = [r[0] for r in db.query(P.user_id).filter(P.call_id == out.call.id, P.left_at.is_(None)).all()]
+    everyone = group_calls.told(db, out.call.conversation_id, inside)
     guarded = chat.asks_second_factor(db, out.call.conversation_id)
-    for event, to, message in out.sends:
-        group_calls.nudge(everyone if to is None else to, out.call, event, to_device=to, second_factor=guarded,
-                          about_keys=message)
-    if out.change is not None:
-        group_calls.nudge(everyone, out.call, "change", second_factor=guarded, about_keys=out.change)
+    call = SimpleNamespace(id=out.call.id, conversation_id=out.call.conversation_id, kind=out.call.kind,
+                           state=out.call.state)
+
+    def tell():
+        if out.change is not None:
+            group_calls.nudge(everyone, call, "change", second_factor=guarded, about_keys=out.change)
+        for event, to, message in out.sends:
+            group_calls.nudge(everyone if to is None else to, call, event, to_device=to, second_factor=guarded,
+                              about_keys=message)
+    return tell
 
 
 @router.get("/chat/group-calls/{call_id}/ice")

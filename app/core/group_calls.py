@@ -207,21 +207,23 @@ def require(user) -> None:
         raise chat.ChatError(403, why)
 
 
-def _standing(db, conversation_id) -> list:
+def _standing(db, conversation_id, only=None) -> list:
     """The members of a conversation who may take part in its group calls now: active accounts, not locked by an
     administrator, that may use chats. A room's guests, accounts from outside the vault, and suspended or locked
-    accounts are not."""
+    accounts are not. ``only``: asked of these people alone (a call has 50, its conversation may have a thousand)."""
     from app.core.models import ChatMember, User
     from app.services.auth_service import admin_locked
-    rows = (db.query(User).join(ChatMember, ChatMember.user_id == User.id)
-            .filter(ChatMember.conversation_id == conversation_id).all())
-    return [u for u in rows if u.is_active and not admin_locked(u) and chat.refusal(u) is None]
+    q = (db.query(User).join(ChatMember, ChatMember.user_id == User.id)
+         .filter(ChatMember.conversation_id == conversation_id))
+    if only is not None:
+        q = q.filter(User.id.in_(list(only)))
+    return [u for u in q.all() if u.is_active and not admin_locked(u) and chat.refusal(u) is None]
 
 
-def told(db, conversation_id) -> list:
+def told(db, conversation_id, only=None) -> list:
     """The members of a conversation who hear of its group calls (_standing). A room's guests, accounts from outside
-    the vault, and suspended or locked accounts are told nothing (they take no part)."""
-    return [u.id for u in _standing(db, conversation_id)]
+    the vault, and suspended or locked accounts are told nothing (they take no part). ``only``: of these people."""
+    return [u.id for u in _standing(db, conversation_id, only)]
 
 
 def _conversation(db, me, conversation_id):
@@ -266,18 +268,19 @@ def _stale(place, now) -> bool:
     return now - max(place.seen_at, _since()) > timedelta(seconds=STALE_SECONDS)
 
 
-def _members(db, call) -> set:
-    """The people whose places in ``call`` count (_standing): a member removed from the conversation, or whose account
-    was suspended or locked, counts no more at once."""
-    return {str(u.id) for u in _standing(db, call.conversation_id)}
+def _members(db, call, places) -> set:
+    """The people among ``places`` of ``call`` whose places count (_standing): a member removed from the conversation,
+    or whose account was suspended or locked, counts no more at once."""
+    return {str(uid) for uid in told(db, call.conversation_id, {p.user_id for p in places})}
 
 
 def _present(db, call, now) -> list:
     """The places that count now: not left, not silent for STALE_SECONDS, and of a person still a member of the
     conversation who may take part (one removed from it, or suspended, is out of the call at once, before any sweep
     notices)."""
-    members = _members(db, call)
-    return [p for p in _live_places(db, call.id) if not _stale(p, now) and str(p.user_id) in members]
+    places = _live_places(db, call.id)
+    members = _members(db, call, places)
+    return [p for p in places if not _stale(p, now) and str(p.user_id) in members]
 
 
 def _sweep(db, call, now, *, end_empty: bool = True) -> list:
@@ -296,8 +299,9 @@ def _sweep_why(db, call, now, *, end_empty: bool = True) -> tuple:
     someone next looks at the call); a place of someone no longer a member left now. A call the sweep ends ended
     when its last place left, so its recorded length is the time people were in it."""
     gone, taken = [], False
-    members = _members(db, call)
-    for place in _live_places(db, call.id):
+    places = _live_places(db, call.id)
+    members = _members(db, call, places)
+    for place in places:
         silent = _stale(place, now)
         if silent or str(place.user_id) not in members:
             _close(place, min(place.seen_at, now) if silent else now)
@@ -1148,12 +1152,34 @@ def prune_group_calls(p, *, model=None):
                                model.created_at)
 
 
+def forget_leftovers(db, now) -> None:
+    """Clear what is kept of calls' keys only while they go on, where nothing else did: from a call between two both of
+    whose browsers vanished (it ends when somebody looks at it), and from places left and calls ended under an older
+    release, which does not know these columns. While the server heard nobody, nobody counts as vanished (_since)."""
+    from sqlalchemy import and_, false, func, or_
+    from app.core.models import ChatCall, ChatGroupCall, ChatGroupCallParticipant as P
+    old = now - timedelta(seconds=ABANDONED_SECONDS)
+    since = func.coalesce(ChatCall.answered_at, ChatCall.created_at)
+    lost = and_(func.coalesce(ChatCall.caller_seen_at, since) < old,
+                func.coalesce(ChatCall.callee_seen_at, since) < old) if _since() <= old else false()
+    db.query(ChatCall).filter(ChatCall.callee_key.isnot(None), or_(ChatCall.state == ENDED, lost)).update(
+        {ChatCall.callee_key: None, ChatCall.round_at: None}, synchronize_session=False)
+    of_a_place = (*call_list._PLACE, "out_cause", "stopped")
+    db.query(P).filter(P.key_name.isnot(None), P.left_at.isnot(None)).update(
+        {getattr(P, field): None for field in of_a_place}, synchronize_session=False)
+    db.query(ChatGroupCall).filter(ChatGroupCall.told_names.isnot(None), ChatGroupCall.state == ENDED).update(
+        {getattr(ChatGroupCall, field): None for field in call_list._CALL}, synchronize_session=False)
+
+
 def end_abandoned_job(p):
     """The pruner's job: end the calls everyone left without a word (end_abandoned). It deletes nothing, so it runs on
     every pass: whatever the chat's retention (kept while it is 0, the default), and while the hold switch is on.
-    After its commit, the members of each call ended are told (their cards close)."""
+    After its commit, the members of each call ended are told (their cards close). What is left of ended calls' keys
+    goes too (forget_leftovers)."""
     from types import SimpleNamespace
     from app.core import retention
+    with p.transaction() as db:
+        forget_leftovers(db, p.now)
     with p.transaction() as db:
         told_of = [(SimpleNamespace(id=c.id, conversation_id=c.conversation_id, kind=c.kind, state=c.state),
                     told(db, c.conversation_id)) for c in abandoned(db, p.now)]

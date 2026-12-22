@@ -164,6 +164,8 @@ ROUTES = {
     "POST /chat/calls/{call_id}/end": USER,
     "POST /chat/calls/{call_id}/alive": USER,
     "POST /chat/calls/{call_id}/signal": USER,
+    "POST /chat/calls/{call_id}/can-take": USER,
+    "POST /chat/calls/{call_id}/keys": USER,
     # Group calls (app/core/group_calls.py): people's own calls in their conversations and rooms' channels.
     "POST /chat/conversations/{conversation_id}/group-call": USER,
     "GET /chat/conversations/{conversation_id}/group-call": USER,
@@ -172,6 +174,8 @@ ROUTES = {
     "POST /chat/group-calls/{call_id}/alive": USER,
     "GET /chat/group-calls/{call_id}/ice": USER,
     "POST /chat/group-calls/{call_id}/signal": USER,
+    "GET /chat/group-calls/{call_id}/keys": USER,
+    "POST /chat/group-calls/{call_id}/keys": USER,
     # The search box at the top of the web app: people to message, the channels of one's rooms (app/core/search.py).
     "GET /search": USER,
     # Secure rooms (app/core/rooms.py).

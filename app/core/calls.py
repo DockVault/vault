@@ -86,6 +86,11 @@ ALIVE_LIMIT = (60, 60, "chat_call_alive")
 # Reading the list of an encrypted group call, which a page does after it missed a change. Counted on its own: a page
 # that reads it often, while many people come and go, must not use up the words that keep its place.
 LIST_LIMIT = (60, 60, "chat_call_list")
+# What one message brings to each of up to 49 others: a step of the check (a round has at most eight from one page),
+# and secrets for more than MANY people at once (the page that makes them sends one such message a second at most).
+CHECK_LIMIT = (60, 60, "chat_call_check")
+SECRETS_LIMIT = (120, 60, "chat_call_secrets")
+MANY = 5
 CONFIG_LIMIT = (30, 60, "chat_call_config")
 
 # The advisory lock class a person's calls are started under (one start at a time per caller).
@@ -205,6 +210,17 @@ def _over(call, now=None) -> Optional[str]:
         if now - heard > timedelta(seconds=STALE_SECONDS):
             return ANSWERED
     return None
+
+
+def limit_of_many(data):
+    """The limit of its own that a message about a group call's keys counts against, since it goes to many, or None.
+    ``data`` is as it came, not yet checked."""
+    if not isinstance(data, dict):
+        return None
+    if data.get("type") == "check":
+        return CHECK_LIMIT
+    sealed = data.get("sealed")
+    return SECRETS_LIMIT if data.get("type") == "secrets" and isinstance(sealed, list) and len(sealed) > MANY else None
 
 
 def _expire(db, call, now=None) -> bool:

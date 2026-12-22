@@ -9,7 +9,7 @@ test's own, without a database.
     call; never two changes for asks within 2 seconds;
   * a keeper that sends is changed ever more slowly, and a page that changed two and still hears nothing counts no
     more, unless most of the call is like it; a silent keeper always goes;
-  * who is not heard from for 20 seconds, and whose page has stopped, makes no secret while somebody else can;
+  * who is not heard from for 35 seconds, and whose page has stopped, makes no secret while somebody else can;
   * tags: a page with another mark is out of step and gets a new number once; out of step under two keepers it is the
     cause; a keeper most others differ from goes;
   * people who keep joining neither hide a silent keeper nor make a good one look silent;
@@ -460,24 +460,52 @@ def test_when_most_of_the_call_has_no_secret_their_asks_count_whatever_they_used
 
 
 def test_a_keeper_that_sends_is_changed_ever_more_slowly_until_a_minute_went_by():
-    r = Room(*"abcdefgh")
+    everyone = "abcdefghij"
+    r = Room(*everyone)
     r.wait(100)
 
+    def ask():
+        """Two pages never get a secret, and ask; as if they had come in anew, so their asks are never used up."""
+        for who in "ij":
+            r.places[who].asks_spent = r.places[who].out_under = r.places[who].out_cause = None
+        return any([r.ask(who) for who in "ij"])
+
     def change_after():
-        """How long until most of the call, which has no secret, brings another keeper."""
-        r.secret(r.keeper)
+        r.secret(*[who for who in everyone[:8] if who != r.keeper])
         for tenths in range(1, 700):
             r.wait(0.1)
-            if any([r.ask(who) for who in "abcdefgh" if who != r.keeper]):
+            if ask():
                 return tenths / 10
-    r.secret(r.keeper)
+    r.secret(*everyone[1:8])
     r.wait(4)
-    assert any([r.ask(who) for who in "bcde"])
+    assert ask()
     waits = [change_after() for _ in range(5)]
     assert waits == [pytest.approx(w - 0.1, abs=0.11) for w in (2.5, 5, 10, 20, 40)]
-    r.secret(r.keeper)
+    r.secret(*[who for who in everyone[:8] if who != r.keeper])
     r.wait(61)
-    assert any([r.ask(who) for who in "abcdefgh" if who != r.keeper]) and r.call.turns == 1
+    assert ask() and r.call.turns == 1
+
+
+def test_a_silent_keeper_goes_at_once_however_often_others_were_changed():
+    r = Room("ada", "ben", "cy", "dee")
+    r.secret()
+    r.wait(20)
+    r.call.turns, r.call.took_over_at = 4, r.now                         # a sending one would now stay for 20 s
+    r.wait(1)
+    r.join("eve")
+    r.wait(2.1)
+    assert r.ask("cy")["keeper"] == name("ben") and r.call.turns == 4
+
+
+def test_the_keeper_after_a_silent_one_has_two_seconds():
+    r = Room("ada", "ben", "cy", "dee", "eve")
+    r.wait(4)
+    assert r.ask("cy")["keeper"] == name("ben")
+    r.secret("eve")                                                      # it sends, and these two hear nothing
+    r.wait(1.8)
+    assert r.ask("cy") is None and r.ask("dee") is None
+    r.wait(0.2)
+    assert r.ask("dee")["keeper"] == name("cy")
 
 
 def test_a_page_out_of_step_is_braked_as_an_ask_is():
@@ -499,8 +527,8 @@ def test_phones_that_fell_asleep_with_the_secret_make_none_for_the_others():
     r = Room("ada", "ben", "cy", "dee", "eve", "fay")
     r.secret()                                                           # all six confirmed it
     r.mute = {"ada", "ben", "cy", "dee"}
-    r.wait(19.9)
-    assert r.settle() is None                                            # it may only be a late word
+    r.wait(34.9)
+    assert r.settle() is None                                            # it may only be a late word, or one lost
     r.wait(0.2)
     change = r.settle()                                                  # the next stands by again, the keeper owes
     assert (change["keeper"], change["next"]) == (name("ada"), name("eve"))      # nothing and stays
@@ -512,11 +540,29 @@ def test_phones_that_fell_asleep_with_the_secret_make_none_for_the_others():
     assert r.settle() is None and r.keeper == "eve"                      # back, and nothing changes for it
 
 
+def test_a_silent_keeper_goes_also_when_somebody_only_comes():
+    r = Room("ada", "ben", "cy")
+    r.secret()
+    r.mute = {"ada"}
+    r.wait(40)
+    assert r.settle() is None and r.keeper == "ada"
+    assert r.join("dee")["keeper"] == name("ben")
+
+
+def test_the_order_ends_with_the_silent_and_after_them_the_stopped():
+    r = Room("ada", "ben", "cy", "dee", "eve")
+    r.places["ada"].stopped = True
+    r.places["cy"].passed_at = r.now
+    r.mute = {"ben"}
+    r.wait(35)
+    assert [p.shown for p in cl.order(r.call, r.places.values(), r.now)] == ["dee", "eve", "cy", "ben", "ada"]
+
+
 def test_when_nobody_is_heard_from_nobody_is_replaced():
     r = Room("ada", "ben", "cy")
     r.secret()
     r.mute = {"ada", "ben", "cy"}
-    r.wait(30)
+    r.wait(40)
     assert r.settle() is None
     change = r.leave("cy")
     assert (change["keeper"], change["next"]) == (name("ada"), name("ben"))
@@ -526,9 +572,9 @@ def test_the_time_the_server_could_not_hear_is_nobodys_silence():
     r = Room("ada", "ben", "cy")
     r.secret()
     r.mute = {"ada", "ben"}
-    r.wait(30)
-    assert r.settle(since=r.now - timedelta(seconds=19)) is None
-    assert r.settle(since=r.now - timedelta(seconds=20))["next"] == name("cy")
+    r.wait(50)
+    assert r.settle(since=r.now - timedelta(seconds=34)) is None
+    assert r.settle(since=r.now - timedelta(seconds=35))["next"] == name("cy")
 
 
 def test_a_page_that_has_stopped_makes_no_secret_and_keeps_its_place():
@@ -663,6 +709,120 @@ def test_a_page_out_of_step_uses_up_the_one_lone_change():
     assert r.ask("dee") is None                                          # nor for its ask, until the 30 seconds end
     r.wait(21.5)
     assert r.ask("dee") is not None
+
+
+def test_marks_that_came_too_soon_for_another_keeper_count_when_they_are_said_again():
+    r = Room("ada", "ben", "cy", "dee", "eve")
+    r.wait(4)
+    r.ask("cy")
+    r.ask("dee")                                                         # ben is the keeper now, and it is the first
+    assert r.keeper == "ben"
+    r.wait(0.3)                                                          # whose secret is another one for everybody
+    r.tag("ben")
+    marks = {who: letter * 21 + "A" for who, letter in (("ada", "a"), ("cy", "c"), ("dee", "d"), ("eve", "e"))}
+    for who, mark in marks.items():
+        assert r.tag(who, mark) == (None, {who: "out"})
+    r.wait(2)
+    assert r.settle() is None and r.keeper == "ben"
+    assert r.tag("ada", "x" * 21 + "A") == (None, {}) and r.places["ada"].tag == marks["ada"]    # only the same mark
+    change, steps = r.tag("ada", marks["ada"])
+    assert change["keeper"] == name("cy") and set(steps.values()) == {"in"}
+
+
+def test_one_page_out_of_step_is_mended_when_the_lone_change_is_there_again():
+    r = Room("ada", "ben", "cy", "dee", "eve")
+    r.wait(100)
+    r.call.lone_ask_at = r.now
+    r.join("fay")
+    r.secret("ben", "cy", "dee", "eve")
+    assert r.tag("fay", OTHER) == (None, {"fay": "out"})
+    r.wait(29)
+    assert r.tag("fay", OTHER) == (None, {}) and r.keeper == "ada"
+    r.wait(1)
+    assert r.tag("fay", OTHER)[0]["keeper"] == name("ben")
+    assert r.tag("ben") == (None, {})
+
+
+def test_nobody_becomes_keeper_on_their_own_word_alone():
+    for people in (("ada", "ben", "cy"), ("ada", "ben", "cy", "dee", "eve", "fay")):
+        r = Room(*people)
+        r.wait(100)
+        r.join("gus")
+        r.secret(*[p for p in people if p != "ben"])
+        r.wait(4)
+        assert r.next == "ben"
+        assert r.ask("ben")["keeper"] == name("cy") and r.next != "ben"
+    r = Room("ada", "ben")                                               # with nobody else to do it, they do
+    r.secret("ada")
+    r.wait(4)
+    assert r.ask("ben")["keeper"] == name("ben")
+
+
+def test_the_brake_does_not_hold_when_most_of_the_call_has_no_secret():
+    r = Room("ada", "ben", "cy", "dee", "eve")
+    r.call.turns, r.call.took_over_at = 5, r.now                         # one page alone would wait 40 s
+    r.secret("ada")
+    r.wait(1.8)
+    assert not any([r.ask(who) for who in ("ben", "cy", "dee", "eve")])
+    r.wait(0.2)
+    assert r.ask("ben") is not None
+
+
+def test_pages_that_stopped_outvote_nobody():
+    r = Room("ada", "ben", "cy", "dee", "eve", "fay")
+    r.secret()
+    r.wait(100)
+    r.join("gus")
+    r.call.lone_ask_at = r.now
+    r.tag("eve", OTHER)
+    r.stop("eve"), r.stop("fay")
+    r.tag("ada")
+    assert r.tag("fay", OTHER) == (None, {}) and r.places["fay"].tag_n != r.call.number
+    r.stop("ben"), r.stop("cy")
+    assert r.tag("dee", OTHER)[0] is None and r.keeper == "ada"          # one of the two others, not three of them
+
+
+def test_stopping_takes_back_what_the_page_said_before():
+    r = Room("ada", "ben", "cy", "dee", "eve")
+    r.secret("ada", "ben", "cy")
+    r.places["dee"].asked = r.call.number
+    r.stop("dee"), r.stop("cy")
+    assert (r.places["dee"].asked, r.places["cy"].confirmed) == (None, None)
+
+
+def test_a_right_mark_ends_being_the_cause():
+    r = Room("ada", "ben", "cy", "dee")
+    r.places["dee"].out_under, r.places["dee"].out_cause = "somebody", True
+    r.tag("ada")
+    assert r.tag("dee") == (None, {"dee": "in"})
+    assert r.places["dee"].out_cause is None and r.places["dee"].out_under is None
+
+
+def test_the_way_back_to_the_browsers_clears_what_no_one_there_could():
+    r = Room("ada", "ben", "cy", "dee")
+    r.secret()
+    r.wait(100)
+    r.join("eve")
+    r.tag("ada")
+    r.tag("dee", OTHER)
+    r.ask("cy")
+    r.settle(path=cl.MESH)
+    assert cl.listed(r.call, r.places.values())["out"] == []
+    for place in r.places.values():
+        kept = {k for k, v in vars(place).items() if v is not None}
+        assert kept == {"user_id", "seen_at", "shown", "key", "key_name", "key_at"}
+    assert {f for f in cl._CALL if getattr(r.call, f) is not None} <= {"told_names", "path", "number"}
+
+
+def test_a_keeper_that_owed_a_secret_while_the_server_was_away_gets_its_two_seconds():
+    r = Room("ada", "ben", "cy")
+    r.wait(60)
+    back = r.now
+    r.wait(1.9)
+    places = list(r.places.values())
+    assert cl.ask(r.call, places, r.places["cy"], r.call.number, r.now, back).change is None
+    r.wait(0.1)
+    assert cl.ask(r.call, places, r.places["cy"], r.call.number, r.now, back).change["keeper"] == name("ben")
 
 
 def test_out_of_step_is_told_once_while_it_lasts():

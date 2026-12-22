@@ -14,12 +14,14 @@ their own, so there is no keeper. The vault only names the two, by rules it can 
   the next. Both stay until they leave, move, stop, or are passed over.
 - **Asks** (``ask``). A page left without a secret says so. A keeper silent for SILENT_SECONDS is passed over on one
   ask, always. One that sends, on asks from two pages, or on one page's alone at most once in LONE_SECONDS in the whole
-  call; and there a page that has changed ASKS_EACH keepers and still has no secret is itself the cause and counts no
-  more, and each change waits twice as long as the one before. So a page that hears nothing cannot keep a call without
-  a secret, and a call of sleeping phones is not kept waiting.
+  call (whoever asks alone does not become keeper by it); and there a page that has changed ASKS_EACH keepers and still
+  has no secret is itself the cause and counts no more, and each change waits twice as long as the one before, but not
+  while most of the call has no secret. So a page that hears nothing cannot keep a call without a secret, and a call of
+  sleeping phones is not kept waiting.
 - **Tags** (``tag``). Each page sends a short mark of the secret it holds. One that differs from the keeper's is out
   of step; a new keeper with a new number repairs it. A page out of step under two keepers is itself the cause, and
-  no keeper is changed for it again.
+  no keeper is changed for it again. It says its mark again until it is in step (when it came first, another keeper
+  may have been too soon).
 
 These are rules over the rows of a call and its places, read and written by the caller under the call's lock
 (app/core/group_calls.py). Nothing here reads the database or the clock, and no timer runs: what time brings is
@@ -49,8 +51,9 @@ TAKEOVER_SECONDS = 2
 BRAKE_SECONDS = 2.5
 BRAKE_OVER_SECONDS = 60
 ASKS_EACH = 2
-# A page not heard from for this long goes behind all that speak. Their word that they are there comes every 10 to 15.
-QUIET_SECONDS = 20
+# A page not heard from for this long goes behind all that speak. Their word that they are there comes every 10 to 15,
+# so one word lost is not yet silence.
+QUIET_SECONDS = 35
 # The next in line has confirmed the secret this long after the keeper did, or another takes the place.
 NEXT_SECONDS = 5
 # A second press on the check within this time joins the round that runs.
@@ -92,6 +95,15 @@ def forget_call(call) -> None:
     """Nothing of a call's keys stays once it has ended, but its last number, its way and how many checks it had."""
     for field in _CALL:
         setattr(call, field, None)
+
+
+def _gone_over(call, places) -> None:
+    """The call goes between the browsers from now: nothing there says who holds which secret, so what the server noted
+    of it would stay for ever."""
+    for field in ("keeper_paired_at", "confirmed", "secret_at", "took_over_at", "turns", "lone_ask_at"):
+        setattr(call, field, None)
+    for p in places:
+        p.tag_n = p.tag = p.confirmed = p.asked = p.asks_spent = p.passed_at = p.out_under = p.out_cause = None
 
 
 def _past(at, now, seconds) -> bool:
@@ -148,6 +160,8 @@ def settle(call, places, now, *, passed=(), path=None, since=None) -> Optional[d
     was = (call.keeper, call.next_keeper, call.path)
     if path is not None:
         call.path = path
+        if path == MESH:
+            _gone_over(call, places)
     for p in passed:
         p.passed_at = now
     if call.path == SERVER:
@@ -255,14 +269,16 @@ def sent(call, n, now) -> None:
         call.owed_at = None if n == call.number else now
 
 
-def silent(call, now) -> Optional[bool]:
-    """Whether the keeper is silent; None while it is too early to say."""
+def silent(call, now, since=None) -> Optional[bool]:
+    """Whether the keeper is silent; None while it is too early to say. The time in which the server could hear nobody
+    (before ``since``) is not counted."""
     if call.owed_at is None:
         return False
+    owed_at = call.owed_at if since is None else max(call.owed_at, since)
     if (call.keeper_paired_at is not None and call.keeper_paired_at >= call.owed_at
-            and not _past(call.owed_at, now, PAIRING_SECONDS)):
+            and not _past(owed_at, now, PAIRING_SECONDS)):
         return False
-    return True if _past(call.owed_at, now, SILENT_SECONDS) else None
+    return True if _past(owed_at, now, SILENT_SECONDS) else None
 
 
 def _lone(call, now) -> bool:
@@ -273,26 +289,27 @@ def _lone(call, now) -> bool:
     return True
 
 
-def _may_take_over(call, places, now, *, sends) -> bool:
-    """Whether another keeper may be named now. One that sends (``sends``) is changed ever more slowly."""
+def _may_take_over(call, places, now, *, slowly) -> bool:
+    """Whether another keeper may be named now. ``slowly``: with ever more time between, for one that sends."""
     if _named(places, call.keeper) is None or _named(places, call.next_keeper) is None:
         return False
     wait = TAKEOVER_SECONDS
-    if sends and call.turns:
+    if slowly and call.turns:
         wait = min(BRAKE_SECONDS * 2 ** (call.turns - 1), BRAKE_OVER_SECONDS)
     return _past(call.took_over_at, now, wait)
 
 
-def _take_over(call, places, now, since, *, sends) -> Optional[dict]:
-    """Another keeper, under a new number. A next in line that is itself out of step does not take over while
-    somebody else holds the right secret."""
+def _take_over(call, places, now, since, *, sends, alone=None) -> Optional[dict]:
+    """Another keeper, under a new number. A next in line that is itself out of step, or on whose word alone this is
+    (``alone``), does not take over while somebody else holds the right secret: nobody makes themselves keeper."""
     if _past(call.took_over_at, now, BRAKE_OVER_SECONDS):
         call.turns = None
     if sends:
         call.turns = (call.turns or 0) + 1
     keeper, nxt = _named(places, call.keeper), _named(places, call.next_keeper)
     passed = [keeper]
-    if nxt.out_under and any(_right(call, p, now) for p in places if p is not keeper and p is not nxt):
+    others = [p for p in places if p is not keeper and p is not nxt]
+    if (nxt.out_under or nxt is alone) and any(_right(call, p, now) for p in others):
         passed.append(nxt)
     call.took_over_at = now
     return settle(call, places, now, passed=passed, since=since)
@@ -309,34 +326,37 @@ def ask(call, places, place, n, now, since=None) -> Tagged:
     if not current(call, n) or place.key_name == call.keeper or place.stopped or (place.confirmed or 0) >= n:
         return Tagged(None, ())
     place.asked = n
-    quiet = silent(call, now)
+    quiet = silent(call, now, since)
     if quiet is None:
         return Tagged(None, ())
     if quiet:
-        gone = _may_take_over(call, places, now, sends=False)
+        gone = _may_take_over(call, places, now, slowly=False)
         return Tagged(_take_over(call, places, now, since, sends=False) if gone else None, ())
     asking = [p for p in places if p.key_name != call.keeper and _without(call, p)]
     counted = [p for p in asking if (p.asks_spent or 0) < ASKS_EACH]
-    # When most of the call has no secret it is not these pages, whatever they asked before.
+    # When most of the call has no secret it is not these pages, whatever they asked before, and nobody should wait.
     mostly = _mostly(asking, places, _named(places, call.keeper))
     if place not in counted and not mostly:
         if place.out_cause:
             return Tagged(None, ())
         place.out_under, place.out_cause = place.out_under or call.keeper, True
         return Tagged(None, ((place.key_name, "cause"),))
-    if not _may_take_over(call, places, now, sends=True):
+    if not _may_take_over(call, places, now, slowly=not mostly):
         return Tagged(None, ())
-    if not mostly and len(counted) < 2 and not _lone(call, now):
+    alone = place if not mostly and len(counted) < 2 else None
+    if alone and not _lone(call, now):
         return Tagged(None, ())
     for p in counted:
         p.asks_spent = (p.asks_spent or 0) + 1
-    return Tagged(_take_over(call, places, now, since, sends=True), ())
+    return Tagged(_take_over(call, places, now, since, sends=True, alone=alone), ())
 
 
 def tag(call, places, place, n, value, now, since=None) -> Tagged:
     """``place`` holds, for number ``n``, the secret with this mark. Compared with the keeper's, whichever of the two
-    comes first; only a page's first mark for a number counts."""
-    if not current(call, n) or (place.tag_n or 0) >= n:
+    comes first; only a page's first mark for a number counts. A page out of step says the same one again until that is
+    mended: when it came first, another keeper may have been too soon."""
+    again = bool(place.out_under) and place.tag_n == n and place.tag == value
+    if not current(call, n) or place.stopped or ((place.tag_n or 0) >= n and not again):
         return Tagged(None, ())
     place.tag_n, place.tag = n, value
     keeper = _named(places, call.keeper)
@@ -363,11 +383,11 @@ def tag(call, places, place, n, value, now, since=None) -> Tagged:
         else:
             p.out_cause = True
             steps[p.key_name] = "cause"
-    differ = [p for p in places if p is not keeper and p.tag_n == n and p.tag != keeper.tag]
+    differ = [p for p in places if p is not keeper and not p.stopped and p.tag_n == n and p.tag != keeper.tag]
     # The keeper is the one that is wrong: more than half of the others, two at least, hold something else.
     mostly = _mostly(differ, places, keeper)
     change = None
-    if (mostly or wrong) and _may_take_over(call, places, now, sends=True) and (mostly or _lone(call, now)):
+    if (mostly or wrong) and _may_take_over(call, places, now, slowly=not mostly) and (mostly or _lone(call, now)):
         if mostly:
             for p in differ:
                 if p.out_under == keeper.key_name and not p.out_cause:
