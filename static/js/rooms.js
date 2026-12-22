@@ -28,6 +28,8 @@
         readAt: new Map(),   // when a channel was last read here, by its id
         names: new Map(),    // a channel's name and its room's, for a line about it: {room, text} by the channel's id
         away: false,         // the live connection was gone: what grew meanwhile is told in one line
+        changed: new Set(),  // rooms something changed in (its people, its name, its state) since the last answer
+        byMe: new Set(),     // of those, the ones this account changed itself, here or in another tab
     };
 
     // ------------------------------------------------------------------ small helpers
@@ -267,7 +269,9 @@
         try { out = await api('/rooms/unread'); } catch (_) { out = null; /* the next change asks again */ }
         if (generation !== R.generation) return;         // signed out meanwhile: the answer was another account's
         R.counting = false;
+        const missed = R.away;
         if (out) takeCounts(out);
+        follow(missed);
         if (R.countAgain) { R.countAgain = false; countSoon(); }
     }
 
@@ -289,6 +293,7 @@
         const away = R.away;
         R.away = false;
         if (!before || !window.Live) return;
+        tellAdded(before, now, away);
         let grown = 0;
         const which = [];
         now.forEach((c, id) => {
@@ -302,19 +307,51 @@
         else which.forEach(tellNew);
     }
 
-    // One line for the channel, with its name and the room's, read through the person's own requests once and kept in
-    // this page only.
+    // Rooms and channels that were not there before: someone added this person. Not the ones they made or joined
+    // themselves, here or in another tab, nor a room this page has open.
+    function tellAdded(before, now, away) {
+        const had = new Set([...before.values()].map((c) => c.room));
+        const told = new Set();
+        now.forEach((c, id) => {
+            if (before.has(id) || R.byMe.has(c.room) || told.has(c.room)) return;
+            if (R.room && String(R.room.id) === c.room) return;
+            told.add(c.room);
+            tellOneAdded(c.room, had.has(c.room) ? id : null, away);
+        });
+    }
+
+    async function tellOneAdded(room, channel, away) {
+        const generation = R.generation;
+        let text = channel ? 'You were added to a channel in a secure room' : 'You were added to a secure room';
+        try {
+            if (channel) text = `You were added to ${(await namesOf(channel, room)).text}`;
+            else text = `You were added to ${(await api(`/rooms/${enc(room)}`)).name}`;
+        } catch (_) { /* told without the names */ }
+        if (generation !== R.generation || !R.counts || ![...R.counts.values()].some((c) => c.room === room)) return;
+        if (R.room && String(R.room.id) === room) return;                   // opened meanwhile
+        window.Live.news({ key: `room:${room}`, title: 'Secure rooms', text,
+                           open: () => { want(room, channel); navigateToSection('rooms'); } });
+        if (!away) window.Live.chime();
+    }
+
+    // A channel's name and its room's, read through the person's own requests once and kept in this page only.
+    async function namesOf(id, room) {
+        const generation = R.generation;
+        if (!R.names.has(id)) {
+            const [channel, its] = await Promise.all([
+                api(`/chat/conversations/${enc(id)}`), api(`/rooms/${enc(room)}`)]);
+            const name = { room, text: `${channel.conversation.title || 'a channel'}, ${its.name}` };
+            if (generation !== R.generation) return name;
+            R.names.set(id, name);
+        }
+        return R.names.get(id);
+    }
+
+    // One line for the channel, with its name and the room's.
     async function tellNew(id) {
         const generation = R.generation;
         const room = R.counts.get(id).room;
-        if (!R.names.has(id)) {
-            try {
-                const [channel, its] = await Promise.all([
-                    api(`/chat/conversations/${enc(id)}`), api(`/rooms/${enc(room)}`)]);
-                if (generation !== R.generation) return;
-                R.names.set(id, { room, text: `${channel.conversation.title || 'a channel'}, ${its.name}` });
-            } catch (_) { /* told without the names */ }
-        }
+        try { await namesOf(id, room); } catch (_) { /* told without the names */ }
         const c = R.counts && R.counts.get(id);
         if (generation !== R.generation || !c || !c.unread || c.muted || inView(id)) return;
         const name = R.names.get(id);
@@ -325,6 +362,100 @@
             open: () => { want(room, id); navigateToSection('rooms'); },
         });
         window.Live.chime();
+    }
+
+    // What is on the page follows the rooms something changed in (all of them after ``missed``, a gap in the live
+    // connection): the list of rooms, or the room that is open.
+    function follow(missed) {
+        const changed = R.changed;
+        R.changed = new Set();
+        R.byMe = new Set();
+        const root = page();
+        if (!root || (!missed && !changed.size)) return;
+        if (R.room) {
+            if (R.room.name !== undefined && (missed || changed.has(String(R.room.id)))) followRoom();
+        } else if (root.querySelector('.rooms-list')) followList();
+    }
+
+    async function followList() {
+        const generation = R.generation;
+        let rooms;
+        try { rooms = (await api('/rooms')).rooms || []; } catch (_) { return; /* the next change asks again */ }
+        const root = page();
+        if (generation !== R.generation || R.room || !root || !root.querySelector('.rooms-list')) return;
+        const at = document.activeElement;
+        const card = at && root.contains(at) ? at.closest('.rooms-card') : null;
+        drawList(rooms);
+        const same = card && root.querySelector(`.rooms-card[data-room="${card.dataset.room}"]`);
+        if (same) same.focus();
+    }
+
+    // The open room, read again: gone, closed, renamed, another role for this person, or other channels.
+    async function followRoom() {
+        const generation = R.generation;
+        const id = R.room.id;
+        const here = () => generation === R.generation && !!R.room && R.room.id === id;
+        let room;
+        try { room = await api(`/rooms/${enc(id)}`); } catch (e) {
+            if (!here() || !e || (e.status !== 403 && e.status !== 404)) return;
+            await showList({ note: 'This room is no longer available to you.' });
+            return;
+        }
+        if (!here()) return;
+        const was = R.room;
+        const rules = (r) => JSON.stringify([r.state, r.role, !!r.overseer, !!r.require_second_factor]);
+        if (rules(room) !== rules(was)) { await drawAgain(); return; }
+        R.room = room;
+        const name = page().querySelector('.rooms-room-name');
+        if (name && name.textContent !== room.name) name.textContent = room.name;
+        if (R.tab !== 'channels') return;
+        let channels;
+        try { channels = (await api(`/rooms/${enc(id)}/channels`)).channels || []; } catch (_) { return; }
+        if (!here() || R.tab !== 'channels') return;
+        const old = page().querySelector('.rooms-channels');
+        if (!old) return;                                    // its first drawing is still on its way
+        // The same object for a channel that stays: the buttons over the conversation hold it.
+        R.channels = channels.map((c) => Object.assign(R.channels.find((x) => x.id === c.id) || {}, c));
+        const open = page().querySelector('.rooms-channel-title') ? R.channelId : null;
+        const shown = R.channels.find((c) => c.id === open);
+        if (open && !shown) {
+            R.channelId = null;
+            R.picked = false;
+            await openRoom(id);
+            if (here()) say(page().querySelector('.rooms-tabs'), 'That channel is no longer available to you.');
+            return;
+        }
+        const focus = old.contains(document.activeElement) ? document.activeElement.dataset.channel : null;
+        const list = channelList(shown);
+        old.replaceWith(list);
+        const same = focus && list.querySelector(`[data-channel="${focus}"]`);
+        if (same) same.focus();
+        if (shown) {
+            page().querySelector('.rooms-channel-title').textContent = shown.title || 'Channel';
+            page().querySelector('.rooms-channel-count').textContent = `${(shown.members || []).length} people`;
+        }
+        drawCounts();
+    }
+
+    // The whole room again (what this person may do in it changed), with what was being written.
+    async function drawAgain() {
+        const box = () => page() && page().querySelector('.rooms-channel-view .chat-input');
+        const text = box() ? box().value : '';
+        const channel = R.channelId;
+        await openRoom(R.room.id);
+        const now = box();
+        if (text && now && !now.value && R.channelId === channel) {
+            now.value = text;
+            now.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+    }
+
+    // A sentence on the page about what happened to a room, above ``node``.
+    function say(node, text) {
+        if (!node) return;
+        const line = el('p', 'rooms-said', text);
+        line.setAttribute('role', 'status');
+        node.before(line);
     }
 
     function inView(channelId) {
@@ -384,6 +515,8 @@
         R.countAgain = false;
         R.countedAt = 0;
         R.away = false;
+        R.changed = new Set();
+        R.byMe = new Set();
         R.readAt = new Map();
         R.names = new Map();
         drawCounts();
@@ -395,7 +528,11 @@
         const kind = ev.chat_event;
         const mine = myId() !== null && String(ev.actor_id) === myId();
         // Renamed, perhaps: asked again when there is something to tell.
-        if (kind === 'members') R.names.forEach((n, id) => { if (n.room === String(ev.room_id)) R.names.delete(id); });
+        if (kind === 'members') {
+            R.names.forEach((n, id) => { if (n.room === String(ev.room_id)) R.names.delete(id); });
+            R.changed.add(String(ev.room_id));
+            if (mine) R.byMe.add(String(ev.room_id));
+        }
         if (kind === 'message' || kind === 'update' || kind === 'members' || (kind === 'read' && mine)) countSoon();
     });
     // What came while the live connection was gone was told to no one. Once it opens it needs a moment to subscribe.
@@ -439,18 +576,27 @@
         if (R.config && R.config.administers) head.appendChild(btn('btn btn-secondary btn-sm', 'Every room', showAdministration));
         const list = el('div', 'rooms-list');
         root.replaceChildren(head, list);
+        if (opts && opts.note) say(list, opts.note);
         let rooms = [];
         try { rooms = (await api('/rooms')).rooms || []; } catch (e) { fail(e, 'The rooms could not be read'); return; }
+        if (R.room || !list.isConnected) return;             // a room was opened meanwhile
+        drawList(rooms);
+        countSoon();         // the menu's number with the cards'
+    }
+
+    // The rooms' cards, in the page's list.
+    function drawList(rooms) {
+        const list = page().querySelector('.rooms-list');
+        list.replaceChildren();
         if (!rooms.length) {
             const make = R.config && R.config.may_create ? [btn('btn btn-primary btn-sm', 'New room', newRoom)] : [];
-            root.replaceChildren(head, R.config && R.config.external
+            list.appendChild(R.config && R.config.external
                 ? emptyState('shield', 'You are in no room yet', 'Whoever invites you adds you to one.')
                 : emptyState('shield', 'No rooms yet',
                     'A room is a closed space where your people work with people from outside.', make));
             return;
         }
         rooms.forEach((room) => list.appendChild(roomCard(room)));
-        countSoon();         // the menu's number with the cards'
     }
 
     function roomCard(room) {
@@ -557,6 +703,21 @@
         const wanted = R.channels.find((c) => c.id === R.channelId) || R.channels.find((c) => c.channel === 'general')
             || R.channels[0];
         const shown = turns ? null : wanted;      // on a phone's list, no channel is open yet
+        rail.appendChild(channelList(shown));
+        const none = () => emptyState('hash', 'No channel yet',
+            manages() ? 'Make one for a part of the work, with the people it needs.' : 'A manager of the room makes them.',
+            manages() && R.room.state !== 'closed' ? [btn('btn btn-primary btn-sm', 'New channel', newChannel)] : []);
+        if (turns) {
+            if (window.Chat && window.Chat.unmountChannel) window.Chat.unmountChannel();
+            if (!wanted) rail.appendChild(none());
+            return;
+        }
+        if (wanted) await showChannel(main, wanted);
+        else main.appendChild(none());
+    }
+
+    // The room's channels, ``shown`` marked as the one open.
+    function channelList(shown) {
         const list = el('ul', 'rooms-channels');
         R.channels.forEach((c) => {
             const li = el('li');
@@ -571,17 +732,7 @@
             li.appendChild(b);
             list.appendChild(li);
         });
-        rail.appendChild(list);
-        const none = () => emptyState('hash', 'No channel yet',
-            manages() ? 'Make one for a part of the work, with the people it needs.' : 'A manager of the room makes them.',
-            manages() && R.room.state !== 'closed' ? [btn('btn btn-primary btn-sm', 'New channel', newChannel)] : []);
-        if (turns) {
-            if (window.Chat && window.Chat.unmountChannel) window.Chat.unmountChannel();
-            if (!wanted) rail.appendChild(none());
-            return;
-        }
-        if (wanted) await showChannel(main, wanted);
-        else main.appendChild(none());
+        return list;
     }
 
     async function openChannel(id) {
@@ -604,7 +755,8 @@
         back.appendChild(icon('chevron-left'));
         bar.appendChild(back);
         bar.appendChild(el('strong', 'rooms-channel-title', channel.title || 'Channel'));
-        bar.appendChild(el('span', 'text-secondary text-sm', `${(channel.members || []).length} people`));
+        bar.appendChild(el('span', 'rooms-channel-count text-secondary text-sm',
+            `${(channel.members || []).length} people`));
         const acts = el('div', 'rooms-actions');
         // Search: the conversation's own find bar, as in Chats.
         let view = null;
@@ -643,6 +795,7 @@
             frame.appendChild(el('p', 'text-secondary', 'Messages cannot be shown here.'));
             return;
         }
+        channel.closed = R.room.state === 'closed';
         view = await window.Chat.mountChannel(frame, channel);
         search.hidden = !view;
         if (!view) frame.appendChild(el('p', 'text-secondary', 'Messages cannot be shown to this account.'));

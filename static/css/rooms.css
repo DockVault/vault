@@ -29,6 +29,13 @@ button.rooms-card:focus-visible { outline: 2px solid var(--brand-secondary); out
 .rooms-card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .rooms-card-name { font-weight: 600; overflow-wrap: anywhere; }
 .rooms-card-meta { line-height: 1.4; overflow-wrap: anywhere; }
+/* What just happened to a room, on the page it was open on. */
+.rooms-said {
+    margin: 0 0 var(--space-md, 16px); padding: 10px 14px; border-radius: 8px;
+    background: var(--surface-2); color: var(--text-primary);
+}
+.rooms-list > .rooms-empty { grid-column: 1 / -1; }
+
 .rooms-note { font-size: 0.85em; color: var(--text-secondary); }
 
 .rooms-chip {

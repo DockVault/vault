@@ -569,9 +569,10 @@ def notice(kind: str, *, conversation_id: str, call_id: Optional[str], room: boo
            brand: str, video: bool = False, ended: bool = False, device_id=None) -> dict:
     """The notice the service worker shows (static/js/download-sw.js): its title, its words, the tag that replaces
     an earlier notice of the same conversation or call, and the address it opens. A secure room's names nothing and
-    opens the front page; so does one to a device whose sign-in has ended (``ended``; the device is ``device_id``),
-    where the vault asks to sign in. Such a device is told no conversation and no call either: a call's notices carry
-    a tag of that device and that call (ended_call_tag; a missed call still replaces its ring, an answer elsewhere
+    opens the Rooms page. One to a device whose sign-in has ended (``ended``; the device is ``device_id``) names
+    nothing either and opens the front page, where the vault asks to sign in. Such a device is told no conversation
+    and no call either: a call's notices carry a tag of that device and that call (ended_call_tag; a missed call still
+    replaces its ring, an answer elsewhere
     quietly too, and another call's notices replace neither), and every message's one tag, so its messages collapse
     into one "New message"."""
     title, body = wording(kind, room=room, group=group, name=name, brand=brand, video=video, ended=ended)
@@ -585,7 +586,7 @@ def notice(kind: str, *, conversation_id: str, call_id: Optional[str], room: boo
         url = "/"
     elif room:
         tag = "room-call" if kind in (MISSED, GROUP_MISSED) else "room-message"
-        url = "/"
+        url = "/#rooms"
     else:
         tag = f"call-{call_id}" if kind in CALL_NOTICE_KINDS and call_id else f"chat-{conversation_id}"
         url = f"/#chat={conversation_id}"

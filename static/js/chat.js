@@ -456,16 +456,28 @@
             return;
         }
         if (kind === 'members') {
+            const known = conv(id);
             try {
                 const out = await api(`/chat/conversations/${encodeURIComponent(id)}`);
                 putConversation(out.conversation);
+                if (!known && !mine) tellGroup(out.conversation, 'You were added to');
                 const t = S.threads.get(id);
                 if (t && t.loaded) await loadThread(id, { after: lastSeq(id) }).catch(() => {});
             } catch (e) {
-                if (e && e.status === 404) forget(id);
+                if (e && e.status === 404) {
+                    forget(id);
+                    if (known && !mine && !inRoom) tellGroup(known, 'You are no longer in');
+                }
             }
             if (!inRoom) refreshListSoon();
         }
+    }
+
+    // Someone put this person into a group or took them out of it: one line, without a sound.
+    function tellGroup(c, words) {
+        if (!window.Live || c.kind !== 'group' || c.room_id || visibleIn(c.id)) return;
+        window.Live.news({ key: `group:${c.id}`, title: 'Chats', text: `${words} ${c.title || 'a group'}`,
+                           open: () => { if (conv(c.id)) want(c.id); navigateToSection('chats'); } });
     }
 
     // Shown in front of the person (static/js/live.js, inFront).
@@ -851,8 +863,11 @@
             // A group call's bar (static/js/group_calls.js): start one, or join the one going on.
             this.groupBar = el('div', 'group-call-bar');
             this.groupBar.hidden = true;
+            // In the composer's place in a room that is closed.
+            this.closedLine = el('p', 'chat-closed', 'This room was closed.');
+            this.closedLine.hidden = true;
             r.append(this.empty, this.findBar, this.groupBar, this.scroller, this.jump, this.typingLine, this.composer,
-                this.announcer);
+                this.closedLine, this.announcer);
             this.scroller.addEventListener('scroll', () => {
                 const s = this.scroller;
                 this.stuckToBottom = s.scrollHeight - s.scrollTop - s.clientHeight < 48;
@@ -1062,7 +1077,9 @@
             const has = !!this.id;
             this.empty.hidden = has;
             this.scroller.hidden = !has;
-            this.composer.hidden = !has;
+            const closed = has && !!(conv(this.id) || {}).closed;
+            this.composer.hidden = !has || closed;
+            this.closedLine.hidden = !closed;
             this.typingLine.hidden = !has;
             this.root.classList.toggle('is-empty', !has);
             if (window.GroupCalls) window.GroupCalls.attach(this.groupBar, this.id);

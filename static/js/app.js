@@ -2308,7 +2308,7 @@ function _dropAHashThisPageDidNotWrite() {
             try { history.replaceState(dvHistoryState(st), '', location.href); } catch (_) {}
             // A conversation's link followed or pasted into this signed-in tab opens it now (at sign-in and on a
             // reload the link is read where the page starts). A step back or forward never reopens one.
-            if (/^#chat=/i.test(location.hash)) openChatFromHash();
+            if (/^#(chat=|rooms$)/i.test(location.hash)) openChatFromHash() || openRoomsFromHash();
             return;
         }
         _hashForSignIn = location.hash;
@@ -2438,7 +2438,7 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
 
         // A copied link to an Activity search, opened before signing in, opens it now; a link to Your
         // account opens that dialog. Only a link this page was loaded with (_hashForSignIn).
-        openActivityFromHash() || openAccountFromHash() || openChatFromHash();
+        openActivityFromHash() || openAccountFromHash() || openChatFromHash() || openRoomsFromHash();
 
         // Prompt a keyless user who's been invited to a ZK vault to set up a key.
         zkMaybePromptPendingInvites();
@@ -11707,7 +11707,7 @@ let notifSeen = new Set();  // the ids of the last answer
 // tokens, and we only ever navigate to a KNOWN sidebar section — never inject an arbitrary href.
 const _NOTIF_TARGET_SECTION = {
     '#chats': 'chats', '#shared': 'shared', '#temp-creds': 'temp-creds', '#vaults': 'vaults', '#notes': 'notes',
-    '#users': 'users', '#uploadlinks': 'uploadlinks', '#settings': 'settings',
+    '#users': 'users', '#uploadlinks': 'uploadlinks', '#settings': 'settings', '#rooms': 'rooms',
 };
 // (the expiry reminders use these targets too: #shared, #vaults, #notes, #uploadlinks; the administrators'
 // notices about settings and single sign-on providers use #settings)
@@ -11862,7 +11862,7 @@ async function refreshNotifUnread() {
 // Something given to me, and an approval that waits for me, come with the sound; every other notice without it.
 // ``true``, or the one title of its kind that is such an approval.
 const _NOTIF_SOUNDS = {
-    share_received: true, note_received: true, vault_access_granted: true, contact_request: true,
+    share_received: true, note_received: true, vault_access_granted: true, room_role: true, contact_request: true,
     credential_change_approval_needed: true, sso_admin_request: 'An administrator request is waiting',
     compliance_case: 'A case waits for approval',
 };
@@ -21546,6 +21546,17 @@ function openChatFromHash() {
     return true;
 }
 
+// The address of a notice about a secure room (#rooms): the Rooms page, for the person signed in with their own
+// account. It names no room. Returns true if it opened the page.
+function openRoomsFromHash() {
+    if (location.hash !== '#rooms') return false;
+    try { history.replaceState(null, '', location.pathname + location.search); } catch (_) {}
+    const temporary = isScopedTemp || !!(sessionAccess && sessionAccess.is_temp_session);
+    if (!currentUser || temporary || !window.Rooms) return false;
+    navigateToSection('rooms');
+    return true;
+}
+
 // A link to "Your account" (#profile, sent by email about the account's SSH keys) opens that dialog once
 // the person is signed in with their own account. The hash never reaches the server, and it is dropped
 // either way so the dialog does not open again on the next load.
@@ -28388,7 +28399,9 @@ async function enterAuthedSession() {
 
     // Restore the section/vault/folder the user was on before a refresh.
     let restored = false;
-    try { restored = openActivityFromHash() || openChatFromHash() || await restoreLastView(); } catch (e) { console.error('Restore failed:', e); }
+    try {
+        restored = openActivityFromHash() || openChatFromHash() || openRoomsFromHash() || await restoreLastView();
+    } catch (e) { console.error('Restore failed:', e); }
     if (!restored) loadDashboardStats();
 
     // Load the notification bell after a refresh too.

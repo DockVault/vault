@@ -172,7 +172,7 @@ self.addEventListener('fetch', event => {
 const NOTICE_ICON = '/static/assets/logo-small.png';
 const NOTICE_KINDS = new Set(['message', 'ring', 'missed', 'group_started', 'group_missed', 'answered', 'declined']);
 const NOTICE_TAG = /^(?:(?:chat|call)-[0-9a-f-]{36}|room-(?:message|call)|ended-chat|ended-call-[0-9a-f]{16})$/;
-const NOTICE_URL = /^\/(?:#chat=[0-9a-f-]{36})?$/;
+const NOTICE_URL = /^\/(?:#chat=[0-9a-f-]{36}|#rooms)?$/;
 
 function noticeText(value, most) {
     if (typeof value !== 'string') return '';

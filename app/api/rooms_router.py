@@ -59,17 +59,20 @@ def _audit(db, request, user, action: str, *, resource_id=None, details=None) ->
         pass
 
 
-def _nudge_room(db, room_id, also=(), *, closing=False) -> None:
-    """Tell everyone in the room (and ``also``: someone who just left it) that its people changed, through its
-    General channel, so open pages read the room again. People from outside are told of a room that is not open
-    only as it closes (``closing``): their pages then let it go. Best-effort."""
+def _nudge_room(db, room_id, also=(), *, closing=False, actor=None, second_factor=None) -> None:
+    """Tell everyone in the room (and ``also``: someone who just left it) that the room or its people changed, through
+    its General channel, so open pages read the room again. People from outside are told of a room that is not open
+    only as it closes (``closing``): their pages then let it go. ``actor``, the id of who did it, lets their own pages
+    keep quiet about it; never given when someone was taken out. ``second_factor``: whether only sessions with one are
+    told, when that is not the room's rule as it stands now. Best-effort."""
     from app.core import chat
     try:
         general = rooms._general(db, rooms._uuid(room_id))
         if general is None:
             return
         people = {str(i) for i in chat.member_ids(db, general.id)} | {str(i) for i in also}
-        chat.nudge(sorted(people), general.id, "members", seq=general.last_seq, db=db, tell_outside=closing)
+        chat.nudge(sorted(people), general.id, "members", seq=general.last_seq, db=db, tell_outside=closing,
+                   actor=actor, second_factor=second_factor)
     except Exception:  # noqa: BLE001 -- the pages catch up by themselves
         pass
 
@@ -83,6 +86,24 @@ def _nudge_channel(db, conv_id, actor, also=()) -> None:
         chat.nudge(sorted(people), conv_id, "members", seq=conv.last_seq if conv else None, actor=actor.id, db=db)
     except Exception:  # noqa: BLE001 -- the pages catch up by themselves
         pass
+
+
+NEW_ROLE = "room_role"
+
+
+def _tell_of_role(user_id, role: str, before: Optional[str], by) -> None:
+    """Tell ``user_id``, in the app, that they are now an admin or a manager of a room: not when they were already
+    (``before``) or made it so themselves (``by``). The room is not named: its name is sealed at rest, a notice is not.
+    After the commit; best-effort."""
+    words = {rooms.ADMIN: "an admin", rooms.MANAGER: "a manager"}.get(role)
+    if words is None or role == before or str(user_id) == str(by.id):
+        return
+    try:
+        from app.api.api_server import _notify_users
+        _notify_users([str(user_id)], NEW_ROLE, title=f"You are now {words} of a secure room",
+                      body="Open Rooms to see which.", target="#rooms")
+    except Exception as exc:  # noqa: BLE001 -- the role stands; the room itself shows it
+        print(f"Warning: a new role in a room was not told ({type(exc).__name__})")
 
 
 def _view(db, user, room_id) -> dict:
@@ -155,6 +176,7 @@ def create_room(body: NewRoom, request: Request, current_user: User = Depends(ge
     except rooms.RoomError as exc:
         _raise(exc)
     _audit(db, request, current_user, "room_created", resource_id=room.id)
+    _nudge_room(db, room.id, actor=current_user.id)
     return _view(db, current_user, room.id)
 
 
@@ -207,6 +229,7 @@ def hand_over_room(room_id: str, body: HandOver, request: Request, current_user:
     except rooms.RoomError as exc:
         _raise(exc)
     _nudge_room(db, room.id)
+    _tell_of_role(target.id, rooms.ADMIN, before, current_user)
     _tell_administrators_of_hand_over(db, current_user, target)
     return {"id": str(room.id), "admin": {"id": str(target.id), "username": target.username}}
 
@@ -267,6 +290,7 @@ def change_room(room_id: str, body: RoomChange, request: Request, current_user: 
             room = rooms.set_guest_maximum(db, current_user, room_id, maximum)
             _audit(db, request, current_user, "room_guest_maximum_changed", resource_id=room.id,
                    details={"maximum": maximum})
+        _nudge_room(db, room_id)
         return _view(db, current_user, room_id)
     except rooms.RoomError as exc:
         _raise(exc)
@@ -309,6 +333,7 @@ def change_life(room_id: str, body: RoomLife, request: Request, current_user: Us
         if "retention_days" in changes:
             details["retention_days"] = room.retention_days
         _audit(db, request, current_user, "room_life_changed", resource_id=room.id, details=details)
+        _nudge_room(db, room.id)
         return _view(db, current_user, room_id)
     except rooms.RoomError as exc:
         _raise(exc)
@@ -339,10 +364,11 @@ def delete_room(room_id: str, request: Request, current_user: User = Depends(get
     _charge(current_user, rooms.CHANGE_LIMIT)
     try:
         rid = rooms._uuid(room_id)
-        rooms.delete_room(db, current_user, rid)
+        gone = rooms.delete_room(db, current_user, rid)
     except rooms.RoomError as exc:
         _raise(exc)
     _audit(db, request, current_user, "room_deleted", resource_id=rid)
+    rooms.tell_erased(gone)
     return {"deleted": True}
 
 
@@ -389,7 +415,8 @@ def add_member(room_id: str, body: NewMember, request: Request, current_user: Us
             contacts.held_no_sooner(started)
     _audit(db, request, current_user, "room_member_added", resource_id=member.room_id,
            details={"target_user_id": str(member.user_id), "role": member.room_role, "external": member.side is not None})
-    _nudge_room(db, room_id)
+    _nudge_room(db, room_id, actor=current_user.id)
+    _tell_of_role(member.user_id, member.room_role, None, current_user)
     return {"members": rooms.members(db, current_user, room_id)}
 
 
@@ -439,6 +466,7 @@ def change_member(room_id: str, user_id: str, body: MemberChange, request: Reque
                     "overseer": bool(member.overseer),
                     "invitations_withdrawn": getattr(member, "invitations_withdrawn", 0)})
     _nudge_room(db, room_id)
+    _tell_of_role(member.user_id, member.room_role, before[0], current_user)
     # A role that no longer opens a channel ends their place in its group call now, not at the next look.
     from app.api import chat_router
     chat_router.group_calls_member_gone(db, member.user_id, room_id=member.room_id, request=request)
@@ -753,6 +781,8 @@ def set_second_factor(room_id: str, body: SecondFactorRule, request: Request,
         _raise(exc)
     _audit(db, request, current_user, "room_second_factor_changed", resource_id=room.id,
            details={"required": bool(body.required), "without_factor": without})
+    # Sessions without a second factor too: a new rule turns them away, and their pages must let the room go.
+    _nudge_room(db, room.id, second_factor=False)
     return {"required": bool(room.require_second_factor), "without_factor": without}
 
 
@@ -937,6 +967,7 @@ def accept_invitation(body: InvitationAccount, request: Request, db: Session = D
     taken_from = user.taken_from
     _audit_public(db, request, "room_invitation_accepted", room_id,
                   {"new_account": True, **({"address_taken_from": str(taken_from)} if taken_from else {})}, user=user)
+    _nudge_room(db, room_id, actor=user.id)
     if taken_from:
         _tell_the_sign_up(db, taken_from)
     return answer
@@ -974,5 +1005,6 @@ def join_with_invitation(body: InvitationCode, request: Request, current_user: U
         _raise(exc)
     _audit(db, request, current_user, "room_invitation_accepted", resource_id=room.id,
            details={"new_account": False})
+    _nudge_room(db, room.id, actor=current_user.id)
     return {"room_id": str(room.id)}
 

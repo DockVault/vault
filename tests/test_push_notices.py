@@ -323,9 +323,9 @@ def test_a_secure_rooms_notice_names_nothing_and_its_calls_ring_nobody(push):
     _deliver(w, pn.Job(pn.GROUP_MISSED, str(w.gid), str(w.ada), (str(w.bob),), call_id=str(uuid.uuid4())))
     assert _to(w, bob) == [
         {"v": 1, "kind": "message", "title": BRAND, "body": "New message in a secure room", "tag": "room-message",
-         "url": "/", "ring": False},
+         "url": "/#rooms", "ring": False},
         {"v": 1, "kind": "group_missed", "title": BRAND, "body": "Missed call in a secure room", "tag": "room-call",
-         "url": "/", "ring": False},
+         "url": "/#rooms", "ring": False},
     ]
     assert str(w.gid) not in _said(w) and "ada" not in _words_said(w)
 

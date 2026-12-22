@@ -488,6 +488,10 @@ button.chat-head-sub:focus-visible { outline: none; box-shadow: var(--focus-ring
     transition: border-color 140ms ease, box-shadow 140ms ease;
 }
 .chat-composer-row:focus-within { border-color: color-mix(in srgb, var(--brand-secondary) 55%, transparent); box-shadow: 0 0 0 3px var(--brand-glow); }
+.chat-closed {
+    margin: 0; padding: 12px 16px; text-align: center; color: var(--text-secondary);
+    border-top: 1px solid var(--chat-line);
+}
 .chat-composer.is-closed .chat-composer-row { background: var(--chat-hover); box-shadow: none; }
 .chat-input, .chat-input:focus, .chat-input:focus-visible { border: 0; outline: none; box-shadow: none; background: transparent; }
 .chat-input {

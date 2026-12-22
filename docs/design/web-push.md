@@ -44,7 +44,7 @@ Microsoft's for Edge on Windows).
     each replaces the one before it (one tag per conversation). The minute (and a group call's five minutes) counts
     only once a notice was sent to one of the person's devices: when every push service failed, the next is told.
   - A secure room: "New message in a secure room" / "Missed call in a secure room", titled with the vault's name; no
-    room, channel or person is named, and it opens the vault's front page. A room's incoming calls are not pushed.
+    room, channel or person is named, and it opens the vault's Secure rooms page. A room's incoming calls are not pushed.
   - "Hide names": the title is the vault's name instead of the person's.
   - Clicking a notice focuses a tab of the vault (or opens one) on the conversation.
 - **"In front of the person."** Messages and incoming calls are not pushed while a page of the vault is visible and

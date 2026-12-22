@@ -2764,6 +2764,124 @@ def test_people_from_outside_hear_nothing_of_a_room_that_is_not_open(deal, monke
     assert chat._from_this_vault(Down(), [w.ada, w.eve]) == []
 
 
+def _quiet_routes(monkeypatch):
+    """The rooms' routes called as functions: no rate, audit row, session or address to look up."""
+    from types import SimpleNamespace
+    from app.api import chat_router, rooms_router
+    for name in ("_charge", "_audit"):
+        monkeypatch.setattr(rooms_router, name, lambda *a, **k: None)
+    monkeypatch.setattr(rooms_router, "_view", lambda *a, **k: {})
+    monkeypatch.setattr(chat_router, "group_calls_member_gone", lambda *a, **k: None)
+    return rooms_router, SimpleNamespace(headers={}, state=SimpleNamespace(), cookies={}, client=None)
+
+
+def test_every_change_of_a_room_reaches_the_open_pages_of_its_people(deal, monkeypatch):
+    """A new name, a guest maximum, a life, a second factor asked for, someone coming in with an invitation, a close
+    by its date, a deletion and an erasure by its retention are told to the people in the room, by ids only: those from
+    outside hear of the close by date, as they do of one by hand, and nothing after it. A second factor turned on is
+    told also to sign-ins without one, whose pages must let the room go. Mutations: each telling left out; the second
+    factor told only to sign-ins with one; the erased room's people read after it is gone: caught."""
+    w = deal
+    routes, request = _quiet_routes(monkeypatch)
+    sent = _frames(monkeypatch)
+    everyone, inside = {str(w.ada), str(w.bob), str(w.eve)}, {str(w.ada), str(w.bob)}
+
+    def after(act):
+        del sent[:]
+        with w.factory() as db:
+            act(db, _signed(db, w.ada))
+        assert all("Deal" not in str(f) and "Renamed" not in str(f) for f in sent)
+        assert {f["event"]["room_id"] for f in sent} <= {str(w.rid)}
+        return _members_told(sent, w.general)
+    assert after(lambda db, me: routes.change_room(str(w.rid), routes.RoomChange(name="Renamed"), request,
+                                                   current_user=me, db=db)) == everyone
+    assert after(lambda db, me: routes.change_life(str(w.rid), routes.RoomLife(retention_days=10), request,
+                                                   current_user=me, db=db)) == everyone
+    assert after(lambda db, me: routes.set_second_factor(str(w.rid), routes.SecondFactorRule(required=True), request,
+                                                         current_user=me, db=db)) == everyone
+    assert any(_reach(sent, w.bob)[0])
+    with w.factory() as db:
+        R.set_second_factor(db, _signed(db, w.ada), w.rid, False)
+        R.set_life(db, _me(db, w.ada), w.rid, closes_at=datetime.utcnow() + timedelta(hours=1))
+    del sent[:]
+    assert R.close_due(_pass(w)).cleared == 0 and sent == []
+    assert R.close_due(_pass(w, datetime.utcnow() + timedelta(hours=2))).cleared == 1
+    assert _members_told(sent, w.general) == everyone
+    del sent[:]
+    assert R.erase_due(_pass(w, datetime.utcnow() + timedelta(days=30))).deleted == 1
+    assert _members_told(sent, w.general) == inside and {f["event"]["room_id"] for f in sent} == {str(w.rid)}
+    second = _room(w, name="Second")
+    _add(w, second, w.ada, w.bob)
+    _close(w, second)
+    with w.factory() as db:
+        general = R._general(db, second).id
+        del sent[:]
+        routes.delete_room(str(second), request, current_user=_signed(db, w.ada), db=db)
+    assert _members_told(sent, general) == inside
+
+
+def test_who_joins_with_an_invitation_is_told_to_the_room_as_their_own_doing(deal, monkeypatch):
+    """The people of the room hear of whoever comes in, and the joiner's own pages can tell it was they themselves.
+    Mutations: the joining not told; told without who did it: caught."""
+    w = deal
+    routes, request = _quiet_routes(monkeypatch)
+    _, token = _invite(w, w.rid, w.ada, "nina@acme.example")
+    nina = _person(w, "nina", role=m.RoleEnum.EXTERNAL, email="nina@acme.example")
+    code = _code(w, token)
+    monkeypatch.setattr(routes, "_public_charge", lambda *a, **k: None)
+    sent = _frames(monkeypatch)
+    with w.factory() as db:
+        routes.join_with_invitation(routes.InvitationCode(token=token, code=code), request, _signed(db, nina), db)
+    assert _members_told(sent, w.general) == {str(w.ada), str(w.bob), str(w.eve), str(nina)}
+    assert {f["event"]["actor_id"] for f in sent} == {str(nina)}
+
+
+def test_a_new_admin_or_manager_is_told_in_the_bell_without_the_rooms_name(deal, monkeypatch):
+    """Someone made admin or manager of a room (a role changed, a hand-over, added as a manager) gets one notice that
+    opens Rooms and names nothing of it. Nobody is told of the role they had, of being a member, or of what they did
+    themselves. Mutations: the notice left out of each route; given for the same role; given to the doer: caught."""
+    import importlib
+    api = importlib.import_module("app.api.api_server")
+    w = deal
+    routes, request = _quiet_routes(monkeypatch)
+    _frames(monkeypatch)
+    told = []
+    monkeypatch.setattr(api, "_notify_users", lambda ids, kind, **kw: told.append((ids, kind, kw)))
+
+    def change(who, **body):
+        del told[:]
+        with w.factory() as db:
+            routes.change_member(str(w.rid), str(who), routes.MemberChange(**body), request,
+                                 current_user=_signed(db, w.ada), db=db)
+        return [(ids, kind, kw["title"], kw["target"]) for ids, kind, kw in told]
+    assert change(w.bob, role=R.MANAGER) == [
+        ([str(w.bob)], "room_role", "You are now a manager of a secure room", "#rooms")]
+    assert change(w.bob, role=R.MANAGER, overseer=True) == []                   # the role they had
+    assert change(w.bob, role=R.ADMIN) == [
+        ([str(w.bob)], "room_role", "You are now an admin of a secure room", "#rooms")]
+    assert "Deal" not in str(told)
+    with w.factory() as db:
+        del told[:]
+        routes._tell_of_role(w.ada, R.ADMIN, None, _me(db, w.ada))              # their own doing
+    assert told == []
+    assert change(w.bob, role=R.MEMBER) == []
+    cara = _person(w, "cara2")
+    with w.factory() as db:
+        routes.add_member(str(w.rid), routes.NewMember(user_id=str(cara), role=R.MANAGER), request,
+                          current_user=_signed(db, w.ada), db=db)
+    assert [(ids, kw["title"]) for ids, _, kw in told] == [([str(cara)], "You are now a manager of a secure room")]
+    del told[:]
+    sam = _person(w, "samson", role=m.RoleEnum.ADMIN)
+    monkeypatch.setattr(routes, "_hand_over_step_up", lambda *a, **k: None)
+    _aged(w, w.bob)
+    monkeypatch.setattr(api, "get_client_ip", lambda request: "192.0.2.1")
+    with w.factory() as db:
+        routes.hand_over_room(str(w.rid), routes.HandOver(user_id=str(w.bob)), request,
+                              current_user=_signed(db, sam), db=db)
+    assert ([str(w.bob)], "room_role", "You are now an admin of a secure room") in [
+        (ids, kind, kw["title"]) for ids, kind, kw in told]
+
+
 def test_a_frame_about_a_rooms_channel_says_which_room_and_nothing_more(deal, monkeypatch):
     """With the caller's database or a session of its own, and for a channel already deleted, whose row says nothing
     any more. A frame about a chat outside rooms names no room. Mutations: the id not read, not passed by the
@@ -4796,7 +4914,7 @@ def test_the_other_administrators_are_told_when_a_room_is_handed_over(place, mon
         call(w.eve)
     assert told == []
     call(w.bob)
-    ((ids, ntype, title, body, committed, kw),) = told
+    ((ids, ntype, title, body, committed, kw),) = [t for t in told if t[1] != routes.NEW_ROLE]      # bob's own beside
     assert ids == [str(zed)] and ntype == routes.HANDED_OVER and committed and kw == {}
     assert title == "A secure room was handed over"
     assert body.startswith("sam handed a secure room over to bob, who is now one of its admins")

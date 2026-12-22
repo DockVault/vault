@@ -2577,21 +2577,44 @@ def _erase(db, room, actor) -> list:
     return ids
 
 
-def delete_room(db, me, room_id) -> None:
-    """Erase a closed room now (its admins), whatever its retention says. A legal hold refuses."""
+def _to_tell(db, room) -> dict:
+    """Whom an erased room's open pages are told by, read before it is erased (tell_erased): the vault's own people in
+    it, its General channel and whether it asks for a second factor. Nobody from outside: a closed room is closed to
+    them, and they were told when it closed."""
+    from app.core import chat
+    general = _general(db, room.id)
+    if general is None:
+        return {}
+    return {"people": [str(i) for i in chat._from_this_vault(db, chat.member_ids(db, general.id))],
+            "general": str(general.id), "room": str(room.id), "second_factor": bool(room.require_second_factor)}
+
+
+def tell_erased(gone: dict) -> None:
+    """The people of ``gone`` (_to_tell) read their rooms again. After the commit; best-effort."""
+    from app.core import chat
+    if gone:
+        chat.nudge(gone["people"], gone["general"], "members", second_factor=gone["second_factor"],
+                   room_id=gone["room"])
+
+
+def delete_room(db, me, room_id) -> dict:
+    """Erase a closed room now (its admins), whatever its retention says. A legal hold refuses. Returns what
+    tell_erased needs."""
     room, mine = _hold(db, me, room_id)
     _need_admin(mine, me)
     if room.state != CLOSED:
         raise RoomError(409, CLOSE_FIRST)
+    told = _to_tell(db, room)
     gone = _erase(db, room, me)
     db.commit()
     _remove_vault_dirs(db, gone)
+    return told
 
 
 def close_due(p):
     """The pruner's job: close the open rooms whose closing date has come, each in a transaction of its own under
-    its turn."""
-    from app.core import retention
+    its turn, and its people's open pages told."""
+    from app.core import chat, retention
     from app.core.models import Room
     done = retention.JobResult()
     with p.transaction() as db:
@@ -2608,9 +2631,14 @@ def close_due(p):
                 if room is None or room.state != ACTIVE or room.closes_at is None or room.closes_at > p.now:
                     continue
                 _close(db, room, None)
+                general = _general(db, rid)
+                told = (str(general.id), [str(i) for i in chat.member_ids(db, general.id)]) if general else None
                 one = retention.JobResult(cleared=1)
                 p.record(db, one, "rooms")
             done.cleared += 1                       # counted once its transaction committed
+            if told:
+                # Everyone in it, from outside too: their open pages let it go.
+                chat.nudge(told[1], told[0], "members", tell_outside=True)
         except Exception as exc:  # noqa: BLE001 - one room that fails keeps none of the others open
             _log().warning("a secure room was not closed this pass: %s", type(exc).__name__)
     return done
@@ -2637,11 +2665,13 @@ def erase_due(p):
                 room = db.get(Room, rid)
                 if room is None or room.state != CLOSED or (at := erasure_due_at(room)) is None or at > p.now:
                     continue
+                told = _to_tell(db, room)
                 gone = _erase(db, room, None)
                 closed_at = room.closed_at
                 one = retention.JobResult(deleted=1, oldest=closed_at, newest=closed_at)
                 p.record(db, one, "rooms")
             done.add(1, closed_at, closed_at)       # counted once its transaction committed
+            tell_erased(told)
         except RoomError:
             continue                    # held: kept, and asked again next pass
         except Exception as exc:  # noqa: BLE001 - one room that fails (a statement past the pass's time) blocks no other

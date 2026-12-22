@@ -522,6 +522,10 @@
     // ------------------------------------------------------------------ a click on a notice
 
     function opened(url) {
+        if (url === '/#rooms') {
+            if (me() && typeof navigateToSection === 'function') navigateToSection('rooms');
+            return;
+        }
         const m = String(url || '').match(CHAT_LINK);
         if (!m || !me()) return;
         try {

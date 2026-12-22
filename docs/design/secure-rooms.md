@@ -230,6 +230,23 @@ channel is gone.
 A channel never appears in the Chats list, and someone from outside sees no people search, presence or contacts:
 only the members of the room they are looking at.
 
+**What is new, while the page is open.** The app holds one connection for what happens meanwhile. A frame about a room
+says only that something changed, in which conversation and (to the vault's own people, and to someone from outside for
+a room they are in) in which room; the page then asks for what it may read, so a frame never carries a name or what was
+written.
+
+- **The number on Secure rooms** in the menu counts the messages the person has not read in the channels they are in
+  and have not muted, on any page of the app (`GET /rooms/unread`: a number for each room and channel, by id). Their
+  own messages and muted channels count nothing, and a room that asks for a second factor this sign-in did not use is
+  left out. A channel is read when it is in view with the vault's page in front, not when it is only open behind
+  another window.
+- **A line on the page** names the room and the channel of a message that is not in view, and opens it. Being added to
+  a room or a channel, and becoming one of its admins or managers, is told; what the person did themselves is not.
+- **The open list, room and channel follow** what others change: people, roles, channels, names, the closing date and
+  the room's end. What is being typed stays. A room or a channel the person is no longer in closes with a sentence, and
+  a closed room's channel shows "This room was closed." where the message was written.
+- After the connection was lost, the page asks once for everything that may have changed.
+
 ## 6. Files
 
 A room keeps its files in vaults of its own, which nobody owns (`vaults.room_id`, owner NULL): **room-wide vaults**
