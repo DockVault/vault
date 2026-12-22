@@ -559,7 +559,8 @@ def test_earlier_mail_settings_whose_password_does_not_open_are_not_imported(mon
     monkeypatch.setattr(settings_store, "global_settings", lambda db: {**stored, "smtp_password": _invalid()})
     assert email_send.seed_default_profile(_Db()) is False and added == []
     monkeypatch.setattr(settings_store, "global_settings", lambda db: {**stored, "smtp_password": "legacy-pw"})
-    assert email_send.seed_default_profile(_Db()) is True and added[0].smtp_password == "legacy-pw"
+    assert email_send.seed_default_profile(_Db()) is True and "legacy-pw" not in added[0].smtp_password
+    assert email_send.opened_relay_password(added[0].smtp_password, ROW) == {"smtp_password": "legacy-pw"}
 
 
 CANARY_ROW = "encryption_key_canary"

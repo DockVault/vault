@@ -132,6 +132,25 @@ def refused(before: Relay, after: Relay, *, password_stored: bool, password_kept
     return changes(before, after)
 
 
+# The refusal of a save of the general settings whose password is not text (400).
+PASSWORD_NOT_TEXT = "smtp_password must be text"
+
+
+def password_not_text(payload) -> bool:
+    """Whether a save of the general settings carries an SMTP password that is not text: a number, a list, or
+    characters no text can be written with. None counts as removing the stored one, as an empty text does."""
+    password = payload.get(PASSWORD) if isinstance(payload, Mapping) else None
+    if password is None:
+        return False
+    if not isinstance(password, str):
+        return True
+    try:
+        password.encode("utf-8")
+    except UnicodeEncodeError:
+        return True
+    return False
+
+
 def settings_change(stored: Mapping, payload) -> bool:
     """Whether a save of the general settings changes the mail relay they hold: a relay field whose value differs
     from the stored one, or any password at all. A whole-page save sends every field back as it is stored, which

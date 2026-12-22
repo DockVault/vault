@@ -79,17 +79,68 @@ _PASSWORD_UNAVAILABLE = ("The stored SMTP password cannot be opened: the encrypt
                          "available on this server (see the server log). Enter the password again.")
 
 
+def seal_relay_password(password: str) -> str:
+    """A mail relay password as it is stored, in a sending profile or with the earlier mail settings: sealed under the
+    deployment key, or empty for none. Every path that stores one goes through it or, for a sending profile's save,
+    through encrypt_secret itself (app/api/email_studio_router.py)."""
+    from app.core.security import encrypt_secret
+    return encrypt_secret(password)
+
+
+def _stored_readable(stored) -> bool:
+    """Whether a stored mail relay password is the password itself, as an earlier release left it on two paths. A value
+    sealed by this server is not, nor is one that only looks sealed because it was sealed under another key: sealing
+    that one again would make it look like a password that opens."""
+    from app.core.security import is_fernet_token, is_sealed_secret
+    return isinstance(stored, str) and bool(stored) and not is_sealed_secret(stored) and not is_fernet_token(stored)
+
+
+def seal_stored_relay_passwords(db: Session) -> int:
+    """Seal every mail relay password the database still holds as readable text; how many there were. Run at the start,
+    and nothing to do from the second one on. Up to 0.40.0 a password saved with the earlier mail settings
+    (PUT /settings), and the one imported from them into the first sending profile, were stored as typed. Every release
+    since 0.13.0 opens the sealed form, so going back needs nothing. Each row is read again under its lock, so a
+    password saved meanwhile is never overwritten."""
+    from app.core import settings_store
+    from app.core.models import EmailProfile
+    sealed = 0
+    if _stored_readable(settings_store.global_settings(db).get("smtp_password")):
+        cfg = settings_store.fresh_global_settings(db, lock=True)
+        if _stored_readable(cfg.get("smtp_password")):
+            cfg["smtp_password"] = seal_relay_password(cfg["smtp_password"])
+            settings_store.write(db, settings_store.GLOBAL, cfg)
+            sealed += 1
+        db.commit()
+    readable = [row_id for row_id, stored in db.query(EmailProfile.id, EmailProfile.smtp_password)
+                if _stored_readable(stored)]
+    for row_id in readable:
+        p = (db.query(EmailProfile).filter(EmailProfile.id == row_id)
+             .populate_existing().with_for_update().first())
+        if p is not None and _stored_readable(p.smtp_password):
+            p.smtp_password = seal_relay_password(p.smtp_password)
+            sealed += 1
+        db.commit()
+    return sealed
+
+
 def opened_relay_password(stored, row: str) -> dict:
     """The send configuration's password fields for a mail relay password stored in ``row`` (a profile's id, or
     the earlier mail settings' row, settings_store.GLOBAL): ``{"smtp_password": <opened>}``,
     or an empty password with the reason it was not opened under PASSWORD_REFUSED. decrypt_secret returns a
-    legacy plaintext value unchanged. A value whose encryption this server cannot run (its provider failed its
-    self-test) is not opened either: never used as the password, and never an unhandled error."""
+    legacy plaintext value unchanged, and so a value sealed under another key, which is not a password: that one is
+    refused here, never sent to the mail server as if it were. So is a stored value that is not text. A value whose
+    encryption this server cannot run (its provider failed its self-test) is not opened either: never used as the
+    password, and never an unhandled error."""
     from app.core.crypto_providers import ProviderError
     from app.core.security import (SealedSecretRefused, SealedSecretUnsupported, SecretPurpose,
-                                   decrypt_secret)
+                                   decrypt_secret, is_fernet_token)
+    if stored and not isinstance(stored, str):
+        return {"smtp_password": "", PASSWORD_REFUSED: _PASSWORD_INVALID}
     try:
-        return {"smtp_password": decrypt_secret(stored or "", SecretPurpose.MAIL_RELAY_PASSWORD, row=row)}
+        opened = decrypt_secret(stored or "", SecretPurpose.MAIL_RELAY_PASSWORD, row=row)
+        if opened and opened == stored and is_fernet_token(stored):
+            return {"smtp_password": "", PASSWORD_REFUSED: _PASSWORD_INVALID}
+        return {"smtp_password": opened}
     except SealedSecretUnsupported:
         return {"smtp_password": "", PASSWORD_REFUSED: _PASSWORD_UNSUPPORTED}
     except SealedSecretRefused:
@@ -152,14 +203,17 @@ def resolve_default_config(db: Session) -> Optional[dict]:
 
 
 def smtp_configured(db: Session) -> bool:
-    """True when system mail can send — i.e. resolve_default_config finds a usable config."""
-    return resolve_default_config(db) is not None
+    """True when system mail can send: resolve_default_config finds a config, and its stored password (if it has one)
+    opens on this server. One that does not is never used, so every send would be refused."""
+    cfg = resolve_default_config(db)
+    return cfg is not None and not cfg.get(PASSWORD_REFUSED)
 
 
 def seed_default_profile(db: Session) -> bool:
     """One-time import: if NO profiles exist yet and the legacy global SMTP config has a server + From
     address, copy it into a default EmailProfile so system mail and the new UI start from the config
-    the deployment already had. Idempotent — a no-op once any profile exists. Returns True if seeded."""
+    the deployment already had. The password is opened and sealed again for its new place, never stored as
+    readable text. Idempotent — a no-op once any profile exists. Returns True if seeded."""
     from app.core.models import EmailProfile
     if db.query(EmailProfile.id).first() is not None:
         return False
@@ -180,7 +234,7 @@ def seed_default_profile(db: Session) -> bool:
         smtp_server=legacy["smtp_server"].strip(),
         smtp_port=port,
         smtp_username=(legacy.get("smtp_username") or "").strip() or None,
-        smtp_password=legacy.get("smtp_password") or None,
+        smtp_password=seal_relay_password(legacy.get("smtp_password") or "") or None,
         from_email=legacy["from_email"].strip(),
         from_name=(legacy.get("from_name") or "").strip() or None,
         is_default=True,

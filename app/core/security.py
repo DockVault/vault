@@ -119,6 +119,19 @@ _SEALED_SECRET_MAX_CHARS = (len(f"{_SEALED_SECRET_LABEL}k{_SEALED_SECRET_MAX_KEY
                             + -(-4 * _SEALED_SECRET_MAX_BODY // 3))
 
 
+def is_fernet_token(value) -> bool:
+    """Whether ``value`` has the shape of what encrypt_secret writes, under whichever key: base64url of the version
+    byte 0x80, a time, an IV, whole AES blocks and a tag. It says nothing of whether this server can open it."""
+    if not isinstance(value, str) or not value.startswith("gA") or not value.isascii():
+        return False
+    try:
+        raw = base64.b64decode(value, altchars=b"-_", validate=True)
+    except ValueError:
+        return False
+    # 1 version + 8 time + 16 IV + at least one block of 16 + 32 tag
+    return raw[0] == 0x80 and len(raw) >= 73 and (len(raw) - 57) % 16 == 0
+
+
 def is_sealed_secret(value) -> bool:
     """Whether ``value`` is of the AES-256-GCM sealed-secret family: it begins with "dvss", ASCII digits and a
     colon. Such a value is read as that format to the end, and never as a Fernet token or as plaintext."""

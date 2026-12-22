@@ -340,8 +340,12 @@ def _store(db, **values):
 
 
 def _stored(db):
+    """The settings as stored, with the SMTP password opened (a save seals it: test_mail_password_sealed.py)."""
     db.expire_all()
-    return dict(db.get(SystemSetting, api._SETTINGS_KEY).value)
+    stored = dict(db.get(SystemSetting, api._SETTINGS_KEY).value)
+    if stored.get("smtp_password"):
+        stored["smtp_password"] = decrypt_secret(stored["smtp_password"], MAIL, row="global")
+    return stored
 
 
 def _save(db, admin, payload):

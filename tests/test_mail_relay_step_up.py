@@ -25,7 +25,7 @@ set_bare_api_env()
 
 from app.api import api_server as api  # noqa: E402
 from app.api import email_studio_router as studio  # noqa: E402
-from app.core import email_send, fixed_step_up, mail_relay, otp_service  # noqa: E402
+from app.core import email_send, fixed_step_up, mail_relay, otp_service, security  # noqa: E402
 from app.core import second_factor_actions as acts  # noqa: E402
 from app.core.models import (AuditLog, EmailProfile, OtpCode, RoleEnum, SecondFactorAction,  # noqa: E402
                              SecondFactorEnrollment, SecondFactorRecoveryCode, SystemSetting, User)
@@ -284,8 +284,13 @@ def _store(db, **values):
 
 
 def _stored(db):
+    """The settings as stored, with the SMTP password opened (a save seals it: test_mail_password_sealed.py)."""
     db.expire_all()
-    return dict(db.get(SystemSetting, api._SETTINGS_KEY).value)
+    stored = dict(db.get(SystemSetting, api._SETTINGS_KEY).value)
+    if stored.get("smtp_password"):
+        stored["smtp_password"] = security.decrypt_secret(
+            stored["smtp_password"], security.SecretPurpose.MAIL_RELAY_PASSWORD, row="global")
+    return stored
 
 
 def _save(db, admin, payload, receipt=None):

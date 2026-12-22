@@ -61,7 +61,9 @@ A mail profile's SMTP password.
   send.
 - Row: the profile's `email_profiles.id`; for the earlier mail settings, `global`, the key of their settings
   row.
-- Sealed by `create_profile` and `update_profile` in `app/api/email_studio_router.py`.
+- Sealed by `create_profile` and `update_profile` in `app/api/email_studio_router.py`, and by
+  `seal_relay_password` in `app/core/email_send.py`: for a save of the earlier mail settings, for their import into
+  the first mail profile, and, as the server starts, for a password that an earlier release stored as it was typed.
 - Opened by `opened_relay_password` in `app/core/email_send.py`, for `test_profile` and `_profile_cfg` in
   `app/api/email_studio_router.py`, `_profile_to_cfg` and `_legacy_cfg` in `app/core/email_send.py`, and
   `send_test_email` in `app/api/api_server.py`.
@@ -398,10 +400,13 @@ change:
   stamped before the first value is sealed, so an image older than the reader refuses to start on that data.
 - **The reader changes nothing stored.** Fernet tokens and legacy plaintext answer exactly as before. The one
   difference: a legacy plaintext value that begins with `dvss`, ASCII digits and a colon is refused instead of
-  used. Legacy plaintext is a mail relay password saved by a release before at-rest sealing, or copied as it
-  is when the earlier mail settings are imported into the first mail profile; saving the password again seals
-  it. It is the only purpose whose reader takes legacy plaintext (section 8); a value of any other purpose that
-  is neither of this format nor a Fernet token is refused.
+  used. Legacy plaintext is a mail relay password as an earlier release stored it: up to 0.40.0 a save of the
+  earlier mail settings kept it as typed, and their import into the first mail profile copied it as it was. The
+  server seals what it finds of it as it starts, so it is met only in a backup or a database from before that.
+  It is the only purpose whose reader takes legacy plaintext (section 8); a value of any other purpose that
+  is neither of this format nor a Fernet token is refused. A stored mail relay password with the shape of a
+  Fernet token that does not open under `ENCRYPTION_KEY` is no password either: `opened_relay_password` refuses
+  it, though `decrypt_secret` answers it as it stands.
 - **Fernet stays readable.** Suite `0x0811` keeps its reader for a purpose until that purpose's older readings
   are retired (section 11.1). Until then purpose binding does not stop a Fernet token moved between places
   (sections 1 and 5): the reader cannot tell a token sealed for its place from one copied there.

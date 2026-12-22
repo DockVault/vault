@@ -4836,10 +4836,17 @@ def _username_email_collision(db: Session):
 
 def _smtp_configured(db: Session) -> bool:
     """True when the deployment can send mail — the default sending profile (or, until a profile
-    exists, the legacy global SMTP config) has an SMTP server and a From address. Gates turning ON
-    email-change verification, which relies on emailing a one-time code."""
+    exists, the legacy global SMTP config) has an SMTP server and a From address, and its stored password
+    opens on this server. Gates turning ON email-change verification, which relies on emailing a one-time code."""
     from app.core import email_send
     return email_send.smtp_configured(db)
+
+
+def _smtp_set_up(db: Session) -> bool:
+    """Whether a mail server is set up at all, also when its stored password does not open here. Only the default of
+    "a code before an email address changes" asks this: a password that stopped opening must not turn that rule off."""
+    from app.core import email_send
+    return _smtp_configured(db) or email_send.resolve_default_config(db) is not None
 
 
 def _fire_action_email_bulk(db: Session, key: str, recipients, action_context=None) -> None:
@@ -4891,7 +4898,7 @@ def _fire_action_email(db: Session, key: str, *, email, username=None, action_co
 def _email_change_requires_verification(db: Session) -> bool:
     """Effective org policy: does a self-service email change require an emailed one-time code?"""
     from app.core.account_policy import effective_account_policy
-    return bool(effective_account_policy(settings_store.global_settings(db), mail_configured=_smtp_configured(db))[
+    return bool(effective_account_policy(settings_store.global_settings(db), mail_configured=_smtp_set_up(db))[
         "email_change_requires_verification"])
 
 
@@ -5389,12 +5396,12 @@ async def get_settings(
     # Under the deployment's self-signup ceiling, like every other reader; `signup_locked` tells the
     # tab to show the switch as unavailable rather than as an admin choice.
     from app.core.account_policy import apply_signup_ceiling, effective_account_policy, email_change_default
-    _mail_ready = _smtp_configured(db)
-    data.update(apply_signup_ceiling(effective_account_policy(stored, mail_configured=_mail_ready),
+    _mail_set_up = _smtp_set_up(db)
+    data.update(apply_signup_ceiling(effective_account_policy(stored, mail_configured=_mail_set_up),
                                      _signup_allowed()))
     # The default of email_change_requires_verification while nobody has set it (else null): a whole-page save that
     # sends both back unchanged leaves it unset.
-    data["email_change_verification_default"] = email_change_default(stored, _mail_ready)
+    data["email_change_verification_default"] = email_change_default(stored, _mail_set_up)
     data["signup_locked"] = not _signup_allowed()
     # Effective MFA policy (mode / required groups + users / allowed methods / email TTL / sftp policy),
     # defaults filled in, so the Accounts & Access -> Two-factor tab renders the real posture.
@@ -5412,9 +5419,9 @@ async def get_settings(
     from app.core import rate_limit_settings as _rl_settings_view
     data["rate_limit_settings"] = _rl_settings_view.describe_all(_blob)
     # Whether the deployment can send mail — the default sending profile (or the legacy global SMTP
-    # config) is usable. The Accounts tab gates email-change verification on this rather than on the
-    # now-removed inline SMTP fields.
-    data["smtp_configured"] = _mail_ready
+    # config) is usable, its stored password included. The Accounts tab gates email-change verification on
+    # this rather than on the now-removed inline SMTP fields.
+    data["smtp_configured"] = _smtp_configured(db)
     # Whether a public address is configured (ALLOWED_HOSTS): every emailed link is built on it, and with none
     # the self-service reset sends nothing (Settings says so beside its switch) and invitations are copied
     # rather than emailed.
@@ -5694,7 +5701,11 @@ async def update_settings(
 
     Gated by require_interactive_admin (NOT plain require_admin): a temporary credential —
     even one minted from an admin — must not rewrite the deployment's org policy
-    (zero_knowledge_enabled / force_zero_knowledge / standard_vault_allowed_groups)."""
+    (zero_knowledge_enabled / force_zero_knowledge / standard_vault_allowed_groups).
+
+    An SMTP password is stored sealed, as a sending profile's is, and one that is not text is refused (400)."""
+    if _mail_relay.password_not_text(payload):
+        raise HTTPException(status_code=400, detail=_mail_relay.PASSWORD_NOT_TEXT)
     # A settings write is step-up-gated, choosing exactly ONE action so a single X-Second-Factor
     # receipt always suffices:
     #  * an MFA-policy change requires the account.second_factor step-up ("changing OTP settings
@@ -5762,6 +5773,9 @@ async def update_settings(
         payload = zk_rules.settle_switches(payload, existing, _allowed_vault_types())
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    if payload.get(_mail_relay.PASSWORD):
+        from app.core import email_send as _email_send
+        payload = {**payload, _mail_relay.PASSWORD: _email_send.seal_relay_password(payload[_mail_relay.PASSWORD])}
     merged = {**existing, **(payload or {})}
     settings_store.write(db, _SETTINGS_KEY, merged)
     # Mirror the BRAND fields into the effective-branding override row
@@ -33729,6 +33743,20 @@ def _backfill_default_permissions():
         print(f"⚠ Permission backfill skipped: {e}")
 
 
+def _seal_stored_mail_passwords():
+    """Seal the mail server passwords an earlier release stored as typed (email_send.seal_stored_relay_passwords).
+    Nothing to do from the second start on."""
+    try:
+        from app.core.database import get_db_context
+        from app.core import email_send
+        with get_db_context() as db:
+            n = email_send.seal_stored_relay_passwords(db)
+        if n:
+            print(f"[OK] Sealed {n} mail server password(s) that an earlier release stored as readable text")
+    except Exception as e:  # noqa: BLE001 -- never stops the start; the next one tries again
+        print(f"⚠ Sealing the stored mail server password was skipped: {type(e).__name__}")
+
+
 def _seed_default_email_profile():
     """Import the legacy global SMTP config into a default sending profile on first boot after this
     feature lands (idempotent — a no-op once any profile exists), so system mail and the Email Studio
@@ -35590,6 +35618,7 @@ async def lifespan(app: FastAPI):
         _assert_client_task_boot_contract()  # fail boot if a client task has no browser handler
         if not _boot_done:
             _backfill_default_permissions()
+            _seal_stored_mail_passwords()       # before the import below, which reads the settings it seals
             _seed_default_email_profile()
             # Accounts, and invitations still waiting, that an older release let take a name the server writes into
             # the records for itself: every active administrator is told once (app/core/person_erase.py). They keep

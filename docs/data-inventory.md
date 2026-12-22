@@ -181,7 +181,8 @@ complete.
 are up, and both keep their one-time key only sealed with the deployment key, as
 `zk_key_proof_challenges` does.)
 Their only personal data is the id of the account that created, owns or was allocated an item, and
-`email_profiles` holds the sending address and SMTP login you configure. Tag policies can list
+`email_profiles` holds the sending address and SMTP login you configure, its password sealed under
+`ENCRYPTION_KEY` (**0.41.0**: in `system_settings` too, for the older SMTP settings). Tag policies can list
 account and group ids that may use a tag. `data_requirements` holds no personal data: each row
 says which version a change to the stored data needs, what the change was, and how to undo it.
 `compliance_case_counters` (new in 0.34.0) holds the last case number given in each year.
@@ -1256,6 +1257,15 @@ The web app's session in a cookie:
   and ends, and an id for it; nothing that signs in. A page that finds a token stored by an earlier release ends
   that session on the server and drops it. Nothing new is stored on the server: the session is the same row of
   `active_sessions`. Scripts and other API clients receive and send the token as before.
+
+The mail server's password:
+
+- `system_settings` and `email_profiles` (see [Other tables](#other-tables)): the password for the mail server is sealed under
+  `ENCRYPTION_KEY` wherever it is stored. Two places kept it as it was typed: a save of the older SMTP settings in the
+  general settings, and their one-time import into the first sending profile. The first start of 0.41.0 seals what is
+  stored that way, in both tables, and writes how many it sealed to the container's log, never the value. A backup made
+  before that still holds the password as it was typed: change it at the mail server if such a backup went where it
+  should not have.
 
 Notices about SSH keys:
 
