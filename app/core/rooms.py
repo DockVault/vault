@@ -613,7 +613,8 @@ def members(db, me, room_id) -> list:
     people from outside of other sides too: everyone in a room knows who else is in it. Addresses go to the room's
     admins and managers: a guest's (the room's list let it in) to those of the vault's own, and a manager from
     outside their own side's; an address of one of the vault's own only as a vault's member list would show it
-    (contacts.emails_shown: under exact_username or off, or with share_with_contacts_only, a contact's)."""
+    (contacts.emails_shown: under exact_username or off, or with share_with_contacts_only, a contact's; none while the
+    deployment shows addresses to administrators only)."""
     from app.core.models import RoomMember, User
     room, mine = find(db, me, room_id)
     outside_me = is_external(me)
@@ -729,7 +730,8 @@ def charges_lookup(db, me, room_id, text: str = "", *, by_name: bool = False) ->
 def people_to_add(db, me, room_id, text: str = "", *, limit: int = PEOPLE_LISTED) -> dict:
     """The vault's own people an admin or manager of the vault's own may add to the room, by what they typed, under
     the deployment's discovery rules and not the chat's: ``{"people": [{"id", "username"}], "discovery"}``. Under
-    prefix, the start of a username or address (MIN_PREFIX characters at least) of someone they would find; under
+    prefix, the start of a username or address (MIN_PREFIX characters at least; an address as
+    contacts.address_matches says) of someone they would find; under
     exact_username, the one account of that exact username they would find, then their contacts whose username starts
     with it; under off, their contacts whose username starts with it. With nothing typed, their contacts. Only people
     they may reach (contacts.reach_conditions), not already in the room, ordered by username; each may be added by
@@ -764,7 +766,7 @@ def people_to_add(db, me, room_id, text: str = "", *, limit: int = PEOPLE_LISTED
     else:
         rows = (db.query(User.id, User.username)
                 .filter(contacts.visible(me.id, pol, strangers=_strangers(db, me, scope)),
-                        or_(User.username.ilike(like, escape="\\"), User.email.ilike(like, escape="\\")), *base)
+                        or_(User.username.ilike(like, escape="\\"), contacts.address_matches(me, text)), *base)
                 .order_by(User.username).limit(limit).all())
     people = profile_photos.add_to(db, me, [{"id": str(uid), "username": name} for uid, name in rows])
     return {"people": people, "discovery": pol.discovery}

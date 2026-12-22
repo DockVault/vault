@@ -15805,7 +15805,9 @@ async def search_users(
     The deployment's ``directory_discovery`` (app/core/contacts.py) decides how people are found. ``prefix`` (the
     default) is the search above, except that each person's own "who may find me" holds: one who chose nobody is
     found by nobody, one who chose contacts by their contacts only, and a temporary credential finds nobody through
-    its owner's contacts. ``exact_username`` and ``off``: _search_exact_username."""
+    its owner's contacts. An address is matched by its beginning, and only when all of it is typed while the
+    deployment shows addresses to administrators only (contacts.address_matches). ``exact_username`` and ``off``:
+    _search_exact_username."""
     from app.api.ecc_router import _manages_any_vault
     from app.core.rate_limiter import rate_limiter as _rl
     from app.core.rate_limiter import RateLimiterUnavailable
@@ -15863,7 +15865,7 @@ async def search_users(
             return []  # an unparseable group filter matches nothing rather than sweeping the directory
     strangers = contacts.same_department(current_user.id) if scope == "same_department" else None
     query = db.query(User.id, User.username).filter(
-        or_(User.username.ilike(like, escape="\\"), User.email.ilike(like, escape="\\")),
+        or_(User.username.ilike(like, escape="\\"), contacts.address_matches(current_user, q)),
         # Active, not external, and found by the caller under each person's own choice. A temporary credential
         # finds nobody through its owner's contacts.
         contacts.visible(current_user.id, pol, strangers=strangers,
@@ -26380,6 +26382,7 @@ async def list_vault_permissions(
                     UserKeyPair.user_id.in_(member_ids)).all()
             }
 
+        # While the deployment shows addresses to administrators only, anybody else sees their own (emails_shown).
         # Under exact_username or off, or with share_with_contacts_only, the viewer sees the email addresses of their
         # own contacts only (and their own); the others by username (app/core/contacts.py, emails_shown). Under
         # directory_search_scope same_department, a member outside the viewer's departments shows theirs only to a

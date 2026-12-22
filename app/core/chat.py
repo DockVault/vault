@@ -283,8 +283,9 @@ def who_finds(db, user) -> Optional[str]:
 def search_people(db, me, text: str, limit: int = 20) -> list:
     """The people ``me`` may find to message, for the text typed: [{"id", "username", "contact"}]. Under ``directory``
     the deployment's discovery mode (prefix, exact username, off: contacts only); under ``contacts`` the caller's
-    contacts; under ``everyone`` the start of any active account's username or email. Each found person is also
-    one ``me`` may message."""
+    contacts; under ``everyone`` the start of any active account's username or email. An email address is matched as
+    contacts.address_matches says: only when all of it is typed, while the vault shows addresses to administrators
+    only. Each found person is also one ``me`` may message."""
     from sqlalchemy import or_
     from app.core import contacts
     from app.core.models import User
@@ -310,14 +311,13 @@ def search_people(db, me, text: str, limit: int = 20) -> list:
         # Anyone may be found by their username here; by an email address only someone whose address the member lists
         # would show (contacts.emails_shown): a contact, or under prefix discovery someone findable by anyone, and
         # everyone to an administrator. Otherwise the search would spell hidden addresses out, a prefix at a time.
-        if _acts_as_admin(me):
-            by_email = User.email.ilike(like, escape="\\")
-        else:
+        by_email = contacts.address_matches(me, text)
+        if not _acts_as_admin(me):
             from sqlalchemy import and_, func
             shown = contacts.contact_exists(me.id, User.id)
             if pol.discovery == contacts.PREFIX and not pol.contacts_only:
                 shown = or_(shown, func.coalesce(User.findable_by, pol.findable) == contacts.ANYONE)
-            by_email = and_(User.email.ilike(like, escape="\\"), shown)
+            by_email = and_(by_email, shown)
         conditions = [User.id != me.id, _active_internal(), or_(User.username.ilike(like, escape="\\"), by_email)]
         scope = None if _acts_as_admin(me) else _department_scope(db, me.id)
         if scope is not None:
@@ -336,7 +336,7 @@ def search_people(db, me, text: str, limit: int = 20) -> list:
                 return []
             found = (db.query(User.id, User.username)
                      .filter(User.id != me.id, contacts.visible(me.id, pol, strangers=strangers),
-                             or_(User.username.ilike(like, escape="\\"), User.email.ilike(like, escape="\\")))
+                             or_(User.username.ilike(like, escape="\\"), contacts.address_matches(me, text)))
                      .order_by(User.username).limit(limit).all())
     ids = [r[0] for r in found]
     allowed = may_message(db, me, ids)

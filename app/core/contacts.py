@@ -608,9 +608,27 @@ def bound_to_contacts(actor, pol: Policy) -> bool:
     return reachable_in_force(None, pol) == CONTACTS and not _acts_as_admin(actor)
 
 
+def addresses_shown() -> bool:
+    """Whether the deployment shows email addresses to people who are no administrators at all (people_see_email). One
+    that cannot be read counts as off."""
+    from app.core import person_card_settings
+    return person_card_settings.is_on(person_card_settings.EMAIL)
+
+
+def address_matches(viewer, text: str):
+    """The condition that an account's email address is what ``viewer`` typed: its beginning, or, while the deployment
+    shows addresses to administrators only (addresses_shown), all of it, in any case. Else a search would spell a
+    hidden address out, a letter at a time. An administrator acting with administrator power searches by the beginning
+    always. Which accounts are searched is the caller's."""
+    from app.core.models import User
+    whole = not _acts_as_admin(viewer) and not addresses_shown()
+    return User.email.ilike(escape_like(text) + ("" if whole else "%"), escape="\\")
+
+
 def emails_shown(db, viewer, member_ids, pol: Policy, *, scope: Optional[str] = None):
     """Whose email addresses a vault's member list shows ``viewer`` (ids as strings), or None for everyone's: to an
-    administrator acting with administrator power. Else ``viewer``'s own and their contacts' (a temporary credential
+    administrator acting with administrator power. While the deployment shows addresses to administrators only
+    (addresses_shown), ``viewer``'s own. Else ``viewer``'s own and their contacts' (a temporary credential
     has no contacts), and, under prefix with share_with_contacts_only off, every member whom anyone may find
     (findable_by in force anyone) and, under the directory_search_scope ``scope`` same_department, who shares a
     department with ``viewer``, as the search finds them: the others' are not found by an email address, under
@@ -623,7 +641,7 @@ def emails_shown(db, viewer, member_ids, pol: Policy, *, scope: Optional[str] = 
         return None
     shown = {str(viewer.id)}
     ids = _read_ids(member_ids)
-    if not ids:
+    if not ids or not addresses_shown():
         return shown
     if pol.discovery == PREFIX and not pol.contacts_only:
         found = [User.id.in_(ids), func.coalesce(User.findable_by, pol.findable) == ANYONE]
