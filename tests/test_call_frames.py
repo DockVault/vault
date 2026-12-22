@@ -853,6 +853,14 @@ def test_a_leave_told_before_the_first_secret_counts_from_when_it_was_told():
     assert late[2:] == [refused("left"), None, SET], "a secret that comes when its time is over is not taken at all"
 
 
+def test_a_leave_told_early_stays_known_when_the_keys_of_the_first_secret_cannot_be_made():
+    """Else the next secret from before that leave is taken, long after its time."""
+    steps = left(6), server(5, SECRET), wait(10000), server(5, SECOND), server(6, THIRD)
+    assert run(*steps, broken="keys fail once") == [OK, refused("failed"), True, refused("left"), SET]
+    assert run(left(6), server(5, SECRET), broken="keys fail once")[1] == refused("failed")
+    assert run(left(6), server(5, SECRET), server(5, SECOND), broken="keys fail once")[2] == SET, "within its time"
+
+
 def test_each_of_two_leaves_told_before_the_first_secret_counts():
     """The later word does not wipe out the earlier one, with its deadline, whichever has the higher number."""
     results = run(left(6), wait(9000), left(7), wait(1000), server(5, SECRET), server(6, SECRET))

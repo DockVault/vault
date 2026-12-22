@@ -569,12 +569,13 @@ const CallFrames = (() => {
 
             this.given.set(digest, place);
             if (!line) line = new Line({ kind, me, peer, call }, leaves);
-            this.leaves.delete(id);
             line.lists.set(number, list);
             const held = new Held(line, number, new Set(names));
             await held.open(secret);
             line.add(held, performance.now());
             this.lines.set(id, line);
+            // Not before the line is there: when its keys cannot be made, who left stays known for the next secret.
+            this.leaves.delete(id);
             this.sayPaused(id, line);
             // Not only when a frame asks: an old secret goes on time, also when nobody speaks.
             for (const older of line.held) {

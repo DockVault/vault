@@ -30,7 +30,8 @@
 //   {"do": "sframe", ...}                  one SFrame frame from a base key, sealed and opened
 //
 // "break" makes the platform wrong before the worker sees it: "encrypt throws", "encrypt fails once", "encrypt lies",
-// "decrypt accepts", "nothing else covered" (sealing and opening both leave out what the tag must also cover).
+// "decrypt accepts", "nothing else covered" (sealing and opening both leave out what the tag must also cover), "keys
+// fail once" (the first key cannot be made).
 
 const { webcrypto } = require('crypto');
 const realNow = performance.now.bind(performance);
@@ -87,7 +88,16 @@ function broken(how) {
         put('encrypt', (a, k, data) => real.encrypt(less(a), k, data));
         put('decrypt', (a, k, data) => real.decrypt(less(a), k, data));
     }
-    const known = ['encrypt throws', 'encrypt fails once', 'encrypt lies', 'decrypt accepts', 'nothing else covered'];
+    if (how === 'keys fail once') {
+        const derive = subtle.deriveBits.bind(subtle);
+        put('deriveBits', async (...all) => {
+            if (failed) return derive(...all);
+            failed = true;
+            throw new Error('no');
+        });
+    }
+    const known = ['encrypt throws', 'encrypt fails once', 'encrypt lies', 'decrypt accepts', 'nothing else covered',
+        'keys fail once'];
     if (!known.includes(how)) {
         throw new Error('unknown ' + how);
     }
