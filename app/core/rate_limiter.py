@@ -87,9 +87,9 @@ CALL_POST_ACTIONS = frozenset({"signal", "alive"})
 CALL_POST_KINDS = frozenset({"calls", "group-calls"})
 
 
-# Paths the general-API rate-limit middleware never counts (health check + API docs). Defined once
-# here so the middleware default and any test that reasons about it read the SAME list and cannot
-# drift apart.
+# Paths the general-API rate-limit middleware never counts a GET or HEAD of (health check + API docs): any other method
+# may carry a body, which is held in memory until it is whole. Defined once here so the middleware default and any test
+# that reasons about it read the SAME list and cannot drift apart.
 RATE_LIMIT_EXCLUDE_PATHS = ("/docs", "/openapi.json", "/redoc", "/health")
 
 
@@ -964,8 +964,10 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         from app.core.sign_in_lockout import source_of
         return f"ip:{source_of(client_ip(request))}"
     
-    def _should_rate_limit(self, path: str) -> bool:
-        """Check if path should be rate limited."""
+    def _should_rate_limit(self, method: str, path: str) -> bool:
+        """Check if a request should be rate limited."""
+        if method not in ("GET", "HEAD"):
+            return True
         # Exclude health checks and documentation
         for excluded in self.exclude_paths:
             if path.startswith(excluded):
@@ -977,7 +979,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         path = request.url.path
         
         # Skip rate limiting for excluded paths
-        if not self._should_rate_limit(path):
+        if not self._should_rate_limit(request.method, path):
             return await call_next(request)
         # A provider's logout is counted by its own route, for each provider and source (see above).
         if is_provider_logout_request(request.method, path):

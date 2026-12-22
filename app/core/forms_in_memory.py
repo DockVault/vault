@@ -88,8 +88,8 @@ IMAGE = Kind(2 * MiB, 10)
 # A body that is read whole and parsed: 9 MiB beside 1 MiB, 27 beside 5.7, 16 beside 7.4 that are refused.
 TEXT = Kind(4 * MiB, 5)
 BESIDE_THE_BODY = FILE.most
-# A text up to this is not counted: every route takes that much.
-UNCOUNTED_TEXT = 1 * MiB
+# A text up to this takes no place: what anyone may send (app/core/body_limit.py bounds those that are not whole yet).
+UNCOUNTED_TEXT = 64 * 1024
 # What stays free beside a large body: one hash, and 16 MiB for what asks nobody. With the hash alone, 4 files of 20 MB
 # and 25 people who signed in at once restarted a vault of 448 MiB that had grown to 344.
 BESIDE_LARGE = hash_slots.PER_HASH_BYTES + 16 * MiB

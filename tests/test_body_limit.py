@@ -8,6 +8,7 @@ knows the caller, and every route that streams one, is covered by an explicit ru
 is a live session is app.core.live_session's answer (tests/test_live_session.py); here a stand-in
 gives each answer in turn.
 """
+import asyncio
 import inspect
 import json
 from pathlib import Path
@@ -17,6 +18,7 @@ import pytest
 from _async_run import run_coroutine
 from _bare_api_env import set_bare_api_env
 from app.core import body_limit as bl
+from app.core import forms_in_memory as fm
 from app.core import live_session as ls
 
 pytestmark = pytest.mark.unit
@@ -615,6 +617,107 @@ def test_the_live_session_check_is_the_default_and_is_looked_up_when_used(monkey
     headers = [(b"content-length", str(128 * KiB).encode()), (b"authorization", LIVE)]
     run_coroutine(bl.BodyLimitMiddleware(app)(_scope("POST", "/notes", headers), receive, send))
     assert asked == [LIVE] and app.calls == 1
+
+
+# --------------------------------------------------------------------------- bodies that are begun and not finished
+
+def _begun(mw, pieces, path="/auth/login", method="POST", auth=None):
+    """A request whose body is ``pieces`` and then nothing more; its (status, body) once it is answered."""
+    pieces, sent = list(pieces), []
+
+    async def receive():
+        if pieces:
+            return {"type": "http.request", "body": pieces.pop(0), "more_body": True}
+        await asyncio.Event().wait()
+
+    async def send(message):
+        sent.append(message)
+
+    async def go():
+        headers = [(b"transfer-encoding", b"chunked")] + ([(b"authorization", auth)] if auth else [])
+        await mw(_scope(method, path, headers), receive, send)
+        return sent[0]["status"], sent[1]["body"]
+    return asyncio.ensure_future(go())
+
+
+@pytest.mark.parametrize("path,auth", [("/auth/login", None), ("/health", None), ("/notes", LIVE)])
+def test_a_short_body_that_does_not_come_is_not_waited_for_for_ever(monkeypatch, path, auth):
+    """Mutation: no end to it: caught."""
+    monkeypatch.setattr(bl, "SHORT_BODY_SECONDS", 0.05)
+    app = _App()
+    mw = bl.BodyLimitMiddleware(app, caller=_caller())
+    status, body = run_coroutine(_wait(lambda: _begun(mw, [b"{", b"x"], path, auth=auth)))
+    assert status == 408 and b"Nothing was stored" in body and not app.calls and not mw._short
+
+
+async def _wait(begin):
+    return await asyncio.wait_for(begin(), 10)
+
+
+def test_a_body_that_takes_longer_to_be_answered_than_to_come_is_not_ended(monkeypatch):
+    """Mutation: the time runs on while the application works: caught."""
+    monkeypatch.setattr(bl, "SHORT_BODY_SECONDS", 0.05)
+
+    class _Slow(_App):
+        async def __call__(self, scope, receive, send):
+            await asyncio.sleep(0.2)
+            await super().__call__(scope, receive, send)
+    status, body, _, app = _drive(_Slow(), "POST", "/auth/login", [b"{", b"}"], chunked=True)
+    assert (status, body, app.body) == (200, b"handled", b"{}")
+
+
+def test_a_text_without_a_length_that_took_a_place_is_a_short_one_no_more(monkeypatch):
+    """Its place says how long it may take. Mutations: still ended after the short ones' time; still counted among them:
+    caught."""
+    monkeypatch.setattr(bl, "SHORT_BODY_SECONDS", 0.5)
+    app, seen, pieces = _App(), [], [b"x" * 40 * KiB, b"x" * 40 * KiB, b"x"]
+
+    async def receive():
+        seen.append(len(mw._short))
+        if len(pieces) == 1:
+            await asyncio.sleep(0.7)
+        return {"type": "http.request", "body": pieces.pop(0), "more_body": bool(pieces)}
+    mw = bl.BodyLimitMiddleware(app, caller=_caller(), forms=lambda: fm.FormsInMemory(None, lambda: None))
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+    run_coroutine(mw(_scope("POST", "/notes", [(b"transfer-encoding", b"chunked"), (b"authorization", LIVE)]), receive,
+                     send))
+    assert sent[0]["status"] == 200 and len(app.body) == 80 * KiB + 1 and seen == [0, 1, 0]
+
+
+def test_an_applications_own_timeout_is_not_taken_for_a_slow_body():
+    """Mutation: the application run where the body is waited for: caught."""
+    async def app(scope, receive, send):
+        raise TimeoutError("a query")
+    with pytest.raises(TimeoutError, match="a query"):
+        _drive(app, "POST", "/auth/login", [b"{}"], declared=2)
+
+
+def test_short_bodies_that_are_not_finished_hold_little_together(monkeypatch):
+    """Whoever sent them: the oldest gives way, and a new one is served. Mutations: no bound; the newest ended; one that
+    is whole or went away still counted: caught."""
+    monkeypatch.setattr(bl, "SHORT_BODIES_TOGETHER", 200 * KiB)
+    app = _App()
+    mw = bl.BodyLimitMiddleware(app, caller=_caller())
+
+    async def go():
+        begun = [_begun(mw, [b"x" * 60 * KiB]) for _ in range(3)]
+        await asyncio.sleep(0.02)
+        assert not any(b.done() for b in begun) and len(mw._short) == 3
+        begun.append(_begun(mw, [b"x" * 30 * KiB, b"x" * 30 * KiB]))
+        assert (await asyncio.wait_for(begun[0], 5))[0] == 408
+        await asyncio.sleep(0.02)
+        assert [b.done() for b in begun] == [True, False, False, False]
+        assert sum(mw._short.values()) == 180 * KiB
+        for one in begun[1:]:
+            one.cancel()
+        await asyncio.gather(*begun, return_exceptions=True)
+        assert not mw._short
+    run_coroutine(go())
+    for _ in range(5):
+        assert _drive(app, "POST", "/auth/login", [b"x" * 60 * KiB])[0] == 200
 
 
 def test_a_request_without_a_body_goes_straight_through_unread():

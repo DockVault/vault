@@ -125,6 +125,14 @@ def test_only_a_calls_signalling_and_keep_alive_are_the_call_class(method, path,
     assert classify_api_rate_limit(method, path) == expected
 
 
+def test_the_health_check_is_not_counted_but_a_body_sent_to_it_is(send):
+    """Bodies begun there and never finished, as many as somebody liked, ended a small vault in half a minute.
+    Mutation: the path not counted whatever the method: caught."""
+    for method in ("GET", "HEAD"):
+        assert {send(method, "/health") for _ in range(DEFAULT[0] + 1)} == {200}
+    assert [send("POST", "/health") for _ in range(DEFAULT[0] + 1)] == [200] * DEFAULT[0] + [429]
+
+
 def test_the_call_class_is_registered_with_settings_of_its_own():
     from app.api import api_server
     from app.core import rate_limit_settings

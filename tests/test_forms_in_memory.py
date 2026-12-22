@@ -1032,6 +1032,7 @@ def test_the_times_as_they_are_told():
     assert (fm.WAIT_SECONDS, fm.STILL_SECONDS, fm.SLOW_AFTER_SECONDS, fm.SLOW_WINDOW_SECONDS) == (20, 60, 30, 10)
     assert (fm.SLOW_BYTES_A_SECOND, fm.MOST_WAITING, fm.MOST_WAITING_OF_ONE) == (64 * KIB, 64, 16)
     assert (fm.TINY, fm.TINY_TOGETHER, fm.BESIDE_LARGE) == (8 * MiB, 16 * MiB, 80 * MiB)
+    assert (bl.SHORT_BODY_SECONDS, bl.SHORT_BODIES_TOGETHER) == (60, 16 * MiB)
     assert (bl._SLOW_LOOK_SECONDS, fm.COUNTED_AT_ONCE) == (1, 2)
     assert (fm.QUIET_SECONDS, H.JUST_NOW_SECONDS) == (1, 1)
     assert fm.LARGER_FIRST_SECONDS == 5
@@ -1279,7 +1280,7 @@ def test_a_text_that_declares_no_length_takes_a_place_once_it_is_long(clock):
     forms._free = lambda: 66 * MiB
     another = forms._give(60 * MiB, "another")
     (status, body, _), read = _post(forms, [b"x" * MiB] * 3, declared=None, path="/notes", app=app)
-    assert (status, read) == (503, 2) and b"no memory for this" in body and forms._held == {another}
+    assert (status, read) == (503, 1) and b"no memory for this" in body and forms._held == {another}
 
 
 @pytest.mark.parametrize("method,path,kind", [("POST", FILES, "FILE"), ("POST", "/email/resources", "IMAGE"),
@@ -1300,8 +1301,8 @@ def test_a_long_text_takes_a_place_and_a_short_one_none(clock, monkeypatch):
     for path in ("/notes", "/email/templates"):
         assert _post(forms, [b"x" * MiB] * 3, declared=3 * MiB, app=app, path=path)[0][0] == 200
     assert _post(forms, [b"x"] * 4, declared=None, app=app, path="/notes")[0][0] == 200, "it is a short one"
-    assert _post(forms, [b"x"] * 4, declared=MiB, app=app, path="/notes")[0][0] == 200
-    assert _post(forms, [b"x"] * 4, declared=None, app=app, path="/vaults")[0][0] == 200, "no more than 1 MiB"
+    assert _post(forms, [b"x"] * 4, declared=64 * KIB, app=app, path="/notes")[0][0] == 200
+    assert _post(forms, [b"x"] * 4, declared=None, app=app, path="/vaults")[0][0] == 200, "of any route"
     text = fm.TEXT.with_its_body
     assert seen == [[text(3 * MiB)], [text(3 * MiB)], [], [], []] and not forms._held
     monkeypatch.setattr(fm, "WAIT_SECONDS", 0.0)
