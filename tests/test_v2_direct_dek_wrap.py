@@ -77,9 +77,10 @@ def test_the_client_has_no_first_generation_writer_and_no_switch_to_one():
 """)
     assert "wrapVaultDEKV2" in out["own"] and "unwrapVaultDEK" in out["own"], "the wrong class was read"
     assert not set(FIRST_GENERATION_WRITERS) & set(out["own"])
-    # The two that are left choose no first-generation format: the version-1 envelope's own, and a format number.
+    # The three that are left choose no first-generation format: how a version-2 envelope is derived, the version-1
+    # envelope's own, and a format number.
     assert sorted(name for name in out["fields"] if "WRITE" in name.upper()) == [
-        "PRIV_ENVELOPE_WRITE_V1", "ZK_KEY_PROOF_WRITE_FORMAT"]
+        "PRIV_ENVELOPE_V2_WRITER_KDF", "PRIV_ENVELOPE_WRITE_V1", "ZK_KEY_PROOF_WRITE_FORMAT"]
     for source in (CRYPTO_JS, APP_JS):
         text = source.read_text(encoding="utf-8")
         for name in FIRST_GENERATION_WRITERS:
