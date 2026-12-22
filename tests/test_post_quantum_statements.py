@@ -218,7 +218,8 @@ def test_the_envelopes_figures_are_the_codes(policy):
     assert "with PBKDF2-HMAC-SHA256 at {:,} iterations for a new envelope".format(iterations) in _flat(policy)
     js = (ROOT / "static" / "js" / "ecc_crypto.js").read_text(encoding="utf-8")
     assert re.search(r"this\.PBKDF2_ITERATIONS = (\d+);", js).group(1) == str(iterations)
-    assert "no vault is given one yet" in REGISTRY.by_name("dv-envelope-v2").summary
+    assert "the web app writes it beside a post-quantum key" in REGISTRY.by_name("dv-envelope-v2").summary
+    assert "The web app of 0.41.0 writes one for a person who has a post-quantum key" in _flat(policy)
 
 
 # --- the sealed secrets -------------------------------------------------------------------------------------

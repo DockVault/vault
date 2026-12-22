@@ -1,13 +1,13 @@
 """The private-key envelope of version 2: the document, the suite registry and the shipped bounds agree.
 
-Specified by ``docs/design/vault-private-key-envelope-v2.md``. The browser reads the format and no build writes it:
-these hold the document to the registry and to the shipped reader's stated rules. Every suite the document names
-exists with the kind and status it says, and the envelope suite is allowed with its components unchanged and the
-parameters and source the document gives it; the reader's frozen floor and ceiling are the numbers every table
-states; the bounds the document borrows from the shipped code are the code's; and the sizes and the worked example
-are recomputed here from the rules the document states, so a change to one without the other fails.
-``tests/test_private_key_envelope_v2_vectors.py`` holds the reference and the vectors to these, and
-``tests/test_private_key_envelope_v2_reader.py`` the shipped reader to the vectors.
+Specified by ``docs/design/vault-private-key-envelope-v2.md``. The browser reads the format, and writes it
+beside a post-quantum key: these hold the document to the registry and to the shipped reader's stated rules.
+Every suite the document names exists with the kind and status it says, and the envelope suite is allowed with
+its components unchanged and the parameters and source the document gives it; the reader's frozen floor and
+ceiling are the numbers every table states; the bounds the document borrows from the shipped code are the
+code's; and the sizes and the worked example are recomputed here from the rules the document states, so a change
+to one without the other fails. ``tests/test_private_key_envelope_v2_vectors.py`` holds the reference and the
+vectors to these, and ``tests/test_private_key_envelope_v2_reader.py`` the shipped reader to the vectors.
 
 Offline: only the standard library, the document, the registry and the source text of three shipped files.
 """
@@ -145,7 +145,7 @@ def test_the_envelope_suite_is_allowed_with_its_components_unchanged_and_its_rea
     assert "The release that ships the reader moved `0x0503` to `allowed`" in text
     assert "It reads no envelope-kdf suite beyond `0x0511`, so no other status moved." in text
     status = _flat(DOC.read_text(encoding="utf-8").split("\n\n")[1])
-    assert status.startswith("Status: **read, never written.**") and "`allowed`" in status
+    assert status.startswith("Status: **read, and written beside a post-quantum key.**") and "`allowed`" in status
 
 
 def test_the_reader_floor_and_ceiling_are_frozen_in_every_place_the_document_states_them():

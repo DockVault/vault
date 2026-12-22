@@ -320,13 +320,15 @@ them:
   format that does not open is refused, never used as the secret: a mail relay whose stored password
   does not open refuses to send, and says why. A later release writes the format once every release it
   can be rolled back to reads it.
-- **The private-key envelope, version 2.** The web app reads a version-2 envelope (`dv-envelope-v2`
-  (`allowed`), [docs/design/vault-private-key-envelope-v2.md](../docs/design/vault-private-key-envelope-v2.md)).
-  Its library can write one, and nothing in the web app asks it to.
+- **The private-key envelope, version 2.** The web app of 0.40.0 reads a version-2 envelope
+  (`dv-envelope-v2` (`allowed`),
+  [docs/design/vault-private-key-envelope-v2.md](../docs/design/vault-private-key-envelope-v2.md))
+  and writes none. The web app of 0.41.0 writes one for a person who has a post-quantum key, where the
+  server keeps such keys; 0.40.0 still opens the account key in it.
 - **The key wraps of version 3**, sealed to a key that combines ML-KEM-1024 with P-384
   ([docs/design/vault-zk-hybrid-wrap-v3.md](../docs/design/vault-zk-hybrid-wrap-v3.md)). The web app's library
-  reads and writes them, and nothing in the web app asks it to: no account has such a key, and every wrap a
-  vault is given is still the classical one described above.
+  reads and writes them, and nothing in the web app asks it to yet: every wrap a vault is given is still the
+  classical one described above, for a person who has such a key too.
 
 ### What we do not claim
 

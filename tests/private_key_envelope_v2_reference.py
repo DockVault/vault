@@ -4,7 +4,7 @@
 so the vectors in ``tests/fixtures/crypto/private-key-envelope-v2/`` can be made and checked without the
 application. It imports no DockVault code, and nothing in ``app/`` or ``static/`` imports it: the browser's reader
 in ``static/js/ecc_crypto.js`` is written apart from it and held to the same vectors
-(``tests/test_private_key_envelope_v2_reader.py``), and no build writes the format yet.
+(``tests/test_private_key_envelope_v2_reader.py``), and so is its writer.
 ``tests/js/private_key_envelope_v2.js`` opens the same vectors a second time, on the browser's own platform
 (WebCrypto under Node).
 

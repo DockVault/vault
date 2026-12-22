@@ -300,7 +300,7 @@
     },
     {
       "id": "0x0503", "name": "dv-envelope-v2", "kind": "envelope", "status": "allowed",
-      "summary": "The version-2 private-key envelope: a typed list of key records under a key that a passphrase slot opens, with the KDF named by an envelope-kdf suite. Every build reads it; the web app's library can write one, and no vault is given one yet.",
+      "summary": "The version-2 private-key envelope: a typed list of key records under a key that a passphrase slot opens, with the KDF named by an envelope-kdf suite. Every build reads it; the web app writes it beside a post-quantum key, on a server that keeps one.",
       "components": [{"role": "kdf", "alg": "named by an envelope-kdf suite"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
       "params": {"version": 2, "reader_floor": 600000, "reader_ceiling": 10000000},
       "source": ["static/js/ecc_crypto.js"]

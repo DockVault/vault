@@ -5,7 +5,7 @@ the document to the suite registry, and its readers of the document's tables are
 of the format: the reference (``tests/private_key_envelope_v2_reference.py``) imports no application code; the
 vectors in ``tests/fixtures/crypto/private-key-envelope-v2/`` were made by it once and are pinned by hash. A second
 opener on WebCrypto (``tests/js/private_key_envelope_v2.js``) opens them again. The browser's shipped reader is held
-to the same vectors in ``tests/test_private_key_envelope_v2_reader.py``; no build writes the format yet.
+to the same vectors in ``tests/test_private_key_envelope_v2_reader.py``.
 
 Offline: the reference runs on the standard library and pyca's ``cryptography``; two tests run Node.
 """
