@@ -71,7 +71,7 @@ const fetch = (url, init) => {
   if (a === 'pending') return new Promise((_, reject) => {
     if (init.signal) init.signal.addEventListener('abort', () => {
       stopped.push(now - START);
-      reject(new Error('stopped'));
+      reject(Object.assign(new Error('stopped'), { name: 'AbortError' }));
     });
   });
   const late = { status: a.status, headers: { get: () => null } };
@@ -321,6 +321,48 @@ console.log(JSON.stringify([await signIn(null), await signIn({ status: 200, afte
     assert out == [{"login": 0, "stopped": [], "left": 0, "sending": 0},
                    {"login": 1200, "stopped": [], "left": 0, "sending": 0},
                    {"login": 3000, "stopped": [3000], "left": 0, "sending": 0}]
+
+
+def test_a_sign_out_stopped_by_a_sign_in_is_sent_again_as_soon_as_that_is_over():
+    """The sign-in stopped it, not the server: it is not left for the fifteen seconds a call that did not reach the
+    server waits. Until it is answered the page is still to be replaced, under the hands of the person who mistyped
+    the password and is typing it again. Never beside the sign-in, which is answered here after 2.5 seconds."""
+    out = _run(TOKEN + """
+answers = ['pending', { status: 401, after: 2500 }, { status: 401 }];
+_endServerSession(token);
+await settle();
+_signInFetch('/auth/login', { method: 'POST' });
+await advance(14000);
+console.log(JSON.stringify({ sent: sent.map((s) => [s.url, s.at]), stopped, owed: _signOutsOwed.size }));
+""")
+    assert out["stopped"] == [3000] and out["owed"] == 0
+    assert [url for url, _ in out["sent"]] == ["/auth/sign-out", "/auth/login", "/auth/sign-out"]
+    login, again = out["sent"][1][1], out["sent"][2][1]
+    assert login == 3000 and login + 2500 <= again <= login + 3500, out
+
+
+@pytest.mark.parametrize("waiting", [True, False], ids=["replacement put off", "replacement still to come"])
+def test_the_page_after_a_failed_sign_in_says_why_it_failed(waiting):
+    """Whether the sign-out was over before the sign-in failed (the replacement was put off for it) or is over only
+    after (the sign-in stopped it), the new page has what the sign-in screen said."""
+    out = _run("""
+let _signingIn = true, _replaceWhenSignInEnds = %s, _endedReason = '', asked = 0;
+let _replaceAttempt = () => { asked += 1; };
+""" % json.dumps(waiting) + _fn("_signInEnded") + """
+_signInEnded('Invalid username or password');
+console.log(JSON.stringify({ reason: _endedReason, asked, signingIn: _signingIn }));
+""")
+    assert out == {"reason": "Invalid username or password", "asked": 1 if waiting else 0, "signingIn": False}
+
+
+def test_a_failed_sign_in_with_no_sign_out_before_it_replaces_nothing():
+    out = _run("""
+let _signingIn = true, _replaceWhenSignInEnds = false, _endedReason = '', _replaceAttempt = null;
+""" + _fn("_signInEnded") + """
+_signInEnded('Invalid username or password');
+console.log(JSON.stringify({ reason: _endedReason, signingIn: _signingIn }));
+""")
+    assert out == {"reason": "", "signingIn": False}
 
 
 def test_no_sign_out_is_sent_while_a_sign_in_is():

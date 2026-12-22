@@ -4131,8 +4131,8 @@ function _endServerSession(token, alsoAfter, asked) {
 // A sign-out's answer removes the session cookie from the browser, by its name. Arriving after a sign-in's answer it
 // would take the new session out of the browser. So a sign-in (_signInFetch) waits for the sign-outs on their way, at
 // most SIGN_IN_WAIT_MS, and then stops them, so that they remove nothing: the sign-in itself ends the session the
-// browser still holds. One stopped is sent again as above, naming its session, and is refused if the browser holds
-// another by then. No sign-out is sent while a sign-in is.
+// browser still holds. One stopped is sent again once the sign-in is over (the server was not the one to fail it),
+// naming its session, and is refused if the browser holds another by then. No sign-out is sent while a sign-in is.
 const SIGN_IN_WAIT_MS = 3000;
 const _signOutCalls = new Set();     // what stops each sign-out on its way
 let _signInsSending = 0;
@@ -4188,7 +4188,7 @@ function _sendSignOut(token) {
             const ended = resp.ok ? resp.json().catch(() => null) : Promise.resolve(null);
             ended.then((body) => _signOutOver(token, body && body.provider_logout_url));
         }
-    }, () => _signOutAgain(token, null));
+    }, (e) => _signOutAgain(token, e && e.name === 'AbortError' ? 0 : null));     // stopped by a sign-in: no wait
 }
 
 function _signOutAgain(token, afterMs) {
@@ -4565,13 +4565,15 @@ let _replaceAttempt = null;
 window.addEventListener('online', () => { if (_replaceAttempt) _replaceAttempt(); });
 
 // A sign-in on this page has ended without showing the app (it failed, or its second step was given up): a
-// replacement put off meanwhile happens now, with what the sign-in screen said as the new page's reason.
+// replacement put off meanwhile happens now, with what the sign-in screen said as the new page's reason. So does one
+// still to come (the sign-in stopped the sign-out, which is sent again now): the person has the reason after it too.
 function _signInEnded(message) {
     if (!_signingIn) return;
     _signingIn = false;
-    if (!_replaceWhenSignInEnds || !_replaceAttempt) return;
-    _replaceWhenSignInEnds = false;
+    if (!_replaceAttempt) return;
     if (message) _endedReason = String(message);
+    if (!_replaceWhenSignInEnds) return;
+    _replaceWhenSignInEnds = false;
     _replaceAttempt();
 }
 
