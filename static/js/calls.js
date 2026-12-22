@@ -264,7 +264,8 @@
             quality: null, offerSent: false,
             // The connection lost and made again (watchLink): whether it is lost now and since when, the number of
             // the last offer to connect anew, when one last went or came (or was asked for: ``asked``).
-            reconnecting: false, lostAt: 0, link: null, tries: 0, offeredAt: 0, asked: false, renewed: false,
+            reconnecting: false, lostAt: 0, link: null, tries: 0, offeredAt: 0, asked: false,
+            line: window.CallConnection.line(api),
             // The stream the voice goes out in, apart from the picture's (local). A browser keeps the sound and the
             // picture of one stream in step: on a slow upload the picture waits to be sent, and the voice waited with
             // it, late by as long. In a call the voice comes first; the picture may show a moment after it.
@@ -294,7 +295,8 @@
         call.sendChain = call.sendChain.then(() => {
             if (C.call !== call || !call.id) return null;
             const path = `/chat/calls/${encodeURIComponent(call.id)}/signal`;
-            const sent = post(path, { device: DEVICE, data }).catch((e) => {
+            const body = JSON.stringify({ device: DEVICE, data });
+            const sent = call.line.ask(path, { method: 'POST', body }).catch((e) => {
                 if (e && e.status === 409 && C.call === call) finish('ended');
             });
             // In order, but never held up for long: a request on a network that went away can hang for minutes.
@@ -394,13 +396,20 @@
         call.unwatch = N.watch({
             lost: () => { if (C.call === call) lose(call); },
             // Back, or on another network: the old addresses are gone, so new ones are offered at once, lost or not.
-            back: () => { if (C.call === call) { freshStart(call); restartIce(call); } },
+            // The vault is told at once that this side is still there: it may have been silent for long by now.
+            back: () => {
+                if (C.call !== call) return;
+                call.line.back(performance.now());
+                offerAnew(call);
+                sayHere(call);
+            },
             doubt: () => { call.link.doubtUntil = performance.now() + N.DOUBT_FOR_MS; },
             // The other side's setup messages come through the socket: what it sent before was missed.
             socket: () => {
-                if (C.call !== call || !call.reconnecting) return;
-                if (waitsForAnswer(call)) call.offeredAt = 0;
-                restartIce(call);
+                if (C.call !== call) return;
+                if (waitsForAnswer(call)) offerAnew(call);           // also with the sound back already
+                else if (call.reconnecting) restartIce(call);
+                if (call.reconnecting) sayHere(call);
             },
         });
         every(call, () => { checkLink(call); }, N.POLL_MS);
@@ -434,8 +443,7 @@
         if (!N.online()) return;
         const since = now - call.offeredAt;
         if (since >= (waitsForAnswer(call) ? N.UNANSWERED_MS : N.UNCONNECTED_MS)) {
-            if (!call.renewed) freshStart(call);
-            restartIce(call);
+            if (call.line.fresh(now)) offerAnew(call);           // else as soon as the socket opens (watchLink)
         }
     }
 
@@ -448,7 +456,7 @@
         if (call.reconnecting || call.state !== 'connected') return;
         call.reconnecting = true;
         call.lostAt = performance.now();
-        call.renewed = false;
+        call.line.lost();
         window.Sounds.cue('lost');
         if (window.CallConnection.online()) restartIce(call);
         render();
@@ -457,16 +465,15 @@
     function regain(call) {
         call.reconnecting = false;
         window.Sounds.cue('back');
+        sayHere(call);
         render();
     }
 
-    // The network changed under the page: what still waits on the old one is not waited for, and the app's socket,
-    // which can look open for minutes on a network that is gone, is opened anew.
-    function freshStart(call) {
-        call.renewed = true;
+    // Offered (or asked for) again now, without waiting for what was sent before: it may hang on a network that went.
+    function offerAnew(call) {
         call.sendChain = Promise.resolve();
         call.offeredAt = 0;
-        if (typeof renewAppSocket === 'function') renewAppSocket();
+        restartIce(call);
     }
 
     // New network addresses for the connection. Only the caller offers them, so two offers never cross; the person
@@ -757,7 +764,10 @@
         const data = ev.signal || {};
         try {
             if (data.type === 'restart') {
-                if (call.role === 'caller' && call.state === 'connected') restartIce(call);
+                // Asked for by a side that did not get the last offer, unless that has only just gone.
+                if (call.role === 'caller' && call.state === 'connected') {
+                    if (performance.now() - call.offeredAt >= 250) offerAnew(call);
+                }
             } else if (data.type === 'offer') {
                 call.offeredAt = performance.now();
                 call.asked = false;
@@ -800,36 +810,45 @@
 
     // ---- staying in and leaving
 
+    // This side's word to the vault that it is still in the call: every alive_seconds, and at once when a lost
+    // connection is back.
+    async function sayHere(call) {
+        if (C.call !== call || !call.id) return;
+        try {
+            const out = await call.line.ask(`/chat/calls/${encodeURIComponent(call.id)}/alive`,
+                { method: 'POST', body: JSON.stringify({ device: DEVICE }) });
+            if (C.call !== call || !out || !out.call) return;
+            noteVault(call, out.call);
+            if (out.call.state === 'ended') finish('ended');
+            else answeredMeanwhile(call, out.call);
+        } catch (e) {
+            // 404: the call is gone; 403: calls were turned off (or this account may no longer use them).
+            if (C.call === call && e && (e.status === 404 || e.status === 403)) finish('ended');
+        }
+    }
+
     function keepAlive(call) {
         const ms = Math.max(5, (C.config && C.config.alive_seconds) || 15) * 1000;
-        every(call, async () => {
-            if (C.call !== call || !call.id) return;
-            try {
-                const out = await post(`/chat/calls/${encodeURIComponent(call.id)}/alive`, { device: DEVICE });
-                if (out && out.call && C.call === call) noteVault(call, out.call);
-                if (out && out.call && out.call.state === 'ended') finish('ended');
-                else if (out && out.call) answeredMeanwhile(call, out.call);
-            } catch (e) {
-                // 404: the call is gone; 403: calls were turned off (or this account may no longer use them).
-                if (e && (e.status === 404 || e.status === 403)) finish('ended');
-            }
-        }, ms);
+        every(call, () => { if (!call.reconnecting || call.line.ready()) sayHere(call); }, ms);
         // Read often, written only when it changes: each side shows a new second within a tenth of one.
         every(call, () => { if (C.call === call) tick(call); }, 100);
         every(call, () => { if (C.call === call) quality(call); }, (window.CallQuality && window.CallQuality.INTERVAL_MS) || 4000);
     }
 
+    const LOST_FOR_GOOD = 'The call ended: the connection was lost.';
+    const NOT_CONNECTED = 'The call could not be connected.';
+
     async function hangUp(why) {
         const call = C.call;
         if (!call) return;
         const id = call.id;
+        if (why === 'failed') toast(call.state === 'connected' ? LOST_FOR_GOOD : NOT_CONNECTED, 'error');
         finish(why === 'no-answer' ? 'no-answer' : 'hung-up');
         if (id) {
             try {
                 await post(`/chat/calls/${encodeURIComponent(id)}/end`, { device: DEVICE, failed: why === 'failed' });
             } catch (_) { /* it ends by itself */ }
         }
-        if (why === 'failed') toast('The call could not be connected.', 'error');
         if (why === 'no-answer') toast(`${call.peer.username} did not answer.`, 'info');
     }
 

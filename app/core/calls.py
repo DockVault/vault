@@ -70,10 +70,12 @@ FAILED = "failed"
 RING_SECONDS = 45
 # After the other person declined, the caller's next call to them waits this long.
 DECLINE_PAUSE_SECONDS = 15
-# A going call neither side has said anything about this long has ended (the pages say they are there every
-# ALIVE_SECONDS).
+# A going call one side of which has said nothing for STALE_SECONDS has ended. The pages say they are there every
+# ALIVE_SECONDS, and a page that lost its connection tries for 45 seconds to come back (static/js/call_connection.js,
+# GIVE_UP_MS): its last word can be ALIVE_SECONDS older than the loss, and its first one after it can be slow to
+# arrive. Shorter than all of that together, the vault would end a call that has just come back.
 ALIVE_SECONDS = 15
-STALE_SECONDS = 60
+STALE_SECONDS = 75
 
 # Per account: calls started, and setup messages (a call's setup sends a few dozen; renegotiating for a screen adds
 # a few more).

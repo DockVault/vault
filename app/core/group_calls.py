@@ -52,9 +52,10 @@ ENDED = "ended"
 
 # The most people in one group call: each browser sends its sound and picture once per other person.
 MAX_PEOPLE = 6
-# A tab says it is there every ALIVE_SECONDS; silent this long, its place has left.
+# A tab says it is there every ALIVE_SECONDS; silent this long, its place has left. As long as in a call between two: a
+# tab that lost its connection tries as long to come back.
 ALIVE_SECONDS = calls.ALIVE_SECONDS
-STALE_SECONDS = 45
+STALE_SECONDS = calls.STALE_SECONDS
 # When this process began to serve (mark_started, as the server's start ends; until then, when this module was
 # loaded). No place is taken for silent for the time the server itself was away (a restart or an upgrade, and the
 # start's own work before it answers): the sound and picture go on between the browsers meanwhile, and each tab says

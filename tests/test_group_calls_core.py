@@ -290,7 +290,7 @@ def test_a_tab_heard_again_after_a_long_silence_keeps_its_place_and_the_call(tea
     w = team
     call_id, _, _ = _start(w, w.ada, w.gid)
     _join(w, w.bob, call_id)
-    _age_places(w, call_id, seconds=60)
+    _age_places(w, call_id, seconds=90)
     monkeypatch.setattr(gc, "_LAST_HEARD", datetime.utcnow() - timedelta(seconds=5), raising=False)
     out = _alive(w, w.ada, call_id)
     assert not out.ended_now and [str(u) for u, _d in out.gone] == [str(w.bob)]
@@ -312,8 +312,8 @@ def test_a_database_outage_of_a_minute_with_no_restart_ends_no_place(team, monke
     with w.engine.begin() as c:
         t = w.md.tables["chat_group_calls"]
         c.execute(t.update().where(t.c.id == call_id).values(created_at=datetime.utcnow() - timedelta(minutes=30)))
-    _age_places(w, call_id, seconds=60)
-    monkeypatch.setattr(gc, "_LAST_HEARD", datetime.utcnow() - timedelta(seconds=60), raising=False)
+    _age_places(w, call_id, seconds=90)
+    monkeypatch.setattr(gc, "_LAST_HEARD", datetime.utcnow() - timedelta(seconds=90), raising=False)
     with _db(w) as db:
         assert gc.end_abandoned(db, datetime.utcnow()) == 0
     out = _alive(w, w.ada, call_id)
@@ -340,14 +340,14 @@ def test_a_call_beginning_on_a_quiet_vault_is_not_taken_for_the_server_hearing_a
     Nor is a start where the call found has everyone in it silent (they left without a word): that call ends, and a
     new one begins."""
     w = team
-    monkeypatch.setattr(gc, "_LAST_HEARD", datetime.utcnow() - timedelta(seconds=60), raising=False)
+    monkeypatch.setattr(gc, "_LAST_HEARD", datetime.utcnow() - timedelta(seconds=90), raising=False)
     call_id, created, _ = _start(w, w.ada, w.gid)
     _age_places(w, call_id, seconds=gc.ALIVE_SECONDS)
     _alive(w, w.ada, call_id)
     assert created and gc._RESUMED is None
     _join(w, w.bob, call_id)
-    _age_places(w, call_id, seconds=60)
-    monkeypatch.setattr(gc, "_LAST_HEARD", datetime.utcnow() - timedelta(seconds=60), raising=False)
+    _age_places(w, call_id, seconds=90)
+    monkeypatch.setattr(gc, "_LAST_HEARD", datetime.utcnow() - timedelta(seconds=90), raising=False)
     new_id, created, _ = _start(w, w.cy, w.gid)
     assert created and new_id != call_id and gc._RESUMED is None
     with _db(w) as db:
@@ -362,16 +362,16 @@ def test_a_join_or_a_start_that_is_the_first_request_after_an_outage_takes_nobod
     w = team
     call_id, _, _ = _start(w, w.ada, w.gid)
     _join(w, w.bob, call_id)
-    _age_places(w, call_id, seconds=60)
-    monkeypatch.setattr(gc, "_LAST_HEARD", datetime.utcnow() - timedelta(seconds=60), raising=False)
+    _age_places(w, call_id, seconds=90)
+    monkeypatch.setattr(gc, "_LAST_HEARD", datetime.utcnow() - timedelta(seconds=90), raising=False)
     _replaced, gone = _join(w, w.dee, call_id)
     assert gone == () and _in(w, call_id) == sorted(str(u) for u in (w.ada, w.bob, w.dee))
     other = _group(w, w.cy, "other", [w.fay])
     monkeypatch.setattr(gc, "_RESUMED", None, raising=False)
     other_id, _, _ = _start(w, w.cy, other, device=tab("cyold"))
     _join(w, w.fay, other_id)
-    _age_places(w, other_id, seconds=60)
-    monkeypatch.setattr(gc, "_LAST_HEARD", datetime.utcnow() - timedelta(seconds=60), raising=False)
+    _age_places(w, other_id, seconds=90)
+    monkeypatch.setattr(gc, "_LAST_HEARD", datetime.utcnow() - timedelta(seconds=90), raising=False)
     again, created, replaced = _start(w, w.cy, other, device=tab("cynew"))
     assert again == other_id and not created and replaced == tab("cyold")
     assert _in(w, other_id) == sorted(str(u) for u in (w.cy, w.fay))
@@ -385,8 +385,8 @@ def test_a_leave_that_is_the_first_request_after_an_outage_takes_nobody_elses_pl
     call_id, _, _ = _start(w, w.ada, w.gid)
     for who in (w.bob, w.cy, w.dee):
         _join(w, who, call_id)
-    _age_places(w, call_id, seconds=60)
-    monkeypatch.setattr(gc, "_LAST_HEARD", datetime.utcnow() - timedelta(seconds=60), raising=False)
+    _age_places(w, call_id, seconds=90)
+    monkeypatch.setattr(gc, "_LAST_HEARD", datetime.utcnow() - timedelta(seconds=90), raising=False)
     left, ended = _leave(w, w.dee, call_id)
     assert left and not ended
     assert _in(w, call_id) == sorted(str(u) for u in (w.ada, w.bob, w.cy))
@@ -409,9 +409,9 @@ def test_a_tab_with_no_place_that_is_the_first_request_after_an_outage_takes_nob
     _join(w, w.fay, other_id)
     _age_places(w, call_id, who=w.bob)
     assert [str(u) for u, _d in _alive(w, w.ada, call_id).gone] == [str(w.bob)]
-    _age_places(w, call_id, seconds=60)
-    _age_places(w, other_id, seconds=60)
-    monkeypatch.setattr(gc, "_LAST_HEARD", datetime.utcnow() - timedelta(seconds=60), raising=False)
+    _age_places(w, call_id, seconds=90)
+    _age_places(w, other_id, seconds=90)
+    monkeypatch.setattr(gc, "_LAST_HEARD", datetime.utcnow() - timedelta(seconds=90), raising=False)
     heard = gc._LAST_HEARD
     if how == "leaves":
         left, ended = _leave(w, w.bob, call_id, tab(str(w.bob)[:4]))
@@ -439,7 +439,7 @@ def test_a_server_restart_in_the_middle_of_a_call_ends_no_place(team, monkeypatc
     with w.engine.begin() as c:
         t = w.md.tables["chat_group_calls"]
         c.execute(t.update().where(t.c.id == call_id).values(created_at=datetime.utcnow() - timedelta(minutes=5)))
-    _age_places(w, call_id, seconds=60)
+    _age_places(w, call_id, seconds=90)
     monkeypatch.setattr(gc, "_STARTED", datetime.utcnow(), raising=False)          # just started again
     out = _alive(w, w.ada, call_id)
     assert out.gone == () and not out.ended_now
@@ -452,7 +452,7 @@ def test_a_server_restart_in_the_middle_of_a_call_ends_no_place(team, monkeypatc
     assert _alive(w, w.bob, call_id).gone == ()
     # The server has been back for longer than a place may be silent: cy, never heard again, is out.
     monkeypatch.setattr(gc, "_STARTED", datetime.utcnow() - timedelta(seconds=gc.STALE_SECONDS + 5), raising=False)
-    _age_places(w, call_id, who=w.cy, seconds=60)
+    _age_places(w, call_id, who=w.cy, seconds=90)
     out = _alive(w, w.ada, call_id)
     assert [str(u) for u, _d in out.gone] == [str(w.cy)] and not out.ended_now
 
@@ -467,8 +467,8 @@ def test_a_slow_start_after_a_restart_takes_no_place_for_silent(team, monkeypatc
     call_id, _, _ = _start(w, w.ada, w.gid)
     _join(w, w.bob, call_id)
     _join(w, w.cy, call_id)
-    _age_places(w, call_id, seconds=60)
-    monkeypatch.setattr(gc, "_STARTED", datetime.utcnow() - timedelta(seconds=50), raising=False)   # loaded
+    _age_places(w, call_id, seconds=90)
+    monkeypatch.setattr(gc, "_STARTED", datetime.utcnow() - timedelta(seconds=80), raising=False)   # loaded
     lines = [line.strip() for line in inspect.getsource(api_server.lifespan).splitlines()]
     marked = lines.index("group_calls.mark_started()")
     after = lines[marked + 1:lines.index("yield", marked)]
@@ -521,7 +521,7 @@ def test_a_tab_back_after_its_place_went_silent_does_not_put_its_person_in_two_c
     other call keeps its place."""
     w = team
     x, _, _ = _start(w, w.ada, w.gid, device=tab("adaold"))
-    _age_places(w, x, w.ada, seconds=60)
+    _age_places(w, x, w.ada, seconds=90)
     other = _group(w, w.ada, "other", [w.bob])
     y, _, _ = _start(w, w.ada, other, device=tab("adanew"))
     out = _alive(w, w.ada, x, device=tab("adaold"))
@@ -531,7 +531,7 @@ def test_a_tab_back_after_its_place_went_silent_does_not_put_its_person_in_two_c
     # A call between two instead: the same.
     _leave(w, w.ada, y, tab("adanew"))
     x, _, _ = _start(w, w.ada, w.gid, device=tab("adaold"))
-    _age_places(w, x, w.ada, seconds=60)
+    _age_places(w, x, w.ada, seconds=90)
     cid, _ = _direct(w, w.ada, w.cy)
     with _db(w) as db:
         rung = calls.start(db, _me(db, w.ada), cid, "audio", tab("adatwo"))
@@ -545,7 +545,7 @@ def test_a_tab_back_after_its_place_went_silent_does_not_put_its_person_in_two_c
         db.commit()
     # In no other call, the tab back keeps its place.
     x, _, _ = _start(w, w.ada, w.gid, device=tab("adaold"))
-    _age_places(w, x, w.ada, seconds=60)
+    _age_places(w, x, w.ada, seconds=90)
     out = _alive(w, w.ada, x, device=tab("adaold"))
     assert out.gone == () and not out.ended_now and _in(w, x) == [str(w.ada)]
 
@@ -563,7 +563,7 @@ def test_a_tab_back_just_after_a_restart_does_not_put_its_person_in_two_calls_ei
     from app.core.models import ChatGroupCallParticipant as P
     w = team
     x, _, _ = _start(w, w.ada, w.gid, device=tab("adaold"))
-    _age_places(w, x, w.ada, seconds=60)
+    _age_places(w, x, w.ada, seconds=90)
     other = _group(w, w.ada, "other", [w.bob])
     y, _, _ = _start(w, w.ada, other, device=tab("adanew"))
     _join(w, w.bob, y)
@@ -580,7 +580,7 @@ def test_a_tab_back_just_after_a_restart_does_not_put_its_person_in_two_calls_ei
         assert gc.live_place(db, w.ada).call_id == y and gc.live_place(db, w.ada, but_call=y) is None
     # The other way round: x joined 4 minutes ago and silent for 3, y joined 2 minutes ago and silent for one.
     _age_places(w, x, w.ada, seconds=180, joined=240)
-    _age_places(w, y, seconds=60, joined=120)
+    _age_places(w, y, seconds=90, joined=120)
     gc.mark_started()
     before_x, before_y = seen(x), seen(y)
     _alive(w, w.ada, y, device=tab("adanew"))
@@ -602,7 +602,7 @@ def test_a_place_taken_up_again_counts_as_heard_then_so_its_person_is_in_one_cal
     _age_places(w, x, w.ada, seconds=200, joined=300)
     other = _group(w, w.ada, "other", [w.bob])
     z, _, _ = _start(w, w.ada, other, device=tab("adapho"))          # allowed: the laptop's place is silent
-    _age_places(w, z, w.ada, seconds=60, joined=100)
+    _age_places(w, z, w.ada, seconds=90, joined=100)
     _alive(w, w.ada, x, device=tab("adalap"))                         # taken up again
     assert _in(w, x) == [str(w.ada)]
     _alive(w, w.ada, z, device=tab("adapho"))
@@ -1309,11 +1309,11 @@ def test_a_screen_shown_through_an_outage_stays_shown(team, monkeypatch, away):
     _join(w, w.cy, call_id)
     _share(w, w.cy, call_id)
     began = _since_shown(w, call_id, w.cy)
-    _age_places(w, call_id, seconds=60)
+    _age_places(w, call_id, seconds=90)
     if away == "a restart":
         monkeypatch.setattr(gc, "_STARTED", datetime.utcnow(), raising=False)
     else:
-        monkeypatch.setattr(gc, "_LAST_HEARD", datetime.utcnow() - timedelta(seconds=60), raising=False)
+        monkeypatch.setattr(gc, "_LAST_HEARD", datetime.utcnow() - timedelta(seconds=90), raising=False)
     with _db(w) as db:
         out = gc.alive(db, _me(db, w.cy), call_id, tab(str(w.cy)[:4]), sharing=True)
         db.commit()
@@ -1347,12 +1347,12 @@ def test_after_an_outage_a_place_that_did_not_count_before_it_shows_no_screen_wh
     call_id, _, _ = _start(w, w.ada, w.gid)
     _join(w, w.bob, call_id)
     _join(w, w.cy, call_id)
-    _shown_since(w, call_id, w.cy, datetime.utcnow() - timedelta(seconds=120))
+    _shown_since(w, call_id, w.cy, datetime.utcnow() - timedelta(seconds=180))
     _age_places(w, call_id, who=w.cy, seconds=120)
-    _shown_since(w, call_id, w.bob, datetime.utcnow() - timedelta(seconds=60))
-    _age_places(w, call_id, who=w.ada, seconds=60)
-    _age_places(w, call_id, who=w.bob, seconds=60)
-    monkeypatch.setattr(gc, "_LAST_HEARD", datetime.utcnow() - timedelta(seconds=60), raising=False)
+    _shown_since(w, call_id, w.bob, datetime.utcnow() - timedelta(seconds=120))
+    _age_places(w, call_id, who=w.ada, seconds=90)
+    _age_places(w, call_id, who=w.bob, seconds=90)
+    monkeypatch.setattr(gc, "_LAST_HEARD", datetime.utcnow() - timedelta(seconds=90), raising=False)
     with _db(w) as db:
         out = gc.alive(db, _me(db, w.cy), call_id, tab(str(w.cy)[:4]), sharing=True)
         db.commit()
@@ -1369,12 +1369,12 @@ def test_after_an_outage_the_later_share_is_kept_whichever_tab_is_heard_from_fir
     call_id, _, _ = _start(w, w.ada, w.gid)
     _join(w, w.bob, call_id)
     _join(w, w.cy, call_id)
-    _shown_since(w, call_id, w.cy, datetime.utcnow() - timedelta(seconds=120))
+    _shown_since(w, call_id, w.cy, datetime.utcnow() - timedelta(seconds=180))
     _age_places(w, call_id, who=w.cy, seconds=120)
-    _shown_since(w, call_id, w.bob, datetime.utcnow() - timedelta(seconds=60))
-    _age_places(w, call_id, who=w.ada, seconds=60)
-    _age_places(w, call_id, who=w.bob, seconds=60)
-    monkeypatch.setattr(gc, "_LAST_HEARD", datetime.utcnow() - timedelta(seconds=60), raising=False)
+    _shown_since(w, call_id, w.bob, datetime.utcnow() - timedelta(seconds=120))
+    _age_places(w, call_id, who=w.ada, seconds=90)
+    _age_places(w, call_id, who=w.bob, seconds=90)
+    monkeypatch.setattr(gc, "_LAST_HEARD", datetime.utcnow() - timedelta(seconds=90), raising=False)
     with _db(w) as db:
         out = gc.alive(db, _me(db, w.bob), call_id, tab(str(w.bob)[:4]), sharing=True)
         db.commit()
@@ -1709,7 +1709,7 @@ def test_a_leave_after_the_tab_could_not_reach_the_server_is_in_the_audit_log(te
     route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("adaa")), who=w.ada)
     call_id = _in_call(w)
     route(chat_router.join_group_call, call_id, chat_router.CallDevice(device=tab("bobb")), who=w.bob)
-    _age_places(w, call_id, w.bob, seconds=60)
+    _age_places(w, call_id, w.bob, seconds=90)
     sent.clear()
     route(chat_router.leave_group_call, call_id, chat_router.CallDevice(device=tab("bobb")), who=w.bob)
     assert [(u, d["outcome"]) for u, _, d in rows("chat_group_call_left")] == [("bob", "left")]
@@ -1728,7 +1728,7 @@ def test_a_call_found_with_everyone_silent_in_a_members_request_is_ended_by_the_
     call_id = _in_call(w)
     route(chat_router.join_group_call, call_id, chat_router.CallDevice(device=tab("bobb")), who=w.bob)
     route(chat_router.leave_group_call, call_id, chat_router.CallDevice(device=tab("adaa")), who=w.ada)
-    _age_places(w, call_id, w.bob, seconds=60)
+    _age_places(w, call_id, w.bob, seconds=90)
     sent.clear()
     route(chat_router.group_call_alive, call_id, chat_router.GroupAlive(device=tab("deee")), who=w.dee)
     with _db(w) as db:
@@ -1751,7 +1751,7 @@ def test_a_leave_by_someone_with_no_place_that_finds_everyone_silent_is_recorded
     call_id = _in_call(w)
     route(chat_router.join_group_call, call_id, chat_router.CallDevice(device=tab("bobb")), who=w.bob)
     route(chat_router.leave_group_call, call_id, chat_router.CallDevice(device=tab("adaa")), who=w.ada)
-    _age_places(w, call_id, w.bob, seconds=60)
+    _age_places(w, call_id, w.bob, seconds=90)
     sent.clear()
     route(chat_router.leave_group_call, call_id, chat_router.CallDevice(device=tab("deee")), who=w.dee)
     with _db(w) as db:
@@ -1815,7 +1815,7 @@ def test_a_call_ended_by_taking_someone_out_is_the_servers_and_only_the_conversa
     other = _group(w, w.cy, "other", [w.dee])
     route(chat_router.start_group_call, other, chat_router.CallStart(kind="audio", device=tab("cyyy")), who=w.cy)
     other_call = _in_call_of(w, other)
-    _age_places(w, other_call, w.cy, seconds=60)
+    _age_places(w, other_call, w.cy, seconds=90)
     route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("adaa")), who=w.ada)
     route(chat_router.join_group_call, _in_call(w), chat_router.CallDevice(device=tab("cyyy")), who=w.cy)
     sent.clear()
@@ -1860,7 +1860,7 @@ def test_the_record_of_a_call_the_server_ended_says_what_ended_it(team, monkeypa
     route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("adaa")), who=w.ada)
     second = _in_call(w)
     route(chat_router.join_group_call, second, chat_router.CallDevice(device=tab("cyyy")), who=w.cy)
-    _age_places(w, second, seconds=60)
+    _age_places(w, second, seconds=90)
     admin = _account(w, "root", role=m.RoleEnum.ADMIN)
     with _db(w) as db:
         run_coroutine(inspect.unwrap(um.toggle_user_active)(user_id=w.cy, current_user=db.get(m.User, admin), db=db,
@@ -1893,7 +1893,7 @@ def test_the_row_of_someone_no_longer_counting_whose_tab_had_gone_silent_says_so
     route, rows, _sent = _routes(w, monkeypatch)
     route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("bobb")), who=w.bob)
     call_id = _in_call(w)
-    _age_places(w, call_id, seconds=60)
+    _age_places(w, call_id, seconds=90)
     with _db(w) as db:
         chat.remove_member(db, _me(db, w.ada), w.gid, w.bob)
         db.commit()
@@ -1903,7 +1903,7 @@ def test_the_row_of_someone_no_longer_counting_whose_tab_had_gone_silent_says_so
     assert [(u, d["outcome"]) for u, _s, d in rows("chat_group_call_left")] == [("bob", "silent")]
     assert [d["outcome"] for _u, _s, d in rows("chat_group_call_closed")] == ["everyone silent"]
     route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("cyyy")), who=w.cy)
-    _age_places(w, _in_call(w), seconds=60)
+    _age_places(w, _in_call(w), seconds=90)
     admin = _account(w, "root", role=m.RoleEnum.ADMIN)
     with _db(w) as db:
         run_coroutine(inspect.unwrap(um.toggle_user_active)(user_id=w.cy, current_user=db.get(m.User, admin), db=db,
@@ -2184,7 +2184,7 @@ def test_a_leave_while_the_limits_cannot_be_counted_ends_only_that_place(team, m
     call_id = _in_call(w)
     for who in (w.bob, w.cy):
         route(chat_router.join_group_call, call_id, chat_router.CallDevice(device=tab(str(who)[:4])), who=who)
-    _age_places(w, call_id, seconds=60)
+    _age_places(w, call_id, seconds=90)
     monkeypatch.setattr(chat_router, "_charge", charge)
 
     def away(*a, **kw):
@@ -2230,7 +2230,7 @@ def test_someone_no_longer_in_the_conversation_looking_at_a_call_changes_nothing
     with _db(w) as db:
         chat.remove_member(db, _me(db, w.ada), w.gid, w.cy)
         db.commit()
-    _age_places(w, call_id, seconds=60)
+    _age_places(w, call_id, seconds=90)
     sent.clear()
     with pytest.raises(HTTPException) as e:
         route(chat_router.group_call_alive, call_id, chat_router.GroupAlive(device=tab("cyyy")), who=w.cy)

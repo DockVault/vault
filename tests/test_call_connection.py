@@ -53,7 +53,8 @@ def _node(script):
 
 
 def test_the_times_a_call_goes_by():
-    """Lost within about two seconds, and given up before the vault ends a call whose side is silent (60 s)."""
+    """Lost within about two seconds, and given up before the vault ends a call whose side is silent (by how much:
+    tests/test_call_reconnect_steps.py)."""
     from app.core import calls
     got = _node("""
 out([N.POLL_MS, N.PROBE_MS, N.DOUBT_MS, N.STALL_MS, N.GIVE_UP_MS, N.UNANSWERED_MS, N.UNCONNECTED_MS]);""")
@@ -116,10 +117,12 @@ out({ blind, sees, counted, fewer, more, sound: f.silent(4000) });
 
 def test_the_device_and_the_socket_are_listened_to_until_the_call_is_over():
     got = _node("""
+let now = 1000;
+Object.defineProperty(globalThis, 'performance', { value: { now: () => now }, configurable: true });
 const told = [];
 const stop = N.watch({ lost: () => told.push('lost'), back: () => told.push('back'), doubt: () => told.push('doubt'),
                        socket: () => told.push('socket') });
-const step = (what) => { const n = told.length; what(); return told.slice(n); };
+const step = (what) => { now += 1000; const n = told.length; what(); return told.slice(n); };
 const change = (type) => { link.type = type; link.on.slice().forEach((fn) => fn()); };
 const socket = (state) => tell('dockvault:socket', { detail: { state } });
 const steps = {
@@ -127,13 +130,16 @@ const steps = {
     faster: step(() => change('wifi')), mobile: step(() => change('cellular')), none: step(() => change('none')),
     closed: step(() => socket('closed')), error: step(() => socket('error')), open: step(() => socket('open')),
     connecting: step(() => socket('connecting')),
+    // A phone that leaves the house says both at once: back once, not twice.
+    together: step(() => { tell('online'); now += 20; change('wifi'); change('cellular'); }),
 };
 stop();
 steps.after = step(() => { tell('offline'); tell('online'); change('wifi'); socket('closed'); });
 out(steps);
 """)
     assert got == {"offline": ["lost"], "online": ["back"], "faster": [], "mobile": ["back"], "none": [],
-                   "closed": ["doubt"], "error": ["doubt"], "open": ["socket"], "connecting": [], "after": []}
+                   "closed": ["doubt"], "error": ["doubt"], "open": ["socket"], "connecting": [],
+                   "together": ["back"], "after": []}
 
 
 def test_the_panel_counts_the_time_and_is_read_out_once_when_lost_and_once_when_back():

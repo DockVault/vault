@@ -216,9 +216,9 @@
 
     // The settings read again now (a call begun, a retry, a refusal): an administrator may have changed one since.
     // The last ones stay until the new ones are in (a connection made meanwhile reads them), and on a failed read.
-    async function freshConfig() {
+    async function freshConfig(ask) {
         try {
-            const cfg = await api('/chat/calls/config');
+            const cfg = await (ask || api)('/chat/calls/config');
             cfg._at = Date.now();
             G.config = cfg;
             return cfg;
@@ -554,7 +554,7 @@
             camOn: false, ice: cfg.ice_servers || [], timers: [], startedAt: Date.now(), view: 'full', root: null,
             tiles: new Map(), selfTile: null, gen: Math.random(), released: new Map(), early: new Map(),
             queue: [], queueFull: false, warned: false, moves: [], sharing: false, screen: null, screenBusy: false,
-            pendingScreen: null, wordTimer: null, wordEvery: 15000,
+            pendingScreen: null, wordTimer: null, wordEvery: 15000, line: window.CallConnection.line(api),
             // The last screen someone else stopped showing ({ userId, at }, from their page), and who shows one by the
             // vault's last answer to this tab ({ userId, at }): the vault lets a turn go with the sharer's next word.
             screenEnded: null, vaultSharer: null,
@@ -722,7 +722,12 @@
         if (G.call !== call) return;
         const every = call.wordEvery || 15000;
         const draw = crypto.getRandomValues(new Uint32Array(1))[0] / 4294967296;
-        call.wordTimer = setTimeout(() => alive(call), every * 2 / 3 + draw * every / 3);
+        const say = () => {
+            // Not over a network that is gone (CallConnection.line): said as soon as the socket opens.
+            if (call.lost && !call.line.ready()) nextWord(call);
+            else alive(call);
+        };
+        call.wordTimer = setTimeout(say, every * 2 / 3 + draw * every / 3);
     }
 
     // Who shows a screen by the vault's answer: an id, or null. Nobody is said as the nil id, as long as any id, so an
@@ -753,9 +758,11 @@
             // Share is pressed (the browser asking which screen, then the begin on its way): said then and noted after
             // the begin, "none" would end the share the vault has just noted (and the page would ask again).
             const sharing = screen || call.screenBusy || call.screenPending ? null : !!call.sharing;
-            out = await api(`/chat/group-calls/${encodeURIComponent(call.id)}/alive`,
+            // A press of Share is not said again by itself, so it is not given up for being slow either.
+            out = await (screen ? api : call.line.ask)(`/chat/group-calls/${encodeURIComponent(call.id)}/alive`,
                 { method: 'POST', body: wordBody(sharing, screen || null) });
         } catch (e) {
+            if (G.call !== call) return null;               // another word learnt it first
             if (e && (e.status === 404 || e.status === 403)) {
                 // Turned off (403) or no longer a member (404, taken out already): leave, so the call ends with the
                 // last one rather than staying open with nobody in it. Leaving is allowed while group calls are off.
@@ -996,8 +1003,10 @@
     function send(call, peer, data) {
         peer.chain = peer.chain.then(() => {
             if (G.call !== call || call.people.get(peer.userId) !== peer) return null;
-            return post(`/chat/group-calls/${encodeURIComponent(call.id)}/signal`,
-                { device: DEVICE, to_user: peer.userId, to_device: peer.device, data: Object.assign({}, data, { gen: peer.gen }) }).catch((e) => {
+            const body = { device: DEVICE, to_user: peer.userId, to_device: peer.device,
+                data: Object.assign({}, data, { gen: peer.gen }) };
+            const sent = call.line.ask(`/chat/group-calls/${encodeURIComponent(call.id)}/signal`,
+                { method: 'POST', body: JSON.stringify(body) }).catch((e) => {
                 // An offer or answer refused: video calls may have been turned off since the settings were read.
                 if (e && e.status === 403 && (data.type === 'offer' || data.type === 'answer')) {
                     pictureRefused(call, peer, data.type, e);
@@ -1009,6 +1018,8 @@
                     toast((e && e.message) || 'The vault refused part of the call setup.', 'error');
                 }
             });
+            // In order, but never held up for long: a request on a network that went away can hang for minutes.
+            return Promise.race([sent, new Promise((go) => { call.timers.push(setTimeout(go, 4000)); })]);
         });
         return peer.chain;
     }
@@ -1083,9 +1094,7 @@
         if (G.call !== call || call.people.get(peer.userId) !== peer) return;
         // An offer made for this drop is still on its way, unanswered and recent: the browser saying the same drop
         // again (disconnected, then failed) is not a new try, so one drop uses one try, not all of them. While this
-        // device's own network stays down, each unanswered offer still uses a try every CONNECT_MS: an outage longer
-        // than about 44 s ends at "Can't reach" at about 64 s, by when the others have swept this place (45 s) and
-        // the page leaves anyway.
+        // device's own network is gone, the tries are checkLinks's (anew), which count from none each time.
         if (peer.offeredAt && Date.now() - peer.offeredAt < CONNECT_MS && peer.pc.signalingState === 'have-local-offer') {
             if (!peer.connectTimer) watchConnect(call, peer);
             return;
@@ -1101,7 +1110,8 @@
         const n = peer.tries;
         (async () => {
             // The settings read again first: an offer with a picture, once video calls were turned off, is refused.
-            const cfg = await freshConfig();
+            // Not while this device's own connection is lost, where the reading may hang: a refused offer reads them.
+            const cfg = call.lost ? G.config || {} : await freshConfig(call.line.ask);
             // Made again meanwhile (this one's reading of the settings hung on a network that is gone): left to that.
             if (G.call !== call || call.people.get(peer.userId) !== peer || peer.tries !== n) return;
             if (cfg.video === false || !pictureAllowed(cfg)) stopPictures(call, cfg);
@@ -1191,6 +1201,7 @@
                 if (!peer) peer = addPeer(call, from, ev.device, false);
             }
             if (gen !== null) peer.remoteGen = gen;
+            peer.asked = false;
             // An offer that sends no picture, while this side would send one: video calls and showing a screen may
             // have been turned off since the settings were read (the server would refuse the answer). Read them again
             // first.
@@ -1224,7 +1235,9 @@
         if (stale()) return;                    // from a connection of theirs already closed
         if (data.type === 'restart') {
             // The side that answers lost this connection: new addresses, now.
-            if (peer.offerer) anew(call, peer);
+            if (!peer.offerer) return;
+            if (Date.now() - (peer.anewAt || 0) >= 250) peer.anewAt = 0;       // unless one has only just gone
+            anew(call, peer);
         } else if (data.type === 'answer') {
             // An answer to an offer replaced since: its addresses do not fit the one that stands.
             if (data.try && data.try !== peer.tries) return;
@@ -1280,7 +1293,7 @@
 
     // This device's own network gone is shown over the whole call; one other person's, on their tile. It is this
     // device's when it says it is offline, or when nothing arrives from anyone (from the only other person: when the
-    // app's own socket is down too, else it may as well be theirs).
+    // app's own socket is down or the vault leaves this page unanswered too, else it may as well be theirs).
     function watchLink(call) {
         const N = window.CallConnection;
         if (!N || call.unwatch) return;
@@ -1289,18 +1302,34 @@
             lost: () => { if (G.call === call) lose(call); },
             back: () => {
                 if (G.call !== call) return;
-                if (typeof renewAppSocket === 'function') renewAppSocket();
-                all((peer) => anew(call, peer));
+                call.line.back(performance.now());
+                all((peer) => { peer.anewAt = 0; anew(call, peer); });
+                alive(call);          // at once: the vault may have heard nothing from this tab for long by now
             },
             doubt: () => {},
             // An answer or a request sent while the socket was down never came: asked again.
-            socket: () => { if (G.call === call && call.lost) all((peer) => { if (!heard(peer)) anew(call, peer); }); },
+            socket: () => {
+                if (G.call !== call) return;
+                if (call.lost) alive(call);
+                all((peer) => {
+                    // Also with the sound back already.
+                    if (call.lost ? !heard(peer) : peer.connected && (waitsForAnswer(peer) || !heard(peer))) {
+                        peer.anewAt = 0;
+                        anew(call, peer);
+                    }
+                });
+            },
         });
         call.timers.push(setInterval(() => { checkLinks(call); }, N.POLL_MS));
     }
 
     function heard(peer) {
         return !!peer.flow && peer.flow.silent(performance.now()) < window.CallConnection.STALL_MS && peer.connected;
+    }
+
+    // Whether this side's last offer to ``peer``, or its last request for one, is still without an answer.
+    function waitsForAnswer(peer) {
+        return peer.offerer ? peer.pc.signalingState === 'have-local-offer' : !!peer.asked;
     }
 
     async function checkLinks(call) {
@@ -1326,18 +1355,36 @@
             }
             const silent = met.length > 0 && !met.some(heard);
             const socketDown = window.dockvaultSocketState !== 'open';
+            const now = performance.now();
             if (!call.lost) {
-                if (!N.online() || (silent && (met.length > 1 || socketDown))) lose(call);
+                if (!N.online() || (silent && (met.length > 1 || socketDown || call.line.deaf(now)))) lose(call);
             } else if (N.online() && met.some((p) => heard(p) && p.flow.cameSince(call.lostAt))) {
                 call.lost = false;
                 window.Sounds.cue('back');
+                alive(call);
             } else if (N.online() && !met.length && !socketDown) {
                 call.lost = false;                                  // everyone left meanwhile
+            } else if (now - call.lostAt >= N.GIVE_UP_MS && !met.some(heard)) {
+                if (N.online() && met.length === 1 && !socketDown && !call.line.deaf(now)) {
+                    call.lost = false;                              // the vault is reached: it is the other person's
+                } else {
+                    // Given up: the microphone and camera are not left open for a call that nobody hears.
+                    toast('The call ended: the connection was lost.', 'error');
+                    leave();
+                    return;
+                }
+            } else if (N.online() && now - call.triedAt >= N.UNANSWERED_MS) {
+                call.triedAt = now;
+                if (call.line.fresh(now)) met.forEach((peer) => {        // else as soon as the socket opens (watchLink)
+                    const wait = waitsForAnswer(peer) ? N.UNANSWERED_MS : N.UNCONNECTED_MS;
+                    if (!heard(peer) && Date.now() - (peer.anewAt || 0) >= wait) anew(call, peer);
+                });
             }
-            // One person nothing comes from: set up again without waiting for the browser to notice.
+            // One person nothing comes from: set up again without waiting for the browser to notice. Not everyone at
+            // once over this device's own lost connection: that is seen to above.
             met.forEach((peer) => {
                 const quiet = !heard(peer);
-                if (quiet && !peer.quiet && N.online()) anew(call, peer);
+                if (quiet && !peer.quiet && N.online() && !call.lost) anew(call, peer);
                 if (quiet !== peer.quiet) { peer.quiet = quiet; render(call); }
             });
             showLost(call);
@@ -1351,9 +1398,9 @@
         const now = Date.now();
         if (peer.anewAt && now - peer.anewAt < 1000) return;
         peer.anewAt = now;
-        if (!peer.offerer) { send(call, peer, { type: 'restart' }); return; }
-        peer.chain = Promise.resolve();
-        peer.offeredAt = 0;                  // an offer on its way over a network that is gone is not waited for
+        peer.chain = Promise.resolve();      // what is on its way over a network that is gone is not waited for
+        if (!peer.offerer) { peer.asked = true; send(call, peer, { type: 'restart' }); return; }
+        peer.offeredAt = 0;
         peer.retries = 0;
         retry(call, peer);
     }
@@ -1362,6 +1409,8 @@
         if (call.lost) return;
         call.lost = true;
         call.lostAt = performance.now();
+        call.triedAt = -Infinity;                // the first try is due at once
+        call.line.lost();
         window.Sounds.cue('lost');
         showLost(call);
     }
@@ -1724,7 +1773,7 @@
             out = await alive(call, 'begin');
         } catch (e) {
             stopStream(stream);
-            if (G.call === call) toast((e && e.message) || 'Your screen could not be shown.', 'error');
+            if (G.call === call) toast((e && e.status && e.message) || 'Your screen could not be shown.', 'error');
             return;
         } finally {
             call.screenPending = false;

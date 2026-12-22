@@ -126,7 +126,8 @@ def test_a_phone_offline_says_so_at_once_and_reconnects_when_it_is_back(media_br
     said = phone.locator(".call-lost-said")
     expect(said).to_have_text("Connection lost. Reconnecting...")
     assert said.get_attribute("aria-live") == "assertive" and said.get_attribute("role") == "alert"
-    # Over the whole call: the window's middle, corners aside, is the lost screen's.
+    # Over the whole call, measured once the window has finished opening (it grows into place).
+    phone.wait_for_function("() => !document.querySelector('.call-root > *').getAnimations().length", timeout=5000)
     call, over = phone.locator(".call-root > *").first.bounding_box(), lost.bounding_box()
     assert (over["width"], over["height"]) == (call["width"], call["height"]), (over, call)
     expect(phone.locator(".call-lost-time")).to_have_text("0:03", timeout=5000)
@@ -158,6 +159,11 @@ def test_a_phone_offline_says_so_at_once_and_reconnects_when_it_is_back(media_br
     _connected(phone)
     _wait_flowing(phone, "audio")
     _wait_flowing(laptop, "audio")
+    # Every offer has its answer: the phone offers (or asks) once more when its socket is open, and the last answer can
+    # still be on its way with the sound back already.
+    for page in (caller, called):
+        page.wait_for_function("""() => window.dockvaultSocketState === 'open' && !window.Calls._state.call.asked
+            && window.Calls._state.call.pc.signalingState === 'stable'""", timeout=10000)
     # Leaving is no lost connection for the other side.
     laptop.evaluate("() => { window.__sent.length = 0; }")
     phone.get_by_role("button", name="Leave").click()
@@ -214,6 +220,13 @@ def test_silence_nobody_announces_is_a_lost_connection_within_seconds(media_brow
     # Small, it still says so.
     laptop.get_by_role("button", name="Shrink the call").click()
     expect(laptop.locator(LOST)).to_be_visible()
+    # Really there, over the page, once it has come in: nothing covers it, and it is not see-through.
+    laptop.wait_for_function("""() => {
+        const small = document.querySelector('.call-mini');
+        const box = small && small.getBoundingClientRect();
+        const top = box && document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 3);
+        return !!top && small.contains(top) && getComputedStyle(small).opacity === '1';
+    }""", timeout=5000)
     _shot(laptop, "lost-laptop-small")
     laptop.evaluate("() => { window.__deaf = false; }")
     expect(laptop.locator(LOST)).to_be_hidden(timeout=15000)

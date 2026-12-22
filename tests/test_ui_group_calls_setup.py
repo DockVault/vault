@@ -565,7 +565,7 @@ def test_with_no_microphone_left_the_try_again_button_still_connects_the_pair(br
 
 def test_closing_the_tab_frees_the_place_at_once(browsers, trio):
     """cyd closes the tab during the call. The page tells the vault as it goes, so the place frees at once (not when
-    it has been silent for 45 s) and the others drop the connection to it."""
+    it has been silent for 75 s) and the others drop the connection to it."""
     ada, bob, cyd = trio
     title, conv_id = _team(trio)
     errors = []
@@ -595,7 +595,7 @@ def test_closing_the_tab_frees_the_place_at_once(browsers, trio):
 
 def test_closing_the_tab_while_its_join_is_on_the_way_frees_the_place_too(browsers, trio):
     """bob presses Join and closes the tab before the answer comes (the join has reached the vault). The page says it
-    leaves as it goes, for the call it was joining, so the place frees at once rather than after 45 s of silence."""
+    leaves as it goes, for the call it was joining, so the place frees at once rather than after 75 s of silence."""
     ada, bob, _ = trio
     title, conv_id = _team(trio)
     errors = []
@@ -668,7 +668,7 @@ def test_a_join_waiting_on_the_microphone_can_be_left_at_once(browsers, trio):
 
 def test_leaving_while_the_join_is_on_its_way_frees_the_place_at_once(browsers, trio):
     """bob presses Join; the join reaches the vault but its answer is slow. He presses Leave meanwhile: the page says
-    it leaves the call it was joining, so the place frees at once rather than after 45 s of silence."""
+    it leaves the call it was joining, so the place frees at once rather than after 75 s of silence."""
     ada, bob, _ = trio
     title, conv_id = _team(trio)
     errors = []
@@ -1159,7 +1159,7 @@ def test_group_calls_turned_off_during_a_call_end_it(browsers, trio, admin):
             p.wait_for_function("() => !window.GroupCalls.inCall()", timeout=25000)
     finally:
         _set_group_calls(admin, True)
-    # Back on at once (well inside the 45 s a silent place still counts): the call must have ended, not wait for that.
+    # Back on at once (well inside the 75 s a silent place still counts): the call must have ended, not wait for that.
     c = ApiClient(BASE_URL)
     c.login(ada["_username"], ada["_password"])
     end = time.monotonic() + 10

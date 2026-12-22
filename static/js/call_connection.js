@@ -10,6 +10,9 @@
  *   microphone was unplugged is not taken for a lost connection.
  * - watch() tells the page at once when the device goes offline or comes back, when it changes networks, and when
  *   the app's own socket closes (a hint: the connection is then given only DOUBT_MS of silence).
+ * - line() is this device's way to the vault, which the call is set up anew through. On a network that swallows
+ *   everything without a word (a lift, a tunnel), requests hang, and those begun meanwhile hang on long after it is
+ *   back. So a lost call asks nothing of the vault until the app's socket, opened anew again and again, opens.
  * lostPanel() is what a call shows meanwhile, over its whole view: that the connection is lost, that it is being made
  * again, and for how long. It is read out once, as an alert.
  *
@@ -28,11 +31,14 @@
     const DOUBT_MS = 1000;
     const DOUBT_FOR_MS = 5000;
     // How long a lost call tries to come back before it ends. The vault ends a call one side of which was silent for
-    // 60 seconds (app/core/calls.py, STALE_SECONDS).
+    // STALE_SECONDS (app/core/calls.py), which leaves room for this, for the wait between two words that the page is
+    // there, and for a slow way back.
     const GIVE_UP_MS = 45000;
     // An offer to connect anew is made again when it was not answered, or did not connect, for this long.
     const UNANSWERED_MS = 3000;
     const UNCONNECTED_MS = 8000;
+    // The device's two ways to say that it is back (online, another kind of network) count as one within this long.
+    const TOGETHER_MS = 300;
 
     // What a connection has received so far, in bytes: of the transport, or (a browser that does not report one) of
     // its candidate pairs, and of the sound and picture.
@@ -95,13 +101,19 @@
     function watch(on) {
         const link = navigator.connection || null;
         let kind = link ? link.type : undefined;
+        let backAt = -Infinity;
         const lost = () => on.lost();
-        const back = () => on.back();
+        const back = () => {
+            const now = performance.now();
+            if (now - backAt < TOGETHER_MS) return;
+            backAt = now;
+            on.back();
+        };
         // The event also tells of each new guess of the network's speed: only another kind of network counts.
         const change = () => {
             if (link.type === kind) return;
             kind = link.type;
-            if (kind !== 'none' && online()) on.back();
+            if (kind !== 'none' && online()) back();
         };
         const socket = (e) => {
             const state = e.detail && e.detail.state;
@@ -117,6 +129,62 @@
             window.removeEventListener('online', back);
             window.removeEventListener('dockvault:socket', socket);
             if (link && link.removeEventListener) link.removeEventListener('change', change);
+        };
+    }
+
+    // This device's way to the vault during one call. ask(path, options) sends one of the call's requests with
+    // ``send`` (the page's own way to ask the vault). Any answer, a refusal too, says that the vault is reached.
+    // deaf(now): the vault has left something unanswered for UNANSWERED_MS, and has not been heard since.
+    // While the call is lost, fresh(now) comes before each new try, and says whether to send one: only while the app's
+    // socket is open. It is opened anew the first time (it can look open on a network that is gone), then while it
+    // does not open: each time is a new connection, tried again within a second or so. A request sent on a dead
+    // network waits ever longer between its own tries, and one given up leaves its half-made connection to the next
+    // request, wait and all: so none is sent. A slow network keeps a try long enough to open. The first answer after
+    // that opens the socket at once.
+    function line(send) {
+        const going = new Set();
+        let waiting = null;           // since when something is unanswered, nothing having been heard since
+        let renewedAt = null;         // when the socket was last opened anew, in this loss
+        let heardSince = true;        // whether the vault was heard after that
+        const ready = () => window.dockvaultSocketState === 'open';
+        const deaf = (now) => waiting !== null && now - waiting >= UNANSWERED_MS;
+        function renew(now) {
+            renewedAt = now;
+            heardSince = false;
+            if (typeof renewAppSocket === 'function') renewAppSocket();
+        }
+        function heard() {
+            const now = performance.now();
+            const first = !heardSince;
+            waiting = null;
+            heardSince = true;
+            if (first && !ready() && now - renewedAt >= 1000) { renew(now); heardSince = true; }
+        }
+        function cut(now, age) { going.forEach((one) => { if (now - one.at >= age) one.stop.abort(); }); }
+        return {
+            ask(path, options) {
+                const one = { at: performance.now(), stop: new AbortController() };
+                const over = () => { going.delete(one); };
+                going.add(one);
+                if (waiting === null) waiting = one.at;
+                return send(path, Object.assign({}, options, { signal: one.stop.signal })).then(
+                    (out) => { over(); heard(); return out; },
+                    (e) => { over(); if (e && e.status) heard(); throw e; });
+            },
+            deaf, ready,
+            lost() { renewedAt = null; heardSince = true; },
+            back(now) { cut(now, 0); renew(now); },
+            fresh(now) {
+                const since = now - renewedAt;
+                const due = ready() ? deaf(now) && since >= UNCONNECTED_MS : since >= 2 * UNANSWERED_MS;
+                if (renewedAt === null || due) {
+                    renew(now);
+                } else if (ready() && deaf(now)) {
+                    // The network is there, by the socket: what hangs since before holds connections in vain.
+                    cut(now, 2 * UNANSWERED_MS);
+                }
+                return ready();
+            },
         };
     }
 
@@ -173,6 +241,6 @@
 
     window.CallConnection = {
         POLL_MS, PROBE_MS, STALL_MS, DOUBT_MS, DOUBT_FOR_MS, GIVE_UP_MS, UNANSWERED_MS, UNCONNECTED_MS,
-        received, flow, online, watch, lostPanel,
+        received, flow, online, watch, line, lostPanel,
     };
 })();

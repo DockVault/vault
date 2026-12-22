@@ -225,7 +225,8 @@
     // A call going on, or ringing: its own sounds are not played over.
     function busy() {
         const calls = window.Calls;
-        return !!(calls && (calls.inCall() || calls._state.incoming.size));
+        const groups = window.GroupCalls;
+        return !!((calls && (calls.inCall() || calls._state.incoming.size)) || (groups && groups.inCall()));
     }
 
     // One playing of a sound of the current set (the ring too, which otherwise repeats).

@@ -22,7 +22,7 @@
     const TAB_KEY = 'callTabPlace';
     const WINDOW_KEY = 'callWindowPlace';
     // What the tab never covers: the top bar, where messages are written, and each view's main buttons.
-    const KEEP_CLEAR = '.navbar, .chat-composer, .btn-primary, .modal-footer, .call-incoming, .toast';
+    const KEEP_CLEAR = '.navbar, .chat-composer, .btn-primary, .modal-footer, .modal-close, .call-incoming, .toast';
 
     const D = { owner: null, frame: null, tab: null, info: null, place: null, held: false, timer: null };
 
@@ -151,6 +151,7 @@
             start = { x: e.clientX, y: e.clientY, dy: e.clientY - box.top };
             try { tab.setPointerCapture(e.pointerId); } catch (_) { /* gone already */ }
             timer = setTimeout(() => {
+                if (D.tab !== tab) return;                     // the call ended, or opened, under the finger
                 D.held = true;
                 moved = true;
                 tab.classList.add('is-held');

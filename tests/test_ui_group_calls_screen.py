@@ -384,6 +384,24 @@ def test_while_a_screen_is_chosen_or_begun_the_tab_does_not_say_it_shows_none(br
     assert errors == [], errors
 
 
+def test_a_share_that_reaches_nobody_says_so_in_the_pages_own_words(browsers, trio):  # noqa: F811
+    ada, _, _ = trio
+    title, _ = _team(trio)
+    errors = []
+    a = _page(browsers[0], ada, errors)
+    _open(a, title)
+    _start(a)
+    a.route("**/chat/group-calls/*/alive",
+            lambda route: route.abort() if _word(route.request) == "begin" else route.continue_())
+    a.evaluate(TOASTS_FROM_NOW)
+    _share_button(a).click()
+    a.wait_for_function("() => window.__toasts.length > 0", timeout=10000)
+    said = a.evaluate("() => window.__toasts.slice()")
+    assert len(said) == 1 and "Your screen could not be shown." in str(said[0]), said
+    assert a.evaluate("() => window.GroupCalls._state.call.sharing") is not True
+    assert [e for e in errors if "Failed to load resource" not in e] == [], errors
+
+
 def test_showing_a_screen_turned_on_after_the_call_began_with_no_picture_is_refused_until_joined_again(
         browsers, trio, admin):  # noqa: F811
     """Video calls and showing a screen are both off as ada and bob start a call: its picture lines only receive (the

@@ -135,7 +135,7 @@ the other, encrypted by the browsers (DTLS-SRTP), and never through the vault's 
    callee's answer, and each side's network candidates, from one tab of the call to the other only, rebuilt from the
    fields WebRTC writes and bounded in size;
 4. keeps the call's state: each tab says it is still there every 15 s (`alive`); an unanswered call is missed after
-   45 s, and an answered call one side of which has been silent for 60 s has ended (each side's last word is kept
+   45 s, and an answered call one side of which has been silent for 75 s has ended (each side's last word is kept
    apart, so one side alone cannot keep a call going). Both are noticed whenever the call is next looked at; the
    server also looks at a ringing call again a moment after its 45 s (one thread of the process that started it
    keeps every such look, in the order they fall due), so a missed call is told even when no page looks at it again
@@ -165,7 +165,18 @@ called asks for them (`restart`, which carries nothing else). Each offer has a n
 back, so a late answer to an earlier offer is ignored. This is done at once when the device comes back online or
 changes networks, whether or not the loss was noticed, and again after 3 s without an answer or 8 s without a
 connection. In a group call each pair does the same, the side that offered at the start offering again. After 45 s
-without the other side the call ends.
+without the other side the call ends; a group call ends for a person whose own connection has been gone that long, so
+their microphone and camera are let go.
+
+A lift or a tunnel can swallow everything without the device saying that it is offline. A request sent meanwhile
+hangs, waits ever longer between its own tries, and holds one of the few connections a browser keeps to one server. So
+a lost call sends nothing (a call between two, one offer as it notices) until the app's own socket opens: it is opened
+anew at the first try and then every 6 s, each time a new connection. When it opens, the page says at once that it is
+there and offers new addresses. The first answer to an earlier request opens the socket at once too.
+
+The page tells the vault that it is there at once when its connection is back, not at the next 15 s. The vault counts
+75 s of silence before it ends a call, or a place in a group call: 45 s of trying, 15 s that the last word can be
+older than the loss, and 15 s for a slow way back. Any less, and it would end a call that has just come back.
 
 **The picture sent.** A camera's picture goes at no more than 480 lines on its short side, 0.8 Mbit/s and 24 frames
 a second from a phone (a touch screen less than 600 points on its short side), and at no more than 720 lines,
@@ -362,23 +373,25 @@ may struggle as the call grows. Each browser connects to each other one (a mesh)
 who joins offers to each person already in the call, so for each two people exactly one side offers. A person holds
 one place at a time, across two-person and group calls; a reload or another window moves the place there. The place
 of someone removed from the conversation counts no more at once, and is ended by the next request that looks. A tab
-says it is there every 15 s; a place silent for 45 s has left. No place is taken for silent for the time the server
+says it is there every 15 s; a place silent for 75 s has left. No place is taken for silent for the time the server
 could not hear the tabs: after a start, and when, having heard no tab for 30 s, it hears one that was silent as long
 (its database away, its own network; a join, a leave from someone with no place left in the call, and a tab's word
 that it is there from a tab with no place of its own in it (its place ended, or moved to another tab), speak for the
-call's places; a start, or a leave from someone with a place, only for the person's own). Each tab has 45 s from then to be heard again. A call that merely begins on a quiet vault is not taken for that.
+call's places; a start, or a leave from someone with a place, only for the person's own). Each tab has 75 s from then
+to be heard again. A call that merely begins on a quiet vault is not taken for that.
 While the store that keeps the request counts is away, a tab's word that it is there is refused but a leave goes
 through: it ends only that tab's place (the others look silent, and are not swept by it), and the call only when no
 place is left.
-Left open: a start that is the first request after an outage of more than 45 s, before any tab of the call has said
+Left open: a start that is the first request after an outage of more than 75 s, before any tab of the call has said
 it is there (within about 15 s), speaks only for its own person; it finds the call's places silent, ends the call and
 begins a new one. The call's card shows nobody in it meanwhile, so a member who opens the conversation then is
 offered Start, not Join. And someone in a call suspended, removed or demoted while that store has been away for more
-than 45 s: taking them out looks at the whole call, whose places all look silent then, so it ends the call for
+than 75 s: taking them out looks at the whole call, whose places all look silent then, so it ends the call for
 everyone (it needs an administrator to act during the outage). And on a vault where no tab has been heard for 30 s,
 the server cannot tell an outage from people leaving without a word: a join through a card shown before the call's
 places went silent, a word from a tab with no place of its own (its place ended as silent: a phone that slept), or a
-leave from someone with no place left, is taken for the server hearing again. The places still silent then count 45 s more (the card shows them, and their people look busy), and
+leave from someone with no place left, is taken for the server hearing again. The places still silent then count 75 s
+more (the card shows them, and their people look busy), and
 nothing is ended as abandoned for 10 minutes. A member could do the same on purpose every 10 minutes; it takes a
 quiet vault, and any tab heard from in the 30 s before stops it.
 
@@ -393,7 +406,7 @@ shows one says so without asking which screen. Stop sends nothing of its own: th
 others' pages learn it over the connections), and the tab's next word, at its time, says it shows none, so the server
 lets the turn go within 15 s. Until then it refuses anyone else's begin; their page, which saw the share stop, says it
 stopped a moment ago rather than asking which screen, until an answer to it says the turn is free. The share ends
-with the place (Leave, the tab closed, moved to another tab, silent for 45 s, its person removed or suspended, the
+with the place (Leave, the tab closed, moved to another tab, silent for 75 s, its person removed or suspended, the
 call ended), when its person stops it, when the browser's own Stop ends the capture, and when the setting is turned off (the tab's next word
 that it is there learns it); an ended place keeps no time a screen was shown from. A place taken up again after it
 went silent shows no screen until its page asks again, so someone who began showing theirs meanwhile keeps their turn;

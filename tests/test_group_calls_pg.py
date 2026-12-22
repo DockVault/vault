@@ -126,10 +126,10 @@ def _group(c, owner, *others):
 def _call_with(c, conv, started_by, people, *, silent=False):
     """A group call going on in ``conv`` with a place for each of ``people``. Their tabs were last heard from a few
     minutes ahead, so no place is found silent (STALE_SECONDS) however slowly the processes below start; or, with
-    ``silent``, a minute ago (each place silent)."""
+    ``silent``, longer ago than that."""
     call = uuid.uuid4()
     now = datetime.utcnow()
-    seen = now - timedelta(minutes=1) if silent else now + timedelta(minutes=5)
+    seen = now - timedelta(seconds=group_calls.STALE_SECONDS + 15) if silent else now + timedelta(minutes=5)
     c.execute(text("INSERT INTO chat_group_calls (id, conversation_id, started_by, kind, state, created_at) "
                    "VALUES (:id, :c, :s, 'audio', 'active', :now)"), {"id": call, "c": conv, "s": started_by,
                                                                       "now": now})

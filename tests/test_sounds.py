@@ -285,3 +285,19 @@ def test_the_notices_that_come_with_the_sound_are_the_servers():
     for kind, title in kinds.items():
         assert f'"{kind}"' in server, kind
         assert title == "true" or f'"{title[1:-1]}"' in server, title
+
+
+def test_a_sound_is_not_tried_out_over_a_call_of_either_kind_or_a_ring():
+    got = _node("""
+const src = fs.readFileSync('static/js/sounds.js', 'utf8');
+const at = src.indexOf('    function busy() {');
+vm.runInThisContext(src.slice(at, src.indexOf('\\n    }', at) + 6));
+const pair = (going, ringing) => ({ inCall: () => going, _state: { incoming: new Set(ringing) } });
+const group = (going) => ({ inCall: () => going });
+out([[], [pair(false, []), group(false)], [pair(true, []), group(false)], [pair(false, ['c']), group(false)],
+    [pair(false, []), group(true)], [undefined, group(true)]].map(([calls, groups]) => {
+    Object.assign(window, { Calls: calls, GroupCalls: groups });
+    return busy();
+}));
+""")
+    assert got == [False, False, True, True, True, True]

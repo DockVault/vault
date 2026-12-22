@@ -346,7 +346,8 @@ body:has(.chat-float:not([hidden])) .call-mini { right: calc(360px + 2.25rem); }
 .call-lost-title { font-weight: 600; font-size: 1.1rem; }
 .call-lost-sub { color: #fecaca; font-size: var(--text-sm, .875rem); }
 .call-lost-time { font-variant-numeric: tabular-nums; font-weight: 600; font-size: 1.1rem; }
-.call-root [data-lost] .call-controls, .call-root [data-lost] .call-top { position: relative; z-index: 3; }
+/* No position here: both are placed by the stage's grid, or have their own, and a phone on its side needs its own. */
+.call-root [data-lost] .call-controls, .call-root [data-lost] .call-top { z-index: 3; }
 .call-mini .call-lost { padding: .5rem; place-items: start center; }
 .call-mini .call-lost-box { gap: .6rem; padding: .55rem .75rem; }
 .call-mini .call-lost-spin { width: 18px; height: 18px; border-width: 2px; }
